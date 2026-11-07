@@ -1,0 +1,79 @@
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { mkdir } from 'node:fs/promises';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import httpProxy from 'http-proxy';
+import { prepareProfile } from './profile.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const home = process.env.DSH_HOME ?? '/data/dsh';
+const workspace = process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace';
+const publicURL = new URL(process.env.OFFICE_PUBLIC_URL ?? 'http://localhost:8080');
+const gateway = process.env.OFFICE_GATEWAY ?? 'http://office.internal';
+const port = Number(process.env.OFFICE_BRIDGE_PORT ?? 8080);
+const nativePort = Number(process.env.OFFICE_NATIVE_PORT ?? 3080);
+const target = `http://127.0.0.1:${nativePort}`;
+await mkdir(workspace, { recursive: true });
+await prepareProfile(home, root, gateway);
+let cookie; let failure; let closing = false;
+const native = spawn(process.execPath, [resolve(root, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), '--profile', 'hosted-office', '--no-open', '--host', '127.0.0.1', '--port', String(nativePort), '--public-url', publicURL.origin], {
+  cwd: workspace, stdio: ['ignore', 'pipe', 'pipe'],
+  env: { ...process.env, DSH_HOME: home, OFFICE_GATEWAY: gateway, OFFICE_WORKSPACE_ROOT: workspace,
+    OFFICE_GATEWAY_PLACEHOLDER: 'container-identity-is-verified-at-the-gateway', DSH_TELEMETRY_DISABLED: '1', DSH_PERMISSION_MODE: 'danger-full-access' },
+});
+let resolveReady; const ready = new Promise(resolve => { resolveReady = resolve; });
+let output = '';
+native.stdout.on('data', chunk => {
+  output += chunk.toString();
+  const lines = output.split('\n'); output = lines.pop() ?? '';
+  for (const line of lines) {
+    const match = /dsh web:\s+(https?:\/\/\S+)/.exec(line.replace(/\x1b\[[0-9;]*m/g, ''));
+    if (match) void (async () => {
+      const url = new URL(match[1]); const token = url.searchParams.get('token'); if (!token) throw new Error('Native runtime did not provide a launch token');
+      const exchange = await fetch(`${target}/?token=${encodeURIComponent(token)}`, { redirect: 'manual' });
+      cookie = exchange.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+      if (!cookie || ![302, 303].includes(exchange.status)) throw new Error('Native authentication exchange failed');
+      console.log('Harness runtime ready'); resolveReady(true);
+    })().catch(error => { failure = error.message; resolveReady(false); });
+    else if (process.env.NODE_ENV !== 'production') console.log(line.replace(/([?&]token=)[^\s&]+/g, '$1[redacted]'));
+  }
+});
+native.stderr.on('data', chunk => { if (process.env.NODE_ENV !== 'production') process.stderr.write(chunk.toString().replace(/([?&]token=)[^\s&]+/g, '$1[redacted]')); else console.error('Harness runtime diagnostic received; inspect task status for details.'); });
+native.on('exit', code => { failure = `Harness exited (${code})`; resolveReady(false); if (!closing) setTimeout(() => process.exit(1), 100); });
+const proxy = httpProxy.createProxyServer({ target, ws: true, changeOrigin: true });
+proxy.on('error', (_error, _req, res) => { if ('writeHead' in res && !res.headersSent) { res.writeHead(502); res.end('Harness connection interrupted. Reopen your workspace.'); } else res.destroy(); });
+proxy.on('proxyRes', response => { delete response.headers['set-cookie']; response.headers['cache-control'] = 'private, no-store'; });
+function prepare(req) { req.headers.cookie = cookie; req.headers.host = `127.0.0.1:${nativePort}`; if (req.headers.origin) req.headers.origin = target; delete req.headers.authorization; }
+const server = createServer(async (req, res) => {
+  if (req.url === '/__bridge/ready') { await ready; res.writeHead(cookie ? 200 : 503); res.end(cookie ? 'ready' : failure); return; }
+  if (req.url === '/__bridge/flush' && req.method === 'POST') {
+    const result = await fetch(`${target}/__office/flush`, { method: 'POST', signal: AbortSignal.timeout(10000) }).catch(() => null);
+    res.writeHead(result?.status ?? 503); res.end(result ? await result.text() : 'Save incomplete'); return;
+  }
+  if (req.url?.startsWith('/__office/') || req.url?.startsWith('/__bridge/')) { res.writeHead(404); res.end(); return; }
+  if (!cookie) { res.writeHead(503, { 'retry-after': '2' }); res.end(failure ?? 'Starting your saved workspace…'); return; }
+  prepare(req);
+  if (req.method === 'POST' && new URL(req.url, target).pathname === '/api/session/prompt') {
+    // Upstream acknowledges inbox insertion before its asynchronous event writer drains.
+    // Make the hosted HTTP acknowledgement a real persistence barrier.
+    try {
+      let length=0;const chunks=[];
+      for await(const chunk of req){length+=chunk.length;if(length>72*1024*1024){res.writeHead(413);res.end('Prompt exceeds the upload limit');return;}chunks.push(chunk);}
+      const headers={...req.headers};delete headers['transfer-encoding'];delete headers['connection'];
+      const response=await fetch(`${target}${req.url}`,{method:'POST',headers,body:Buffer.concat(chunks),signal:AbortSignal.timeout(120000)});
+      const text=await response.text();let envelope;try{envelope=JSON.parse(text);}catch{}
+      if(envelope?.result?.ok){
+        const saved=await fetch(`${target}/__office/flush`,{method:'POST',signal:AbortSignal.timeout(30000)});
+        if(!saved.ok){envelope.result={ok:false,error:{code:'gateway/internal',message:'Your message could not be confirmed saved. Reopen the conversation before retrying.',details:{}}};}
+      }
+      res.writeHead(response.status,{'content-type':response.headers.get('content-type')??'application/json','cache-control':'no-store'});res.end(envelope?JSON.stringify(envelope):text);
+    }catch{if(!res.headersSent){res.writeHead(503);res.end('Your message could not be confirmed saved. Reopen the conversation before retrying.');}}
+    return;
+  }
+  proxy.web(req, res);
+});
+server.on('upgrade', (req, socket, head) => { if (!cookie || req.url?.startsWith('/__')) { socket.destroy(); return; } prepare(req); proxy.ws(req, socket, head); });
+server.listen(port, process.env.OFFICE_BRIDGE_HOST ?? '0.0.0.0');
+async function stop() { if (closing) return; closing = true; await fetch(`${target}/__office/flush`, { method: 'POST', signal: AbortSignal.timeout(8000) }).catch(() => {}); native.kill('SIGTERM'); server.close(); setTimeout(() => process.exit(0), 2000).unref(); }
+process.on('SIGTERM', stop); process.on('SIGINT', stop);

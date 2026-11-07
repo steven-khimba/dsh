@@ -1,0 +1,19 @@
+{
+  "environment": "staging",
+  "cloudflareAccountId": "",
+  "zoneName": "example.com",
+  "appOrigin": "https://office.example.com",
+  "workspaceDomain": "workspaces.example.com",
+  "databaseId": "",
+  "databaseName": "dsh-office-staging",
+  "bucketName": "dsh-office-staging",
+  "bucketJurisdiction": "default",
+  "googleClientId": "",
+  "microsoftClientId": "",
+  "microsoftTenant": "organizations",
+  "deepseekModel": "deepseek-flash",
+  "maxInstances": 10,
+  "setupOnly": false,
+  "auth0Domain": "",
+  "auth0ClientId": ""
+}

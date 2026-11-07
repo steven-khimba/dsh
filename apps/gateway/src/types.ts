@@ -1,0 +1,31 @@
+import type { Workspace } from './workspace.js';
+import type { GrantVault } from './vault.js';
+
+export interface Env {
+  DB: D1Database; FILES: R2Bucket; ASSETS: Fetcher;
+  WORKSPACES: DurableObjectNamespace<Workspace>;
+  GRANTS: DurableObjectNamespace<GrantVault>;
+  ENVIRONMENT: 'local' | 'staging' | 'production';
+  SETUP_ONLY?: string;
+  APP_ORIGIN: string; WORKSPACE_DOMAIN: string;
+  TOKEN_ENCRYPTION_KEYS: string;
+  AUTH0_DOMAIN: string; AUTH0_CLIENT_ID: string; AUTH0_CLIENT_SECRET: string;
+  GOOGLE_CLIENT_ID: string; GOOGLE_CLIENT_SECRET: string;
+  MICROSOFT_CLIENT_ID: string; MICROSOFT_CLIENT_SECRET: string; MICROSOFT_TENANT: string;
+  DEEPSEEK_API_KEY: string; DEEPSEEK_MODEL: string;
+  DAILY_MODEL_REQUEST_LIMIT: string; MAX_RUN_SECONDS: string;
+  MAX_FILE_BYTES: string; MAX_STORAGE_BYTES: string;
+}
+export interface Principal { userId: string; email: string; name: string; organisationId: string | null; sessionHash: string; }
+export type Role = 'owner' | 'admin' | 'member';
+export type Provider = 'google' | 'microsoft';
+export interface WorkspaceRecord { id: string; organisation_id: string; user_id: string; deleted_at: number | null; }
+export interface ConnectionRecord {
+  id: string; organisation_id: string; user_id: string; provider: Provider; subject: string;
+  email: string; scopes: string; status: 'connected' | 'needs_auth' | 'disconnected'; generation: number;
+}
+export interface Grant {
+  accessToken: string; refreshToken: string; expiresAt: number; scopes: string[];
+  provider: Provider; connectionId: string; generation: number;
+}
+export type AppBindings = { Bindings: Env; Variables: { principal: Principal } };

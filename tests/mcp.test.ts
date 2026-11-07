@@ -1,0 +1,49 @@
+import { describe, it, expect, vi } from 'vitest';
+import { handleMcp } from '../apps/gateway/src/mcp.js';
+import { availableTools, officeTools, toolInput } from '../apps/gateway/src/office-tools.js';
+import { requestedScopes } from '../apps/gateway/src/providers.js';
+import { environment } from './helpers.js';
+import { now, seal } from '../apps/gateway/src/security.js';
+import type { WorkspaceRecord } from '../apps/gateway/src/types.js';
+const workspace = { id:'a'.repeat(32),organisation_id:'org-a',user_id:'alice',created_at:now(),deleted_at:null } as WorkspaceRecord;
+function call(method: string, params?: unknown) { return new Request('http://office.internal/mcp/google',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}); }
+async function fixture(provider = 'google', scopes = ['https://www.googleapis.com/auth/gmail.readonly']) {
+  const f = await environment(); f.db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('connection-a','org-a','alice',provider,'subject','office@example.com',JSON.stringify(scopes),'connected',1,now(),now()); return f;
+}
+describe('curated read-only office tools', () => {
+  it('requests read permissions only for both providers', async () => {
+    const {env} = await environment(); for(const provider of ['google','microsoft'] as const) { const scopes = requestedScopes(env,provider,['mail','calendar','files','sharepoint']); expect(scopes.join(' ')).not.toMatch(/ReadWrite|\.Send|compose|modify|\.write/); }
+  });
+  it('publishes only tools covered by the actual grant', () => { expect(availableTools('microsoft',['Mail.Read']).map(t=>t.name)).toEqual(['search_mail','read_mail']); expect(availableTools('google',[])).toEqual([]); });
+  it('refuses arbitrary URLs, methods and unknown fields', () => { const spec = officeTools.find(t => t.provider==='google' && t.name==='read_mail')!; expect(()=>toolInput(spec,{id:'123',url:'https://evil.test',method:'DELETE'})).toThrow(); expect(()=>toolInput(spec,{id:'../evil'})).toThrow(); });
+  it('bounds sheet reads and calendar ranges', () => {
+    const sheet=officeTools.find(t=>t.name==='read_sheet')!; expect(()=>toolInput(sheet,{id:'sheet',range:'A1:ZZ99999'})).toThrow('10,000'); expect(toolInput(sheet,{id:'sheet',range:'A1:J1000'})).toBeDefined();
+    const calendar=officeTools.find(t=>t.name==='list_events')!; expect(()=>toolInput(calendar,{start:'2025-01-01T00:00:00Z',end:'2027-01-01T00:00:00Z'})).toThrow();
+  });
+  it('performs a fixed GET with the vault token, then returns provenance', async () => {
+    const {env,grants}=await fixture(); const fetch=vi.fn(async(_url: RequestInfo | URL, _init?: RequestInit)=>Response.json({messages:[{id:'m1'}]})); vi.stubGlobal('fetch',fetch);
+    const response=await handleMcp(call('tools/call',{name:'search_mail',arguments:{query:'invoice'}}),env,workspace,'google'); const result=await response.json() as any;
+    expect(result.result.structuredContent).toMatchObject({source:'google',readOnly:true}); expect(fetch.mock.calls[0]?.[0]).toContain('https://gmail.googleapis.com/gmail/v1/users/me/messages?');
+    expect(fetch.mock.calls[0]?.[1]).toMatchObject({headers:{Authorization:'Bearer test-provider-token'},redirect:'manual'}); expect(grants.access).toHaveBeenCalledWith('connection-a',1);
+  });
+  it('refuses write tools without fetching', async () => {
+    const {env}=await fixture(); const fetch=vi.fn(); vi.stubGlobal('fetch',fetch); const response=await handleMcp(call('tools/call',{name:'send_mail',arguments:{}}),env,workspace,'google'); expect((await response.json() as any).result.isError).toBe(true); expect(fetch).not.toHaveBeenCalled();
+  });
+  it('isolates tools from another tenant grant', async () => { const {env}=await fixture(); const response=await handleMcp(call('tools/list'),env,{...workspace,organisation_id:'org-b'},'google'); expect((await response.json() as any).result.tools).toEqual([]); });
+  it('does not return data fetched during disconnect', async () => {
+    const {env,db}=await fixture(); vi.stubGlobal('fetch',vi.fn(async()=>{db.raw.exec("UPDATE connections SET status='disconnected',generation=2");return Response.json({secret:'message'});}));
+    const response=await handleMcp(call('tools/call',{name:'read_mail',arguments:{id:'message'}}),env,workspace,'google'); const body=await response.text(); expect(body).toContain('disconnected'); expect(body).not.toContain('secret');
+  });
+  it('binds pagination to the connection, tool and fixed provider origin', async () => {
+    const {env}=await fixture(); const cursor=await seal({tool:'search_mail',url:'https://evil.test/gmail/v1/users/me/messages'},'cursor:connection-a:1',env.TOKEN_ENCRYPTION_KEYS);
+    const fetch=vi.fn();vi.stubGlobal('fetch',fetch); const response=await handleMcp(call('tools/call',{name:'search_mail',arguments:{query:'x',cursor}}),env,workspace,'google');expect((await response.json() as any).result.isError).toBe(true);expect(fetch).not.toHaveBeenCalled();
+  });
+  it('drops the Graph bearer on permitted download redirects', async () => {
+    const {env}=await fixture('microsoft',['Files.Read']);const fetch=vi.fn().mockResolvedValueOnce(new Response(null,{status:302,headers:{location:'https://tenant.sharepoint.com/download?test=1'}})).mockResolvedValueOnce(new Response('file'));vi.stubGlobal('fetch',fetch);
+    const response=await handleMcp(call('tools/call',{name:'download_file',arguments:{id:'abc',filename:'report.docx'}}),env,workspace,'microsoft');expect((await response.json() as any).result.isError).not.toBe(true);expect(fetch.mock.calls[1]?.[1]).not.toHaveProperty('headers');
+  });
+  it('rejects a download redirect to a foreign host', async () => {
+    const {env}=await fixture('microsoft',['Files.Read']);const fetch=vi.fn(async()=>new Response(null,{status:302,headers:{location:'https://evil.test/file'}}));vi.stubGlobal('fetch',fetch);
+    const response=await handleMcp(call('tools/call',{name:'download_file',arguments:{id:'abc',filename:'report.docx'}}),env,workspace,'microsoft');expect((await response.json() as any).result.isError).toBe(true);expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});

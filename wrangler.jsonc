@@ -1,0 +1,86 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "dsh-office-local",
+  "main": "apps/gateway/src/index.ts",
+  "compatibility_date": "2026-11-06",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./apps/gateway/public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "invocation_logs": false
+    }
+  },
+  "vars": {
+    "ENVIRONMENT": "local",
+    "APP_ORIGIN": "http://localhost:8787",
+    "WORKSPACE_DOMAIN": "localhost",
+    "GOOGLE_CLIENT_ID": "",
+    "MICROSOFT_CLIENT_ID": "",
+    "MICROSOFT_TENANT": "organizations",
+    "DEEPSEEK_MODEL": "deepseek-flash",
+    "DAILY_MODEL_REQUEST_LIMIT": "100",
+    "MAX_RUN_SECONDS": "900",
+    "MAX_FILE_BYTES": "52428800",
+    "MAX_STORAGE_BYTES": "1073741824",
+    "AUTH0_DOMAIN": "",
+    "AUTH0_CLIENT_ID": ""
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dsh-office",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "dsh-office-local"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "WORKSPACES",
+        "class_name": "Workspace"
+      },
+      {
+        "name": "GRANTS",
+        "class_name": "GrantVault"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "Workspace",
+        "GrantVault"
+      ]
+    }
+  ],
+  "containers": [
+    {
+      "class_name": "Workspace",
+      "image": "./runtime/Dockerfile",
+      "image_build_context": ".",
+      "max_instances": 10,
+      "instance_type": "standard-1"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "17 * * * *"
+    ]
+  }
+}

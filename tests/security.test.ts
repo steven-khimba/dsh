@@ -1,0 +1,31 @@
+import { describe, it, expect } from 'vitest';
+import { seal, unseal, requireSameOrigin, boundedBody, safeFilename } from '../apps/gateway/src/security.js';
+import { consumeModelRequest, privateWorkspace } from '../apps/gateway/src/db.js';
+import { environment } from './helpers.js';
+describe('security boundaries', () => {
+  it('binds encrypted grants to their connection and rejects tampering', async () => {
+    const keys = JSON.stringify({ v1: Buffer.alloc(32, 4).toString('base64url') }); const value = await seal({ token: 'private' }, 'connection-a', keys);
+    expect(value).not.toContain('private'); expect(await unseal(value, 'connection-a', keys)).toEqual({ token: 'private' });
+    await expect(unseal(value, 'connection-b', keys)).rejects.toThrow(); await expect(unseal(value.slice(0,-5)+'xxxxx', 'connection-a', keys)).rejects.toThrow();
+  });
+  it('supports decryption with a previous key after rotation', async () => {
+    const old = Buffer.alloc(32, 2).toString('base64url'); const current = Buffer.alloc(32, 3).toString('base64url');
+    const value = await seal({ token: 'x' }, 'a', JSON.stringify({ old }));
+    expect(await unseal(value,'a',JSON.stringify({ current, old }))).toEqual({ token:'x' });
+  });
+  it('requires exact request origin for mutations', () => {
+    expect(() => requireSameOrigin(new Request('https://office.test', { headers: { origin:'https://evil.test' } }), 'https://office.test')).toThrow();
+    expect(() => requireSameOrigin(new Request('https://office.test'), 'https://office.test')).toThrow();
+    expect(() => requireSameOrigin(new Request('https://office.test', { headers: { origin:'https://office.test' } }), 'https://office.test')).not.toThrow();
+  });
+  it('enforces the actual body size even without content-length', async () => { await expect(boundedBody(new Response('123456'), 5)).rejects.toThrow(); });
+  it.each(['../file', '/absolute', 'x\\file', '..', 'x\nfile'])('rejects unsafe upload name %s', name => { expect(() => safeFilename(name)).toThrow(); });
+  it('atomically caps model requests per organisation and keeps tenants independent', async () => {
+    const { env } = await environment(); expect(await consumeModelRequest(env,'org-a')).toBe(true); expect(await consumeModelRequest(env,'org-a')).toBe(true); expect(await consumeModelRequest(env,'org-a')).toBe(false); expect(await consumeModelRequest(env,'org-b')).toBe(true);
+  });
+  it('creates a fresh workspace after customer deletion', async () => {
+    const { env, db } = await environment(); const principal = { userId:'alice', organisationId:'org-a', email:'alice@example.com', name:'Alice',sessionHash:'' };
+    const first = await privateWorkspace(env,principal); db.raw.prepare('UPDATE workspaces SET deleted_at=1 WHERE id=?').run(first.id);
+    const second = await privateWorkspace(env,principal); expect(first.id).not.toBe(second.id);
+  });
+});
