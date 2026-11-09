@@ -3,43 +3,197 @@ import '@deepseek-ai/dsh-agent';
 import '@deepseek-ai/dsh-tools';
 import '@deepseek-ai/dsh-host-webserver';
 import '@deepseek-ai/dsh-workspace';
+import type { JobView } from '@deepseek-ai/dsh-jobs';
 import { RemotePersistence } from './persistence.js';
 import { DurableAttachments } from './attachments.js';
 import { installStorage } from './storage.js';
 import { hydrateFiles, syncFiles } from './files.js';
 import { rpc } from './client.js';
+import { ReadOnlySettingsController } from './read-only-settings.js';
+import { renderAccountFooter } from './account-footer.js';
+import * as nativeDeliverables from '@deepseek-ai/dsh-client-ui-deliverables';
+import { SessionRecoveryGuard } from './session-recovery.js';
+import { shouldEndRunLease } from './lifecycle.js';
 export const name = 'hosted-office';
 export const inject = ['storage'];
+const SHUTDOWN_TIMEOUT_MS = 50_000;
+const JOB_STOP_TIMEOUT_MS = 15_000;
+function withinDeadline<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  return new Promise<T>((resolve, reject) => {
+    const aborted = () => reject(signal.reason);
+    signal.addEventListener('abort', aborted, { once: true });
+    work.then(
+      value => { signal.removeEventListener('abort', aborted); resolve(value); },
+      error => { signal.removeEventListener('abort', aborted); reject(error); },
+    );
+  });
+}
 export async function apply(ctx: Context) {
   await hydrateFiles();
   installStorage(ctx);
-  ctx.plugin(RemotePersistence);
-  ctx.plugin(DurableAttachments, { dshHome: process.env.DSH_HOME, maxMessageImageBytes: 52428800 });
-  ctx.inject(['workspaceRegistry'], async ctx => {
+  await ctx.plugin(ReadOnlySettingsController);
+  // The native row is disabled so its client can be wrapped. Preserve its
+  // authenticated server routes through a node-only plugin registration.
+  await ctx.plugin({ name: 'office-deliverable-routes', inject: nativeDeliverables.inject, apply: nativeDeliverables.apply });
+  await ctx.plugin(SessionRecoveryGuard);
+  await ctx.plugin(RemotePersistence);
+  await ctx.plugin(DurableAttachments, { dshHome: process.env.DSH_HOME, maxMessageImageBytes: 52428800 });
+  await ctx.inject(['workspaceRegistry'], async ctx => {
     if (!ctx.workspaceRegistry.list().length) await ctx.workspaceRegistry.create(process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace', 'My workspace');
   });
-  ctx.inject(['sessionPersistence', 'webServer', 'agents', 'tools'], ctx => {
+  await ctx.inject(['sessionPersistence', 'webServer', 'agents', 'tools', 'jobs'], ctx => {
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const runGenerations = new Map<string, number>();
+    const runOperations = new Map<string, Promise<void>>();
+    let runtimeOperations = new AbortController();
+    let quiescing = false;
+    const flushPersistence = (signal?: AbortSignal) => {
+      const persistence = ctx.sessionPersistence;
+      if (!(persistence instanceof RemotePersistence)) throw new Error('Hosted persistence service is unavailable.');
+      return persistence.flush({ signal });
+    };
+    const queueRunOperation = (sessionId: string, operation: (signal: AbortSignal) => Promise<void>) => {
+      const signal = runtimeOperations.signal;
+      const current = (runOperations.get(sessionId) ?? Promise.resolve()).catch(() => {}).then(() => operation(signal));
+      runOperations.set(sessionId, current);
+      void current.finally(() => { if (runOperations.get(sessionId) === current) runOperations.delete(sessionId); }).catch(() => {});
+      return current;
+    };
     ctx.on('agent/pre-step', async ({ agent }, next) => {
-      await rpc('/run/start', { sessionId: agent.session.id });
-      if (!timers.has(agent.session.id)) timers.set(agent.session.id, setTimeout(() => agent.cancel({ kind: 'hook', reason: 'The 15 minute task limit was reached.' }), 15 * 60 * 1000));
-      await hydrateFiles(); await syncFiles();
+      // A settled background job can wake its owner. Once stop begins, reject
+      // those wakes before another model step can launch more detached work.
+      if (quiescing) return { kind: 'reject' };
+      runGenerations.set(agent.session.id, (runGenerations.get(agent.session.id) ?? 0) + 1);
+      await queueRunOperation(agent.session.id, signal => rpc('/run/start', { sessionId: agent.session.id }, signal));
+      if (!timers.has(agent.session.id)) timers.set(agent.session.id, setTimeout(() => {
+        agent.cancel({ kind: 'hook', reason: 'The 15 minute task limit was reached.' });
+        for (const job of liveJobs()) {
+          if (job.owner !== agent.id || job.status !== 'running') continue;
+          try { ctx.jobs.kill(job.id, job.owner, 'The 15 minute task limit was reached.'); }
+          catch { ctx.logger.warn(`Could not stop expired background job ${job.id}.`); }
+        }
+      }, 15 * 60 * 1000));
+      await hydrateFiles(runtimeOperations.signal); await syncFiles(runtimeOperations.signal);
       return next();
     });
-    ctx.on('tools/execute', async (_execution, next) => { await hydrateFiles(); const result = await next(); await syncFiles(); return result; });
+    ctx.on('tools/execute', async (_execution, next) => {
+      await hydrateFiles(runtimeOperations.signal);
+      try { return await next(); }
+      finally { await syncFiles(runtimeOperations.signal); }
+    });
     ctx.on('agent/status', ({ agent, status }) => {
       if (status !== 'idle') return;
-      clearTimeout(timers.get(agent.session.id)); timers.delete(agent.session.id);
-      void (async () => { await ctx.sessionPersistence.flush(); await syncFiles(); await rpc('/run/end', { sessionId: agent.session.id }); })()
-        .catch(() => ctx.logger.error('Office save is incomplete. Retry saving before leaving.'));
+      const generation = runGenerations.get(agent.session.id) ?? 0;
+      checkpointIdleRun(agent.session.id, generation);
     });
     ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/__office/flush', handler: async (_req, res) => {
-      try { await ctx.sessionPersistence.flush(); await syncFiles(); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); }
+      try { await flushPersistence(runtimeOperations.signal); await syncFiles(runtimeOperations.signal); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); }
       catch { res.writeHead(503); res.end('Save incomplete'); }
+    } }));
+    let stopping: Promise<void> | undefined;
+    const jobIsLive = (job: JobView) => job.status === 'running' || job.status === 'stopping';
+    const observedJobs = new Map<string, JobView>();
+    const refreshVisibleJobs = () => {
+      const include = (job: JobView) => observedJobs.set(job.id, job);
+      // Seed jobs that predate the subscription and refresh projections. The
+      // event stream remains authoritative for owners that unpublish while
+      // their asynchronous scope cleanup is still cancelling their jobs.
+      for (const job of ctx.jobs.list()) include(job);
+      for (const agent of ctx.agents.list()) {
+        for (const job of ctx.jobs.list(agent.session.id)) include(job);
+      }
+    };
+    refreshVisibleJobs();
+    const liveJobs = () => {
+      refreshVisibleJobs();
+      return [...observedJobs.values()].filter(jobIsLive);
+    };
+    const checkpointIdleRun = (sessionId: string, generation: number) => {
+      const owner = ctx.agents.list().find(agent => agent.id === sessionId);
+      if (owner?.status === 'running') return;
+      void queueRunOperation(sessionId, async signal => {
+        await flushPersistence(signal); await syncFiles(signal);
+        const current = ctx.agents.list().find(agent => agent.id === sessionId);
+        if (shouldEndRunLease(current?.status ?? 'idle', generation, runGenerations.get(sessionId) ?? 0, liveJobs(), sessionId)) {
+          clearTimeout(timers.get(sessionId)); timers.delete(sessionId);
+          await rpc('/run/end', { sessionId }, signal);
+        }
+      }).catch(() => ctx.logger.error('Office save is incomplete. Retry saving before leaving.'));
+    };
+    ctx.jobs.events.subscribe({ owners: 'all' }, event => {
+      if (event.type === 'output') return;
+      if (event.type === 'removed') observedJobs.delete(event.job.id);
+      else observedJobs.set(event.job.id, event.job);
+      if (event.type === 'settled' && event.job.owner) {
+        checkpointIdleRun(event.job.owner, runGenerations.get(event.job.owner) ?? 0);
+      }
+    });
+    const waitForJobsToStop = async (deadline: number, signal: AbortSignal) => {
+      const jobs = liveJobs();
+      for (const job of jobs) {
+        if (job.status === 'running') ctx.jobs.kill(job.id, job.owner, 'workspace stopping');
+      }
+      if (!jobs.length) return;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('Background work did not stop before the save deadline.');
+      await Promise.all(jobs.map(job => ctx.jobs.wait(job.id, remaining, job.owner, signal)));
+      if (liveJobs().length && Date.now() >= deadline) {
+        throw new Error('Background work did not stop before the save deadline.');
+      }
+    };
+    const quiesceAndSave = () => {
+      if (stopping) return stopping;
+      let safeToResume = false;
+      stopping = (async () => {
+        quiescing = true;
+        runtimeOperations.abort(new Error('Workspace is stopping.'));
+        const signal = AbortSignal.timeout(SHUTDOWN_TIMEOUT_MS);
+        const jobDeadline = Date.now() + JOB_STOP_TIMEOUT_MS;
+        // Cancelling is synchronous, while whenIdle follows the entire driver,
+        // including tool finally hooks and any replacement work already admitted.
+        // Repeat the snapshot because job settlement can wake an owner and an
+        // agent can be published while the first group is converging. The bridge
+        // blocks new browser traffic first, and the pre-step gate above prevents
+        // a completion wake from launching another detached job.
+        while (true) {
+          const agents = ctx.agents.list();
+          for (const agent of agents) if (agent.status === 'running') agent.cancel({ kind: 'user' });
+          await withinDeadline(Promise.all(agents.map(agent => agent.whenIdle())), signal);
+          await waitForJobsToStop(jobDeadline, signal);
+          // Let registry settlement listeners publish any completion wake before
+          // deciding that both registries have converged.
+          await new Promise<void>(resolve => { setImmediate(resolve); });
+          signal.throwIfAborted();
+          if (!ctx.agents.list().some(agent => agent.status === 'running') && !liveJobs().length) break;
+        }
+        await withinDeadline(Promise.allSettled([...runOperations.values()]), signal);
+        safeToResume = true;
+        await flushPersistence(signal);
+        await syncFiles(signal);
+      })().catch(error => {
+        if (safeToResume) {
+          runtimeOperations = new AbortController();
+          quiescing = false;
+        }
+        stopping = undefined;
+        throw error;
+      });
+      return stopping;
+    };
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/__office/stop', handler: async (_req, res) => {
+      try {
+        await quiesceAndSave();
+        const remainingJobs = liveJobs().length;
+        if (remainingJobs) throw new Error('Background work started after the final save.');
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, liveJobs: remainingJobs }));
+      }
+      catch { res.writeHead(quiescing ? 504 : 503); res.end('Save incomplete'); }
     } }));
     const accountURL = new URL(process.env.OFFICE_ACCOUNT_URL ?? 'http://localhost:8787');
     const href = accountURL.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
-    ctx.effect(() => ctx.webServer.tapIndex(html => html.replace('</body>', `<a href="${href}" style="position:fixed;bottom:12px;right:18px;z-index:1000;padding:6px 10px;background:#fff;color:#555;border:1px solid #ddd;border-radius:6px;font:12px system-ui;text-decoration:none" aria-label="Return to DSH Office account and downloads">Account &amp; downloads ↗</a></body>`)));
-    ctx.effect(() => () => { for (const timer of timers.values()) clearTimeout(timer); });
+    ctx.effect(() => ctx.webServer.tapIndex(html => renderAccountFooter(html, href)));
+    ctx.effect(() => () => { for (const timer of timers.values()) clearTimeout(timer); runGenerations.clear(); runOperations.clear(); observedJobs.clear(); });
   });
 }

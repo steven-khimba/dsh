@@ -13,3 +13,6 @@ deployment.*.json
 dist
 docs
 tests
+
+**/__pycache__
+**/*.pyc

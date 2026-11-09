@@ -7,6 +7,7 @@ import { now, seal } from '../apps/gateway/src/security.js';
 import type { WorkspaceRecord } from '../apps/gateway/src/types.js';
 const workspace = { id:'a'.repeat(32),organisation_id:'org-a',user_id:'alice',created_at:now(),deleted_at:null } as WorkspaceRecord;
 function call(method: string, params?: unknown) { return new Request('http://office.internal/mcp/google',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}); }
+const authorised = async () => true;
 async function fixture(provider = 'google', scopes = ['https://www.googleapis.com/auth/gmail.readonly']) {
   const f = await environment(); f.db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('connection-a','org-a','alice',provider,'subject','office@example.com',JSON.stringify(scopes),'connected',1,now(),now()); return f;
 }
@@ -22,28 +23,34 @@ describe('curated read-only office tools', () => {
   });
   it('performs a fixed GET with the vault token, then returns provenance', async () => {
     const {env,grants}=await fixture(); const fetch=vi.fn(async(_url: RequestInfo | URL, _init?: RequestInit)=>Response.json({messages:[{id:'m1'}]})); vi.stubGlobal('fetch',fetch);
-    const response=await handleMcp(call('tools/call',{name:'search_mail',arguments:{query:'invoice'}}),env,workspace,'google'); const result=await response.json() as any;
+    const response=await handleMcp(call('tools/call',{name:'search_mail',arguments:{query:'invoice'}}),env,workspace,'google',undefined,authorised); const result=await response.json() as any;
     expect(result.result.structuredContent).toMatchObject({source:'google',readOnly:true}); expect(fetch.mock.calls[0]?.[0]).toContain('https://gmail.googleapis.com/gmail/v1/users/me/messages?');
     expect(fetch.mock.calls[0]?.[1]).toMatchObject({headers:{Authorization:'Bearer test-provider-token'},redirect:'manual'}); expect(grants.access).toHaveBeenCalledWith('connection-a',1);
   });
   it('refuses write tools without fetching', async () => {
-    const {env}=await fixture(); const fetch=vi.fn(); vi.stubGlobal('fetch',fetch); const response=await handleMcp(call('tools/call',{name:'send_mail',arguments:{}}),env,workspace,'google'); expect((await response.json() as any).result.isError).toBe(true); expect(fetch).not.toHaveBeenCalled();
+    const {env}=await fixture(); const fetch=vi.fn(); vi.stubGlobal('fetch',fetch); const response=await handleMcp(call('tools/call',{name:'send_mail',arguments:{}}),env,workspace,'google',undefined,authorised); expect((await response.json() as any).result.isError).toBe(true); expect(fetch).not.toHaveBeenCalled();
   });
-  it('isolates tools from another tenant grant', async () => { const {env}=await fixture(); const response=await handleMcp(call('tools/list'),env,{...workspace,organisation_id:'org-b'},'google'); expect((await response.json() as any).result.tools).toEqual([]); });
+  it('isolates tools from another tenant grant', async () => { const {env}=await fixture(); const response=await handleMcp(call('tools/list'),env,{...workspace,organisation_id:'org-b'},'google',undefined,authorised); expect((await response.json() as any).result.tools).toEqual([]); });
   it('does not return data fetched during disconnect', async () => {
     const {env,db}=await fixture(); vi.stubGlobal('fetch',vi.fn(async()=>{db.raw.exec("UPDATE connections SET status='disconnected',generation=2");return Response.json({secret:'message'});}));
-    const response=await handleMcp(call('tools/call',{name:'read_mail',arguments:{id:'message'}}),env,workspace,'google'); const body=await response.text(); expect(body).toContain('disconnected'); expect(body).not.toContain('secret');
+    const response=await handleMcp(call('tools/call',{name:'read_mail',arguments:{id:'message'}}),env,workspace,'google',undefined,authorised); const body=await response.text(); expect(body).toContain('disconnected'); expect(body).not.toContain('secret');
+  });
+  it('does not return data fetched after workspace membership or epoch authority is revoked', async () => {
+    const {env}=await fixture(); let authorised=true;
+    vi.stubGlobal('fetch',vi.fn(async()=>{authorised=false;return Response.json({secret:'message'});}));
+    const response=await handleMcp(call('tools/call',{name:'read_mail',arguments:{id:'message'}}),env,workspace,'google','current',async()=>authorised);
+    const body=await response.text(); expect(body).toContain('Workspace access was revoked'); expect(body).not.toContain('secret');
   });
   it('binds pagination to the connection, tool and fixed provider origin', async () => {
     const {env}=await fixture(); const cursor=await seal({tool:'search_mail',url:'https://evil.test/gmail/v1/users/me/messages'},'cursor:connection-a:1',env.TOKEN_ENCRYPTION_KEYS);
-    const fetch=vi.fn();vi.stubGlobal('fetch',fetch); const response=await handleMcp(call('tools/call',{name:'search_mail',arguments:{query:'x',cursor}}),env,workspace,'google');expect((await response.json() as any).result.isError).toBe(true);expect(fetch).not.toHaveBeenCalled();
+    const fetch=vi.fn();vi.stubGlobal('fetch',fetch); const response=await handleMcp(call('tools/call',{name:'search_mail',arguments:{query:'x',cursor}}),env,workspace,'google',undefined,authorised);expect((await response.json() as any).result.isError).toBe(true);expect(fetch).not.toHaveBeenCalled();
   });
   it('drops the Graph bearer on permitted download redirects', async () => {
     const {env}=await fixture('microsoft',['Files.Read']);const fetch=vi.fn().mockResolvedValueOnce(new Response(null,{status:302,headers:{location:'https://tenant.sharepoint.com/download?test=1'}})).mockResolvedValueOnce(new Response('file'));vi.stubGlobal('fetch',fetch);
-    const response=await handleMcp(call('tools/call',{name:'download_file',arguments:{id:'abc',filename:'report.docx'}}),env,workspace,'microsoft');expect((await response.json() as any).result.isError).not.toBe(true);expect(fetch.mock.calls[1]?.[1]).not.toHaveProperty('headers');
+    const response=await handleMcp(call('tools/call',{name:'download_file',arguments:{id:'abc',filename:'report.docx'}}),env,workspace,'microsoft',undefined,authorised);expect((await response.json() as any).result.isError).not.toBe(true);expect(fetch.mock.calls[1]?.[1]).not.toHaveProperty('headers');
   });
   it('rejects a download redirect to a foreign host', async () => {
     const {env}=await fixture('microsoft',['Files.Read']);const fetch=vi.fn(async()=>new Response(null,{status:302,headers:{location:'https://evil.test/file'}}));vi.stubGlobal('fetch',fetch);
-    const response=await handleMcp(call('tools/call',{name:'download_file',arguments:{id:'abc',filename:'report.docx'}}),env,workspace,'microsoft');expect((await response.json() as any).result.isError).toBe(true);expect(fetch).toHaveBeenCalledTimes(1);
+    const response=await handleMcp(call('tools/call',{name:'download_file',arguments:{id:'abc',filename:'report.docx'}}),env,workspace,'microsoft',undefined,authorised);expect((await response.json() as any).result.isError).toBe(true);expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

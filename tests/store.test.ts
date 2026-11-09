@@ -37,12 +37,12 @@ describe('ordered durable sessions', () => {
     expect(store.loadUnit('session_projcache').tables.sessions).toEqual({});
     expect(store.session('b')).not.toBeNull();
   });
-  it('limits KV writes to declared tables and rejects incompatible versions', () => {
+  it('limits KV writes to declared tables and requires the current version', () => {
     const store = new WorkspaceStore(database().storage as any); store.openUnit({ name: 'workspaces', version: 1, tables: ['items'], hasGlobal: false });
     store.mutateUnit('workspaces', { op: 'put', table: 'items', key: '__proto__', value: { safe: true } });
     expect(store.loadUnit('workspaces').tables.items?.__proto__).toEqual({ safe: true });
     expect(() => store.mutateUnit('workspaces', { op: 'put', table: 'other', key: 'x', value: 1 })).toThrow();
     expect(() => store.mutateUnit('workspaces', { op: 'global', value: 1 })).toThrow();
-    expect(() => store.openUnit({ name: 'workspaces', version: 2, tables: ['items'], hasGlobal: false })).toThrow('version');
+    expect(() => store.openUnit({ name: 'workspaces', version: 2, tables: ['items'], hasGlobal: false, compatibleVersions: [1] })).toThrow('version');
   });
 });

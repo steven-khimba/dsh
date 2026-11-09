@@ -15,7 +15,7 @@ await rpc('session/prompt',request);
 assert.ok((await history()).some(e=>JSON.stringify(e).includes(request.requestId)),'Prompt acknowledgement preceded durable input');
 await rpc('session/prompt',request); // Exact input retries must not create a second user turn.
 const deadline=Date.now()+30000;let events;
-while(Date.now()<deadline){events=await history();if(events.filter(e=>e.type==='turn/end').length>completedBefore)break;await new Promise(r=>setTimeout(r,100));}
+while(Date.now()<deadline){events=await history();if(events.filter(e=>e.type==='turn/end').length>completedBefore)break;await new Promise(r=>{setTimeout(r,100);});}
 assert.equal(events.filter(e=>e.type==='turn/end').length,completedBefore+1);
 assert.ok(events.every((e,i)=>e.seq===i),'Non-contiguous event log');
 assert.ok(events.some(e=>JSON.stringify(e).includes('The local integration test completed successfully.')));

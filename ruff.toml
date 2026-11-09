@@ -1,0 +1,41 @@
+target-version = "py311"
+required-version = "==0.17.4"
+line-length = 120
+src = ["runtime"]
+extend-exclude = [
+  ".data",
+  ".playwright-cli",
+  ".wrangler",
+  "dist",
+  "node_modules",
+  "output",
+  "tmp",
+]
+
+[lint]
+select = [
+  "B",   # flake8-bugbear
+  "E4",  # pycodestyle imports
+  "E711", # pycodestyle comparisons
+  "E712",
+  "E713",
+  "E714",
+  "E721", # pycodestyle type comparisons
+  "E722", # pycodestyle bare except
+  "E731", # pycodestyle lambda assignment
+  "E741", # pycodestyle ambiguous names
+  "E742",
+  "E743",
+  "E9",  # pycodestyle runtime errors
+  "F",   # Pyflakes
+  "I",   # isort
+  "PGH004", # Require rule codes on noqa comments.
+  "RUF", # Ruff-specific correctness checks
+  "S",   # flake8-bandit
+  "SIM", # flake8-simplify
+  "UP",  # pyupgrade
+]
+
+[lint.per-file-ignores]
+"runtime/**/test_*.py" = ["S101"] # Assertions are expected in tests.
+"runtime/verify-office.py" = ["S101", "S603"] # Qualification assertions and fixed local CLI commands.

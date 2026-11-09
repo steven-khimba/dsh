@@ -4,7 +4,7 @@ export interface SqlExecutor { exec<T extends Record<string, SqlStorageValue> = 
 export interface SqlDatabase { sql: SqlExecutor; transactionSync<T>(callback: () => T): T; }
 const identifier = z.string().min(1).max(256);
 const event = z.object({ seq: z.number().int().nonnegative() }).passthrough();
-const descriptor = z.object({ name: z.string().regex(/^[a-z][a-z0-9_]*$/), version: z.number().int().nonnegative(), tables: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)), hasGlobal: z.boolean(), compatibleVersions: z.array(z.number().int().nonnegative()).optional() }).passthrough();
+const descriptor = z.object({ name: z.string().regex(/^[a-z][a-z0-9_]*$/), version: z.number().int().nonnegative(), tables: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)), hasGlobal: z.boolean() });
 
 /** The same ordered SQL store is exercised by tests and the Durable Object. */
 export class WorkspaceStore {
@@ -15,10 +15,7 @@ export class WorkspaceStore {
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_records (unit TEXT NOT NULL,table_name TEXT NOT NULL,record_key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(unit,table_name,record_key))');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_tombstones (kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id))');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_metadata_quota (id INTEGER PRIMARY KEY CHECK(id=1),bytes INTEGER NOT NULL)');
-    db.sql.exec(`INSERT OR IGNORE INTO office_metadata_quota SELECT 1,
-      (SELECT COALESCE(SUM(LENGTH(CAST(header AS BLOB))),0) FROM office_sessions) +
-      (SELECT COALESCE(SUM(LENGTH(CAST(event AS BLOB))),0) FROM office_events) +
-      (SELECT COALESCE(SUM(LENGTH(CAST(value AS BLOB))),0) FROM office_records)`);
+    db.sql.exec('INSERT OR IGNORE INTO office_metadata_quota VALUES(1,0)');
   }
   private reserveMetadata(delta: number) {
     if (!this.db.sql.exec('UPDATE office_metadata_quota SET bytes=MAX(0,bytes+?) WHERE id=1 AND bytes+?<=268435456 RETURNING id',delta,delta).toArray().length) throw new Error('Conversation storage limit reached. Delete old conversations to continue');
@@ -98,7 +95,7 @@ export class WorkspaceStore {
     const existing = this.db.sql.exec<{ descriptor: string }>('SELECT descriptor FROM office_units WHERE name=?', spec.name).toArray()[0];
     if (existing) {
       const current = descriptor.parse(JSON.parse(existing.descriptor));
-      if (current.version !== spec.version && !spec.compatibleVersions?.includes(current.version)) throw new Error('Storage version mismatch');
+      if (current.version !== spec.version) throw new Error('Storage version mismatch');
       this.db.sql.exec('UPDATE office_units SET descriptor=? WHERE name=?', JSON.stringify(spec), spec.name);
     } else this.db.sql.exec('INSERT INTO office_units VALUES(?,?)', spec.name, JSON.stringify(spec));
     return this.loadUnit(spec.name);

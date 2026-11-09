@@ -5,7 +5,19 @@ import type { Provider } from './types.js';
 const id = z.string().min(1).max(256).regex(/^[a-zA-Z0-9_!.=:@,-]+$/);
 const query = z.string().max(500);
 const page = { cursor: z.string().max(4096).optional(), limit: z.number().int().min(1).max(50).default(20) };
-export interface ToolSpec { name: string; description: string; provider: Provider; scope: string; schema: z.ZodObject; path: (a: Record<string, any>) => string; binary?: boolean; }
+interface ToolArguments {
+  id: string;
+  query: string;
+  limit: number;
+  cursor?: string;
+  start: string;
+  end: string;
+  range: string;
+  filename: string;
+  format: keyof typeof exportTypes;
+  siteId: string;
+}
+export interface ToolSpec { name: string; description: string; provider: Provider; scope: string; schema: z.ZodObject; path: (a: ToolArguments) => string; binary?: boolean; }
 const tool = (name: string, description: string, provider: Provider, scope: string, schema: z.ZodObject, path: ToolSpec['path'], binary = false): ToolSpec => ({ name, description, provider, scope, schema, path, binary });
 const qs = (path: string, values: Record<string, string | number | undefined>) => `${path}?${new URLSearchParams(Object.entries(values).filter(([, v]) => v !== undefined).map(([k,v]) => [k,String(v)]))}`;
 const g = 'https://www.googleapis.com/auth/';
@@ -31,8 +43,9 @@ export const officeTools: ToolSpec[] = [
 ];
 export const exportTypes = { docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', pdf: 'application/pdf' };
 export const availableTools = (provider: Provider, scopes: string[]) => officeTools.filter(t => t.provider === provider && hasScope(scopes, t.scope));
-export function toolInput(spec: ToolSpec, input: unknown): Record<string, any> {
-  const value = spec.schema.parse(input);
+export function toolInput(spec: ToolSpec, input: unknown): ToolArguments {
+  // Each tool schema supplies the corresponding subset of this closed argument catalogue.
+  const value = spec.schema.parse(input) as unknown as ToolArguments;
   if ('start' in value && 'end' in value && (Date.parse(value.end as string) <= Date.parse(value.start as string) || Date.parse(value.end as string) - Date.parse(value.start as string) > 366 * 86400000)) throw new Error('Choose a calendar range of at most one year');
   if ('range' in value) {
     const match = /\$?([A-Z]+)\$?([0-9]+):\$?([A-Z]+)\$?([0-9]+)$/.exec(String(value.range))!;

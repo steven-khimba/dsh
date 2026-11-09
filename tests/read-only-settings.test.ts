@@ -1,0 +1,36 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Context } from '@deepseek-ai/cordis';
+import { remoteMethods } from '@deepseek-ai/dsh-typert-protocol';
+import { parse } from 'yaml';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ReadOnlySettingsController } from '../packages/hosted-office/src/read-only-settings.js';
+import { prepareProfile } from '../runtime/profile.mjs';
+
+const temporary: string[] = [];
+afterEach(async () => Promise.all(temporary.splice(0).map(path => rm(path, { recursive: true, force: true }))));
+
+describe('hosted read-only settings', () => {
+  it('registers only settings.describe and returns a read-only empty snapshot', () => {
+    const controller = new ReadOnlySettingsController(new Context());
+    expect(controller.typertRemote).toMatchObject({ serviceKey: 'settingsController', namespace: 'settings' });
+    expect(remoteMethods(controller).map(({ method, exportName }) => exportName ?? method)).toEqual(['describe']);
+    expect(controller.describe()).toEqual({ writable: false, hasDocument: false, namespaces: [] });
+    for (const method of ['update', 'replace', 'mutate', 'openSettingsDocument', 'set', 'unset']) {
+      expect(method in controller).toBe(false);
+    }
+  });
+
+  it('enables only the client settings foundation while keeping mutation surfaces disabled', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-settings-profile-')); temporary.push(home);
+    const root = process.cwd();
+    const profile = await prepareProfile(home, root, 'http://office.internal');
+    const patch = parse(await readFile(join(profile, 'cordis.patch.yml'), 'utf8')) as Array<{ id?: string; disabled?: boolean }>;
+    const disabled = new Set(patch.filter(row => row.disabled).map(row => row.id));
+    expect(disabled.has('ui-settings')).toBe(false);
+    for (const id of ['settings', 'settings-controller', 'config-editor', 'ui-settings-general', 'ui-settings-models', 'ui-settings-plugins']) {
+      expect(disabled.has(id)).toBe(true);
+    }
+  });
+});

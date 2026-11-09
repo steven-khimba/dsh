@@ -1,0 +1,165 @@
+import { z } from 'zod';
+import { HTTPException } from 'hono/http-exception';
+import { estateAgentRequestForPrincipal } from './estate-agents.js';
+import { boundedBody } from './security.js';
+import type { Env, Principal, WorkspaceRecord } from './types.js';
+
+const identifier=z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/);
+const generation=z.object({revision:z.number().int().positive(),idempotencyKey:z.string().min(8).max(200)}).strict();
+const listQuery=z.object({q:z.string().trim().max(200).optional(),type:z.enum(['sale','letting']).optional(),status:z.enum(['draft','facts_confirmed','campaign_ready','approved','archived']).optional()}).strict();
+
+interface EstateDto {
+  [key:string]:unknown;
+  error?:string;
+  enabled?:boolean;
+  role?:unknown;
+  activeBrandId?:string|null;
+  id?:string;
+  type?:string;
+  targetId?:string;
+  status?:string;
+  attempts?:number;
+  properties?:EstateDto[];
+  property?:EstateDto;
+  assets?:EstateDto[];
+  campaigns?:EstateDto[];
+  campaign?:EstateDto;
+  files?:EstateDto[];
+  job?:EstateDto;
+}
+const actionUrl=(env:Env)=>`${env.APP_ORIGIN.replace(/\/$/u,'')}/#properties`;
+const principal=(workspace:WorkspaceRecord):Principal=>({userId:workspace.user_id,organisationId:workspace.organisation_id,email:'',name:'',sessionHash:''});
+const jsonResponse=(body:unknown,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store'}});
+
+async function routed(env:Env,workspace:WorkspaceRecord,path:string,init:RequestInit={}):Promise<{response:Response;body:EstateDto}>{
+  const response=await estateAgentRequestForPrincipal(new Request(`https://estate.internal${path}`,init),env,principal(workspace));
+  let body:EstateDto;
+  try{
+    // The internal route is the single untyped JSON boundary; consumers below use this narrow DTO.
+    body=(await response.json()) as unknown as EstateDto;
+  }catch{
+    body={};
+  }
+  return{response,body};
+}
+
+function errorResult(env:Env,response:Response,body:EstateDto):Response{
+  const message=typeof body.error==='string'?body.error:'The Estate Agents operation could not be completed.';
+  const code=message.includes('not enabled')?'estate_not_enabled':message.includes('Confirm the current property facts')?'property_facts_required':message.includes('activate the brand')?'active_brand_required':response.status===404?'not_found':'estate_request_failed';
+  return jsonResponse({error:message,code,actionUrl:actionUrl(env)},response.status===404&&code==='estate_not_enabled'?409:response.status);
+}
+
+async function status(env:Env,workspace:WorkspaceRecord):Promise<{response:Response;body:EstateDto}>{
+  return routed(env,workspace,'/status');
+}
+
+async function requireEnabled(env:Env,workspace:WorkspaceRecord):Promise<{body:EstateDto}|{blocked:Response}>{
+  const current=await status(env,workspace);
+  if(!current.response.ok)return{blocked:errorResult(env,current.response,current.body)};
+  if(!current.body.enabled)return{blocked:jsonResponse({error:'Estate Agents is not enabled for this agency. Enable it in Properties before creating a brochure.',code:'estate_not_enabled',actionUrl:actionUrl(env)},409)};
+  return{body:current.body};
+}
+
+const publicProperty=(property:EstateDto,includeFacts=false)=>({
+  id:property.id,address:property.address,marketingType:property.marketingType,price:property.price,priceQualifier:property.priceQualifier,
+  bedrooms:property.bedrooms,bathrooms:property.bathrooms,status:property.status,factsStatus:property.factsStatus,revision:property.revision,updatedAt:property.updatedAt,
+  ...(includeFacts?{facts:property.facts}:{}),
+});
+
+function publicFile(env:Env,campaignStatus:unknown,file:EstateDto){
+  const absolute=(value:unknown)=>typeof value==='string'&&value.startsWith('/api/estate-agents/')?`${env.APP_ORIGIN.replace(/\/$/u,'')}${value}`:undefined;
+  const previewUrl=absolute(file.previewUrl),downloadUrl=campaignStatus==='approved'?absolute(file.downloadUrl):undefined;
+  return{id:file.id,kind:file.kind,filename:file.filename,contentType:file.contentType,bytes:file.bytes,...(previewUrl?{previewUrl}:{}),...(downloadUrl?{downloadUrl}:{})};
+}
+
+const campaignSummary=(campaign:EstateDto)=>({id:campaign.id,version:campaign.version,revision:campaign.revision,status:campaign.status,propertyRevision:campaign.propertyRevision,brandVersionId:campaign.brandVersionId,createdAt:campaign.createdAt,updatedAt:campaign.updatedAt,approvedAt:campaign.approvedAt});
+
+function selectedCampaign(env:Env,campaign:EstateDto){return{
+  ...campaignSummary(campaign),content:campaign.content,issues:campaign.issues,
+  files:campaign.files?.map(file=>publicFile(env,campaign.status,file))??[],
+  actionUrl:actionUrl(env),approvalRequired:campaign.status!=='approved',
+};}
+
+async function propertyDetail(env:Env,workspace:WorkspaceRecord,propertyId:string):Promise<{response:Response;body:EstateDto}>{
+  return routed(env,workspace,`/properties/${encodeURIComponent(identifier.parse(propertyId))}`);
+}
+
+async function readiness(env:Env,workspace:WorkspaceRecord,propertyId:string,statusBody?:EstateDto):Promise<Response>{
+  let current=statusBody;
+  if(!current){const enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;current=enabled.body;}
+  const detail=await propertyDetail(env,workspace,propertyId);
+  if(!detail.response.ok)return errorResult(env,detail.response,detail.body);
+  const property=detail.body.property??{},blockers:string[]=[];
+  if(!current.activeBrandId)blockers.push('An agency owner or administrator must activate an approved brand specification.');
+  if(property.factsStatus!=='confirmed')blockers.push('Confirm the current property facts and resolve any contradictions.');
+  return jsonResponse({
+    property:publicProperty(property,true),
+    readiness:{ready:blockers.length===0,activeBrandId:current.activeBrandId??null,factsConfirmed:property.factsStatus==='confirmed',blockers,actionUrl:actionUrl(env)},
+    assets:detail.body.assets?.map(asset=>({id:asset.id,kind:asset.kind,filename:asset.filename,contentType:asset.contentType,bytes:asset.bytes}))??[],
+    campaigns:detail.body.campaigns?.map(campaignSummary)??[],
+  });
+}
+
+async function campaign(env:Env,workspace:WorkspaceRecord,campaignId:string):Promise<Response>{
+  const id=identifier.parse(campaignId),enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
+  const row=await env.DB.prepare('SELECT property_id FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(id,workspace.organisation_id).first<{property_id:string}>();
+  if(!row)return jsonResponse({error:'Campaign not found',code:'not_found',actionUrl:actionUrl(env)},404);
+  const detail=await propertyDetail(env,workspace,row.property_id);if(!detail.response.ok)return errorResult(env,detail.response,detail.body);
+  const found=detail.body.campaigns?.find(item=>item.id===id);if(!found)return jsonResponse({error:'Campaign not found',code:'not_found',actionUrl:actionUrl(env)},404);
+  return jsonResponse({campaign:selectedCampaign(env,found)});
+}
+
+async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspace:WorkspaceRecord):Promise<Response>{
+  const url=new URL(request.url),path=url.pathname,deepLink=actionUrl(env);
+  if(path==='/estate-agents/status'&&request.method==='GET'){
+    const current=await status(env,workspace);if(!current.response.ok)return errorResult(env,current.response,current.body);
+    return jsonResponse({enabled:Boolean(current.body.enabled),role:current.body.role,activeBrandId:current.body.activeBrandId??null,ready:Boolean(current.body.enabled&&current.body.activeBrandId),actionUrl:deepLink});
+  }
+  if(path==='/estate-agents/properties'&&request.method==='GET'){
+    const enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
+    const query=listQuery.parse(Object.fromEntries([...url.searchParams].filter(([key])=>['q','type','status'].includes(key))));
+    const params=new URLSearchParams();for(const[key,value]of Object.entries(query))if(value)params.set(key,value);
+    const result=await routed(env,workspace,`/properties${params.size?`?${params}`:''}`);if(!result.response.ok)return errorResult(env,result.response,result.body);
+    return jsonResponse({properties:(result.body.properties??[]).map(item=>publicProperty(item)),actionUrl:deepLink});
+  }
+  const propertyMatch=/^\/estate-agents\/properties\/([^/]+)(?:\/(readiness|campaigns))?$/.exec(path);
+  if(propertyMatch&&request.method==='GET'&&propertyMatch[2]!=='campaigns'){
+    const enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
+    return readiness(env,workspace,decodeURIComponent(propertyMatch[1]!),enabled.body);
+  }
+  if(propertyMatch&&propertyMatch[2]==='campaigns'&&request.method==='POST'){
+    const enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
+    const input=generation.parse(JSON.parse(new TextDecoder().decode(await boundedBody(request,16*1024))));
+    const id=identifier.parse(decodeURIComponent(propertyMatch[1]!));
+    const result=await routed(env,workspace,`/properties/${encodeURIComponent(id)}/campaigns`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});
+    if(!result.response.ok)return errorResult(env,result.response,result.body);
+    const generatedCampaign=result.body.campaign,job=result.body.job;
+    if(!generatedCampaign||!job)throw new Error('Estate campaign response was incomplete');
+    return jsonResponse({campaign:campaignSummary(generatedCampaign),job:{id:job.id,status:job.status},actionUrl:deepLink,approvalRequired:true},result.response.status);
+  }
+  const campaignMatch=/^\/estate-agents\/campaigns\/([^/]+)$/.exec(path);
+  if(campaignMatch&&request.method==='GET')return campaign(env,workspace,decodeURIComponent(campaignMatch[1]!));
+  const jobMatch=/^\/estate-agents\/jobs\/([^/]+)$/.exec(path);
+  if(jobMatch&&request.method==='GET'){
+    const enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
+    const id=identifier.parse(decodeURIComponent(jobMatch[1]!)),result=await routed(env,workspace,`/jobs/${encodeURIComponent(id)}`);if(!result.response.ok)return errorResult(env,result.response,result.body);
+    const job=result.body.job;if(!job||job.type!=='campaign_render'||typeof job.targetId!=='string')return jsonResponse({error:'Campaign job not found',code:'not_found',actionUrl:deepLink},404);
+    const base={id:job.id,status:job.status,attempts:job.attempts,error:job.error??null,campaignId:job.targetId};
+    if(job.status!=='succeeded')return jsonResponse({job:base,actionUrl:deepLink});
+    const campaignResponse=await campaign(env,workspace,job.targetId),campaignBody=(await campaignResponse.json()) as unknown as EstateDto;
+    if(!campaignResponse.ok)return jsonResponse({job:base,...campaignBody},campaignResponse.status);
+    return jsonResponse({job:base,campaign:campaignBody.campaign,actionUrl:deepLink});
+  }
+  return jsonResponse({error:'This Estate Agents operation is not available from a private workspace.',code:'operation_not_permitted',actionUrl:deepLink},403);
+}
+
+/** Minimal, authenticated Estate Agents surface available only through office.internal. */
+export async function handleEstateRuntimeRequest(request:Request,env:Env,workspace:WorkspaceRecord):Promise<Response>{
+  try{return await handleEstateRuntimeRequestUnsafe(request,env,workspace);}
+  catch(error){
+    if(error instanceof HTTPException)return jsonResponse({error:error.message,code:'invalid_request',actionUrl:actionUrl(env)},error.status);
+    if(error instanceof z.ZodError||error instanceof SyntaxError)return jsonResponse({error:'Invalid Estate Agents request.',code:'invalid_request',actionUrl:actionUrl(env)},400);
+    console.error(JSON.stringify({event:'estate_runtime_bridge_failed',category:error instanceof Error?error.name:'Unknown'}));
+    return jsonResponse({error:'The Estate Agents operation could not be completed.',code:'estate_request_failed',actionUrl:actionUrl(env)},500);
+  }
+}

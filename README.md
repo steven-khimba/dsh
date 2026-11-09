@@ -1,19 +1,24 @@
 # DSH Office
 
-An invited-customer office workspace built on DeepSeek Harness and Cloudflare. The native Harness chat, files, previews and conversation interface is retained. A small account application adds Khimba sign-in through the existing Auth0 tenant, organisation selection, invitations, office connections, durable downloads and deletion.
+An invited-customer office workspace built on DeepSeek Harness and Cloudflare. The native Harness chat, files, previews and conversation interface is retained. A small account application adds dedicated DSH sign-in through Auth0, organisation selection, invitations, office connections, durable downloads and deletion.
 
-Published at **https://dsh.khimba.ai** in setup-only mode. The account page is live; sign-in, connectors and private workspaces remain disabled until provider credentials and workspace wildcard DNS/TLS are configured. Real Auth0, Google, Microsoft and DeepSeek integrations have not been qualified. Complete the acceptance checks before inviting customers.
+The repository targets fresh installations. See [the operations guide](docs/OPERATIONS.md) for provisioning and [the validation record](docs/VALIDATION.md) for earlier hosted acceptance results.
 
 ## What is included
 
 - Pinned DeepSeek Harness `0.2.2-rc.1`, native web UI and a curated office preset.
 - Word, Excel and PowerPoint skills; PDF workflow; bundled Python libraries; LibreOffice conversion, recalculation and page rendering.
-- Direct Google/Microsoft OpenID Connect login with PKCE, verified signed ID tokens, opaque HTTP-only sessions, invitation-only membership and local organisation roles.
+- Auth0 OpenID Connect login with PKCE, verified signed ID tokens, opaque HTTP-only sessions, invitation-only membership and local organisation roles.
 - Separate read-only Google Workspace and Microsoft Graph connectors, exposed to the model as MCP tools. Office account consent is separate from app login.
+- Selectable direct DeepSeek or OpenRouter model proxy; upstream API keys remain in the Worker.
+- OpenRouter-hosted web search and page fetch, bounded per model request and requiring no separate search or fetch credentials. The workspace Container remains network locked.
+- Native Automation tasks for one-off and recurring work, created from the UI or through chat and retained in durable workspace storage. A due task wakes an idle workspace automatically.
 - One Cloudflare Container and SQLite Durable Object per person per organisation, with a separate browser hostname. Model and provider secrets remain in the Worker and grant vault.
 - Ordered, retry-safe session events and native workspace metadata in Durable Object storage. Files and native attachments persist in private R2. A runtime restores files before loading Harness and saves generated files at tool boundaries.
 - Default limits: 10 running containers, 100 model requests per organisation per UTC day, one active task per workspace, 15-minute task limit, five-minute idle shutdown, 50 MiB per file, 1 GiB saved files and 256 MiB conversation/metadata storage per workspace.
 - Account controls for downloading/deleting files, deleting conversations, deleting all workspace data, managing connections, creating invitation links and removing member access.
+- Office-focused Work, Files, Scheduled tasks, Connections and Settings navigation; recent-work Resume links, unsent starter drafts, and separate source files and generated deliverables.
+- Google-inspired and Microsoft-inspired UI themes for the account page and native workspace. Automatic appearance uses recognised Gmail/Googlemail or Microsoft email domains; other addresses retain DSH. Settings → Appearance saves a per-user override (or resets to Automatic), independent of connected services. Open workspaces refresh appearance on focus and while visible.
 
 There is no billing or public signup flow. No mail-send, calendar-write or connected-file-write tools are exposed. Arbitrary plugin installation is disabled in the curated profile.
 
@@ -25,7 +30,7 @@ There is no billing or public signup flow. No mail-send, calendar-write or conne
 | `apps/gateway/public` | Account and connection screens |
 | `packages/hosted-office` | Harness persistence, storage, file/attachment durability and task lifecycle plugin |
 | `runtime` | Pinned container image, native Harness bridge, preset and document verification |
-| `migrations` | D1 account and connection metadata |
+| `db/schema.sql` | Current schema for an empty D1 database |
 | `tests` | Isolation, consent scopes, grant races, durability, quotas and gateway checks |
 | `docs/OPERATIONS.md` | Provisioning, provider setup, deployment and acceptance procedure |
 
@@ -33,6 +38,9 @@ There is no billing or public signup flow. No mail-send, calendar-write or conne
 
 ```sh
 npm ci
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install --requirement requirements-lint.txt
 npm run check
 npm run db:local
 npm run dev
@@ -40,7 +48,15 @@ npm run dev
 
 Node 24.9+ is required. The project pins a local Node 24.13 binary; the runner scripts use it. Docker must be available for Cloudflare's local Container runtime. No provider credentials are bundled. Copy `.dev.vars.example` to `.dev.vars` and set public client IDs in local Wrangler configuration to exercise real login locally.
 
+Run `npm run db:local` once per fresh local D1 database.
+
+`npm run lint` runs ESLint and the pinned Ruff version. Lint failures block `npm run check`, CI and deployment. ESLint also fails on warnings. TypeScript checks include unhandled promises, async callbacks in synchronous APIs and explicit `any` in production. JavaScript uses browser or Node globals according to where it runs. Ruff checks Python imports, common bugs and security issues against the runtime's Python 3.11 target.
+
+Keep lint exceptions on the affected line, name the rule and explain why the code needs it. ESLint rejects broad or unused suppressions. The test fixture exception for explicit `any` applies only to test files.
+
 `npm run smoke` starts the **native Harness UI against a synthetic local persistence/MCP/model fixture**, at `http://localhost:8080`. It uses only `.data/smoke` and does not call provider APIs. This is useful for integration debugging; it bypasses the account gateway and must remain bound to loopback. Stop it with Ctrl-C.
+
+Open that address in a browser and submit a test message as well as running the API verifier. Server readiness and API responses do not establish that all browser plugins activated. The hosted profile supplies a read-only `settings.describe` bridge for the native UI foundations; settings mutation and credential-management controllers remain disabled.
 
 With that fixture running, `node_modules/node/bin/node scripts/verify-native.mjs` tests a real native session, mock streaming, durable input acknowledgement and input retry deduplication. Stop/restart `npm run smoke`, then run the verifier with `--resume` to check continuation of the same saved conversation. `OFFICE_SMOKE_DATA` selects a separate synthetic fixture directory when needed.
 
@@ -53,25 +69,30 @@ The second command creates synthetic DOCX/XLSX/PPTX files, reopens them, convert
 
 ## Deployment
 
-Follow [the operations guide](docs/OPERATIONS.md). Start with `deployment.example.json`, create the four secrets locally, provision D1/R2, then run:
+Follow [the operations guide](docs/OPERATIONS.md). Start with `deployment.example.json`, create the required secrets locally, provision D1/R2 and initialise the empty D1 database before deploying.
 
 ```sh
+npm run db:remote -- staging
 npm run preflight -- staging
 npm run deploy:staging
 ```
 
-Deployment stops when configuration or credentials are missing. It does not expose a partially authenticated customer workspace. The deployment command runs the checks, applies migrations, uploads secrets with the Worker/container deployment and checks the public health endpoint.
+Deployment checks configuration and credentials, runs the build and tests, uploads the Worker and container images, and verifies the public health endpoint.
 
-The explicit `setupOnly: true` publication mode requires the encryption key but permits missing provider credentials. It keeps all private and authentication routes closed and publishes only the account domain. Current production configuration is in the ignored `deployment.production.json`; fill provider credentials in the mode-0600 `.secrets.production.json`. See the operations guide before changing `setupOnly` to `false`.
+The explicit `setupOnly: true` publication mode requires the encryption key but permits missing provider credentials. It keeps all private and authentication routes closed; workspace routing can be enabled separately for DNS/TLS qualification. Current production configuration is in the ignored `deployment.production.json`; fill or remotely provision the required provider credentials. See the operations guide before changing `setupOnly` to `false`.
 
-## Current validation
+## Validation
 
-The local automated suite and Worker build pass. The native Harness API accepted a session and mock streamed response, then resumed the same conversation after a runtime restart with contiguous event history. The Linux/amd64 image passed the document conversion/recalculation/rendering qualification.
-
-These results establish local integration only. The browser visual review, real OAuth consent/revocation, real model streaming, Cloudflare outbound isolation, wildcard TLS, hosted idle shutdown and hosted restart/cancellation still require the staging checks in the operations guide.
+Run `npm run check`, `npm run test:session-recovery` and `npm run test:estate-runtime`. The estate runtime check also needs the Python libraries and fonts described in [the estate guide](docs/ESTATE-AGENTS.md). Follow the operations guide for authenticated acceptance on the target deployment.
 
 ## Upstream and licences
 
 Harness is an upstream preview release, pinned in `upstream.lock.json` and `package-lock.json`. It is not the tenant security boundary. Cloudflare hosting isolation and the Worker broker provide that boundary. Preserve the upstream MIT licence and dependency notices when distributing builds; LibreOffice Kit is MPL-2.0 and bundles additional notices.
 
 Primary references: [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), [Cloudflare Containers](https://developers.cloudflare.com/containers/), [Google OAuth web applications](https://developers.google.com/identity/protocols/oauth2/web-server), [Microsoft identity platform](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow).
+
+## Estate agents
+
+The optional `@dsh-office/estate-agents` plugin adds shared Irish residential property records and versioned marketing packs. Open **Properties** in the account UI to enable it for an agency, then upload material under **Agency brand**. An owner/admin reviews the proposed design rules and sample outputs before activation; active agency members can review facts and approve individual campaign versions.
+
+Campaigns include listing copy, PDF/Word brochures, a window card, social graphics/captions and an approval email draft. Publication remains manual. Dedicated property jobs share neither private Office files nor private conversations. See [the estate agents guide](docs/ESTATE-AGENTS.md) for architecture, limits and rollout checks.

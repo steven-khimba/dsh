@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest';
+import { parseRemoteSecretNames, requiredSecretNames, validateSecrets, workerRoutes } from '../scripts/config.mjs';
+import type { DeploymentSettings } from '../scripts/config.mjs';
+import { parseKeys } from '../apps/gateway/src/security.js';
+
+const keyRing = JSON.stringify({ v1: Buffer.alloc(32, 7).toString('base64url') });
+const allNames = new Set([
+  'TOKEN_ENCRYPTION_KEYS',
+  'AUTH0_CLIENT_SECRET',
+  'GOOGLE_CLIENT_SECRET',
+  'MICROSOFT_CLIENT_SECRET',
+  'DEEPSEEK_API_KEY',
+  'OPENROUTER_API_KEY'
+]);
+type SecretSettings = Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleClientId' | 'microsoftClientId'>;
+const settings = (overrides: Partial<SecretSettings> = {}): SecretSettings => ({ setupOnly: false, modelProvider: 'deepseek', googleClientId: '', microsoftClientId: '', ...overrides });
+
+describe('deployment secret recovery', () => {
+  it('accepts a partial local update only after all other required names are verified remotely', () => {
+    const supplied = validateSecrets({ AUTH0_CLIENT_SECRET: 'replacement' }, settings(), true, allNames);
+    expect(supplied).toEqual({ AUTH0_CLIENT_SECRET: 'replacement' });
+  });
+
+  it('fails closed when a required remote secret name cannot be verified', () => {
+    const incomplete = new Set([...allNames].filter(name => name !== 'DEEPSEEK_API_KEY'));
+    expect(() => validateSecrets({ AUTH0_CLIENT_SECRET: 'replacement' }, settings(), true, incomplete))
+      .toThrow('Missing secret values: DEEPSEEK_API_KEY');
+    expect(() => parseRemoteSecretNames('authentication failed')).toThrow('unreadable response');
+    expect(() => parseRemoteSecretNames('[{"name":"TOKEN_ENCRYPTION_KEYS","type":"plain_text"}]'))
+      .toThrow('unexpected response');
+  });
+
+  it('still validates an encryption key ring supplied during recovery', () => {
+    expect(() => validateSecrets({ TOKEN_ENCRYPTION_KEYS: 'not-json' }, settings({ setupOnly: true }), true, allNames))
+      .toThrow('valid JSON key ring');
+    expect(validateSecrets({ TOKEN_ENCRYPTION_KEYS: keyRing }, settings({ setupOnly: true }), true, new Set()))
+      .toEqual({ TOKEN_ENCRYPTION_KEYS: keyRing });
+  });
+
+  it('uses the runtime key-ring format during preflight validation', () => {
+    const key = Buffer.alloc(32, 7);
+    const invalid = [
+      JSON.stringify({ 'v.1': key.toString('base64url') }),
+      JSON.stringify({ v1: key.toString('base64') }),
+    ];
+    for (const value of invalid) {
+      expect(() => parseKeys(value)).toThrow();
+      expect(() => validateSecrets({ TOKEN_ENCRYPTION_KEYS: value }, settings({ setupOnly: true }))).toThrow();
+    }
+  });
+
+  it('does not treat remote names as available without the explicit recovery setting', () => {
+    expect(() => validateSecrets({}, settings({ setupOnly: true }), false, allNames)).toThrow('Missing secret values: TOKEN_ENCRYPTION_KEYS');
+    expect(() => validateSecrets({ TOKEN_ENCRYPTION_KEYS: null }, settings({ setupOnly: true }), true, allNames))
+      .toThrow('Every supplied secret value must be a string');
+  });
+
+  it('requires only the selected model provider secret', () => {
+    const openrouter = settings({ modelProvider: 'openrouter' });
+    expect(requiredSecretNames(openrouter)).toEqual(['TOKEN_ENCRYPTION_KEYS', 'AUTH0_CLIENT_SECRET', 'OPENROUTER_API_KEY']);
+    const remote = new Set(['TOKEN_ENCRYPTION_KEYS', 'AUTH0_CLIENT_SECRET', 'DEEPSEEK_API_KEY']);
+    expect(() => validateSecrets({}, openrouter, true, remote)).toThrow('Missing secret values: OPENROUTER_API_KEY');
+    expect(validateSecrets({ OPENROUTER_API_KEY: 'openrouter-key' }, openrouter, true, remote))
+      .toEqual({ OPENROUTER_API_KEY: 'openrouter-key' });
+  });
+
+  it('keeps office connectors optional but requires a matching secret for each configured client', () => {
+    const openrouterNames = new Set(['TOKEN_ENCRYPTION_KEYS', 'AUTH0_CLIENT_SECRET', 'OPENROUTER_API_KEY']);
+    expect(validateSecrets({}, settings({ modelProvider: 'openrouter' }), true, openrouterNames)).toEqual({});
+    const google = settings({ modelProvider: 'openrouter', googleClientId: 'google-client' });
+    expect(() => validateSecrets({}, google, true, openrouterNames)).toThrow('Missing secret values: GOOGLE_CLIENT_SECRET');
+    expect(validateSecrets({ GOOGLE_CLIENT_SECRET: 'google-secret' }, google, true, openrouterNames))
+      .toEqual({ GOOGLE_CLIENT_SECRET: 'google-secret' });
+  });
+});
+
+describe('deployment workspace routing', () => {
+  const settings = { workspaceDomain: 'dsh-workspaces.khimba.ai', zoneName: 'khimba.ai' };
+  const workspaceDomain = { pattern: 'dsh-workspaces.khimba.ai', custom_domain: true };
+  const wildcard = { pattern: '*.dsh-workspaces.khimba.ai/*', zone_name: 'khimba.ai' };
+
+  it('keeps the setup-only default limited to the account domain', () => {
+    expect(workerRoutes('dsh.khimba.ai', { ...settings, setupOnly: true, workspaceRoutingEnabled: false }))
+      .toEqual([{ pattern: 'dsh.khimba.ai', custom_domain: true }]);
+  });
+
+  it('can attach the wildcard route for DNS and TLS qualification while setup-only remains enabled', () => {
+    expect(workerRoutes('dsh.khimba.ai', { ...settings, setupOnly: true, workspaceRoutingEnabled: true }))
+      .toEqual([{ pattern: 'dsh.khimba.ai', custom_domain: true }, workspaceDomain, wildcard]);
+  });
+
+  it('always attaches the wildcard route in full mode', () => {
+    for (const workspaceRoutingEnabled of [false, true]) {
+      expect(workerRoutes('dsh.khimba.ai', { ...settings, setupOnly: false, workspaceRoutingEnabled }))
+        .toEqual([{ pattern: 'dsh.khimba.ai', custom_domain: true }, workspaceDomain, wildcard]);
+    }
+  });
+});

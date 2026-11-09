@@ -1,7 +1,7 @@
 // Local integration fixture: no provider credentials and no customer data.
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
@@ -18,27 +18,169 @@ const storage = { sql: { exec(query, ...bindings) { const s = db.prepare(query);
 storage.sql.exec = (query, ...bindings) => { const statement = db.prepare(query); const rows = statement.columns().length ? statement.all(...bindings) : (statement.run(...bindings), []); return { toArray: () => rows }; };
 const store = new WorkspaceStore(storage);
 const files = new Map();
+const runLeases = new Set();
+let fileVersion = 0;
+const recoveryEnabled = process.env.OFFICE_SMOKE_RECOVERY === '1';
+const recoveryMarkers = {
+  automatic: resolve(dataRoot, 'workspace', 'recovery-auto-side-effect.txt'),
+  steered: resolve(dataRoot, 'workspace', 'recovery-steer-side-effect.txt'),
+  early: resolve(dataRoot, 'workspace', 'recovery-early-steer-side-effect.txt'),
+};
+const heldRecoveryStreams = new Map();
+const recoveryState = {
+  modelRequests: 0,
+  autoPostToolRequests: 0,
+  autoInterruptedStreams: 0,
+  autoRetryCompletions: 0,
+  steerPostToolRequests: 0,
+  steerInterruptedStreams: 0,
+  earlySteerPostToolRequests: 0,
+  staleToolResponses: 0,
+  steeredRequests: 0,
+  queuedRequests: 0,
+  cancelRequests: 0,
+  cancelInterruptedStreams: 0,
+};
+function sse(res, event, data) { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
+function textResponse(res, text) {
+  sse(res, 'message_start', { type: 'message_start', message: { id: `msg_${crypto.randomUUID()}`, type: 'message', role: 'assistant', model: 'deepseek-flash', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
+  sse(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+  sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } });
+  sse(res, 'content_block_stop', { type: 'content_block_stop', index: 0 });
+  sse(res, 'message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 8 } });
+  sse(res, 'message_stop', { type: 'message_stop' });
+  res.end();
+}
+function toolResponse(res, description, command, options = {}) {
+  const toolId = `toolu_${crypto.randomUUID()}`;
+  sse(res, 'message_start', { type: 'message_start', message: { id: `msg_${crypto.randomUUID()}`, type: 'message', role: 'assistant', model: 'deepseek-flash', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
+  sse(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: toolId, name: 'bash', input: {} } });
+  sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ description, command, ...options }) } });
+  sse(res, 'content_block_stop', { type: 'content_block_stop', index: 0 });
+  sse(res, 'message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 8 } });
+  sse(res, 'message_stop', { type: 'message_stop' });
+  res.end();
+}
 const fixture = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost'); const chunks = []; for await (const chunk of req) chunks.push(chunk); const bytes = Buffer.concat(chunks);
     const body = bytes.length && req.headers['content-type']?.startsWith('application/json') ? JSON.parse(bytes) : undefined;
     let result;
-    if (url.pathname === '/files' && req.method === 'GET') result = [...files.values()].map(({ body: _body, ...r }) => r);
-    else if (url.pathname === '/files' && req.method === 'POST') { const id = crypto.randomUUID(); const filename = decodeURIComponent(req.headers['x-filename']); const digest = createHash('sha256').update(bytes).digest('hex'); result = { id, filename, bytes: bytes.length, digest, kind: req.headers['x-file-kind'] }; files.set(id, { ...result, body: bytes }); }
+    if (url.pathname === '/files' && req.method === 'GET') result = [...files.values()].reverse().map(({ body: _body, ...r }) => r);
+    else if (url.pathname === '/files' && req.method === 'POST') { const id = crypto.randomUUID(); const filename = decodeURIComponent(req.headers['x-filename']); const digest = createHash('sha256').update(bytes).digest('hex'); result = { id, filename, bytes: bytes.length, digest, kind: req.headers['x-file-kind'], version: ++fileVersion }; files.set(id, { ...result, body: bytes }); }
+    else if (url.pathname.startsWith('/files/') && req.method === 'DELETE') {
+      const id = url.pathname.slice(7);
+      const target = files.get(id);
+      const current = target && [...files.values()].reverse().find(file => file.filename === target.filename);
+      const deleted = current?.id === id && current.kind !== 'attachment' && String(current.version) === req.headers['x-file-version'];
+      if (deleted) for (const file of files.values()) if (file.filename === target.filename) files.delete(file.id);
+      result = { deleted };
+    }
     else if (url.pathname.startsWith('/files/')) { res.end(files.get(url.pathname.slice(7))?.body); return; }
     else if (url.pathname.startsWith('/mcp/')) {
       if (req.method !== 'POST') { res.writeHead(405);res.end();return; }
       if (body.id === undefined) { res.writeHead(202); res.end(); return; }
       result = { jsonrpc: '2.0', id: body.id, result: body.method === 'initialize' ? { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'office-test', version: '1' } } : body.method === 'tools/list' ? { tools: [] } : {} };
     }
-    else if (url.pathname.startsWith('/run/')) result = { ok: true };
+    else if (url.pathname === '/run/start') { runLeases.add(body.sessionId); result = { ok: true }; }
+    else if (url.pathname === '/run/end') { runLeases.delete(body.sessionId); result = { ok: true }; }
     else if (url.pathname === '/sessions') result = req.method === 'POST' ? store.createSession(body) : store.listSessions();
     else if (url.pathname.startsWith('/sessions/')) { const [, , id, operation] = url.pathname.split('/'); result = operation === 'append' ? store.append(id, body) : operation === 'events' ? store.readEvents(id, Number(url.searchParams.get('offset')), Number(url.searchParams.get('limit'))) : store.session(id); }
     else if (url.pathname === '/units/open') result = store.openUnit(body);
     else if (url.pathname.startsWith('/units/')) result = req.method === 'POST' ? store.mutateUnit(url.pathname.slice(7), body) : store.loadUnit(url.pathname.slice(7));
     else if (url.pathname === '/models') result = { data: [{ id: 'deepseek-flash' }] };
+    else if (url.pathname === '/fixture/recovery-state' && recoveryEnabled) result = recoveryState;
+    else if (url.pathname === '/fixture/run-leases' && recoveryEnabled) result = [...runLeases];
+    else if (url.pathname.startsWith('/fixture/recovery-stream/') && recoveryEnabled) {
+      const scenario = url.pathname.split('/').at(-1);
+      const stream = heldRecoveryStreams.get(scenario);
+      if (req.method === 'POST' && stream) stream.end();
+      result = { held: Boolean(stream) };
+    }
     else if (url.pathname.endsWith('/messages')) {
       res.writeHead(200,{'content-type':'text/event-stream'});
+      if (recoveryEnabled) {
+        recoveryState.modelRequests++;
+        const transcript = JSON.stringify(body?.messages ?? []);
+        if (transcript.includes('DETACHED_LEASE_FIXTURE')) {
+          if (transcript.includes('tool_result')) textResponse(res, 'BACKGROUND_LEASE_STARTED');
+          else toolResponse(res, 'Keep an idle agent’s lease while a job waits',
+            `while [ ! -f ${JSON.stringify(resolve(dataRoot, 'release-background-lease'))} ]; do sleep 0.05; done; printf 'settled\\n' > lease-marker.txt`,
+            { run_in_background: true });
+          return;
+        }
+        if (transcript.includes('DETACHED_JOB_FIXTURE')) {
+          if (transcript.includes('tool_result')) textResponse(res, 'BACKGROUND_STARTED');
+          else toolResponse(
+            res,
+            'Exercise workspace stop with a detached file-producing job',
+            "printf 'started\\n' > background-marker.txt; sleep 30; printf 'late\\n' >> background-marker.txt",
+            { run_in_background: true },
+          );
+          return;
+        }
+        if (transcript.includes('QUIESCENCE_FIXTURE')) {
+          toolResponse(res, 'Exercise workspace stop during a file-producing tool', "printf 'started\\n' > stop-marker.txt; sleep 30; printf 'late\\n' >> stop-marker.txt");
+          return;
+        }
+        if (transcript.includes('CANCEL_RECOVERY')) {
+          recoveryState.cancelRequests++;
+          recoveryState.cancelInterruptedStreams++;
+          sse(res, 'message_start', { type: 'message_start', message: { id: 'msg_cancel_interrupted', type: 'message', role: 'assistant', model: 'deepseek-flash', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
+          sse(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+          res.end();
+          return;
+        }
+        if (transcript.includes('STEERED_OK')) {
+          recoveryState.steeredRequests++;
+          textResponse(res, 'STEERED_OK');
+          return;
+        }
+        if (transcript.includes('QUEUED_RECOVERY_OK')) {
+          recoveryState.queuedRequests++;
+          textResponse(res, 'QUEUED_RECOVERY_OK');
+          return;
+        }
+        if (transcript.includes('tool_result') && transcript.includes('AUTO_RECOVERY')) {
+          recoveryState.autoPostToolRequests++;
+          if (recoveryState.autoPostToolRequests === 1) {
+            recoveryState.autoInterruptedStreams++;
+            sse(res, 'message_start', { type: 'message_start', message: { id: 'msg_interrupted', type: 'message', role: 'assistant', model: 'deepseek-flash', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
+            sse(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+            sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Connection interrupted while finishing.' } });
+            res.flushHeaders();
+            heldRecoveryStreams.set('automatic', res);
+            res.once('close', () => heldRecoveryStreams.delete('automatic'));
+            return;
+          }
+          recoveryState.autoRetryCompletions++;
+          textResponse(res, 'RECOVERY_OK');
+          return;
+        }
+        if (transcript.includes('tool_result') && transcript.includes('STEER_RECOVERY')) {
+          const early = transcript.includes('EARLY_STEER_RECOVERY');
+          const requests = early ? ++recoveryState.earlySteerPostToolRequests : ++recoveryState.steerPostToolRequests;
+          if (requests === 1) {
+            recoveryState.steerInterruptedStreams++;
+            sse(res, 'message_start', { type: 'message_start', message: { id: 'msg_steer_interrupted', type: 'message', role: 'assistant', model: 'deepseek-flash', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
+            sse(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+            if (early) {
+              res.flushHeaders();
+              heldRecoveryStreams.set('early', res);
+              res.once('close', () => heldRecoveryStreams.delete('early'));
+            } else res.end();
+            return;
+          }
+          recoveryState.staleToolResponses++;
+          toolResponse(res, 'This stale retry must never run', `printf 'stale\\n' >> ${JSON.stringify(recoveryMarkers[early ? 'early' : 'steered'])}`);
+          return;
+        }
+        const automatic = transcript.includes('AUTO_RECOVERY');
+        const marker = automatic ? 'auto-once' : 'steer-once';
+        const markerPath = automatic ? recoveryMarkers.automatic : recoveryMarkers[transcript.includes('EARLY_STEER_RECOVERY') ? 'early' : 'steered'];
+        toolResponse(res, 'Create the recovery marker once', `printf '${marker}\\n' >> ${JSON.stringify(markerPath)}`);
+        return;
+      }
       const events = [
         ['message_start',{type:'message_start',message:{id:'msg_fixture',type:'message',role:'assistant',model:'deepseek-flash',content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:1,output_tokens:0}}}],
         ['content_block_start',{type:'content_block_start',index:0,content_block:{type:'text',text:''}}],
@@ -53,9 +195,23 @@ const fixture = createServer(async (req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result));
   } catch (e) { console.error('Fixture:', req.url, e.message); res.writeHead(500); res.end('Fixture failure'); }
 });
-await new Promise(resolve => fixture.listen(8799, '127.0.0.1', resolve));
+await new Promise(resolve => { fixture.listen(8799, '127.0.0.1', resolve); });
 const env = { ...process.env, DSH_HOME: resolve(dataRoot,'home'), OFFICE_WORKSPACE_ROOT: resolve(dataRoot,'workspace'), OFFICE_GATEWAY: 'http://127.0.0.1:8799', OFFICE_PUBLIC_URL: 'http://localhost:8080', OFFICE_BRIDGE_HOST: '127.0.0.1' };
-const bridge = spawn(process.execPath, ['runtime/bridge.mjs'], { env, stdio: 'inherit' });
-const stop = () => { bridge.kill('SIGTERM'); fixture.close(); setTimeout(() => process.exit(0), 3000).unref(); };
+const bridge = spawn(process.execPath, ['runtime/bridge.mjs'], { env, stdio: 'inherit', detached: true });
+let stopTimer;
+function stop() {
+  if (stopTimer || bridge.exitCode !== null || bridge.signalCode !== null) return;
+  bridge.kill('SIGTERM');
+  // Keep the gateway fixture reachable while the bridge checkpoints. Bound
+  // cleanup of the isolated fixture process group if checkpointing fails.
+  stopTimer = setTimeout(() => {
+    if (bridge.pid && bridge.exitCode === null && bridge.signalCode === null) process.kill(-bridge.pid, 'SIGKILL');
+  }, 4_000);
+}
 process.on('SIGTERM', stop); process.on('SIGINT', stop);
-bridge.on('exit', code => { fixture.close(); process.exitCode = code; });
+bridge.on('exit', (code, signal) => {
+  clearTimeout(stopTimer);
+  fixture.close();
+  fixture.closeAllConnections();
+  process.exitCode = code ?? (signal ? 1 : 0);
+});

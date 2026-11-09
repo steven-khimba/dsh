@@ -14,9 +14,10 @@ const gateway = process.env.OFFICE_GATEWAY ?? 'http://office.internal';
 const port = Number(process.env.OFFICE_BRIDGE_PORT ?? 8080);
 const nativePort = Number(process.env.OFFICE_NATIVE_PORT ?? 3080);
 const target = `http://127.0.0.1:${nativePort}`;
+const ansiPattern = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 await mkdir(workspace, { recursive: true });
 await prepareProfile(home, root, gateway);
-let cookie; let failure; let closing = false;
+let cookie; let failure; let closing = false; let quiescing = false; let quiesceRequest;
 const native = spawn(process.execPath, [resolve(root, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), '--profile', 'hosted-office', '--no-open', '--host', '127.0.0.1', '--port', String(nativePort), '--public-url', publicURL.origin], {
   cwd: workspace, stdio: ['ignore', 'pipe', 'pipe'],
   env: { ...process.env, DSH_HOME: home, OFFICE_GATEWAY: gateway, OFFICE_WORKSPACE_ROOT: workspace,
@@ -28,7 +29,7 @@ native.stdout.on('data', chunk => {
   output += chunk.toString();
   const lines = output.split('\n'); output = lines.pop() ?? '';
   for (const line of lines) {
-    const match = /dsh web:\s+(https?:\/\/\S+)/.exec(line.replace(/\x1b\[[0-9;]*m/g, ''));
+    const match = /dsh web:\s+(https?:\/\/\S+)/.exec(line.replace(ansiPattern, ''));
     if (match) void (async () => {
       const url = new URL(match[1]); const token = url.searchParams.get('token'); if (!token) throw new Error('Native runtime did not provide a launch token');
       const exchange = await fetch(`${target}/?token=${encodeURIComponent(token)}`, { redirect: 'manual' });
@@ -45,14 +46,39 @@ const proxy = httpProxy.createProxyServer({ target, ws: true, changeOrigin: true
 proxy.on('error', (_error, _req, res) => { if ('writeHead' in res && !res.headersSent) { res.writeHead(502); res.end('Harness connection interrupted. Reopen your workspace.'); } else res.destroy(); });
 proxy.on('proxyRes', response => { delete response.headers['set-cookie']; response.headers['cache-control'] = 'private, no-store'; });
 function prepare(req) { req.headers.cookie = cookie; req.headers.host = `127.0.0.1:${nativePort}`; if (req.headers.origin) req.headers.origin = target; delete req.headers.authorization; }
+function quiesceNative() {
+  if (quiesceRequest) return quiesceRequest;
+  quiescing = true;
+  quiesceRequest = (async () => {
+    let result; let nativeRejected = false;
+    try {
+      const response = await fetch(`${target}/__office/stop`, { method: 'POST', signal: AbortSignal.timeout(55000) });
+      nativeRejected = response.status === 503;
+      result = { ok: response.ok, status: response.status, body: await response.text() };
+    } catch {
+      result = { ok: false, status: 503, body: 'Save incomplete' };
+    }
+    if (!result.ok) {
+      // A native 503 means its checkpoint ended and normal traffic may safely
+      // resume. A transport timeout is ambiguous: the idempotent native stop
+      // may still be saving, so keep traffic fenced and let the next stop retry
+      // bind to that same in-progress checkpoint.
+      if (nativeRejected) quiescing = false;
+      quiesceRequest = undefined;
+    }
+    return result;
+  })();
+  return quiesceRequest;
+}
 const server = createServer(async (req, res) => {
   if (req.url === '/__bridge/ready') { await ready; res.writeHead(cookie ? 200 : 503); res.end(cookie ? 'ready' : failure); return; }
-  if (req.url === '/__bridge/flush' && req.method === 'POST') {
-    const result = await fetch(`${target}/__office/flush`, { method: 'POST', signal: AbortSignal.timeout(10000) }).catch(() => null);
-    res.writeHead(result?.status ?? 503); res.end(result ? await result.text() : 'Save incomplete'); return;
+  if (req.url === '/__bridge/stop' && req.method === 'POST') {
+    const result = await quiesceNative();
+    res.writeHead(result.status); res.end(result.body); return;
   }
   if (req.url?.startsWith('/__office/') || req.url?.startsWith('/__bridge/')) { res.writeHead(404); res.end(); return; }
   if (!cookie) { res.writeHead(503, { 'retry-after': '2' }); res.end(failure ?? 'Starting your saved workspace…'); return; }
+  if (quiescing) { res.writeHead(409); res.end('Workspace is stopping'); return; }
   prepare(req);
   if (req.method === 'POST' && new URL(req.url, target).pathname === '/api/session/prompt') {
     // Upstream acknowledges inbox insertion before its asynchronous event writer drains.
@@ -62,7 +88,7 @@ const server = createServer(async (req, res) => {
       for await(const chunk of req){length+=chunk.length;if(length>72*1024*1024){res.writeHead(413);res.end('Prompt exceeds the upload limit');return;}chunks.push(chunk);}
       const headers={...req.headers};delete headers['transfer-encoding'];delete headers['connection'];
       const response=await fetch(`${target}${req.url}`,{method:'POST',headers,body:Buffer.concat(chunks),signal:AbortSignal.timeout(120000)});
-      const text=await response.text();let envelope;try{envelope=JSON.parse(text);}catch{}
+      const text=await response.text();let envelope;try{envelope=JSON.parse(text);}catch{envelope=undefined;}
       if(envelope?.result?.ok){
         const saved=await fetch(`${target}/__office/flush`,{method:'POST',signal:AbortSignal.timeout(30000)});
         if(!saved.ok){envelope.result={ok:false,error:{code:'gateway/internal',message:'Your message could not be confirmed saved. Reopen the conversation before retrying.',details:{}}};}
@@ -73,7 +99,13 @@ const server = createServer(async (req, res) => {
   }
   proxy.web(req, res);
 });
-server.on('upgrade', (req, socket, head) => { if (!cookie || req.url?.startsWith('/__')) { socket.destroy(); return; } prepare(req); proxy.ws(req, socket, head); });
+server.on('upgrade', (req, socket, head) => { if (!cookie || quiescing || req.url?.startsWith('/__')) { socket.destroy(); return; } prepare(req); proxy.ws(req, socket, head); });
 server.listen(port, process.env.OFFICE_BRIDGE_HOST ?? '0.0.0.0');
-async function stop() { if (closing) return; closing = true; await fetch(`${target}/__office/flush`, { method: 'POST', signal: AbortSignal.timeout(8000) }).catch(() => {}); native.kill('SIGTERM'); server.close(); setTimeout(() => process.exit(0), 2000).unref(); }
+async function stop() {
+  if (closing) return;
+  closing = true;
+  const saved = await quiesceNative();
+  if (!saved.ok) { closing = false; return; }
+  native.kill('SIGTERM'); server.close(); setTimeout(() => process.exit(0), 2000).unref();
+}
 process.on('SIGTERM', stop); process.on('SIGINT', stop);

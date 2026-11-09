@@ -1,0 +1,300 @@
+{
+  "version": 1,
+  "officialPage": "https://www.seai.ie/ber/ber-advertising",
+  "guidelinesUrl": "https://www.seai.ie/sites/default/files/2026-08/BER-Combined-Advertising-Guidelines-19.08.2026.pdf",
+  "guidelinesIssue": "Issue 3, July 2026",
+  "selection": "Official colour RGB PNG, single-rating motif including the supplied white clearance zone.",
+  "displayRules": {
+    "preserveAspectRatio": true,
+    "preserveSuppliedWhiteClearanceZone": true,
+    "minimumPrintHeightMm": 3,
+    "minimumWebHeightPx": 17,
+    "minimumEstateAgentDisplayBoardHeightPercent": 5,
+    "colourAdvertRequiresColourMotif": true,
+    "sourcePages": {
+      "newScaleGeneral": 8,
+      "oldScaleGeneral": 30
+    }
+  },
+  "scales": {
+    "new": {
+      "issuedOnOrAfter": "2026-05-24",
+      "ratings": {
+        "A0": {
+          "path": "ber-artwork/new-a0.png",
+          "sha256": "98522813d91ace5683a4881acdfc2078b45ebea9b550787b64ea7b757d6ab301",
+          "bytes": 23575,
+          "width": 1250,
+          "height": 473,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/A0_BER.zip",
+          "sourceMember": "A0_BER/A0_BER_RGB_Screen/PNG/A0_BER_RGB_Screen.png"
+        },
+        "A": {
+          "path": "ber-artwork/new-a.png",
+          "sha256": "b73fb51e9cae13deb30ac61e6d3724a430492c9f58afc342594c3ecbdc952aa9",
+          "bytes": 18250,
+          "width": 1155,
+          "height": 473,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/A_BER.zip",
+          "sourceMember": "A_BER/A_BER_RGB_Screen/PNG/A_BER_RGB_Screen.png"
+        },
+        "B": {
+          "path": "ber-artwork/new-b.png",
+          "sha256": "53e2ec3b385058f30df1aadd60c4e9856d235658dd7c7a1f6645be2884e99f92",
+          "bytes": 17823,
+          "width": 1155,
+          "height": 473,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/B_BER.zip",
+          "sourceMember": "B_BER/B_BER_RGB_Screen/PNG/B_BER_RGB_Screen.png"
+        },
+        "C": {
+          "path": "ber-artwork/new-c.png",
+          "sha256": "052df3a9bbb97ba3d44e1a859e19675e0ff0bb524186e0698b230f886c5a3c8e",
+          "bytes": 18647,
+          "width": 1155,
+          "height": 473,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/C_BER.zip",
+          "sourceMember": "C_BER/C_BER_RGB_Screen/PNG/C_BER_RGB_Screen.png"
+        },
+        "D": {
+          "path": "ber-artwork/new-d.png",
+          "sha256": "1205907034a1b4c90d3f134e1f5b8778c1b0f0630f4f3fecf574507e8e800395",
+          "bytes": 16782,
+          "width": 1155,
+          "height": 473,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/D_BER.zip",
+          "sourceMember": "D_BER/D_BER_RGB_Screen/PNG/D_BER_RGB_Screen.png"
+        },
+        "E": {
+          "path": "ber-artwork/new-e.png",
+          "sha256": "bed7ce203f151dca9cfd5fd9587303351ed4cd1ab96622eeba3956c5659f2232",
+          "bytes": 14845,
+          "width": 1155,
+          "height": 473,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/E_BER.zip",
+          "sourceMember": "E_BER/E_BER_RGB_Screen/PNG/E_BER_RGB_Screen.png"
+        },
+        "F": {
+          "path": "ber-artwork/new-f.png",
+          "sha256": "0538ef6e7624b624495ab87328bcca229f2570c32bc29a2ee8bce6973ededea6",
+          "bytes": 14992,
+          "width": 1155,
+          "height": 473,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/F_BER.zip",
+          "sourceMember": "F_BER/F_BER_RGB_Screen/PNG/F_BER_RGB_Screen.png"
+        },
+        "G": {
+          "path": "ber-artwork/new-g.png",
+          "sha256": "1c74f75f6732f0f6759e289742507a8b4822f07d36bb1ebf2e8f8a7b759a6ed7",
+          "bytes": 18904,
+          "width": 1155,
+          "height": 473,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/G_BER.zip",
+          "sourceMember": "G_BER/G_BER_RGB_Screen/PNG/G_BER_RGB_Screen.png"
+        }
+      }
+    },
+    "old": {
+      "issuedOnOrBefore": "2026-05-23",
+      "ratings": {
+        "A1": {
+          "path": "ber-artwork/old-a1.png",
+          "sha256": "aaf909a131a2126549b524e3ba117a3c5a0a3c4e38748ddc035afd61ada411e6",
+          "bytes": 20536,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/A_BER.zip",
+          "sourceMember": "A_BER/A_BER_RGB_Web_and_PC/A_BER_Single_RGB_Web_and_PC/PNG/A1_BER_RGB_Web_and_PC.png"
+        },
+        "A2": {
+          "path": "ber-artwork/old-a2.png",
+          "sha256": "ab22e5443f7a7af8007193dff80ecf6ed0b4826a1ce5c21c12ee0c3134bdb92e",
+          "bytes": 23167,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/A_BER.zip",
+          "sourceMember": "A_BER/A_BER_RGB_Web_and_PC/A_BER_Single_RGB_Web_and_PC/PNG/A2_BER_RGB_Web_and_PC.png"
+        },
+        "A3": {
+          "path": "ber-artwork/old-a3.png",
+          "sha256": "2f82080cb16de4142bfd0e80661db9a4e22618095bde8598e962f48fae4f57e6",
+          "bytes": 23860,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/A_BER.zip",
+          "sourceMember": "A_BER/A_BER_RGB_Web_and_PC/A_BER_Single_RGB_Web_and_PC/PNG/A3_BER_RGB_Web_and_PC.png"
+        },
+        "B1": {
+          "path": "ber-artwork/old-b1.png",
+          "sha256": "f868b93465e7d6c66a055bb57eaaa3f018d0c48262ae946d79d53fd686e47467",
+          "bytes": 19393,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/B_BER.zip",
+          "sourceMember": "B_BER/B_BER_RGB_Web_and_PC/B_BER_Single_RGB_Web_and_PC/PNG/B1_BER_RGB_Web_and_PC.png"
+        },
+        "B2": {
+          "path": "ber-artwork/old-b2.png",
+          "sha256": "5c62a2c65ab6655d4a73aef5e364ee825368a88f7b398be05042344b65e53082",
+          "bytes": 21670,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/B_BER.zip",
+          "sourceMember": "B_BER/B_BER_RGB_Web_and_PC/B_BER_Single_RGB_Web_and_PC/PNG/B2_BER_RGB_Web_and_PC.png"
+        },
+        "B3": {
+          "path": "ber-artwork/old-b3.png",
+          "sha256": "2b95d6120d672829d65e958f11b7d634ca8b245ca50e9eca6a8be38877bf9a71",
+          "bytes": 22205,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/B_BER.zip",
+          "sourceMember": "B_BER/B_BER_RGB_Web_and_PC/B_BER_Single_RGB_Web_and_PC/PNG/B3_BER_RGB_Web_and_PC.png"
+        },
+        "C1": {
+          "path": "ber-artwork/old-c1.png",
+          "sha256": "a566a87c9e66a4d70097b0271152e1428964a247e98eac5959f9d48075f79205",
+          "bytes": 21533,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/C_BER.zip",
+          "sourceMember": "C_BER/C_BER_RGB_Web_and_PC/C_BER_Single_RGB_Web_and_PC/PNG/C1_BER_RGB_Web_and_PC.png"
+        },
+        "C2": {
+          "path": "ber-artwork/old-c2.png",
+          "sha256": "480abe45feb1fbb8dfe2d7317ec4ddec1efafaa4d4f0a3f0fe6834fd86846976",
+          "bytes": 23920,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/C_BER.zip",
+          "sourceMember": "C_BER/C_BER_RGB_Web_and_PC/C_BER_Single_RGB_Web_and_PC/PNG/C2_BER_RGB_Web_and_PC.png"
+        },
+        "C3": {
+          "path": "ber-artwork/old-c3.png",
+          "sha256": "a2eeddd8c353cba22087b1bf84c351ebd1806ff29d7fb2399c2147c8711c563e",
+          "bytes": 24367,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/C_BER.zip",
+          "sourceMember": "C_BER/C_BER_RGB_Web_and_PC/C_BER_Single_RGB_Web_and_PC/PNG/C3_BER_RGB_Web_and_PC.png"
+        },
+        "D1": {
+          "path": "ber-artwork/old-d1.png",
+          "sha256": "4653baaead65da0f52126e8a0463cc27452029ab7343a7ffaf2aa197522a5ab9",
+          "bytes": 18223,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/D_BER.zip",
+          "sourceMember": "D_BER/D_BER_RGB_Web_and_PC/D_BER_Single_RGB_Web_and_PC/PNG/D1_BER_RGB_Web_and_PC.png"
+        },
+        "D2": {
+          "path": "ber-artwork/old-d2.png",
+          "sha256": "4049eedf91889d5e5c9dae501ba908b4534ef5f9d7de3f355f4f4362bdc0e28b",
+          "bytes": 20623,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/D_BER.zip",
+          "sourceMember": "D_BER/D_BER_RGB_Web_and_PC/D_BER_Single_RGB_Web_and_PC/PNG/D2_BER_RGB_Web_and_PC.png"
+        },
+        "E1": {
+          "path": "ber-artwork/old-e1.png",
+          "sha256": "de633a5c7cc6a5bf3cbe8ba6e4a3ac6c6b22a259b73782a449d17a0f672cd417",
+          "bytes": 17284,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/E_BER.zip",
+          "sourceMember": "E_BER/E_BER_RGB_Web_and_PC/E_BER_Single_RGB_Web_and_PC/PNG/E1_RGB_BER.png"
+        },
+        "E2": {
+          "path": "ber-artwork/old-e2.png",
+          "sha256": "90159b685e1ed7f6fc91294a802d01af3773cf5700c952d648ebe9553789d37b",
+          "bytes": 20395,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/E_BER.zip",
+          "sourceMember": "E_BER/E_BER_RGB_Web_and_PC/E_BER_Single_RGB_Web_and_PC/PNG/E2_RGB_BER.png"
+        },
+        "F": {
+          "path": "ber-artwork/old-f.png",
+          "sha256": "79e3cc911865f62ee211ef1ea4f03881b11cddfb644b9faa95df2476e068df19",
+          "bytes": 16877,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/F_BER.zip",
+          "sourceMember": "F_BER/F_BER_RGB_Web_and_PC/F_BER_Single_RGB_Web_and_PC/PNG/F_BER_RGB_Web_and_PC.png"
+        },
+        "G": {
+          "path": "ber-artwork/old-g.png",
+          "sha256": "306489f9aa28f3b1d56d2a73723d76dc179d040ddac5c1bfedb1f22ba1ab2085",
+          "bytes": 21076,
+          "width": 1338,
+          "height": 472,
+          "sourceUrl": "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/G_BER.zip",
+          "sourceMember": "G_BER/G_BER_RGB_Web_and_PC/PNG/G_BER_RGB_Web_and_PC.png"
+        }
+      }
+    }
+  },
+  "archives": {
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/A_BER.zip": {
+      "sha256": "927f2064f3669adaa3b04a334659cb85249d66312ff2cd69246f4ee2ed23296e",
+      "bytes": 17005925
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/B_BER.zip": {
+      "sha256": "fdf62029c5b158d77062e0c197c43c79c6c21592d8f34d82ecd29c34a2e5d187",
+      "bytes": 13325869
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/C_BER.zip": {
+      "sha256": "40537f8beb9ce04cc8ddf338acd547ca03a4a232975800552fa211a2e4727e6c",
+      "bytes": 9702850
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/D_BER.zip": {
+      "sha256": "928108f1a144944f1dc2cb465ca1c3467e54f70052e0faae6d8b6285020490e6",
+      "bytes": 4369131
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/E_BER.zip": {
+      "sha256": "5f0d5290f0f109874a0410c1e79c7196fe3950446538fbb517a436dcff38a80f",
+      "bytes": 2758978
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/F_BER.zip": {
+      "sha256": "4a375c5b448ddb62b0adb84c17271a37a1cab74d9d55b468c2a3eb60221ba40a",
+      "bytes": 777842
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/about/tools/G_BER.zip": {
+      "sha256": "5389c70b8b367f6fd18e1c29f07a1389e89a24ec24109b36bbd353a73c6ae52c",
+      "bytes": 394665
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/A0_BER.zip": {
+      "sha256": "c55b403f7086a054fe2442b8c4f94b5d0b06e5de850329c9aa2aa7dca9c1edb9",
+      "bytes": 6832351
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/A_BER.zip": {
+      "sha256": "4c8fa81c4e6ab1b56141971f7ad5232d74b03eb9b8780ebc56731bafa7e511af",
+      "bytes": 6813201
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/B_BER.zip": {
+      "sha256": "54c99e222101ffae8a0ec23ce7262ce015c87a47c06c43abd3c9b358639cc36c",
+      "bytes": 6818890
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/C_BER.zip": {
+      "sha256": "949dd7f52aeb4252f1fc3abed4b566b31a3be0af9bc0a6dd627b8d9ca79f8eca",
+      "bytes": 6815340
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/D_BER.zip": {
+      "sha256": "38a998ecee6137d054f8a6ac44dc5fc974e848fdd28fcf4656f8572eb15c5743",
+      "bytes": 6815061
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/E_BER.zip": {
+      "sha256": "b9946d6495ccdcae0ffcca2eefec1b1fbac1867edcc86f0ec3e666a9689b28a5",
+      "bytes": 6811874
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/F_BER.zip": {
+      "sha256": "26bfa61aa1d4a449580aab1dad326f07677c96d4106cd272333f1c34e48e8d7a",
+      "bytes": 6810464
+    },
+    "https://seaiprod.prod.acquia-sites.com/sites/default/files/2026-05/G_BER.zip": {
+      "sha256": "ee535a0d353b3189a20cbb7fff3e9875098edf09f485cc87d440d6e473bd5eb8",
+      "bytes": 6826082
+    }
+  }
+}

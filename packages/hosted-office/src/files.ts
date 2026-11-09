@@ -1,5 +1,5 @@
-import { createReadStream, constants } from 'node:fs';
-import { mkdir, open, readdir, lstat, readFile, rename, realpath } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdir, open, readdir, lstat, readFile, rename, realpath, rm } from 'node:fs/promises';
 import { resolve, dirname, relative, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { rpc, gateway } from './client.js';
@@ -7,14 +7,21 @@ import { rpc, gateway } from './client.js';
 const maxBytes = () => Number(process.env.OFFICE_MAX_FILE_BYTES ?? 52428800);
 const workspaceRoot = () => process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace';
 const attachmentRoot = () => resolve(process.env.DSH_HOME ?? '/data/dsh', 'attachments');
-interface Artifact { id: string; filename: string; bytes: number; digest: string; kind: string; }
-const known = new Map<string, string>();
+interface Artifact { id: string; filename: string; bytes: number; digest: string; kind: string; version: number; }
+const known = new Map<string, Omit<Artifact, 'bytes'>>();
 const fileKey = (row: Pick<Artifact,'filename'|'kind'>) => `${row.kind === 'attachment' ? 'attachment' : 'workspace'}/${row.filename}`;
+let fileOperations: Promise<void> = Promise.resolve();
+function queueFileOperation(operation: () => Promise<void>): Promise<void> {
+  const work = fileOperations.then(operation);
+  fileOperations = work.catch(() => {});
+  return work;
+}
 export function fileTarget(row: Pick<Artifact, 'filename' | 'kind'>): string {
   const attachment = row.kind === 'attachment';
   if (attachment && !row.filename.startsWith('__attachments__/')) throw new Error('Invalid attachment path');
   const name = attachment ? row.filename.slice('__attachments__/'.length) : row.filename;
-  if (!name || name.includes('\\') || name.split('/').some(p => !p || p === '.' || p === '..' || /[\x00-\x1f]/.test(p))) throw new Error('Unsafe saved file path');
+  const unsafePart = (part: string) => !part || part === '.' || part === '..' || [...part].some(character => character.charCodeAt(0) <= 31);
+  if (!name || name.includes('\\') || name.split('/').some(unsafePart)) throw new Error('Unsafe saved file path');
   const root = attachment ? attachmentRoot() : workspaceRoot();
   const target = resolve(root, name);
   if (!target.startsWith(resolve(root) + sep)) throw new Error('File is outside workspace');
@@ -30,11 +37,17 @@ async function safeParents(path: string, root: string) {
     if (!(await lstat(current)).isDirectory() || (await lstat(current)).isSymbolicLink()) throw new Error('Workspace contains a link');
   }
 }
-export async function hydrateFiles(): Promise<void> {
-  const manifest = await rpc<Artifact[]>('/files'); const seen = new Set<string>();
+export function hydrateFiles(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return queueFileOperation(() => restoreFiles(signal));
+}
+async function restoreFiles(signal?: AbortSignal): Promise<void> {
+  const manifest = await rpc<Artifact[]>('/files', undefined, signal); const seen = new Set<string>();
   for (const row of manifest) {
+    signal?.throwIfAborted();
     const key = fileKey(row); if (seen.has(key)) continue; seen.add(key);
-    if (known.get(key) === row.digest) continue;
+    const previous = known.get(key);
+    if (previous?.id === row.id && previous.version === row.version) continue;
     if (row.bytes > maxBytes()) throw new Error('Saved file exceeds limit');
     const path = fileTarget(row); const root = row.kind === 'attachment' ? attachmentRoot() : workspaceRoot();
     await safeParents(path, root);
@@ -42,45 +55,107 @@ export async function hydrateFiles(): Promise<void> {
     try {
       const stat = await lstat(path); if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Unsafe local file');
       const digest = createHash('sha256').update(await readFile(path)).digest('hex');
-      if (digest === row.digest) { known.set(key, digest); continue; }
-      if (known.has(key) && digest !== known.get(key)) throw new Error(`Save or rename your local changes to ${row.filename} before downloading another version`);
+      if (digest === row.digest) { known.set(key, row); continue; }
+      if (previous && digest !== previous.digest) throw new Error(`Save or rename your local changes to ${row.filename} before downloading another version`);
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    const response = await fetch(new URL(`/files/${row.id}`, gateway()), { signal: AbortSignal.timeout(60000) });
+    const response = await fetch(new URL(`/files/${row.id}`, gateway()), {
+      signal: AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
+    });
     if (!response.ok || !response.body) throw new Error('Could not restore saved file');
-    const temp = `${path}.${randomUUID()}.tmp`; const output = await open(temp, 'wx', 0o600); let bytes = 0; const digest = createHash('sha256');
-    try { for await (const chunk of response.body) { bytes += chunk.byteLength; if (bytes > maxBytes()) throw new Error('File too large'); digest.update(chunk); await output.write(chunk); } await output.sync(); }
-    finally { await output.close(); }
-    if (bytes !== row.bytes || digest.digest('hex') !== row.digest) throw new Error('Saved file integrity check failed');
-    await rename(temp, path); known.set(key, row.digest);
+    const temp = resolve(dirname(path), `.${randomUUID()}.tmp`);
+    const output = await open(temp, 'wx', 0o600);
+    let bytes = 0;
+    const digest = createHash('sha256');
+    try {
+      try {
+        for await (const chunk of response.body) {
+          bytes += chunk.byteLength;
+          if (bytes > maxBytes()) throw new Error('File too large');
+          digest.update(chunk);
+          await output.write(chunk);
+        }
+        await output.sync();
+      } finally {
+        await output.close();
+      }
+      if (bytes !== row.bytes || digest.digest('hex') !== row.digest) throw new Error('Saved file integrity check failed');
+      await rename(temp, path);
+      known.set(key, row);
+    } finally {
+      await rm(temp, { force: true });
+    }
   }
 }
 export async function persistFile(path: string, filename: string, kind: 'generated' | 'attachment') {
+  return persistFileWithSignal(path, filename, kind);
+}
+async function persistFileWithSignal(path: string, filename: string, kind: 'generated' | 'attachment', signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const stat = await lstat(path); if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes()) throw new Error('File cannot be saved: invalid file or size limit exceeded');
   const response = await fetch(new URL('/files', gateway()), {
     method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-filename': encodeURIComponent(filename), 'x-file-kind': kind },
     body: createReadStream(path, { flags: "r" }) as unknown as BodyInit,
-    duplex: 'half', signal: AbortSignal.timeout(60000),
+    duplex: 'half', signal: AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
   } as RequestInit & { duplex: 'half' });
   if (!response.ok) throw new Error(`File save failed (${response.status}); your file has not been confirmed durable`);
-  const saved = await response.json() as Artifact; known.set(fileKey({kind,filename}), saved.digest);
+  const saved = await response.json() as Artifact;
+  known.set(fileKey({ kind, filename }), { id: saved.id, filename, digest: saved.digest, kind, version: saved.version });
 }
 let syncing: Promise<void> | undefined;
-export function syncFiles(): Promise<void> {
-  return syncing ??= (async () => {
-    let count = 0;
-    async function visit(dir: string) {
-      for (const item of await readdir(dir, { withFileTypes: true })) {
-        if (item.name.startsWith('.') || item.isSymbolicLink()) continue;
-        const path = resolve(dir, item.name);
-        if (item.isDirectory()) { await visit(path); continue; }
-        if (!item.isFile()) continue;
-        if (++count > 5000) throw new Error('Workspace has too many files');
-        const filename = relative(workspaceRoot(), path).split(sep).join('/');
-        if ((await lstat(path)).size > maxBytes()) throw new Error(`${filename} exceeds the 50 MB file limit`);
-        const digest = createHash('sha256').update(await readFile(path)).digest('hex');
-        if (known.get(fileKey({kind:'generated',filename})) !== digest) await persistFile(path, filename, 'generated');
-      }
+let requestedSyncGeneration = 0;
+async function scanFiles(signal?: AbortSignal): Promise<void> {
+  const seen = new Set<string>();
+  async function visit(dir: string) {
+    for (const item of await readdir(dir, { withFileTypes: true })) {
+      signal?.throwIfAborted();
+      if (item.name.startsWith('.') || item.isSymbolicLink()) continue;
+      const path = resolve(dir, item.name);
+      if (item.isDirectory()) { await visit(path); continue; }
+      if (!item.isFile()) continue;
+      const filename = relative(workspaceRoot(), path).split(sep).join('/');
+      const key = fileKey({ kind: 'generated', filename });
+      seen.add(key);
+      if (seen.size > 5000) throw new Error('Workspace has too many files');
+      if ((await lstat(path)).size > maxBytes()) throw new Error(`${filename} exceeds the 50 MB file limit`);
+      const digest = createHash('sha256').update(await readFile(path)).digest('hex');
+      if (known.get(key)?.digest !== digest) await persistFileWithSignal(path, filename, 'generated', signal);
     }
-    await visit(workspaceRoot());
-  })().finally(() => { syncing = undefined; });
+  }
+  await visit(workspaceRoot());
+  // Publish new names before removing old names, so a failed rename save
+  // cannot remove the only durable copy. Attachments have a separate lifecycle.
+  for (const [key, artifact] of known) {
+    if (artifact.kind === 'attachment' || seen.has(key)) continue;
+    try {
+      if ((await lstat(fileTarget(artifact))).isFile()) continue;
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    }
+    const response = await fetch(new URL(`/files/${encodeURIComponent(artifact.id)}`, gateway()), {
+      method: 'DELETE', headers: { 'x-file-version': String(artifact.version) },
+      signal: AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
+    });
+    if (!response.ok) throw new Error(`File deletion could not be saved (${response.status})`);
+    // A newer remote version wins over this runtime's stale deletion.
+    await response.json();
+    known.delete(key);
+  }
+}
+export function syncFiles(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  requestedSyncGeneration += 1;
+  if (syncing) return syncing;
+  syncing = queueFileOperation(async () => {
+    try {
+      let completedGeneration = 0;
+      while (completedGeneration < requestedSyncGeneration) {
+        const targetGeneration = requestedSyncGeneration;
+        await scanFiles(signal);
+        completedGeneration = targetGeneration;
+      }
+    } finally {
+      syncing = undefined;
+    }
+  });
+  return syncing;
 }

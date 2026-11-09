@@ -26,20 +26,22 @@
     "GOOGLE_CLIENT_ID": "",
     "MICROSOFT_CLIENT_ID": "",
     "MICROSOFT_TENANT": "organizations",
+    "MODEL_PROVIDER": "deepseek",
     "DEEPSEEK_MODEL": "deepseek-flash",
+    "OPENROUTER_MODEL": "deepseek/deepseek-v4.1-flash-1017",
     "DAILY_MODEL_REQUEST_LIMIT": "100",
     "MAX_RUN_SECONDS": "900",
     "MAX_FILE_BYTES": "52428800",
     "MAX_STORAGE_BYTES": "1073741824",
     "AUTH0_DOMAIN": "",
-    "AUTH0_CLIENT_ID": ""
+    "AUTH0_CLIENT_ID": "",
+    "ESTATE_VISION_MODEL": "google/gemini-2.5-flash"
   },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "dsh-office",
-      "database_id": "00000000-0000-0000-0000-000000000000",
-      "migrations_dir": "migrations"
+      "database_id": "00000000-0000-0000-0000-000000000000"
     }
   ],
   "r2_buckets": [
@@ -57,24 +59,48 @@
       {
         "name": "GRANTS",
         "class_name": "GrantVault"
+      },
+      {
+        "name": "ESTATE_JOBS",
+        "class_name": "EstateJob"
+      },
+      {
+        "name": "ESTATE_CONTAINERS",
+        "class_name": "EstateContainer"
       }
     ]
   },
-  "migrations": [
-    {
-      "tag": "v1",
-      "new_sqlite_classes": [
-        "Workspace",
-        "GrantVault"
-      ]
+  "exports": {
+    "Workspace": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    },
+    "GrantVault": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    },
+    "EstateJob": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    },
+    "EstateContainer": {
+      "type": "durable-object",
+      "storage": "sqlite"
     }
-  ],
+  },
   "containers": [
     {
       "class_name": "Workspace",
       "image": "./runtime/Dockerfile",
       "image_build_context": ".",
       "max_instances": 10,
+      "instance_type": "standard-1"
+    },
+    {
+      "class_name": "EstateContainer",
+      "image": "./runtime/Dockerfile",
+      "image_build_context": ".",
+      "max_instances": 3,
       "instance_type": "standard-1"
     }
   ],

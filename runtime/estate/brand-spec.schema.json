@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh.khimba.ai/schemas/estate-brand-spec-v1.json",
+  "title": "DSH Estate Agency Brand Specification",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "agencyName", "confidence", "colours", "typography", "logos", "spacing", "layouts", "imagery", "content", "footer", "ber", "evidence", "warnings"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "agencyName": { "type": "string", "minLength": 1, "maxLength": 160 },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "colours": {
+      "type": "object", "additionalProperties": false,
+      "required": ["primary", "secondary", "accent", "background", "text", "muted"],
+      "properties": {
+        "primary": { "$ref": "#/$defs/colour" }, "secondary": { "$ref": "#/$defs/colour" },
+        "accent": { "$ref": "#/$defs/colour" }, "background": { "$ref": "#/$defs/colour" },
+        "text": { "$ref": "#/$defs/colour" }, "muted": { "$ref": "#/$defs/colour" }
+      }
+    },
+    "typography": {
+      "type": "object", "additionalProperties": false, "required": ["heading", "body"],
+      "properties": { "heading": { "$ref": "#/$defs/typeStyle" }, "body": { "$ref": "#/$defs/typeStyle" } }
+    },
+    "logos": {
+      "type": "object", "additionalProperties": false, "required": ["primaryAssetId", "minimumWidthPx", "clearSpaceRatio", "placement"],
+      "properties": {
+        "primaryAssetId": { "type": ["string", "null"], "maxLength": 100 },
+        "darkAssetId": { "type": ["string", "null"], "maxLength": 100 },
+        "minimumWidthPx": { "type": "integer", "minimum": 40, "maximum": 2000 },
+        "clearSpaceRatio": { "type": "number", "minimum": 0, "maximum": 2 },
+        "placement": { "enum": ["top-left", "top-centre", "top-right", "bottom-left", "bottom-centre", "bottom-right"] }
+      }
+    },
+    "spacing": {
+      "type": "object", "additionalProperties": false, "required": ["unitPx", "pageMarginsMm", "gridColumns", "gutterMm"],
+      "properties": {
+        "unitPx": { "type": "integer", "minimum": 2, "maximum": 32 },
+        "pageMarginsMm": { "type": "array", "items": { "type": "number", "minimum": 5, "maximum": 50 }, "minItems": 4, "maxItems": 4 },
+        "gridColumns": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "gutterMm": { "type": "number", "minimum": 0, "maximum": 30 }
+      }
+    },
+    "layouts": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sales", "lettings"],
+      "properties": {
+        "sales": { "$ref": "#/$defs/layoutSet" }, "lettings": { "$ref": "#/$defs/layoutSet" }
+      }
+    },
+    "imagery": {
+      "type": "object", "additionalProperties": false, "required": ["crop", "cornerRadiusPx", "overlayOpacity"],
+      "properties": {
+        "crop": { "enum": ["centre", "top", "bottom", "left", "right"] },
+        "cornerRadiusPx": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "overlayOpacity": { "type": "number", "minimum": 0, "maximum": 0.9 }
+      }
+    },
+    "content": {
+      "type": "object", "additionalProperties": false, "required": ["tone", "featureStyle", "prohibitedClaims"],
+      "properties": {
+        "tone": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "featureStyle": { "enum": ["bullets", "short-lines", "prose"] },
+        "prohibitedClaims": { "type": "array", "items": { "type": "string", "maxLength": 160 }, "maxItems": 50 }
+      }
+    },
+    "footer": {
+      "type": "object", "additionalProperties": false, "required": ["showLicenceNumber", "alignment", "contactLines"],
+      "properties": {
+        "showLicenceNumber": { "type": "boolean" },
+        "alignment": { "enum": ["left", "centre", "right"] },
+        "contactLines": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 8 }
+      }
+    },
+    "ber": {
+      "type": "object", "additionalProperties": false, "required": ["placement", "minimumWidthMm", "background"],
+      "properties": {
+        "placement": { "enum": ["details", "footer", "sidebar"] },
+        "minimumWidthMm": { "type": "number", "minimum": 10, "maximum": 100 },
+        "background": { "$ref": "#/$defs/colour" }
+      }
+    },
+    "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" }, "maxItems": 500 },
+    "warnings": { "type": "array", "items": { "type": "string", "maxLength": 500 }, "maxItems": 100 }
+  },
+  "$defs": {
+    "colour": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+    "typeStyle": {
+      "type": "object", "additionalProperties": false, "required": ["family", "fallbacks", "weight"],
+      "properties": {
+        "family": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "fallbacks": { "type": "array", "items": { "type": "string", "maxLength": 100 }, "minItems": 1, "maxItems": 5 },
+        "weight": { "type": "integer", "minimum": 100, "maximum": 900, "multipleOf": 100 }
+      }
+    },
+    "layout": {
+      "type": "object", "additionalProperties": false, "required": ["width", "height", "unit", "orientation", "heroRatio"],
+      "properties": {
+        "width": { "type": "number", "minimum": 1, "maximum": 10000 },
+        "height": { "type": "number", "minimum": 1, "maximum": 10000 },
+        "unit": { "enum": ["mm", "px"] },
+        "orientation": { "enum": ["portrait", "landscape", "square"] },
+        "heroRatio": { "type": "number", "minimum": 0.2, "maximum": 0.8 }
+      }
+    },
+    "layoutSet": {
+      "type": "object", "additionalProperties": false,
+      "required": ["brochure", "windowCard", "socialSquare", "socialPortrait"],
+      "properties": {
+        "brochure": { "$ref": "#/$defs/layout" }, "windowCard": { "$ref": "#/$defs/layout" },
+        "socialSquare": { "$ref": "#/$defs/layout" }, "socialPortrait": { "$ref": "#/$defs/layout" }
+      }
+    },
+    "evidence": {
+      "type": "object", "additionalProperties": false, "required": ["assetId", "rule", "status", "detail"],
+      "properties": {
+        "assetId": { "type": "string", "minLength": 1, "maxLength": 100, "description": "Uploaded asset id, or the literal proposal when the rule is an explicit proposed default." },
+        "rule": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "status": { "enum": ["observed", "proposed", "conflict"] },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 600 }
+      }
+    }
+  }
+}

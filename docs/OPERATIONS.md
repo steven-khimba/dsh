@@ -2,13 +2,15 @@
 
 ## Required configuration
 
-Use a separate staging environment before enabling a customer beta. Copy `deployment.example.json` to `deployment.staging.json` and supply the Cloudflare account ID, zone, account origin, workspace domain, D1 database ID and public provider client IDs. The account host and wildcard workspace host must be different. The settings files are ignored by Git.
+Use a separate staging environment before enabling a customer beta. Copy `deployment.example.json` to `deployment.staging.json` and supply the Cloudflare account ID, zone, account origin, workspace domain, D1 database ID, Auth0 client ID and selected model provider. Office connector client IDs are optional. The account host and wildcard workspace host must be different. The settings files are ignored by Git.
 
-To publish the account page before provider setup, set `setupOnly: true` in the deployment settings. This deploys the actual Worker and container, with only the account custom-domain route. The gateway blocks every authentication, connection, workspace and private-data route, including requests carrying an existing session. `/health` reports `setupRequired: true`. Only a valid encryption key is required in this mode; blank provider secrets are omitted from the upload. This is a closed setup deployment, not a usable customer beta.
+To publish the account page before provider setup, set `setupOnly: true` in the deployment settings. By default this deploys the actual Worker and container with only the account custom-domain route. The gateway blocks every authentication, connection, workspace and private-data route, including requests carrying an existing session. `/health` reports `setupRequired: true`. Only a valid encryption key is required in this mode; blank provider secrets are omitted from the upload. This is a closed setup deployment, not a usable customer beta.
 
-Before activation, configure all provider client IDs/secrets and the exact callback URLs, provision wildcard workspace DNS/TLS, then set `setupOnly: false` and redeploy. Full mode requires all five secrets and enables the workspace wildcard route. Do not disable the setup gate until these prerequisites and staging acceptance are complete.
+To qualify workspace DNS and HTTPS before activation, keep `setupOnly: true` and set `workspaceRoutingEnabled: true`. This attaches the workspace base hostname as a Worker Custom Domain and adds the wildcard Worker route while the same gateway setup gate remains active. A matching workspace hostname must return the setup-in-progress `503` response and cannot open a private workspace. The base workspace hostname deliberately has no application route and returns `404`. The default remains `false`; full mode always attaches both routes regardless of this setting.
 
-Example layout: `office.example.com` for accounts and `w-<workspace-id>.workspaces.example.com` for each private workspace. The Worker has no `workers.dev` route. Provision a proxied wildcard DNS record for the workspace domain and a certificate that covers that exact wildcard. A nested wildcard is not necessarily covered by the zone's default certificate. Verify HTTPS on an actual `w-...` hostname before release.
+Before activation, configure Auth0 and one model provider, provision wildcard workspace DNS/TLS, then set `setupOnly: false` and redeploy. Full mode requires the encryption key, Auth0 secret and the selected model-provider secret. Google Workspace and Microsoft 365 connectors can be added independently; each configured client ID requires its matching secret. Do not disable the setup gate until the enabled features have completed staging acceptance.
+
+Example layout: `office.example.com` for accounts and `w-<workspace-id>.workspaces.example.com` for each private workspace. The Worker has no `workers.dev` route. Provision a proxied wildcard DNS record for the workspace domain. A proxied `A` record whose content is the documentation-only address `192.0.2.1` can act as the DNS placeholder because the matching Worker route handles requests before an origin is used; do not expose it as DNS-only. Cloudflare provisions a managed certificate for the workspace base Custom Domain without requiring the paid Advanced Certificate Manager add-on, but do not infer wildcard coverage from successful base-host HTTPS. Inspect the issued certificate and verify that its SANs explicitly cover `*.workspaces.example.com`, then verify the setup-only `503` response on an actual `w-...` hostname before release.
 
 Do not configure R2 public access, a public bucket domain or a blanket container egress rule. The Worker supplies file downloads after checking membership; only the named `office.internal` outbound handler is permitted from the Container. No API keys, OAuth secrets or refresh tokens are passed to the runtime.
 
@@ -25,7 +27,15 @@ Copy the returned database ID into the settings file. Choose the required storag
 
 If the R2 bucket was created with `--jurisdiction eu`, set `bucketJurisdiction: "eu"` so the Worker binds to that jurisdiction. Use `default` for an unscoped bucket.
 
-`scripts/deploy.mjs` generates `.wrangler.staging.json`, applies the D1 migrations remotely and deploys the Worker plus its Linux/amd64 image. The image build context is the repository root; `.dockerignore` excludes secrets, local data, tests and deployment settings.
+Initialise the empty D1 database with [the current schema](../db/schema.sql) before the first deployment:
+
+```sh
+npm run db:remote -- staging
+```
+
+Use `production` for a fresh production database. The command targets the database ID in the selected deployment settings. Run it once per database.
+
+`scripts/deploy.mjs` generates `.wrangler.staging.json` and deploys the Worker and Linux/amd64 images. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
 
 ## Secrets
 
@@ -38,32 +48,69 @@ This creates a mode-0600 `.secrets.staging.json` with a new encryption key and e
 | Secret | Purpose |
 | --- | --- |
 | `TOKEN_ENCRYPTION_KEYS` | JSON key ring: newest key first; each value is 32 random bytes encoded as base64url |
-| `AUTH0_CLIENT_SECRET` | Dedicated DSH Regular Web Application in the shared Khimba Auth0 tenant |
-| `GOOGLE_CLIENT_SECRET` | Google delegated connector code/refresh exchange |
-| `MICROSOFT_CLIENT_SECRET` | Microsoft delegated connector code/refresh exchange |
-| `DEEPSEEK_API_KEY` | Worker-owned model proxy |
+| `AUTH0_CLIENT_SECRET` | Dedicated DSH Regular Web Application in the US Auth0 tenant |
+| `GOOGLE_CLIENT_SECRET` | Optional Google delegated connector code/refresh exchange |
+| `MICROSOFT_CLIENT_SECRET` | Optional Microsoft delegated connector code/refresh exchange |
+| `DEEPSEEK_API_KEY` | Direct DeepSeek model proxy when `modelProvider` is `deepseek` |
+| `OPENROUTER_API_KEY` | OpenRouter model proxy when `modelProvider` is `openrouter` |
 
 The deploy command uses Wrangler's JSON `--secrets-file`; it does not interpolate secret values into shell commands. Old encryption keys must remain in the ring until every live grant and short-lived OAuth state has been re-encrypted or expired. A missing old key makes its grants unreadable and requires reconnection. Keep the key ring backed up in your secret manager.
 
-## Khimba sign-in through Auth0
+### Recovering an ignored deployment checkout
 
-DSH uses the same Auth0 tenant as AI Ireland: `dev-54lp7iowe62el7yt.eu.auth0.com`. It has a **dedicated Regular Web Application**, its own client ID/secret and callback. Do not reuse AI Ireland's client secret or its tenant-wide Management API permissions. DSH requests only `openid email profile`; it neither requests Management API access nor stores Auth0 access/refresh/ID tokens.
+If the ignored local secrets file has been lost but the intended Worker still has its secrets, first reconstruct `deployment.<environment>.json` for that exact Cloudflare account, Worker, D1 database and R2 bucket. Set `preserveRemoteSecrets: true` only for this recovery case. Preflight then uses authenticated Wrangler access and the generated target configuration to list the deployed **secret names**. It never reads their values. Deployment fails closed if the Worker cannot be found, authentication fails or any required secret name is absent.
 
-The exact application settings are in [`auth0-production.application.json`](auth0-production.application.json). In the existing tenant:
+The local `.secrets.<environment>.json` may be absent or contain only secrets that should be rotated. Supplied nonblank values are uploaded; other required secrets are explicitly inherited by name from the existing Worker. A locally supplied `TOKEN_ENCRYPTION_KEYS` value is still validated before upload. Do not generate a replacement encryption key merely because the local file is missing: replacing the only live key makes existing encrypted grants unreadable.
 
-1. Create **DSH Office Production**, type **Regular Web Application**. Register the exact callback `https://dsh.khimba.ai/auth/callback`, allowed logout URL `https://dsh.khimba.ai/`, and web origin `https://dsh.khimba.ai`.
+After the secret backup has been restored and checked, return `preserveRemoteSecrets` to `false`. New environments must use a complete local secrets file and cannot use this recovery path because there are no remote values to inherit.
+
+## Model provider
+
+Set `modelProvider` to `deepseek` for direct DeepSeek or `openrouter` to proxy through OpenRouter. The OpenRouter default is `deepseek/deepseek-v4.1-flash-1017`. Use an identifier supported by the deployed gateway when overriding `openrouterModel`. The Worker maps the Harness model request to the selected upstream model.
+
+Only the selected provider's API key is required in full mode. The key remains in the Worker and is never passed to the workspace container. Changing providers requires updating the deployment setting, ensuring the corresponding secret exists and repeating real streaming, cancellation, quota and error-path acceptance checks.
+
+### Web search and fetch
+
+When OpenRouter is selected, the Worker adds OpenRouter's server-side `searchExa` and `fetchOpenRouter` tools to each model request. No separate Exa, browser or fetch API key is needed. OpenRouter executes the tools and charges their use against the configured OpenRouter account's credits; review its usage and pricing before customer rollout. Direct DeepSeek mode does not add these OpenRouter tools.
+
+The gateway permits at most three searches and five fetches in one model request, with eight server-tool calls combined. Fetched content is capped at 16,000 tokens. These are request-level bounds, not daily allowances; the organisation's normal model-request quota still applies. OpenRouter usage counters may not report search and fetch identically, so acceptance should verify returned evidence and account usage rather than depending on one counter alone. See the OpenRouter documentation for [web search](https://openrouter.ai/docs/guides/features/server-tools/web-search) and [web fetch](https://openrouter.ai/docs/guides/features/server-tools/web-fetch).
+
+### Model request diagnostics
+
+The Worker records metadata-only start and terminal entries for model requests. A generated diagnostic ID links the entries, while the session correlation value is hashed. Entries include the effective provider, upstream model, hosted-tool availability and provider-reported search/fetch counts; they exclude prompts, tool arguments, source URLs, credentials and raw session IDs. Only an observed OpenRouter `message_stop` is labelled completed. EOF on an uninspected legacy stream is labelled transport-finished, and an empty or prematurely closed inspected stream is labelled incomplete. Safe response headers expose the diagnostic ID and effective provider/model/tool configuration to the authenticated runtime.
+
+These diagnostics live in Worker logs and are not inserted into the versioned conversation event stream or session ZIP. Use the diagnostic ID when correlating a reported failure with Worker logs. Do not infer that a tool succeeded from a start record alone; use the terminal provider-reported executed counts and the cited output.
+
+Web access does not relax the workspace network boundary. The Container still has internet access disabled and can reach only the Worker-owned `office.internal` handler; provider credentials remain in the Worker. Test attempts to contact arbitrary public hosts and metadata addresses directly from the Container as part of release acceptance.
+
+## Automation tasks
+
+The hosted Harness profile includes the native Automation UI and schedule tool. A user can create a one-off or recurring task manually from the Automation dropdown, or ask the assistant in chat to schedule it. Task definitions and their next occurrence are saved with the workspace's durable native state, rather than only inside the running Container.
+
+The Workspace Durable Object mirrors the earliest active occurrence into a wake callback. When it becomes due, the callback starts the authorised workspace even if its Container stopped after the idle timeout, allowing the native scheduler to deliver the task. Schedule edits, pauses and deletions reconcile that callback; a failed start leaves a bounded retry watchdog rather than a tight retry loop. Scheduled model work remains subject to membership checks, model quotas, task limits and OpenRouter credit availability.
+
+Before release, create both a near-term one-off task and a recurrence from the UI, then create another through chat. Stop the Container before each due time and confirm it cold-starts, runs once, persists the resulting conversation/files and advances or completes the schedule correctly. Also verify pause, edit, deletion, an upstream failure, revoked membership and quota exhaustion. A browser-visible schedule alone does not establish that cold-start delivery works.
+
+## DSH sign-in through Auth0
+
+DSH uses the accessible US Auth0 tenant `dev-tdy02dxcrbljwlwa.us.auth0.com`. **DSH Office Production** is a dedicated Regular Web Application with client ID `G4FfaUvwaydQNCXH7jVy9qKRlC2ESw7K`, its own secret and callback. DSH requests only `openid email profile`; it neither requests Management API access nor stores Auth0 access, refresh or ID tokens.
+
+The exact application settings are in [`auth0-production.application.json`](auth0-production.application.json). Before activation:
+
+1. Confirm **DSH Office Production** remains a **Regular Web Application** with the exact callback `https://dsh.khimba.ai/auth/callback`, allowed logout URL `https://dsh.khimba.ai/`, and web origin `https://dsh.khimba.ai`.
 2. Use Authorization Code only, RS256 ID tokens, OIDC conformity and `client_secret_post`. The Worker also uses PKCE, one-use browser-bound state and nonce checks. No API audience, offline access or client-credentials grant is needed.
-3. Enable the same production identity connection used by AI Ireland, **AI-Ireland-Production**, for the new DSH application. Confirm the current connection in the dashboard first. This shares existing Khimba sign-in accounts and the Auth0 browser session. Keep development/staging connections disabled for DSH. Preserve every existing application's connection settings. Do not create another identity database or import users. This deliberately shares identity infrastructure; it does not share DSH workspace access.
-4. Put the new public ID in `deployment.production.json` as `auth0ClientId`, with the tenant hostname in `auth0Domain`. Store the new client secret as `AUTH0_CLIENT_SECRET` in the mode-0600 `.secrets.production.json`. Never paste a secret in chat or commit it. Keep `setupOnly: true` until all release prerequisites are satisfied.
-5. Confirm the callback and enabled connection after saving, deploy, and exercise a real invited login using an existing Khimba account. If signing in through another enabled social connection creates a different Auth0 subject, it is a different DSH identity. DSH never links accounts by email.
+3. Verify the intended identity connection is enabled for this application and that no unintended development, social or database connections are enabled. Preserve other applications' connection settings.
+4. Put the public client ID in `deployment.production.json` as `auth0ClientId`, with the US tenant hostname in `auth0Domain`. Store the dedicated client secret as `AUTH0_CLIENT_SECRET` in the mode-0600 `.secrets.production.json`. Never paste a secret in chat or commit it. Keep `setupOnly: true` until all release prerequisites are satisfied.
+5. Confirm the callback and enabled connection after saving, deploy, and exercise a real invited login. If another enabled connection creates a different Auth0 subject, it is a different DSH identity. DSH never links accounts by email.
 
-Registration is **pending**, not inferred from the tenant's public discovery document. The Codex in-app browser reported `Local browser use is disabled in Work settings` during setup on 6 November 2026; no DSH application or credential was created in the Auth0 dashboard by this change. The tenant hostname is configured locally, and both DSH credential fields remain empty.
+The dedicated application has been created in the US tenant. The `Username-Password-Authentication` database connection is enabled for DSH; the default Google social connection is disabled for this application. Callback URLs, Authorization Code-only grants, RS256, OIDC conformity and Client Secret (Post) were verified. The client secret is stored directly as an encrypted Cloudflare Worker secret and retained through `preserveRemoteSecrets: true`; there is no local plaintext copy. Production sign-in is enabled with a private owner invitation. The first owner completed Auth0 email verification and a real invited login. See `VALIDATION.md` for current hosted acceptance results.
 
-The login flow verifies signature, exact issuer, DSH audience, expiry, nonce, authorised party and verified email. Auth0 tokens issued for AI Ireland cannot sign into DSH. Invitations and active membership are still required even when the person is already authenticated in the shared Auth0 tenant. No public Auth0 signup grants DSH access.
+The login flow verifies signature, exact issuer, DSH audience, expiry, nonce, authorised party and verified email. Tokens issued for another Auth0 client cannot sign into DSH. Invitations and active membership are required even for a valid identity from the configured tenant. No public Auth0 signup grants DSH access.
 
 Google Workspace and Microsoft 365 office consent remains separate. Their client IDs/secrets are for delegated access to those providers' APIs; Auth0 login does not supply those credentials or authorise mail/calendar/file access. The connector callbacks remain `https://dsh.khimba.ai/connections/google/callback` and `https://dsh.khimba.ai/connections/microsoft/callback`. Direct Google/Microsoft login callbacks are no longer used.
 
-Create the first organisation and owner invitation after migration:
+Create the first organisation and owner invitation after initialising D1:
 
 ```sh
 npm run bootstrap -- production --email owner@company.com --name "Company"
@@ -71,15 +118,13 @@ npm run bootstrap -- production --email owner@company.com --name "Company"
 
 This creates a local organisation and a seven-day private invitation. It prints the link and sends no email. Each invocation creates a new organisation; use the team UI for invitations to an existing organisation.
 
-The recipient opens the private link and chooses **Sign in with Khimba**. First enrolment requires the unexpired single-use invitation and the same verified email. Treat the invitation link as an access credential. Later logins are bound to the exact Auth0 issuer and subject, with no automatic account linking. The existing Auth0 browser session can provide SSO because the app does not force reauthentication.
+The recipient opens the private link and chooses **Sign in to DSH**. First enrolment requires the unexpired single-use invitation and the same verified email. Treat the invitation link as an access credential. Later logins are bound to the exact Auth0 issuer and subject, with no automatic account linking. An existing session in the configured Auth0 tenant may permit sign-in without another credential prompt.
 
-The app issues an opaque eight-hour local session. Sign out invalidates that DSH session and closes workspace streams; it leaves the shared Khimba/Auth0 browser session in place. A subsequent sign-in can therefore complete without another password prompt. Removing a member immediately revokes their local access and stops their workspace. There are no enterprise deprovisioning webhooks: disabling an upstream account alone does not instantly revoke an already-issued DSH session. Use local member removal for immediate revocation.
-
-Migration `0002_direct_login.sql` removed the former identity-service columns and webhook table. Migration `0003_auth0_login.sql` permits Auth0 identities and expires old sessions/login transactions while preserving users, memberships, workspaces, office grants and prior identity ownership. Existing direct-provider users would require an explicit identity migration; matching emails never transfer ownership. Production still had no customer identities when this integration was prepared.
+The app issues an opaque eight-hour local session. Sign out invalidates that DSH session and closes workspace streams; it leaves the Auth0 browser session in place. A subsequent sign-in may therefore complete without another credential prompt. Removing a member immediately revokes their local access and stops their workspace. There are no enterprise deprovisioning webhooks: disabling an upstream account alone does not instantly revoke an already-issued DSH session. Use local member removal for immediate revocation.
 
 Implementation references: [Auth0 regular web application flow](https://auth0.com/docs/get-started/authentication-and-authorization-flow/authorization-code-flow/add-login-auth-code-flow), [ID token validation](https://auth0.com/docs/secure/tokens/id-tokens/validate-id-tokens), and [application settings](https://auth0.com/docs/get-started/applications/application-settings).
 
-## Google Workspace connector
+## Optional Google Workspace connector
 
 Create a web application OAuth client and enable Gmail, Calendar, Drive, Docs, Sheets and Slides APIs. Add `https://<account-host>/connections/google/callback` as an exact redirect URI. Configure consent branding and the approved beta users/domain. Keep the app's testing/production consent status explicit.
 
@@ -87,7 +132,7 @@ The UI requests capabilities incrementally: mail (`gmail.readonly`), calendar (`
 
 The gateway offers fixed search/read/export/download operations. Downloaded files are saved locally/R2; source documents remain unchanged. Disconnect blocks broker access immediately and attempts provider revocation. If provider revocation fails, the audit outcome records that a retry/manual provider-consent removal is needed; it is not represented as confirmed provider revocation.
 
-## Microsoft 365 connector
+## Optional Microsoft 365 connector
 
 Register a confidential web application with exact redirect `https://<account-host>/connections/microsoft/callback`. Use an organisations-only or specific-tenant authority. Set delegated permissions, not application permissions:
 
@@ -103,9 +148,13 @@ Microsoft disconnect removes app-side access and stored tokens. There is no gene
 
 ```sh
 npm ci
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install --requirement requirements-lint.txt
 npm run check
 docker build --platform linux/amd64 -f runtime/Dockerfile -t dsh-office:beta .
 docker run --rm --platform linux/amd64 dsh-office:beta python3 runtime/verify-office.py
+npm run db:remote -- staging
 npm run preflight -- staging
 npm run deploy:staging
 ```
@@ -114,13 +163,27 @@ Use separate settings, secrets, OAuth apps and storage for production. Run `node
 
 If Docker stalls while obtaining a **public** base image and a `docker-credential-desktop get` process is stuck, repair/unlock Docker's credential helper or use a task-specific empty Docker configuration for the public pull. Do not overwrite the user's global Docker configuration. Cloudflare image publishing still requires the intended account credentials.
 
+## Office navigation and launch intents
+
+The account app separates Work, Files, Scheduled tasks, Connections and Settings. Work shows recent conversations with Resume and draft starters; Settings contains appearance, organisation/team administration and deletion controls. Files distinguishes generated deliverables from source and attachment files. Google and Microsoft connector setup guidance does not enable OAuth by itself.
+
+A launch may carry a saved session ID, a new-task draft, or the schedules destination. The gateway verifies saved-session ownership and stores the intent server-side so prompts stay out of redirect URLs. The browser reads the intent through `POST /office-launch-intent` and acknowledges it with `DELETE /office-launch-intent` after navigation and draft preparation succeed. Reloading can retry an intent that remains pending.
+
+`GET /office-context` supplies the authenticated account URL and effective appearance without starting a Container. The client refreshes appearance on focus, visibility and every 30 seconds while visible. Account runtime status refreshes every 15 seconds while the Work page is visible and idle. An idle running Container is labelled Idle; Stop appears only while a task is active.
+
+Settings → Workspace troubleshooting provides a restart action. It flushes saved state, stops active work and opens a fresh Container. Use it after a completed image rollout if an existing workspace still serves the prior client. Appearance changes do not require a restart.
+
+The hosted package now includes a browser client. `npm run build` must emit its classic ModuleLoader bundle before the Container image is built. Native workspace branding and navigation changes require that rebuilt image; account HTML/CSS and gateway changes alone are insufficient. The scheduling presentation uses the pinned native scheduler's controller, validation and persistence, with an office-specific wrapper. Native `ui-schedule` activation is disabled to prevent duplicate registration; its browser module is loaded by the hosted client. Requalify this wrapper when upgrading the pinned Harness release.
+
 ## Release acceptance
 
 Local verification is recorded in `docs/VALIDATION.md`. Complete these with two invited users in different organisations before customer release:
 
-1. Real Khimba/Auth0 login and local logout, existing-account SSO, verified-email enforcement, invite email mismatch, expired/replayed invitation and local member removal. Verify that a different Auth0 subject or an AI Ireland-audience token cannot take over an existing account. No public signup gains workspace access.
-2. Real Google and Microsoft consent, mail/calendar/file search, source links, download, refresh after expiry, partial consent, user-revoked consent and reconnect to a different office account. No write/send scope appears.
-3. Request an Office deliverable using a connected source. Reopen the DOCX/XLSX/PPTX/PDF, inspect layout, verify a spreadsheet formula, download it and confirm source files were unchanged.
+The live invitation-only private beta currently has one verified owner path: Auth0 enrolment, native workspace launch, a hosted DeepSeek task through OpenRouter, saved Word-file restoration and account download. Stop/destroy/restart also restored the conversation and existing document, which the restarted runtime reopened and converted to a verified one-page PDF. Google Workspace and Microsoft 365 connectors remain disabled. Treat this as operator-beta evidence; it does not replace the multi-user, isolation, remaining lifecycle and optional-connector checks below.
+
+1. Real DSH/Auth0 login and local logout, repeat sign-in behaviour, verified-email enforcement, invite email mismatch, expired/replayed invitation and local member removal. Verify that a different Auth0 subject or a token for another client cannot take over an existing account. No public signup gains workspace access.
+2. For each enabled office connector, exercise real consent, mail/calendar/file search, source links, download, refresh after expiry, partial consent, user-revoked consent and reconnect to a different office account. No write/send scope may appear.
+3. Request an Office deliverable using an uploaded or connected source. Reopen the DOCX/XLSX/PPTX/PDF, inspect layout, verify a spreadsheet formula, download it and confirm source files were unchanged.
 4. Stop/restart and destroy/recreate a Container. Confirm complete ordered history and generated files restore. An interrupted task must be shown as interrupted rather than automatically restarted or billed again.
 5. Use the native Stop control during a model stream and a tool call; then use the account Stop control. Confirm upstream cancellation, no continuing job and a usable saved conversation. Confirm 15-minute run and daily model quota rejection.
 6. Attempt cross-user/cross-organisation file/session URLs and replay a workspace ticket on another host. Try fetching an arbitrary external host, metadata address and provider API directly from a Container. Only `office.internal` should succeed.
@@ -130,10 +193,26 @@ Local verification is recorded in `docs/VALIDATION.md`. Complete these with two 
 
 ## Retention, deletion and recovery
 
+### Office conversation and brochure workflow
+
+The hosted persona lives in `runtime/persona.mjs`. It prioritises the latest direct user instruction (including exact-response and no-tool requests), distinguishes current capabilities from historical availability, and keeps completion messages focused on finished files. This guidance supports model behaviour; it is not a guarantee that arbitrary model outputs comply. Requalify with a failed earlier turn followed by an exact-response instruction when changing models or history adapters.
+
+The pinned Harness retry mechanism now recognises `STREAM_CLOSED`, with at most two automatic retries of the failed model step and a 1–2 second base backoff. Completed local tool results remain in the durable checkpoint; retrying the model request does not replay them. Provider-hosted read-only web tools may be requested again and still count towards usage limits. This does not automatically restart a task after container loss or bypass explicit cancellation. The `SessionRecoveryGuard` cancels a pending interrupted-stream retry when new user input arrives, preserves that input and wakes it through the loop's runtime-context path. Per-session gateway run start/end operations are serialised so an old cancelled turn cannot close the replacement run's lease.
+
+Run `npm run test:session-recovery` for the real-harness fault fixture (ports 8080 and 8799 must be free). It exercises a completed file side effect followed by a truncated stream, automatic recovery, user steering during retry backoff, prevention of a stale tool call and explicit cancellation. The fixture uses synthetic inputs and requires no provider credentials. Estate brochure layout and font checks run through `npm run test:estate-runtime`.
+
+Brochure requests use the Estate Agents plugin and its `estate-brochure` skill in `packages/estate-agents/skills`, including common misspellings such as ‘brocheur’. The Create a brochure starter opens Properties. Chat checks the agency's plugin setup, lets the user select the property and uses the existing campaign job pipeline with confirmed facts and an approved, versioned brand. There is no generic local brochure fallback. Missing setup links to Properties or Agency brand; brand activation and campaign approval remain human actions. Rendered output must be inspected; a clean preview in LibreOffice does not prove identical layout in every version of Word.
+
+The Estate Agents package registers five native tools: `estate_brochure_context`, `estate_brochure_property`, `estate_brochure_generate`, `estate_brochure_status` and `estate_brochure_campaign`. They call an allowlisted `office.internal/estate-agents` bridge, which derives identity from the current workspace, rechecks active agency membership, and delegates to the existing Estate API. Generation uses the current property revision and a stable idempotency key; it carries no private conversation content into the shared campaign. The bridge cannot enable the plugin, activate branding or approve campaigns.
+
+The hosted deliverables client wraps the pinned native plugin's dictionary registration. Preview, download, changed-file review and file actions remain native. The hosted copy directs users to previews and Files instead of explaining the absence of a desktop. Like the scheduling wrapper, native `ui-deliverables` activation is disabled to prevent duplicate registration, and the build includes its browser factory. Requalify both wrappers when upgrading Harness.
+
+Authenticated `GET /office-context` now includes `capabilities.webSearch` and `capabilities.webFetch`; Advanced displays these configured states. They report whether the current gateway configuration enables those features, not provider reachability or the success of a previous request. No provider credentials are included.
+
 Saved content is retained until the customer deletes it. Native upload attachments are persisted before their owning message is acknowledged. Session events use ordered SQLite transactions and idempotent identical retries; model/tool dispatch checkpoints fail closed if persistence fails. Files are saved at tool completion and turn completion. Unacknowledged partial output at the instant of a crash may be lost.
 
 File deletion stops the runtime, removes all saved versions under that filename and deletes R2 objects. File tombstones prevent a stale flush from recreating deleted bytes. Conversation deletion removes its log and related cached UI records. Full workspace deletion tombstones the instance, deletes saved objects/history and permits a new empty workspace ID on the next visit. Audit records contain action IDs and outcomes, not document content; they are retained separately. Backups and provider retention are governed by their own policies and are not claimed to be instantly erased.
 
 On model/provider outage, keep saved work and show an actionable retry/reconnect state. Do not turn failures into a fallback provider call without customer disclosure. For an identity or broker incident, remove the affected membership/connection first, stop its container, then rotate the relevant secret and review metadata-only audit entries. Never copy tokens or source contents into an issue.
 
-For rollback, preserve the previous Worker version and image receipt. Roll back application code and the compatible container image together; D1 migrations and saved session format are not automatically reversed. This initial schema is additive. An upstream Harness version change requires new session-format compatibility tests before deployment.
+Record the deployed Worker version and image digest so a rollback can restore the matching application builds. Requalify saved sessions when changing the pinned Harness release.

@@ -1,7 +1,12 @@
+import type { EstateJob } from './estate-agents.js';
+import type { EstateContainer } from './estate-container.js';
 import type { Workspace } from './workspace.js';
 import type { GrantVault } from './vault.js';
 
 export interface Env {
+  ESTATE_JOBS: DurableObjectNamespace<EstateJob>;
+  ESTATE_CONTAINERS: DurableObjectNamespace<EstateContainer>;
+  ESTATE_VISION_MODEL?: string;
   DB: D1Database; FILES: R2Bucket; ASSETS: Fetcher;
   WORKSPACES: DurableObjectNamespace<Workspace>;
   GRANTS: DurableObjectNamespace<GrantVault>;
@@ -12,7 +17,9 @@ export interface Env {
   AUTH0_DOMAIN: string; AUTH0_CLIENT_ID: string; AUTH0_CLIENT_SECRET: string;
   GOOGLE_CLIENT_ID: string; GOOGLE_CLIENT_SECRET: string;
   MICROSOFT_CLIENT_ID: string; MICROSOFT_CLIENT_SECRET: string; MICROSOFT_TENANT: string;
+  MODEL_PROVIDER?: string;
   DEEPSEEK_API_KEY: string; DEEPSEEK_MODEL: string;
+  OPENROUTER_API_KEY?: string; OPENROUTER_MODEL?: string;
   DAILY_MODEL_REQUEST_LIMIT: string; MAX_RUN_SECONDS: string;
   MAX_FILE_BYTES: string; MAX_STORAGE_BYTES: string;
 }

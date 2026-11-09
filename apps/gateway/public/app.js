@@ -1,91 +1,245 @@
+import { createEstateAgentsUI } from './estate-agents.js';
 const main = document.querySelector('#main');
 const account = document.querySelector('#account');
+const primaryNav = document.querySelector('#primary-nav');
 const notice = document.querySelector('#notice');
 const dialog = document.querySelector('#dialog');
-let me; let workspace; let connections = []; let noticeTimer;
+let me; let workspace; let connections = []; let noticeTimer; let activeActions = 0; let refreshingWorkspace = false;
+let memberRequestVersion = 0;
+let switchingOrganisation = false;
+let accountLoadVersion = 0;
+let loadingAccount = false;
 const invitation = new URL(location.href).searchParams.get('invite');
 if (invitation) history.replaceState(null, '', '/');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const size = n => n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const themeNames = { google: 'Google', microsoft: 'Microsoft', dsh: 'DSH' };
+const routes = ['work', 'files', 'scheduled', 'connections', 'settings', 'properties', 'agency-brand'];
+const route = () => routes.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'work';
+const currentOrg = () => me.organisations.find(o => o.id === me.organisationId);
+const isAdmin = () => ['owner', 'admin'].includes(currentOrg()?.role);
+const date = value => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(value));
+const fileType = filename => (filename.split('.').pop() ?? '').toLowerCase();
+const generatedFile = file => file.kind === 'generated' && !['py','js','mjs','cjs','ts','tsx','jsx','json','yaml','yml','toml','sh','bash'].includes(fileType(file.filename));
+const fileIcon = filename => ({ docx:'W', xlsx:'X', pptx:'P', pdf:'PDF', txt:'TXT', csv:'CSV', png:'IMG', jpg:'IMG', jpeg:'IMG' }[fileType(filename)] ?? 'FILE');
+
+function applyTheme() { const theme = me?.theme?.effective; if (['google','microsoft','dsh'].includes(theme)) document.documentElement.dataset.officeTheme = theme; else delete document.documentElement.dataset.officeTheme; }
+function renderThemePicker() { const preference = me.theme?.preference ?? 'auto'; const automatic = themeNames[me.theme?.default] ?? 'DSH'; return `<div class="setting-row"><div><label for="theme">Appearance</label><p>Choose the look used here and in your workspace.</p></div><select id="theme"><option value="auto" ${preference === 'auto' ? 'selected' : ''}>Automatic (${automatic})</option><option value="google" ${preference === 'google' ? 'selected' : ''}>Google</option><option value="microsoft" ${preference === 'microsoft' ? 'selected' : ''}>Microsoft</option><option value="dsh" ${preference === 'dsh' ? 'selected' : ''}>DSH</option></select></div>`; }
 function message(text, error = false) { clearTimeout(noticeTimer); notice.textContent = text; notice.hidden = false; notice.className = error ? 'error' : ''; noticeTimer = setTimeout(() => { notice.hidden = true; }, error ? 15000 : 6000); }
-async function api(path, options = {}) {
-  const response = await fetch(path, { credentials: 'same-origin', ...options });
+async function api(path, { organisationId = me?.organisationId, ...options } = {}) {
+  const pathname = path.split('?')[0];
+  const scoped = pathname === '/connections' || pathname.startsWith('/connections/')
+    || (pathname.startsWith('/api/') && !['/api/me', '/api/organisation', '/api/preferences/theme'].includes(pathname));
+  const headers = new Headers(options.headers);
+  if (scoped && organisationId) headers.set('x-office-organisation', organisationId);
+  const response = await fetch(path, { credentials: 'same-origin', ...options, headers });
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) { if (response.status === 401) { location.assign('/'); return; } throw new Error(body.error ?? `The request failed (${response.status}). Try again.`); }
+  if (!response.ok) {
+    if (response.status === 401) location.assign('/');
+    throw Object.assign(new Error(body.error ?? `The request failed (${response.status}). Try again.`), { code: body.code });
+  }
+  if (scoped && organisationId && response.headers.get('x-office-organisation') !== organisationId) {
+    throw Object.assign(new Error('Your organisation changed. Refresh the page and try again.'), { code: 'organisation_changed' });
+  }
   return body;
 }
-const post = (path, data = {}) => api(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
-function confirmDialog(html, label = 'Continue') {
-  document.querySelector('#dialog-body').innerHTML = html; document.querySelector('#dialog-confirm').textContent = label; dialog.returnValue = ''; dialog.showModal();
-  return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true }));
+const post = (path, data = {}, organisationId) => api(path, {
+  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data), organisationId,
+});
+function confirmDialog(html, label = 'Continue') { document.querySelector('#dialog-body').innerHTML = html; document.querySelector('#dialog-confirm').textContent = label; dialog.returnValue = ''; dialog.showModal(); return new Promise(resolve => { dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once:true }); }); }
+async function action(button, fn) {
+  if (switchingOrganisation) return;
+  const label = button.textContent;
+  activeActions += 1;
+  button.disabled = true;
+  button.textContent = 'Working…';
+  try { await fn(); }
+  catch (error) { message(error.message, true); }
+  finally { activeActions -= 1; button.disabled = false; button.textContent = label; }
 }
-async function action(button, fn) { const label = button.textContent; button.disabled = true; button.textContent = 'Working…'; try { await fn(); } catch (e) { message(e.message, true); } finally { button.disabled = false; button.textContent = label; } }
-function providerRow(provider, title, description) {
-  const conn = connections.find(c => c.provider === provider); const active = conn?.status === 'connected'; const problem = conn?.status === 'needs_auth';
-  return `<article class="connection"><div class="connection-head"><h3>${title}</h3><span class="status ${active ? 'connected' : problem ? 'problem' : ''}">${active ? 'Connected' : problem ? 'Reconnect needed' : 'Not connected'}</span></div><p class="connection-info">${active || problem ? esc(conn.email) : description}</p><p class="scope">Read access only. Generated files stay in your workspace.</p><div class="actions"><button class="secondary" data-connect="${provider}" ${me.providers[provider] ? '' : 'disabled'}>${active ? 'Manage access' : problem ? 'Reconnect' : 'Connect'}</button>${active || problem ? `<button class="text-button" data-disconnect="${provider}">Disconnect</button>` : ''}</div>${me.providers[provider] ? '' : '<p class="small">Available when your administrator finishes setup.</p>'}</article>`;
+async function openWorkspace(button, options = {}, organisationId = me?.organisationId) {
+  await action(button, async () => {
+    message('Opening your workspace…');
+    const result = await post('/api/workspace/launch', options, organisationId);
+    location.assign(result.url);
+  });
 }
-function render() {
-  const org = me.organisations.find(o => o.id === me.organisationId); const admin = ['owner', 'admin'].includes(org?.role);
-  account.innerHTML = `<span class="email">${esc(me.user.email)}</span><button class="text-button" id="logout">Sign out</button>`;
-  const selector = me.organisations.length > 1 ? `<div class="organisation"><label for="organisation">Organisation</label><select id="organisation"><option value="">Choose an organisation</option>${me.organisations.map(o => `<option value="${esc(o.id)}" ${o.id === me.organisationId ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>` : '';
-  main.innerHTML = `<div class="intro"><p class="eyebrow">${esc(org?.name ?? 'YOUR ACCOUNT')}</p><h1>Your work, ready to continue.</h1><p>Bring your sources. Leave with the document, spreadsheet or presentation you need.</p>${selector}</div>${!org ? '<div class="empty">Choose an organisation to open your private workspace.</div>' : `
-    <section class="launch"><div><h2>Private workspace</h2><p>Pick up a conversation or start something new. Your files and history stay saved until you delete them.</p>${me.modelConfigured ? '' : '<p class="small">Your administrator needs to configure the model connection before you can start.</p>'}</div><div class="actions"><button id="launch" ${me.modelConfigured ? '' : 'disabled'}>Open workspace <span aria-hidden="true">↗</span></button>${workspace?.runtime === 'running' || workspace?.runtime === 'healthy' ? '<button class="secondary" id="stop">Stop task</button>' : ''}</div></section>
-    <section class="section"><div class="section-heading"><div><h2>Connections</h2><p>Choose which sources your assistant can read.</p></div></div><div class="connection-grid">${providerRow('google','Google Workspace','Gmail, Calendar, Drive, Docs, Sheets and Slides.')}${providerRow('microsoft','Microsoft 365','Outlook, Calendar, OneDrive and SharePoint.')}</div></section>
-    <section class="section"><div class="section-heading"><div><h2>Saved files</h2><p>Source files and finished work. Up to 50 MB per file.</p></div><label class="upload-label button secondary">Upload file<input type="file" id="upload"></label></div>${renderFiles()}</section>
-    <section class="section"><div class="section-heading"><div><h2>Conversations</h2><p>Open the workspace to continue. Deleting a conversation removes its saved history.</p></div></div>${renderConversations()}</section>
-    ${admin ? '<section class="section"><div class="section-heading"><div><h2>Your team</h2><p>Invite a colleague with a private link. Each person has their own workspace.</p></div></div><form id="invite" class="member-form"><div><label for="invite-email">Email address</label><input type="email" id="invite-email" autocomplete="email" required placeholder="colleague@company.com"></div><div><label for="invite-role">Role</label><select id="invite-role"><option value="member">Member</option>'+(org.role === 'owner' ? '<option value="admin">Administrator</option>' : '')+'</select></div><button class="secondary">Create invitation</button></form><div id="invite-result"></div><div id="members"></div></section>' : ''}
-    <section class="section delete-section"><div><h2>Delete saved work</h2><p>Remove your files and conversations from this organisation’s workspace.</p></div><button id="delete-workspace" class="danger">Delete workspace data</button></section>`}`;
-  main.setAttribute('aria-busy','false'); bind(); if (admin) void loadMembers();
+const estate = createEstateAgentsUI({ api, post, action, message, confirmDialog, openWorkspace, esc, size, date, getMe: () => me, getOrganisation: currentOrg, isAdmin });
+function renderNav() { if (!me?.authenticated || !me.organisationId) { primaryNav.hidden = true; primaryNav.innerHTML = ''; return; } primaryNav.hidden = false; primaryNav.innerHTML = [['work','Work'],['files','Files'],['properties','Properties'],['scheduled','Scheduled tasks'],['connections','Connections'],['settings','Settings']].map(([id,label]) => `<a href="#${id}" ${(route() === id || (id === 'properties' && route() === 'agency-brand')) ? 'aria-current="page"' : ''}>${label}</a>`).join(''); }
+function runtimeState() { if (workspace?.run) return {label:'Working',className:'working',help:'A task is running in your workspace.'}; if (['starting','scheduling'].includes(workspace?.runtime)) return {label:'Starting',className:'starting',help:'Your workspace is getting ready.'}; return {label:'Idle',className:'idle',help:workspace?.runtime === 'stopped' ? 'It will start when you open it.' : 'Ready for your next task.'}; }
+function statusCard() { const state = runtimeState(); return `<div class="workspace-state"><span class="status ${state.className}">${state.label}</span><span>${state.help}</span>${workspace?.run ? '<button class="text-button" id="stop">Stop task</button>' : ''}</div>`; }
+
+function workPage() {
+  const conversations = [...(workspace?.conversations ?? [])].sort((a,b) => new Date(b.header.createdAt).getTime() - new Date(a.header.createdAt).getTime()).slice(0,5); const deliverables = (workspace?.artifacts ?? []).filter(generatedFile).slice(0,4);
+  const starters = [['Create a document','Draft a polished document. Ask me what it is for and who will read it before writing.'],['Analyse a spreadsheet','Help me analyse a spreadsheet. Ask me to add the file and what decision I need to make.'],['Research a topic','Research a topic using current web sources and give me a concise, cited briefing. Ask what I need to decide.'],['Summarise a file','Summarise a file for me. Ask me to add it and what level of detail I need.']];
+  return `<section class="work-hero"><div><p class="eyebrow">${esc(currentOrg()?.name ?? 'YOUR WORKSPACE')}</p><h1>What would you like to get done?</h1><p>Create useful work from your files, connected sources and the web.</p>${statusCard()}</div><button class="primary-action" data-open-workspace data-intent="new" ${me.modelConfigured ? '' : 'disabled'}>New task <span aria-hidden="true">→</span></button></section>
+    ${me.modelConfigured ? '' : '<p class="configuration-note">Your deployment administrator needs to configure the model connection before tasks can start.</p>'}<section class="starter-grid" aria-label="Popular tasks">${starters.map(([title,prompt]) => `<button class="starter" data-starter="${esc(prompt)}" ${me.modelConfigured ? '' : 'disabled'}><span>${title}</span><small>Open as a draft</small></button>`).join('')}</section>
+    <div class="dashboard-grid"><section class="panel"><div class="panel-heading"><div><h2>Recent work</h2><p>Continue where you left off.</p></div></div>${conversations.length ? `<ul class="compact-list">${conversations.map(s => `<li><button class="resume-item" data-session-id="${esc(s.header.id)}" ${me.modelConfigured ? '' : 'disabled'}><span><strong>${esc(s.title ?? 'Untitled task')}</strong><small>${date(s.header.createdAt)}</small></span><span aria-hidden="true">Resume →</span></button></li>`).join('')}</ul>` : '<div class="empty"><strong>No tasks yet.</strong>Choose an option above to begin.</div>'}</section><section class="panel"><div class="panel-heading"><div><h2>Recent files</h2><p>Finished work ready to use.</p></div><a href="#files">View all</a></div>${deliverables.length ? `<ul class="compact-list">${deliverables.map(file => fileRow(file,false)).join('')}</ul>` : '<div class="empty"><strong>No finished files yet.</strong>Your generated documents will appear here.</div>'}</section></div>`;
 }
-function renderFiles() {
-  const files = (workspace?.artifacts ?? []).filter(f => f.kind !== 'attachment');
-  if (!files.length) return '<div class="empty"><strong>No saved files yet.</strong>Upload a source here, or create your first document in the workspace.</div>';
-  return `<ul class="file-list">${files.map(f => `<li class="file-row"><div><div class="file-name">${esc(f.filename)}</div><div class="file-meta">${size(f.bytes)} · ${new Date(f.created_at * 1000).toLocaleDateString()}</div></div><div class="row-actions"><a href="/api/files/${encodeURIComponent(f.id)}" download>Download</a><button class="text-button" data-delete-file="${esc(f.id)}" data-filename="${esc(f.filename)}">Delete</button></div></li>`).join('')}</ul>`;
-}
-function renderConversations() {
-  const sessions = workspace?.conversations ?? [];
-  if (!sessions.length) return '<div class="empty"><strong>No conversations yet.</strong>Your first conversation will appear here after you open the workspace.</div>';
-  return `<ul class="file-list">${sessions.map(s => `<li class="file-row"><div><div class="file-name">${esc(s.title ?? 'Untitled conversation')}</div><div class="file-meta">${new Date(s.header.createdAt).toLocaleDateString()}</div></div><button class="text-button" data-delete-conversation="${esc(s.header.id)}">Delete</button></li>`).join('')}</ul>`;
-}
+function fileRow(file, allowDelete = true) { return `<li class="asset-row"><span class="file-icon" aria-hidden="true">${fileIcon(file.filename)}</span><span class="asset-copy"><strong>${esc(file.filename)}</strong><small>${size(file.bytes)} · ${date(file.created_at * 1000)}</small></span><span class="row-actions"><a href="/api/files/${encodeURIComponent(file.id)}" download>Download</a>${allowDelete ? `<button class="text-button danger-link" data-delete-file="${esc(file.id)}" data-filename="${esc(file.filename)}">Delete</button>` : ''}</span></li>`; }
+function filesPage() { const files = workspace?.artifacts ?? []; const deliverables = files.filter(generatedFile); const supporting = files.filter(f => !generatedFile(f)); const list = items => items.length ? `<ul class="asset-list">${items.map(file => fileRow(file)).join('')}</ul>` : '<div class="empty"><strong>Nothing here yet.</strong></div>'; return `<header class="page-heading"><div><p class="eyebrow">FILES</p><h1>Your files</h1><p>Finished work and uploaded sources, kept in your private workspace.</p></div><label class="upload-label button secondary">Upload file<input type="file" id="upload"></label></header><section class="panel"><div class="panel-heading"><div><h2>Finished work</h2><p>Documents, spreadsheets, presentations and PDFs.</p></div></div>${list(deliverables)}</section><details class="panel supporting" ${supporting.length ? '' : 'hidden'}><summary>Source and supporting files <span>${supporting.length}</span></summary>${list(supporting)}</details>`; }
+function scheduledPage() { return `<header class="page-heading"><div><p class="eyebrow">SCHEDULED TASKS</p><h1>Work that runs when you need it</h1><p>Create, review and pause one-off or recurring tasks in the workspace.</p></div><button data-open-workspace data-intent="schedule" ${me.modelConfigured ? '' : 'disabled'}>Manage scheduled tasks <span aria-hidden="true">→</span></button></header><section class="panel schedule-guide"><div><span class="step">1</span><h3>Describe the result</h3><p>Say what should be created or checked.</p></div><div><span class="step">2</span><h3>Choose when</h3><p>Set a date, time and repeat pattern.</p></div><div><span class="step">3</span><h3>Find it in your workspace</h3><p>The result appears in the linked task and Files.</p></div></section>`; }
+function providerCard(provider,title,description) { const conn = connections.find(c => c.provider === provider); const active = conn?.status === 'connected'; const problem = conn?.status === 'needs_auth'; const configured = me.providers[provider]; const ownerHelp = isAdmin() ? 'An OAuth application and callback credentials must be configured by the deployment administrator.' : 'Your administrator has not enabled this connection yet.'; return `<article class="connection"><div class="connection-head"><div><h2>${title}</h2><p>${description}</p></div><span class="status ${active ? 'connected' : problem ? 'problem' : ''}">${active ? 'Connected' : problem ? 'Reconnect needed' : configured ? 'Available' : 'Not available'}</span></div>${active || problem ? `<p class="connection-account">${esc(conn.email)}</p>` : ''}<p class="scope">Read-only access. DSH cannot send mail or change connected files and calendars.</p><div class="actions">${configured ? `<button class="secondary" data-connect="${provider}">${active ? 'Manage access' : problem ? 'Reconnect' : 'Connect'}</button>` : '<a class="button secondary" href="#settings">Setup guidance</a>'}${active || problem ? `<button class="text-button" data-disconnect="${provider}">Disconnect</button>` : ''}</div>${configured ? '' : `<p class="availability-note">${ownerHelp}</p>`}</article>`; }
+function connectionsPage() { return `<header class="page-heading"><div><p class="eyebrow">CONNECTIONS</p><h1>Bring your sources together</h1><p>Choose which email, calendar and file sources DSH can read.</p></div></header><div class="connection-grid">${providerCard('google','Google Workspace','Gmail, Calendar, Drive, Docs, Sheets and Slides.')}${providerCard('microsoft','Microsoft 365','Outlook, Calendar, OneDrive and SharePoint.')}</div><section class="panel continue-card"><div><h2>Keep working without a connection</h2><p>Upload a file or use current web research at any time.</p></div><div class="actions"><a class="button secondary" href="#files">Upload a file</a><button data-starter="Research a topic using current web sources and give me a concise, cited briefing. Ask what I need to decide." ${me.modelConfigured ? '' : 'disabled'}>Start web research</button></div></section>`; }
+function connectorSetupGuide() { const origin = esc(location.origin); return `<section class="panel connector-setup"><div class="panel-heading"><div><h2>Connector setup</h2><p>Deployment administrators can use the steps below to enable either provider. Client secrets stay in deployment secrets and are never entered or displayed in this UI.</p></div></div><details><summary>Set up Google Workspace</summary><ol><li>Create a Google OAuth <strong>Web application</strong>, enable Gmail, Calendar, Drive, Docs, Sheets and Slides APIs, and configure the consent screen and beta users.</li><li>Add this exact authorised redirect URI: <code>${origin}/connections/google/callback</code></li><li>Set <code>googleClientId</code> in <code>deployment.production.json</code> and store the secret as <code>GOOGLE_CLIENT_SECRET</code> in the deployment secrets file or Cloudflare Worker secret.</li></ol></details><details><summary>Set up Microsoft 365</summary><ol><li>Register a confidential web application using delegated permissions. Use an organisations-only or specific-tenant authority.</li><li>Add this exact redirect URI: <code>${origin}/connections/microsoft/callback</code></li><li>Set <code>microsoftClientId</code> and <code>microsoftTenant</code> in <code>deployment.production.json</code>, and store the secret as <code>MICROSOFT_CLIENT_SECRET</code> in the deployment secrets file or Cloudflare Worker secret.</li></ol></details><p class="setup-finish">Redeploy after saving the provider settings, then return to <a href="#connections">Connections</a> to connect an account.</p></section>`; }
+function settingsPage() { const org = currentOrg(); const histories = workspace?.conversations ?? []; const switcher = me.organisations.length > 1 ? `<section class="panel"><h2>Organisation</h2>${organisationSelector()}</section>` : ''; const history = histories.length ? `<section class="panel"><div class="panel-heading"><div><h2>Conversation history</h2><p>Delete an individual saved conversation.</p></div></div><ul class="member-list">${histories.map(s => `<li><span><strong>${esc(s.title ?? 'Untitled task')}</strong><small>${date(s.header.createdAt)}</small></span><button class="text-button danger-link" data-delete-conversation="${esc(s.header.id)}">Delete</button></li>`).join('')}</ul></section>` : ''; return `<header class="page-heading"><div><p class="eyebrow">SETTINGS</p><h1>Account and workspace settings</h1><p>Manage appearance, your organisation and saved data.</p></div></header>${switcher}<section class="panel settings-panel"><h2>Appearance</h2>${renderThemePicker()}</section><details class="panel supporting"><summary>Workspace troubleshooting</summary><p>Restart if your workspace is not reconnecting or has not picked up an update. Saved files and conversations stay available.</p><button class="secondary" id="restart-workspace">Restart workspace</button></details>${isAdmin() ? `<section class="panel"><div class="panel-heading"><div><h2>Your team</h2><p>Invite a colleague with a private link. Each person gets their own workspace.</p></div></div><form id="invite" class="member-form"><div><label for="invite-email">Email address</label><input type="email" id="invite-email" autocomplete="email" required placeholder="colleague@company.com"></div><div><label for="invite-role">Role</label><select id="invite-role"><option value="member">Member</option>${org.role === 'owner' ? '<option value="admin">Administrator</option>' : ''}</select></div><button class="secondary">Create invitation</button></form><div id="invite-result"></div><div id="members"></div></section>${connectorSetupGuide()}` : ''}${history}<section class="panel danger-zone"><div><h2>Delete saved work</h2><p>Permanently remove files and conversation history from this organisation’s workspace. Your account and connections remain.</p></div><button id="delete-workspace" class="danger">Delete workspace data</button></section>`; }
+
+function render() { const org = currentOrg(); applyTheme(); account.innerHTML = `<div class="account-identity"><span class="email">${esc(me.user.email)}</span><button class="text-button" id="logout">Sign out</button></div>`; renderNav(); if (!org) { main.innerHTML = `<div class="intro"><p class="eyebrow">YOUR ACCOUNT</p><h1>Choose a workspace</h1><p>Select the organisation you want to work in.</p>${organisationSelector()}</div>`; bind(); return; } main.innerHTML = ({work:workPage,files:filesPage,scheduled:scheduledPage,connections:connectionsPage,settings:settingsPage,properties:estate.page,'agency-brand':estate.page})[route()](); main.setAttribute('aria-busy','false'); bind(); if (['properties','agency-brand'].includes(route())) estate.bind(main); if (route() === 'settings' && isAdmin()) void loadMembers(); }
+function organisationSelector() { return `<div class="organisation"><label for="organisation">Organisation</label><select id="organisation"><option value="">Choose an organisation</option>${me.organisations.map(o => `<option value="${esc(o.id)}" ${o.id === me.organisationId ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>`; }
 function bind() {
+  const organisationId = me.organisationId;
+  const boundApi = (path, options) => api(path, { ...options, organisationId });
+  const boundPost = (path, data) => post(path, data, organisationId);
   document.querySelector('#logout').onclick = e => action(e.currentTarget, async () => { const result = await post('/auth/logout'); location.assign(result.url ?? '/'); });
-  document.querySelector('#organisation')?.addEventListener('change', async e => { if (!e.target.value) return; try { await post('/api/organisation', { organisationId: e.target.value }); await load(); } catch (error) { message(error.message, true); } });
-  document.querySelector('#launch')?.addEventListener('click', e => action(e.currentTarget, async () => { message('Opening your saved workspace…'); const result = await post('/api/workspace/launch'); location.assign(result.url); }));
-  document.querySelector('#stop')?.addEventListener('click', e => action(e.currentTarget, async () => { await post('/api/workspace/stop'); await load(); message('Task stopped.'); }));
-  document.querySelectorAll('[data-connect]').forEach(button => button.onclick = () => action(button, async () => {
-    const provider = button.dataset.connect; const org = me.organisations.find(o => o.id === me.organisationId);
-    const choices = [['mail','Email','Search and read messages and their contents.'],['calendar','Calendar','Read events and availability.'],['files','Files','Search, read and download documents.']];
-    if (provider === 'microsoft' && ['owner','admin'].includes(org.role)) choices.push(['sharepoint','SharePoint','Read sites and document libraries you can access.']);
-    const accepted = await confirmDialog(`<h2>Connect ${provider === 'google' ? 'Google Workspace' : 'Microsoft 365'}</h2><p>Choose what your assistant can read. Nothing will be sent or changed in this account.</p><div class="actions"></div>${choices.map(([value,title,help]) => `<label class="choice"><input type="checkbox" name="capability" value="${value}" ${value === 'files' ? 'checked' : ''}><span><strong>${title}</strong><small>${help}</small></span></label>`).join('')}<p class="small">Existing permissions are retained when adding access. Disconnect first to remove permissions or change the connected account.</p>`, 'Continue to sign in');
-    if (!accepted) return;
-    const capabilities = [...dialog.querySelectorAll('input:checked')].map(i => i.value); if (!capabilities.length) throw new Error('Choose at least one source.');
-    location.assign((await post(`/connections/${provider}/connect`, { capabilities })).url);
-  }));
-  document.querySelectorAll('[data-disconnect]').forEach(button => button.onclick = () => action(button, async () => {
-    if (!await confirmDialog('<h2>Disconnect this account?</h2><p>The assistant will lose access to these sources. Files already saved in your workspace remain until you delete them.</p>', 'Disconnect')) return;
-    const result = await post(`/connections/${button.dataset.disconnect}/disconnect`); await load(); message(result.providerRevocation ?? 'Account disconnected.');
-  }));
-  document.querySelector('#upload')?.addEventListener('change', async e => { const file = e.target.files[0]; if (!file) return; try { if (file.size > 52428800) throw new Error('Choose a file smaller than 50 MB.'); message(`Saving ${file.name}…`); await api('/api/workspace/upload', { method: 'POST', headers: { 'x-filename': encodeURIComponent(file.name), 'content-type': file.type || 'application/octet-stream' }, body: file }); await load(); message('File saved.'); } catch (error) { message(error.message, true); } });
-  document.querySelectorAll('[data-delete-file]').forEach(button => button.onclick = () => action(button, async () => { if (!await confirmDialog(`<h2>Delete ${esc(button.dataset.filename)}?</h2><p>This removes the saved file and its earlier versions. Any active task will stop.</p>`, 'Delete file')) return; await api(`/api/files/${encodeURIComponent(button.dataset.deleteFile)}`, { method: 'DELETE' }); await load(); message('File deleted.'); }));
-  document.querySelectorAll('[data-delete-conversation]').forEach(button => button.onclick = () => action(button, async () => { if (!await confirmDialog('<h2>Delete this conversation?</h2><p>Its history will be permanently removed. Any active task will stop.</p>', 'Delete conversation')) return; await api(`/api/conversations/${encodeURIComponent(button.dataset.deleteConversation)}`, { method: 'DELETE' }); await load(); }));
-  document.querySelector('#delete-workspace')?.addEventListener('click', e => action(e.currentTarget, async () => { if (!await confirmDialog('<h2>Delete all saved work?</h2><p>This permanently removes your files and conversation history in this organisation. Any active task will stop. Your account and office connections stay available.</p>', 'Delete all saved work')) return; await api('/api/workspace', { method: 'DELETE' }); await load(); message('Workspace data deleted. A new empty workspace is ready.'); }));
-  document.querySelector('#invite')?.addEventListener('submit', e => { e.preventDefault(); action(e.submitter, async () => { const result = await post('/api/invitations', { email: document.querySelector('#invite-email').value, role: document.querySelector('#invite-role').value }); const target = document.querySelector('#invite-result'); target.className = 'invite-result'; target.innerHTML = `<strong>Invitation ready</strong><p>Share this link with your colleague. It expires in seven days and only works for the invited email address.</p><p><a href="${esc(result.url)}">${esc(result.url)}</a></p>`; }); });
+  document.querySelector('#theme')?.addEventListener('change', async e => { const select = e.currentTarget; const prior = me.theme ?? {preference:'auto',effective:'dsh',default:'dsh'}; const preference = select.value; select.disabled = true; me.theme = {...prior,preference,effective:preference === 'auto' ? prior.default : preference}; applyTheme(); try { const result = await post('/api/preferences/theme',{theme:preference}); me.theme = result.theme; applyTheme(); message('Appearance saved and applied.'); } catch (error) { me.theme = prior; applyTheme(); select.value = prior.preference; message(error.message,true); } finally { select.disabled = false; } });
+  document.querySelector('#organisation')?.addEventListener('change', async e => {
+    const select = e.currentTarget;
+    if (!select.value || switchingOrganisation || activeActions || dialog.open) {
+      select.value = me.organisationId ?? '';
+      return;
+    }
+    switchingOrganisation = true;
+    select.disabled = true;
+    memberRequestVersion++;
+    try {
+      await post('/api/organisation', { organisationId: select.value });
+      await load();
+    } catch (error) {
+      select.value = me.organisationId ?? '';
+      message(error.message, true);
+    } finally {
+      switchingOrganisation = false;
+      const currentSelect = document.querySelector('#organisation');
+      if (currentSelect) currentSelect.disabled = false;
+      if (route() === 'settings' && me?.authenticated && isAdmin()) void loadMembers();
+    }
+  });
+  document.querySelectorAll('[data-open-workspace]').forEach(button => { button.onclick = () => openWorkspace(button,{intent:button.dataset.intent ?? 'new'},organisationId); });
+  document.querySelectorAll('[data-session-id]').forEach(button => { button.onclick = () => openWorkspace(button,{sessionId:button.dataset.sessionId},organisationId); });
+  document.querySelectorAll('[data-starter]').forEach(button => { button.onclick = () => openWorkspace(button,{intent:'new',prompt:button.dataset.starter},organisationId); });
+  document.querySelector('#restart-workspace')?.addEventListener('click', e => action(e.currentTarget, async () => { if (!await confirmDialog('<h2>Restart workspace?</h2><p>Any active task will stop. Your saved files and conversations will be kept.</p>','Restart workspace')) return; await boundPost('/api/workspace/stop'); message('Opening your workspace…'); const result = await boundPost('/api/workspace/launch'); location.assign(result.url); }));
+  document.querySelector('#stop')?.addEventListener('click', e => action(e.currentTarget, async () => { await boundPost('/api/workspace/stop'); await load(); message('Task stopped.'); }));
+  document.querySelectorAll('[data-connect]').forEach(button => { button.onclick = () => action(button, async () => { const provider = button.dataset.connect; const org = currentOrg(); const choices = [['mail','Email','Search and read messages and their contents.'],['calendar','Calendar','Read events and availability.'],['files','Files','Search, read and download documents.']]; if (provider === 'microsoft' && ['owner','admin'].includes(org.role)) choices.push(['sharepoint','SharePoint','Read sites and document libraries you can access.']); const accepted = await confirmDialog(`<h2>Connect ${provider === 'google' ? 'Google Workspace' : 'Microsoft 365'}</h2><p>Choose what DSH can read. Nothing will be sent or changed in this account.</p>${choices.map(([value,title,help]) => `<label class="choice"><input type="checkbox" name="capability" value="${value}" ${value === 'files' ? 'checked' : ''}><span><strong>${title}</strong><small>${help}</small></span></label>`).join('')}<p class="small">Existing permissions are retained when adding access. Disconnect first to remove permissions or change account.</p>`,'Continue to sign in'); if (!accepted) return; const capabilities = [...dialog.querySelectorAll('input:checked')].map(i => i.value); if (!capabilities.length) throw new Error('Choose at least one source.'); location.assign((await boundPost(`/connections/${provider}/connect`,{capabilities})).url); }); });
+  document.querySelectorAll('[data-disconnect]').forEach(button => { button.onclick = () => action(button, async () => { if (!await confirmDialog('<h2>Disconnect this account?</h2><p>DSH will lose access to these sources. Files already saved remain until you delete them.</p>','Disconnect')) return; const result = await boundPost(`/connections/${button.dataset.disconnect}/disconnect`); await load(); message(result.providerRevocation ?? 'Account disconnected.'); }); });
+  document.querySelector('#upload')?.addEventListener('change', async e => { const file = e.target.files[0]; if (!file || switchingOrganisation) return; try { if (file.size > 52428800) throw new Error('Choose a file smaller than 50 MB.'); message(`Saving ${file.name}…`); await boundApi('/api/workspace/upload',{method:'POST',headers:{'x-filename':encodeURIComponent(file.name),'content-type':file.type || 'application/octet-stream'},body:file}); await load(); message('File saved.'); } catch (error) { message(error.message,true); } });
+  document.querySelectorAll('[data-delete-file]').forEach(button => { button.onclick = () => action(button, async () => { if (!await confirmDialog(`<h2>Delete ${esc(button.dataset.filename)}?</h2><p>This permanently removes the saved file and its earlier versions. Any active task will stop.</p>`,'Delete file')) return; await boundApi(`/api/files/${encodeURIComponent(button.dataset.deleteFile)}`,{method:'DELETE'}); await load(); message('File deleted.'); }); });
+  document.querySelectorAll('[data-delete-conversation]').forEach(button => { button.onclick = () => action(button, async () => { if (!await confirmDialog('<h2>Delete this conversation?</h2><p>Its history will be permanently removed. Any active task will stop.</p>','Delete conversation')) return; await boundApi(`/api/conversations/${encodeURIComponent(button.dataset.deleteConversation)}`,{method:'DELETE'}); await load(); message('Conversation deleted.'); }); });
+  document.querySelector('#delete-workspace')?.addEventListener('click', e => action(e.currentTarget, async () => { if (!await confirmDialog('<h2>Delete all saved work?</h2><p>This permanently removes files and conversation history. Any active task will stop. Your account and office connections stay available.</p>','Delete all saved work')) return; await boundApi('/api/workspace',{method:'DELETE'}); location.hash='#work'; await load(); message('Workspace data deleted. A new empty workspace is ready.'); }));
+  document.querySelector('#invite')?.addEventListener('submit', e => { e.preventDefault(); action(e.submitter, async () => { const result = await boundPost('/api/invitations',{email:document.querySelector('#invite-email').value,role:document.querySelector('#invite-role').value}); const target = document.querySelector('#invite-result'); target.className='invite-result'; target.innerHTML = `<strong>Invitation ready</strong><p>Share this link with your colleague. It expires in seven days and only works for the invited email.</p><p><a href="${esc(result.url)}">${esc(result.url)}</a></p>`; }); });
 }
 async function loadMembers() {
-  try { const result = await api('/api/members'); const target = document.querySelector('#members'); if (!target) return; const role = me.organisations.find(o => o.id === me.organisationId)?.role;
-    target.innerHTML = `<ul class="file-list">${result.members.filter(m => m.status === 'active').map(m => `<li class="file-row"><div><div>${esc(m.email)}</div><div class="file-meta">${esc(m.role)}</div></div>${m.role !== 'owner' && (role === 'owner' || m.role === 'member') ? `<button class="text-button" data-remove-member="${esc(m.id)}">Remove access</button>` : ''}</li>`).join('')}</ul>`;
-    target.querySelectorAll('button').forEach(button => button.onclick = () => action(button, async () => { if (!await confirmDialog('<h2>Remove this person’s access?</h2><p>Their active sessions and tasks will stop. Their saved work stays retained.</p>', 'Remove access')) return; await api(`/api/members/${encodeURIComponent(button.dataset.removeMember)}`, { method: 'DELETE' }); await loadMembers(); }));
-  } catch (e) { message(e.message,true); }
-}
-async function load() {
+  const target = document.querySelector('#members');
+  const organisationId = me?.organisationId;
+  if (!target || !organisationId || switchingOrganisation) return;
+  const requestVersion = ++memberRequestVersion;
+  const isCurrentView = () => !switchingOrganisation && me?.organisationId === organisationId && target.isConnected;
   try {
-    me = await api('/api/me');
-    if (!me.authenticated || invitation) {
-      account.innerHTML = '<span class="status">Private beta</span>';
-      main.innerHTML = `<div class="intro signed-out"><p class="eyebrow">A PLACE TO GET WORK DONE</p><h1>From scattered sources<br>to finished work.</h1><p>Work with your email, calendar and files. Create documents, spreadsheets and presentations in your own private workspace.</p>${me.loginProviders?.auth0 ? `<div class="actions"><a href="/auth/login${invitation ? `?invite=${encodeURIComponent(invitation)}` : ''}" class="button secondary">Sign in with Khimba</a></div><p class="small">${invitation ? 'Use your Khimba account with the email address on your invitation.' : 'Use your Khimba account. An invitation from your organisation is required.'}</p>` : '<div class="setup-note"><h3>This workspace is being prepared.</h3><p>Sign-in will be available once your administrator finishes account setup. Your invitation will give you access when it’s ready.</p></div>'}<div class="capabilities"><div><h3>Your sources, connected</h3><p>Google Workspace and Microsoft 365, with read access you choose.</p></div><div><h3>Finished files, ready to use</h3><p>Download Word, Excel, PowerPoint and PDF files from your workspace.</p></div></div></div>`; main.setAttribute('aria-busy','false'); return;
-    }
-    if (me.organisationId) { const results = await Promise.all([api('/api/workspace'), api('/connections')]); workspace = results[0]; connections = results[1].connections; } else { workspace = null; connections = []; }
-    render();
-  } catch (error) { main.setAttribute('aria-busy','false'); main.innerHTML = `<div class="intro"><h1>We couldn’t load your workspace.</h1><div class="error-panel"><p>${esc(error.message)}</p></div><div class="actions"><button id="retry">Try again</button></div></div>`; document.querySelector('#retry').onclick = load; }
+    const result = await api('/api/members');
+    if (!isCurrentView() || requestVersion !== memberRequestVersion || result?.organisationId !== organisationId) return;
+    const role = currentOrg()?.role;
+    target.innerHTML = `<ul class="member-list">${result.members.filter(m => m.status === 'active').map(m => `<li><span><strong>${esc(m.email)}</strong><small>${esc(m.role)}</small></span>${m.role !== 'owner' && (role === 'owner' || m.role === 'member') ? `<button class="text-button" data-remove-member="${esc(m.id)}">Remove access</button>` : ''}</li>`).join('')}</ul>`;
+    target.querySelectorAll('button').forEach(button => { button.onclick = () => action(button, async () => {
+      if (!isCurrentView()) return;
+      if (!await confirmDialog('<h2>Remove this person’s access?</h2><p>Their active sessions and tasks will stop. Their saved work stays retained.</p>', 'Remove access')) return;
+      if (!isCurrentView() || !button.isConnected) return;
+      await api(`/api/members/${encodeURIComponent(button.dataset.removeMember)}`, {
+        method: 'DELETE',
+        organisationId,
+      });
+      if (isCurrentView()) await loadMembers();
+    }); });
+  } catch (error) {
+    if (isCurrentView() && requestVersion === memberRequestVersion) message(error.message, true);
+  }
 }
+async function refreshWorkPage() {
+  if (refreshingWorkspace || loadingAccount || activeActions || switchingOrganisation || document.visibilityState !== 'visible'
+    || route() !== 'work' || !me?.authenticated || !me.organisationId || dialog.open) return;
+  refreshingWorkspace = true;
+  const organisationId = me.organisationId;
+  try {
+    const updated = await api('/api/workspace', { organisationId });
+    if (loadingAccount || activeActions || switchingOrganisation || route() !== 'work' || dialog.open || me.organisationId !== organisationId) return;
+    const snapshot = value => JSON.stringify([
+      value?.runtime, value?.run, (value?.artifacts ?? []).map(f => [f.id, f.filename, f.bytes]),
+      (value?.conversations ?? []).map(s => [s.header.id, s.title]),
+    ]);
+    if (snapshot(updated) !== snapshot(workspace)) {
+      workspace = updated;
+      render();
+    }
+  } catch (error) {
+    if (error.code === 'organisation_changed' && !activeActions && !switchingOrganisation && !dialog.open) await load();
+    else if (error.code !== 'organisation_changed') message(error.message, true);
+  } finally {
+    refreshingWorkspace = false;
+  }
+}
+
+async function load(retryOrganisationChange = true) {
+  const version = ++accountLoadVersion;
+  loadingAccount = true;
+  try {
+    const nextMe = await api('/api/me');
+    if (version !== accountLoadVersion) return;
+    if (!nextMe.authenticated || invitation) {
+      me = nextMe;
+      delete document.documentElement.dataset.officeTheme; primaryNav.hidden=true; account.innerHTML='<span class="status">Private beta</span>'; main.innerHTML=`<div class="intro signed-out"><p class="eyebrow">A PLACE TO GET WORK DONE</p><h1>From scattered sources<br>to finished work.</h1><p>Work with email, calendar and files. Create documents, spreadsheets and presentations in your own private workspace.</p>${me.loginConfigured ? `<div class="actions"><a href="/auth/login${invitation ? `?invite=${encodeURIComponent(invitation)}` : ''}" class="button secondary">Sign in to DSH</a></div><p class="small">${invitation ? 'Sign in with the email address on your invitation.' : 'An invitation from your organisation is required.'}</p>` : '<div class="setup-note"><h3>This workspace is being prepared.</h3><p>Sign-in will be available once account setup is complete.</p></div>'}</div>`; main.setAttribute('aria-busy','false');
+      return;
+    }
+
+    const organisationId = nextMe.organisationId;
+    const [nextWorkspace, nextConnections] = organisationId ? await Promise.all([
+      api('/api/workspace', { organisationId }),
+      api('/connections', { organisationId }),
+    ]) : [null, { connections: [] }];
+    if (version !== accountLoadVersion) return;
+    if (me?.organisationId !== organisationId) {
+      // An open action or confirmation still belongs to the currently rendered view.
+      if (activeActions || dialog.open) return;
+      estate.reset();
+    }
+    me = nextMe;
+    workspace = nextWorkspace;
+    connections = nextConnections.connections;
+    render();
+  } catch (error) {
+    if (version !== accountLoadVersion) return;
+    if (error.code === 'organisation_changed' && retryOrganisationChange) return load(false);
+    main.setAttribute('aria-busy', 'false');
+    main.innerHTML = `<div class="intro"><h1>We couldn’t load your workspace.</h1><div class="error-panel">${esc(error.message)}</div><div class="actions"><button id="retry">Try again</button></div></div>`;
+    document.querySelector('#retry').onclick = () => load();
+  } finally {
+    if (version === accountLoadVersion) loadingAccount = false;
+  }
+}
+
+let checkingOrganisation = false;
+async function refreshAccountOrganisation() {
+  if (checkingOrganisation || loadingAccount || switchingOrganisation || activeActions || dialog.open || !me?.authenticated) return;
+  checkingOrganisation = true;
+  const version = accountLoadVersion;
+  try {
+    const current = await api('/api/me');
+    if (version !== accountLoadVersion || switchingOrganisation || activeActions || dialog.open) return;
+    if (!current.authenticated || current.organisationId !== me.organisationId) await load();
+    else void refreshWorkPage();
+  } catch (error) {
+    message(error.message, true);
+  } finally {
+    checkingOrganisation = false;
+  }
+}
+addEventListener('hashchange', () => { if (me?.authenticated) render(); });
+addEventListener('focus', () => { void refreshAccountOrganisation(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void refreshAccountOrganisation(); });
+setInterval(() => { void refreshWorkPage(); }, 15000);
 await load();
+
+const returnURL = new URL(location.href);
+if (me?.authenticated && returnURL.searchParams.get('workspaceRestart') === 'pending') {
+  message('Your account is connected. Restart your workspace from Settings when your work is saved to use the new connection.');
+  returnURL.searchParams.delete('workspaceRestart');
+  returnURL.searchParams.delete('connected');
+  history.replaceState(null, '', returnURL);
+}

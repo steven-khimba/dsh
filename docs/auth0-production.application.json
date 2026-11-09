@@ -1,6 +1,6 @@
 {
   "name": "DSH Office Production",
-  "description": "Invited DSH Office workspace at dsh.khimba.ai. Uses the existing Khimba identity tenant.",
+  "description": "Invited DSH Office workspace at dsh.khimba.ai. Dedicated DSH authentication application.",
   "app_type": "regular_web",
   "is_first_party": true,
   "oidc_conformant": true,

@@ -8,33 +8,51 @@
   },
   "workspaces": [
     "packages/hosted-office",
-    "runtime"
+    "runtime",
+    "packages/estate-agents"
   ],
   "scripts": {
     "dev": "node scripts/run.mjs wrangler dev --config wrangler.jsonc",
     "build": "node scripts/build.mjs",
-    "typecheck": "tsc --noEmit && tsc -p packages/hosted-office/tsconfig.json --noEmit",
+    "lint": "npm run lint:js && npm run lint:python",
+    "lint:js": "eslint . --max-warnings 0",
+    "lint:python": "python3 -m ruff check --config ruff.toml .",
+    "typecheck": "tsc --noEmit && tsc -p packages/hosted-office/tsconfig.json --noEmit && tsc -p packages/estate-agents/tsconfig.json --noEmit",
     "test": "node scripts/run.mjs vitest run",
-    "check": "npm run typecheck && npm test && npm run build",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build",
     "deploy:staging": "node scripts/deploy.mjs staging",
     "preflight": "node scripts/preflight.mjs",
     "bootstrap": "node scripts/bootstrap.mjs",
-    "db:local": "node scripts/run.mjs wrangler d1 migrations apply dsh-office --local",
+    "db:local": "node scripts/run.mjs wrangler d1 execute dsh-office --local --file db/schema.sql --config wrangler.jsonc",
+    "db:remote": "node scripts/bootstrap.mjs --init-database",
     "smoke": "node scripts/smoke.mjs",
-    "keygen": "node scripts/keygen.mjs"
+    "keygen": "node scripts/keygen.mjs",
+    "test:estate-runtime": "node scripts/verify-estate-runtime.mjs",
+    "test:session-recovery": "node_modules/node/bin/node scripts/verify-session-recovery.mjs"
   },
   "dependencies": {
     "@cloudflare/containers": "0.3.7",
+    "ajv": "8.17.1",
     "hono": "4.10.4",
     "jose": "6.1.0",
     "zod": "4.1.12"
   },
+  "overrides": {
+    "eslint": { "minimatch": "11.0.1" },
+    "@eslint/config-array": { "minimatch": "11.0.1" },
+    "@typescript-eslint/typescript-estree": { "minimatch": "11.0.1" }
+  },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261106.1",
+    "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
+    "@eslint/js": "10.0.1",
     "@types/node": "24.10.0",
     "esbuild": "0.25.12",
+    "eslint": "10.14.0",
+    "globals": "17.14.0",
     "node": "24.13.0",
     "typescript": "5.9.3",
+    "typescript-eslint": "8.72.2",
     "vitest": "3.2.4",
     "wrangler": "4.158.0",
     "yaml": "2.8.1"

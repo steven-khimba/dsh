@@ -1,4 +1,4 @@
-import { Context } from '@deepseek-ai/cordis';
+import type { Context } from '@deepseek-ai/cordis';
 import { SessionLogOffset, type SessionEvent, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session';
 import { SessionPersistence, SessionPersistenceRevision, materializeCreateHeader, materializeAppendBatch, validateStoredEvents,
   assertVersion, SessionAlreadyOwnedError, SessionPersistenceNotFoundError, SessionReadOnlyError, SessionHandleClosedError,
@@ -16,7 +16,7 @@ export class RemotePersistence extends SessionPersistence {
       if (writer) { writer.enqueue(event); void writer.flush().catch(() => ctx.logger.warn('Office session write pending; the next checkpoint will retry.')); }
     });
     ctx.on('session/flush', session => this.writers.get(session.id)?.flush());
-    ctx.on('session/disposed', session => { void this.writers.get(session.id)?.close().catch(() => ctx.logger.error('Office session close failed.')); });
+    ctx.on('session/disposed', session => { this.writers.get(session.id)?.close().catch(() => ctx.logger.error('Office session close failed.')); });
     ctx.effect(() => async () => { await this.flush(); });
   }
   async create(header: SessionHeader, options?: SessionPersistenceCreateOptions): Promise<SessionHandle> {
@@ -40,7 +40,7 @@ export class RemotePersistence extends SessionPersistence {
     if (access === 'write') this.writers.set(handle.id, handle);
     return handle;
   }
-  async flush() { const results = await Promise.allSettled([...this.writers.values()].map(h => h.flush())); const failures = results.filter(r => r.status === 'rejected'); if (failures.length) throw new AggregateError(failures.map(r => r.reason), 'Office durability checkpoint failed'); }
+  async flush(options?: { signal?: AbortSignal }) { const results = await Promise.allSettled([...this.writers.values()].map(h => h.flush(options))); const failures = results.filter(r => r.status === 'rejected'); if (failures.length) throw new AggregateError(failures.map(r => r.reason), 'Office durability checkpoint failed'); }
   async stat(id: SessionId, options?: { signal?: AbortSignal }) { const s = await rpc<Stored | null>(`/sessions/${encodeURIComponent(id)}`, undefined, options?.signal); return s ? snapshot(s) : undefined; }
   async list(options?: { signal?: AbortSignal }) { return (await rpc<Stored[]>('/sessions', undefined, options?.signal)).map(snapshot); }
 }
@@ -78,6 +78,10 @@ export class RemoteHandle implements SessionHandle {
     }
     return { eventState: 'shared-frozen' as const, events: validateStoredEvents(this.header, events) };
   }
-  close() { return this.closing ??= (async () => { if (this.closed) return; if (this.access === 'write') await this.flush(); this.closed = true; this.release(); })().catch(e => { this.closing = undefined; throw e; }); }
+  close() {
+    if (this.closing) return this.closing;
+    this.closing = (async () => { if (this.closed) return; if (this.access === 'write') await this.flush(); this.closed = true; this.release(); })().catch(e => { this.closing = undefined; throw e; });
+    return this.closing;
+  }
   [Symbol.asyncDispose]() { return this.close(); }
 }

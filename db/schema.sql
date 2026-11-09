@@ -1,0 +1,343 @@
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE organisations (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  daily_model_requests INTEGER NOT NULL DEFAULT 100 CHECK(daily_model_requests > 0),
+  created_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+
+CREATE TABLE users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE memberships (
+  organisation_id TEXT NOT NULL REFERENCES organisations(id),
+  user_id TEXT NOT NULL REFERENCES users(id),
+  role TEXT NOT NULL CHECK(role IN ('owner','admin','member')),
+  status TEXT NOT NULL DEFAULT 'active',
+  PRIMARY KEY (organisation_id,user_id)
+);
+
+CREATE TABLE invitations (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id),
+  email TEXT NOT NULL,
+  role TEXT NOT NULL CHECK(role IN ('owner','admin','member')),
+  token_hash TEXT NOT NULL UNIQUE,
+  created_by TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  redeemed_at INTEGER,
+  redemption_id TEXT
+);
+
+CREATE TABLE sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  organisation_id TEXT,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX sessions_expiry ON sessions(expires_at);
+
+CREATE TABLE oauth_states (
+  state_hash TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL,
+  session_hash TEXT,
+  payload TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE login_identities (
+  provider TEXT NOT NULL CHECK(provider = 'auth0'),
+  issuer TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(provider,issuer,subject)
+);
+CREATE INDEX login_identity_user ON login_identities(user_id);
+
+CREATE TABLE user_preferences (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  theme TEXT NOT NULL DEFAULT 'auto' CHECK(theme IN ('auto','google','microsoft','dsh')),
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE workspaces (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id),
+  user_id TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+CREATE UNIQUE INDEX one_active_workspace ON workspaces(organisation_id,user_id) WHERE deleted_at IS NULL;
+
+CREATE TABLE workspace_tickets (
+  token_hash TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  session_hash TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL,
+  launch_intent TEXT
+);
+
+CREATE TABLE workspace_sessions (
+  token_hash TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  session_hash TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL,
+  launch_intent TEXT
+);
+
+CREATE TABLE connections (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  provider TEXT NOT NULL CHECK(provider IN ('google','microsoft')),
+  subject TEXT NOT NULL,
+  email TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  status TEXT NOT NULL,
+  generation INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(organisation_id,user_id,provider)
+);
+
+CREATE TABLE model_usage (
+  organisation_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  requests INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (organisation_id,day)
+);
+
+CREATE TABLE audit_events (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT,
+  user_id TEXT,
+  action TEXT NOT NULL,
+  target_id TEXT,
+  outcome TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX audit_organisation ON audit_events(organisation_id,created_at);
+
+CREATE TABLE estate_settings (
+  organisation_id TEXT PRIMARY KEY REFERENCES organisations(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+  enabled_at INTEGER NOT NULL,
+  enabled_by TEXT NOT NULL REFERENCES users(id),
+  active_brand_id TEXT
+);
+
+CREATE TABLE estate_brand_versions (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL CHECK(status IN ('analysing','draft','active','superseded','failed')),
+  source_asset_ids TEXT NOT NULL DEFAULT '[]',
+  human_specification TEXT,
+  specification_json TEXT,
+  observations_json TEXT NOT NULL DEFAULT '[]',
+  conflicts_json TEXT NOT NULL DEFAULT '[]',
+  missing_assets_json TEXT NOT NULL DEFAULT '[]',
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  activated_by TEXT REFERENCES users(id),
+  activated_at INTEGER,
+  analysis_job_id TEXT REFERENCES estate_jobs(id),
+  UNIQUE (organisation_id, version)
+);
+CREATE UNIQUE INDEX estate_one_active_brand ON estate_brand_versions(organisation_id) WHERE status='active';
+CREATE UNIQUE INDEX estate_brand_analysis_job_owner ON estate_brand_versions(analysis_job_id) WHERE analysis_job_id IS NOT NULL;
+
+CREATE TABLE estate_properties (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  marketing_type TEXT NOT NULL CHECK(marketing_type IN ('sale','letting')),
+  address TEXT NOT NULL,
+  price INTEGER,
+  price_qualifier TEXT,
+  bedrooms INTEGER,
+  bathrooms INTEGER,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','facts_confirmed','campaign_ready','approved','archived')),
+  facts_json TEXT NOT NULL DEFAULT '{}',
+  fact_suggestions_json TEXT NOT NULL DEFAULT '[]',
+  facts_status TEXT NOT NULL DEFAULT 'unconfirmed' CHECK(facts_status IN ('unconfirmed','confirmed','conflicted')),
+  revision INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  updated_by TEXT NOT NULL REFERENCES users(id),
+  updated_at INTEGER NOT NULL,
+  fact_suggestions_job_id TEXT
+);
+CREATE INDEX estate_properties_org_updated ON estate_properties(organisation_id,updated_at DESC);
+
+CREATE TABLE estate_assets (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  property_id TEXT REFERENCES estate_properties(id) ON DELETE CASCADE,
+  brand_version_id TEXT REFERENCES estate_brand_versions(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('photo','floor_plan','ber','particulars','brand','font','logo','guideline','example','generated_spec','other')),
+  filename TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  storage_key TEXT NOT NULL UNIQUE,
+  bytes INTEGER NOT NULL,
+  digest TEXT NOT NULL,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  delete_requested_at INTEGER,
+  deleted_at INTEGER,
+  is_generated INTEGER NOT NULL DEFAULT 0 CHECK(is_generated IN (0,1)),
+  generated_by_job_id TEXT REFERENCES estate_jobs(id),
+  CHECK((property_id IS NOT NULL) != (brand_version_id IS NOT NULL))
+);
+CREATE INDEX estate_assets_property ON estate_assets(organisation_id,property_id,created_at);
+CREATE INDEX estate_assets_brand ON estate_assets(organisation_id,brand_version_id,created_at);
+CREATE INDEX estate_assets_provenance ON estate_assets(organisation_id,is_generated,brand_version_id,created_at);
+CREATE INDEX estate_assets_generated_job ON estate_assets(organisation_id,brand_version_id,generated_by_job_id,deleted_at);
+
+CREATE TABLE estate_campaigns (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  property_id TEXT NOT NULL REFERENCES estate_properties(id) ON DELETE CASCADE,
+  brand_version_id TEXT NOT NULL REFERENCES estate_brand_versions(id),
+  version INTEGER NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  property_revision INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('generating','draft','ready','approved','failed')),
+  content_json TEXT NOT NULL DEFAULT '{}',
+  issues_json TEXT NOT NULL DEFAULT '[]',
+  photo_order_json TEXT NOT NULL DEFAULT '[]',
+  crops_json TEXT NOT NULL DEFAULT '{}',
+  asset_ids TEXT NOT NULL DEFAULT '[]',
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  updated_by TEXT NOT NULL REFERENCES users(id),
+  updated_at INTEGER NOT NULL,
+  approved_by TEXT REFERENCES users(id),
+  approved_at INTEGER,
+  UNIQUE (property_id, version)
+);
+
+CREATE TABLE estate_campaign_files (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  campaign_id TEXT NOT NULL REFERENCES estate_campaigns(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  storage_key TEXT NOT NULL UNIQUE,
+  bytes INTEGER NOT NULL,
+  digest TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE estate_storage_deletions (
+  storage_key TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL,
+  bytes INTEGER NOT NULL CHECK(bytes>=0),
+  created_at INTEGER NOT NULL
+);
+
+CREATE TRIGGER estate_asset_storage_quota BEFORE INSERT ON estate_assets
+WHEN (SELECT COALESCE(SUM(bytes),0) FROM estate_assets WHERE organisation_id=NEW.organisation_id AND deleted_at IS NULL)
+   + (SELECT COALESCE(SUM(bytes),0) FROM estate_campaign_files WHERE organisation_id=NEW.organisation_id)
+   + (SELECT COALESCE(SUM(bytes),0) FROM estate_storage_deletions WHERE organisation_id=NEW.organisation_id)
+   + NEW.bytes > 1073741824
+BEGIN SELECT RAISE(ABORT,'Agency property storage limit reached'); END;
+
+CREATE TRIGGER estate_campaign_storage_quota BEFORE INSERT ON estate_campaign_files
+WHEN (SELECT COALESCE(SUM(bytes),0) FROM estate_assets WHERE organisation_id=NEW.organisation_id AND deleted_at IS NULL)
+   + (SELECT COALESCE(SUM(bytes),0) FROM estate_campaign_files WHERE organisation_id=NEW.organisation_id)
+   + (SELECT COALESCE(SUM(bytes),0) FROM estate_storage_deletions WHERE organisation_id=NEW.organisation_id)
+   + NEW.bytes > 1073741824
+BEGIN SELECT RAISE(ABORT,'Agency property storage limit reached'); END;
+
+CREATE TABLE estate_campaign_approvals (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  campaign_id TEXT NOT NULL REFERENCES estate_campaigns(id) ON DELETE CASCADE,
+  campaign_revision INTEGER NOT NULL,
+  property_revision INTEGER NOT NULL,
+  brand_version_id TEXT NOT NULL REFERENCES estate_brand_versions(id),
+  approved_by TEXT NOT NULL REFERENCES users(id),
+  approved_at INTEGER NOT NULL
+);
+
+CREATE TABLE estate_jobs (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  actor_user_id TEXT NOT NULL REFERENCES users(id),
+  workspace_id TEXT,
+  type TEXT NOT NULL CHECK(type IN ('brand_analysis','property_extraction','property_assistant','campaign_render')),
+  target_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('queued','running','retry','succeeded','failed','cancelled')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  idempotency_key TEXT,
+  snapshot_json TEXT NOT NULL,
+  result_json TEXT,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  finished_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  retry_of TEXT REFERENCES estate_jobs(id),
+  UNIQUE (organisation_id, type, idempotency_key)
+);
+CREATE INDEX estate_jobs_status ON estate_jobs(status,updated_at);
+CREATE UNIQUE INDEX estate_job_one_retry ON estate_jobs(retry_of) WHERE retry_of IS NOT NULL;
+CREATE TRIGGER estate_job_access_guard BEFORE INSERT ON estate_jobs
+WHEN NOT EXISTS(
+  SELECT 1
+  FROM memberships access
+  JOIN estate_settings settings ON settings.organisation_id=access.organisation_id
+  JOIN organisations organisation ON organisation.id=access.organisation_id
+  WHERE access.organisation_id=NEW.organisation_id
+    AND access.user_id=NEW.actor_user_id
+    AND access.status='active'
+    AND settings.enabled=1
+    AND organisation.deleted_at IS NULL
+)
+BEGIN SELECT RAISE(ABORT,'Estate job access changed'); END;
+
+CREATE TRIGGER estate_job_asset_guard BEFORE INSERT ON estate_jobs
+WHEN EXISTS(
+  SELECT 1
+  FROM json_each(NEW.snapshot_json,'$.assetIds') input
+  LEFT JOIN estate_assets asset
+    ON asset.id=input.value
+   AND asset.organisation_id=NEW.organisation_id
+   AND asset.deleted_at IS NULL
+   AND asset.delete_requested_at IS NULL
+  WHERE asset.id IS NULL
+)
+BEGIN SELECT RAISE(ABORT,'Estate job asset unavailable'); END;
+
+CREATE TABLE estate_property_messages (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  property_id TEXT NOT NULL REFERENCES estate_properties(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  role TEXT NOT NULL CHECK(role IN ('user','assistant')),
+  content TEXT NOT NULL,
+  job_id TEXT REFERENCES estate_jobs(id) DEFERRABLE INITIALLY DEFERRED,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE estate_history (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  property_id TEXT REFERENCES estate_properties(id) ON DELETE CASCADE,
+  actor_user_id TEXT NOT NULL REFERENCES users(id),
+  action TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX estate_history_property ON estate_history(organisation_id,property_id,created_at DESC);

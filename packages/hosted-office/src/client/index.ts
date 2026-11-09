@@ -1,0 +1,415 @@
+import { applyScheduleUx } from './schedule-ux.js';
+import { applyDeliverableUx } from './deliverable-ux.js';
+import { restoreLaunchIntent, type LaunchContext, type SnapshotStore } from './launch-intent.js';
+
+type ModuleRequire = (id: string) => Record<string, unknown>;
+
+interface ClientModuleLoader {
+  load(registration: {
+    id: string;
+    factory(require: ModuleRequire): Record<string, unknown>;
+  }): void;
+}
+
+interface OfficeContext {
+  accountURL: string;
+  capabilities?: { webSearch: boolean; webFetch: boolean };
+  theme: {
+    preference: string;
+    effective: 'google' | 'microsoft' | 'dsh';
+    default: string;
+  };
+}
+
+interface ClientContext extends LaunchContext {
+  effect(effect: () => void | (() => void), label?: string): void;
+  slots: {
+    inject(name: string, effect: () => (() => void) | Iterable<() => void>): () => void;
+    register(options: Record<string, unknown>, component: (props: Record<string, unknown>) => unknown): () => void;
+  };
+  uiWorkspace: LaunchContext['uiWorkspace'] & {
+    startSession(workspaceId?: string, options?: {
+      prompt?: string;
+      whenDraftExists?: 'keep' | 'replace' | 'append';
+    }): void;
+  };
+}
+
+interface ReactModule {
+  createElement(type: unknown, props?: Record<string, unknown> | null, ...children: unknown[]): unknown;
+  useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
+  useLayoutEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
+  useRef<T>(value: T): { current: T };
+  useSyncExternalStore<T>(
+    subscribe: (listener: () => void) => () => void,
+    getSnapshot: () => T,
+    getServerSnapshot?: () => T,
+  ): T;
+}
+
+const STYLE_ID = '@dsh-office/hosted-office/client';
+const OFFICE_CSS = `
+.dsh-office-mark{box-sizing:border-box;display:inline-grid;place-items:center;flex:none;border-radius:7px;background:var(--office-accent,var(--dsw-alias-state-business-primary));color:#fff;font:700 9px/1 var(--dsh-font-family-text,system-ui);letter-spacing:-.04em}
+.dsh-office-wordmark{color:var(--dsw-alias-label-primary);font:600 14px/20px var(--dsh-font-family-text,system-ui);white-space:nowrap}
+span:has(>[data-slot="conversation.hero.brand.mark"]){width:auto!important;height:auto!important;color:var(--dsw-alias-label-primary)!important;pointer-events:none}
+span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!important}
+.dsh-office-hero-brand{display:flex;align-items:center;gap:12px;white-space:nowrap}
+.dsh-office-hero-title{font:600 clamp(22px,3vw,30px)/1.2 var(--dsh-font-family-text,system-ui);letter-spacing:-.025em}
+[data-office-new-task]{font:500 14px/20px var(--dsh-font-family-text,system-ui)}
+.dsh-office-starters{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:4px auto 2px;max-width:720px}
+.dsh-office-starter{appearance:none;border:.5px solid var(--dsw-alias-border-l3);border-radius:999px;background:var(--dsw-alias-button-elevated-fill);color:var(--dsw-alias-label-secondary);cursor:pointer;padding:7px 12px;font:500 12px/18px var(--dsh-font-family-text,system-ui)}
+.dsh-office-starter:hover{border-color:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--office-accent,var(--dsw-alias-state-business-primary));background:var(--office-tint,var(--dsw-alias-interactive-bg-hover))}
+.dsh-office-starter:focus-visible,.dsh-office-advanced summary:focus-visible{outline:2px solid var(--office-accent,var(--dsw-focus-ring-color));outline-offset:2px}
+.dsh-office-advanced{position:relative;color:var(--dsw-alias-label-tertiary);font:11px/16px var(--dsh-font-family-text,system-ui)}
+.dsh-office-advanced summary{cursor:pointer;list-style:none;user-select:none;padding:2px 4px}
+.dsh-office-advanced summary::-webkit-details-marker{display:none}
+.dsh-office-advanced[open] summary{color:var(--dsw-alias-label-secondary)}
+.dsh-office-advanced-card{position:absolute;right:0;bottom:24px;z-index:20;box-sizing:border-box;width:min(300px,calc(100vw - 32px));padding:12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-panel);color:var(--dsw-alias-label-secondary)}
+.dsh-office-advanced-card strong{display:block;margin-bottom:4px;color:var(--dsw-alias-label-primary);font-size:12px}
+.dsh-office-advanced-card p{margin:0}
+[data-composer-dock] button[aria-label$="of context used" i],[data-composer-dock] button[aria-label^="Usage" i]{display:none!important}
+.dsh-office-panel-message{box-sizing:border-box;display:grid;place-items:center;width:100%;height:100%;padding:32px;color:var(--dsw-alias-label-secondary);font:14px/20px var(--dsh-font-family-text,system-ui)}
+@media (max-width:620px){.dsh-office-hero-brand{white-space:normal;max-width:calc(100vw - 32px)}.dsh-office-hero-title{font-size:21px;min-width:0}.dsh-office-starters{display:grid;grid-template-columns:1fr 1fr;width:100%;max-width:100%;overflow:visible;padding:0;gap:8px}.dsh-office-starter{min-width:0;white-space:normal}}
+`;
+
+const STARTERS = [
+  {
+    label: 'Draft a document',
+    prompt: 'Help me draft a professional document. Ask me for the purpose, audience and key points before you begin.',
+  },
+  {
+    label: 'Create a brochure',
+    destination: 'properties',
+  },
+  {
+    label: 'Analyse a spreadsheet',
+    prompt: 'Help me analyse a spreadsheet in my workspace. Ask which file to use and what decision or question I need to answer.',
+  },
+  {
+    label: 'Create a presentation',
+    prompt: 'Help me create a presentation. Ask me for the audience, objective and source material before you begin.',
+  },
+  {
+    label: 'Summarise my files',
+    prompt: 'Help me summarise files in my workspace. Ask which files or folder to use and what I need from the summary.',
+  },
+] as const;
+
+const moduleWindow = window as unknown as Window & { __ModuleLoader__: ClientModuleLoader };
+
+moduleWindow.__ModuleLoader__.load({
+  id: '@dsh-office/hosted-office',
+  factory(require) {
+    const React = require('react') as unknown as ReactModule;
+    const nativeSchedule = require('@deepseek-ai/dsh-client-ui-schedule') as unknown as {
+      apply(context: unknown): void;
+      inject?: readonly string[];
+    };
+    const nativeDeliverables = require('@deepseek-ai/dsh-client-ui-deliverables') as unknown as {
+      apply(context: unknown): void;
+      inject?: readonly string[];
+    };
+    const h = React.createElement;
+    let officeContext: OfficeContext | null = null;
+    const contextListeners = new Set<() => void>();
+
+    const contextStore: SnapshotStore<OfficeContext | null> = {
+      getSnapshot: () => officeContext,
+      subscribe(listener) {
+        contextListeners.add(listener);
+        return () => contextListeners.delete(listener);
+      },
+    };
+
+    function publishContext(next: OfficeContext): void {
+      officeContext = next;
+      document.documentElement.dataset.officeTheme = next.theme.effective;
+      for (const listener of contextListeners) listener();
+    }
+
+    function OfficeMark({ size = 24 }: { size?: number }): unknown {
+      return h('span', {
+        className: 'dsh-office-mark',
+        style: { width: `${size}px`, height: `${size}px` },
+        'aria-hidden': 'true',
+      }, 'DSH');
+    }
+
+    function OfficeName(): unknown {
+      return h('span', { className: 'dsh-office-wordmark' }, 'DSH Office');
+    }
+
+    function HeroBrand(): unknown {
+      return h('span', { className: 'dsh-office-hero-brand' },
+        h(OfficeMark, { size: 34 }),
+        h('span', { className: 'dsh-office-hero-title' }, 'What would you like to get done?'),
+      );
+    }
+
+    function Empty(): null {
+      return null;
+    }
+
+    function createIcon(path: string): (props: Record<string, unknown>) => unknown {
+      return function OfficeNavigationIcon({ size = 18 }: Record<string, unknown>): unknown {
+        return h('svg', {
+          width: size,
+          height: size,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.8,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': 'true',
+        }, h('path', { d: path }));
+      };
+    }
+
+    const WorkIcon = createIcon('M4 6.5h16v12H4z M8 6.5V4h8v2.5 M4 11h16');
+    const ScheduleIcon = createIcon('M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4 M16 2.5v4 M4 9h16 M8 13h3 M8 16.5h7');
+    const FilesIcon = createIcon('M3.5 6.5h6l2 2H20.5v10H3.5z');
+    const ConnectionsIcon = createIcon('M8.5 8.5 6 6a2.1 2.1 0 0 0-3 3l3 3a2.1 2.1 0 0 0 3 0l1-1 M15.5 15.5 18 18a2.1 2.1 0 0 0 3-3l-3-3a2.1 2.1 0 0 0-3 0l-1 1 M8.5 15.5l7-7');
+    const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
+
+    function StarterActions(ctx: ClientContext): (props: Record<string, unknown>) => unknown {
+      return function OfficeStarterActions(props: Record<string, unknown>): unknown {
+        const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
+        const session = props.session as { blank?: boolean } | undefined;
+        if (session?.blank !== true) return null;
+        return h('div', { className: 'dsh-office-starters', 'aria-label': 'Suggested tasks' },
+          ...STARTERS.map(starter => h('button', {
+            key: starter.label,
+            type: 'button',
+            className: 'dsh-office-starter',
+            disabled: 'destination' in starter && context === null,
+            onClick: () => {
+              if ('destination' in starter) {
+                const href = accountHref('properties');
+                if (href) window.location.assign(href);
+              } else ctx.uiWorkspace.startSession(undefined, {
+                prompt: starter.prompt,
+                whenDraftExists: 'replace',
+              });
+            },
+          }, starter.label)),
+        );
+      };
+    }
+
+    function Advanced(): unknown {
+      const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
+      return h('details', { className: 'dsh-office-advanced' },
+        h('summary', null, 'Advanced'),
+        h('div', { className: 'dsh-office-advanced-card' },
+          h('strong', null, 'Workspace controls'),
+          h('p', null, 'Model selection, workspace access, token usage and caching are managed automatically by DSH Office.'),
+          h('p', null, context?.capabilities
+            ? `Web search: ${context.capabilities.webSearch ? 'enabled' : 'not enabled'}. Web fetching: ${context.capabilities.webFetch ? 'enabled' : 'not enabled'}.`
+            : 'Checking available capabilities…'),
+        ),
+      );
+    }
+
+    function accountHref(section: 'files' | 'connections' | 'settings' | 'properties'): string | null {
+      if (officeContext === null) return null;
+      try {
+        const target = new URL(officeContext.accountURL, window.location.origin);
+        if (target.protocol !== 'https:' && target.protocol !== 'http:') return null;
+        target.hash = section;
+        return target.href;
+      } catch {
+        return null;
+      }
+    }
+
+    function ExternalPanel(section: 'files' | 'connections' | 'settings', label: string): () => unknown {
+      return function OfficeExternalPanel(): unknown {
+        const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
+        const href = context === null ? null : accountHref(section);
+        React.useEffect(() => {
+          if (href !== null) window.location.assign(href);
+        }, [href]);
+        return h('div', { className: 'dsh-office-panel-message' },
+          href === null ? `Loading ${label.toLowerCase()}…` : h('a', { href }, `Open ${label.toLowerCase()}`),
+        );
+      };
+    }
+
+    function installStyles(): () => void {
+      const previous = document.getElementById(STYLE_ID);
+      if (previous !== null) return () => undefined;
+      const style = document.createElement('style');
+      style.id = STYLE_ID;
+      style.dataset.plugin = '@dsh-office/hosted-office';
+      style.textContent = OFFICE_CSS;
+      document.head.appendChild(style);
+      return () => style.remove();
+    }
+
+    function installAccessibleOfficeCopy(): () => void {
+      const update = () => {
+        for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="New session" i]'))) {
+          button.setAttribute('aria-label', 'New task');
+          button.dataset.officeNewTask = '';
+          for (const span of Array.from(button.querySelectorAll('span'))) {
+            if (span.textContent?.trim().toLowerCase() === 'new session') span.replaceChildren('New task');
+          }
+        }
+        for (const input of Array.from(document.querySelectorAll<HTMLElement>('[data-placeholder]'))) {
+          const placeholder = input.dataset.placeholder ?? '';
+          if (placeholder.toLowerCase().includes('describe what you want to build')) {
+            input.dataset.placeholder = 'What would you like to get done?';
+          }
+        }
+        for (const input of Array.from(document.querySelectorAll<HTMLElement>('[data-composer-input]'))) {
+          const label = input.getAttribute('aria-label')?.toLowerCase() ?? '';
+          if (label.includes('describe what you want to build') || label.includes('message or run a task')) {
+            input.setAttribute('aria-label', 'What would you like to get done?');
+          }
+        }
+        for (const placeholder of Array.from(document.querySelectorAll<HTMLElement>('[data-composer-placeholder]'))) {
+          const copy = placeholder.textContent?.trim().toLowerCase() ?? '';
+          if (copy.includes('describe what you want to build')) placeholder.replaceChildren('What would you like to get done?');
+        }
+      };
+      update();
+      const observer = new MutationObserver(update);
+      observer.observe(document.body, { childList: true, subtree: true });
+      return () => observer.disconnect();
+    }
+
+    function installOfficeTitle(): () => void {
+      const update = () => {
+        const next = document.title.replace(/DeepSeek Harness/gi, 'DSH Office');
+        if (next !== document.title) document.title = next;
+      };
+      update();
+      const title = document.querySelector('title');
+      if (title === null) return () => undefined;
+      const observer = new MutationObserver(update);
+      observer.observe(title, { childList: true, characterData: true, subtree: true });
+      return () => observer.disconnect();
+    }
+
+    return {
+      inject: Array.from(new Set([
+        ...(nativeSchedule.inject ?? []),
+        ...(nativeDeliverables.inject ?? []),
+        'slots', 'layout', 'sessions', 'uiWorkspace', 'workspaces',
+      ])),
+      apply(ctx: ClientContext) {
+        try {
+        applyScheduleUx(ctx, React, nativeSchedule, { hostedWorkspaceRoot: '/workspace' });
+        applyDeliverableUx(ctx, nativeDeliverables);
+        ctx.effect(installStyles, 'hosted-office: client styles');
+        ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
+        ctx.effect(installOfficeTitle, 'hosted-office: document title');
+
+        ctx.effect(() => {
+          let disposed = false;
+          let request: AbortController | null = null;
+
+          const refresh = async () => {
+            if (disposed || document.visibilityState === 'hidden' || request !== null) return;
+            request = new AbortController();
+            try {
+              const response = await fetch('/office-context', {
+                credentials: 'same-origin',
+                headers: { accept: 'application/json' },
+                signal: request.signal,
+              });
+              if (!response.ok) return;
+              const value = await response.json() as Partial<OfficeContext>;
+              const effective = value.theme?.effective;
+              if (typeof value.accountURL !== 'string' || (effective !== 'google' && effective !== 'microsoft' && effective !== 'dsh')) return;
+              publishContext(value as OfficeContext);
+            } catch (error) {
+              if (!(error instanceof DOMException && error.name === 'AbortError')) console.warn('[hosted-office] Could not refresh office context.');
+            } finally {
+              request = null;
+            }
+          };
+
+          const onVisibility = () => {
+            if (document.visibilityState === 'visible') refresh().catch(() => undefined);
+          };
+          const refreshOnFocus = () => { refresh().catch(() => undefined); };
+          const timer = window.setInterval(refreshOnFocus, 30_000);
+          window.addEventListener('focus', refreshOnFocus);
+          document.addEventListener('visibilitychange', onVisibility);
+          refresh().catch(() => undefined);
+
+          return () => {
+            disposed = true;
+            request?.abort();
+            window.clearInterval(timer);
+            window.removeEventListener('focus', refreshOnFocus);
+            document.removeEventListener('visibilitychange', onVisibility);
+          };
+        }, 'hosted-office: live account context');
+
+        ctx.effect(() => {
+          const controller = new AbortController();
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
+          const restore = () => restoreLaunchIntent(ctx, signal);
+          const work = navigator.locks
+            ? navigator.locks.request('dsh-office-launch-intent', { signal }, restore)
+            : restore();
+          void work.catch(() => {
+            if (!controller.signal.aborted) console.warn('[hosted-office] Could not restore the workspace launch. Reload to retry.');
+          });
+          return () => controller.abort();
+        }, 'hosted-office: launch intent');
+
+        ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark', priority: -100 }, OfficeMark as (props: Record<string, unknown>) => unknown));
+        ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name', priority: -100 }, OfficeName));
+        ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', priority: -100 }, HeroBrand));
+
+        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock',
+          id: 'office-starters',
+          order: -100,
+        }, StarterActions(ctx)));
+
+        ctx.slots.inject('conversation.input.permission', () => ctx.slots.register({ name: 'conversation.input.permission', priority: -100 }, Empty));
+        ctx.slots.inject('conversation.input.model', () => ctx.slots.register({ name: 'conversation.input.model', priority: -100 }, Empty));
+        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock', id: 'activity', order: 0, priority: -100,
+        }, Empty));
+        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock', id: 'usage', order: 1, priority: -100,
+        }, Empty));
+        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock', id: 'office-advanced', order: 100,
+        }, Advanced));
+
+        const navigation = [
+          { id: 'conversation', order: -100, label: 'Work', component: WorkIcon },
+          { id: 'office-files', order: -90, label: 'Files', component: FilesIcon },
+          { id: 'schedules', order: -80, label: 'Scheduled tasks', component: ScheduleIcon },
+          { id: 'office-connections', order: -70, label: 'Connections', component: ConnectionsIcon },
+          { id: 'office-settings', order: -60, label: 'Settings', component: SettingsIcon },
+        ];
+        for (const item of navigation) {
+          ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+            name: 'sidebar.panellist', id: item.id, order: item.order, priority: -100, label: () => item.label,
+          }, item.component));
+        }
+
+        const externalPanels = [
+          { id: 'office-files', section: 'files' as const, label: 'Files' },
+          { id: 'office-connections', section: 'connections' as const, label: 'Connections' },
+          { id: 'office-settings', section: 'settings' as const, label: 'Settings' },
+        ];
+        for (const panel of externalPanels) {
+          ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: panel.id }, ExternalPanel(panel.section, panel.label)));
+        }
+        } catch (error) {
+          console.error('[hosted-office] Client activation failed:', error);
+          throw error;
+        }
+      },
+    };
+  },
+});

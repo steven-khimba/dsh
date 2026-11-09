@@ -2,17 +2,18 @@ import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { authenticated, cookieOptions } from './auth.js';
+import { authenticated, organisationContext, cookieOptions } from './auth.js';
 import { membership, audit } from './db.js';
 import { hash, now, randomToken, seal, unseal } from './security.js';
 import { providerConfig, requestedScopes } from './providers.js';
-import type { AppBindings, ConnectionRecord, Provider } from './types.js';
+import type { AppBindings, ConnectionRecord, Env, Provider } from './types.js';
 
 const connectInput = z.object({ capabilities: z.array(z.enum(['mail', 'calendar', 'files', 'sharepoint'])).min(1).max(4) }).strict();
 const tokenSchema = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1).optional(), expires_in: z.number().positive(), scope: z.string().optional() });
 interface ConnectionState { provider: Provider; verifier: string; browserHash: string; scopes: string[]; organisationId: string; userId: string; expectedGeneration: number; }
 export const connections = new Hono<AppBindings>();
 connections.use('*', authenticated);
+connections.use('*', organisationContext);
 connections.get('/', async c => {
   const p = c.get('principal'); await membership(c.env, p);
   const rows = await c.env.DB.prepare('SELECT id,provider,email,scopes,status,updated_at FROM connections WHERE organisation_id=? AND user_id=?')
@@ -63,7 +64,7 @@ connections.get('/:provider/callback', async c => {
   const token = tokenSchema.parse(await response.json());
   if (!token.refresh_token) throw new HTTPException(409, { message: 'Offline access was not granted. Reconnect and allow continuing access' });
   const identityResponse = await fetch(provider === 'google' ? 'https://openidconnect.googleapis.com/v1/userinfo' : 'https://graph.microsoft.com/v1.0/me?$select=id,mail,userPrincipalName', {
-    headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(15000), redirect: 'error',
+    headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(15000), redirect: 'manual',
   });
   if (!identityResponse.ok) throw new HTTPException(502, { message: 'Could not verify the connected account' });
   const identity = z.object({ sub: z.string().optional(), id: z.string().optional(), email: z.string().optional(), email_verified: z.boolean().optional(), mail: z.string().nullable().optional(), userPrincipalName: z.string().optional() }).parse(await identityResponse.json());
@@ -75,37 +76,70 @@ connections.get('/:provider/callback', async c => {
   if (existing && existing.subject !== subject && existing.status !== 'disconnected') throw new HTTPException(409, { message: 'Disconnect the existing account before choosing a different one' });
   const id = existing?.id ?? crypto.randomUUID(); const generation = stored.expectedGeneration + 1;
   const scopes = token.scope?.split(' ') ?? stored.scopes;
-  const reserved = await c.env.DB.prepare(`INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(organisation_id,user_id,provider)
+  const reserved = await c.env.DB.prepare(`INSERT INTO connections(id,organisation_id,user_id,provider,subject,email,scopes,status,generation,created_at,updated_at)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?
+    WHERE EXISTS(
+      SELECT 1 FROM sessions s
+      JOIN memberships m ON m.organisation_id=s.organisation_id AND m.user_id=s.user_id
+      JOIN organisations o ON o.id=m.organisation_id
+      WHERE s.token_hash=? AND s.user_id=? AND s.organisation_id=? AND s.expires_at>? AND m.status='active' AND o.deleted_at IS NULL
+    )
+    ON CONFLICT(organisation_id,user_id,provider)
     DO UPDATE SET subject=excluded.subject,email=excluded.email,scopes=excluded.scopes,status='connecting',generation=excluded.generation,updated_at=excluded.updated_at
     WHERE connections.generation=? RETURNING id`)
-    .bind(id, p.organisationId, p.userId, provider, subject, email, JSON.stringify(scopes), 'connecting', generation, now(), now(), stored.expectedGeneration).first<{ id: string }>();
+    .bind(id, p.organisationId, p.userId, provider, subject, email, JSON.stringify(scopes), 'connecting', generation, now(), now(),
+      p.sessionHash, p.userId, p.organisationId, now(), stored.expectedGeneration).first<{ id: string }>();
   if (!reserved || reserved.id !== id) throw new HTTPException(409, { message: 'Connection changed while signing in. Start again' });
+  let grantSaved = false;
   try {
     await c.env.GRANTS.getByName(id).save({ provider, connectionId: id, generation, accessToken: token.access_token, refreshToken: token.refresh_token, expiresAt: now() + token.expires_in, scopes });
-    const connected = await c.env.DB.prepare("UPDATE connections SET status='connected' WHERE id=? AND generation=? AND status='connecting' RETURNING id").bind(id, generation).first();
+    grantSaved = true;
+    const connected = await c.env.DB.prepare(`UPDATE connections SET status='connected',updated_at=?
+      WHERE id=? AND generation=? AND status='connecting' AND EXISTS(
+        SELECT 1 FROM sessions s
+        JOIN memberships m ON m.organisation_id=s.organisation_id AND m.user_id=s.user_id
+        JOIN organisations o ON o.id=m.organisation_id
+        WHERE s.token_hash=? AND s.user_id=? AND s.organisation_id=? AND s.expires_at>? AND m.status='active' AND o.deleted_at IS NULL
+      ) RETURNING id`).bind(now(), id, generation, p.sessionHash, p.userId, p.organisationId, now()).first();
     if (!connected) throw new Error('Connection changed');
   } catch {
+    if (grantSaved) {
+      // The grant may have been written just before session or membership
+      // revocation won the final database transition. Remove that orphaned
+      // capability before making the failed connection visible to the user.
+      try { await c.env.GRANTS.getByName(id).disconnect(id, generation); } catch { /* local deletion happens before provider revocation */ }
+    }
     await c.env.DB.prepare("UPDATE connections SET status='needs_auth' WHERE id=? AND generation=? AND status='connecting'").bind(id, generation).run();
     throw new HTTPException(409, { message: 'Connection changed or could not be saved. Reconnect to try again' });
   }
-  await restartUserWorkspace(c.env, p.userId, p.organisationId!);
-  await audit(c.env, 'connection.connected', 'success', p, id);
-  return c.redirect(`${c.env.APP_ORIGIN}/?connected=${provider}`);
+  let workspaceRestartPending = false;
+  try { await restartUserWorkspace(c.env, p.userId, p.organisationId!); }
+  catch (error) {
+    workspaceRestartPending = true;
+    console.error(JSON.stringify({ event: 'connection_workspace_restart_pending', provider, category: error instanceof Error ? error.name : 'Unknown' }));
+  }
+  try { await audit(c.env, 'connection.connected', workspaceRestartPending ? 'workspace_restart_pending' : 'success', p, id); }
+  catch (error) { console.error(JSON.stringify({ event: 'connection_audit_failed', provider, category: error instanceof Error ? error.name : 'Unknown' })); }
+  return c.redirect(`${c.env.APP_ORIGIN}/?connected=${provider}${workspaceRestartPending ? '&workspaceRestart=pending' : ''}`);
 });
 connections.post('/:provider/disconnect', async c => {
   const provider = z.enum(['google', 'microsoft']).parse(c.req.param('provider'));
   const p = c.get('principal'); await membership(c.env, p);
+  let providerRevocation = provider === 'microsoft' ? 'Remove consent in your Microsoft account to revoke the provider grant as well.' : undefined;
   const row = await c.env.DB.prepare(`UPDATE connections SET status='disconnected',generation=generation+1,updated_at=?
     WHERE organisation_id=? AND user_id=? AND provider=? RETURNING id,generation`).bind(now(), p.organisationId, p.userId, provider).first<{ id: string; generation: number }>();
   if (row) {
     try { await c.env.GRANTS.getByName(row.id).disconnect(row.id, row.generation); }
-    catch { await audit(c.env, 'connection.revoke', 'provider_retry_required', p, row.id); }
+    catch {
+      await audit(c.env, 'connection.revoke', 'manual_action_required', p, row.id);
+      if (provider === 'google') providerRevocation = 'Local access is disconnected, but Google could not confirm provider revocation. Remove DSH Office access in your Google Account to revoke the provider grant.';
+    }
     await audit(c.env, 'connection.disconnected', 'success', p, row.id);
-    await restartUserWorkspace(c.env, p.userId, p.organisationId!);
+    await restartUserWorkspace(c.env, p.userId, p.organisationId!, true);
   }
-  return c.json({ ok: true, providerRevocation: provider === 'microsoft' ? 'Remove consent in your Microsoft account to revoke the provider grant as well.' : undefined });
+  return c.json({ ok: true, providerRevocation });
 });
-async function restartUserWorkspace(env: import('./types.js').Env, userId: string, organisationId: string) {
+async function restartUserWorkspace(env: Env, userId: string, organisationId: string, force = false) {
   const rows = await env.DB.prepare('SELECT id FROM workspaces WHERE user_id=? AND organisation_id=? AND deleted_at IS NULL').bind(userId, organisationId).all<{ id: string }>();
-  await Promise.all(rows.results.map(row => env.WORKSPACES.getByName(row.id).stopWorkspace()));
+  await Promise.all(rows.results.map(row => env.WORKSPACES.getByName(row.id).stopWorkspace(force)));
 }

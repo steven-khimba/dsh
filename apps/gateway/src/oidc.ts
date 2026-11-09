@@ -6,7 +6,7 @@ import type { Env } from './types.js';
 const resolvers = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 const domain = z.string().regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/);
 export interface LoginIdentity { provider: 'auth0'; issuer: string; subject: string; email: string; name: string; }
-export const loginProviders = (env: Env) => ({ auth0: Boolean(domain.safeParse(env.AUTH0_DOMAIN).success && env.AUTH0_CLIENT_ID && env.AUTH0_CLIENT_SECRET) });
+export const loginConfigured = (env: Env) => Boolean(domain.safeParse(env.AUTH0_DOMAIN).success && env.AUTH0_CLIENT_ID && env.AUTH0_CLIENT_SECRET);
 
 export function loginConfig(env: Env) {
   const issuer = `https://${domain.parse(env.AUTH0_DOMAIN)}/`;

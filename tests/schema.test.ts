@@ -1,0 +1,116 @@
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { database } from './helpers.js';
+
+const schema = readFileSync('db/schema.sql', 'utf8');
+const expectedTables = [
+  'audit_events',
+  'connections',
+  'estate_assets',
+  'estate_brand_versions',
+  'estate_campaign_approvals',
+  'estate_campaign_files',
+  'estate_campaigns',
+  'estate_history',
+  'estate_jobs',
+  'estate_properties',
+  'estate_property_messages',
+  'estate_settings',
+  'estate_storage_deletions',
+  'invitations',
+  'login_identities',
+  'memberships',
+  'model_usage',
+  'oauth_states',
+  'organisations',
+  'sessions',
+  'user_preferences',
+  'users',
+  'workspace_sessions',
+  'workspace_tickets',
+  'workspaces',
+];
+const expectedIndexes = [
+  'audit_organisation',
+  'estate_assets_brand',
+  'estate_assets_generated_job',
+  'estate_assets_property',
+  'estate_assets_provenance',
+  'estate_brand_analysis_job_owner',
+  'estate_history_property',
+  'estate_job_one_retry',
+  'estate_jobs_status',
+  'estate_one_active_brand',
+  'estate_properties_org_updated',
+  'login_identity_user',
+  'one_active_workspace',
+  'sessions_expiry',
+];
+
+function freshDatabase() {
+  const db = database();
+  db.raw.exec(schema);
+  return db.raw;
+}
+
+function columns(raw: ReturnType<typeof freshDatabase>, table: string) {
+  return raw.prepare(`PRAGMA table_info(${table})`).all().map(row => row.name);
+}
+
+describe('greenfield database schema', () => {
+  it('creates the complete current schema without migration or data-rewrite statements', () => {
+    expect(schema).not.toMatch(/^\s*(?:ALTER|DROP|INSERT|UPDATE|DELETE)\b/im);
+    const raw = freshDatabase();
+    expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row => row.name)).toEqual(expectedTables);
+    expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row => row.name)).toEqual(expectedIndexes);
+    expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='trigger' ORDER BY name").all().map(row => row.name)).toEqual([
+      'estate_asset_storage_quota',
+      'estate_campaign_storage_quota',
+      'estate_job_access_guard',
+      'estate_job_asset_guard',
+    ]);
+    expect(raw.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('contains every column introduced by the former migration history and no retired identity columns', () => {
+    const raw = freshDatabase();
+    expect(columns(raw, 'organisations')).toEqual(['id', 'name', 'daily_model_requests', 'created_at', 'deleted_at']);
+    expect(columns(raw, 'memberships')).toEqual(['organisation_id', 'user_id', 'role', 'status']);
+    expect(columns(raw, 'sessions')).toEqual(['token_hash', 'user_id', 'organisation_id', 'expires_at', 'created_at']);
+    expect(columns(raw, 'invitations')).toContain('redemption_id');
+    expect(columns(raw, 'workspace_tickets')).toContain('launch_intent');
+    expect(columns(raw, 'workspace_sessions')).toContain('launch_intent');
+    expect(columns(raw, 'estate_properties')).toContain('fact_suggestions_job_id');
+    expect(columns(raw, 'estate_jobs')).toContain('retry_of');
+    expect(columns(raw, 'estate_brand_versions')).toContain('analysis_job_id');
+    expect(columns(raw, 'estate_assets')).toEqual(expect.arrayContaining(['delete_requested_at', 'is_generated', 'generated_by_job_id']));
+    expect(columns(raw, 'estate_campaigns')).toContain('asset_ids');
+    expect(raw.prepare("SELECT name FROM sqlite_master WHERE name IN ('webhook_receipts','workos_id','workos_session_id')").all()).toEqual([]);
+  });
+
+  it('reserves login identities for Auth0 while retaining Google and Microsoft connector providers', () => {
+    const raw = freshDatabase();
+    raw.exec("INSERT INTO users VALUES('person','person@example.com','Person',1)");
+    raw.exec("INSERT INTO login_identities VALUES('auth0','https://tenant.auth0.com/','auth0|person','person',1)");
+    expect(() => raw.exec("INSERT INTO login_identities VALUES('google','https://accounts.google.com','subject','person',1)")).toThrow();
+    raw.exec(`INSERT INTO connections VALUES
+      ('google-connection','org','person','google','subject','person@example.com','scope','connected',1,1,1),
+      ('microsoft-connection','org','person','microsoft','subject','person@example.com','scope','connected',1,1,1)`);
+    expect(() => raw.exec("INSERT INTO connections VALUES('auth0-connection','org','person','auth0','subject','person@example.com','scope','connected',1,1,1)")).toThrow();
+  });
+});
+
+describe('greenfield database configuration', () => {
+  it('uses one schema file and declarative Durable Object exports without migration history', () => {
+    const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
+    expect(config).not.toHaveProperty('migrations');
+    expect(config.d1_databases[0]).not.toHaveProperty('migrations_dir');
+    expect(config.exports).toEqual(Object.fromEntries(
+      ['Workspace', 'GrantVault', 'EstateJob', 'EstateContainer'].map(name => [name, { type: 'durable-object', storage: 'sqlite' }]),
+    ));
+    const scripts = JSON.parse(readFileSync('package.json', 'utf8')).scripts;
+    expect(scripts['db:local']).toContain('--file db/schema.sql');
+    expect(scripts['db:remote']).toBe('node scripts/bootstrap.mjs --init-database');
+    expect(readFileSync('scripts/deploy.mjs', 'utf8')).not.toMatch(/d1['"],['"]migrations|d1\s+migrations/);
+  });
+});

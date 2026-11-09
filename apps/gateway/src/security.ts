@@ -1,4 +1,5 @@
 import { HTTPException } from 'hono/http-exception';
+import { parseEncryptionKeyRing } from '../../../shared/encryption-keys.mjs';
 
 export const now = () => Math.floor(Date.now() / 1000);
 export const randomToken = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -13,13 +14,7 @@ export async function hash(value: string): Promise<string> {
   return base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))));
 }
 export function parseKeys(value: string): Record<string, string> {
-  const keys: unknown = JSON.parse(value);
-  if (!keys || typeof keys !== 'object' || Array.isArray(keys)) throw new Error('Token encryption keys are not configured');
-  for (const [id, key] of Object.entries(keys)) {
-    if (!/^[a-zA-Z0-9_-]{1,32}$/.test(id) || typeof key !== 'string' || unbase64url(key).length !== 32) throw new Error('Invalid encryption key configuration');
-  }
-  if (!Object.keys(keys).length) throw new Error('No encryption key configured');
-  return keys as Record<string, string>;
+  return parseEncryptionKeyRing(value);
 }
 export async function seal(value: unknown, binding: string, keyConfig: string): Promise<string> {
   const keys = parseKeys(keyConfig);
@@ -42,7 +37,11 @@ export function requireSameOrigin(request: Request, expected: string): void {
   if (request.headers.get('sec-fetch-site') === 'cross-site') throw new HTTPException(403, { message: 'Cross-site request refused' });
 }
 export function safeFilename(name: string): string {
-  if (!name || name.length > 180 || /[\x00-\x1f\x7f/\\]/.test(name) || name === '.' || name === '..') throw new HTTPException(400, { message: 'Invalid filename' });
+  const unsafe = [...name].some(character => {
+    const code = character.charCodeAt(0);
+    return code <= 31 || code === 127 || character === '/' || character === '\\';
+  });
+  if (!name || name.length > 180 || unsafe || name === '.' || name === '..') throw new HTTPException(400, { message: 'Invalid filename' });
   return name;
 }
 export function integerLimit(value: string, fallback: number, maximum: number): number {

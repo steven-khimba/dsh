@@ -11,6 +11,8 @@ beforeAll(async () => { signing=await generateKeyPair('RS256');other=await gener
 async function fixture() {
   const f = await environment(); const tokens = new Map<string,string>(); const posts: URLSearchParams[] = [];
   const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    // Match workerd, which rejects the standard Fetch 'error' redirect mode.
+    if (init?.redirect === 'error') throw new TypeError('Unsupported redirect mode');
     const url = String(input);
     if (url === `https://${f.env.AUTH0_DOMAIN}/.well-known/jwks.json`) return Response.json({ keys: [{ ...jwk, kid:'test-key', alg:'RS256', use:'sig' }] });
     if (url !== `https://${f.env.AUTH0_DOMAIN}/oauth/token`) throw new Error('Unexpected provider endpoint');
@@ -39,7 +41,7 @@ async function fixture() {
   return {...f,fetch,posts,invite,start,finish};
 }
 
-describe('Khimba Auth0 sign-in',()=>{
+describe('DSH Auth0 sign-in',()=>{
   it('uses only identity scopes, PKCE and the shared Auth0 authority without forcing a fresh login',async()=>{
     const f=await fixture();const flow=await f.start();const p=flow.location.searchParams;
     expect(p.get('scope')).toBe('openid email profile');expect(p.get('code_challenge_method')).toBe('S256');expect(p.get('nonce')).toHaveLength(43);
@@ -56,6 +58,14 @@ describe('Khimba Auth0 sign-in',()=>{
     expect(await hash(f.posts[0]!.get('code_verifier')!)).toBe(flow.location.searchParams.get('code_challenge'));
     const saved=JSON.stringify(f.db.raw.prepare('SELECT * FROM users').all())+JSON.stringify(f.db.raw.prepare('SELECT * FROM sessions').all())+JSON.stringify(f.db.raw.prepare('SELECT * FROM login_identities').all());
     expect(saved).not.toContain(token);expect(saved).not.toContain('discard-login');expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM connections').get()?.n).toBe(0);
+  });
+  it('rejects Auth0 token redirects without forwarding credentials',async()=>{
+    const f=await fixture();const flow=await f.start(await f.invite());
+    f.fetch.mockResolvedValueOnce(new Response(null,{status:302,headers:{location:'https://untrusted.example/token'}}));
+    const {response}=await f.finish(flow);
+    expect(response.status).toBe(502);expect(f.fetch).toHaveBeenCalledTimes(1);
+    expect(f.fetch.mock.calls[0]![1]?.redirect).toBe('manual');
+    expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM login_identities').get()?.n).toBe(0);
   });
   it('refuses public signup and never links an existing account by its email alone',async()=>{
     const f=await fixture();expect((await f.finish(await f.start(),{email:'alice@example.com'})).response.status).toBe(403);
@@ -97,12 +107,8 @@ describe('Khimba Auth0 sign-in',()=>{
     const invite=await f.invite();expect((await f.finish(await f.start(invite),{sub:'other-subject'})).response.status).toBe(409);
     expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM login_identities').get()?.n).toBe(1);
   });
-  it('rejects tokens issued to AI Ireland rather than the dedicated DSH client',async()=>{
+  it('rejects tokens issued to another client rather than the dedicated DSH client',async()=>{
     const f=await fixture();expect((await f.finish(await f.start(await f.invite()),{aud:'ai-ireland-client'})).response.status).toBe(403);
-  });
-  it('does not let existing direct-provider identities link through a matching email',async()=>{
-    const f=await fixture();f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)').run('google','https://accounts.google.com','old-subject','alice',now());
-    expect((await f.finish(await f.start(await f.invite('alice@example.com')),{email:'alice@example.com'})).response.status).toBe(409);
   });
   it('disables login for a missing secret or malformed authority',async()=>{
     const f=await fixture();f.env.AUTH0_CLIENT_SECRET='';

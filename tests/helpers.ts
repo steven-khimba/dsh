@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { vi } from 'vitest';
 import { hash, now } from '../apps/gateway/src/security.js';
 import type { Env } from '../apps/gateway/src/types.js';
@@ -16,8 +16,8 @@ export function database() {
   return { raw, storage, d1 };
 }
 export async function environment() {
-  const db = database(); for(const file of readdirSync('migrations').filter(f=>f.endsWith('.sql')).sort())db.raw.exec(`BEGIN;${readFileSync(`migrations/${file}`, 'utf8')}COMMIT;`);
-  const stub = { initialise: vi.fn(), status: vi.fn(async () => ({ artifacts: [], conversations: [], runtime: 'stopped' })), launch: vi.fn(), proxy: vi.fn(async () => new Response('native ui')), artifact: vi.fn(async () => new Response('private file')), putArtifact: vi.fn(async (filename: string) => ({ id: 'artifact', filename })), stopWorkspace: vi.fn(), revokeBrowserSessions: vi.fn(), deleteHistory: vi.fn(), deleteWorkspace: vi.fn(), deleteArtifact: vi.fn(), purgeDeleted: vi.fn() };
+  const db = database(); db.raw.exec(readFileSync('db/schema.sql', 'utf8'));
+  const stub = { initialise: vi.fn(), hasSession: vi.fn(async (_sessionId: string) => false), status: vi.fn(async () => ({ artifacts: [], conversations: [], runtime: 'stopped' })), launch: vi.fn(), fetch: vi.fn(async (_request: Request) => new Response('native ui')), artifact: vi.fn(async () => new Response('private file')), putArtifact: vi.fn(async (filename: string) => ({ id: 'artifact', filename })), stopWorkspace: vi.fn(), revokeBrowserSessions: vi.fn(), deleteHistory: vi.fn(), deleteWorkspace: vi.fn(), deleteArtifact: vi.fn(), resumeWorkspaceDeletion: vi.fn(async () => false), purgeDeleted: vi.fn() };
   const grants = { access: vi.fn(async () => 'test-provider-token'), save: vi.fn(), disconnect: vi.fn() };
   const env = { ENVIRONMENT: 'test', APP_ORIGIN: 'https://office.example.com', WORKSPACE_DOMAIN: 'workspaces.example.com', DB: db.d1, WORKSPACES: { getByName: vi.fn(() => stub) }, GRANTS: { getByName: vi.fn(() => grants) },
     AUTH0_DOMAIN: 'khimba-test.eu.auth0.com', AUTH0_CLIENT_ID: 'dsh-test-client', AUTH0_CLIENT_SECRET: 'dsh-test-secret', TOKEN_ENCRYPTION_KEYS: JSON.stringify({ v1: Buffer.alloc(32, 7).toString('base64url') }), GOOGLE_CLIENT_ID: 'google-test', GOOGLE_CLIENT_SECRET: 'google-test-secret', MICROSOFT_CLIENT_ID: 'ms-test', MICROSOFT_CLIENT_SECRET: 'ms-test-secret', MICROSOFT_TENANT: 'organizations', DEEPSEEK_API_KEY: 'test-model', DEEPSEEK_MODEL: 'deepseek-flash', MAX_FILE_BYTES: '52428800', MAX_STORAGE_BYTES: '1073741824', MAX_RUN_SECONDS: '900', ASSETS: { fetch: async () => new Response('account ui') }, FILES: {} } as unknown as Env;
@@ -30,4 +30,11 @@ export async function environment() {
   }
   return { env, db, stub, grants };
 }
-export const accountRequest = (path: string, method = 'GET', body?: unknown, user = 'alice') => new Request(`https://office.example.com${path}`, { method, headers: { cookie: `__Host-office_session=${user}`, origin: 'https://office.example.com', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+export const accountRequest = (path: string, method = 'GET', body?: unknown, user = 'alice', organisationId = user === 'bob' ? 'org-b' : 'org-a') => new Request(`https://office.example.com${path}`, {
+  method,
+  headers: {
+    cookie: `__Host-office_session=${user}`, origin: 'https://office.example.com', 'content-type': 'application/json',
+    ...(!['GET', 'HEAD', 'OPTIONS'].includes(method) ? { 'x-office-organisation': organisationId } : {}),
+  },
+  body: body === undefined ? undefined : JSON.stringify(body),
+});

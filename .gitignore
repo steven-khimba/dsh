@@ -16,3 +16,8 @@ runtime/.dsh/
 deployment.staging.json
 deployment.production.json
 .wrangler.*.json
+
+__pycache__/
+*.pyc
+.ruff_cache/
+.venv/

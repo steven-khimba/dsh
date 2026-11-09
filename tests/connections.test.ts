@@ -1,0 +1,91 @@
+import { describe, expect, it, vi } from 'vitest';
+import { app } from '../apps/gateway/src/index.js';
+import { accountRequest, environment } from './helpers.js';
+import { now } from '../apps/gateway/src/security.js';
+
+async function googleCallback(env: Awaited<ReturnType<typeof environment>>['env']) {
+  const started = await app.fetch(accountRequest('/connections/google/connect', 'POST', { capabilities: ['mail'] }), env);
+  expect(started.status).toBe(200);
+  const state = new URL((await started.json() as { url: string }).url).searchParams.get('state');
+  const flowCookie = started.headers.get('set-cookie')?.split(';')[0];
+  expect(state).toBeTruthy(); expect(flowCookie).toContain('office_google_flow=');
+  return new Request(`https://office.example.com/connections/google/callback?state=${encodeURIComponent(state!)}&code=provider-code`, {
+    headers: { cookie: `__Host-office_session=alice; ${flowCookie}` },
+  });
+}
+
+function googleResponses(onToken?: () => void | Promise<void>) {
+  return vi.fn()
+    .mockImplementationOnce(async () => {
+      await onToken?.();
+      return Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600, scope: 'https://www.googleapis.com/auth/gmail.readonly' });
+    })
+    .mockResolvedValueOnce(Response.json({ sub: 'google-subject', email: 'alice@example.com', email_verified: true }));
+}
+
+describe('office connection callback', () => {
+  it('reports a committed connection while a safe workspace restart is pending', async () => {
+    const { env, db, grants, stub } = await environment();
+    db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)')
+      .run('a'.repeat(32), 'org-a', 'alice', now());
+    stub.stopWorkspace.mockRejectedValueOnce(Object.assign(new Error('Workspace save is incomplete. Retry this operation before leaving.'), { name: 'WorkspaceSaveIncompleteError' }));
+    vi.stubGlobal('fetch', googleResponses());
+
+    const response = await app.fetch(await googleCallback(env), env);
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://office.example.com/?connected=google&workspaceRestart=pending');
+    expect(db.raw.prepare("SELECT status FROM connections WHERE organisation_id='org-a' AND user_id='alice' AND provider='google'").get()).toEqual({ status: 'connected' });
+    expect(grants.save).toHaveBeenCalledOnce();
+    expect(stub.stopWorkspace).toHaveBeenCalledWith(false);
+  });
+
+  it('does not reserve a grant after the initiating session is revoked during provider I/O', async () => {
+    const { env, db, grants } = await environment();
+    vi.stubGlobal('fetch', googleResponses(() => { db.raw.prepare('DELETE FROM sessions WHERE user_id=?').run('alice'); }));
+
+    const response = await app.fetch(await googleCallback(env), env);
+
+    expect(response.status).toBe(409);
+    expect(grants.save).not.toHaveBeenCalled();
+    expect(db.raw.prepare("SELECT id FROM connections WHERE organisation_id='org-a' AND user_id='alice' AND provider='google'").get()).toBeUndefined();
+  });
+
+  it('discards a saved grant when membership is revoked before the final connection commit', async () => {
+    const { env, db, grants } = await environment();
+    grants.save.mockImplementationOnce(async () => { db.raw.prepare("UPDATE memberships SET status='inactive' WHERE organisation_id='org-a' AND user_id='alice'").run(); });
+    vi.stubGlobal('fetch', googleResponses());
+
+    const response = await app.fetch(await googleCallback(env), env);
+
+    expect(response.status).toBe(409);
+    const connection = db.raw.prepare("SELECT id,status,generation FROM connections WHERE organisation_id='org-a' AND user_id='alice' AND provider='google'").get() as { id: string; status: string; generation: number };
+    expect(connection.status).toBe('needs_auth');
+    expect(grants.disconnect).toHaveBeenCalledWith(connection.id, connection.generation);
+  });
+});
+
+describe('office connection disconnect', () => {
+  it('preserves immediate local disconnect and tells the user when Google revocation needs manual action', async () => {
+    const { env, db, grants, stub } = await environment();
+    db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+      .run('google-connection', 'org-a', 'alice', 'google', 'subject', 'alice@example.com', '[]', 'connected', 1, now(), now());
+    db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)')
+      .run('a'.repeat(32), 'org-a', 'alice', now());
+    grants.disconnect.mockRejectedValueOnce(new Error('Google revocation unavailable'));
+
+    const response = await app.fetch(accountRequest('/connections/google/disconnect', 'POST', {}), env);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      providerRevocation: expect.stringContaining('Google Account'),
+    });
+    expect(db.raw.prepare('SELECT status,generation FROM connections WHERE id=?').get('google-connection'))
+      .toEqual({ status: 'disconnected', generation: 2 });
+    expect(grants.disconnect).toHaveBeenCalledWith('google-connection', 2);
+    expect(stub.stopWorkspace).toHaveBeenCalledWith(true);
+    expect(db.raw.prepare("SELECT outcome FROM audit_events WHERE action='connection.revoke'").get())
+      .toEqual({ outcome: 'manual_action_required' });
+  });
+});

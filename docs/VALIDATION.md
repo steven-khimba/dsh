@@ -1,4 +1,6 @@
-# Validation — 6 November 2026
+# Historical validation and deployment receipts
+
+These dated records describe earlier builds and deployment procedures. See [the operations guide](OPERATIONS.md) for the current fresh-install procedure.
 
 The first table records local results. Production publication checks are recorded separately below; provider-account acceptance remains outstanding.
 
@@ -54,7 +56,7 @@ The former identity service was removed and the app redeployed on 6 November 202
 
 Receipts: `.data/direct-login-live.json`, `.data/direct-login-removal.json`, `.data/direct-login-office-verification.json`, `.data/direct-login-check.log`, and `.data/deploy-direct-login.log`. Provider setup and invitation bootstrap no longer require an enterprise identity account; see `OPERATIONS.md`.
 
-## Shared Khimba Auth0 integration (current deployment)
+## Shared Khimba Auth0 integration (historical setup-only deployment)
 
 The user chose AI Ireland's existing Auth0 setup with a dedicated DSH application.
 
@@ -69,3 +71,150 @@ The user chose AI Ireland's existing Auth0 setup with a dedicated DSH applicatio
 - The user requested the Codex in-app browser. It was retried and returned `Local browser use is disabled in Work settings`. Dashboard registration and visual/interaction review cannot be claimed complete. Office-provider credentials, DeepSeek configuration, workspace wildcard DNS/TLS and full staging acceptance also remain outstanding.
 
 Receipts: `.data/auth0-tenant-discovery.json`, `.data/auth0-pre-migration-counts.json`, `.data/auth0-live.json`, and `.data/deploy-auth0.log`.
+
+## Deployment configuration recovery — 7 November 2026
+
+- Reconstructed the ignored `deployment.production.json` from the live Worker's bindings and the Cloudflare D1/container records. It targets the existing production database, EU R2 bucket, account hostname and workspace domain; `setupOnly` remains enabled.
+- Verified that the production Worker retains `TOKEN_ENCRYPTION_KEYS`. Its value was not retrieved or replaced. No provider secrets were present, and the Auth0/Google/Microsoft client IDs were empty.
+- Enabled explicit `preserveRemoteSecrets` recovery mode locally. Production preflight passed without a local secrets file by verifying the deployed secret names against the target account and Worker.
+- The production Worker dry run passed with `--containers-rollout=none`. Docker was not running, so this check did not rebuild or qualify the existing Container image.
+- No live Worker deployment or Auth0 application registration was performed during configuration recovery. Auth0 Dashboard requires an authenticated browser session before registration can proceed.
+
+Recovery receipts are in the ignored `.data/recovered-settings.json` and `.data/recovered-containers.json`. The recovery procedure is documented in `OPERATIONS.md`.
+
+## Dedicated US Auth0 application — 7 November 2026
+
+The user authorised moving DSH to the accessible tenant rather than sharing AI Ireland identity.
+
+- Created **DSH Office Production**, a Regular Web Application in `dev-tdy02dxcrbljwlwa.us.auth0.com`, client ID `G4FfaUvwaydQNCXH7jVy9qKRlC2ESw7K`.
+- Saved exact production callback, logout and web-origin URLs. Verified Authorization Code is the sole enabled grant, RS256, OIDC conformity and Client Secret (Post).
+- Verified the database connection is enabled and Google social login disabled for this application. Other applications were not modified.
+- Saved `AUTH0_CLIENT_SECRET` directly into encrypted Worker storage and cleared the temporary clipboard. No secret value was printed or committed. Existing `TOKEN_ENCRYPTION_KEYS` was preserved.
+- Updated production configuration and published Worker version `a7da2465-1966-478d-88f1-4e2101929999`, including the Sign in to DSH wording. Used `--containers-rollout=none`; the previously qualified Container image was unchanged.
+- Verified live Worker tenant/client bindings and both encrypted secret names. `/health` still returns `setupRequired: true`.
+- Public tenant discovery confirms the new issuer and S256. An unauthenticated `prompt=none` authorisation request with the registered client/callback and PKCE returned `login_required` to the expected callback. This validates authorisation routing, not a real user login or secret exchange.
+- All 84 tests, both TypeScript checks and Worker build passed. Real invited-user login, Google/Microsoft connectors, model integration, workspace wildcard DNS/TLS and hosted acceptance remain outstanding.
+
+Receipts: `.data/dedicated-auth0-live.json` and `.data/auth0-dsh-configured.png`.
+
+## Workspace wildcard provisioning — 7 November 2026
+
+- Created a proxied wildcard A record for `*.dsh-workspaces.khimba.ai`, using `192.0.2.1` as the originless placeholder. Public DNS resolves a synthetic workspace hostname to Cloudflare proxy addresses.
+- Added explicit `workspaceRoutingEnabled: true` to production while preserving `setupOnly: true`. The generated configuration attaches `dsh-workspaces.khimba.ai` as a Worker Custom Domain and `*.dsh-workspaces.khimba.ai/*` as a Worker route. Default setup-only deployments still expose only the account host.
+- Published Worker version `a409229d-4dfe-4273-b8aa-78e96be6de43` without changing the Container image. The account health endpoint remains healthy and setup-only.
+- Cloudflare automatically ordered managed certificate `38748184-49f1-4e6f-b5e8-39d9d2c4e261`, explicitly listing `*.dsh-workspaces.khimba.ai`, `dsh-workspaces.khimba.ai` and `khimba.ai`. No paid Advanced Certificate Manager subscription was activated.
+- Cloudflare's validation TXT records are publicly visible; certificate issuance is automatic. Initial HTTPS attempts correctly failed while issuance was pending.
+- Routing configuration and gateway setup-gate tests passed (18 focused tests), as did TypeScript and diff checks.
+
+Provisioning receipts: `.data/workspace-routing.json` and `.data/workspace-dns.png`. Final TLS receipt: `.data/workspace-tls.json`.
+
+**HTTPS qualification passed:** the synthetic host `w-00000000000000000000000000000000.dsh-workspaces.khimba.ai` completed TLS with normal certificate validation enabled. The Google Trust Services certificate explicitly includes `*.dsh-workspaces.khimba.ai` and expires on 5 February 2027. HTTPS returned `503` with `{"error":"Workspace setup is in progress"}`, confirming both wildcard routing and the closed setup gate. Workspace DNS/TLS is complete; provider configuration and signed-in acceptance remain outstanding.
+
+## OpenRouter private-beta activation — 7 November 2026
+
+- Enabled production sign-in (`SETUP_ONLY=false`) with the existing dedicated Auth0 application and verified wildcard routes. Google and Microsoft client IDs remain blank; those optional connectors are disabled.
+- Stored the user-supplied replacement OpenRouter key as an encrypted Worker secret. Existing Auth0 and encryption secrets were retained. The temporary local key file was removed after verification.
+- Selected `deepseek/deepseek-v4.1-flash-1017` through OpenRouter's Anthropic Messages endpoint. The unchanged Harness image still requests internal model `deepseek-flash`; the Worker substitutes the configured upstream model and adds the required thinking budget (4,096 of the runtime's 8,192 maximum tokens). Caller-supplied routing and fallback overrides are removed.
+- Real provider verification returned HTTP 200, a complete streamed tool call, and a second complete response after submitting the synthetic tool result. The second request used the deployed request-normalisation helper and ended with `end_turn`, without token exhaustion. This was a direct provider check, not yet a hosted-container task.
+- The first real Auth0 callback exposed a Workers runtime incompatibility: `redirect: 'error'` throws `TypeError` before the outgoing request. Reproduced this with the installed workerd runtime and replaced it with `manual` in Auth0, model, identity and download calls. Non-OK/redirect responses remain rejected; model redirects return a generic 502 and cancel their bodies. No credentials are forwarded to redirect destinations.
+- Published corrected Worker version `a1a9e3ef-f925-43ab-9ee0-6f271819d0a6`. All **94 tests**, both TypeScript checks and Worker build passed, including token/model redirect rejection. The existing qualified Container image was retained with `--containers-rollout=none`.
+- Live `/health` reports `setupRequired:false`; `/api/me` reports Auth0 configured. Unauthenticated private API and synthetic workspace requests return 401 over valid HTTPS. The browser displays **Sign in to DSH** and reaches the dedicated Auth0 login.
+- Created the first organisation and private owner invitation for the user; no invitation email was sent. Auth0 signup succeeded, and the corrected callback reached identity verification. Auth0 initially marked the new email as unverified. The verification message was delivered to Gmail Spam; the user must complete that link before first enrolment. No verification requirement was bypassed.
+
+Receipts: `.data/openrouter-verification.json`, `.data/openrouter-production-live.json`, `.data/workerd-redirect-repro.json`, `.data/launch-check.log`, `.data/deploy-redirect-fix.log` and `.data/dsh-live-signin.png`. Hosted login, launch and task results will be recorded below after email verification.
+
+### Hosted acceptance follow-up
+
+- The user verified the Auth0 email. A fresh private-invitation login completed the real token exchange, signed-token validation and atomic owner enrolment. The signed-in DSH dashboard shows the owner account, workspace launch control and disabled optional connectors. Production has one user and one immutable Auth0 identity.
+- First hosted launch exposed a Containers SDK registration issue: a static class field shadowed the inherited `outboundHandlers` setter, so the SDK registry was empty. Registered the handler in a static block instead. A regression test now exercises registry selection rather than mere property presence.
+- The corrected Container starts and its native Harness page loads over the user's wildcard HTTPS hostname. Browser boot then exposed a missing `configForms`/`settingsSchema` dependency in the restricted native profile; the local API smoke test had not exercised browser-plugin activation. This remains under repair; loading the Container alone is not successful hosted task acceptance.
+
+Receipts: `.data/dsh-owner-dashboard.png`, `.data/owner-bootstrap-verified.json`, `.data/launch-container-state.json`, `.data/hosted-ui-startup-error.txt` and `.data/deploy-handler-fix.log`.
+
+### Native runtime qualification and transport
+
+- Added a host-owned read-only settings service exposing only `settings.describe()` with a non-writable, document-free snapshot. This satisfies the native client `configForms` and `settingsSchema` foundations without enabling settings, plugin, credential or model-editing RPCs. The stock mutation controllers and editing pages remain disabled.
+- A real local browser now loads the complete native UI and submits a chat message with the synthetic streamed response. All 97 tests, type checks and Worker/package builds passed before the image build.
+- Built and qualified Linux/amd64 image `sha256:b0ec4d119cefcee71fe930f03538c62da057ad2f85a29836056d38ec5852c8e7`: DOCX/XLSX/PPTX creation and reopen, conversion of all three to one-page PDFs, spreadsheet recalculation to 42, and PDF page rendering all passed. Pushed and deployed that exact tested image. Cloudflare rollout `525401e5-d96b-437d-b141-d1403caad244` completed, updating all five warm instances to application version 3.
+- The hosted native interface revealed a separate platform transport issue: a WebSocket response cannot be returned through Durable Object RPC (`DataCloneError`). Routed browser proxy requests through the Durable Object `fetch` transport instead. Caller credentials and internal headers are stripped, and the gateway supplies the authenticated database session hash; the Durable Object removes that header and checks the live session before proxying. Regression checks include spoofed headers, missing/invalid sessions, and preserved upgrade headers. All 98 tests and typecheck passed.
+- Published Worker version `798e502e-37c8-4c2d-8080-25cc2fbf6890`, retaining the qualified image. The hosted native UI now boots, accepts a real document task and reaches OpenRouter. The first real stream exposed nullable cache-usage fields which the stricter native DeepSeek adapter rejects; request success alone did not establish native response compatibility. That normalisation is being completed before task acceptance is recorded.
+
+Receipts: `.data/native-ui-fixed-local.png`, `.data/runtime-image-qualification.json`, `.data/runtime-image-push.log`, `.data/runtime-rollout.json`, `.data/qualified-container-live.json`, `.data/deploy-live-runtime.log`, and `.data/deploy-websocket-fix.log`.
+
+### Hosted private-beta document acceptance
+
+- Final Worker version `645d272c-0857-4554-9743-daa9d6a69a3e` deployed cleanly. The final `npm run check` passed 101 tests across 13 files, both TypeScript checks and both package/Worker builds.
+- The verified invited owner completed a real task in the hosted native UI using DeepSeek through OpenRouter. The task finished in 19 seconds across 13 reported steps and produced `dsh-launch-check.docx`.
+- The OpenRouter stream normaliser removes nullable cache-token counts and an incompatible thinking-signature field before the stream reaches the pinned native DeepSeek adapter. A regression fixture replays the actual adapter path; this records the compatibility boundary rather than attributing earlier stale retries to a proven cause.
+- The generated Word file appeared in the account page's saved-files list and downloaded successfully. Independent ZIP/XML inspection confirmed a valid Office document: 36,815 bytes, SHA-256 `0fc20ee5341a166429db2c087d60120ff0dc6dd1aeb831b04429c6e214373757`.
+- After the workspace Container was stopped and destroyed, the account download returned the same file with the identical SHA-256. On restart, the native UI restored the completed conversation and its existing Word-file reference. A second hosted model turn completed in 34 seconds, reopened the existing DOCX without modifying it, and confirmed five paragraphs.
+- That restarted runtime converted the restored DOCX with the bundled `libreoffice-kit` workflow. Conversion exited successfully using the WASM backend with no missing fonts. The PDF downloaded through the account page; independent local `pypdf` inspection confirmed one page, 27,307 bytes and the expected text, with SHA-256 `5fc52d272ab790bcbead8da060c10aef27635d1176c7039505ca3152b6cd28bd`. This qualifies hosted conversation/file restoration and document conversion after Container destruction for the tested owner workspace.
+- The task ran on the previously qualified Linux/amd64 image `sha256:b0ec4d119cefcee71fe930f03538c62da057ad2f85a29836056d38ec5852c8e7`.
+- Google Workspace and Microsoft 365 connectors remain disabled pending their separate OAuth applications. Cross-organisation, multi-user, cancellation, idle-lifecycle and destructive-data acceptance remain outstanding.
+
+Final live health verification also passed. Receipts: `.data/live-document-verified.json`, `.data/final-live-check.log`, `.data/final-live-health.log`, `.data/openrouter-production-live.json` and `.data/dsh-live-final.png`.
+
+## Web research and Automation compatibility deployment — 7 November 2026
+
+- Added the native Automation UI and schedule tool to the hosted profile. One-off and recurring task records persist in the native durable schedule unit; Workspace Durable Object callbacks mirror the earliest active occurrence so a due task can start an idle Container.
+- Added bounded OpenRouter server-side web research to model requests: at most three Exa searches, five OpenRouter fetches and eight combined server-tool calls per model request, with fetched content capped at 16,000 tokens. No search/fetch key is passed to the Container, whose direct network access remains disabled.
+- Representative full-size direct OpenRouter calls passed for both the direct-chat and Anthropic Messages paths. The probe reported two executed tool calls and one web-search request; its fetch usage counter remained zero despite the requested and executed second tool, so that provider counter is not treated as proof of fetch execution.
+- Hosted web research passed through the native UI. A fresh chat visibly requested both **Web search** and **Web page fetch**, then produced an official Cloudflare report with source links. An existing chat that predated the tool change was retried successfully and also used both tools, establishing compatibility for fresh and restored conversation state rather than only a marker response.
+- Hosted one-off scheduling passed from a stopped workspace. The native UI saved **DSH scheduled wake check** for `2026-11-07T20:36:00Z`; the workspace was stopped before it was due and remained closed. Shortly after the due time, the Container woke without the workspace being opened, the schedule recorded its run and ended once, and `dsh-schedule-check.txt` appeared in saved files.
+- Independent download verification confirmed the scheduled file contained exactly `SCHEDULE_WAKE_OK_20261107`. Its saved-file ID is `381e45eb-7889-4c0c-8364-1680c29f1941`. This qualifies one-off persistence, stopped-workspace wake-up, model/tool execution, file durability and completion for the tested owner workspace. Recurring production delivery was not tested.
+- The stream adapter passed an exact native replay fixture. Final verification passed 111 tests across 14 files, both TypeScript checks and both package/Worker builds.
+- Final Worker version `fc9f2602-b4cc-42d5-9eac-dafd1a077edb` is deployed with Linux/amd64 Container application version 5, image `sha256:d9761a33e8a0ee3dfe0fccf47b4770157c1e4a232506f134d879ff6db42a0195`. The rollout completed; the live Container receipt reports no active rollout.
+
+The final production scheduling form was visually verified after restarting on the v5 image: Create and Discard sit above the separate account footer with no overlap. Screenshots: `.data/dsh-scheduling-form-live.png` and `.data/dsh-scheduling-live.png`.
+
+Receipts: `.data/web-schedule-release-tests.log`, `.data/web-schedule-final-check.log`, `.data/openrouter-web-probe.json`, `.data/openrouter-web-messages-probe.txt`, `.data/dsh-web-live.png`, `.data/dsh-web-existing-session.txt`, `.data/dsh-schedule-record.txt`, `.data/dsh-schedule-wake-account.png` and `.data/web-schedule-container-live.json`.
+
+## Email-based UI themes — 7 November 2026
+
+- Deployed Worker `7c27d2ed-9c76-429e-9d5b-e912f819cf76` with migration `0004_user_theme.sql`. The existing container image is unchanged.
+- Gmail/Googlemail addresses default to the Google-inspired light theme; recognised Microsoft consumer domains and `microsoft.com` default to Microsoft-inspired light styling. Unknown/custom domains retain DSH. Exact-domain matching avoids lookalike domains.
+- The account Appearance selector persists a per-user override or resets to Automatic. Appearance does not grant connector access or change output formats. The gateway applies the effective preference to the authenticated native workspace HTML shell and serves its stylesheet within that workspace origin.
+- Typechecks, build and 115 tests across 15 files passed. Tests cover defaults, lookalikes, override persistence/reset, user isolation, invalid input, unauthenticated requests, cross-origin mutations and authenticated workspace stylesheet routing.
+- Hosted verification: Steven's Gmail account initially selected Automatic (Google); Microsoft override survived account reload and produced the Microsoft workspace palette. Restored Automatic and verified the Google workspace palette (`#1967d2` accent, white base). Production health/assets verification passed.
+- Screenshots: `.data/theme-google-account.png`, `.data/theme-microsoft-account.png`, `.data/theme-google-workspace.png`, `.data/theme-microsoft-workspace.png`. Receipts: `.data/theme-tests.log`, `.data/theme-build.log`, `.data/theme-migration.log`, `.data/deploy-themes-final.log`, `.data/theme-health.log`.
+
+## Office UX release — 7 November 2026
+
+- Reworked the account app into Work, Files, Scheduled tasks, Connections and Settings. Work offers draft starters and direct Resume links, shows newest conversations first, and separates task activity from Container uptime. Settings contains appearance, team administration and provider-specific connector instructions. Downloads remain authenticated attachments; source/support files are separated from generated deliverables.
+- Added migration `0005_workspace_launch_intent.sql` and authenticated one-use launch intents. Backend tests cover saved-session ownership, private drafts remaining out of URLs, single consumption under concurrent requests, input validation, cross-origin rejection and no-store context responses.
+- Added a hosted browser client with DSH Office branding, office copy, unsent starters, consistent navigation, advanced details, accessible labels and live theme refresh. Fixed light-theme inline-code/code-block tokens. The browser client is bundled as a classic ModuleLoader artifact with the pinned native scheduler factory and its licence notice.
+- Kept native scheduler controllers, validation, recurrence and persistence. The presentation adds direct manual creation, active Workspace or canonical-root defaults, advanced session behaviour, and a complete rule/result review. Receiver-sensitive integration tests cover native locale/slot registration; UI tests exposed and corrected an observer update loop and stale review content on the Records tab.
+- Final local verification passed 128 tests across 17 files, both TypeScript checks, package/client and Worker builds, JavaScript syntax and whitespace checks. The final Container browser bundle SHA-256 is `1108e1085f26bf409ace4490ef3482348bc4c6b6a06072d424352094d8c32fc5`, independently checked inside the built Linux/amd64 image.
+- Real local-browser verification passed: unsent starter draft, synthetic streamed task completion, saved-task reopening from account, workspace-to-Files navigation, appearance change in an already-open workspace, schedule create/pause/resume/edit/recurrence and Records views. Paused schedule state survived a runtime restart. Account and native composer layouts were checked at 390 pixels; the native heading wraps and starter actions remain visible. These synthetic checks do not establish real recurring production delivery or optional connector consent.
+
+Local receipts: `.data/ux-final-check.log`, `.data/ux-release-typecheck.log`, `.data/ux-release-build.log`, `.data/build-ux-final-image.log` and `.data/ux-final-smoke.log`.
+
+### Production acceptance
+
+- Final Worker `7c114e5d-e49a-4003-974b-694fc6bd7c0f` is deployed. Container application version 6 completed rollout `24b1c70a-d774-44fd-b316-756ca376e707`, with no active rollout remaining, using Linux/amd64 image `sha256:1a353a8d150a2edcbd8cafb7df9a26dfd2ae1c442c6bb9dd712485b2fa49059e`.
+- Public health, enabled Auth0 sign-in, authenticated-route rejection for unauthenticated callers, and all five account/theme asset hashes passed. Google and Microsoft connector OAuth applications remain unconfigured; the UI now gives owners concrete setup instructions and everyone a file/web alternative.
+- The verified owner account shows the new Work/Files/Scheduled tasks/Connections/Settings navigation, newest-first Resume links, Idle without a Stop control when no task runs, separate supporting files and Appearance in Settings. An existing PDF downloaded with its unchanged SHA-256 `5fc52d272ab790bcbead8da060c10aef27635d1176c7039505ca3152b6cd28bd`.
+- An existing active workspace retained its prior runtime after rollout. The Settings troubleshooting restart action flushed/stopped/reopened it on the new image. Saved conversations and files remained listed, and the native interface showed DSH Office branding, draft starters and the new navigation.
+- Production scheduling opens directly into the manual form. With `qwe` listed first and My workspace current, the settled default is **My workspace**, with session behaviour under Advanced and a time/result review. No production schedule was created during this UX acceptance; the create/pause/resume/edit tests used the local synthetic runtime.
+- Production Resume opened the specific saved “Use web search to find” conversation and its prior content. Inline code computed as text `rgb(32,33,36)` on background `rgb(241,243,244)`, fixing the original dark-on-dark regression. Detailed response usage is hidden until Advanced opens. Browser client error log was empty after the new runtime loaded.
+
+Production receipts: `.data/deploy-ux.log`, `.data/deploy-ux-restart.log`, `.data/ux-rollout.log`, `.data/ux-container-live.json`, `.data/ux-production-live.json`, `.data/ux-health-final.log`, `.data/ux-work-live.png`, `.data/ux-workspace-live.png` and `.data/ux-schedule-live.txt`.
+
+## Estate agents plugin — 7 November 2026
+
+- Added the organisation-gated `@dsh-office/estate-agents` package, shared property/asset records, versioned agency brand specifications, property-scoped assistance, durable jobs, campaign revisions and approval-controlled downloads. D1 migrations `0006_estate_agents.sql` and `0007_estate_asset_provenance.sql` are applied in production.
+- DeepSeek copy and Gemini visual analysis run through the server-side OpenRouter broker. Credentials stay in the gateway; isolated estate containers have no private workspace mount or general Internet access. Brand activation requires an owner/admin; campaigns record the approver, property revision and brand version.
+- Final local verification passed 155 tests across 19 files, TypeScript checks and all package/Worker builds. Coverage includes organisation isolation, source ownership, revoked access during publication, stale edits, duplicate submissions, interrupted durable jobs, immutable source snapshots, approval records and disabling without data deletion. Campaign edits can explicitly select the current active brand while preserving prior versions. Authenticated social previews are available before approval; export downloads remain approval-gated.
+- The exact Linux/amd64 runtime image passed five Python tests and ten HTTP qualification contracts: brand analysis, brand contrast validation, complete campaign rendering, editable-copy preservation after blocking layout overflow or contrast failure, strict AI-response validation, property extraction, scoped assistance, cancellation and provider failure. Actual PDF, DOCX and PNG files are generated; long descriptions paginate fully and long headings fit within bounded typography rules. Tests cover malformed material and AI responses, scanned-source handling, WOFF/WOFF2 fonts, both BER scales, letting rent periods and custom output dimensions. Social brand samples use the production social renderer, with labelled synthetic sales and lettings examples.
+- Production qualification uses an isolated synthetic agency and an in-memory, time-limited test session. It preserves the test records, disables the feature and deletes only the temporary test session after each run. Real agency data, membership, authentication and private workspaces are not modified by this test.
+
+Local receipts: `.data/estate-final-check.log`, `.data/estate-final-runtime-check.log` and `.data/estate-final-image-build.log`. Agency workflow and operational limits are documented in [ESTATE-AGENTS.md](ESTATE-AGENTS.md).
+# Session review improvements — 8 November 2026
+
+- `npm run check`: 178 tests across 22 files, TypeScript checks and Worker/client build passed.
+- The real Harness fault fixture verifies automatic recovery from `STREAM_CLOSED`, exactly one execution of each completed file action, delivery of the latest steering message, prevention of stale retry tools and no recovery after explicit cancellation. The current local receipt is `.data/session-recovery-receipt.json`.
+- Brochure requests are routed exclusively to the Estate Agents plugin and its approved brand/campaign pipeline. Generic Office brochure generation is not an alternative path. Estate runtime rendering tests cover actual documents; no claim is made about identical pagination in every Word installation.
+- Local Chrome smoke verified hosted-client activation with no console errors. The final brochure starter routes directly to Properties. Native authenticated deliverable routes remain mounted separately from the customised browser wrapper.
+- Gateway diagnostics tests verify effective model/tool metadata, redaction, completed versus incomplete streams and response correlation. Diagnostics are in Worker logs and safe runtime response headers, not injected into the session ZIP format.
+- Final Linux/amd64 release-image qualification passed six renderer tests and ten HTTP contracts. The Word font regression verifies the selected family and requested weight, with a separate LibreOffice conversion/render check reporting no missing fonts. Image and source hashes are recorded in `.data/session-estate-image-hashes-final.txt`.
+- Production Worker `0a750f9a-2150-4dd9-87a3-6724de1c4593` deployed successfully; Workspace v9 and Estate renderer v5 completed their image rollouts. Health returned 200. Live Chrome verification confirmed `Make me a brocheur.` loaded `estate-brochure` and called `estate_brochure_context`, returned the disabled-agency setup link without generating a standalone file, then answered a newer exact-response request with only `CONTINUATION_OK`. The Create a brochure starter navigated to `/#properties`. A fresh verification tab resolved a transient browser launch/connection stall; no client code was changed during that investigation. Release receipt: `.data/session-estate-release-receipt.json`.

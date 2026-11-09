@@ -11,9 +11,14 @@
   "googleClientId": "",
   "microsoftClientId": "",
   "microsoftTenant": "organizations",
+  "modelProvider": "deepseek",
   "deepseekModel": "deepseek-flash",
+  "openrouterModel": "deepseek/deepseek-v4.1-flash-1017",
   "maxInstances": 10,
   "setupOnly": false,
+  "workspaceRoutingEnabled": false,
+  "preserveRemoteSecrets": false,
   "auth0Domain": "",
-  "auth0ClientId": ""
+  "auth0ClientId": "",
+  "estateMaxInstances": 3
 }

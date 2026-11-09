@@ -5,9 +5,21 @@ import { WorkspaceStore } from './workspace-store.js';
 import { boundedBody, integerLimit, now, randomToken, hash, safeFilename } from './security.js';
 import { handleMcp } from './mcp.js';
 import { consumeModelRequest } from './db.js';
+import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, type ModelStreamDiagnostic } from './model.js';
+import { nextScheduleWakeAt } from './workspace-schedule.js';
+import { handleEstateRuntimeRequest } from './estate-runtime-bridge.js';
 export { ContainerProxy };
 
 interface Artifact extends Record<string, SqlStorageValue> { id: string; filename: string; key: string; bytes: number; content_type: string; digest: string; status: string; kind: string; created_at: number; }
+type ArtifactHead = Artifact & { version: number };
+type SavedArtifact = Pick<ArtifactHead, 'id' | 'filename' | 'bytes' | 'digest' | 'version'>;
+export const WORKSPACE_SAVE_INCOMPLETE = 'Workspace save is incomplete. Retry this operation before leaving.';
+export class WorkspaceSaveIncompleteError extends Error {
+  constructor(options?: ErrorOptions) {
+    super(WORKSPACE_SAVE_INCOMPLETE, options);
+    this.name = 'WorkspaceSaveIncompleteError';
+  }
+}
 export class Workspace extends Container<Env> {
   defaultPort = 8080;
   sleepAfter = '5m';
@@ -16,9 +28,18 @@ export class Workspace extends Container<Env> {
   private store: WorkspaceStore;
   private starting?: Promise<void>;
   private stopping?: Promise<void>;
+  private deleting = false;
+  private deletionCleanup = false;
+  private forceStopRequested = false;
+  private bootstrappingEpoch?: string;
   private inflight = new Set<AbortController>();
   private browserSockets = new Set<WebSocket>();
   private browserStreams = new Set<() => void>();
+  private proxyRequests = 0;
+  private proxyDrainWaiters = new Set<() => void>();
+  private scheduleWakeQueue: Promise<void> = Promise.resolve();
+  private artifactWrites = new Map<string, Promise<SavedArtifact>>();
+  // eslint-disable-next-line @typescript-eslint/no-empty-object-type -- Cloudflare's Container base class currently fixes its props type to `{}`.
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);
     this.store = new WorkspaceStore(ctx.storage);
@@ -27,10 +48,11 @@ export class Workspace extends Container<Env> {
   }
   private async record(): Promise<WorkspaceRecord> {
     const id = await this.ctx.storage.get<string>('workspaceId');
-    if (!id || await this.ctx.storage.get('deleted')) throw new Error('Workspace is unavailable');
+    if (!id || await this.ctx.storage.get('deleted') || await this.ctx.storage.get('deletionPending')) throw new Error('Workspace is unavailable');
     const row = await this.env.DB.prepare(`SELECT w.* FROM workspaces w JOIN memberships m ON m.user_id=w.user_id AND m.organisation_id=w.organisation_id
       JOIN organisations o ON o.id=w.organisation_id WHERE w.id=? AND w.deleted_at IS NULL AND m.status='active' AND o.deleted_at IS NULL`).bind(id).first<WorkspaceRecord>();
     if (!row) throw new Error('Workspace access has been revoked');
+    if (await this.ctx.storage.get('deleted') || await this.ctx.storage.get('deletionPending')) throw new Error('Workspace is unavailable');
     return row;
   }
   async initialise(id: string): Promise<void> {
@@ -39,46 +61,173 @@ export class Workspace extends Container<Env> {
     if (current && current !== id) throw new Error('Workspace identity mismatch');
     await this.ctx.storage.put('workspaceId', id);
     await this.record();
+    await this.reconcileScheduleWake();
+  }
+
+  /** Keep one Durable Object alarm aligned with the native Schedule store. */
+  private reconcileScheduleWake(overdueRetrySeconds = 1): Promise<void> {
+    const reconciliation = this.scheduleWakeQueue.then(() => this.reconcileScheduleWakeNow(overdueRetrySeconds));
+    // Durable Object requests can interleave at the SDK schedule() await. Keep
+    // delete + replace ordered so concurrent Schedule writes cannot leave two
+    // wake callbacks armed for one workspace.
+    this.scheduleWakeQueue = reconciliation.catch(() => {});
+    return reconciliation;
+  }
+  private async reconcileScheduleWakeNow(overdueRetrySeconds: number): Promise<void> {
+    this.deleteSchedules('wakeScheduledTask');
+    let scheduledAt: number | undefined;
+    try { scheduledAt = nextScheduleWakeAt(this.store.loadUnit('schedule')); }
+    catch { return; } // Schedule has not opened its durable unit yet.
+    if (scheduledAt === undefined) return;
+    const delaySeconds = scheduledAt <= Date.now()
+      ? overdueRetrySeconds
+      : Math.max(1, Math.ceil((scheduledAt - Date.now()) / 1000));
+    await this.schedule(delaySeconds, 'wakeScheduledTask', { scheduledAt: new Date(scheduledAt).toISOString() });
+  }
+
+  /** Cloudflare alarm callback: start the Host so its native scheduler can deliver. */
+  async wakeScheduledTask(_payload?: { scheduledAt?: string }): Promise<void> {
+    try { await this.record(); }
+    catch { this.deleteSchedules('wakeScheduledTask'); return; }
+    let scheduledAt: number | undefined;
+    try { scheduledAt = nextScheduleWakeAt(this.store.loadUnit('schedule')); }
+    catch { return; }
+    if (scheduledAt === undefined) return;
+    if (scheduledAt > Date.now() + 1000) { await this.reconcileScheduleWake(); return; }
+    try { await this.launch(); }
+    finally {
+      // The native Host normally advances the task while handling this wake.
+      // If that write has not landed yet, a one-minute watchdog prevents a
+      // failed start from orphaning the durable task without busy-looping.
+      await this.reconcileScheduleWake(60);
+    }
   }
   async launch(): Promise<void> {
+    if (this.deleting) throw new Error('Workspace is unavailable');
     if (this.stopping) await this.stopping;
+    if (this.deleting) throw new Error('Workspace is unavailable');
     if (this.starting) return this.starting;
-    this.starting = this.startRuntime().finally(() => { this.starting = undefined; });
+    this.starting = this.startRuntime().catch(error => {
+      console.error(JSON.stringify({ event: 'workspace_start_failed', category: error instanceof Error ? error.name : 'Unknown', frames: error instanceof Error ? error.stack?.split('\n').slice(1, 7) : [] }));
+      throw error;
+    }).finally(() => { this.starting = undefined; });
     return this.starting;
   }
   private async startRuntime(): Promise<void> {
     const workspace = await this.record();
-    const state = await this.getState();
-    if (state.status === 'running' || state.status === 'healthy') return;
-    const epoch = randomToken(); await this.ctx.storage.put('epoch', epoch);
-    await this.purgeDeleted();
-    this.ctx.storage.sql.exec("DELETE FROM office_artifacts WHERE status='purged'");
-    await this.ctx.storage.delete('run');
-    await this.setOutboundByHost('office.internal', 'office', { workspaceId: workspace.id, epoch });
-    const origin = this.env.ENVIRONMENT === 'local' ? `http://w-${workspace.id}.localhost:8787` : `https://w-${workspace.id}.${this.env.WORKSPACE_DOMAIN}`;
-    await this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: {
-      OFFICE_PUBLIC_URL: origin, OFFICE_ACCOUNT_URL: this.env.APP_ORIGIN, OFFICE_GATEWAY: 'http://office.internal',
-      OFFICE_MAX_FILE_BYTES: this.env.MAX_FILE_BYTES, OFFICE_MODEL: this.env.DEEPSEEK_MODEL,
-    } } });
-    const ready = await this.containerFetch('http://container/__bridge/ready', {}, 8080);
-    if (!ready.ok) throw new Error('Harness runtime did not become ready');
+    // Container state can remain healthy briefly after the physical instance
+    // has exited. Drain the SDK's pending onStop before trusting that state or
+    // probing the bridge: containerFetch would otherwise start a replacement
+    // and deliver the old onStop after this method has read the old epoch.
+    const physicalRunning = this.ctx.container?.running;
+    if (typeof physicalRunning !== 'boolean') throw new Error('Container lifecycle state is unavailable');
+    if (physicalRunning === false) await super.stop();
+    if (physicalRunning) {
+      const epoch = await this.ctx.storage.get<string>('epoch');
+      const initialising = await this.ctx.storage.get<string>('initialising');
+      let ready: Response;
+      try {
+        ready = await this.checkpointRuntime('http://container/__bridge/ready', { signal: AbortSignal.timeout(60000) });
+      } catch (error) {
+        // Transport failure is not evidence that an established workspace is
+        // safe to destroy. Only a never-ready epoch can be recycled here.
+        if (initialising && initialising === epoch) await this.discardFailedRuntime();
+        throw error;
+      }
+      if (ready.ok) {
+        if (initialising && initialising === epoch) await this.ctx.storage.delete('initialising');
+        return;
+      }
+      // The pinned SDK can synthesize non-ok responses before reaching the
+      // bridge. Preserve established runtimes; recycle only our bootstrap epoch.
+      if (initialising && initialising === epoch) await this.discardFailedRuntime();
+      throw new Error('Harness runtime did not become ready');
+    }
+    // The pinned SDK delivers a stopped Container's pending onStop at the
+    // beginning of the next start. Drain it before assigning the replacement
+    // epoch, otherwise the old onStop deletes the new runtime's fence.
+    const epoch = randomToken();
+    this.bootstrappingEpoch = epoch;
+    try {
+      await this.ctx.storage.put('epoch', epoch);
+      await this.ctx.storage.put('initialising', epoch);
+      await this.purgeDeleted();
+      this.ctx.storage.sql.exec("DELETE FROM office_artifacts WHERE status='purged'");
+      await this.ctx.storage.delete('run');
+      await this.setOutboundByHost('office.internal', 'office', { workspaceId: workspace.id, epoch });
+      const origin = this.env.ENVIRONMENT === 'local' ? `http://w-${workspace.id}.localhost:8787` : `https://w-${workspace.id}.${this.env.WORKSPACE_DOMAIN}`;
+      await this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: {
+        OFFICE_PUBLIC_URL: origin, OFFICE_ACCOUNT_URL: this.env.APP_ORIGIN, OFFICE_GATEWAY: 'http://office.internal',
+        OFFICE_MAX_FILE_BYTES: this.env.MAX_FILE_BYTES, OFFICE_MODEL: this.env.DEEPSEEK_MODEL,
+      } } });
+      const ready = await this.containerFetch('http://container/__bridge/ready', { signal: AbortSignal.timeout(60000) }, 8080);
+      if (!ready.ok) throw new Error('Harness runtime did not become ready');
+      await this.ctx.storage.delete('initialising');
+    } catch (error) {
+      await this.discardFailedRuntime();
+      throw error;
+    } finally {
+      if (this.bootstrappingEpoch === epoch) this.bootstrappingEpoch = undefined;
+    }
   }
+  private async discardFailedRuntime(): Promise<void> {
+    try { await this.destroy(); }
+    catch (error) { console.error(JSON.stringify({ event: 'workspace_failed_bootstrap_cleanup_failed', category: error instanceof Error ? error.name : 'Unknown' })); }
+    await this.ctx.storage.delete('run');
+    await this.ctx.storage.delete('epoch');
+    await this.ctx.storage.delete('initialising');
+  }
+  hasSession(sessionId: string): boolean { return this.store.session(sessionId) !== null; }
   async status() { return { runtime: (await this.getState()).status, run: await this.ctx.storage.get('run') ?? null, artifacts: this.listArtifacts(), conversations: this.store.listSessions(), limits: { maxFileBytes: Number(this.env.MAX_FILE_BYTES), maxStorageBytes: Number(this.env.MAX_STORAGE_BYTES) } }; }
-  async stopWorkspace(): Promise<void> {
+  async stopWorkspace(force = false): Promise<void> {
+    if (force) this.forceStopRequested = true;
     if (this.stopping) return this.stopping;
-    this.stopping = this.stopRuntime().finally(() => { this.stopping = undefined; });
+    this.stopping = this.stopRuntime().finally(() => { this.stopping = undefined; this.forceStopRequested = false; });
     return this.stopping;
   }
   private async stopRuntime(): Promise<void> {
     if (this.starting) await this.starting.catch(() => {});
     for (const c of this.inflight) c.abort(new Error('Workspace stopped'));
     await this.revokeBrowserSessions();
-    await this.ctx.storage.delete('run');
-    const state = await this.getState();
-    if (state.status === 'running' || state.status === 'healthy') {
-      try { await this.containerFetch('http://container/__bridge/flush', { method: 'POST', signal: AbortSignal.timeout(10000) }, 8080); }
-      finally { await this.destroy(); }
+    try { await this.waitForProxyDrain(); }
+    catch (error) {
+      if (!this.forceStopRequested) throw new WorkspaceSaveIncompleteError({ cause: error });
+      console.error(JSON.stringify({ event: 'workspace_forced_stop_with_proxy_inflight', category: error instanceof Error ? error.name : 'Unknown' }));
     }
+    // A request admitted just before the stopping gate may have published its
+    // stream while the first revocation was running. Drain, then revoke again
+    // so the persistence checkpoint starts with no browser transport attached.
+    await this.revokeBrowserSessions();
+    const container = this.ctx.container;
+    if (!container) throw new Error('Container lifecycle state is unavailable');
+    if (!container.running) {
+      // Drain any delayed onStop without using containerFetch, which would
+      // implicitly start a replacement merely to stop it again.
+      await super.stop();
+      await this.ctx.storage.delete('run');
+      await this.ctx.storage.delete('epoch');
+      await this.ctx.storage.delete('initialising');
+      return;
+    }
+    try {
+      const saved = await this.checkpointRuntime('http://container/__bridge/stop', { method: 'POST', signal: AbortSignal.timeout(60000) });
+      if (!saved.ok) throw new WorkspaceSaveIncompleteError({ cause: new Error(`Workspace stop returned ${saved.status}`) });
+    } catch (error) {
+      const failure = error instanceof WorkspaceSaveIncompleteError ? error : new WorkspaceSaveIncompleteError({ cause: error });
+      if (!this.forceStopRequested) throw failure;
+      console.error(JSON.stringify({ event: 'workspace_forced_stop_after_save_failure', category: error instanceof Error ? error.name : 'Unknown' }));
+    }
+    // Fence every admitted bridge request before destructive local cleanup;
+    // delayed SDK onStop delivery is no longer part of correctness.
+    await this.ctx.storage.delete('epoch');
+    await this.ctx.storage.delete('initialising');
+    await this.ctx.storage.delete('run');
+    await this.destroy();
+  }
+  private checkpointRuntime(url: string, init: RequestInit): Promise<Response> {
+    const container = this.ctx.container;
+    if (!container?.running) return Promise.reject(new Error('Workspace runtime stopped before it could be saved'));
+    return container.getTcpPort(8080).fetch(url, init);
   }
   async revokeBrowserSessions(): Promise<void> {
     for (const socket of this.browserSockets) socket.close(1008, 'Please sign in again');
@@ -87,45 +236,142 @@ export class Workspace extends Container<Env> {
     this.browserStreams.clear();
   }
   override async onStop(): Promise<void> {
+    const stoppedEpoch = await this.ctx.storage.get<string>('epoch');
     for (const c of this.inflight) c.abort(new Error('Runtime interrupted'));
     await this.revokeBrowserSessions();
+    const currentEpoch = await this.ctx.storage.get<string>('epoch');
+    // An old monitor callback can resume after a replacement has started.
+    // Only clear state that still belongs to the epoch observed on entry.
+    if (currentEpoch !== stoppedEpoch || (this.bootstrappingEpoch && this.bootstrappingEpoch === currentEpoch)) return;
     await this.ctx.storage.delete('run');
     await this.ctx.storage.delete('epoch');
+    await this.ctx.storage.delete('initialising');
   }
-  async proxy(request: Request, sessionHash: string): Promise<Response> {
-    const sessionLive = async () => Boolean(await this.env.DB.prepare('SELECT token_hash FROM sessions WHERE token_hash=? AND expires_at>?').bind(sessionHash, now()).first());
-    if (!await sessionLive()) return new Response('Session expired', { status: 401 });
-    await this.record(); await this.launch();
-    const response = await this.containerFetch(request, 8080);
-    if (response.webSocket) {
+  override async onActivityExpired(): Promise<void> {
+    const run = await this.ctx.storage.get<{ sessionId: string; startedAt: number }>('run');
+    if (run && now() - run.startedAt < integerLimit(this.env.MAX_RUN_SECONDS, 900, 86400)) {
+      this.renewActivityTimeout();
+      return;
+    }
+    try { await this.stopWorkspace(); }
+    catch (error) {
+      // A failed checkpoint must leave the Container alive for a later retry.
+      console.error(JSON.stringify({ event: 'workspace_idle_stop_save_failed', category: error instanceof Error ? error.name : 'Unknown' }));
+      this.renewActivityTimeout();
+    }
+  }
+  override async fetch(request: Request): Promise<Response> {
+    // Only the authenticated account gateway supplies these internal hashes.
+    // It removes caller-provided office headers before setting both values.
+    const sessionHash = request.headers.get('x-office-session-hash');
+    const workspaceGrantHash = request.headers.get('x-office-workspace-grant-hash');
+    if (!sessionHash || !workspaceGrantHash || ![sessionHash, workspaceGrantHash].every(value => /^[A-Za-z0-9_-]{43}$/.test(value))) {
+      return new Response('Workspace session required', { status: 401 });
+    }
+    const headers = new Headers(request.headers); headers.delete('x-office-session-hash'); headers.delete('x-office-workspace-grant-hash');
+    return this.proxy(new Request(request, { headers }), sessionHash, workspaceGrantHash);
+  }
+  private async browserAuthorised(sessionHash: string, workspaceGrantHash: string): Promise<boolean> {
+    let workspace: WorkspaceRecord;
+    try { workspace = await this.record(); }
+    catch { return false; }
+    const live = await this.env.DB.prepare(`SELECT ws.token_hash FROM workspace_sessions ws
+      JOIN sessions s ON s.token_hash=ws.session_hash
+      JOIN workspaces w ON w.id=ws.workspace_id
+      JOIN memberships m ON m.organisation_id=w.organisation_id AND m.user_id=w.user_id
+      JOIN organisations o ON o.id=w.organisation_id
+      WHERE ws.token_hash=? AND ws.session_hash=? AND ws.workspace_id=?
+      AND ws.expires_at>? AND s.expires_at>? AND s.user_id=w.user_id AND s.organisation_id=w.organisation_id
+      AND w.user_id=? AND w.organisation_id=? AND w.deleted_at IS NULL AND m.status='active' AND o.deleted_at IS NULL`)
+      .bind(workspaceGrantHash, sessionHash, workspace.id, now(), now(), workspace.user_id, workspace.organisation_id).first();
+    return Boolean(live);
+  }
+  async proxy(request: Request, sessionHash: string, workspaceGrantHash: string): Promise<Response> {
+    const sessionLive = () => this.browserAuthorised(sessionHash, workspaceGrantHash);
+    if (this.stopping || this.deleting) return new Response('Workspace is stopping', { status: 409 });
+    // Publish the request before awaiting authority so a concurrent stop cannot
+    // complete and relaunch the Container between validation and forwarding.
+    this.proxyRequests += 1;
+    try {
+      if (!await sessionLive()) return new Response('Session expired', { status: 401 });
+      if (this.stopping || this.deleting) return new Response('Workspace is stopping', { status: 409 });
+      await this.record();
+      if (this.stopping || this.deleting) return new Response('Workspace is stopping', { status: 409 });
+      await this.launch();
+      if (this.stopping || this.deleting) return new Response('Workspace is stopping', { status: 409 });
+      if (!await sessionLive()) return new Response('Session expired', { status: 401 });
+      if (this.stopping || this.deleting) return new Response('Workspace is stopping', { status: 409 });
+      const response = await this.containerFetch(request, 8080);
+      if (!await sessionLive()) {
+        if (response.webSocket) { response.webSocket.accept(); response.webSocket.close(1008, 'Session expired'); }
+        else await response.body?.cancel();
+        return new Response('Session expired', { status: 401 });
+      }
+      if (this.stopping) {
+        if (response.webSocket) { response.webSocket.accept(); response.webSocket.close(1012, 'Workspace is stopping'); }
+        else await response.body?.cancel();
+        return new Response('Workspace is stopping', { status: 409 });
+      }
+      if (response.webSocket) {
       const pair = new WebSocketPair(); const client = pair[0]; const server = pair[1];
       server.accept(); response.webSocket.accept();
       const upstream = response.webSocket;
+      const closeUnauthorised = () => { server.close(1008, 'Session expired'); upstream.close(1008, 'Session expired'); };
       const timer = setInterval(() => { void sessionLive().then(live => { if (!live) server.close(1008, 'Session expired'); }).catch(() => server.close(1011)); }, 30000);
       this.browserSockets.add(server);
-      server.addEventListener('message', e => upstream.send(e.data));
+      let commandQueue = Promise.resolve();
+      server.addEventListener('message', e => {
+        commandQueue = commandQueue.then(async () => {
+          if (!await sessionLive()) { closeUnauthorised(); return; }
+          if (this.browserSockets.has(server)) upstream.send(e.data);
+        }).catch(closeUnauthorised);
+      });
       upstream.addEventListener('message', e => server.send(e.data));
       server.addEventListener('close', () => { clearInterval(timer); this.browserSockets.delete(server); upstream.close(1000); });
       upstream.addEventListener('close', () => { clearInterval(timer); this.browserSockets.delete(server); server.close(1000); });
       server.addEventListener('error', () => upstream.close(1011));
       upstream.addEventListener('error', () => server.close(1011));
-      return new Response(null, { status: 101, webSocket: client });
-    }
-    if (response.body && response.headers.get('content-type')?.includes('text/event-stream')) {
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      if (response.body && response.headers.get('content-type')?.includes('text/event-stream')) {
       const reader = response.body.getReader(); let controller: ReadableStreamDefaultController<Uint8Array>;
       let closed = false;
-      const finish = () => { if (closed) return; closed = true; clearInterval(timer); this.browserStreams.delete(finish); void reader.cancel(); try { controller.close(); } catch {} };
+      const finish = () => { if (closed) return; closed = true; clearInterval(timer); this.browserStreams.delete(finish); reader.cancel().catch(() => undefined); try { controller.close(); } catch { /* The stream may already have been cancelled by its consumer. */ } };
       const timer = setInterval(() => { void sessionLive().then(live => { if (!live) finish(); }).catch(finish); }, 30000);
       const stream = new ReadableStream<Uint8Array>({ start(c) { controller = c; }, pull: async c => { try { const next = await reader.read(); if (next.done) finish(); else if (!closed) c.enqueue(next.value); } catch { finish(); } }, cancel: finish });
       this.browserStreams.add(finish);
-      return new Response(stream, { status: response.status, headers: response.headers });
+        return new Response(stream, { status: response.status, headers: response.headers });
+      }
+      return response;
+    } finally {
+      this.proxyRequests -= 1;
+      if (this.proxyRequests === 0) {
+        for (const resolve of this.proxyDrainWaiters) resolve();
+        this.proxyDrainWaiters.clear();
+      }
     }
-    return response;
   }
-  listArtifacts(): Omit<Artifact, 'key'>[] {
-    return this.ctx.storage.sql.exec<Artifact>('SELECT * FROM office_artifacts WHERE status=? ORDER BY rowid DESC', 'ready').toArray().map(({ key: _key, ...r }) => r);
+  private waitForProxyDrain(): Promise<void> {
+    if (this.proxyRequests === 0) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const drained = () => { clearTimeout(timeout); resolve(); };
+      const timeout = setTimeout(() => {
+        this.proxyDrainWaiters.delete(drained);
+        reject(new Error('Workspace browser requests did not finish before shutdown'));
+      }, 30000);
+      this.proxyDrainWaiters.add(drained);
+      if (this.proxyRequests === 0) { this.proxyDrainWaiters.delete(drained); drained(); }
+    });
   }
-  async putArtifact(filename: string, bytes: Uint8Array, contentType: string, kind = 'generated', epoch?: string) {
+  listArtifacts(): Omit<ArtifactHead, 'key'>[] {
+    return this.ctx.storage.sql.exec<ArtifactHead>('SELECT *,rowid AS version FROM office_artifacts WHERE status=? ORDER BY rowid DESC', 'ready').toArray().map(({ key: _key, ...r }) => r);
+  }
+  private currentArtifact(filename: string): ArtifactHead | undefined {
+    return this.ctx.storage.sql.exec<ArtifactHead>(
+      "SELECT *,rowid AS version FROM office_artifacts WHERE filename=? AND status='ready' ORDER BY rowid DESC LIMIT 1", filename,
+    ).toArray()[0];
+  }
+  async putArtifact(filename: string, bytes: Uint8Array, contentType: string, kind = 'generated', epoch?: string): Promise<SavedArtifact> {
     const checkEpoch=async()=>{if(epoch!==undefined&&epoch!==await this.ctx.storage.get('epoch'))throw new Error('Stale runtime');};
     await checkEpoch();
     const workspace = await this.record();
@@ -135,29 +381,98 @@ export class Workspace extends Container<Env> {
     const max = integerLimit(this.env.MAX_FILE_BYTES, 52428800, 52428800);
     if (bytes.byteLength > max) throw new Error('File exceeds the 50 MB limit');
     const digest = await hashBytes(bytes);
+    await this.record();
     await checkEpoch();
+    if (this.deletionCleanup) throw new Error('Workspace is unavailable');
     if (epoch!==undefined&&this.ctx.storage.sql.exec("SELECT id FROM office_artifacts WHERE filename=? AND digest=? AND status IN ('deleted','purged')", filename, digest).toArray().length) throw new Error('This version of the file was deleted');
-    const prior = this.ctx.storage.sql.exec<Artifact>('SELECT * FROM office_artifacts WHERE filename=? AND digest=? AND status=?', filename, digest, 'ready').toArray()[0];
-    if (prior) return { id: prior.id, filename: prior.filename, bytes: prior.bytes, digest: prior.digest };
-    const id = crypto.randomUUID(); const key = `${workspace.id}/artifacts/${id}`;
-    this.ctx.storage.transactionSync(() => {
-      const used = this.ctx.storage.sql.exec<{ total: number }>(`SELECT COALESCE(SUM(bytes),0) AS total FROM office_artifacts WHERE status IN ('ready','pending')`).toArray()[0]!.total;
-      if (used + bytes.byteLength > integerLimit(this.env.MAX_STORAGE_BYTES, 1073741824, 1073741824)) throw new Error('Workspace storage limit reached');
-      this.ctx.storage.sql.exec('INSERT INTO office_artifacts VALUES(?,?,?,?,?,?,?,?,?)', id, filename, key, bytes.byteLength, contentType, digest, 'pending', kind, now());
-    });
+    const writeKey = JSON.stringify([filename, digest]);
+    const pendingWrite = this.artifactWrites.get(writeKey);
+    if (pendingWrite) {
+      const saved = await pendingWrite;
+      await this.record();
+      await checkEpoch();
+      if (this.deletionCleanup) throw new Error('Workspace is unavailable');
+      if (!this.ctx.storage.sql.exec("SELECT id FROM office_artifacts WHERE id=? AND status='ready'", saved.id).toArray().length) {
+        throw new Error('File was deleted while saving');
+      }
+      return saved;
+    }
+    const prior = this.ctx.storage.sql.exec<Artifact>(
+      "SELECT * FROM office_artifacts WHERE filename=? AND digest=? AND status='ready' ORDER BY rowid DESC LIMIT 1", filename, digest,
+    ).toArray()[0];
+    if (prior) {
+      const current = this.currentArtifact(filename);
+      const version = current?.id === prior.id ? current.version : this.publishArtifact(prior.id);
+      return { id: prior.id, filename, bytes: prior.bytes, digest, version };
+    }
+    const writing = this.writeArtifact(workspace.id, filename, bytes, contentType, kind, digest, checkEpoch);
+    this.artifactWrites.set(writeKey, writing);
     try {
-      await this.env.FILES.put(key, bytes, { httpMetadata: { contentType } });
+      return await writing;
+    } finally {
+      this.artifactWrites.delete(writeKey);
+    }
+  }
+  private publishArtifact(id: string): number {
+    // The newest successful save wins. Moving a reused row preserves its
+    // stable download ID and bytes while making it the current version again.
+    return this.ctx.storage.sql.exec<{ version: number }>(
+      "UPDATE office_artifacts SET status='ready', rowid=(SELECT MAX(rowid)+1 FROM office_artifacts) WHERE id=? RETURNING rowid AS version", id,
+    ).toArray()[0]!.version;
+  }
+  private async writeArtifact(
+    workspaceId: string, filename: string, bytes: Uint8Array, contentType: string, kind: string,
+    digest: string, checkEpoch: () => Promise<void>,
+  ): Promise<SavedArtifact> {
+    const pending = this.ctx.storage.sql.exec<Artifact>(
+      "SELECT * FROM office_artifacts WHERE filename=? AND digest=? AND status='pending' ORDER BY rowid DESC LIMIT 1", filename, digest,
+    ).toArray()[0];
+    const id = pending?.id ?? crypto.randomUUID();
+    const key = pending?.key ?? `${workspaceId}/artifacts/${id}`;
+    if (pending) {
+      // Resume a reservation left by an interrupted invocation.
+      this.ctx.storage.sql.exec('UPDATE office_artifacts SET created_at=? WHERE id=?', now(), id);
+    } else {
+      this.ctx.storage.transactionSync(() => {
+        const used = this.ctx.storage.sql.exec<{ total: number }>("SELECT COALESCE(SUM(bytes),0) AS total FROM office_artifacts WHERE status IN ('ready','pending')").toArray()[0]!.total;
+        if (used + bytes.byteLength > integerLimit(this.env.MAX_STORAGE_BYTES, 1073741824, 1073741824)) throw new Error('Workspace storage limit reached');
+        this.ctx.storage.sql.exec('INSERT INTO office_artifacts VALUES(?,?,?,?,?,?,?,?,?)', id, filename, key, bytes.byteLength, contentType, digest, 'pending', kind, now());
+      });
+    }
+    try {
+      await this.env.FILES.put(key, bytes, { httpMetadata: { contentType: pending?.content_type ?? contentType } });
       await checkEpoch();
       await this.record();
       await checkEpoch();
-      const pending = this.ctx.storage.sql.exec<Artifact>('SELECT * FROM office_artifacts WHERE id=?', id).toArray()[0];
-      if (pending?.status !== 'pending') throw new Error('File was deleted while saving');
-      this.ctx.storage.sql.exec('UPDATE office_artifacts SET status=? WHERE id=?', 'ready', id);
-      return { id, filename, bytes: bytes.byteLength, digest };
+      if (this.deletionCleanup) throw new Error('Workspace is unavailable');
+      const row = this.ctx.storage.sql.exec<Artifact>('SELECT * FROM office_artifacts WHERE id=?', id).toArray()[0];
+      if (row?.status !== 'pending') throw new Error('File was deleted while saving');
+      const version = this.publishArtifact(id);
+      return { id, filename, bytes: row.bytes, digest, version };
     } catch (error) {
-      this.ctx.storage.sql.exec('DELETE FROM office_artifacts WHERE id=? AND status=?', id, 'pending');
-      await this.env.FILES.delete(key); throw error;
+      this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='removed' WHERE id=? AND status='pending'", id);
+      await this.env.FILES.delete(key);
+      this.ctx.storage.sql.exec("DELETE FROM office_artifacts WHERE id=? AND status='removed'", id);
+      throw error;
     }
+  }
+  private async removeRuntimeArtifact(id: string, version: string | null, epoch: string): Promise<Response> {
+    await this.record();
+    if (epoch !== await this.ctx.storage.get('epoch') || this.deletionCleanup) return new Response('Stale runtime', { status: 403 });
+    const artifact = this.ctx.storage.sql.exec<Artifact>(
+      "SELECT * FROM office_artifacts WHERE id=? AND status='ready' AND kind<>'attachment'", id,
+    ).toArray()[0];
+    const current = artifact && this.currentArtifact(artifact.filename);
+    if (!current || current.id !== id || String(current.version) !== version) return Response.json({ deleted: false });
+    const removed = this.ctx.storage.sql.exec<Artifact>(
+      "UPDATE office_artifacts SET status='removed' WHERE filename=? AND status='ready' AND kind<>'attachment' RETURNING *",
+      artifact.filename,
+    ).toArray();
+    for (const row of removed) {
+      try { await this.purgeArtifact(row); }
+      catch { console.error(JSON.stringify({ event: 'workspace_removed_file_cleanup_pending' })); }
+    }
+    return Response.json({ deleted: true });
   }
   async artifact(id: string): Promise<Response> {
     await this.record();
@@ -172,8 +487,9 @@ export class Workspace extends Container<Env> {
     await this.record();
     const row = this.ctx.storage.sql.exec<Artifact>('SELECT * FROM office_artifacts WHERE id=?', id).toArray()[0];
     if (!row) return;
+    await this.stopWorkspace();
     this.ctx.storage.sql.exec('UPDATE office_artifacts SET status=? WHERE filename=?', 'deleted', row.filename);
-    try { await this.stopWorkspace(); } finally { await this.purgeDeleted(); }
+    await this.purgeDeleted();
   }
   async deleteHistory(id: string) {
     await this.record(); await this.stopWorkspace(); this.store.deleteSession(id);
@@ -182,36 +498,85 @@ export class Workspace extends Container<Env> {
     }
     await this.purgeDeleted();
   }
-  async deleteWorkspace() {
-    await this.stopWorkspace();
-    await this.ctx.storage.put('deleted', true);
-    const workspaceId = await this.ctx.storage.get<string>('workspaceId');
-    if (!workspaceId) return;
-    await this.env.DB.prepare('UPDATE workspaces SET deleted_at=? WHERE id=?').bind(now(), workspaceId).run();
-    for (const row of this.ctx.storage.sql.exec<{ id: string }>('SELECT id FROM office_sessions').toArray()) this.store.deleteSession(row.id);
-    this.ctx.storage.sql.exec('DELETE FROM office_records');
-    this.ctx.storage.sql.exec('UPDATE office_artifacts SET status=?', 'deleted');
+  async deleteWorkspace(workspaceId: string) {
+    if (!/^[a-f0-9]{32}$/.test(workspaceId)) throw new Error('Invalid workspace');
+    const current = await this.ctx.storage.get<string>('workspaceId');
+    if (current && current !== workspaceId) throw new Error('Workspace identity mismatch');
+    if (!current) await this.ctx.storage.put('workspaceId', workspaceId);
+    const pending = await this.ctx.storage.get<{ workspaceId: string }>('deletionPending');
+    if (pending && pending.workspaceId !== workspaceId) throw new Error('Workspace identity mismatch');
+    if (!pending) {
+      this.deleting = true;
+      try {
+        await this.record();
+        await this.stopWorkspace();
+      } catch (error) { this.deleting = false; throw error; }
+      this.deletionCleanup = true;
+      await this.ctx.storage.put('deletionPending', { workspaceId, requestedAt: now() });
+    } else {
+      this.deleting = true;
+      this.deletionCleanup = true;
+    }
+    await this.completeWorkspaceDeletion(workspaceId);
+  }
+  async resumeWorkspaceDeletion(): Promise<boolean> {
+    if (await this.ctx.storage.get('deletionComplete')) {
+      // A crash may occur between these two final durable writes. Do not redo
+      // completed R2/local cleanup merely because the intent still exists.
+      await this.ctx.storage.delete('deletionPending');
+      return false;
+    }
+    const pending = await this.ctx.storage.get<{ workspaceId?: unknown }>('deletionPending');
+    if (!pending) return false;
+    if (typeof pending.workspaceId !== 'string' || !/^[a-f0-9]{32}$/.test(pending.workspaceId)) throw new Error('Invalid workspace deletion state');
+    this.deleting = true;
+    this.deletionCleanup = true;
+    await this.completeWorkspaceDeletion(pending.workspaceId);
+    return true;
+  }
+  private async completeWorkspaceDeletion(workspaceId: string): Promise<void> {
+    // The intent is persisted only after stopWorkspace has completed its save
+    // barrier and cleared the runtime epoch.
+    this.deleteSchedules('wakeScheduledTask');
+    await Promise.allSettled([...this.artifactWrites.values()]);
+    this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='deleted' WHERE status<>'purged'");
     await this.purgeDeleted();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec('DELETE FROM office_events');
+      this.ctx.storage.sql.exec('DELETE FROM office_sessions');
+      this.ctx.storage.sql.exec('DELETE FROM office_records');
+      this.ctx.storage.sql.exec('DELETE FROM office_units');
+      this.ctx.storage.sql.exec('DELETE FROM office_tombstones');
+      this.ctx.storage.sql.exec('DELETE FROM office_metadata_quota');
+      this.ctx.storage.sql.exec('DELETE FROM office_artifacts');
+    });
+    // Keep the D1 row addressable until every local and R2 deletion succeeds,
+    // allowing this exact Durable Object to be resumed by the scheduled sweep.
+    await this.env.DB.prepare('UPDATE workspaces SET deleted_at=COALESCE(deleted_at,?) WHERE id=?').bind(now(), workspaceId).run();
+    await this.ctx.storage.put('deleted', true);
+    await this.ctx.storage.put('deletionComplete', true);
+    await this.ctx.storage.delete('deletionPending');
   }
   async purgeDeleted() {
-    this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='deleted' WHERE status='pending' AND created_at<?",now()-3600);
-    for (const row of this.ctx.storage.sql.exec<Artifact>('SELECT * FROM office_artifacts WHERE status=?', 'deleted').toArray()) {
-      await this.env.FILES.delete(row.key);
-      this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='purged' WHERE id=?",row.id);
+    this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='removed' WHERE status='pending' AND created_at<?",now()-3600);
+    for (const row of this.ctx.storage.sql.exec<Artifact>("SELECT * FROM office_artifacts WHERE status IN ('deleted','removed')").toArray()) {
+      await this.purgeArtifact(row);
     }
-    if (await this.ctx.storage.get('deleted')) {
-      this.ctx.storage.sql.exec('DELETE FROM office_artifacts');
-      this.ctx.storage.sql.exec('DELETE FROM office_units');
-    }
+  }
+  private async purgeArtifact(row: Artifact): Promise<void> {
+    await this.env.FILES.delete(row.key);
+    if (row.status === 'removed') this.ctx.storage.sql.exec("DELETE FROM office_artifacts WHERE id=? AND status='removed'", row.id);
+    else this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='purged' WHERE id=? AND status='deleted'", row.id);
   }
   async runtimeRequest(request: Request, epoch: string): Promise<Response> {
     if (!epoch || epoch !== await this.ctx.storage.get('epoch')) return new Response('Stale runtime', { status: 403 });
     const workspace = await this.record();
     const url = new URL(request.url); const path = url.pathname;
-    if (this.stopping && (path === '/run/start' || path.startsWith('/mcp/') || path.endsWith('/messages'))) return new Response('Workspace is stopping', { status: 409 });
+    if (this.stopping && (path === '/run/start' || path.startsWith('/mcp/') || path.startsWith('/estate-agents/') || path.endsWith('/messages'))) return new Response('Workspace is stopping', { status: 409 });
     // Actual task activity keeps the runtime alive; account status polling does not.
-    if (path === '/run/start' || path.startsWith('/mcp/') || path.endsWith('/messages')) this.renewActivityTimeout();
-    if (path.startsWith('/mcp/')) return handleMcp(request, this.env, workspace, z.enum(['google', 'microsoft']).parse(path.slice(5)),epoch);
+    if (path === '/run/start' || path.startsWith('/mcp/') || path.startsWith('/estate-agents/') || path.endsWith('/messages')) this.renewActivityTimeout();
+    if (path.startsWith('/mcp/')) return handleMcp(request, this.env, workspace, z.enum(['google', 'microsoft']).parse(path.slice(5)), epoch, () => this.runtimeAuthorised(epoch));
+    if (path.startsWith('/estate-agents/')) return handleEstateRuntimeRequest(request,this.env,workspace);
     if (path === '/models') return Response.json({ data: [{ id: this.env.DEEPSEEK_MODEL, object: 'model' }] });
     if (path === '/anthropic/v1/messages' || path === '/anthropic/messages') return this.modelRequest(request, workspace, epoch);
     if (path === '/files' && request.method === 'GET') return Response.json(this.listArtifacts());
@@ -220,6 +585,7 @@ export class Workspace extends Container<Env> {
       return Response.json(await this.putArtifact(decodeURIComponent(request.headers.get('x-filename') ?? ''), bytes, request.headers.get('content-type') ?? 'application/octet-stream', request.headers.get('x-file-kind') === 'attachment' ? 'attachment' : 'generated',epoch));
     }
     if (path.startsWith('/files/') && request.method === 'GET') return this.artifact(path.slice(7));
+    if (path.startsWith('/files/') && request.method === 'DELETE') return this.removeRuntimeArtifact(path.slice(7), request.headers.get('x-file-version'), epoch);
     const body: unknown = request.method === 'POST' ? JSON.parse(new TextDecoder().decode(await boundedBody(request, 4 * 1024 * 1024))) : {};
     if(epoch!==await this.ctx.storage.get('epoch'))return new Response('Stale runtime',{status:403});
     if (path === '/run/start') {
@@ -252,34 +618,90 @@ export class Workspace extends Container<Env> {
       if (request.method === 'GET') return Response.json(match[2] === 'events' ? this.store.readEvents(id, Number(url.searchParams.get('offset') ?? 0), Number(url.searchParams.get('limit') ?? 1000)) : this.store.session(id));
       if (request.method === 'POST' && match[2] === 'append') return Response.json(this.store.append(id, body));
     }
-    if (path === '/units/open' && request.method === 'POST') return Response.json(this.store.openUnit(body));
+    if (path === '/units/open' && request.method === 'POST') {
+      const result = this.store.openUnit(body);
+      if (z.object({ name: z.string() }).passthrough().safeParse(body).data?.name === 'schedule') await this.reconcileScheduleWake();
+      return Response.json(result);
+    }
     const unit = /^\/units\/([a-z][a-z0-9_]*)$/.exec(path);
-    if (unit) return Response.json(request.method === 'GET' ? this.store.loadUnit(unit[1]!) : this.store.mutateUnit(unit[1]!, body));
+    if (unit) {
+      const result = request.method === 'GET' ? this.store.loadUnit(unit[1]!) : this.store.mutateUnit(unit[1]!, body);
+      if (request.method !== 'GET' && unit[1] === 'schedule') await this.reconcileScheduleWake();
+      return Response.json(result);
+    }
     return new Response('Operation is not permitted', { status: 403 });
   }
+  private async runtimeAuthorised(epoch: string): Promise<boolean> {
+    if (this.stopping || epoch !== await this.ctx.storage.get('epoch')) return false;
+    try { await this.record(); }
+    catch { return false; }
+    return !this.stopping && epoch === await this.ctx.storage.get('epoch');
+  }
   private async modelRequest(request: Request, workspace: WorkspaceRecord, epoch: string): Promise<Response> {
-    if (request.method !== 'POST' || !this.env.DEEPSEEK_API_KEY) return new Response('Model is not configured', { status: 503 });
-    const body = z.object({ model: z.literal(this.env.DEEPSEEK_MODEL), max_tokens: z.number().int().positive().max(16384), stream: z.literal(true), messages: z.array(z.unknown()).min(1).max(2000) }).passthrough().parse(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4 * 1024 * 1024))));
+    const connection = modelConnection(this.env);
+    if (request.method !== 'POST' || !connection) return new Response('Model is not configured', { status: 503 });
+    const body = modelRequestBody(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4 * 1024 * 1024))), this.env, connection);
     if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
     if (!await consumeModelRequest(this.env, workspace.organisation_id)) return new Response('Daily model request limit reached', { status: 429 });
     if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
+    const diagnosticId = crypto.randomUUID();
+    const effective = effectiveModelRequestSummary(body, connection);
+    const rawSessionId = request.headers.get('x-deepseek-harness-session-id');
+    const sessionRef = rawSessionId && rawSessionId.length <= 256 ? (await hash(rawSessionId)).slice(0, 22) : undefined;
+    console.log(JSON.stringify({ event: 'model_request_effective', diagnosticId, sessionRef, effective }));
     const controller = new AbortController(); this.inflight.add(controller);
     const signal = AbortSignal.any([request.signal, controller.signal, AbortSignal.timeout(180000)]);
-    const headers = new Headers({ 'Content-Type': 'application/json', 'x-api-key': this.env.DEEPSEEK_API_KEY, 'anthropic-version': '2023-06-01' });
+    const headers = new Headers({ 'Content-Type': 'application/json', 'anthropic-version': '2023-06-01' });
+    if (connection.provider === 'openrouter') headers.set('Authorization', `Bearer ${connection.apiKey}`);
+    else headers.set('x-api-key', connection.apiKey);
     // Header allowlist: browser cookies and runtime-supplied credentials never leave the gateway.
     const beta = request.headers.get('anthropic-beta'); if (beta && /^[a-zA-Z0-9,._-]{1,300}$/.test(beta)) headers.set('anthropic-beta', beta);
+    const observed: { hostedToolSummary?: Extract<ModelStreamDiagnostic, { type: 'hosted_tool_summary' }>; citations?: number } = {};
+    let terminalLogged = false;
+    const logTerminal = (event: 'model_request_completed' | 'model_request_transport_finished' | 'model_request_incomplete' | 'model_request_cancelled' | 'model_request_provider_failed' | 'model_request_stream_failed', extra: Record<string, unknown> = {}) => {
+      if (terminalLogged) return;
+      terminalLogged = true;
+      const entry = { event, diagnosticId, sessionRef, effective, hostedToolSummary: observed.hostedToolSummary, citations: observed.citations, ...extra };
+      if (event === 'model_request_completed' || event === 'model_request_transport_finished') console.log(JSON.stringify(entry)); else console.warn(JSON.stringify(entry));
+    };
+    const onDiagnostic = (diagnostic: Readonly<ModelStreamDiagnostic>) => {
+      if (diagnostic.type === 'hosted_tool_summary') observed.hostedToolSummary = diagnostic;
+      else if (diagnostic.type === 'citations_collected') observed.citations = diagnostic.count;
+      else if (diagnostic.type === 'stream_completed') logTerminal('model_request_completed');
+      else if (diagnostic.type === 'stream_incomplete') logTerminal('model_request_incomplete', { hostedToolsStarted: diagnostic.hostedToolsStarted });
+    };
     try {
-      const upstream = await fetch('https://api.deepseek.com/anthropic/v1/messages', { method: 'POST', headers, body: JSON.stringify(body), signal, redirect: 'error' });
-      if (!upstream.body) { this.inflight.delete(controller); return new Response(null, { status: upstream.status }); }
-      const reader = upstream.body.getReader();
+      const upstream = await fetch(connection.endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal, redirect: 'manual' });
+      if (upstream.status >= 300 && upstream.status < 400) {
+        this.inflight.delete(controller);
+        try { await upstream.body?.cancel(); } catch { /* The provider may already have closed the redirected body. */ }
+        logTerminal('model_request_provider_failed', { status: upstream.status });
+        return new Response('Model provider returned an invalid response', { status: 502, headers: { 'cache-control': 'no-store' } });
+      }
+      if (!upstream.body) {
+        this.inflight.delete(controller);
+        logTerminal(upstream.ok ? 'model_request_incomplete' : 'model_request_provider_failed', { status: upstream.status, reason: 'empty_body' });
+        return new Response(null, { status: upstream.status });
+      }
+      const shouldNormalise = connection.provider === 'openrouter' && upstream.ok && upstream.headers.get('content-type')?.toLowerCase().includes('text/event-stream');
+      const reader = (shouldNormalise ? normaliseOpenRouterSse(upstream.body, onDiagnostic) : upstream.body).getReader();
       const stream = new ReadableStream({
-        pull: async c => { try { const r = await reader.read(); if (r.done) { this.inflight.delete(controller); c.close(); } else c.enqueue(r.value); } catch (e) { this.inflight.delete(controller); c.error(e); } },
-        cancel: async () => { controller.abort(); this.inflight.delete(controller); await reader.cancel(); },
+        pull: async c => { try { const r = await reader.read(); if (r.done) { this.inflight.delete(controller); if (!shouldNormalise) logTerminal(upstream.ok ? 'model_request_transport_finished' : 'model_request_provider_failed', { status: upstream.status, completionVerified: false }); c.close(); } else c.enqueue(r.value); } catch (e) { this.inflight.delete(controller); logTerminal('model_request_stream_failed', { category: e instanceof Error ? e.name : 'Unknown' }); c.error(e); } },
+        cancel: async () => { controller.abort(); this.inflight.delete(controller); logTerminal('model_request_cancelled'); await reader.cancel(); },
       });
-      return new Response(stream, { status: upstream.status, headers: { 'content-type': upstream.headers.get('content-type') ?? 'text/event-stream', 'cache-control': 'no-store' } });
-    } catch (error) { this.inflight.delete(controller); throw error; }
+      return new Response(stream, { status: upstream.status, headers: {
+        'content-type': upstream.headers.get('content-type') ?? 'text/event-stream',
+        'cache-control': 'no-store',
+        'x-dsh-model-diagnostic-id': diagnosticId,
+        'x-dsh-model-provider': effective.provider,
+        'x-dsh-model-upstream': encodeURIComponent(effective.upstreamModel),
+        'x-dsh-hosted-tools': effective.hostedTools.join(','),
+      } });
+    } catch (error) { this.inflight.delete(controller); logTerminal('model_request_stream_failed', { category: error instanceof Error ? error.name : 'Unknown' }); throw error; }
   }
-  static override outboundHandlers = {
+  // The Containers SDK registers handlers through an inherited static setter.
+  // A static class field would shadow that setter and leave the registry empty.
+  static { this.outboundHandlers = {
     office: async (request: Request, env: Env, context: { containerId: string; params?: unknown }) => {
       const params = z.object({ workspaceId: z.string().regex(/^[a-f0-9]{32}$/), epoch: z.string().min(20) }).parse(context.params);
       const stub = env.WORKSPACES.getByName(params.workspaceId);
@@ -287,7 +709,7 @@ export class Workspace extends Container<Env> {
       try { return await stub.runtimeRequest(request, params.epoch); }
       catch { return Response.json({ error: 'Workspace operation failed. Reconnect or retry the task.' }, { status: 503 }); }
     },
-  };
+  }; }
 }
 async function hashBytes(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))).map(b => b.toString(16).padStart(2, '0')).join('');

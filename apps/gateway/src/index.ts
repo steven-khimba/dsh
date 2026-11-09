@@ -1,20 +1,27 @@
+import { estateAgents, processEstateJobs } from './estate-agents.js';
+export { EstateJob } from './estate-agents.js';
+export { EstateContainer } from './estate-container.js';
 import { Hono } from 'hono';
-import { getCookie, setCookie } from 'hono/cookie';
+import { getCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { auth, authenticated, cookieOptions, readPrincipal, sessionCookie } from './auth.js';
-import { loginProviders } from './oidc.js';
+import { auth, authenticated, organisationContext, readPrincipal, sessionCookie } from './auth.js';
+import { loginConfigured } from './oidc.js';
 import { connections } from './connections.js';
 import { membership, privateWorkspace, audit } from './db.js';
 import { boundedBody, hash, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
-import type { AppBindings, Env, Principal, Role, WorkspaceRecord } from './types.js';
+import { modelConfigured, modelConnection } from './model.js';
+import { userTheme, themeWorkspace } from './theme.js';
+import { WORKSPACE_SAVE_INCOMPLETE } from './workspace.js';
+import type { AppBindings, Env, Role, WorkspaceRecord } from './types.js';
 export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
 
 const app = new Hono<AppBindings>();
 app.onError((error, c) => {
-  const status = error instanceof HTTPException ? error.status : error instanceof z.ZodError ? 400 : 500;
-  const message = error instanceof HTTPException ? error.message : error instanceof z.ZodError ? 'Invalid request' : 'The operation could not be completed. Please retry.';
+  const incompleteSave = error.message === WORKSPACE_SAVE_INCOMPLETE;
+  const status = incompleteSave ? 503 : error instanceof HTTPException ? error.status : error instanceof z.ZodError ? 400 : 500;
+  const message = incompleteSave || error instanceof HTTPException ? error.message : error instanceof z.ZodError ? 'Invalid request' : 'The operation could not be completed. Please retry.';
   // Deliberately omit request bodies, OAuth query strings and provider error objects.
   console.error(JSON.stringify({ event: 'request_failed', status, path: c.req.path, category: error.name }));
   return c.json({ error: message }, status);
@@ -34,7 +41,7 @@ app.use('*', async (c, next) => {
 app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.1', setupRequired: c.env.SETUP_ONLY === 'true' }));
 app.use('*', async (c, next) => {
   if (c.env.SETUP_ONLY !== 'true') return next();
-  if (c.req.path === '/api/me') return c.json({ authenticated: false, loginConfigured: false, loginProviders: { auth0: false }, setupRequired: true, environment: c.env.ENVIRONMENT });
+  if (c.req.path === '/api/me') return c.json({ authenticated: false, loginConfigured: false, setupRequired: true, environment: c.env.ENVIRONMENT });
   if (/^\/(?:api|auth|connections|workspace)(?:\/|$)/.test(c.req.path)) return c.json({ error: 'Account setup is in progress. Sign-in is not available yet.' }, 503);
   return next();
 });
@@ -42,17 +49,36 @@ app.route('/auth', auth);
 app.route('/connections', connections);
 app.get('/api/me', async c => {
   const p = await readPrincipal(c.env, getCookie(c, sessionCookie(c.env)));
-  if (!p) { const providers = loginProviders(c.env); return c.json({ authenticated: false, loginConfigured: providers.auth0, loginProviders: providers, environment: c.env.ENVIRONMENT }); }
+  if (!p) return c.json({ authenticated: false, loginConfigured: loginConfigured(c.env), environment: c.env.ENVIRONMENT });
   const organisations = await c.env.DB.prepare(`SELECT o.id,o.name,m.role FROM memberships m JOIN organisations o ON o.id=m.organisation_id WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`).bind(p.userId).all();
-  return c.json({ authenticated: true, user: { email: p.email, name: p.name }, organisationId: p.organisationId, organisations: organisations.results, loginProviders: loginProviders(c.env),
-    providers: { google: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET), microsoft: Boolean(c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET) }, modelConfigured: Boolean(c.env.DEEPSEEK_API_KEY) });
+  return c.json({ authenticated: true, user: { email: p.email, name: p.name }, organisationId: p.organisationId, organisations: organisations.results,
+    providers: { google: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET), microsoft: Boolean(c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET) }, modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId) });
 });
 app.use('/api/*', authenticated);
+app.use('/api/*', (c, next) => {
+  if (c.req.path === '/api/organisation' || c.req.path === '/api/preferences/theme') return next();
+  return organisationContext(c, next);
+});
+app.route('/api/estate-agents', estateAgents);
+app.post('/api/preferences/theme', async c => {
+  const { theme } = z.object({ theme: z.enum(['auto', 'google', 'microsoft', 'dsh']) }).strict().parse(await c.req.json());
+  const p = c.get('principal');
+  await c.env.DB.prepare(`INSERT INTO user_preferences(user_id,theme,updated_at) VALUES(?,?,?)
+    ON CONFLICT(user_id) DO UPDATE SET theme=excluded.theme,updated_at=excluded.updated_at`)
+    .bind(p.userId, theme, now()).run();
+  return c.json({ theme: await userTheme(c.env, p.userId) });
+});
 app.post('/api/organisation', async c => {
   const { organisationId } = z.object({ organisationId: z.string().max(100) }).strict().parse(await c.req.json());
   const p = c.get('principal'); await membership(c.env, { ...p, organisationId });
-  await c.env.DB.prepare('UPDATE sessions SET organisation_id=? WHERE token_hash=?').bind(organisationId, p.sessionHash).run();
-  await c.env.DB.prepare('DELETE FROM workspace_sessions WHERE session_hash=?').bind(p.sessionHash).run();
+  const [switched] = await c.env.DB.batch<{ token_hash: string }>([
+    c.env.DB.prepare(`UPDATE sessions SET organisation_id=? WHERE token_hash=? AND user_id=? AND EXISTS(
+      SELECT 1 FROM memberships m JOIN organisations o ON o.id=m.organisation_id
+      WHERE m.organisation_id=? AND m.user_id=sessions.user_id AND m.status='active' AND o.deleted_at IS NULL
+    ) RETURNING token_hash`).bind(organisationId, p.sessionHash, p.userId, organisationId),
+    c.env.DB.prepare('DELETE FROM workspace_sessions WHERE session_hash=?').bind(p.sessionHash),
+  ]);
+  if (!switched?.results.length) throw new HTTPException(403, { message: 'Organisation access is not permitted' });
   const spaces = await c.env.DB.prepare('SELECT id FROM workspaces WHERE user_id=? AND deleted_at IS NULL').bind(p.userId).all<{ id: string }>();
   await Promise.all(spaces.results.map(s => c.env.WORKSPACES.getByName(s.id).revokeBrowserSessions()));
   return c.json({ ok: true });
@@ -62,11 +88,21 @@ app.get('/api/workspace', async c => {
   await stub.initialise(w.id); return c.json({ id: w.id, ...await stub.status() });
 });
 app.post('/api/workspace/launch', async c => {
+  const input = z.object({
+    sessionId: z.string().min(1).max(200).optional(),
+    intent: z.enum(['new', 'schedule']).optional(),
+    prompt: z.string().max(4000).optional(),
+  }).strict().refine(value => !(value.sessionId && (value.intent || value.prompt)), 'Choose one launch destination')
+    .refine(value => !value.prompt || value.intent === 'new', 'Drafts require a new task')
+    .parse(await c.req.json());
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
-  if (!c.env.DEEPSEEK_API_KEY) throw new HTTPException(503, { message: 'The model connection is not configured yet' });
-  const stub = c.env.WORKSPACES.getByName(w.id); await stub.initialise(w.id); await stub.launch();
+  if (!modelConfigured(c.env)) throw new HTTPException(503, { message: 'The model connection is not configured yet' });
+  const stub = c.env.WORKSPACES.getByName(w.id); await stub.initialise(w.id);
+  if (input.sessionId && !await stub.hasSession(input.sessionId)) throw new HTTPException(404, { message: 'This conversation is no longer available' });
+  await stub.launch();
   const ticket = randomToken();
-  await c.env.DB.prepare('INSERT INTO workspace_tickets VALUES(?,?,?,?)').bind(await hash(ticket), w.id, p.sessionHash, now() + 60).run();
+  await c.env.DB.prepare('INSERT INTO workspace_tickets(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)')
+    .bind(await hash(ticket), w.id, p.sessionHash, now() + 60, Object.keys(input).length ? JSON.stringify(input) : null).run();
   const origin = c.env.ENVIRONMENT === 'local' ? `http://w-${w.id}.localhost:8787` : `https://w-${w.id}.${c.env.WORKSPACE_DOMAIN}`;
   return c.json({ url: `${origin}/__office/enter?ticket=${ticket}` });
 });
@@ -93,12 +129,12 @@ app.delete('/api/conversations/:id', async c => {
 });
 app.delete('/api/workspace', async c => {
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
-  await c.env.WORKSPACES.getByName(w.id).deleteWorkspace(); await audit(c.env, 'workspace.deleted', 'success', p, w.id); return c.json({ ok: true });
+  await c.env.WORKSPACES.getByName(w.id).deleteWorkspace(w.id); await audit(c.env, 'workspace.deleted', 'success', p, w.id); return c.json({ ok: true });
 });
 app.get('/api/members', async c => {
   const p = c.get('principal'); await membership(c.env, p, ['owner', 'admin']);
   const members = await c.env.DB.prepare(`SELECT u.id,u.name,u.email,m.role,m.status FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id=?`).bind(p.organisationId).all();
-  return c.json({ members: members.results });
+  return c.json({ organisationId: p.organisationId, members: members.results });
 });
 app.post('/api/invitations', async c => {
   const p = c.get('principal'); const role = await membership(c.env, p, ['owner', 'admin']);
@@ -113,11 +149,13 @@ app.delete('/api/members/:id', async c => {
   const p = c.get('principal'); const actorRole = await membership(c.env, p, ['owner', 'admin']);
   const target = await c.env.DB.prepare('SELECT role FROM memberships WHERE organisation_id=? AND user_id=?').bind(p.organisationId, c.req.param('id')).first<{ role: Role }>();
   if (!target || target.role === 'owner' || (actorRole === 'admin' && target.role !== 'member')) throw new HTTPException(403, { message: 'This membership cannot be removed here' });
-  await c.env.DB.prepare(`UPDATE memberships SET status='inactive' WHERE organisation_id=? AND user_id=?`).bind(p.organisationId, c.req.param('id')).run();
-  await c.env.DB.prepare('DELETE FROM invitations WHERE organisation_id=? AND email=(SELECT email FROM users WHERE id=?) AND redeemed_at IS NULL').bind(p.organisationId, c.req.param('id')).run();
-  await c.env.DB.prepare('DELETE FROM sessions WHERE organisation_id=? AND user_id=?').bind(p.organisationId, c.req.param('id')).run();
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE memberships SET status='inactive' WHERE organisation_id=? AND user_id=?`).bind(p.organisationId, c.req.param('id')),
+    c.env.DB.prepare('DELETE FROM invitations WHERE organisation_id=? AND email=(SELECT email FROM users WHERE id=?) AND redeemed_at IS NULL').bind(p.organisationId, c.req.param('id')),
+    c.env.DB.prepare('DELETE FROM sessions WHERE organisation_id=? AND user_id=?').bind(p.organisationId, c.req.param('id')),
+  ]);
   const spaces = await c.env.DB.prepare('SELECT id FROM workspaces WHERE organisation_id=? AND user_id=?').bind(p.organisationId, c.req.param('id')).all<{ id: string }>();
-  await Promise.all(spaces.results.map(w => c.env.WORKSPACES.getByName(w.id).stopWorkspace()));
+  await Promise.all(spaces.results.map(w => c.env.WORKSPACES.getByName(w.id).stopWorkspace(true)));
   return c.json({ ok: true });
 });
 app.all('/workspace/*', async c => {
@@ -135,27 +173,64 @@ async function workspaceRequest(request: Request, env: Env, workspaceId: string,
   const cookie = request.headers.get('cookie')?.split(';').map(v => v.trim()).find(v => v.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
   if (url.pathname === '/__office/enter') {
     const ticket = url.searchParams.get('ticket'); if (!ticket) return new Response('Invitation link expired', { status: 401 });
-    const row = await env.DB.prepare(`DELETE FROM workspace_tickets WHERE token_hash=? AND workspace_id=? AND expires_at>? RETURNING session_hash`).bind(await hash(ticket), workspaceId, now()).first<{ session_hash: string }>();
+    const row = await env.DB.prepare(`DELETE FROM workspace_tickets WHERE token_hash=? AND workspace_id=? AND expires_at>? RETURNING session_hash,launch_intent`).bind(await hash(ticket), workspaceId, now()).first<{ session_hash: string; launch_intent: string | null }>();
     if (!row) return new Response('Workspace link expired. Open it from your account again.', { status: 401 });
-    const token = randomToken(); await env.DB.prepare('INSERT INTO workspace_sessions VALUES(?,?,?,?)').bind(await hash(token), workspaceId, row.session_hash, now() + 8 * 3600).run();
+    const token = randomToken(); await env.DB.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)').bind(await hash(token), workspaceId, row.session_hash, now() + 8 * 3600, row.launch_intent).run();
     return new Response(null, { status: 303, headers: { location: local ? '/workspace/' : '/', 'set-cookie': `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800${env.ENVIRONMENT === 'local' ? '' : '; Secure'}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
   }
   if (!cookie || url.pathname.startsWith('/__bridge') || url.pathname.startsWith('/__office')) return new Response('Open your workspace from DSH Office.', { status: 401 });
-  const allowed = await env.DB.prepare(`SELECT w.*,s.token_hash AS session_hash FROM workspace_sessions ws JOIN sessions s ON s.token_hash=ws.session_hash
+  const allowed = await env.DB.prepare(`SELECT w.*,s.token_hash AS session_hash,ws.token_hash AS workspace_grant_hash FROM workspace_sessions ws JOIN sessions s ON s.token_hash=ws.session_hash
     JOIN workspaces w ON w.id=ws.workspace_id JOIN memberships m ON m.organisation_id=w.organisation_id AND m.user_id=w.user_id
+    JOIN organisations o ON o.id=w.organisation_id
     WHERE ws.token_hash=? AND ws.workspace_id=? AND ws.expires_at>? AND s.expires_at>? AND w.deleted_at IS NULL
-    AND s.user_id=w.user_id AND s.organisation_id=w.organisation_id AND m.status='active'`)
-    .bind(await hash(cookie), workspaceId, now(), now()).first<WorkspaceRecord & { session_hash: string }>();
+    AND s.user_id=w.user_id AND s.organisation_id=w.organisation_id AND m.status='active' AND o.deleted_at IS NULL`)
+    .bind(await hash(cookie), workspaceId, now(), now()).first<WorkspaceRecord & { session_hash: string; workspace_grant_hash: string }>();
   if (!allowed) return new Response('Your workspace session expired. Sign in again.', { status: 401 });
   if (!['GET','HEAD'].includes(request.method) || request.headers.get('upgrade') === 'websocket') requireSameOrigin(request, local ? env.APP_ORIGIN : url.origin);
   if (request.headers.get('sec-fetch-site') === 'cross-site') return new Response('Cross-site request refused', { status: 403 });
+  if (url.pathname === '/office-context' && request.method === 'GET') {
+    const estate = await env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?').bind(allowed.organisation_id).first<{ enabled: number }>();
+    const webEnabled = modelConnection(env)?.provider === 'openrouter';
+    return Response.json({ accountURL: env.APP_ORIGIN, theme: await userTheme(env, allowed.user_id), estateAgents: { enabled: estate?.enabled === 1 }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
+  }
+  if (url.pathname === '/office-launch-intent') {
+    const headers = { 'cache-control': 'private, no-store' };
+    const tokenHash = await hash(cookie);
+    // A receipt belongs to this browser session even if another launch replaces its cookie.
+    const receipt = await hash(`office-launch-intent:${cookie}`);
+    if (request.method === 'POST') {
+      const row = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
+        .bind(tokenHash, workspaceId).first<{ launch_intent: string | null }>();
+      return Response.json(row?.launch_intent ? { intent: JSON.parse(row.launch_intent), receipt } : { intent: null }, { headers });
+    }
+    if (request.method === 'DELETE') {
+      if (request.headers.get('x-office-launch-receipt') !== receipt) {
+        return Response.json({ error: 'This launch belongs to a different workspace session.' }, { status: 409, headers });
+      }
+      await env.DB.prepare('UPDATE workspace_sessions SET launch_intent=NULL WHERE token_hash=? AND workspace_id=?')
+        .bind(tokenHash, workspaceId).run();
+      return new Response(null, { status: 204, headers });
+    }
+    return new Response(null, { status: 405, headers: { ...headers, allow: 'POST, DELETE' } });
+  }
+  if (url.pathname === '/office-theme.css' && ['GET', 'HEAD'].includes(request.method)) {
+    return env.ASSETS.fetch(new Request(`${env.APP_ORIGIN}/office-theme.css`, { method: request.method }));
+  }
   const headers = new Headers(request.headers); headers.delete('cookie'); headers.delete('authorization');
   for (const name of [...headers.keys()]) if (name.startsWith('x-office-') || name.startsWith('cf-access-')) headers.delete(name);
-  const upstream = await env.WORKSPACES.getByName(workspaceId).proxy(new Request(request, { headers }), allowed.session_hash);
+  headers.set('x-office-session-hash', allowed.session_hash);
+  headers.set('x-office-workspace-grant-hash', allowed.workspace_grant_hash);
+  // WebSocket upgrades must cross the Durable Object fetch transport, not RPC.
+  const upstream = await env.WORKSPACES.getByName(workspaceId).fetch(new Request(request, { headers }));
   if (upstream.webSocket) return upstream;
   const outgoing = new Headers(upstream.headers); outgoing.delete('set-cookie'); outgoing.set('cache-control', 'private, no-store'); outgoing.set('referrer-policy', 'no-referrer'); outgoing.set('x-content-type-options', 'nosniff');
   if(!outgoing.has('content-security-policy'))outgoing.set('content-security-policy',"frame-ancestors 'self'");
-  return new Response(upstream.body, { status: upstream.status, headers: outgoing });
+  const response = new Response(upstream.body, { status: upstream.status, headers: outgoing });
+  if (request.method === 'GET' && ['/', '/index.html'].includes(url.pathname) && upstream.status === 200 && outgoing.get('content-type')?.includes('text/html')) {
+    const theme = await userTheme(env, allowed.user_id);
+    return themeWorkspace(response, theme.effective, local ? '/workspace/office-theme.css' : '/office-theme.css');
+  }
+  return response;
 }
 export default {
   fetch: app.fetch,
@@ -166,8 +241,16 @@ export default {
       env.DB.prepare('DELETE FROM workspace_tickets WHERE expires_at<?').bind(now()),
       env.DB.prepare('DELETE FROM workspace_sessions WHERE expires_at<?').bind(now()),
     ]);
-    const deleted = await env.DB.prepare('SELECT id FROM workspaces').all<{ id: string }>();
-    for (const w of deleted.results) await env.WORKSPACES.getByName(w.id).purgeDeleted();
+    await processEstateJobs(env);
+    const workspaces = await env.DB.prepare('SELECT id FROM workspaces').all<{ id: string }>();
+    for (const workspace of workspaces.results) {
+      const stub = env.WORKSPACES.getByName(workspace.id);
+      try {
+        if (!await stub.resumeWorkspaceDeletion()) await stub.purgeDeleted();
+      } catch (error) {
+        console.error(JSON.stringify({ event: 'workspace_maintenance_failed', workspaceId: workspace.id, category: error instanceof Error ? error.name : 'Unknown' }));
+      }
+    }
   },
 } satisfies ExportedHandler<Env>;
 export { app };

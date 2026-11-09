@@ -1,14 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
+import { WorkspaceSaveIncompleteError } from '../apps/gateway/src/workspace.js';
 import { environment, accountRequest } from './helpers.js';
-import { hash, now } from '../apps/gateway/src/security.js';
+import { hash } from '../apps/gateway/src/security.js';
 describe('gateway authorisation', () => {
   it('keeps setup-only publication closed even when credentials and a valid session exist', async () => {
     const { env, stub } = await environment(); env.SETUP_ONLY = 'true';
     expect(await (await app.fetch(accountRequest('/api/me'),env)).json()).toMatchObject({ authenticated:false, loginConfigured:false, setupRequired:true });
     for(const path of ['/auth/login','/auth/callback','/connections','/api/files/secret','/api/workspace/launch'])expect((await app.fetch(accountRequest(path),env)).status).toBe(503);
     expect((await app.fetch(new Request(`https://w-${'a'.repeat(32)}.${env.WORKSPACE_DOMAIN}/`),env)).status).toBe(503);
-    expect(stub.proxy).not.toHaveBeenCalled(); expect(stub.launch).not.toHaveBeenCalled();
+    expect(stub.fetch).not.toHaveBeenCalled(); expect(stub.launch).not.toHaveBeenCalled();
     expect((await app.fetch(new Request(`${env.APP_ORIGIN}/`),env)).status).toBe(200);
     expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/health`),env)).json()).toMatchObject({ status:'ok',setupRequired:true });
   });
@@ -26,9 +27,90 @@ describe('gateway authorisation', () => {
   it('prevents switching into another customer organisation', async () => {
     const { env } = await environment(); expect((await app.fetch(accountRequest('/api/organisation','POST',{ organisationId:'org-b' }),env)).status).toBe(403);
   });
+  it('rejects team actions from a view for a different organisation', async () => {
+    const { env, db } = await environment();
+    db.raw.exec("INSERT INTO memberships VALUES ('org-b','alice','admin','active'), ('org-a','bob','member','active')");
+    const oldTeam = await app.fetch(accountRequest('/api/members'), env);
+    expect(await oldTeam.json()).toMatchObject({ organisationId: 'org-a' });
+    expect((await app.fetch(accountRequest('/api/organisation', 'POST', { organisationId: 'org-b' }), env)).status).toBe(200);
+    db.raw.exec("UPDATE memberships SET role='member' WHERE organisation_id='org-b' AND user_id='bob'");
+    const remove = accountRequest('/api/members/bob', 'DELETE');
+    remove.headers.set('x-office-organisation', 'org-a');
+    expect((await app.fetch(remove, env)).status).toBe(409);
+    expect(db.raw.prepare("SELECT status FROM memberships WHERE organisation_id='org-b' AND user_id='bob'").get()?.status).toBe('active');
+  });
+  it('binds workspace reads and organisation mutations to the initiating tab', async () => {
+    const { env, db, stub } = await environment();
+    db.raw.exec("INSERT INTO memberships VALUES ('org-b','alice','member','active')");
+    const a = accountRequest('/api/workspace');
+    a.headers.set('x-office-organisation', 'org-a');
+    const oldView = await app.fetch(a, env);
+    expect(oldView.status).toBe(200);
+    expect(oldView.headers.get('x-office-organisation')).toBe('org-a');
+    expect((await app.fetch(accountRequest('/api/organisation', 'POST', { organisationId: 'org-b' }), env)).status).toBe(200);
+
+    const staleRead = await app.fetch(a, env);
+    expect(staleRead.status).toBe(409);
+    expect(await staleRead.json()).toMatchObject({ code: 'organisation_changed' });
+    for (const request of [
+      accountRequest('/api/workspace', 'DELETE'),
+      accountRequest('/api/workspace/stop', 'POST', {}),
+      accountRequest('/api/estate-agents/properties', 'POST', { address: 'Wrong agency', marketingType: 'sale' }),
+      accountRequest('/connections/google/disconnect', 'POST', {}),
+    ]) expect((await app.fetch(request, env)).status).toBe(409);
+    expect(stub.deleteWorkspace).not.toHaveBeenCalled();
+    expect(stub.stopWorkspace).not.toHaveBeenCalled();
+
+    const missing = accountRequest('/api/workspace', 'DELETE', undefined, 'alice', 'org-b');
+    missing.headers.delete('x-office-organisation');
+    expect((await app.fetch(missing, env)).status).toBe(428);
+    const current = await app.fetch(accountRequest('/api/workspace', 'DELETE', undefined, 'alice', 'org-b'), env);
+    expect(current.status).toBe(200);
+    expect(current.headers.get('x-office-organisation')).toBe('org-b');
+    expect(stub.deleteWorkspace).toHaveBeenCalledOnce();
+  });
+  it('rolls back an organisation switch when workspace-grant revocation fails', async () => {
+    const { env, db } = await environment();
+    db.raw.exec("INSERT INTO memberships VALUES ('org-b','alice','member','active')");
+    db.raw.exec(`INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES('${'a'.repeat(32)}','org-a','alice',1)`);
+    db.raw.exec(`INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at)
+      VALUES('workspace-grant','${'a'.repeat(32)}','${await hash('alice')}',9999999999)`);
+    db.raw.exec(`CREATE TRIGGER fail_workspace_grant_delete BEFORE DELETE ON workspace_sessions
+      BEGIN SELECT RAISE(ABORT,'synthetic workspace grant failure'); END`);
+
+    const response = await app.fetch(accountRequest('/api/organisation', 'POST', { organisationId: 'org-b' }), env);
+
+    expect(response.status).toBe(500);
+    expect(db.raw.prepare('SELECT organisation_id FROM sessions WHERE token_hash=?').get(await hash('alice')))
+      .toEqual({ organisation_id: 'org-a' });
+    expect(db.raw.prepare("SELECT token_hash FROM workspace_sessions WHERE token_hash='workspace-grant'").get())
+      .toEqual({ token_hash: 'workspace-grant' });
+  });
+  it('reports a failed workspace save as a retriable stop failure', async () => {
+    const { env, stub } = await environment();
+    stub.stopWorkspace.mockRejectedValue(new Error(new WorkspaceSaveIncompleteError().message));
+    const result = await app.fetch(accountRequest('/api/workspace/stop', 'POST', {}), env);
+    expect(result.status).toBe(503);
+    expect(await result.json()).toEqual({ error: 'Workspace save is incomplete. Retry this operation before leaving.' });
+  });
   it('checks membership for every request and blocks revoked users', async () => {
     const { env, db, stub } = await environment(); db.raw.exec("UPDATE memberships SET status='inactive' WHERE user_id='alice'");
     expect((await app.fetch(accountRequest('/api/workspace/launch','POST',{}),env)).status).toBe(403); expect(stub.launch).not.toHaveBeenCalled();
+  });
+  it('rolls back member deactivation when session revocation fails', async () => {
+    const { env, db, stub } = await environment();
+    db.raw.exec("INSERT INTO memberships VALUES ('org-a','bob','member','active')");
+    db.raw.prepare("UPDATE sessions SET organisation_id='org-a' WHERE user_id='bob'").run();
+    db.raw.exec(`CREATE TRIGGER fail_member_session_delete BEFORE DELETE ON sessions
+      WHEN OLD.user_id='bob' BEGIN SELECT RAISE(ABORT,'synthetic session failure'); END`);
+
+    const response = await app.fetch(accountRequest('/api/members/bob', 'DELETE'), env);
+
+    expect(response.status).toBe(500);
+    expect(db.raw.prepare("SELECT status FROM memberships WHERE organisation_id='org-a' AND user_id='bob'").get())
+      .toEqual({ status: 'active' });
+    expect(db.raw.prepare("SELECT token_hash FROM sessions WHERE user_id='bob'").get()).toBeDefined();
+    expect(stub.stopWorkspace).not.toHaveBeenCalled();
   });
   it('keeps file reads on the authenticated user workspace', async () => {
     const { env, db } = await environment(); await app.fetch(accountRequest('/api/files/arbitrary-other-user-file'),env);
@@ -41,8 +123,17 @@ describe('gateway authorisation', () => {
     const entered = await app.fetch(new Request(url),env); expect(entered.status).toBe(303); expect(entered.headers.get('set-cookie')).toContain('HttpOnly');
     expect((await app.fetch(new Request(url),env)).status).toBe(401);
     const cookie = entered.headers.get('set-cookie')!.split(';')[0]!; const origin = new URL(url).origin;
-    expect((await app.fetch(new Request(`${origin}/`,{headers:{cookie}}),env)).status).toBe(200); expect(stub.proxy).toHaveBeenCalled();
-    expect((await app.fetch(new Request(`${origin}/__bridge/flush`,{headers:{cookie}}),env)).status).toBe(401);
+    const workspaceToken = cookie.slice(cookie.indexOf('=') + 1);
+    const workspaceRequest = new Request(`${origin}/api/remote.mux`, { headers: { cookie, origin, upgrade: 'websocket', authorization: 'Bearer caller-secret', 'x-office-session-hash': 'x'.repeat(43), 'x-office-workspace-grant-hash': 'y'.repeat(43), 'x-office-admin': 'true' } });
+    expect((await app.fetch(workspaceRequest,env)).status).toBe(200); expect(stub.fetch).toHaveBeenCalled();
+    const forwarded = stub.fetch.mock.calls.at(-1)![0];
+    expect(forwarded.headers.get('x-office-session-hash')).toBe(await hash('alice'));
+    expect(forwarded.headers.get('x-office-workspace-grant-hash')).toBe(await hash(workspaceToken));
+    expect(forwarded.headers.get('x-office-admin')).toBeNull();
+    expect(forwarded.headers.get('cookie')).toBeNull();
+    expect(forwarded.headers.get('authorization')).toBeNull();
+    expect(forwarded.headers.get('upgrade')).toBe('websocket');
+    expect((await app.fetch(new Request(`${origin}/__bridge/stop`,{method:'POST',headers:{cookie}}),env)).status).toBe(401);
     await app.fetch(accountRequest('/auth/logout','POST',{}),env);
     expect((await app.fetch(new Request(`${origin}/`,{headers:{cookie}}),env)).status).toBe(401); expect(stub.revokeBrowserSessions).toHaveBeenCalled();
   });

@@ -1,8 +1,11 @@
-import { configuration,secrets } from './config.mjs';
+import { configuration,remoteSecretNames,secrets } from './config.mjs';
 export async function preflight(environment='staging') {
   const errors=[];let result;let secret;
   try{result=await configuration(environment);}catch(e){errors.push(e.code==='ENOENT'?`Create deployment.${environment}.json using deployment.example.json.`:e.message);}
-  try{secret=await secrets(environment,result?.settings.setupOnly);}catch(e){errors.push(e.code==='ENOENT'?`Create .secrets.${environment}.json and configure the required provider/encryption secrets.`:e.message);}
+  if(result)try{
+    const remoteNames=result?.settings.preserveRemoteSecrets?remoteSecretNames(result.path):new Set();
+    secret=await secrets(environment,result.settings,result.settings.preserveRemoteSecrets,remoteNames);
+  }catch(e){errors.push(e.code==='ENOENT'?`Create .secrets.${environment}.json and configure the required provider/encryption secrets.`:e.message);}
   if(errors.length)throw new Error(errors.join('\n'));
   return{...result,secret};
 }
