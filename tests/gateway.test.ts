@@ -20,6 +20,24 @@ describe('gateway authorisation', () => {
   it('refuses unauthenticated file and workspace access', async () => {
     const { env, stub } = await environment(); expect((await app.fetch(new Request(`${env.APP_ORIGIN}/api/files/secret`),env)).status).toBe(401); expect(stub.artifact).not.toHaveBeenCalled();
   });
+  it('allows the account pane only in the signed-in user’s current workspace', async () => {
+    const { env, db } = await environment();
+    const workspace = 'a'.repeat(32);
+    db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)').run(workspace, 'org-a', 'alice', 1);
+    const path = `/office-panel?workspace=${workspace}`;
+    const panel = await app.fetch(accountRequest(path), env);
+    expect(await panel.text()).toBe('account ui');
+    expect(panel.headers.get('content-security-policy')).toContain(`frame-ancestors https://w-${workspace}.${env.WORKSPACE_DOMAIN};`);
+
+    const unauthenticated = await app.fetch(new Request(`${env.APP_ORIGIN}${path}`), env);
+    const anotherUser = await app.fetch(accountRequest(path, 'GET', undefined, 'bob'), env);
+    const accountPage = await app.fetch(accountRequest('/'), env);
+    expect(unauthenticated.status).toBe(401);
+    expect(anotherUser.status).toBe(404);
+    for (const response of [unauthenticated, anotherUser, accountPage]) {
+      expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none';");
+    }
+  });
   it('refuses spoofed hosts and cross-origin mutations', async () => {
     const { env, stub } = await environment(); expect((await app.fetch(new Request('https://evil.test/api/me'),env)).status).toBe(404);
     const request = accountRequest('/api/workspace/launch','POST',{}); request.headers.set('origin','https://evil.test'); expect((await app.fetch(request,env)).status).toBe(403); expect(stub.launch).not.toHaveBeenCalled();

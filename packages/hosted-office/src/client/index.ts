@@ -13,6 +13,7 @@ interface ClientModuleLoader {
 
 interface OfficeContext {
   accountURL: string;
+  workspaceId: string;
   capabilities?: { webSearch: boolean; webFetch: boolean };
   theme: {
     preference: string;
@@ -69,6 +70,7 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-office-advanced-card p{margin:0}
 [data-composer-dock] button[aria-label$="of context used" i],[data-composer-dock] button[aria-label^="Usage" i]{display:none!important}
 .dsh-office-panel-message{box-sizing:border-box;display:grid;place-items:center;width:100%;height:100%;padding:32px;color:var(--dsw-alias-label-secondary);font:14px/20px var(--dsh-font-family-text,system-ui)}
+.dsh-office-account-panel{display:block;width:100%;height:100%;border:0}
 @media (max-width:620px){.dsh-office-hero-brand{white-space:normal;max-width:calc(100vw - 32px)}.dsh-office-hero-title{font-size:21px;min-width:0}.dsh-office-starters{display:grid;grid-template-columns:1fr 1fr;width:100%;max-width:100%;overflow:visible;padding:0;gap:8px}.dsh-office-starter{min-width:0;white-space:normal}}
 `;
 
@@ -79,7 +81,7 @@ const STARTERS = [
   },
   {
     label: 'Create a brochure',
-    destination: 'properties',
+    destination: 'estate-properties',
   },
   {
     label: 'Analyse a spreadsheet',
@@ -94,6 +96,17 @@ const STARTERS = [
     prompt: 'Help me summarise files in my workspace. Ask which files or folder to use and what I need from the summary.',
   },
 ] as const;
+
+const ACCOUNT_PANELS = [
+  { id: 'office-files', section: 'files', label: 'Files' },
+  { id: 'estate-properties', section: 'properties', label: 'Properties' },
+  { id: 'office-connections', section: 'connections', label: 'Connections' },
+  { id: 'office-settings', section: 'settings', label: 'Settings' },
+] as const;
+
+function isOfficeTheme(value: unknown): value is OfficeContext['theme']['effective'] {
+  return value === 'google' || value === 'microsoft' || value === 'dsh';
+}
 
 const moduleWindow = window as unknown as Window & { __ModuleLoader__: ClientModuleLoader };
 
@@ -185,8 +198,7 @@ moduleWindow.__ModuleLoader__.load({
             disabled: 'destination' in starter && context === null,
             onClick: () => {
               if ('destination' in starter) {
-                const href = accountHref('properties');
-                if (href) window.location.assign(href);
+                ctx.layout.selectPanel(starter.destination);
               } else ctx.uiWorkspace.startSession(undefined, {
                 prompt: starter.prompt,
                 whenDraftExists: 'replace',
@@ -211,28 +223,34 @@ moduleWindow.__ModuleLoader__.load({
       );
     }
 
-    function accountHref(section: 'files' | 'connections' | 'settings' | 'properties'): string | null {
-      if (officeContext === null) return null;
-      try {
-        const target = new URL(officeContext.accountURL, window.location.origin);
-        if (target.protocol !== 'https:' && target.protocol !== 'http:') return null;
-        target.hash = section;
-        return target.href;
-      } catch {
-        return null;
-      }
-    }
-
-    function ExternalPanel(section: 'files' | 'connections' | 'settings', label: string): () => unknown {
-      return function OfficeExternalPanel(): unknown {
+    function AccountPanel(ctx: ClientContext, section: string, label: string): () => unknown {
+      return function OfficeAccountPanel(): unknown {
         const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
-        const href = context === null ? null : accountHref(section);
+        const frame = React.useRef<HTMLIFrameElement | null>(null);
+        const accountOrigin = context?.accountURL;
         React.useEffect(() => {
-          if (href !== null) window.location.assign(href);
-        }, [href]);
-        return h('div', { className: 'dsh-office-panel-message' },
-          href === null ? `Loading ${label.toLowerCase()}…` : h('a', { href }, `Open ${label.toLowerCase()}`),
-        );
+          if (accountOrigin === undefined) return;
+          const origin = new URL(accountOrigin).origin;
+          const receive = (event: MessageEvent<unknown>) => {
+            if (event.origin !== origin || event.source !== frame.current?.contentWindow) return;
+            const data = event.data as { type?: unknown; value?: unknown } | null;
+            if (data?.type === 'dsh-office:section') {
+              const panel = ACCOUNT_PANELS.find(panel => panel.section === data.value);
+              if (panel) ctx.layout.selectPanel(panel.id);
+            }
+            if (data?.type === 'dsh-office:new-task' && typeof data.value === 'string' && data.value.length <= 4000) {
+              ctx.uiWorkspace.startSession(undefined, { prompt: data.value, whenDraftExists: 'replace' });
+            }
+            if (data?.type === 'dsh-office:theme' && isOfficeTheme(data.value)) document.documentElement.dataset.officeTheme = data.value;
+          };
+          window.addEventListener('message', receive);
+          return () => window.removeEventListener('message', receive);
+        }, [accountOrigin]);
+        if (context === null) return h('div', { className: 'dsh-office-panel-message', role: 'status' }, `Loading ${label.toLowerCase()}…`);
+        const url = new URL('/office-panel', context.accountURL);
+        url.searchParams.set('workspace', context.workspaceId);
+        url.hash = section;
+        return h('iframe', { ref: frame, className: 'dsh-office-account-panel', title: label, src: url.href });
       };
     }
 
@@ -305,6 +323,19 @@ moduleWindow.__ModuleLoader__.load({
         ctx.effect(installStyles, 'hosted-office: client styles');
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
+        ctx.effect(() => {
+          const link = document.querySelector<HTMLAnchorElement>('#dsh-office-footer a');
+          const destination = link?.hash || '#files';
+          const panel = ACCOUNT_PANELS.find(panel => destination === `#${panel.section}`);
+          if (link === null || panel === undefined) return;
+          const openPanel = (event: Event) => {
+            if (!(event instanceof MouseEvent) || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            ctx.layout.selectPanel(panel.id);
+          };
+          link.addEventListener('click', openPanel);
+          return () => link.removeEventListener('click', openPanel);
+        }, 'hosted-office: footer navigation');
 
         ctx.effect(() => {
           let disposed = false;
@@ -321,8 +352,7 @@ moduleWindow.__ModuleLoader__.load({
               });
               if (!response.ok) return;
               const value = await response.json() as Partial<OfficeContext>;
-              const effective = value.theme?.effective;
-              if (typeof value.accountURL !== 'string' || (effective !== 'google' && effective !== 'microsoft' && effective !== 'dsh')) return;
+              if (typeof value.accountURL !== 'string' || typeof value.workspaceId !== 'string' || !isOfficeTheme(value.theme?.effective)) return;
               publishContext(value as OfficeContext);
             } catch (error) {
               if (!(error instanceof DOMException && error.name === 'AbortError')) console.warn('[hosted-office] Could not refresh office context.');
@@ -392,13 +422,8 @@ moduleWindow.__ModuleLoader__.load({
           }, item.component));
         }
 
-        const externalPanels = [
-          { id: 'office-files', section: 'files' as const, label: 'Files' },
-          { id: 'office-connections', section: 'connections' as const, label: 'Connections' },
-          { id: 'office-settings', section: 'settings' as const, label: 'Settings' },
-        ];
-        for (const panel of externalPanels) {
-          ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: panel.id }, ExternalPanel(panel.section, panel.label)));
+        for (const panel of ACCOUNT_PANELS) {
+          ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: panel.id }, AccountPanel(ctx, panel.section, panel.label)));
         }
         } catch (error) {
           console.error('[hosted-office] Client activation failed:', error);

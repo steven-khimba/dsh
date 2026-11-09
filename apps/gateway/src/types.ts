@@ -35,4 +35,4 @@ export interface Grant {
   accessToken: string; refreshToken: string; expiresAt: number; scopes: string[];
   provider: Provider; connectionId: string; generation: number;
 }
-export type AppBindings = { Bindings: Env; Variables: { principal: Principal } };
+export type AppBindings = { Bindings: Env; Variables: { principal: Principal; officePanelAncestor?: string } };

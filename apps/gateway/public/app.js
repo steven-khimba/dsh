@@ -9,6 +9,9 @@ let memberRequestVersion = 0;
 let switchingOrganisation = false;
 let accountLoadVersion = 0;
 let loadingAccount = false;
+const inOfficePanel = location.pathname === '/office-panel' && window.parent !== window;
+const panelWorkspace = inOfficePanel ? new URL(location.href).searchParams.get('workspace') : null;
+if (inOfficePanel) document.documentElement.dataset.officePanel = '';
 const invitation = new URL(location.href).searchParams.get('invite');
 if (invitation) history.replaceState(null, '', '/');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -26,6 +29,14 @@ const fileIcon = filename => ({ docx:'W', xlsx:'X', pptx:'P', pdf:'PDF', txt:'TX
 function applyTheme() { const theme = me?.theme?.effective; if (['google','microsoft','dsh'].includes(theme)) document.documentElement.dataset.officeTheme = theme; else delete document.documentElement.dataset.officeTheme; }
 function renderThemePicker() { const preference = me.theme?.preference ?? 'auto'; const automatic = themeNames[me.theme?.default] ?? 'DSH'; return `<div class="setting-row"><div><label for="theme">Appearance</label><p>Choose the look used here and in your workspace.</p></div><select id="theme"><option value="auto" ${preference === 'auto' ? 'selected' : ''}>Automatic (${automatic})</option><option value="google" ${preference === 'google' ? 'selected' : ''}>Google</option><option value="microsoft" ${preference === 'microsoft' ? 'selected' : ''}>Microsoft</option><option value="dsh" ${preference === 'dsh' ? 'selected' : ''}>DSH</option></select></div>`; }
 function message(text, error = false) { clearTimeout(noticeTimer); notice.textContent = text; notice.hidden = false; notice.className = error ? 'error' : ''; noticeTimer = setTimeout(() => { notice.hidden = true; }, error ? 15000 : 6000); }
+function navigate(url) {
+  if (inOfficePanel) window.top.location.href = new URL(url, location.origin).href;
+  else location.assign(url);
+}
+function notifyWorkspace(type, value) {
+  // The parent verifies the account origin and the iframe source.
+  if (inOfficePanel) window.parent.postMessage({ type, value }, '*');
+}
 async function api(path, { organisationId = me?.organisationId, ...options } = {}) {
   const pathname = path.split('?')[0];
   const scoped = pathname === '/connections' || pathname.startsWith('/connections/')
@@ -35,7 +46,7 @@ async function api(path, { organisationId = me?.organisationId, ...options } = {
   const response = await fetch(path, { credentials: 'same-origin', ...options, headers });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status === 401) location.assign('/');
+    if (response.status === 401 && !inOfficePanel) location.assign('/');
     throw Object.assign(new Error(body.error ?? `The request failed (${response.status}). Try again.`), { code: body.code });
   }
   if (scoped && organisationId && response.headers.get('x-office-organisation') !== organisationId) {
@@ -61,11 +72,11 @@ async function openWorkspace(button, options = {}, organisationId = me?.organisa
   await action(button, async () => {
     message('Opening your workspace…');
     const result = await post('/api/workspace/launch', options, organisationId);
-    location.assign(result.url);
+    navigate(result.url);
   });
 }
 const estate = createEstateAgentsUI({ api, post, action, message, confirmDialog, openWorkspace, esc, size, date, getMe: () => me, getOrganisation: currentOrg, isAdmin });
-function renderNav() { if (!me?.authenticated || !me.organisationId) { primaryNav.hidden = true; primaryNav.innerHTML = ''; return; } primaryNav.hidden = false; primaryNav.innerHTML = [['work','Work'],['files','Files'],['properties','Properties'],['scheduled','Scheduled tasks'],['connections','Connections'],['settings','Settings']].map(([id,label]) => `<a href="#${id}" ${(route() === id || (id === 'properties' && route() === 'agency-brand')) ? 'aria-current="page"' : ''}>${label}</a>`).join(''); }
+function renderNav() { if (inOfficePanel || !me?.authenticated || !me.organisationId) { primaryNav.hidden = true; primaryNav.innerHTML = ''; return; } primaryNav.hidden = false; primaryNav.innerHTML = [['work','Work'],['files','Files'],['properties','Properties'],['scheduled','Scheduled tasks'],['connections','Connections'],['settings','Settings']].map(([id,label]) => `<a href="#${id}" ${(route() === id || (id === 'properties' && route() === 'agency-brand')) ? 'aria-current="page"' : ''}>${label}</a>`).join(''); }
 function runtimeState() { if (workspace?.run) return {label:'Working',className:'working',help:'A task is running in your workspace.'}; if (['starting','scheduling'].includes(workspace?.runtime)) return {label:'Starting',className:'starting',help:'Your workspace is getting ready.'}; return {label:'Idle',className:'idle',help:workspace?.runtime === 'stopped' ? 'It will start when you open it.' : 'Ready for your next task.'}; }
 function statusCard() { const state = runtimeState(); return `<div class="workspace-state"><span class="status ${state.className}">${state.label}</span><span>${state.help}</span>${workspace?.run ? '<button class="text-button" id="stop">Stop task</button>' : ''}</div>`; }
 
@@ -90,8 +101,8 @@ function bind() {
   const organisationId = me.organisationId;
   const boundApi = (path, options) => api(path, { ...options, organisationId });
   const boundPost = (path, data) => post(path, data, organisationId);
-  document.querySelector('#logout').onclick = e => action(e.currentTarget, async () => { const result = await post('/auth/logout'); location.assign(result.url ?? '/'); });
-  document.querySelector('#theme')?.addEventListener('change', async e => { const select = e.currentTarget; const prior = me.theme ?? {preference:'auto',effective:'dsh',default:'dsh'}; const preference = select.value; select.disabled = true; me.theme = {...prior,preference,effective:preference === 'auto' ? prior.default : preference}; applyTheme(); try { const result = await post('/api/preferences/theme',{theme:preference}); me.theme = result.theme; applyTheme(); message('Appearance saved and applied.'); } catch (error) { me.theme = prior; applyTheme(); select.value = prior.preference; message(error.message,true); } finally { select.disabled = false; } });
+  document.querySelector('#logout').onclick = e => action(e.currentTarget, async () => { const result = await post('/auth/logout'); navigate(result.url ?? '/'); });
+  document.querySelector('#theme')?.addEventListener('change', async e => { const select = e.currentTarget; const prior = me.theme ?? {preference:'auto',effective:'dsh',default:'dsh'}; const preference = select.value; select.disabled = true; me.theme = {...prior,preference,effective:preference === 'auto' ? prior.default : preference}; applyTheme(); try { const result = await post('/api/preferences/theme',{theme:preference}); me.theme = result.theme; applyTheme(); notifyWorkspace('dsh-office:theme', me.theme.effective); message('Appearance saved and applied.'); } catch (error) { me.theme = prior; applyTheme(); select.value = prior.preference; message(error.message,true); } finally { select.disabled = false; } });
   document.querySelector('#organisation')?.addEventListener('change', async e => {
     const select = e.currentTarget;
     if (!select.value || switchingOrganisation || activeActions || dialog.open) {
@@ -103,7 +114,8 @@ function bind() {
     memberRequestVersion++;
     try {
       await post('/api/organisation', { organisationId: select.value });
-      await load();
+      if (inOfficePanel) navigate((await post('/api/workspace/launch', {}, select.value)).url);
+      else await load();
     } catch (error) {
       select.value = me.organisationId ?? '';
       message(error.message, true);
@@ -116,15 +128,19 @@ function bind() {
   });
   document.querySelectorAll('[data-open-workspace]').forEach(button => { button.onclick = () => openWorkspace(button,{intent:button.dataset.intent ?? 'new'},organisationId); });
   document.querySelectorAll('[data-session-id]').forEach(button => { button.onclick = () => openWorkspace(button,{sessionId:button.dataset.sessionId},organisationId); });
-  document.querySelectorAll('[data-starter]').forEach(button => { button.onclick = () => openWorkspace(button,{intent:'new',prompt:button.dataset.starter},organisationId); });
-  document.querySelector('#restart-workspace')?.addEventListener('click', e => action(e.currentTarget, async () => { if (!await confirmDialog('<h2>Restart workspace?</h2><p>Any active task will stop. Your saved files and conversations will be kept.</p>','Restart workspace')) return; await boundPost('/api/workspace/stop'); message('Opening your workspace…'); const result = await boundPost('/api/workspace/launch'); location.assign(result.url); }));
+  document.querySelectorAll('[data-starter]').forEach(button => {
+    button.onclick = () => inOfficePanel
+      ? notifyWorkspace('dsh-office:new-task', button.dataset.starter)
+      : openWorkspace(button, { intent: 'new', prompt: button.dataset.starter }, organisationId);
+  });
+  document.querySelector('#restart-workspace')?.addEventListener('click', e => action(e.currentTarget, async () => { if (!await confirmDialog('<h2>Restart workspace?</h2><p>Any active task will stop. Your saved files and conversations will be kept.</p>','Restart workspace')) return; await boundPost('/api/workspace/stop'); message('Opening your workspace…'); const result = await boundPost('/api/workspace/launch'); navigate(result.url); }));
   document.querySelector('#stop')?.addEventListener('click', e => action(e.currentTarget, async () => { await boundPost('/api/workspace/stop'); await load(); message('Task stopped.'); }));
-  document.querySelectorAll('[data-connect]').forEach(button => { button.onclick = () => action(button, async () => { const provider = button.dataset.connect; const org = currentOrg(); const choices = [['mail','Email','Search and read messages and their contents.'],['calendar','Calendar','Read events and availability.'],['files','Files','Search, read and download documents.']]; if (provider === 'microsoft' && ['owner','admin'].includes(org.role)) choices.push(['sharepoint','SharePoint','Read sites and document libraries you can access.']); const accepted = await confirmDialog(`<h2>Connect ${provider === 'google' ? 'Google Workspace' : 'Microsoft 365'}</h2><p>Choose what DSH can read. Nothing will be sent or changed in this account.</p>${choices.map(([value,title,help]) => `<label class="choice"><input type="checkbox" name="capability" value="${value}" ${value === 'files' ? 'checked' : ''}><span><strong>${title}</strong><small>${help}</small></span></label>`).join('')}<p class="small">Existing permissions are retained when adding access. Disconnect first to remove permissions or change account.</p>`,'Continue to sign in'); if (!accepted) return; const capabilities = [...dialog.querySelectorAll('input:checked')].map(i => i.value); if (!capabilities.length) throw new Error('Choose at least one source.'); location.assign((await boundPost(`/connections/${provider}/connect`,{capabilities})).url); }); });
+  document.querySelectorAll('[data-connect]').forEach(button => { button.onclick = () => action(button, async () => { const provider = button.dataset.connect; const org = currentOrg(); const choices = [['mail','Email','Search and read messages and their contents.'],['calendar','Calendar','Read events and availability.'],['files','Files','Search, read and download documents.']]; if (provider === 'microsoft' && ['owner','admin'].includes(org.role)) choices.push(['sharepoint','SharePoint','Read sites and document libraries you can access.']); const accepted = await confirmDialog(`<h2>Connect ${provider === 'google' ? 'Google Workspace' : 'Microsoft 365'}</h2><p>Choose what DSH can read. Nothing will be sent or changed in this account.</p>${choices.map(([value,title,help]) => `<label class="choice"><input type="checkbox" name="capability" value="${value}" ${value === 'files' ? 'checked' : ''}><span><strong>${title}</strong><small>${help}</small></span></label>`).join('')}<p class="small">Existing permissions are retained when adding access. Disconnect first to remove permissions or change account.</p>`,'Continue to sign in'); if (!accepted) return; const capabilities = [...dialog.querySelectorAll('input:checked')].map(i => i.value); if (!capabilities.length) throw new Error('Choose at least one source.'); navigate((await boundPost(`/connections/${provider}/connect`,{capabilities})).url); }); });
   document.querySelectorAll('[data-disconnect]').forEach(button => { button.onclick = () => action(button, async () => { if (!await confirmDialog('<h2>Disconnect this account?</h2><p>DSH will lose access to these sources. Files already saved remain until you delete them.</p>','Disconnect')) return; const result = await boundPost(`/connections/${button.dataset.disconnect}/disconnect`); await load(); message(result.providerRevocation ?? 'Account disconnected.'); }); });
   document.querySelector('#upload')?.addEventListener('change', async e => { const file = e.target.files[0]; if (!file || switchingOrganisation) return; try { if (file.size > 52428800) throw new Error('Choose a file smaller than 50 MB.'); message(`Saving ${file.name}…`); await boundApi('/api/workspace/upload',{method:'POST',headers:{'x-filename':encodeURIComponent(file.name),'content-type':file.type || 'application/octet-stream'},body:file}); await load(); message('File saved.'); } catch (error) { message(error.message,true); } });
   document.querySelectorAll('[data-delete-file]').forEach(button => { button.onclick = () => action(button, async () => { if (!await confirmDialog(`<h2>Delete ${esc(button.dataset.filename)}?</h2><p>This permanently removes the saved file and its earlier versions. Any active task will stop.</p>`,'Delete file')) return; await boundApi(`/api/files/${encodeURIComponent(button.dataset.deleteFile)}`,{method:'DELETE'}); await load(); message('File deleted.'); }); });
   document.querySelectorAll('[data-delete-conversation]').forEach(button => { button.onclick = () => action(button, async () => { if (!await confirmDialog('<h2>Delete this conversation?</h2><p>Its history will be permanently removed. Any active task will stop.</p>','Delete conversation')) return; await boundApi(`/api/conversations/${encodeURIComponent(button.dataset.deleteConversation)}`,{method:'DELETE'}); await load(); message('Conversation deleted.'); }); });
-  document.querySelector('#delete-workspace')?.addEventListener('click', e => action(e.currentTarget, async () => { if (!await confirmDialog('<h2>Delete all saved work?</h2><p>This permanently removes files and conversation history. Any active task will stop. Your account and office connections stay available.</p>','Delete all saved work')) return; await boundApi('/api/workspace',{method:'DELETE'}); location.hash='#work'; await load(); message('Workspace data deleted. A new empty workspace is ready.'); }));
+  document.querySelector('#delete-workspace')?.addEventListener('click', e => action(e.currentTarget, async () => { if (!await confirmDialog('<h2>Delete all saved work?</h2><p>This permanently removes files and conversation history. Any active task will stop. Your account and office connections stay available.</p>','Delete all saved work')) return; await boundApi('/api/workspace',{method:'DELETE'}); if (inOfficePanel) return navigate((await boundPost('/api/workspace/launch')).url); location.hash='#work'; await load(); message('Workspace data deleted. A new empty workspace is ready.'); }));
   document.querySelector('#invite')?.addEventListener('submit', e => { e.preventDefault(); action(e.submitter, async () => { const result = await boundPost('/api/invitations',{email:document.querySelector('#invite-email').value,role:document.querySelector('#invite-role').value}); const target = document.querySelector('#invite-result'); target.className='invite-result'; target.innerHTML = `<strong>Invitation ready</strong><p>Share this link with your colleague. It expires in seven days and only works for the invited email.</p><p><a href="${esc(result.url)}">${esc(result.url)}</a></p>`; }); });
 }
 async function loadMembers() {
@@ -184,7 +200,7 @@ async function load(retryOrganisationChange = true) {
     if (version !== accountLoadVersion) return;
     if (!nextMe.authenticated || invitation) {
       me = nextMe;
-      delete document.documentElement.dataset.officeTheme; primaryNav.hidden=true; account.innerHTML='<span class="status">Private beta</span>'; main.innerHTML=`<div class="intro signed-out"><p class="eyebrow">A PLACE TO GET WORK DONE</p><h1>From scattered sources<br>to finished work.</h1><p>Work with email, calendar and files. Create documents, spreadsheets and presentations in your own private workspace.</p>${me.loginConfigured ? `<div class="actions"><a href="/auth/login${invitation ? `?invite=${encodeURIComponent(invitation)}` : ''}" class="button secondary">Sign in to DSH</a></div><p class="small">${invitation ? 'Sign in with the email address on your invitation.' : 'An invitation from your organisation is required.'}</p>` : '<div class="setup-note"><h3>This workspace is being prepared.</h3><p>Sign-in will be available once account setup is complete.</p></div>'}</div>`; main.setAttribute('aria-busy','false');
+      delete document.documentElement.dataset.officeTheme; primaryNav.hidden=true; account.innerHTML='<span class="status">Private beta</span>'; main.innerHTML=`<div class="intro signed-out"><p class="eyebrow">A PLACE TO GET WORK DONE</p><h1>From scattered sources<br>to finished work.</h1><p>Work with email, calendar and files. Create documents, spreadsheets and presentations in your own private workspace.</p>${me.loginConfigured ? `<div class="actions"><a href="/auth/login${invitation ? `?invite=${encodeURIComponent(invitation)}` : ''}"${inOfficePanel ? ' target="_top"' : ''} class="button secondary">Sign in to DSH</a></div><p class="small">${invitation ? 'Sign in with the email address on your invitation.' : 'An invitation from your organisation is required.'}</p>` : '<div class="setup-note"><h3>This workspace is being prepared.</h3><p>Sign-in will be available once account setup is complete.</p></div>'}</div>`; main.setAttribute('aria-busy','false');
       return;
     }
 
@@ -194,6 +210,11 @@ async function load(retryOrganisationChange = true) {
       api('/connections', { organisationId }),
     ]) : [null, { connections: [] }];
     if (version !== accountLoadVersion) return;
+    if (inOfficePanel && nextWorkspace?.id !== panelWorkspace) {
+      me = null;
+      account.innerHTML = '';
+      throw new Error('This workspace is no longer active. Reopen it from your DSH Office account.');
+    }
     if (me?.organisationId !== organisationId) {
       // An open action or confirmation still belongs to the currently rendered view.
       if (activeActions || dialog.open) return;
@@ -207,7 +228,7 @@ async function load(retryOrganisationChange = true) {
     if (version !== accountLoadVersion) return;
     if (error.code === 'organisation_changed' && retryOrganisationChange) return load(false);
     main.setAttribute('aria-busy', 'false');
-    main.innerHTML = `<div class="intro"><h1>We couldn’t load your workspace.</h1><div class="error-panel">${esc(error.message)}</div><div class="actions"><button id="retry">Try again</button></div></div>`;
+    main.innerHTML = `<div class="intro"><h1>We couldn’t load your workspace.</h1><div class="error-panel">${esc(error.message)}</div><div class="actions"><button id="retry">Try again</button>${inOfficePanel ? '<a class="button secondary" href="/" target="_top">Open DSH Office</a>' : ''}</div></div>`;
     document.querySelector('#retry').onclick = () => load();
   } finally {
     if (version === accountLoadVersion) loadingAccount = false;
@@ -230,7 +251,12 @@ async function refreshAccountOrganisation() {
     checkingOrganisation = false;
   }
 }
-addEventListener('hashchange', () => { if (me?.authenticated) render(); });
+const initialSection = route();
+addEventListener('hashchange', () => {
+  const section = route();
+  if (section !== initialSection && section !== 'agency-brand') notifyWorkspace('dsh-office:section', section);
+  if (me?.authenticated) render();
+});
 addEventListener('focus', () => { void refreshAccountOrganisation(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void refreshAccountOrganisation(); });
 setInterval(() => { void refreshWorkPage(); }, 15000);

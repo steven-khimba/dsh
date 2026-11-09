@@ -35,14 +35,15 @@ app.use('*', async (c, next) => {
   await next();
   c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
   c.header('Cache-Control', 'no-store');
-  c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  const ancestor = c.get('officePanelAncestor') ?? "'none'";
+  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
 });
 app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.1', setupRequired: c.env.SETUP_ONLY === 'true' }));
 app.use('*', async (c, next) => {
   if (c.env.SETUP_ONLY !== 'true') return next();
   if (c.req.path === '/api/me') return c.json({ authenticated: false, loginConfigured: false, setupRequired: true, environment: c.env.ENVIRONMENT });
-  if (/^\/(?:api|auth|connections|workspace)(?:\/|$)/.test(c.req.path)) return c.json({ error: 'Account setup is in progress. Sign-in is not available yet.' }, 503);
+  if (/^\/(?:api|auth|connections|workspace|office-panel)(?:\/|$)/.test(c.req.path)) return c.json({ error: 'Account setup is in progress. Sign-in is not available yet.' }, 503);
   return next();
 });
 app.route('/auth', auth);
@@ -53,6 +54,19 @@ app.get('/api/me', async c => {
   const organisations = await c.env.DB.prepare(`SELECT o.id,o.name,m.role FROM memberships m JOIN organisations o ON o.id=m.organisation_id WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`).bind(p.userId).all();
   return c.json({ authenticated: true, user: { email: p.email, name: p.name }, organisationId: p.organisationId, organisations: organisations.results,
     providers: { google: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET), microsoft: Boolean(c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET) }, modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId) });
+});
+app.get('/office-panel', async c => {
+  const p = await readPrincipal(c.env, getCookie(c, sessionCookie(c.env)));
+  if (!p) throw new HTTPException(401, { message: 'Sign in to continue' });
+  await membership(c.env, p);
+  const workspace = await c.env.DB.prepare('SELECT id FROM workspaces WHERE organisation_id=? AND user_id=? AND deleted_at IS NULL')
+    .bind(p.organisationId, p.userId).first<{ id: string }>();
+  if (!workspace || workspace.id !== c.req.query('workspace') || !/^[a-f0-9]{32}$/.test(workspace.id)) {
+    throw new HTTPException(404, { message: 'Workspace not found' });
+  }
+  // Only the signed-in user's active workspace can frame this account view.
+  c.set('officePanelAncestor', workspaceOrigin(c.env, workspace.id));
+  return c.env.ASSETS.fetch(new Request(`${c.env.APP_ORIGIN}/`));
 });
 app.use('/api/*', authenticated);
 app.use('/api/*', (c, next) => {
@@ -103,8 +117,7 @@ app.post('/api/workspace/launch', async c => {
   const ticket = randomToken();
   await c.env.DB.prepare('INSERT INTO workspace_tickets(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)')
     .bind(await hash(ticket), w.id, p.sessionHash, now() + 60, Object.keys(input).length ? JSON.stringify(input) : null).run();
-  const origin = c.env.ENVIRONMENT === 'local' ? `http://w-${w.id}.localhost:8787` : `https://w-${w.id}.${c.env.WORKSPACE_DOMAIN}`;
-  return c.json({ url: `${origin}/__office/enter?ticket=${ticket}` });
+  return c.json({ url: `${workspaceOrigin(c.env, w.id)}/__office/enter?ticket=${ticket}` });
 });
 app.post('/api/workspace/stop', async c => {
   const w = await privateWorkspace(c.env, c.get('principal')); await c.env.WORKSPACES.getByName(w.id).stopWorkspace(); return c.json({ ok: true });
@@ -182,6 +195,10 @@ app.all('/workspace/*', async c => {
 });
 app.get('*', c => c.env.ASSETS.fetch(c.req.raw));
 
+function workspaceOrigin(env: Env, id: string): string {
+  return env.ENVIRONMENT === 'local' ? `http://w-${id}.localhost:8787` : `https://w-${id}.${env.WORKSPACE_DOMAIN}`;
+}
+
 async function workspaceRequest(request: Request, env: Env, workspaceId: string, local = false): Promise<Response> {
   const url = new URL(request.url); const cookieName = env.ENVIRONMENT === 'local' ? 'office_workspace' : '__Host-office_workspace';
   const cookie = request.headers.get('cookie')?.split(';').map(v => v.trim()).find(v => v.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
@@ -205,7 +222,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId: string,
   if (url.pathname === '/office-context' && request.method === 'GET') {
     const estate = await env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?').bind(allowed.organisation_id).first<{ enabled: number }>();
     const webEnabled = modelConnection(env)?.provider === 'openrouter';
-    return Response.json({ accountURL: env.APP_ORIGIN, theme: await userTheme(env, allowed.user_id), estateAgents: { enabled: estate?.enabled === 1 }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
+    return Response.json({ accountURL: env.APP_ORIGIN, workspaceId, theme: await userTheme(env, allowed.user_id), estateAgents: { enabled: estate?.enabled === 1 }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
   }
   if (url.pathname === '/office-launch-intent') {
     const headers = { 'cache-control': 'private, no-store' };
