@@ -207,6 +207,7 @@ try {
     queuedRequests: 1,
     cancelRequests: 1,
     cancelInterruptedStreams: 1,
+    failedRunEnds: 0,
   });
 
   const lease = await rpc('session/create', { cwd: resolve(dataRoot, 'workspace') });
@@ -221,12 +222,21 @@ try {
   // Let the idle checkpoint finish before checking its lease decision.
   await new Promise(resolvePromise => { setTimeout(resolvePromise, 150); });
   assert.ok((await runLeases()).includes(lease.sessionId), 'An idle owner must retain its lease while a detached job is live');
+  const failRunEnd = await fetch(`${fixtureBase}/fixture/fail-run-end`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: lease.sessionId }),
+    signal: AbortSignal.timeout(5_000),
+  });
+  assert.equal(failRunEnd.ok, true);
   await writeFile(resolve(dataRoot, 'release-background-lease'), '');
-  await waitFor('the detached job to save and release its lease', async () => {
+  await waitFor('the detached job to save and retry lease release', async () => {
     if ((await runLeases()).includes(lease.sessionId)) return false;
     const manifest = await (await fetch(`${fixtureBase}/files`, { signal: AbortSignal.timeout(5_000) })).json();
     return manifest.some(file => file.filename === 'lease-marker.txt');
   });
+  const retryState = await (await fetch(`${fixtureBase}/fixture/recovery-state`, { signal: AbortSignal.timeout(5_000) })).json();
+  assert.equal(retryState.failedRunEnds, 1, 'The first lease release must fail before retry succeeds');
 
   const background = await rpc('session/create', { cwd: resolve(dataRoot, 'workspace') });
   await rpc('session/prompt', {
@@ -271,8 +281,8 @@ try {
     completedToolCalls: 4, sideEffectLines: 4, latestInstruction: messageText(replies.at(-1)),
     staleRetryToolPrevented: true, preRetrySteeringHonoured: true, rateLimitSteeringHonoured: true, queuedFollowupPreserved: true,
     cancellationStopsRetry: true, quiescentStopSaved: true,
-    detachedJobStoppedAndSaved: true, detachedJobHeldLeaseUntilSaved: true,
-    fixture: state,
+    detachedJobStoppedAndSaved: true, detachedJobHeldLeaseUntilSaved: true, transientLeaseReleaseRetried: true,
+    fixture: { ...state, failedRunEnds: retryState.failedRunEnds },
   };
   await writeFile(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
   console.log(JSON.stringify(receipt));

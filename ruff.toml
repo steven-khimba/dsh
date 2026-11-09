@@ -14,7 +14,9 @@ extend-exclude = [
 
 [lint]
 select = [
+  "ASYNC", # Blocking calls and common async errors.
   "B",   # flake8-bugbear
+  "DTZ", # Timezone-aware datetimes.
   "E4",  # pycodestyle imports
   "E711", # pycodestyle comparisons
   "E712",
@@ -28,11 +30,13 @@ select = [
   "E743",
   "E9",  # pycodestyle runtime errors
   "F",   # Pyflakes
+  "G",   # Logging format errors.
   "I",   # isort
-  "PGH004", # Require rule codes on noqa comments.
+  "PLE", # Pylint errors.
   "RUF", # Ruff-specific correctness checks
   "S",   # flake8-bandit
   "SIM", # flake8-simplify
+  "T10", # Debugger calls.
   "UP",  # pyupgrade
 ]
 

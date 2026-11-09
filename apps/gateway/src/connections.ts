@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { authenticated, organisationContext, cookieOptions } from './auth.js';
 import { membership, audit } from './db.js';
 import { hash, now, randomToken, seal, unseal } from './security.js';
-import { providerConfig, requestedScopes } from './providers.js';
+import { hasScope, providerConfig, requestedScopes } from './providers.js';
 import type { AppBindings, ConnectionRecord, Env, Provider } from './types.js';
 
 const connectInput = z.object({ capabilities: z.array(z.enum(['mail', 'calendar', 'files', 'sharepoint'])).min(1).max(4) }).strict();
@@ -26,13 +26,13 @@ connections.post('/:provider/connect', async c => {
   const p = c.get('principal'); await membership(c.env, p);
   if (input.capabilities.includes('sharepoint')) {
     if (provider !== 'microsoft') throw new HTTPException(400, { message: 'SharePoint requires a Microsoft connection' });
-    await membership(c.env, p, ['owner', 'admin']);
   }
   const config = providerConfig(c.env, provider);
   if (!config.clientId || !config.clientSecret) throw new HTTPException(503, { message: 'This connection is not configured yet' });
   const previous = await c.env.DB.prepare('SELECT * FROM connections WHERE organisation_id=? AND user_id=? AND provider=?')
     .bind(p.organisationId, p.userId, provider).first<ConnectionRecord>();
   const scopes = [...new Set([...requestedScopes(c.env, provider, input.capabilities), ...JSON.parse(previous?.status === 'connected' ? previous.scopes : '[]') as string[]])];
+  if (provider === 'microsoft' && hasScope(scopes, 'Sites.Read.All')) await membership(c.env, p, ['owner', 'admin']);
   const state = randomToken(); const verifier = randomToken(); const browser = randomToken();
   const payload: ConnectionState = { provider, verifier, browserHash: await hash(browser), scopes, organisationId: p.organisationId!, userId: p.userId, expectedGeneration: previous?.generation ?? 0 };
   await c.env.DB.prepare('INSERT INTO oauth_states VALUES(?,?,?,?,?)')
@@ -76,6 +76,8 @@ connections.get('/:provider/callback', async c => {
   if (existing && existing.subject !== subject && existing.status !== 'disconnected') throw new HTTPException(409, { message: 'Disconnect the existing account before choosing a different one' });
   const id = existing?.id ?? crypto.randomUUID(); const generation = stored.expectedGeneration + 1;
   const scopes = token.scope?.split(' ') ?? stored.scopes;
+  const requiresAdmin = provider === 'microsoft' && hasScope(scopes, 'Sites.Read.All');
+  if (requiresAdmin) await membership(c.env, p, ['owner', 'admin']);
   const reserved = await c.env.DB.prepare(`INSERT INTO connections(id,organisation_id,user_id,provider,subject,email,scopes,status,generation,created_at,updated_at)
     SELECT ?,?,?,?,?,?,?,?,?,?,?
     WHERE EXISTS(
@@ -83,12 +85,13 @@ connections.get('/:provider/callback', async c => {
       JOIN memberships m ON m.organisation_id=s.organisation_id AND m.user_id=s.user_id
       JOIN organisations o ON o.id=m.organisation_id
       WHERE s.token_hash=? AND s.user_id=? AND s.organisation_id=? AND s.expires_at>? AND m.status='active' AND o.deleted_at IS NULL
+      AND (?=0 OR m.role IN ('owner','admin'))
     )
     ON CONFLICT(organisation_id,user_id,provider)
     DO UPDATE SET subject=excluded.subject,email=excluded.email,scopes=excluded.scopes,status='connecting',generation=excluded.generation,updated_at=excluded.updated_at
     WHERE connections.generation=? RETURNING id`)
     .bind(id, p.organisationId, p.userId, provider, subject, email, JSON.stringify(scopes), 'connecting', generation, now(), now(),
-      p.sessionHash, p.userId, p.organisationId, now(), stored.expectedGeneration).first<{ id: string }>();
+      p.sessionHash, p.userId, p.organisationId, now(), Number(requiresAdmin), stored.expectedGeneration).first<{ id: string }>();
   if (!reserved || reserved.id !== id) throw new HTTPException(409, { message: 'Connection changed while signing in. Start again' });
   let grantSaved = false;
   try {
@@ -100,7 +103,8 @@ connections.get('/:provider/callback', async c => {
         JOIN memberships m ON m.organisation_id=s.organisation_id AND m.user_id=s.user_id
         JOIN organisations o ON o.id=m.organisation_id
         WHERE s.token_hash=? AND s.user_id=? AND s.organisation_id=? AND s.expires_at>? AND m.status='active' AND o.deleted_at IS NULL
-      ) RETURNING id`).bind(now(), id, generation, p.sessionHash, p.userId, p.organisationId, now()).first();
+        AND (?=0 OR m.role IN ('owner','admin'))
+      ) RETURNING id`).bind(now(), id, generation, p.sessionHash, p.userId, p.organisationId, now(), Number(requiresAdmin)).first();
     if (!connected) throw new Error('Connection changed');
   } catch {
     if (grantSaved) {
@@ -120,7 +124,7 @@ connections.get('/:provider/callback', async c => {
   }
   try { await audit(c.env, 'connection.connected', workspaceRestartPending ? 'workspace_restart_pending' : 'success', p, id); }
   catch (error) { console.error(JSON.stringify({ event: 'connection_audit_failed', provider, category: error instanceof Error ? error.name : 'Unknown' })); }
-  return c.redirect(`${c.env.APP_ORIGIN}/?connected=${provider}${workspaceRestartPending ? '&workspaceRestart=pending' : ''}`);
+  return c.redirect(`${c.env.APP_ORIGIN}${c.env.WORKSPACE_ROUTING === 'shared' ? '/account' : '/'}?connected=${provider}${workspaceRestartPending ? '&workspaceRestart=pending' : ''}`);
 });
 connections.post('/:provider/disconnect', async c => {
   const provider = z.enum(['google', 'microsoft']).parse(c.req.param('provider'));

@@ -1,0 +1,116 @@
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it, vi } from 'vitest';
+
+const source = readFileSync(new URL('../apps/gateway/public/app.js', import.meta.url), 'utf8')
+  .replace(/^import .*\n/, '');
+
+async function accountPage(path = '/account', overrides: Record<string, unknown> = {}, failLaunch = false) {
+  const me = {
+    authenticated: true, loginConfigured: true, modelConfigured: true,
+    user: { email: 'member@example.com' }, organisationId: 'org-a',
+    organisations: [{ id: 'org-a', name: 'Example', role: 'member' }], providers: {},
+    ...overrides,
+  };
+  const elements = new Map<string, any>();
+  function element(selector: string): any {
+    if (!elements.has(selector)) elements.set(selector, {
+      innerHTML: '', dataset: {}, open: false, listeners: {},
+      setAttribute: vi.fn(),
+      addEventListener(event: string, callback: unknown) { this.listeners[event] = callback; },
+    });
+    return elements.get(selector);
+  }
+  const location = Object.assign(new URL(path, 'https://office.example.com'), { replace: vi.fn(), assign: vi.fn() });
+  const poll = vi.fn<(callback: () => void, interval: number) => void>();
+  const fetch = vi.fn(async (path: string, options: RequestInit = {}) => {
+    if (path === '/api/me') return Response.json(me);
+    if (path === '/api/organisation') {
+      me.organisationId = JSON.parse(options.body as string).organisationId;
+      return Response.json({ ok: true });
+    }
+    const headers = { 'x-office-organisation': me.organisationId ?? '' };
+    if (path === '/api/workspace/launch') return failLaunch
+      ? Response.json({ error: 'Workspace is temporarily unavailable' }, { status: 503, headers })
+      : Response.json({ url: 'https://agency.example.com/__office/enter?ticket=private' }, { headers });
+    if (path === '/api/workspace') return Response.json({ conversations: [], artifacts: [] }, { headers });
+    if (path === '/connections') return Response.json({ connections: [] }, { headers });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  await runInNewContext(`(async () => { ${source}\n })()`, {
+    URL, Headers, location, fetch,
+    history: { replaceState: (_state: unknown, _title: string, url: string) => { location.href = new URL(url, location.href).href; } },
+    document: { querySelector: element, querySelectorAll: () => [], documentElement: element('html'), addEventListener: vi.fn(), visibilityState: 'visible' },
+    addEventListener: vi.fn(), setInterval: poll, setTimeout: vi.fn(), clearTimeout: vi.fn(),
+    createEstateAgentsUI: () => ({ reset: vi.fn(), bind: vi.fn(), page: () => '' }),
+  });
+  return { fetch, location, element, poll: () => poll.mock.calls[0]![0]() };
+}
+
+describe('default account entry', () => {
+  it('opens the private workspace without loading the dashboard or creating a new task', async () => {
+    const { fetch, location } = await accountPage();
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace/launch']);
+    const launch = fetch.mock.calls[1]![1]!;
+    expect(launch.method).toBe('POST');
+    expect(launch.body).toBe('{}');
+    expect(new Headers(launch.headers).get('x-office-organisation')).toBe('org-a');
+    expect(location.replace).toHaveBeenCalledWith('https://agency.example.com/__office/enter?ticket=private');
+  });
+
+  it.each(['/account#settings', '/account#files', '/account#work', '/account#properties', '/account?connected=google', '/account?workspaceRestart=pending'])(
+    'keeps intentional account visits accessible at %s', async path => {
+      const { fetch, location } = await accountPage(path);
+      expect(fetch.mock.calls.some(([path]) => path === '/api/workspace/launch')).toBe(false);
+      expect(location.replace).not.toHaveBeenCalled();
+    },
+  );
+
+  it('waits for organisation selection and then opens the selected workspace', async () => {
+    const { fetch, location, element } = await accountPage('/account', { organisationId: null });
+    expect(element('#main').innerHTML).toContain('Choose a workspace');
+    expect(location.replace).not.toHaveBeenCalled();
+    const select = element('#organisation');
+    select.value = 'org-a';
+    await select.listeners.change({ currentTarget: select });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/organisation', '/api/me', '/api/workspace/launch']);
+    expect(location.replace).toHaveBeenCalledOnce();
+  });
+
+  it.each([{ authenticated: false }, { modelConfigured: false }])('does not launch when entry is unavailable: %j', async overrides => {
+    const { fetch, location } = await accountPage('/account', overrides);
+    expect(fetch.mock.calls.some(([path]) => path === '/api/workspace/launch')).toBe(false);
+    expect(location.replace).not.toHaveBeenCalled();
+  });
+
+  it('preserves invitation sign-in even when the visitor is already authenticated', async () => {
+    const { fetch, element, location } = await accountPage('/account?invite=private-invite');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(element('#main').innerHTML).toContain('/auth/login?invite=private-invite');
+    expect(location.pathname).toBe('/account');
+    expect(location.search).toBe('');
+  });
+
+  it.each(['files', 'settings'])('carries the %s destination into sign-in', async destination => {
+    const { element } = await accountPage(`/account#${destination}`, { authenticated: false });
+    expect(element('#main').innerHTML).toContain(`href="/auth/login?returnTo=${destination}"`);
+  });
+
+  it('polls when the Work dashboard is rendered', async () => {
+    const { fetch, poll } = await accountPage('/account#work');
+    poll();
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace', '/connections', '/api/workspace']);
+  });
+
+  it('offers retry and account settings after startup fails without a redirect loop', async () => {
+    const { fetch, location, element, poll } = await accountPage('/account', {}, true);
+    poll();
+    expect(element('#main').innerHTML).toContain('Workspace is temporarily unavailable');
+    expect(element('#main').innerHTML).toContain('href="/account#settings"');
+    expect(location.replace).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await element('#retry').onclick();
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+});

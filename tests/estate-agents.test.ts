@@ -693,4 +693,67 @@ describe('estate agency workspace',()=>{
     expect((await app.fetch(accountRequest(social.previewUrl),env)).status).toBe(200);expect((await app.fetch(accountRequest(social.downloadUrl),env)).status).toBe(404);expect((await app.fetch(accountRequest(social.previewUrl,'GET',undefined,'bob'),env)).status).toBe(404);
     expect((await app.fetch(accountRequest('/api/estate-agents/campaigns/c1/download/original'),env)).status).toBe(404);
   });
+
+  it('searches literal LIKE metacharacters and escape characters',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),insert=db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES(?,'org-a','sale',?,'alice',?,'alice',?)");
+    insert.run('percent','100% Main Street',ts,ts);insert.run('underscore','A_B Road',ts,ts);insert.run('slash','12\\34 Lane',ts,ts);insert.run('other','100A Main Street',ts,ts);
+    const search=async(value:string)=>(await (await app.fetch(accountRequest(`/api/estate-agents/properties?q=${encodeURIComponent(value)}`),env)).json() as any).properties.map((property:any)=>property.id);
+    await expect(search('100%')).resolves.toEqual(['percent']);
+    await expect(search('A_B')).resolves.toEqual(['underscore']);
+    await expect(search('12\\34')).resolves.toEqual(['slash']);
+  });
+
+  it('paginates campaign versions and keeps direct detail available for old campaigns',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now();
+    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Version history','alice',?,'alice',?)").run(ts,ts);
+    db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
+    const campaign=db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES(?,'org-a','p1','b1',?,1,'ready','alice',?,'alice',?)"),file=db.raw.prepare("INSERT INTO estate_campaign_files VALUES(?,'org-a',?,'preview',?,'image/png',?,3,'digest',?)");
+    for(let version=1;version<=23;version++){campaign.run(`c${version}`,version,ts+version,ts+version);file.run(`f${version}`,`c${version}`,`preview-${version}.png`,`key-${version}`,ts+version);}
+    const first=await (await app.fetch(accountRequest('/api/estate-agents/properties/p1'),env)).json() as any;
+    expect(first.campaigns).toHaveLength(20);expect(first.campaigns[0].version).toBe(23);expect(first.campaigns.at(-1).version).toBe(4);expect(first.campaigns.every((item:any)=>item.files.length===1)).toBe(true);expect(first.campaignPage).toEqual({limit:20,hasMore:true,nextCursor:4});
+    const second=await (await app.fetch(accountRequest('/api/estate-agents/properties/p1?campaignLimit=5&campaignBeforeVersion=4'),env)).json() as any;
+    expect(second.campaigns.map((item:any)=>item.version)).toEqual([3,2,1]);expect(second.campaignPage).toEqual({limit:5,hasMore:false,nextCursor:null});
+    const old=await (await app.fetch(accountRequest('/api/estate-agents/campaigns/c1'),env)).json() as any;
+    expect(old.campaign).toMatchObject({id:'c1',version:1,files:[{id:'f1'}]});
+  });
+
+  it('bounds automatic assistant sources before accepting the question and reports omissions',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),mib=1024*1024,enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
+    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Assistant budget','alice',?,'alice',?)").run(ts,ts);
+    const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','p1','particulars',?,'application/pdf',?,?, 'digest','alice',?)");
+    insert.run('newest','newest.pdf','newest-key',12*mib,ts+2);insert.run('middle','middle.pdf','middle-key',12*mib,ts+1);insert.run('oldest','oldest.pdf','oldest-key',5*mib,ts);
+    const response=await app.fetch(accountRequest('/api/estate-agents/properties/p1/assistant','POST',{message:'Summarise the available documents',idempotencyKey:'assistant-budgeted'}),env),body=await response.json() as any;
+    expect(response.status).toBe(202);expect(body.sourceSelection).toEqual({selectedCount:2,selectedBytes:17*mib,omittedCount:1,omittedBytes:12*mib,omittedFilenames:['middle.pdf']});
+    const snapshot=JSON.parse((db.raw.prepare("SELECT snapshot_json FROM estate_jobs WHERE type='property_assistant'").get() as any).snapshot_json);expect(snapshot.assetIds).toEqual(['newest','oldest']);expect(snapshot.sourceSelection).toEqual(body.sourceSelection);expect(enqueue).toHaveBeenCalledOnce();
+  });
+
+  it('rejects an explicitly oversized assistant selection before persisting the question',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),mib=1024*1024,a=crypto.randomUUID(),b=crypto.randomUUID();
+    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Assistant budget','alice',?,'alice',?)").run(ts,ts);
+    const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','p1','particulars',?,'application/pdf',?,?, 'digest','alice',?)");insert.run(a,'a.pdf','a-key',11*mib,ts);insert.run(b,'b.pdf','b-key',11*mib,ts);
+    const response=await app.fetch(accountRequest('/api/estate-agents/properties/p1/assistant','POST',{message:'Read both',assetIds:[a,b],idempotencyKey:'assistant-too-large'}),env);
+    expect(response.status).toBe(413);expect(db.raw.prepare('SELECT COUNT(*) count FROM estate_property_messages').get()).toEqual({count:0});expect(db.raw.prepare('SELECT COUNT(*) count FROM estate_jobs').get()).toEqual({count:0});
+  });
+
+  it('allocates distinct campaign and brand versions inside concurrent transactions',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),source=crypto.randomUUID(),enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
+    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Concurrent versions','confirmed','alice',?,'alice',?)").run(ts,ts);
+    db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('active','org-a',1,'active','alice',?)").run(ts);
+    const campaigns=await Promise.all(['campaign-version-a','campaign-version-b'].map(idempotencyKey=>Promise.resolve(app.fetch(accountRequest('/api/estate-agents/properties/p1/campaigns','POST',{revision:1,idempotencyKey}),env))));
+    expect(campaigns.map(response=>response.status)).toEqual([202,202]);expect(db.raw.prepare("SELECT version FROM estate_campaigns WHERE property_id='p1' ORDER BY version").all()).toEqual([{version:1},{version:2}]);
+    db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('sources','org-a',2,'draft','alice',?)").run(ts);
+    db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','sources','logo','logo.png','image/png','logo-key',3,'digest','alice',?)").run(source,ts);
+    const brands=await Promise.all(['brand-version-a','brand-version-b'].map(idempotencyKey=>Promise.resolve(app.fetch(accountRequest('/api/estate-agents/brand/analyse','POST',{assetIds:[source],idempotencyKey}),env))));
+    expect(brands.map(response=>response.status)).toEqual([202,202]);expect(db.raw.prepare("SELECT version FROM estate_brand_versions WHERE id NOT IN ('active','sources') ORDER BY version").all()).toEqual([{version:3},{version:4}]);expect(enqueue).toHaveBeenCalledTimes(4);
+  });
+
+  it('rejects invalid campaign photograph layout before queuing a render',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),photo=crypto.randomUUID(),unknown=crypto.randomUUID(),enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
+    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Photo validation','confirmed','alice',?,'alice',?)").run(ts,ts);db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','p1','photo','photo.jpg','image/jpeg','photo-key',3,'digest','alice',?)").run(photo,ts);db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,asset_ids,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'draft',?,'alice',?,'alice',?)").run(JSON.stringify([photo]),ts,ts);
+    const path='/api/estate-agents/campaigns/c1',base={revision:1,assetIds:[photo]};
+    expect((await app.fetch(accountRequest(path,'PATCH',{...base,photoOrder:[photo,photo],idempotencyKey:'duplicate-photo-order'}),env)).status).toBe(400);
+    expect((await app.fetch(accountRequest(path,'PATCH',{...base,crops:{[photo]:{x:.8,width:.5}},idempotencyKey:'invalid-photo-crop'}),env)).status).toBe(400);
+    expect((await app.fetch(accountRequest(path,'PATCH',{...base,crops:{[unknown]:'centre'},idempotencyKey:'unknown-photo-crop'}),env)).status).toBe(400);
+    expect(db.raw.prepare("SELECT COUNT(*) count FROM estate_jobs").get()).toEqual({count:0});expect(enqueue).not.toHaveBeenCalled();
+  });
 });

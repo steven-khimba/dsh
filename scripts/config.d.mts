@@ -4,6 +4,7 @@ export interface DeploymentSettings {
   environment: 'staging' | 'production';
   setupOnly: boolean;
   workspaceRoutingEnabled: boolean;
+  workspaceRouting?: 'subdomain' | 'shared';
   preserveRemoteSecrets: boolean;
   modelProvider: 'deepseek' | 'openrouter';
   deepseekModel: string;
@@ -20,7 +21,7 @@ export function configuration(environment?: string): Promise<{
   path: string;
 }>;
 export function command(args: string[], options?: Record<string, unknown>): unknown;
-export function workerRoutes(originHostname: string, settings: Pick<DeploymentSettings, 'setupOnly' | 'workspaceRoutingEnabled'> & { workspaceDomain: string; zoneName: string }): Array<Record<string, unknown>>;
+export function workerRoutes(originHostname: string, settings: Pick<DeploymentSettings, 'setupOnly' | 'workspaceRoutingEnabled' | 'workspaceRouting'> & { workspaceDomain: string; zoneName: string }): Array<Record<string, unknown>>;
 export function requiredSecretNames(settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleClientId' | 'microsoftClientId'>): string[];
 export function parseRemoteSecretNames(output: string): Set<string>;
 export function remoteSecretNames(path: string): Set<string>;

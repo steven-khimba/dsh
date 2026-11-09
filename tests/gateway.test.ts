@@ -4,6 +4,12 @@ import { WorkspaceSaveIncompleteError } from '../apps/gateway/src/workspace.js';
 import { environment, accountRequest } from './helpers.js';
 import { hash } from '../apps/gateway/src/security.js';
 describe('gateway authorisation', () => {
+  it('preserves query parameters when upgrading a request to HTTPS', async () => {
+    const { env } = await environment();
+    const response = await app.fetch(new Request('http://office.example.com/auth/callback?code=provider-code&state=opaque-state'), env);
+    expect(response.status).toBe(308);
+    expect(response.headers.get('location')).toBe('https://office.example.com/auth/callback?code=provider-code&state=opaque-state');
+  });
   it('keeps setup-only publication closed even when credentials and a valid session exist', async () => {
     const { env, stub } = await environment(); env.SETUP_ONLY = 'true';
     expect(await (await app.fetch(accountRequest('/api/me'),env)).json()).toMatchObject({ authenticated:false, loginConfigured:false, setupRequired:true });
@@ -16,6 +22,65 @@ describe('gateway authorisation', () => {
   it('serves a configured-off sign-in state without exposing secrets', async () => {
     const { env } = await environment(); env.AUTH0_CLIENT_SECRET=''; const response = await app.fetch(new Request(`${env.APP_ORIGIN}/api/me`),env);
     expect(await response.json()).toMatchObject({ authenticated:false, loginConfigured:false }); expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+  });
+  it('keeps shared-host account routes separate while opening the private workspace at root', async () => {
+    const { env, db, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+
+    const signedOut = await app.fetch(new Request(`${env.APP_ORIGIN}/`), env);
+    expect(signedOut.status).toBe(303);
+    expect(signedOut.headers.get('location')).toBe(`${env.APP_ORIGIN}/account`);
+    expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/account`), env)).text()).toBe('account ui');
+    expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/app.js`), env)).text()).toBe('account ui');
+
+    const entry = await app.fetch(accountRequest('/'), env);
+    expect(entry.status).toBe(303);
+    expect(entry.headers.get('location')).toBe('/');
+    expect(entry.headers.get('set-cookie')).toContain('__Host-office_workspace=');
+    expect(stub.initialise).toHaveBeenCalledOnce();
+    expect(stub.launch).toHaveBeenCalledOnce();
+
+    const workspaceCookie = entry.headers.get('set-cookie')!.split(';')[0]!;
+    const workspacePage = new Request(`${env.APP_ORIGIN}/`, { headers: {
+      cookie: `__Host-office_session=alice; ${workspaceCookie}`,
+      origin: env.APP_ORIGIN,
+    } });
+    expect(await (await app.fetch(workspacePage, env)).text()).toBe('native ui');
+    const forwarded = stub.fetch.mock.calls.at(-1)![0] as Request;
+    expect(forwarded.url).toBe(`${env.APP_ORIGIN}/`);
+    expect(forwarded.headers.get('cookie')).toBeNull();
+
+    const sharedCookies = `__Host-office_session=alice; ${workspaceCookie}`;
+    const context = await app.fetch(new Request(`${env.APP_ORIGIN}/office-context`, { headers: { cookie: sharedCookies } }), env);
+    expect(await context.json()).toMatchObject({ accountURL: `${env.APP_ORIGIN}/account`, workspaceId: expect.any(String) });
+    const guard = await app.fetch(new Request(`${env.APP_ORIGIN}/office-storage-guard.js`, { headers: { cookie: sharedCookies } }), env);
+    expect(guard.headers.get('content-type')).toContain('text/javascript');
+    expect(await guard.text()).toContain("startsWith('dsh.')");
+
+    const mismatchedLogin = await app.fetch(new Request(`${env.APP_ORIGIN}/`, { headers: {
+      cookie: `__Host-office_session=bob; ${workspaceCookie}`,
+      origin: env.APP_ORIGIN,
+    } }), env);
+    expect(mismatchedLogin.status).toBe(303);
+    expect(mismatchedLogin.headers.get('set-cookie')).toContain('__Host-office_workspace=');
+    expect(db.raw.prepare('SELECT user_id FROM workspaces ORDER BY user_id').all()).toEqual([{ user_id: 'alice' }, { user_id: 'bob' }]);
+  });
+  it('consumes shared-host launch tickets without exposing a workspace identifier in the hostname', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+
+    const launch = await app.fetch(accountRequest('/api/workspace/launch', 'POST', { intent: 'new' }), env);
+    const { url } = await launch.json() as { url: string };
+    expect(new URL(url).origin).toBe(env.APP_ORIGIN);
+    expect(new URL(url).pathname).toBe('/__office/enter');
+
+    expect((await app.fetch(new Request(url, { headers: { cookie: '__Host-office_session=bob' } }), env)).status).toBe(401);
+    const entered = await app.fetch(new Request(url, { headers: { cookie: '__Host-office_session=alice' } }), env);
+    expect(entered.status).toBe(303);
+    const workspaceCookie = entered.headers.get('set-cookie')!.split(';')[0]!;
+    const runtimeAPI = new Request(`${env.APP_ORIGIN}/api/remote.mux`, { headers: { cookie: `__Host-office_session=alice; ${workspaceCookie}` } });
+    expect((await app.fetch(runtimeAPI, env)).status).toBe(200);
+    expect(stub.fetch).toHaveBeenCalled();
   });
   it('refuses unauthenticated file and workspace access', async () => {
     const { env, stub } = await environment(); expect((await app.fetch(new Request(`${env.APP_ORIGIN}/api/files/secret`),env)).status).toBe(401); expect(stub.artifact).not.toHaveBeenCalled();

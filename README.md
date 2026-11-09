@@ -9,6 +9,7 @@ The repository targets fresh installations. See [the operations guide](docs/OPER
 - Pinned DeepSeek Harness `0.2.2-rc.1`, native web UI and a curated office preset.
 - Word, Excel and PowerPoint skills; PDF workflow; bundled Python libraries; LibreOffice conversion, recalculation and page rendering.
 - Auth0 OpenID Connect login with PKCE, verified signed ID tokens, opaque HTTP-only sessions, invitation-only membership and local organisation roles.
+- Sign-in opens the user's existing private workspace automatically (after organisation selection when needed). Explicit account links such as `/#settings` and `/#files` remain available, including the workspace's Account & downloads footer. Startup failures offer retry and account settings.
 - Separate read-only Google Workspace and Microsoft Graph connectors, exposed to the model as MCP tools. Office account consent is separate from app login.
 - Selectable direct DeepSeek or OpenRouter model proxy; upstream API keys remain in the Worker.
 - OpenRouter-hosted web search and page fetch, bounded per model request and requiring no separate search or fetch credentials. The workspace Container remains network locked.
@@ -50,9 +51,9 @@ Node 24.9+ is required. The project pins a local Node 24.13 binary; the runner s
 
 Run `npm run db:local` once per fresh local D1 database.
 
-`npm run lint` runs ESLint and the pinned Ruff version. Lint failures block `npm run check`, CI and deployment. ESLint also fails on warnings. TypeScript checks include unhandled promises, async callbacks in synchronous APIs and explicit `any` in production. JavaScript uses browser or Node globals according to where it runs. Ruff checks Python imports, common bugs and security issues against the runtime's Python 3.11 target.
+`npm run lint` runs ESLint and the pinned Ruff version. Lint failures block `npm run check`, CI and deployment. ESLint also fails on warnings. TypeScript checks include unhandled promises, async callbacks in synchronous APIs, incomplete switches, deprecated APIs and explicit `any` in production. JavaScript uses browser or Node globals according to where it runs. Ruff checks Python imports, common bugs, security issues, async code and timezone handling against the runtime's Python 3.11 target.
 
-Keep lint exceptions on the affected line, name the rule and explain why the code needs it. ESLint rejects broad or unused suppressions. The test fixture exception for explicit `any` applies only to test files.
+ESLint rejects inline configuration and the Ruff check ignores source-level suppressions. Keep any necessary exceptions in the relevant root lint configuration, scoped to the affected files and rules, with a reason. The explicit `any` exception is limited to test files.
 
 `npm run smoke` starts the **native Harness UI against a synthetic local persistence/MCP/model fixture**, at `http://localhost:8080`. It uses only `.data/smoke` and does not call provider APIs. This is useful for integration debugging; it bypasses the account gateway and must remain bound to loopback. Stop it with Ctrl-C.
 

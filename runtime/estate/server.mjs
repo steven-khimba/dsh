@@ -393,7 +393,8 @@ async function answerProperty(input,work,material,signal){
   const extracted=JSON.parse(await readFile(resolve(dir,'extraction.json'),'utf8'));
   await prepareRenderableAssets(material,extracted,work);
   const bounded=sourceDocuments(extracted,100000,50),sourceExcerpts=bounded.sources;
-  const prompt=modelPrompt({question,previousConversation,confirmedFacts:facts,sourceExcerpts,sourceTruncation:bounded.disclosure,sourceEvidence:bounded.evidenceDisclosure,output:{answer:'string'}},'Property assistant');
+  const sourceSelection=input.payload.sourceSelection??{};
+  const prompt=modelPrompt({question,previousConversation,confirmedFacts:facts,sourceExcerpts,sourceSelection,sourceTruncation:bounded.disclosure,sourceEvidence:bounded.evidenceDisclosure,output:{answer:'string'}},'Property assistant');
   const parsed=validateModelJson(
     assistantAnswerSchema,
     await callModel(
@@ -410,7 +411,9 @@ async function answerProperty(input,work,material,signal){
   const evidenceNote=bounded.evidenceDisclosure.message
     ? '\n\nSome selected sources had no machine-readable text, so their contents could not be used as evidence.'
     : '';
-  const note=sourceNote+evidenceNote;
+  const omittedCount=Number(sourceSelection.omittedCount)||0,omittedBytes=Number(sourceSelection.omittedBytes)||0,omittedNames=Array.isArray(sourceSelection.omittedFilenames)?sourceSelection.omittedFilenames.map(String).filter(Boolean).slice(0,20):[];
+  const selectionNote=omittedCount>0?`\n\n${omittedCount} source document${omittedCount===1?' was':'s were'} omitted to stay within the assistant processing limit (${omittedBytes} bytes omitted)${omittedNames.length?`: ${omittedNames.join(', ')}`:''}.`:'';
+  const note=sourceNote+evidenceNote+selectionNote;
   return{result:{answer:parsed.answer.slice(0,50000-note.length)+note},outputDir:null};
 }
 

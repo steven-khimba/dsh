@@ -12,7 +12,8 @@ export const cookieOptions = (env: Env) => ({ httpOnly: true, secure: env.ENVIRO
 export const sessionCookie = (env: Env) => env.ENVIRONMENT === 'local' ? 'office_session' : '__Host-office_session';
 const flowCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__Host-'}office_login_auth0`;
 const invitationToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-interface LoginState { provider: 'auth0'; verifier: string; nonce: string; browserHash: string; inviteHash: string | null; }
+const accountPage = z.enum(['work', 'files', 'scheduled', 'connections', 'settings', 'properties', 'agency-brand']);
+interface LoginState { provider: 'auth0'; verifier: string; nonce: string; browserHash: string; inviteHash: string | null; returnTo?: z.infer<typeof accountPage>; }
 export async function readPrincipal(env: Env, token: string | undefined): Promise<Principal | null> {
   if (!token) return null;
   const sessionHash = await hash(token);
@@ -86,7 +87,8 @@ auth.get('/login', async c => {
   if (!loginConfigured(c.env)) throw new HTTPException(503, { message: 'Sign-in is not configured yet.' });
   const invite = c.req.query('invite'); const config = loginConfig(c.env);
   const state = randomToken(); const verifier = randomToken(); const nonce = randomToken(); const browser = randomToken();
-  const payload: LoginState = { provider, verifier, nonce, browserHash: await hash(browser), inviteHash: invite ? await hash(invitationToken.parse(invite)) : null };
+  const returnTo = accountPage.safeParse(c.req.query('returnTo')).data;
+  const payload: LoginState = { provider, verifier, nonce, browserHash: await hash(browser), inviteHash: invite ? await hash(invitationToken.parse(invite)) : null, returnTo };
   await c.env.DB.prepare('INSERT INTO oauth_states VALUES(?,?,?,?,?)')
     .bind(await hash(state), `login:${provider}`, null, await seal(payload, `login:${provider}`, c.env.TOKEN_ENCRYPTION_KEYS), now() + 600).run();
   setCookie(c, flowCookie(c.env), browser, { ...cookieOptions(c.env), maxAge: 600 });
@@ -132,7 +134,9 @@ auth.get('/callback', async c => {
     if (!saved) throw new HTTPException(403, { message: 'Organisation access has been removed.' });
     await audit(c.env, 'login', 'success', { userId, organisationId });
     setCookie(c, sessionCookie(c.env), session, { ...cookieOptions(c.env), maxAge: 8 * 3600 });
-    return c.redirect(c.env.APP_ORIGIN);
+    const returnTo = accountPage.safeParse(stored.returnTo).data;
+    const accountURL = `${c.env.APP_ORIGIN}${c.env.WORKSPACE_ROUTING === 'shared' ? '/account' : '/'}`;
+    return c.redirect(returnTo ? `${accountURL}#${returnTo}` : c.env.APP_ORIGIN);
   } catch (error) {
     // Stage metadata makes production failures diagnosable without logging codes,
     // identity claims, encrypted state, secrets or provider response bodies.

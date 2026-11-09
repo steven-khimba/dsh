@@ -12,6 +12,13 @@ async function fixture(provider = 'google', scopes = ['https://www.googleapis.co
   const f = await environment(); f.db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('connection-a','org-a','alice',provider,'subject','office@example.com',JSON.stringify(scopes),'connected',1,now(),now()); return f;
 }
 describe('curated read-only office tools', () => {
+  it('returns a JSON-RPC parse error for malformed JSON', async () => {
+    const {env}=await environment();
+    const request=new Request('http://office.internal/mcp/google',{method:'POST',body:'{"jsonrpc":'});
+    const response=await handleMcp(request,env,workspace,'google',undefined,authorised);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Parse error'}});
+  });
   it('requests read permissions only for both providers', async () => {
     const {env} = await environment(); for(const provider of ['google','microsoft'] as const) { const scopes = requestedScopes(env,provider,['mail','calendar','files','sharepoint']); expect(scopes.join(' ')).not.toMatch(/ReadWrite|\.Send|compose|modify|\.write/); }
   });
@@ -31,6 +38,25 @@ describe('curated read-only office tools', () => {
     const {env}=await fixture(); const fetch=vi.fn(); vi.stubGlobal('fetch',fetch); const response=await handleMcp(call('tools/call',{name:'send_mail',arguments:{}}),env,workspace,'google',undefined,authorised); expect((await response.json() as any).result.isError).toBe(true); expect(fetch).not.toHaveBeenCalled();
   });
   it('isolates tools from another tenant grant', async () => { const {env}=await fixture(); const response=await handleMcp(call('tools/list'),env,{...workspace,organisation_id:'org-b'},'google',undefined,authorised); expect((await response.json() as any).result.tools).toEqual([]); });
+  it('requires a current administrator role for SharePoint tools', async () => {
+    const {env,db}=await fixture('microsoft',['Sites.Read.All']);
+    const admin=await handleMcp(call('tools/list'),env,workspace,'microsoft',undefined,authorised);
+    expect((await admin.json() as any).result.tools.map((tool:any)=>tool.name)).toContain('search_sites');
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    const member=await handleMcp(call('tools/list'),env,workspace,'microsoft',undefined,authorised);
+    expect((await member.json() as any).result.tools.map((tool:any)=>tool.name)).not.toContain('search_sites');
+  });
+  it('does not return SharePoint data when the administrator is downgraded during provider I/O', async () => {
+    const {env,db}=await fixture('microsoft',['Sites.Read.All']);
+    vi.stubGlobal('fetch',vi.fn(async()=>{
+      db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+      return Response.json({secret:'site data'});
+    }));
+    const response=await handleMcp(call('tools/call',{name:'search_sites',arguments:{query:'sales'}}),env,workspace,'microsoft',undefined,authorised);
+    const body=await response.text();
+    expect(body).toContain('requires an organisation administrator');
+    expect(body).not.toContain('site data');
+  });
   it('does not return data fetched during disconnect', async () => {
     const {env,db}=await fixture(); vi.stubGlobal('fetch',vi.fn(async()=>{db.raw.exec("UPDATE connections SET status='disconnected',generation=2");return Response.json({secret:'message'});}));
     const response=await handleMcp(call('tools/call',{name:'read_mail',arguments:{id:'message'}}),env,workspace,'google',undefined,authorised); const body=await response.text(); expect(body).toContain('disconnected'); expect(body).not.toContain('secret');

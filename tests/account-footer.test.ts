@@ -10,9 +10,14 @@ describe('hosted account footer', () => {
     expect(rendered).toContain('body>#root');
     expect(rendered).toContain('height:calc(100% - 36px)');
     expect(rendered).toContain('<footer id="dsh-office-footer">');
-    expect(rendered).toContain('href="https://dsh.khimba.ai/account"');
+    expect(rendered).toContain('href="https://dsh.khimba.ai/account#files"');
     expect(rendered).not.toContain('position:fixed');
     expect(rendered).not.toContain('z-index:1000');
+  });
+
+  it('preserves an explicit account destination', () => {
+    expect(renderAccountFooter(INDEX, 'https://dsh.khimba.ai/account#settings'))
+      .toContain('href="https://dsh.khimba.ai/account#settings"');
   });
 
   it('does not inject a second footer when an index is rendered twice', () => {

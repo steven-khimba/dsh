@@ -3,7 +3,7 @@ import { z } from 'zod';
 export interface SqlExecutor { exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[] }; }
 export interface SqlDatabase { sql: SqlExecutor; transactionSync<T>(callback: () => T): T; }
 const identifier = z.string().min(1).max(256);
-const event = z.object({ seq: z.number().int().nonnegative() }).passthrough();
+const event = z.looseObject({ seq: z.number().int().nonnegative() });
 const descriptor = z.object({ name: z.string().regex(/^[a-z][a-z0-9_]*$/), version: z.number().int().nonnegative(), tables: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)), hasGlobal: z.boolean() });
 
 /** The same ordered SQL store is exercised by tests and the Durable Object. */
@@ -26,7 +26,7 @@ export class WorkspaceStore {
     return row ? { header: JSON.parse(row.header), inheritedEventCount: row.inherited, eventCount: row.next_seq, revision: String(row.next_seq) } : null;
   }
   createSession(input: unknown) {
-    const value = z.object({ header: z.object({ id: identifier }).passthrough(), inheritedEventCount: z.number().int().nonnegative().default(0) }).parse(input);
+    const value = z.object({ header: z.looseObject({ id: identifier }), inheritedEventCount: z.number().int().nonnegative().default(0) }).parse(input);
     if (this.db.sql.exec('SELECT id FROM office_tombstones WHERE kind=? AND id=?', 'session', value.header.id).toArray().length) throw new Error('Session was deleted');
     if (this.session(value.header.id)) throw new Error('Session already exists');
     if (this.db.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM office_sessions').toArray()[0]!.count >= 500) throw new Error('Delete an old conversation before creating another');

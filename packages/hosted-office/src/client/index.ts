@@ -353,6 +353,10 @@ moduleWindow.__ModuleLoader__.load({
               if (!response.ok) return;
               const value = await response.json() as Partial<OfficeContext>;
               if (typeof value.accountURL !== 'string' || typeof value.workspaceId !== 'string' || !isOfficeTheme(value.theme?.effective)) return;
+              if (officeContext && officeContext.workspaceId !== value.workspaceId) {
+                location.reload();
+                return;
+              }
               publishContext(value as OfficeContext);
             } catch (error) {
               if (!(error instanceof DOMException && error.name === 'AbortError')) console.warn('[hosted-office] Could not refresh office context.');

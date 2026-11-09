@@ -2,7 +2,7 @@
 
 ## Required configuration
 
-Use a separate staging environment before enabling a customer beta. Copy `deployment.example.json` to `deployment.staging.json` and supply the Cloudflare account ID, zone, account origin, workspace domain, D1 database ID, Auth0 client ID and selected model provider. Office connector client IDs are optional. The account host and wildcard workspace host must be different. The settings files are ignored by Git.
+Use a separate staging environment before enabling a customer beta. Copy `deployment.example.json` to `deployment.staging.json` and supply the Cloudflare account ID, zone, account origin, workspace domain, D1 database ID, Auth0 client ID and selected model provider. Office connector client IDs are optional. The account host and wildcard workspace host must be different in the default `subdomain` routing mode. Set `workspaceRouting: "shared"` to serve private workspaces at the account origin, with account controls at `/account`. Shared mode attaches only the account custom domain and selects the workspace from the authenticated user and organisation. The settings files are ignored by Git.
 
 To publish the account page before provider setup, set `setupOnly: true` in the deployment settings. By default this deploys the actual Worker and container with only the account custom-domain route. The gateway blocks every authentication, connection, workspace and private-data route, including requests carrying an existing session. `/health` reports `setupRequired: true`. Only a valid encryption key is required in this mode; blank provider secrets are omitted from the upload. This is a closed setup deployment, not a usable customer beta.
 

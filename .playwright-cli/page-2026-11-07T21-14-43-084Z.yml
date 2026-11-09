@@ -1,0 +1,11 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e4]:
+    - generic [ref=e5]: HARNESS
+    - generic [ref=e6]:
+      - generic [ref=e7]: Failed to load plugins
+      - generic [ref=e8]: "@dsh-office/hosted-office"
+      - generic [ref=e9]: "web boot: 1 entry did not activate @dsh-office/hosted-office: failed"
+  - contentinfo [ref=e10]:
+    - link "Return to DSH Office account and downloads" [ref=e11] [cursor=pointer]:
+      - /url: http://localhost:8787/
+      - text: Account & downloads ↗

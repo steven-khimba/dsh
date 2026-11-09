@@ -12,6 +12,7 @@ export interface Env {
   GRANTS: DurableObjectNamespace<GrantVault>;
   ENVIRONMENT: 'local' | 'staging' | 'production';
   SETUP_ONLY?: string;
+  WORKSPACE_ROUTING?: 'shared' | 'subdomain';
   APP_ORIGIN: string; WORKSPACE_DOMAIN: string;
   TOKEN_ENCRYPTION_KEYS: string;
   AUTH0_DOMAIN: string; AUTH0_CLIENT_ID: string; AUTH0_CLIENT_SECRET: string;

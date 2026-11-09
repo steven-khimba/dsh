@@ -79,6 +79,11 @@ describe('deployment workspace routing', () => {
   const workspaceDomain = { pattern: 'dsh-workspaces.khimba.ai', custom_domain: true };
   const wildcard = { pattern: '*.dsh-workspaces.khimba.ai/*', zone_name: 'khimba.ai' };
 
+  it('uses only the application hostname for shared workspace routing', () => {
+    expect(workerRoutes('agency.khimba.ai', { ...settings, setupOnly: false, workspaceRoutingEnabled: true, workspaceRouting: 'shared' }))
+      .toEqual([{ pattern: 'agency.khimba.ai', custom_domain: true }]);
+  });
+
   it('keeps the setup-only default limited to the account domain', () => {
     expect(workerRoutes('dsh.khimba.ai', { ...settings, setupOnly: true, workspaceRoutingEnabled: false }))
       .toEqual([{ pattern: 'dsh.khimba.ai', custom_domain: true }]);

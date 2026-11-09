@@ -28,10 +28,13 @@ app.onError((error, c) => {
 });
 app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
-  if (c.env.ENVIRONMENT !== 'local' && url.protocol !== 'https:') return c.redirect(`https://${url.host}${url.pathname}`, 308);
+  if (c.env.ENVIRONMENT !== 'local' && url.protocol !== 'https:') return c.redirect(`https://${url.host}${url.pathname}${url.search}`, 308);
   const workspace = /^w-([a-f0-9]{32})\./.exec(url.hostname);
   if (workspace && url.hostname === `w-${workspace[1]}.${c.env.WORKSPACE_DOMAIN}`) return c.env.SETUP_ONLY === 'true' ? c.json({ error: 'Workspace setup is in progress' }, 503) : workspaceRequest(c.req.raw, c.env, workspace[1]!);
   if (url.origin !== c.env.APP_ORIGIN) return c.json({ error: 'Unknown host' }, 404);
+  if (c.env.WORKSPACE_ROUTING === 'shared' && c.env.SETUP_ONLY !== 'true' && isSharedWorkspacePath(url.pathname)) {
+    return workspaceRequest(c.req.raw, c.env);
+  }
   await next();
   c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
   c.header('Cache-Control', 'no-store');
@@ -50,10 +53,12 @@ app.route('/auth', auth);
 app.route('/connections', connections);
 app.get('/api/me', async c => {
   const p = await readPrincipal(c.env, getCookie(c, sessionCookie(c.env)));
-  if (!p) return c.json({ authenticated: false, loginConfigured: loginConfigured(c.env), environment: c.env.ENVIRONMENT });
+  const accountURL = c.env.WORKSPACE_ROUTING === 'shared' ? `${c.env.APP_ORIGIN}/account` : c.env.APP_ORIGIN;
+  if (!p) return c.json({ authenticated: false, loginConfigured: loginConfigured(c.env), environment: c.env.ENVIRONMENT, accountURL });
   const organisations = await c.env.DB.prepare(`SELECT o.id,o.name,m.role FROM memberships m JOIN organisations o ON o.id=m.organisation_id WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`).bind(p.userId).all();
   return c.json({ authenticated: true, user: { email: p.email, name: p.name }, organisationId: p.organisationId, organisations: organisations.results,
-    providers: { google: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET), microsoft: Boolean(c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET) }, modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId) });
+    providers: { google: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET), microsoft: Boolean(c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET) },
+    modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId), accountURL });
 });
 app.get('/office-panel', async c => {
   const p = await readPrincipal(c.env, getCookie(c, sessionCookie(c.env)));
@@ -193,36 +198,124 @@ app.all('/workspace/*', async c => {
   const url = new URL(c.req.url); url.pathname = url.pathname.replace(/^\/workspace/, '') || '/';
   return workspaceRequest(new Request(url, c.req.raw), c.env, w.id, true);
 });
+app.get('/account', c => c.env.ASSETS.fetch(new Request(`${c.env.APP_ORIGIN}/`)));
+app.get('/account/*', c => {
+  const url = new URL(c.req.url);
+  url.pathname = url.pathname.replace(/^\/account/, '') || '/';
+  return c.env.ASSETS.fetch(new Request(url, c.req.raw));
+});
 app.get('*', c => c.env.ASSETS.fetch(c.req.raw));
 
 function workspaceOrigin(env: Env, id: string): string {
+  if (env.WORKSPACE_ROUTING === 'shared') return env.APP_ORIGIN;
   return env.ENVIRONMENT === 'local' ? `http://w-${id}.localhost:8787` : `https://w-${id}.${env.WORKSPACE_DOMAIN}`;
 }
 
-async function workspaceRequest(request: Request, env: Env, workspaceId: string, local = false): Promise<Response> {
+const sharedAccountPaths = [
+  '/health', '/auth', '/connections', '/office-panel', '/account',
+  '/app.js', '/app.css', '/account-themes.css', '/estate-agents.js', '/estate-agents.css',
+  '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents', '/api/workspace',
+  '/api/files', '/api/conversations', '/api/members', '/api/invitations',
+];
+
+function isSharedWorkspacePath(pathname: string): boolean {
+  return !sharedAccountPaths.some(path => pathname === path || pathname.startsWith(`${path}/`));
+}
+
+function requestCookie(request: Request, name: string): string | undefined {
+  return request.headers.get('cookie')?.split(';').map(value => value.trim())
+    .find(value => value.startsWith(`${name}=`))?.slice(name.length + 1);
+}
+
+function workspaceCookie(env: Env, token: string): string {
+  const name = env.ENVIRONMENT === 'local' ? 'office_workspace' : '__Host-office_workspace';
+  return `${name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800${env.ENVIRONMENT === 'local' ? '' : '; Secure'}`;
+}
+
+async function openSharedWorkspace(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const accountToken = requestCookie(request, sessionCookie(env));
+  const principal = await readPrincipal(env, accountToken);
+  if (!principal?.organisationId || !modelConfigured(env)) {
+    return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
+  }
+  const workspace = await privateWorkspace(env, principal);
+  const stub = env.WORKSPACES.getByName(workspace.id);
+  await stub.initialise(workspace.id);
+  await stub.launch();
+  const token = randomToken();
+  await env.DB.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,NULL)')
+    .bind(await hash(token), workspace.id, principal.sessionHash, now() + 8 * 3600).run();
+  return new Response(null, { status: 303, headers: {
+    location: '/', 'set-cookie': workspaceCookie(env, token), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+  } });
+}
+
+async function workspaceRequest(request: Request, env: Env, workspaceId?: string, local = false): Promise<Response> {
   const url = new URL(request.url); const cookieName = env.ENVIRONMENT === 'local' ? 'office_workspace' : '__Host-office_workspace';
-  const cookie = request.headers.get('cookie')?.split(';').map(v => v.trim()).find(v => v.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
+  const cookie = requestCookie(request, cookieName);
+  const sharedAccountToken = workspaceId ? undefined : requestCookie(request, sessionCookie(env));
   if (url.pathname === '/__office/enter') {
     const ticket = url.searchParams.get('ticket'); if (!ticket) return new Response('Invitation link expired', { status: 401 });
-    const row = await env.DB.prepare(`DELETE FROM workspace_tickets WHERE token_hash=? AND workspace_id=? AND expires_at>? RETURNING session_hash,launch_intent`).bind(await hash(ticket), workspaceId, now()).first<{ session_hash: string; launch_intent: string | null }>();
+    if (!workspaceId && !sharedAccountToken) return new Response('Sign in to open this workspace.', { status: 401 });
+    const row = workspaceId
+      ? await env.DB.prepare(`DELETE FROM workspace_tickets WHERE token_hash=? AND workspace_id=? AND expires_at>? RETURNING workspace_id,session_hash,launch_intent`).bind(await hash(ticket), workspaceId, now()).first<{ workspace_id: string; session_hash: string; launch_intent: string | null }>()
+      : await env.DB.prepare(`DELETE FROM workspace_tickets WHERE token_hash=? AND session_hash=? AND expires_at>? RETURNING workspace_id,session_hash,launch_intent`).bind(await hash(ticket), await hash(sharedAccountToken!), now()).first<{ workspace_id: string; session_hash: string; launch_intent: string | null }>();
     if (!row) return new Response('Workspace link expired. Open it from your account again.', { status: 401 });
-    const token = randomToken(); await env.DB.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)').bind(await hash(token), workspaceId, row.session_hash, now() + 8 * 3600, row.launch_intent).run();
-    return new Response(null, { status: 303, headers: { location: local ? '/workspace/' : '/', 'set-cookie': `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800${env.ENVIRONMENT === 'local' ? '' : '; Secure'}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+    const token = randomToken(); await env.DB.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)').bind(await hash(token), row.workspace_id, row.session_hash, now() + 8 * 3600, row.launch_intent).run();
+    return new Response(null, { status: 303, headers: { location: local ? '/workspace/' : '/', 'set-cookie': workspaceCookie(env, token), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
   }
-  if (!cookie || url.pathname.startsWith('/__bridge') || url.pathname.startsWith('/__office')) return new Response('Open your workspace from DSH Office.', { status: 401 });
-  const allowed = await env.DB.prepare(`SELECT w.*,s.token_hash AS session_hash,ws.token_hash AS workspace_grant_hash FROM workspace_sessions ws JOIN sessions s ON s.token_hash=ws.session_hash
+  if (url.pathname.startsWith('/__bridge') || url.pathname.startsWith('/__office')) return new Response('Open your workspace from DSH Office.', { status: 401 });
+  if (!cookie) {
+    if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) return openSharedWorkspace(request, env);
+    return new Response('Open your workspace from DSH Office.', { status: 401 });
+  }
+  if (!workspaceId && !sharedAccountToken) {
+    if (request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) return openSharedWorkspace(request, env);
+    return new Response('Sign in to open this workspace.', { status: 401 });
+  }
+  const query = `SELECT w.*,s.token_hash AS session_hash,ws.token_hash AS workspace_grant_hash FROM workspace_sessions ws JOIN sessions s ON s.token_hash=ws.session_hash
     JOIN workspaces w ON w.id=ws.workspace_id JOIN memberships m ON m.organisation_id=w.organisation_id AND m.user_id=w.user_id
     JOIN organisations o ON o.id=w.organisation_id
-    WHERE ws.token_hash=? AND ws.workspace_id=? AND ws.expires_at>? AND s.expires_at>? AND w.deleted_at IS NULL
-    AND s.user_id=w.user_id AND s.organisation_id=w.organisation_id AND m.status='active' AND o.deleted_at IS NULL`)
-    .bind(await hash(cookie), workspaceId, now(), now()).first<WorkspaceRecord & { session_hash: string; workspace_grant_hash: string }>();
-  if (!allowed) return new Response('Your workspace session expired. Sign in again.', { status: 401 });
+    WHERE ws.token_hash=? ${workspaceId ? 'AND ws.workspace_id=?' : 'AND s.token_hash=?'} AND ws.expires_at>? AND s.expires_at>? AND w.deleted_at IS NULL
+    AND s.user_id=w.user_id AND s.organisation_id=w.organisation_id AND m.status='active' AND o.deleted_at IS NULL`;
+  const statement = env.DB.prepare(query);
+  const allowed = workspaceId
+    ? await statement.bind(await hash(cookie), workspaceId, now(), now()).first<WorkspaceRecord & { session_hash: string; workspace_grant_hash: string }>()
+    : await statement.bind(await hash(cookie), await hash(sharedAccountToken!), now(), now()).first<WorkspaceRecord & { session_hash: string; workspace_grant_hash: string }>();
+  if (!allowed) {
+    if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) return openSharedWorkspace(request, env);
+    return new Response('Your workspace session expired. Sign in again.', { status: 401 });
+  }
+  workspaceId = allowed.id;
   if (!['GET','HEAD'].includes(request.method) || request.headers.get('upgrade') === 'websocket') requireSameOrigin(request, local ? env.APP_ORIGIN : url.origin);
   if (request.headers.get('sec-fetch-site') === 'cross-site') return new Response('Cross-site request refused', { status: 403 });
   if (url.pathname === '/office-context' && request.method === 'GET') {
     const estate = await env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?').bind(allowed.organisation_id).first<{ enabled: number }>();
     const webEnabled = modelConnection(env)?.provider === 'openrouter';
-    return Response.json({ accountURL: env.APP_ORIGIN, workspaceId, theme: await userTheme(env, allowed.user_id), estateAgents: { enabled: estate?.enabled === 1 }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
+    const accountURL = env.WORKSPACE_ROUTING === 'shared' ? `${env.APP_ORIGIN}/account` : env.APP_ORIGIN;
+    return Response.json({ accountURL, workspaceId, theme: await userTheme(env, allowed.user_id), estateAgents: { enabled: estate?.enabled === 1 }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
+  }
+  if (url.pathname === '/office-storage-guard.js' && request.method === 'GET' && env.WORKSPACE_ROUTING === 'shared') {
+    const identity = JSON.stringify(workspaceId);
+    const source = `(() => {
+  const workspaceId = ${identity};
+  const identityKey = 'dsh.office.workspace.v1';
+  for (const storageName of ['localStorage', 'sessionStorage']) {
+    try {
+      const storage = window[storageName];
+      if (storage.getItem(identityKey) === workspaceId) continue;
+      for (let index = storage.length - 1; index >= 0; index -= 1) {
+        const key = storage.key(index);
+        if (key?.startsWith('dsh.')) storage.removeItem(key);
+      }
+      storage.setItem(identityKey, workspaceId);
+    } catch {}
+  }
+})();`;
+    return new Response(source, {
+      headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'private, no-store' },
+    });
   }
   if (url.pathname === '/office-launch-intent') {
     const headers = { 'cache-control': 'private, no-store' };
@@ -259,7 +352,8 @@ async function workspaceRequest(request: Request, env: Env, workspaceId: string,
   const response = new Response(upstream.body, { status: upstream.status, headers: outgoing });
   if (request.method === 'GET' && ['/', '/index.html'].includes(url.pathname) && upstream.status === 200 && outgoing.get('content-type')?.includes('text/html')) {
     const theme = await userTheme(env, allowed.user_id);
-    return themeWorkspace(response, theme.effective, local ? '/workspace/office-theme.css' : '/office-theme.css');
+    const guard = env.WORKSPACE_ROUTING === 'shared' ? '/office-storage-guard.js' : undefined;
+    return themeWorkspace(response, theme.effective, local ? '/workspace/office-theme.css' : '/office-theme.css', guard);
   }
   return response;
 }

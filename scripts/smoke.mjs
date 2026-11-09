@@ -19,6 +19,7 @@ storage.sql.exec = (query, ...bindings) => { const statement = db.prepare(query)
 const store = new WorkspaceStore(storage);
 const files = new Map();
 const runLeases = new Set();
+const failNextRunEnd = new Set();
 let fileVersion = 0;
 const recoveryEnabled = process.env.OFFICE_SMOKE_RECOVERY === '1';
 const recoveryMarkers = {
@@ -42,6 +43,7 @@ const recoveryState = {
   queuedRequests: 0,
   cancelRequests: 0,
   cancelInterruptedStreams: 0,
+  failedRunEnds: 0,
 };
 function sse(res, event, data) { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
 function textResponse(res, text) {
@@ -85,7 +87,13 @@ const fixture = createServer(async (req, res) => {
       result = { jsonrpc: '2.0', id: body.id, result: body.method === 'initialize' ? { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'office-test', version: '1' } } : body.method === 'tools/list' ? { tools: [] } : {} };
     }
     else if (url.pathname === '/run/start') { runLeases.add(body.sessionId); result = { ok: true }; }
-    else if (url.pathname === '/run/end') { runLeases.delete(body.sessionId); result = { ok: true }; }
+    else if (url.pathname === '/run/end') {
+      if (failNextRunEnd.delete(body.sessionId)) {
+        recoveryState.failedRunEnds += 1;
+        res.writeHead(503); res.end('Transient fixture failure'); return;
+      }
+      runLeases.delete(body.sessionId); result = { ok: true };
+    }
     else if (url.pathname === '/sessions') result = req.method === 'POST' ? store.createSession(body) : store.listSessions();
     else if (url.pathname.startsWith('/sessions/')) { const [, , id, operation] = url.pathname.split('/'); result = operation === 'append' ? store.append(id, body) : operation === 'events' ? store.readEvents(id, Number(url.searchParams.get('offset')), Number(url.searchParams.get('limit'))) : store.session(id); }
     else if (url.pathname === '/units/open') result = store.openUnit(body);
@@ -93,6 +101,9 @@ const fixture = createServer(async (req, res) => {
     else if (url.pathname === '/models') result = { data: [{ id: 'deepseek-flash' }] };
     else if (url.pathname === '/fixture/recovery-state' && recoveryEnabled) result = recoveryState;
     else if (url.pathname === '/fixture/run-leases' && recoveryEnabled) result = [...runLeases];
+    else if (url.pathname === '/fixture/fail-run-end' && recoveryEnabled && req.method === 'POST') {
+      failNextRunEnd.add(body.sessionId); result = { ok: true };
+    }
     else if (url.pathname.startsWith('/fixture/recovery-stream/') && recoveryEnabled) {
       const scenario = url.pathname.split('/').at(-1);
       const stream = heldRecoveryStreams.get(scenario);

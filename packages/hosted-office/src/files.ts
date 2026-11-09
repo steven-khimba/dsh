@@ -108,7 +108,7 @@ async function scanFiles(signal?: AbortSignal): Promise<void> {
   async function visit(dir: string) {
     for (const item of await readdir(dir, { withFileTypes: true })) {
       signal?.throwIfAborted();
-      if (item.name.startsWith('.') || item.isSymbolicLink()) continue;
+      if (item.isSymbolicLink() || item.name === '.git') continue;
       const path = resolve(dir, item.name);
       if (item.isDirectory()) { await visit(path); continue; }
       if (!item.isFile()) continue;

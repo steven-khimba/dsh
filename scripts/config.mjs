@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { parseEncryptionKeyRing } from '../shared/encryption-keys.mjs';
 export const secretNames = ['TOKEN_ENCRYPTION_KEYS','AUTH0_CLIENT_SECRET','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_SECRET','DEEPSEEK_API_KEY','OPENROUTER_API_KEY'];
 const hostname = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/);
-const settingsSchema = z.object({ environment:z.enum(['staging','production']),cloudflareAccountId:z.string().regex(/^[a-f0-9]{32}$/),zoneName:hostname,appOrigin:z.url(),workspaceDomain:hostname,databaseId:z.uuid(),databaseName:z.string().regex(/^[a-z][a-z0-9-]+$/),bucketName:z.string().regex(/^[a-z][a-z0-9-]+$/),bucketJurisdiction:z.enum(['default','eu','fedramp']).default('default'),auth0Domain:z.union([hostname,z.literal('')]).default(''),auth0ClientId:z.string().default(''),googleClientId:z.string().default(''),microsoftClientId:z.string().default(''),microsoftTenant:z.string().default('organizations'),modelProvider:z.enum(['deepseek','openrouter']).default('deepseek'),deepseekModel:z.string().min(1).default('deepseek-flash'),openrouterModel:z.string().min(1).default('deepseek/deepseek-v4.1-flash-1017'),estateMaxInstances:z.number().int().min(1).max(100).default(3),maxInstances:z.number().int().min(1).max(100).default(10),setupOnly:z.boolean().default(false),workspaceRoutingEnabled:z.boolean().default(false),preserveRemoteSecrets:z.boolean().default(false) }).strict();
+const settingsSchema = z.object({ environment:z.enum(['staging','production']),cloudflareAccountId:z.string().regex(/^[a-f0-9]{32}$/),zoneName:hostname,appOrigin:z.url(),workspaceDomain:hostname,workspaceRouting:z.enum(['subdomain','shared']).default('subdomain'),databaseId:z.uuid(),databaseName:z.string().regex(/^[a-z][a-z0-9-]+$/),bucketName:z.string().regex(/^[a-z][a-z0-9-]+$/),bucketJurisdiction:z.enum(['default','eu','fedramp']).default('default'),auth0Domain:z.union([hostname,z.literal('')]).default(''),auth0ClientId:z.string().default(''),googleClientId:z.string().default(''),microsoftClientId:z.string().default(''),microsoftTenant:z.string().default('organizations'),modelProvider:z.enum(['deepseek','openrouter']).default('deepseek'),deepseekModel:z.string().min(1).default('deepseek-flash'),openrouterModel:z.string().min(1).default('deepseek/deepseek-v4.1-flash-1017'),estateMaxInstances:z.number().int().min(1).max(100).default(3),maxInstances:z.number().int().min(1).max(100).default(10),setupOnly:z.boolean().default(false),workspaceRoutingEnabled:z.boolean().default(false),preserveRemoteSecrets:z.boolean().default(false) }).strict();
 export function requiredSecretNames(settings) {
   if(settings.setupOnly)return ['TOKEN_ENCRYPTION_KEYS'];
   const required=['TOKEN_ENCRYPTION_KEYS','AUTH0_CLIENT_SECRET',settings.modelProvider==='openrouter'?'OPENROUTER_API_KEY':'DEEPSEEK_API_KEY'];
@@ -15,7 +15,7 @@ export function requiredSecretNames(settings) {
 }
 export function workerRoutes(originHostname, settings) {
   const routes=[{pattern:originHostname,custom_domain:true}];
-  if(!settings.setupOnly||settings.workspaceRoutingEnabled)routes.push(
+  if(settings.workspaceRouting !== 'shared' && (!settings.setupOnly||settings.workspaceRoutingEnabled))routes.push(
     {pattern:settings.workspaceDomain,custom_domain:true},
     {pattern:`*.${settings.workspaceDomain}/*`,zone_name:settings.zoneName}
   );
@@ -32,7 +32,7 @@ export async function configuration(environment = 'staging') {
   if (settings.zoneName === 'example.com' || origin.hostname.includes('example.com')) throw new Error('Replace the example domain before deployment');
   const config = JSON.parse(await readFile('wrangler.jsonc','utf8'));
   config.name = `dsh-office-${environment}`; config.account_id = settings.cloudflareAccountId;
-  config.vars = { ...config.vars, ENVIRONMENT:environment,APP_ORIGIN:settings.appOrigin,WORKSPACE_DOMAIN:settings.workspaceDomain,AUTH0_DOMAIN:settings.auth0Domain,AUTH0_CLIENT_ID:settings.auth0ClientId,GOOGLE_CLIENT_ID:settings.googleClientId,MICROSOFT_CLIENT_ID:settings.microsoftClientId,MICROSOFT_TENANT:settings.microsoftTenant,MODEL_PROVIDER:settings.modelProvider,DEEPSEEK_MODEL:settings.deepseekModel,OPENROUTER_MODEL:settings.openrouterModel,SETUP_ONLY:String(settings.setupOnly) };
+  config.vars = { ...config.vars, ENVIRONMENT:environment,APP_ORIGIN:settings.appOrigin,WORKSPACE_DOMAIN:settings.workspaceDomain,WORKSPACE_ROUTING:settings.workspaceRouting,AUTH0_DOMAIN:settings.auth0Domain,AUTH0_CLIENT_ID:settings.auth0ClientId,GOOGLE_CLIENT_ID:settings.googleClientId,MICROSOFT_CLIENT_ID:settings.microsoftClientId,MICROSOFT_TENANT:settings.microsoftTenant,MODEL_PROVIDER:settings.modelProvider,DEEPSEEK_MODEL:settings.deepseekModel,OPENROUTER_MODEL:settings.openrouterModel,SETUP_ONLY:String(settings.setupOnly) };
   config.d1_databases[0] = {...config.d1_databases[0],database_id:settings.databaseId,database_name:settings.databaseName}; config.r2_buckets[0].bucket_name=settings.bucketName;
   if(settings.bucketJurisdiction!=='default')config.r2_buckets[0].jurisdiction=settings.bucketJurisdiction;
   config.containers[0].max_instances=settings.maxInstances;

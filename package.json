@@ -15,8 +15,8 @@
     "dev": "node scripts/run.mjs wrangler dev --config wrangler.jsonc",
     "build": "node scripts/build.mjs",
     "lint": "npm run lint:js && npm run lint:python",
-    "lint:js": "eslint . --max-warnings 0",
-    "lint:python": "python3 -m ruff check --config ruff.toml .",
+    "lint:js": "eslint --config eslint.config.mjs . --max-warnings 0",
+    "lint:python": "python3 -m ruff check --config ruff.toml --ignore-noqa .",
     "typecheck": "tsc --noEmit && tsc -p packages/hosted-office/tsconfig.json --noEmit && tsc -p packages/estate-agents/tsconfig.json --noEmit",
     "test": "node scripts/run.mjs vitest run",
     "check": "npm run lint && npm run typecheck && npm test && npm run build",
@@ -44,7 +44,6 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261106.1",
-    "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
     "@eslint/js": "10.0.1",
     "@types/node": "24.10.0",
     "esbuild": "0.25.12",

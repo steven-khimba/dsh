@@ -29,10 +29,14 @@ export async function userTheme(env: Env, userId: string) {
 }
 
 /** Theme only the native HTML shell; CSS overrides are isolated to this attribute. */
-export function themeWorkspace(response: Response, theme: OfficeTheme, stylesheetPath = '/office-theme.css'): Response {
+export function themeWorkspace(response: Response, theme: OfficeTheme, stylesheetPath = '/office-theme.css', storageGuardPath?: string): Response {
   response.headers.delete('content-length');
   return new HTMLRewriter()
     .on('html', { element(element) { element.setAttribute('data-office-theme', theme); } })
-    .on('head', { element(element) { element.append(`<link rel="stylesheet" href="${stylesheetPath}">`, { html: true }); } })
+    .on('head', { element(element) {
+      // This blocking script runs before Harness reads browser-persisted drafts.
+      if (storageGuardPath) element.prepend(`<script src="${storageGuardPath}"></script>`, { html: true });
+      element.append(`<link rel="stylesheet" href="${stylesheetPath}">`, { html: true });
+    } })
     .transform(response);
 }

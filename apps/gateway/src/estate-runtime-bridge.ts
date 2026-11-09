@@ -110,11 +110,9 @@ async function readiness(env:Env,workspace:WorkspaceRecord,propertyId:string,sta
 
 async function campaign(env:Env,workspace:WorkspaceRecord,campaignId:string):Promise<Response>{
   const id=identifier.parse(campaignId),enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
-  const row=await env.DB.prepare('SELECT property_id FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(id,workspace.organisation_id).first<{property_id:string}>();
-  if(!row)return jsonResponse({error:'Campaign not found',code:'not_found',actionUrl:actionUrl(env)},404);
-  const detail=await propertyDetail(env,workspace,row.property_id);if(!detail.response.ok)return errorResult(env,detail.response,detail.body);
-  const found=detail.body.campaigns?.find(item=>item.id===id);if(!found)return jsonResponse({error:'Campaign not found',code:'not_found',actionUrl:actionUrl(env)},404);
-  return jsonResponse({campaign:selectedCampaign(env,found)});
+  const detail=await routed(env,workspace,`/campaigns/${encodeURIComponent(id)}`);if(!detail.response.ok)return errorResult(env,detail.response,detail.body);
+  if(!detail.body.campaign)return jsonResponse({error:'Campaign not found',code:'not_found',actionUrl:actionUrl(env)},404);
+  return jsonResponse({campaign:selectedCampaign(env,detail.body.campaign)});
 }
 
 async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspace:WorkspaceRecord):Promise<Response>{

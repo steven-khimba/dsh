@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error The account UI is shipped as a browser-native JavaScript module.
 import * as estateUi from '../apps/gateway/public/estate-agents.js';
 
@@ -197,5 +197,121 @@ describe('Estate Agents account UI state helpers', () => {
     expect(estatePropertyListRequestMatches(original, { ...original, version: 5 })).toBe(false);
     expect(estatePropertyListRequestMatches(original, { ...original, query: 'Park' })).toBe(false);
     expect(estatePropertyListRequestMatches(original, { ...original, organisationId: 'org-b' })).toBe(false);
+  });
+});
+
+describe('Estate Agents background rendering', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function accountUI(api: (path: string) => unknown) {
+    vi.useFakeTimers();
+    vi.stubGlobal('location', new URL('https://office.example/#properties'));
+    vi.stubGlobal('document', { activeElement: null });
+    const events = new Map<string, (event: unknown) => void>();
+    const root = {
+      html: '',
+      control: null as null | { form: { id: string }; name: string; type: string; tagName: string; dataset: Record<string, string>; value: string; defaultValue: string },
+      writes: 0,
+      set innerHTML(html: string) {
+        this.html = html;
+        this.writes += 1;
+        this.control = html.includes('id="estate-assistant-form"')
+          ? { form: { id: 'estate-assistant-form' }, name: 'message', type: 'textarea', tagName: 'TEXTAREA', dataset: {}, value: '', defaultValue: '' }
+          : null;
+      },
+      querySelectorAll(selector: string) { return selector === '[data-job-id]' || !this.control ? [] : [this.control]; },
+      querySelector() { return null; },
+      contains() { return true; },
+      addEventListener(name: string, fn: (event: unknown) => void) { events.set(name, fn); },
+    };
+    const ui = estateUi.createEstateAgentsUI({
+      api,
+      action: (_button: unknown, work: () => Promise<unknown>) => work(),
+      getMe: () => ({ organisationId: 'org' }),
+      getOrganisation: () => ({ name: 'Agency' }),
+      isAdmin: () => true,
+      esc: (value: unknown) => String(value ?? ''),
+      message: vi.fn(),
+    });
+    ui.bind(root);
+    const click = (name: string, dataset: Record<string, string> = {}) => {
+      const button = { dataset, hasAttribute: (attribute: string) => attribute === name };
+      events.get('click')?.({ target: { closest: () => button } });
+    };
+    return { root, click };
+  }
+
+  it('leaves the New Property form mounted when an unrelated brand job polls', async () => {
+    const job = { id: 'brand-job', type: 'brand_analysis', targetId: 'brand', status: 'running' };
+    const api = vi.fn((path: string) => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [{ id: 'brand', status: 'analysing' }], jobs: [{ ...job }] };
+      if (path.endsWith('/jobs/brand-job')) return { job };
+      return { properties: [] };
+    });
+    const { root, click } = accountUI(api);
+    await vi.advanceTimersByTimeAsync(0);
+    click('data-estate-create');
+    expect(root.html).toContain('id="estate-create-form"');
+    const writes = root.writes;
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(api).toHaveBeenCalledWith('/api/estate-agents/jobs/brand-job', undefined);
+    expect(root.writes).toBe(writes);
+  });
+
+  it('keeps the next assistant draft when a completed job refreshes the property', async () => {
+    const job = { id: 'assistant-job', type: 'property_assistant', targetId: 'p1', status: 'running' };
+    const property = { id: 'p1', address: '1 Main Street' };
+    let finished = false;
+    const { root, click } = accountUI(path => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      if (path.endsWith('/jobs/assistant-job')) {
+        finished = true;
+        return { job: { ...job, status: 'succeeded', result: { answer: 'First answer' } } };
+      }
+      if (path.endsWith('/properties/p1')) {
+        return { property, jobs: finished ? [] : [{ ...job }], messages: finished ? [{ role: 'assistant', content: 'First answer' }] : [] };
+      }
+      return { properties: [property] };
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    click('', { estateProperty: 'p1' });
+    await vi.advanceTimersByTimeAsync(0);
+    click('data-estate-assistant');
+    expect(root.control).toBeTruthy();
+    root.control!.value = 'Draft follow-up question';
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(root.html).toContain('First answer');
+    expect(root.control?.value).toBe('Draft follow-up question');
+  });
+
+  it('loads older campaign versions without changing the current campaign', async () => {
+    const property = { id: 'p1', address: '1 Main Street' };
+    const api = vi.fn((path: string) => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      if (path.endsWith('/properties/p1')) {
+        return { property, campaigns: [{ id: 'c2', version: 2 }], campaignPage: { nextCursor: 2 } };
+      }
+      if (path.endsWith('/properties/p1?campaignBeforeVersion=2')) {
+        return { property, campaigns: [{ id: 'c1', version: 1 }], campaignPage: { nextCursor: null } };
+      }
+      return { properties: [property] };
+    });
+    const { root, click } = accountUI(api);
+    await vi.advanceTimersByTimeAsync(0);
+    click('', { estateProperty: 'p1' });
+    await vi.advanceTimersByTimeAsync(0);
+    click('', { estateTab: 'campaign' });
+    expect(root.html).toContain('Load older versions');
+    click('data-estate-older-campaigns');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('<h2>Campaign version 2</h2>');
+    expect(root.html).toContain('<strong>Version 1</strong>');
+    expect(root.html).not.toContain('Load older versions');
   });
 });

@@ -1,0 +1,57 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e4]:
+    - generic [ref=e7]:
+      - generic [ref=e8]:
+        - button "New session" [ref=e9] [cursor=pointer]:
+          - generic [aria-hidden] [ref=e10]:
+            - generic [aria-hidden] [ref=e13]: DSH
+            - generic [ref=e14]: DSH Office
+        - button "Collapse sidebar" [ref=e17] [cursor=pointer]
+      - button "New session" [ref=e20] [cursor=pointer]:
+        - generic [ref=e21]: New Session
+        - generic [aria-hidden]:
+          - generic:
+            - generic: ⌥
+            - generic: ⌘
+            - generic: "N"
+      - navigation "Global panels" [ref=e26]:
+        - button "Work" [ref=e27] [cursor=pointer]
+        - button "Files" [ref=e33] [cursor=pointer]
+        - button "Scheduled tasks" [ref=e39] [cursor=pointer]
+        - button "Connections" [ref=e45] [cursor=pointer]
+        - button "Settings" [ref=e51] [cursor=pointer]
+      - generic [ref=e59]:
+        - generic [ref=e60]:
+          - generic [ref=e61]: Workspaces
+          - generic [ref=e63]:
+            - button "Search sessions" [ref=e64] [cursor=pointer]
+            - textbox "Search session names"
+          - generic [ref=e67]:
+            - button "View options" [ref=e69] [cursor=pointer]
+            - button "Add workspace" [ref=e72] [cursor=pointer]
+        - tree "Sessions" [ref=e77]:
+          - treeitem "My workspace" [ref=e80] [cursor=pointer]
+    - generic [ref=e90]:
+      - banner [ref=e92]
+      - generic [ref=e99]:
+        - generic [ref=e102]:
+          - generic [ref=e105]:
+            - generic [aria-hidden] [ref=e106]: DSH
+            - generic [ref=e107]: What would you like to get done?
+          - generic [ref=e108]:
+            - generic [ref=e109]: Into the Unknown
+            - generic [ref=e110]: Preview
+        - button "Choose workspace" [ref=e112] [cursor=pointer]
+        - generic [ref=e120] [cursor=pointer]:
+          - generic [ref=e122]:
+            - textbox "Choose workspace" [ref=e123]
+            - generic [aria-hidden]: Choose a workspace to startWhat would you like to get done?
+          - generic [ref=e124]:
+            - generic [ref=e125]:
+              - button "Add files or run commands" [disabled]
+            - generic [ref=e126]:
+              - button "Send message" [disabled]
+  - contentinfo [ref=e128]:
+    - link "Return to DSH Office account and downloads" [ref=e129] [cursor=pointer]:
+      - /url: http://localhost:8787/
+      - text: Account & downloads ↗

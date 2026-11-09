@@ -251,6 +251,25 @@ describe('workspace lifecycle races', () => {
     expect(start).toHaveBeenCalledTimes(2);
     expect(values.get('epoch')).toEqual(expect.any(String));
   });
+  it('starts a shared-host runtime with the public workspace root and account path', async () => {
+    const { workspace, env } = await fixture();
+    env.WORKSPACE_ROUTING = 'shared';
+    vi.spyOn(workspace as any, 'getState').mockResolvedValue({ status: 'stopped' });
+    const start = vi.fn().mockResolvedValue(undefined);
+    Object.assign(workspace, {
+      startAndWaitForPorts: start,
+      containerFetch: vi.fn().mockResolvedValue(new Response('ready')),
+    });
+
+    await workspace.launch();
+
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({
+      startOptions: { envVars: expect.objectContaining({
+        OFFICE_PUBLIC_URL: env.APP_ORIGIN,
+        OFFICE_ACCOUNT_URL: `${env.APP_ORIGIN}/account`,
+      }) },
+    }));
+  });
   it('drains a stopped runtime onStop before publishing its replacement epoch', async () => {
     const { workspace, values } = await fixture();
     (workspace as any).testPendingStop = true;
@@ -366,6 +385,41 @@ describe('workspace lifecycle races', () => {
     expect((await proxy).status).toBe(409);
     await stop;
     expect(forward).not.toHaveBeenCalled();
+  });
+  it('waits for an ordinary response body to finish before stopping the runtime', async () => {
+    const { workspace, row, db, container } = await fixture();
+    container.running = true;
+    const sessionHash = await hash('alice'); const workspaceGrantHash = await hash('workspace-browser-grant');
+    db.raw.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,NULL)')
+      .run(workspaceGrantHash, row.id, sessionHash, Math.floor(Date.now() / 1000) + 3600);
+    vi.spyOn(workspace, 'launch').mockResolvedValue();
+    let finishBody!: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('part'));
+        finishBody = () => controller.close();
+      },
+    });
+    const checkpoint = vi.fn().mockResolvedValue(new Response('{"ok":true}'));
+    const destroy = vi.fn().mockResolvedValue(undefined);
+    Object.assign(workspace, {
+      containerFetch: vi.fn().mockResolvedValue(new Response(body, { headers: { 'content-type': 'application/octet-stream' } })),
+      checkpointRuntime: checkpoint,
+      destroy,
+    });
+
+    const response = await workspace.proxy(new Request('https://workspace.example.com/download'), sessionHash, workspaceGrantHash);
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('part');
+    const stop = workspace.stopWorkspace();
+    await Promise.resolve();
+    expect(checkpoint).not.toHaveBeenCalled();
+
+    finishBody();
+    expect((await reader.read()).done).toBe(true);
+    await stop;
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(destroy).toHaveBeenCalledOnce();
   });
   it('keeps an active run alive until its deadline and retries an incomplete idle save', async () => {
     const { workspace, values } = await fixture();

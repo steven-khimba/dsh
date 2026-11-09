@@ -5,8 +5,7 @@ import { command } from './config.mjs';
 
 export const schemaMetadataQuery = `
 SELECT type AS kind, tbl_name AS table_name, name, NULL AS declared_type,
-  NULL AS required, NULL AS primary_key, NULL AS default_value,
-  CASE WHEN type <> 'table' THEN sql END AS definition
+  NULL AS required, NULL AS primary_key, NULL AS default_value, sql AS definition
 FROM sqlite_master
 WHERE type IN ('table', 'index', 'trigger') AND substr(name, 1, 7) <> 'sqlite_'
 UNION ALL
@@ -27,6 +26,73 @@ const metadata = z.array(z.object({
 }));
 const queryResult = z.tuple([z.object({ success: z.literal(true), results: metadata })]);
 
+function splitTableClauses(definition) {
+  const open = definition.indexOf('(');
+  const close = definition.lastIndexOf(')');
+  if (open < 0 || close < open) return null;
+  const clauses = [];
+  let start = open + 1;
+  let depth = 0;
+  let quote = null;
+  for (let index = start; index < close; index += 1) {
+    const character = definition[index];
+    if (quote) {
+      if (character === quote) {
+        if (quote === "'" && definition[index + 1] === "'") index += 1;
+        else quote = null;
+      }
+    } else if (character === "'" || character === '"' || character === '`') quote = character;
+    else if (character === '(') depth += 1;
+    else if (character === ')') depth -= 1;
+    else if (character === ',' && depth === 0) {
+      clauses.push(definition.slice(start, index));
+      start = index + 1;
+    }
+  }
+  clauses.push(definition.slice(start, close));
+  return clauses;
+}
+
+function normaliseSql(sql, kind) {
+  if (sql === null) return null;
+  const normaliseClause = clause => {
+    const tokens = [];
+    for (let index = 0; index < clause.length; index += 1) {
+      const character = clause[index];
+      if (character === "'") {
+        let token = character;
+        while (index + 1 < clause.length) {
+          token += clause[index += 1];
+          if (clause[index] !== "'") continue;
+          if (clause[index + 1] === "'") token += clause[index += 1];
+          else break;
+        }
+        tokens.push(token);
+      } else if (character === '"' || character === '`') {
+        let token = '';
+        while (index + 1 < clause.length && clause[index + 1] !== character) token += clause[index += 1];
+        index += 1;
+        tokens.push(token.toLowerCase());
+      } else if (/[a-z0-9_$]/i.test(character)) {
+        let token = character;
+        while (index + 1 < clause.length && /[a-z0-9_$]/i.test(clause[index + 1])) token += clause[index += 1];
+        tokens.push(token.toLowerCase());
+      } else if (!/\s/.test(character)) {
+        const operator = `${character}${clause[index + 1] ?? ''}`;
+        if (['<=', '>=', '<>', '!=', '||', '=='].includes(operator)) index += 1;
+        tokens.push(operator.length === 2 && ['<=', '>=', '<>', '!=', '||', '=='].includes(operator) ? operator : character);
+      }
+    }
+    return tokens.join(' ');
+  };
+  if (kind !== 'table') return normaliseClause(sql);
+  const clauses = splitTableClauses(sql);
+  if (!clauses) return normaliseClause(sql);
+  const open = sql.indexOf('(');
+  const close = sql.lastIndexOf(')');
+  return `${normaliseClause(sql.slice(0, open))} (${clauses.map(normaliseClause).sort().join(' , ')}) ${normaliseClause(sql.slice(close + 1))}`.trim();
+}
+
 export function assertDatabaseSchema(schema, actual) {
   const local = new DatabaseSync(':memory:');
   let required;
@@ -38,7 +104,6 @@ export function assertDatabaseSchema(schema, actual) {
   }
 
   const key = ({ kind, table_name, name }) => `${kind}:${table_name}:${name}`;
-  const normalise = sql => sql?.replace(/\s+/g, ' ').trim();
   const present = new Map(metadata.parse(actual).map(row => [key(row), row]));
   const problems = [];
   for (const row of required) {
@@ -47,7 +112,7 @@ export function assertDatabaseSchema(schema, actual) {
     if (!found) problems.push(`missing ${label}`);
     else if (found.declared_type !== row.declared_type || found.required !== row.required
       || found.primary_key !== row.primary_key || found.default_value !== row.default_value
-      || normalise(found.definition) !== normalise(row.definition)) problems.push(`different definition for ${label}`);
+      || normaliseSql(found.definition, row.kind) !== normaliseSql(row.definition, row.kind)) problems.push(`different definition for ${label}`);
   }
   if (problems.length) throw new Error(`Target D1 schema is incompatible with db/schema.sql: ${problems.join(', ')}.`);
 }

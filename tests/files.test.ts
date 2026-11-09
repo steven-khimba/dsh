@@ -1,5 +1,5 @@
 import { it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { mkdtemp, readFile, rm, realpath, writeFile, rename } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, realpath, writeFile, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -14,6 +14,29 @@ it('restores the newest physical file only, even when older versions were source
   const data='new generated version';const digest=createHash('sha256').update(data).digest('hex');
   const fetch=vi.fn(async(url:URL)=>url.pathname==='/files'?Response.json([{id:'new',filename:'versions-test.docx',kind:'generated',bytes:Buffer.byteLength(data),digest},{id:'old',filename:'versions-test.docx',kind:'source',bytes:3,digest:'old'}]):new Response(data));vi.stubGlobal('fetch',fetch);
   await files.hydrateFiles();expect(await readFile(join(dir,'versions-test.docx'),'utf8')).toBe(data);expect(fetch).toHaveBeenCalledTimes(2);
+});
+it('persists ordinary dotfiles while excluding repository internals', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-hidden-')));
+  dirs.push(dir);
+  vi.stubEnv('OFFICE_WORKSPACE_ROOT', dir);
+  await mkdir(join(dir, '.config'), { recursive: true });
+  await mkdir(join(dir, '.git'), { recursive: true });
+  await writeFile(join(dir, '.gitignore'), 'output/\n');
+  await writeFile(join(dir, '.config', 'tool.json'), '{}');
+  await writeFile(join(dir, '.git', 'index'), 'runtime metadata');
+  const saved: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: URL, init?: RequestInit) => {
+    const filename = decodeURIComponent(new Headers(init?.headers).get('x-filename')!);
+    const chunks: Buffer[] = [];
+    for await (const chunk of init?.body as unknown as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk));
+    const data = Buffer.concat(chunks);
+    saved.push(filename);
+    return Response.json({ id: filename, filename, kind: 'generated', bytes: data.length, digest: createHash('sha256').update(data).digest('hex'), version: saved.length });
+  }));
+
+  await files.syncFiles();
+
+  expect(saved.sort()).toEqual(['.config/tool.json', '.gitignore']);
 });
 it('rescans when a completed write requests a sync during an active scan',async()=>{
   const dir=await realpath(await mkdtemp(join(tmpdir(),'dsh-files-rescan-')));dirs.push(dir);vi.stubEnv('OFFICE_WORKSPACE_ROOT',dir);

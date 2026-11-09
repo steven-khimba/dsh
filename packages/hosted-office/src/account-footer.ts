@@ -16,7 +16,9 @@ body>#root{height:calc(100% - ${FOOTER_HEIGHT})}
 #dsh-office-footer a{box-sizing:border-box;max-width:100%;overflow:hidden;color:var(--dsw-alias-label-secondary,#555);text-overflow:ellipsis;white-space:nowrap;text-decoration:none}
 #dsh-office-footer a:hover{text-decoration:underline}
 </style>`;
-  const footer = `<footer id="dsh-office-footer"><a href="${href}" aria-label="Return to DSH Office account and downloads">Account &amp; downloads ↗</a></footer>`;
+  // A bare account URL now opens the workspace; keep this explicit escape route.
+  const accountHref = href.includes('#') ? href : `${href}#files`;
+  const footer = `<footer id="dsh-office-footer"><a href="${accountHref}" aria-label="Return to DSH Office account and downloads">Account &amp; downloads ↗</a></footer>`;
 
   return html.replace('</head>', `${style}</head>`).replace('</body>', `${footer}</body>`);
 }

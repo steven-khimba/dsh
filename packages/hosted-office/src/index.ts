@@ -13,7 +13,7 @@ import { ReadOnlySettingsController } from './read-only-settings.js';
 import { renderAccountFooter } from './account-footer.js';
 import * as nativeDeliverables from '@deepseek-ai/dsh-client-ui-deliverables';
 import { SessionRecoveryGuard } from './session-recovery.js';
-import { shouldEndRunLease } from './lifecycle.js';
+import { runLeaseRetryDelay, shouldEndRunLease, shouldRetryRunLeaseCheckpoint } from './lifecycle.js';
 export const name = 'hosted-office';
 export const inject = ['storage'];
 const SHUTDOWN_TIMEOUT_MS = 50_000;
@@ -25,7 +25,7 @@ function withinDeadline<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
     signal.addEventListener('abort', aborted, { once: true });
     work.then(
       value => { signal.removeEventListener('abort', aborted); resolve(value); },
-      error => { signal.removeEventListener('abort', aborted); reject(error); },
+      (error: unknown) => { signal.removeEventListener('abort', aborted); reject(error); },
     );
   });
 }
@@ -46,6 +46,8 @@ export async function apply(ctx: Context) {
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const runGenerations = new Map<string, number>();
     const runOperations = new Map<string, Promise<void>>();
+    const runRetryAttempts = new Map<string, number>();
+    const runRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
     let runtimeOperations = new AbortController();
     let quiescing = false;
     const flushPersistence = (signal?: AbortSignal) => {
@@ -60,10 +62,21 @@ export async function apply(ctx: Context) {
       void current.finally(() => { if (runOperations.get(sessionId) === current) runOperations.delete(sessionId); }).catch(() => {});
       return current;
     };
+    const clearRunRetry = (sessionId: string) => {
+      clearTimeout(runRetryTimers.get(sessionId));
+      runRetryTimers.delete(sessionId);
+      runRetryAttempts.delete(sessionId);
+    };
+    const clearRunRetries = () => {
+      for (const timer of runRetryTimers.values()) clearTimeout(timer);
+      runRetryTimers.clear();
+      runRetryAttempts.clear();
+    };
     ctx.on('agent/pre-step', async ({ agent }, next) => {
       // A settled background job can wake its owner. Once stop begins, reject
       // those wakes before another model step can launch more detached work.
       if (quiescing) return { kind: 'reject' };
+      clearRunRetry(agent.session.id);
       runGenerations.set(agent.session.id, (runGenerations.get(agent.session.id) ?? 0) + 1);
       await queueRunOperation(agent.session.id, signal => rpc('/run/start', { sessionId: agent.session.id }, signal));
       if (!timers.has(agent.session.id)) timers.set(agent.session.id, setTimeout(() => {
@@ -111,7 +124,7 @@ export async function apply(ctx: Context) {
     };
     const checkpointIdleRun = (sessionId: string, generation: number) => {
       const owner = ctx.agents.list().find(agent => agent.id === sessionId);
-      if (owner?.status === 'running') return;
+      if (!shouldRetryRunLeaseCheckpoint(quiescing, owner?.status, generation, runGenerations.get(sessionId) ?? 0)) return;
       void queueRunOperation(sessionId, async signal => {
         await flushPersistence(signal); await syncFiles(signal);
         const current = ctx.agents.list().find(agent => agent.id === sessionId);
@@ -119,7 +132,24 @@ export async function apply(ctx: Context) {
           clearTimeout(timers.get(sessionId)); timers.delete(sessionId);
           await rpc('/run/end', { sessionId }, signal);
         }
-      }).catch(() => ctx.logger.error('Office save is incomplete. Retry saving before leaving.'));
+        clearRunRetry(sessionId);
+      }).catch(() => {
+        ctx.logger.error('Office save is incomplete. Retrying the durability checkpoint.');
+        const current = ctx.agents.list().find(agent => agent.id === sessionId);
+        const currentGeneration = runGenerations.get(sessionId) ?? 0;
+        if (!shouldRetryRunLeaseCheckpoint(quiescing, current?.status, generation, currentGeneration)
+          || runRetryTimers.has(sessionId)) return;
+        const attempt = runRetryAttempts.get(sessionId) ?? 0;
+        runRetryAttempts.set(sessionId, attempt + 1);
+        const timer = setTimeout(() => {
+          runRetryTimers.delete(sessionId);
+          const latest = ctx.agents.list().find(agent => agent.id === sessionId);
+          if (shouldRetryRunLeaseCheckpoint(quiescing, latest?.status, generation, runGenerations.get(sessionId) ?? 0)) {
+            checkpointIdleRun(sessionId, generation);
+          } else clearRunRetry(sessionId);
+        }, runLeaseRetryDelay(attempt));
+        runRetryTimers.set(sessionId, timer);
+      });
     };
     ctx.jobs.events.subscribe({ owners: 'all' }, event => {
       if (event.type === 'output') return;
@@ -147,6 +177,7 @@ export async function apply(ctx: Context) {
       let safeToResume = false;
       stopping = (async () => {
         quiescing = true;
+        clearRunRetries();
         runtimeOperations.abort(new Error('Workspace is stopping.'));
         const signal = AbortSignal.timeout(SHUTDOWN_TIMEOUT_MS);
         const jobDeadline = Date.now() + JOB_STOP_TIMEOUT_MS;
@@ -171,10 +202,13 @@ export async function apply(ctx: Context) {
         safeToResume = true;
         await flushPersistence(signal);
         await syncFiles(signal);
-      })().catch(error => {
+      })().catch((error: unknown) => {
         if (safeToResume) {
           runtimeOperations = new AbortController();
           quiescing = false;
+          for (const agent of ctx.agents.list()) {
+            if (agent.status === 'idle') checkpointIdleRun(agent.session.id, runGenerations.get(agent.session.id) ?? 0);
+          }
         }
         stopping = undefined;
         throw error;
@@ -194,6 +228,14 @@ export async function apply(ctx: Context) {
     const accountURL = new URL(process.env.OFFICE_ACCOUNT_URL ?? 'http://localhost:8787');
     const href = accountURL.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
     ctx.effect(() => ctx.webServer.tapIndex(html => renderAccountFooter(html, href)));
-    ctx.effect(() => () => { for (const timer of timers.values()) clearTimeout(timer); runGenerations.clear(); runOperations.clear(); observedJobs.clear(); });
+    ctx.effect(() => () => {
+      quiescing = true;
+      runtimeOperations.abort(new Error('Workspace runtime disposed.'));
+      for (const timer of timers.values()) clearTimeout(timer);
+      clearRunRetries();
+      runGenerations.clear();
+      runOperations.clear();
+      observedJobs.clear();
+    });
   });
 }

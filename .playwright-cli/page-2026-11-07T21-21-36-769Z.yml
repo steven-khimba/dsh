@@ -1,0 +1,11 @@
+- generic [active] [ref=f1e1]:
+  - generic [ref=f1e4]:
+    - generic [ref=f1e5]: HARNESS
+    - generic [ref=f1e6]:
+      - generic [ref=f1e7]: Failed to load plugins
+      - generic [ref=f1e8]: "@dsh-office/hosted-office"
+      - generic [ref=f1e9]: "web boot: 1 entry did not activate @dsh-office/hosted-office: import failed: client-modules: require(\"@deepseek-ai/dsh-client-ui-schedule\") missed the module table — not a platform seed word, not a materialized module, and no registered package factory (a build-time externals drift, or a dynamic dependency that did not arrive)"
+  - contentinfo [ref=f1e10]:
+    - link "Return to DSH Office account and downloads" [ref=f1e11] [cursor=pointer]:
+      - /url: http://localhost:8787/
+      - text: Account & downloads ↗

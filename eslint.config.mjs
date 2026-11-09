@@ -1,5 +1,4 @@
 import js from '@eslint/js';
-import comments from '@eslint-community/eslint-plugin-eslint-comments';
 import { defineConfig, globalIgnores } from 'eslint/config';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
@@ -21,29 +20,34 @@ export default defineConfig(
   {
     files: ['**/*.{js,mjs,cjs,ts,mts,cts}'],
     extends: [js.configs.recommended],
-    plugins: { 'eslint-comments': comments },
-    linterOptions: {
-      reportUnusedDisableDirectives: 'error',
-      reportUnusedInlineConfigs: 'error',
-    },
+    linterOptions: { noInlineConfig: true },
     rules: {
+      'array-callback-return': 'error',
       eqeqeq: ['error', 'always', { null: 'ignore' }],
-      'eslint-comments/no-restricted-disable': ['error', 'eslint-comments/*', '@typescript-eslint/no-explicit-any'],
-      'eslint-comments/no-unlimited-disable': 'error',
-      'eslint-comments/no-use': ['error', { allow: ['eslint-disable-line', 'eslint-disable-next-line'] }],
-      'eslint-comments/require-description': 'error',
+      'no-constructor-return': 'error',
       'no-eval': 'error',
+      'no-extend-native': 'error',
       'no-implied-eval': 'error',
       'no-new-func': 'error',
       'no-promise-executor-return': 'error',
       'no-return-assign': 'error',
+      'no-self-compare': 'error',
       'no-shadow-restricted-names': 'error',
+      'no-template-curly-in-string': 'error',
       'no-throw-literal': 'error',
+      'no-unmodified-loop-condition': 'error',
+      'no-unreachable-loop': 'error',
       'no-unused-vars': ['error', unusedVariables],
       'no-var': 'error',
       'prefer-const': 'error',
       'radix': 'error',
     },
+  },
+  {
+    files: ['**/*.{js,mjs,cjs,ts,mts,cts}'],
+    // The model test asserts that a JavaScript URL was removed from the response.
+    ignores: ['tests/model.test.ts'],
+    rules: { 'no-script-url': 'error' },
   },
   {
     files: ['**/*.{js,mjs,cjs}'],
@@ -64,13 +68,24 @@ export default defineConfig(
       },
     },
     rules: {
+      'no-implied-eval': 'off',
       'no-throw-literal': 'off',
       '@typescript-eslint/await-thenable': 'error',
       '@typescript-eslint/consistent-type-imports': 'error',
+      '@typescript-eslint/no-array-delete': 'error',
+      '@typescript-eslint/no-deprecated': 'error',
+      '@typescript-eslint/no-duplicate-type-constituents': 'error',
       '@typescript-eslint/no-floating-promises': ['error', { ignoreVoid: false, checkThenables: true }],
+      '@typescript-eslint/no-for-in-array': 'error',
+      '@typescript-eslint/no-implied-eval': 'error',
       '@typescript-eslint/no-misused-promises': 'error',
+      '@typescript-eslint/no-unsafe-enum-comparison': 'error',
+      '@typescript-eslint/no-unsafe-unary-minus': 'error',
       '@typescript-eslint/no-unused-vars': ['error', unusedVariables],
-      '@typescript-eslint/only-throw-error': 'error',
+      '@typescript-eslint/only-throw-error': ['error', { allowThrowingAny: false }],
+      '@typescript-eslint/return-await': ['error', 'in-try-catch'],
+      '@typescript-eslint/switch-exhaustiveness-check': 'error',
+      '@typescript-eslint/use-unknown-in-catch-callback-variable': 'error',
     },
   },
   {

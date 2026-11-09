@@ -9,16 +9,19 @@ let memberRequestVersion = 0;
 let switchingOrganisation = false;
 let accountLoadVersion = 0;
 let loadingAccount = false;
+let renderedRoute;
 const inOfficePanel = location.pathname === '/office-panel' && window.parent !== window;
 const panelWorkspace = inOfficePanel ? new URL(location.href).searchParams.get('workspace') : null;
 if (inOfficePanel) document.documentElement.dataset.officePanel = '';
-const invitation = new URL(location.href).searchParams.get('invite');
-if (invitation) history.replaceState(null, '', '/');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const size = n => n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const themeNames = { google: 'Google', microsoft: 'Microsoft', dsh: 'DSH' };
 const routes = ['work', 'files', 'scheduled', 'connections', 'settings', 'properties', 'agency-brand'];
-const route = () => routes.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'work';
+const requestedRoute = () => routes.includes(location.hash.slice(1)) ? location.hash.slice(1) : undefined;
+const route = () => requestedRoute() ?? 'work';
+const accountPath = () => `/account${requestedRoute() ? location.hash : ''}`;
+const invitation = new URL(location.href).searchParams.get('invite');
+if (invitation) history.replaceState(null, '', accountPath());
 const currentOrg = () => me.organisations.find(o => o.id === me.organisationId);
 const isAdmin = () => ['owner', 'admin'].includes(currentOrg()?.role);
 const date = value => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(value));
@@ -46,7 +49,11 @@ async function api(path, { organisationId = me?.organisationId, ...options } = {
   const response = await fetch(path, { credentials: 'same-origin', ...options, headers });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status === 401 && !inOfficePanel) location.assign('/');
+    if (response.status === 401 && !inOfficePanel) {
+      const target = accountPath();
+      if (location.pathname + location.search + location.hash === target) location.reload();
+      else location.assign(target);
+    }
     throw Object.assign(new Error(body.error ?? `The request failed (${response.status}). Try again.`), { code: body.code });
   }
   if (scoped && organisationId && response.headers.get('x-office-organisation') !== organisationId) {
@@ -95,7 +102,21 @@ function connectionsPage() { return `<header class="page-heading"><div><p class=
 function connectorSetupGuide() { const origin = esc(location.origin); return `<section class="panel connector-setup"><div class="panel-heading"><div><h2>Connector setup</h2><p>Deployment administrators can use the steps below to enable either provider. Client secrets stay in deployment secrets and are never entered or displayed in this UI.</p></div></div><details><summary>Set up Google Workspace</summary><ol><li>Create a Google OAuth <strong>Web application</strong>, enable Gmail, Calendar, Drive, Docs, Sheets and Slides APIs, and configure the consent screen and beta users.</li><li>Add this exact authorised redirect URI: <code>${origin}/connections/google/callback</code></li><li>Set <code>googleClientId</code> in <code>deployment.production.json</code> and store the secret as <code>GOOGLE_CLIENT_SECRET</code> in the deployment secrets file or Cloudflare Worker secret.</li></ol></details><details><summary>Set up Microsoft 365</summary><ol><li>Register a confidential web application using delegated permissions. Use an organisations-only or specific-tenant authority.</li><li>Add this exact redirect URI: <code>${origin}/connections/microsoft/callback</code></li><li>Set <code>microsoftClientId</code> and <code>microsoftTenant</code> in <code>deployment.production.json</code>, and store the secret as <code>MICROSOFT_CLIENT_SECRET</code> in the deployment secrets file or Cloudflare Worker secret.</li></ol></details><p class="setup-finish">Redeploy after saving the provider settings, then return to <a href="#connections">Connections</a> to connect an account.</p></section>`; }
 function settingsPage() { const org = currentOrg(); const histories = workspace?.conversations ?? []; const switcher = me.organisations.length > 1 ? `<section class="panel"><h2>Organisation</h2>${organisationSelector()}</section>` : ''; const history = histories.length ? `<section class="panel"><div class="panel-heading"><div><h2>Conversation history</h2><p>Delete an individual saved conversation.</p></div></div><ul class="member-list">${histories.map(s => `<li><span><strong>${esc(s.title ?? 'Untitled task')}</strong><small>${date(s.header.createdAt)}</small></span><button class="text-button danger-link" data-delete-conversation="${esc(s.header.id)}">Delete</button></li>`).join('')}</ul></section>` : ''; return `<header class="page-heading"><div><p class="eyebrow">SETTINGS</p><h1>Account and workspace settings</h1><p>Manage appearance, your organisation and saved data.</p></div></header>${switcher}<section class="panel settings-panel"><h2>Appearance</h2>${renderThemePicker()}</section><details class="panel supporting"><summary>Workspace troubleshooting</summary><p>Restart if your workspace is not reconnecting or has not picked up an update. Saved files and conversations stay available.</p><button class="secondary" id="restart-workspace">Restart workspace</button></details>${isAdmin() ? `<section class="panel"><div class="panel-heading"><div><h2>Your team</h2><p>Invite a colleague with a private link. Each person gets their own workspace.</p></div></div><form id="invite" class="member-form"><div><label for="invite-email">Email address</label><input type="email" id="invite-email" autocomplete="email" required placeholder="colleague@company.com"></div><div><label for="invite-role">Role</label><select id="invite-role"><option value="member">Member</option>${org.role === 'owner' ? '<option value="admin">Administrator</option>' : ''}</select></div><button class="secondary">Create invitation</button></form><div id="invite-result"></div><div id="members"></div></section>${connectorSetupGuide()}` : ''}${history}<section class="panel danger-zone"><div><h2>Delete saved work</h2><p>Permanently remove files and conversation history from this organisation’s workspace. Your account and connections remain.</p></div><button id="delete-workspace" class="danger">Delete workspace data</button></section>`; }
 
-function render() { const org = currentOrg(); applyTheme(); account.innerHTML = `<div class="account-identity"><span class="email">${esc(me.user.email)}</span><button class="text-button" id="logout">Sign out</button></div>`; renderNav(); if (!org) { main.innerHTML = `<div class="intro"><p class="eyebrow">YOUR ACCOUNT</p><h1>Choose a workspace</h1><p>Select the organisation you want to work in.</p>${organisationSelector()}</div>`; bind(); return; } main.innerHTML = ({work:workPage,files:filesPage,scheduled:scheduledPage,connections:connectionsPage,settings:settingsPage,properties:estate.page,'agency-brand':estate.page})[route()](); main.setAttribute('aria-busy','false'); bind(); if (['properties','agency-brand'].includes(route())) estate.bind(main); if (route() === 'settings' && isAdmin()) void loadMembers(); }
+function render() {
+  const org = currentOrg();
+  const page = route();
+  applyTheme();
+  account.innerHTML = `<div class="account-identity"><span class="email">${esc(me.user.email)}</span><button class="text-button" id="logout">Sign out</button></div>`;
+  renderNav();
+  main.innerHTML = org
+    ? ({work:workPage,files:filesPage,scheduled:scheduledPage,connections:connectionsPage,settings:settingsPage,properties:estate.page,'agency-brand':estate.page})[page]()
+    : `<div class="intro"><p class="eyebrow">YOUR ACCOUNT</p><h1>Choose a workspace</h1><p>Select the organisation you want to work in.</p>${organisationSelector()}</div>`;
+  renderedRoute = org ? page : undefined;
+  main.setAttribute('aria-busy', 'false');
+  bind();
+  if (org && ['properties','agency-brand'].includes(page)) estate.bind(main);
+  if (page === 'settings' && isAdmin()) void loadMembers();
+}
 function organisationSelector() { return `<div class="organisation"><label for="organisation">Organisation</label><select id="organisation"><option value="">Choose an organisation</option>${me.organisations.map(o => `<option value="${esc(o.id)}" ${o.id === me.organisationId ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>`; }
 function bind() {
   const organisationId = me.organisationId;
@@ -170,12 +191,14 @@ async function loadMembers() {
 }
 async function refreshWorkPage() {
   if (refreshingWorkspace || loadingAccount || activeActions || switchingOrganisation || document.visibilityState !== 'visible'
-    || route() !== 'work' || !me?.authenticated || !me.organisationId || dialog.open) return;
+    || renderedRoute !== 'work' || route() !== 'work' || !me?.authenticated || !me.organisationId || dialog.open) return;
   refreshingWorkspace = true;
   const organisationId = me.organisationId;
+  const version = accountLoadVersion;
   try {
     const updated = await api('/api/workspace', { organisationId });
-    if (loadingAccount || activeActions || switchingOrganisation || route() !== 'work' || dialog.open || me.organisationId !== organisationId) return;
+    if (version !== accountLoadVersion || loadingAccount || activeActions || switchingOrganisation || renderedRoute !== 'work'
+      || route() !== 'work' || dialog.open || me.organisationId !== organisationId) return;
     const snapshot = value => JSON.stringify([
       value?.runtime, value?.run, (value?.artifacts ?? []).map(f => [f.id, f.filename, f.bytes]),
       (value?.conversations ?? []).map(s => [s.header.id, s.title]),
@@ -185,6 +208,7 @@ async function refreshWorkPage() {
       render();
     }
   } catch (error) {
+    if (version !== accountLoadVersion || renderedRoute !== 'work' || route() !== 'work') return;
     if (error.code === 'organisation_changed' && !activeActions && !switchingOrganisation && !dialog.open) await load();
     else if (error.code !== 'organisation_changed') message(error.message, true);
   } finally {
@@ -200,11 +224,33 @@ async function load(retryOrganisationChange = true) {
     if (version !== accountLoadVersion) return;
     if (!nextMe.authenticated || invitation) {
       me = nextMe;
-      delete document.documentElement.dataset.officeTheme; primaryNav.hidden=true; account.innerHTML='<span class="status">Private beta</span>'; main.innerHTML=`<div class="intro signed-out"><p class="eyebrow">A PLACE TO GET WORK DONE</p><h1>From scattered sources<br>to finished work.</h1><p>Work with email, calendar and files. Create documents, spreadsheets and presentations in your own private workspace.</p>${me.loginConfigured ? `<div class="actions"><a href="/auth/login${invitation ? `?invite=${encodeURIComponent(invitation)}` : ''}"${inOfficePanel ? ' target="_top"' : ''} class="button secondary">Sign in to DSH</a></div><p class="small">${invitation ? 'Sign in with the email address on your invitation.' : 'An invitation from your organisation is required.'}</p>` : '<div class="setup-note"><h3>This workspace is being prepared.</h3><p>Sign-in will be available once account setup is complete.</p></div>'}</div>`; main.setAttribute('aria-busy','false');
+      renderedRoute = undefined;
+      const login = new URL('/auth/login', location.origin);
+      const destination = requestedRoute();
+      if (invitation) login.searchParams.set('invite', invitation);
+      if (destination) login.searchParams.set('returnTo', destination);
+      delete document.documentElement.dataset.officeTheme; primaryNav.hidden=true; account.innerHTML='<span class="status">Private beta</span>'; main.innerHTML=`<div class="intro signed-out"><p class="eyebrow">A PLACE TO GET WORK DONE</p><h1>From scattered sources<br>to finished work.</h1><p>Work with email, calendar and files. Create documents, spreadsheets and presentations in your own private workspace.</p>${me.loginConfigured ? `<div class="actions"><a href="${esc(login.pathname + login.search)}"${inOfficePanel ? ' target="_top"' : ''} class="button secondary">Sign in to DSH</a></div><p class="small">${invitation ? 'Sign in with the email address on your invitation.' : 'An invitation from your organisation is required.'}</p>` : '<div class="setup-note"><h3>This workspace is being prepared.</h3><p>Sign-in will be available once account setup is complete.</p></div>'}</div>`; main.setAttribute('aria-busy','false');
       return;
     }
 
     const organisationId = nextMe.organisationId;
+    const entryURL = new URL(location.href);
+    if (!inOfficePanel && organisationId && nextMe.modelConfigured && !entryURL.hash
+      && !entryURL.searchParams.has('connected') && !entryURL.searchParams.has('workspaceRestart')) {
+      if (activeActions || dialog.open) return;
+      me = nextMe;
+      renderedRoute = undefined;
+      applyTheme();
+      primaryNav.hidden = true;
+      main.setAttribute('aria-busy', 'true');
+      main.innerHTML = '<div class="intro"><p class="eyebrow">YOUR WORKSPACE</p><h1>Opening your workspace…</h1><p>Getting your private workspace ready.</p></div>';
+      const result = await post('/api/workspace/launch', {}, organisationId);
+      if (version !== accountLoadVersion) return;
+      // Honour account navigation made while the workspace was starting.
+      if (location.href !== entryURL.href) return load();
+      location.replace(result.url);
+      return;
+    }
     const [nextWorkspace, nextConnections] = organisationId ? await Promise.all([
       api('/api/workspace', { organisationId }),
       api('/connections', { organisationId }),
@@ -227,8 +273,12 @@ async function load(retryOrganisationChange = true) {
   } catch (error) {
     if (version !== accountLoadVersion) return;
     if (error.code === 'organisation_changed' && retryOrganisationChange) return load(false);
+    renderedRoute = undefined;
     main.setAttribute('aria-busy', 'false');
-    main.innerHTML = `<div class="intro"><h1>We couldn’t load your workspace.</h1><div class="error-panel">${esc(error.message)}</div><div class="actions"><button id="retry">Try again</button>${inOfficePanel ? '<a class="button secondary" href="/" target="_top">Open DSH Office</a>' : ''}</div></div>`;
+    const recovery = inOfficePanel
+      ? '<a class="button secondary" href="/" target="_top">Reopen workspace</a>'
+      : '<a class="button secondary" href="/account#settings">Account settings</a>';
+    main.innerHTML = `<div class="intro"><h1>We couldn’t load your workspace.</h1><div class="error-panel">${esc(error.message)}</div><div class="actions"><button id="retry">Try again</button>${recovery}</div></div>`;
     document.querySelector('#retry').onclick = () => load();
   } finally {
     if (version === accountLoadVersion) loadingAccount = false;
@@ -255,7 +305,9 @@ const initialSection = route();
 addEventListener('hashchange', () => {
   const section = route();
   if (section !== initialSection && section !== 'agency-brand') notifyWorkspace('dsh-office:section', section);
-  if (me?.authenticated) render();
+  if (!me) return;
+  if (renderedRoute) render();
+  else void load();
 });
 addEventListener('focus', () => { void refreshAccountOrganisation(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void refreshAccountOrganisation(); });

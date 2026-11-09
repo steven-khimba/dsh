@@ -122,6 +122,36 @@ describe('greenfield database configuration', () => {
       .toThrow('different definition for trigger estate_job_asset_guard');
   });
 
+  it('rejects a missing table constraint even when the columns still match', () => {
+    const raw = database().raw;
+    raw.exec(schema.replace(',\n  UNIQUE(organisation_id,user_id,provider)', ''));
+    expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all()))
+      .toThrow('different definition for table connections');
+  });
+
+  it('accepts equivalent table definitions after additive migrations change stored column order and quoting', () => {
+    const raw = freshDatabase();
+    const actual = raw.prepare(schemaMetadataQuery).all().map(row => {
+      if (row.kind !== 'table' || row.name !== 'connections' || typeof row.definition !== 'string') return row;
+      return {
+        ...row,
+        definition: row.definition
+          .replace('CREATE TABLE connections', 'CREATE TABLE "connections"')
+          .replace('  generation INTEGER NOT NULL DEFAULT 1,\n', '')
+          .replace('  updated_at INTEGER NOT NULL,\n', '  updated_at INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 1,\n'),
+      };
+    });
+    expect(() => assertDatabaseSchema(schema, actual)).not.toThrow();
+  });
+
+  it('retains table options and token boundaries while comparing definitions', () => {
+    const raw = freshDatabase();
+    const actual = raw.prepare(schemaMetadataQuery).all().map(row => row.kind === 'table' && row.name === 'connections'
+      ? { ...row, definition: `${row.definition} STRICT` }
+      : row);
+    expect(() => assertDatabaseSchema(schema, actual)).toThrow('different definition for table connections');
+  });
+
   it('uses one schema file and declarative Durable Object exports without migration history', () => {
     const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
     expect(config).not.toHaveProperty('migrations');

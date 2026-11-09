@@ -1,0 +1,60 @@
+- generic [ref=e1]:
+  - generic [ref=e4]:
+    - generic [ref=e7]:
+      - generic [ref=e8]:
+        - button "New session" [ref=e9] [cursor=pointer]:
+          - generic [aria-hidden] [ref=e10]:
+            - generic [aria-hidden] [ref=e13]: DSH
+            - generic [ref=e14]: DSH Office
+        - button "Collapse sidebar" [ref=e17] [cursor=pointer]
+      - button "New session" [ref=e20] [cursor=pointer]:
+        - generic [ref=e21]: New Session
+        - generic [aria-hidden]:
+          - generic:
+            - generic: ⌥
+            - generic: ⌘
+            - generic: "N"
+      - navigation "Global panels" [ref=e26]:
+        - button "Work" [ref=e27] [cursor=pointer]
+        - button "Files" [ref=e33] [cursor=pointer]
+        - button "Scheduled tasks" [active] [ref=e39] [cursor=pointer]
+        - button "Connections" [ref=e45] [cursor=pointer]
+        - button "Settings" [ref=e51] [cursor=pointer]
+      - generic [ref=e59]:
+        - generic [ref=e60]:
+          - generic [ref=e61]: Workspaces
+          - generic [ref=e63]:
+            - button "Search sessions" [ref=e64] [cursor=pointer]
+            - textbox "Search session names"
+          - generic [ref=e67]:
+            - button "View options" [ref=e69] [cursor=pointer]
+            - button "Add workspace" [ref=e72] [cursor=pointer]
+        - tree "Sessions" [ref=e77]:
+          - generic [ref=e78]:
+            - treeitem "My workspace" [expanded] [ref=e80] [cursor=pointer]
+            - treeitem "New Session" [ref=e133] [cursor=pointer]
+            - treeitem "Show a short UI smoke-test 1min" [ref=e137] [cursor=pointer]:
+              - generic [ref=e139]: Show a short UI smoke-test
+              - generic [ref=e140]: 1min
+    - region "Automation tasks" [ref=e142]:
+      - generic [ref=e145]:
+        - generic [ref=e146]:
+          - heading "Automation tasks" [level=1] [ref=e147]
+          - group "Create" [ref=e149]:
+            - button "New" [ref=e150] [cursor=pointer]
+            - button "Choose a creation method" [ref=e155] [cursor=pointer]
+        - group "Task status" [ref=e159]:
+          - button "Enabled" [pressed] [ref=e160] [cursor=pointer]
+          - button "Paused" [ref=e161] [cursor=pointer]
+          - button "Ended" [ref=e162] [cursor=pointer]
+          - button "All" [ref=e163] [cursor=pointer]
+        - searchbox "Search tasks" [ref=e170]
+        - generic [ref=e171]:
+          - status [ref=e172]:
+            - heading "No active automation tasks" [level=2] [ref=e194]
+            - button "New automation task" [ref=e195] [cursor=pointer]
+          - list "Task catalog"
+  - contentinfo [ref=e128]:
+    - link "Return to DSH Office account and downloads" [ref=e129] [cursor=pointer]:
+      - /url: http://localhost:8787/
+      - text: Account & downloads ↗

@@ -80,7 +80,7 @@ export class RemoteHandle implements SessionHandle {
   }
   close() {
     if (this.closing) return this.closing;
-    this.closing = (async () => { if (this.closed) return; if (this.access === 'write') await this.flush(); this.closed = true; this.release(); })().catch(e => { this.closing = undefined; throw e; });
+    this.closing = (async () => { if (this.closed) return; if (this.access === 'write') await this.flush(); this.closed = true; this.release(); })().catch((error: unknown) => { this.closing = undefined; throw error; });
     return this.closing;
   }
   [Symbol.asyncDispose]() { return this.close(); }

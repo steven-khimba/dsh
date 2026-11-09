@@ -41,8 +41,7 @@ export class Workspace extends Container<Env> {
   private proxyDrainWaiters = new Set<() => void>();
   private scheduleWakeQueue: Promise<void> = Promise.resolve();
   private artifactWrites = new Map<string, Promise<SavedArtifact>>();
-  // eslint-disable-next-line @typescript-eslint/no-empty-object-type -- Cloudflare's Container base class currently fixes its props type to `{}`.
-  constructor(ctx: DurableObjectState<{}>, env: Env) {
+  constructor(ctx: ConstructorParameters<typeof Container<Env>>[0], env: Env) {
     super(ctx, env);
     this.store = new WorkspaceStore(ctx.storage);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS office_artifacts (id TEXT PRIMARY KEY,filename TEXT NOT NULL,key TEXT NOT NULL,bytes INTEGER NOT NULL,
@@ -119,7 +118,7 @@ export class Workspace extends Container<Env> {
     if (this.stopping) await this.stopping;
     if (this.deleting) throw new Error('Workspace is unavailable');
     if (this.starting) return this.starting;
-    this.starting = this.startRuntime().catch(error => {
+    this.starting = this.startRuntime().catch((error: unknown) => {
       console.error(JSON.stringify({ event: 'workspace_start_failed', category: error instanceof Error ? error.name : 'Unknown', frames: error instanceof Error ? error.stack?.split('\n').slice(1, 7) : [] }));
       throw error;
     }).finally(() => { this.starting = undefined; });
@@ -176,9 +175,11 @@ export class Workspace extends Container<Env> {
       this.ctx.storage.sql.exec("DELETE FROM office_artifacts WHERE status='purged'");
       await this.ctx.storage.delete('run');
       await this.setOutboundByHost('office.internal', 'office', { workspaceId: workspace.id, epoch });
-      const origin = this.env.ENVIRONMENT === 'local' ? `http://w-${workspace.id}.localhost:8787` : `https://w-${workspace.id}.${this.env.WORKSPACE_DOMAIN}`;
+      const shared = this.env.WORKSPACE_ROUTING === 'shared';
+      const origin = shared ? this.env.APP_ORIGIN : this.env.ENVIRONMENT === 'local' ? `http://w-${workspace.id}.localhost:8787` : `https://w-${workspace.id}.${this.env.WORKSPACE_DOMAIN}`;
+      const accountURL = shared ? `${this.env.APP_ORIGIN}/account` : this.env.APP_ORIGIN;
       await this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: {
-        OFFICE_PUBLIC_URL: origin, OFFICE_ACCOUNT_URL: this.env.APP_ORIGIN, OFFICE_GATEWAY: 'http://office.internal',
+        OFFICE_PUBLIC_URL: origin, OFFICE_ACCOUNT_URL: accountURL, OFFICE_GATEWAY: 'http://office.internal',
         OFFICE_MAX_FILE_BYTES: this.env.MAX_FILE_BYTES, OFFICE_MODEL: this.env.DEEPSEEK_MODEL,
       } } });
       const ready = await this.containerFetch('http://container/__bridge/ready', { signal: AbortSignal.timeout(60000) }, 8080);
@@ -307,12 +308,19 @@ export class Workspace extends Container<Env> {
       .bind(workspaceGrantHash, sessionHash, workspace.id, now(), now(), workspace.user_id, workspace.organisation_id).first();
     return Boolean(live);
   }
+  private releaseProxyRequest(): void {
+    this.proxyRequests -= 1;
+    if (this.proxyRequests !== 0) return;
+    for (const resolve of this.proxyDrainWaiters) resolve();
+    this.proxyDrainWaiters.clear();
+  }
   async proxy(request: Request, sessionHash: string, workspaceGrantHash: string): Promise<Response> {
     const sessionLive = () => this.browserAuthorised(sessionHash, workspaceGrantHash);
     if (this.stopping || this.deleting) return new Response('Workspace is stopping', { status: 409 });
     // Publish the request before awaiting authority so a concurrent stop cannot
     // complete and relaunch the Container between validation and forwarding.
     this.proxyRequests += 1;
+    let bodyOwnsRequest = false;
     try {
       if (!await sessionLive()) return new Response('Session expired', { status: 401 });
       if (this.stopping || this.deleting) return new Response('Workspace is stopping', { status: 409 });
@@ -363,13 +371,32 @@ export class Workspace extends Container<Env> {
       this.browserStreams.add(finish);
         return new Response(stream, { status: response.status, headers: response.headers });
       }
+      if (response.body) {
+        const reader = response.body.getReader();
+        let settled = false;
+        const settle = () => {
+          if (settled) return;
+          settled = true;
+          this.releaseProxyRequest();
+        };
+        const stream = new ReadableStream<Uint8Array>({
+          pull: async controller => {
+            try {
+              const next = await reader.read();
+              if (next.done) { settle(); controller.close(); }
+              else controller.enqueue(next.value);
+            } catch (error) {
+              settle(); controller.error(error);
+            }
+          },
+          cancel: async reason => { settle(); await reader.cancel(reason); },
+        });
+        bodyOwnsRequest = true;
+        return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
+      }
       return response;
     } finally {
-      this.proxyRequests -= 1;
-      if (this.proxyRequests === 0) {
-        for (const resolve of this.proxyDrainWaiters) resolve();
-        this.proxyDrainWaiters.clear();
-      }
+      if (!bodyOwnsRequest) this.releaseProxyRequest();
     }
   }
   private waitForProxyDrain(): Promise<void> {
@@ -641,7 +668,7 @@ export class Workspace extends Container<Env> {
     }
     if (path === '/units/open' && request.method === 'POST') {
       const result = this.store.openUnit(body);
-      if (z.object({ name: z.string() }).passthrough().safeParse(body).data?.name === 'schedule') await this.reconcileScheduleWake();
+      if (z.looseObject({ name: z.string() }).safeParse(body).data?.name === 'schedule') await this.reconcileScheduleWake();
       return Response.json(result);
     }
     const unit = /^\/units\/([a-z][a-z0-9_]*)$/.exec(path);

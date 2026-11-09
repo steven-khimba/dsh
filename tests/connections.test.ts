@@ -14,6 +14,17 @@ async function googleCallback(env: Awaited<ReturnType<typeof environment>>['env'
   });
 }
 
+async function microsoftSharePointCallback(env: Awaited<ReturnType<typeof environment>>['env']) {
+  const started = await app.fetch(accountRequest('/connections/microsoft/connect', 'POST', { capabilities: ['sharepoint'] }), env);
+  expect(started.status).toBe(200);
+  const state = new URL((await started.json() as { url: string }).url).searchParams.get('state');
+  const flowCookie = started.headers.get('set-cookie')?.split(';')[0];
+  expect(state).toBeTruthy(); expect(flowCookie).toContain('office_microsoft_flow=');
+  return new Request(`https://office.example.com/connections/microsoft/callback?state=${encodeURIComponent(state!)}&code=provider-code`, {
+    headers: { cookie: `__Host-office_session=alice; ${flowCookie}` },
+  });
+}
+
 function googleResponses(onToken?: () => void | Promise<void>) {
   return vi.fn()
     .mockImplementationOnce(async () => {
@@ -62,6 +73,40 @@ describe('office connection callback', () => {
     const connection = db.raw.prepare("SELECT id,status,generation FROM connections WHERE organisation_id='org-a' AND user_id='alice' AND provider='google'").get() as { id: string; status: string; generation: number };
     expect(connection.status).toBe('needs_auth');
     expect(grants.disconnect).toHaveBeenCalledWith(connection.id, connection.generation);
+  });
+
+  it('does not save a SharePoint grant after the initiating administrator is downgraded', async () => {
+    const { env, db, grants } = await environment();
+    const callback = await microsoftSharePointCallback(env);
+    vi.stubGlobal('fetch', vi.fn()
+      .mockImplementationOnce(async () => {
+        db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+        return Response.json({
+          access_token: 'access', refresh_token: 'refresh', expires_in: 3600,
+          scope: 'openid offline_access User.Read Sites.Read.All',
+        });
+      })
+      .mockResolvedValueOnce(Response.json({ id: 'microsoft-subject', mail: 'alice@example.com' })));
+
+    const response = await app.fetch(callback, env);
+
+    expect(response.status).toBe(403);
+    expect(grants.save).not.toHaveBeenCalled();
+    expect(db.raw.prepare("SELECT id FROM connections WHERE organisation_id='org-a' AND user_id='alice' AND provider='microsoft'").get()).toBeUndefined();
+  });
+});
+
+describe('office connection authorisation', () => {
+  it('does not let a member retain SharePoint scope through a mail-only reconnect', async () => {
+    const { env, db } = await environment();
+    db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+      .run('microsoft-connection', 'org-a', 'alice', 'microsoft', 'subject', 'alice@example.com', JSON.stringify(['Sites.Read.All']), 'connected', 1, now(), now());
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+
+    const response = await app.fetch(accountRequest('/connections/microsoft/connect', 'POST', { capabilities: ['mail'] }), env);
+
+    expect(response.status).toBe(403);
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM oauth_states').get()).toEqual({ count: 0 });
   });
 });
 

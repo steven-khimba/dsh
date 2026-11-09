@@ -24,8 +24,11 @@ async function fixture() {
     const token=randomToken();f.db.raw.prepare('INSERT INTO invitations(id,organisation_id,email,role,token_hash,created_by,expires_at) VALUES(?,?,?,?,?,?,?)')
       .run(crypto.randomUUID(),'org-a',email,role,await hash(token),'alice',now()+600);return token;
   }
-  async function start(invitation?:string) {
-    const r=await app.fetch(new Request(`${f.env.APP_ORIGIN}/auth/login${invitation?`?invite=${invitation}`:''}`),f.env);
+  async function start(invitation?:string, returnTo?:string) {
+    const url = new URL('/auth/login', f.env.APP_ORIGIN);
+    if (invitation) url.searchParams.set('invite', invitation);
+    if (returnTo) url.searchParams.set('returnTo', returnTo);
+    const r=await app.fetch(new Request(url),f.env);
     expect(r.status).toBe(302);const location=new URL(r.headers.get('location')!);const cookie=r.headers.get('set-cookie')!.split(';')[0]!;
     return { location, cookie };
   }
@@ -42,6 +45,23 @@ async function fixture() {
 }
 
 describe('DSH Auth0 sign-in',()=>{
+  it.each([['settings', '/account#settings'], [undefined, '']])('returns shared-host sign-ins to the requested destination %s', async (returnTo, suffix) => {
+    const f = await fixture();
+    f.env.WORKSPACE_ROUTING = 'shared';
+    const { response } = await f.finish(await f.start(await f.invite(), returnTo));
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);
+  });
+  it.each([['settings', '/#settings'], ['https://external.example/', ''], ['//external.example/', '']])(
+    'limits the post-sign-in destination for %s to an account route', async (returnTo, suffix) => {
+      const f = await fixture();
+      const flow = await f.start(await f.invite(), returnTo);
+      expect(flow.location.searchParams.has('returnTo')).toBe(false);
+      const { response } = await f.finish(flow);
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);
+    },
+  );
   it('uses only identity scopes, PKCE and the shared Auth0 authority without forcing a fresh login',async()=>{
     const f=await fixture();const flow=await f.start();const p=flow.location.searchParams;
     expect(p.get('scope')).toBe('openid email profile');expect(p.get('code_challenge_method')).toBe('S256');expect(p.get('nonce')).toHaveLength(43);
