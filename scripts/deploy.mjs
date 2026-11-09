@@ -1,4 +1,5 @@
 import { command } from './config.mjs';
+import { verifyDatabaseSchema } from './database-schema.mjs';
 import { preflight } from './preflight.mjs';
 import { mkdir,writeFile,rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
@@ -6,6 +7,7 @@ const environment=process.argv[2]??'staging';
 let secretUpload;
 try{
   const{settings,path,secret}=await preflight(environment);
+  await verifyDatabaseSchema(path);
   const checks = spawnSync('npm', ['run', 'check'], { stdio: 'inherit' });
   if (checks.error) throw checks.error;
   if (checks.status !== 0) throw new Error('Repository checks failed. Resolve the reported failures before deployment.');

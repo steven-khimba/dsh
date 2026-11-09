@@ -29,7 +29,8 @@ export class SessionRecoveryGuard {
     ctx.on('session/event', (session, event) => {
       const agent = ctx.agents.get(session.id);
       if (!agent) return;
-      if (event.type === 'llm/retry' && event.data.failure.code === 'STREAM_CLOSED') {
+      // The retry plugin only emits this event after selecting a retry policy.
+      if (event.type === 'llm/retry') {
         this.pending.set(agent, { turn: event.data.turn, step: event.data.step });
         this.cancelIfSteered(agent);
         return;

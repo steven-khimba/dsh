@@ -154,6 +154,25 @@ try {
   assert.equal(earlyEvents.filter(event => event.type === 'tool/call' && event.data.name === 'bash').length, 1);
   assert.equal(await readFile(resolve(dataRoot, 'workspace', 'recovery-early-steer-side-effect.txt'), 'utf8'), 'steer-once\n');
 
+  const rateLimited = await rpc('session/create', { cwd: resolve(dataRoot, 'workspace') });
+  await rpc('session/prompt', {
+    sessionId: rateLimited.sessionId, requestId: crypto.randomUUID(), mode: 'queue',
+    content: [{ type: 'text', text: 'RATE_LIMIT_STEER_RECOVERY: create the marker with bash, then confirm completion.' }],
+  });
+  const rateLimitRetry = await waitFor('rate limit retry', async () => (await events(rateLimited.sessionId)).find(event => event.type === 'llm/retry'));
+  assert.equal(rateLimitRetry.data.failure.code, 'RATE_LIMIT');
+  await rpc('session/prompt', {
+    sessionId: rateLimited.sessionId, requestId: crypto.randomUUID(), mode: 'steer',
+    content: [{ type: 'text', text: 'Reply with exactly STEERED_OK. This replaces the earlier requested response.' }],
+  });
+  const rateLimitedEvents = await waitFor('steered completion after a rate limit', async () => {
+    const history = await events(rateLimited.sessionId);
+    return history.some(event => event.type === 'assistant/message' && messageText(event) === 'STEERED_OK') ? history : undefined;
+  });
+  assert.equal(rateLimitedEvents.filter(event => event.type === 'llm/retry-started').length, 0);
+  assert.equal(rateLimitedEvents.filter(event => event.type === 'tool/call').length, 1);
+  assert.equal(await readFile(resolve(dataRoot, 'workspace', 'recovery-rate-limit-side-effect.txt'), 'utf8'), 'steer-once\n');
+
   const cancelled = await rpc('session/create', { cwd: resolve(dataRoot, 'workspace') });
   await rpc('session/prompt', {
     sessionId: cancelled.sessionId, requestId: crypto.randomUUID(), mode: 'queue',
@@ -175,15 +194,16 @@ try {
 
   const state = await (await fetch(`${fixtureBase}/fixture/recovery-state`)).json();
   assert.deepEqual(state, {
-    modelRequests: 11,
+    modelRequests: 14,
     autoPostToolRequests: 2,
     autoInterruptedStreams: 1,
     autoRetryCompletions: 1,
     steerPostToolRequests: 1,
     steerInterruptedStreams: 2,
     earlySteerPostToolRequests: 1,
+    rateLimitPostToolRequests: 1,
     staleToolResponses: 0,
-    steeredRequests: 2,
+    steeredRequests: 3,
     queuedRequests: 1,
     cancelRequests: 1,
     cancelInterruptedStreams: 1,
@@ -248,8 +268,8 @@ try {
     passed: true, automaticSessionId: automatic.sessionId, steeredSessionId: steered.sessionId,
     durableRetry: true, retryCode: retry.data.failure.code, retryLimit: retry.data.maxRetries,
     automaticRetryCompleted: automaticReplies[0],
-    completedToolCalls: 3, sideEffectLines: 3, latestInstruction: messageText(replies.at(-1)),
-    staleRetryToolPrevented: true, preRetrySteeringHonoured: true, queuedFollowupPreserved: true,
+    completedToolCalls: 4, sideEffectLines: 4, latestInstruction: messageText(replies.at(-1)),
+    staleRetryToolPrevented: true, preRetrySteeringHonoured: true, rateLimitSteeringHonoured: true, queuedFollowupPreserved: true,
     cancellationStopsRetry: true, quiescentStopSaved: true,
     detachedJobStoppedAndSaved: true, detachedJobHeldLeaseUntilSaved: true,
     fixture: state,

@@ -62,6 +62,30 @@ describe('estate agents private-workspace bridge',()=>{
     expect(await response.json()).toEqual({error:'Invalid Estate Agents request.',code:'invalid_request',actionUrl:'https://office.example.com/#properties'});
   });
 
+  it('reports the required brand budget and queues a campaign with a fitting property selection',async()=>{
+    const {env,db}=await environment();enable(db);property(db,'p1','confirmed');brand(db);
+    const enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
+    const selected=crypto.randomUUID(),omitted=crypto.randomUUID(),brandAsset=crypto.randomUUID(),mib=1024*1024;
+    const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a',?,?,?,'asset.jpg','image/jpeg',?,?,'fixture','alice',?)");
+    insert.run(selected,'p1',null,'photo',selected,11*mib,now());
+    insert.run(omitted,'p1',null,'photo',omitted,11*mib,now());
+    insert.run(brandAsset,null,'b1','logo',brandAsset,mib,now());
+    db.raw.prepare("UPDATE estate_brand_versions SET source_asset_ids=? WHERE id='b1'").run(JSON.stringify([brandAsset]));
+
+    const detail=await call(env,'/estate-agents/properties/p1');
+    expect(await detail.json()).toMatchObject({readiness:{ready:true,inputBudget:{
+      maxFiles:100,maxBytes:20*mib,requiredBrandFiles:1,requiredBrandBytes:mib,allPropertyFiles:2,allPropertyBytes:22*mib,selectionRequired:true,
+    }}});
+    const path='/estate-agents/properties/p1/campaigns';
+    const rejected=await call(env,path,'POST',{revision:2,idempotencyKey:'brochure-over-budget'});
+    expect(rejected.status).toBe(413);
+    const accepted=await call(env,path,'POST',{revision:2,idempotencyKey:'brochure-selected',assetIds:[selected]});
+    expect(accepted.status).toBe(202);
+    const snapshot=db.raw.prepare("SELECT snapshot_json FROM estate_jobs WHERE type='campaign_render'").get();
+    expect(JSON.parse(String(snapshot?.snapshot_json)).assetIds).toEqual([selected,brandAsset]);
+    expect(enqueue).toHaveBeenCalledOnce();
+  });
+
   it('returns campaign previews after a job succeeds and withholds final downloads before approval',async()=>{
     const {env,db}=await environment();enable(db);property(db,'p1','confirmed');brand(db);const ts=now();
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,2,'ready','{\"headline\":\"Home\"}','alice',?,'alice',?)").run(ts,ts);

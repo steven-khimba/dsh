@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
-import { EstateJob, processEstateJobs } from '../apps/gateway/src/estate-agents.js';
+import { EstateJob, estateCampaignInputBudget, processEstateJobs } from '../apps/gateway/src/estate-agents.js';
 import { accountRequest, environment } from './helpers.js';
 import { now } from '../apps/gateway/src/security.js';
 
@@ -128,6 +128,66 @@ describe('estate agency workspace',()=>{
     expect(deleteObject.mock.calls).toEqual([['source-key'],['source-key']]);
     expect(db.raw.prepare("SELECT deleted_at FROM estate_assets WHERE id='a1'").get()).toEqual({deleted_at:expect.any(Number)});
     expect(()=>insert.run('a2','second-key',1073741822,ts)).not.toThrow();
+  });
+
+  it('does not tombstone an asset that a concurrently submitted job snapshots',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now();
+    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Deletion race','alice',?,'alice',?)").run(ts,ts);
+    db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES('a1','org-a','p1','particulars','details.pdf','application/pdf','source-key',3,'digest','alice',?)").run(ts);
+    let signalReached!:()=>void,release!:()=>void;
+    const reached=new Promise<void>(resolve=>{signalReached=resolve;}),paused=new Promise<void>(resolve=>{release=resolve;}),prepare=env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB,'prepare').mockImplementation(query=>{
+      const statement=prepare(query);
+      if(!query.includes('UPDATE estate_assets SET delete_requested_at'))return statement;
+      return {...statement,bind:(...bindings:unknown[])=>{const bound=statement.bind(...bindings);return{...bound,first:async<T>()=>{signalReached();await paused;return bound.first<T>();}};}} as D1PreparedStatement;
+    });
+    const deleting=app.fetch(accountRequest('/api/estate-agents/properties/p1/assets/a1','DELETE'),env);
+    await reached;
+    db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('racing-job','org-a','alice','property_assistant','p1','queued',?,?,?)").run(JSON.stringify({property:{revision:1},assetIds:['a1']}),ts,ts);
+    release();
+    const response=await deleting;
+    expect(response.status).toBe(409);
+    expect(db.raw.prepare("SELECT delete_requested_at FROM estate_assets WHERE id='a1'").get()).toEqual({delete_requested_at:null});
+    expect(db.raw.prepare("SELECT status FROM estate_jobs WHERE id='racing-job'").get()).toEqual({status:'queued'});
+  });
+
+  it('keeps repeated deletion idempotent when another request wins the tombstone race',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),deleteObject=vi.fn();
+    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Deletion race','alice',?,'alice',?)").run(ts,ts);
+    db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES('a1','org-a','p1','particulars','details.pdf','application/pdf','source-key',3,'digest','alice',?)").run(ts);
+    (env as unknown as {FILES:{delete:typeof deleteObject}}).FILES.delete=deleteObject;
+    const prepare=env.DB.prepare.bind(env.DB);let raced=false;
+    vi.spyOn(env.DB,'prepare').mockImplementation(query=>{
+      const statement=prepare(query);
+      if(!query.includes('UPDATE estate_assets SET delete_requested_at'))return statement;
+      return{...statement,bind:(...bindings:unknown[])=>{const bound=statement.bind(...bindings);return{...bound,first:async<T>()=>{
+        if(!raced){raced=true;db.raw.prepare("UPDATE estate_assets SET delete_requested_at=? WHERE id='a1'").run(ts-1);}
+        return bound.first<T>();
+      }};}} as D1PreparedStatement;
+    });
+    const response=await app.fetch(accountRequest('/api/estate-agents/properties/p1/assets/a1','DELETE'),env);
+    expect(response.status).toBe(202);expect(await response.json()).toEqual({ok:true,pending:true});expect(deleteObject).not.toHaveBeenCalled();
+  });
+
+  it('rejects property assets as brand-analysis sources',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),assetId=crypto.randomUUID();
+    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Not a brand source','alice',?,'alice',?)").run(ts,ts);
+    db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','p1','particulars','details.pdf','application/pdf','property-source',3,'digest','alice',?)").run(assetId,ts);
+    const response=await app.fetch(accountRequest('/api/estate-agents/brand/analyse','POST',{assetIds:[assetId],idempotencyKey:'wrong-owner'}),env);
+    expect(response.status).toBe(400);
+    expect(db.raw.prepare('SELECT id FROM estate_jobs').all()).toEqual([]);
+  });
+
+  it('chunks maximum campaign input inventories below the D1 bind limit',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),sourceIds=Array.from({length:100},(_,index)=>`brand-${index}`);
+    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Large brand inventory','alice',?,'alice',?)").run(ts,ts);
+    db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,created_by,created_at) VALUES('b1','org-a',1,'active',?,'alice',?)").run(JSON.stringify(sourceIds),ts);
+    const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','b1','logo',?,'image/png',?,1,'digest','alice',?)");
+    sourceIds.forEach((id,index)=>insert.run(id,`logo-${index}.png`,`brand-key-${index}`,ts));
+    let maximumBindings=0;const prepare=env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB,'prepare').mockImplementation(query=>{const statement=prepare(query);return{...statement,bind:(...bindings:unknown[])=>{maximumBindings=Math.max(maximumBindings,bindings.length);return statement.bind(...bindings);}} as D1PreparedStatement;});
+    await expect(estateCampaignInputBudget(env,'org-a','p1','b1')).resolves.toEqual({maxFiles:100,maxBytes:20*1024*1024,requiredBrandFiles:100,requiredBrandBytes:100,allPropertyFiles:0,allPropertyBytes:0,selectionRequired:false});
+    expect(maximumBindings).toBeLessThanOrEqual(100);
   });
 
   it('disables the feature without deleting agency data',async()=>{

@@ -78,14 +78,40 @@ describe('workspace lifecycle races', () => {
     expect(wake[0]!.time * 1000).toBeGreaterThanOrEqual(Date.parse(scheduledAt) - 1000);
   });
   it('drops a due wake-up after workspace access is revoked', async () => {
-    const { workspace, request, values } = await fixture();
+    const { workspace, request, db } = await fixture();
     await request('/units/open', { name: 'schedule', version: 2, tables: ['tasks'], hasGlobal: false });
     await request('/units/schedule', { op: 'put', table: 'tasks', key: 'due', value: { status: 'active', record: { scheduledAt: '2026-01-01T00:00:00.000Z' } } });
-    values.set('deleted', true);
+    db.raw.prepare("UPDATE memberships SET status='inactive' WHERE organisation_id='org-a' AND user_id='alice'").run();
     const launch = vi.spyOn(workspace, 'launch').mockResolvedValue();
     await workspace.wakeScheduledTask();
     expect(launch).not.toHaveBeenCalled();
     expect(await workspace.listSchedules('wakeScheduledTask')).toEqual([]);
+  });
+  it('retries a due wake-up after a transient workspace lookup failure', async () => {
+    const { workspace, request, env } = await fixture();
+    await request('/units/open', { name: 'schedule', version: 2, tables: ['tasks'], hasGlobal: false });
+    await request('/units/schedule', { op: 'put', table: 'tasks', key: 'due', value: { status: 'active', record: { scheduledAt: '2026-01-01T00:00:00.000Z' } } });
+    const originalPrepare = env.DB.prepare.bind(env.DB);
+    let failLookup = true;
+    env.DB.prepare = ((query: string) => {
+      const statement = originalPrepare(query);
+      if (!query.startsWith('SELECT w.* FROM workspaces')) return statement;
+      return { bind: (...values: unknown[]) => {
+        const bound = statement.bind(...values);
+        return { ...bound, first: async () => {
+          if (failLookup) { failLookup = false; throw new Error('D1 temporarily unavailable'); }
+          return bound.first();
+        } };
+      } };
+    }) as typeof env.DB.prepare;
+    const launch = vi.spyOn(workspace, 'launch').mockResolvedValue();
+
+    await workspace.wakeScheduledTask();
+
+    expect(launch).not.toHaveBeenCalled();
+    const retry = await workspace.listSchedules('wakeScheduledTask');
+    expect(retry).toHaveLength(1);
+    expect(retry[0]!.time * 1000).toBeGreaterThanOrEqual(Date.now() + 58_000);
   });
   it('registers and selects the named office outbound handler through the SDK registry', async () => {
     const { workspace } = await fixture();
@@ -181,6 +207,31 @@ describe('workspace lifecycle races', () => {
     await workspace.stopWorkspace();
     expect(values.has('run')).toBe(false);
     expect(destroy).toHaveBeenCalledTimes(1);
+  });
+  it('replaces a quiesced runtime after its first destroy attempt fails', async () => {
+    const { workspace, values, container } = await fixture();
+    container.running = true;
+    values.set('run', { sessionId: 'active', startedAt: 1 });
+    const checkpoint = vi.fn().mockResolvedValue(new Response('{"ok":true}'));
+    const destroy = vi.fn()
+      .mockRejectedValueOnce(new Error('Container control plane unavailable'))
+      .mockImplementationOnce(async () => { container.running = false; });
+    const start = vi.fn(async () => { container.running = true; });
+    const ready = vi.fn().mockResolvedValue(new Response('ready'));
+    Object.assign(workspace, { checkpointRuntime: checkpoint, destroy, startAndWaitForPorts: start, containerFetch: ready });
+
+    await expect(workspace.stopWorkspace()).rejects.toThrow('Container control plane unavailable');
+    expect(values.has('epoch')).toBe(false);
+    expect(container.running).toBe(true);
+
+    await workspace.launch();
+
+    expect(destroy).toHaveBeenCalledTimes(2);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(checkpoint).toHaveBeenCalledTimes(1);
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(values.get('epoch')).toEqual(expect.any(String));
+    expect(values.has('initialising')).toBe(false);
   });
   it('destroys a failed bootstrap so the next launch can retry cleanly', async () => {
     const { workspace, values } = await fixture();

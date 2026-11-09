@@ -25,6 +25,7 @@ const recoveryMarkers = {
   automatic: resolve(dataRoot, 'workspace', 'recovery-auto-side-effect.txt'),
   steered: resolve(dataRoot, 'workspace', 'recovery-steer-side-effect.txt'),
   early: resolve(dataRoot, 'workspace', 'recovery-early-steer-side-effect.txt'),
+  rateLimit: resolve(dataRoot, 'workspace', 'recovery-rate-limit-side-effect.txt'),
 };
 const heldRecoveryStreams = new Map();
 const recoveryState = {
@@ -35,6 +36,7 @@ const recoveryState = {
   steerPostToolRequests: 0,
   steerInterruptedStreams: 0,
   earlySteerPostToolRequests: 0,
+  rateLimitPostToolRequests: 0,
   staleToolResponses: 0,
   steeredRequests: 0,
   queuedRequests: 0,
@@ -98,10 +100,17 @@ const fixture = createServer(async (req, res) => {
       result = { held: Boolean(stream) };
     }
     else if (url.pathname.endsWith('/messages')) {
+      const transcript = recoveryEnabled ? JSON.stringify(body?.messages ?? []) : '';
+      const rateLimited = transcript.includes('RATE_LIMIT_STEER_RECOVERY');
+      const rateLimitPostTool = rateLimited && transcript.includes('tool_result') && !transcript.includes('STEERED_OK');
+      if (recoveryEnabled) recoveryState.modelRequests++;
+      if (rateLimitPostTool && ++recoveryState.rateLimitPostToolRequests === 1) {
+        res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '2' });
+        res.end(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: 'Fixture rate limit' } }));
+        return;
+      }
       res.writeHead(200,{'content-type':'text/event-stream'});
       if (recoveryEnabled) {
-        recoveryState.modelRequests++;
-        const transcript = JSON.stringify(body?.messages ?? []);
         if (transcript.includes('DETACHED_LEASE_FIXTURE')) {
           if (transcript.includes('tool_result')) textResponse(res, 'BACKGROUND_LEASE_STARTED');
           else toolResponse(res, 'Keep an idle agent’s lease while a job waits',
@@ -159,7 +168,8 @@ const fixture = createServer(async (req, res) => {
         }
         if (transcript.includes('tool_result') && transcript.includes('STEER_RECOVERY')) {
           const early = transcript.includes('EARLY_STEER_RECOVERY');
-          const requests = early ? ++recoveryState.earlySteerPostToolRequests : ++recoveryState.steerPostToolRequests;
+          const markerPath = recoveryMarkers[rateLimited ? 'rateLimit' : early ? 'early' : 'steered'];
+          const requests = rateLimited ? recoveryState.rateLimitPostToolRequests : early ? ++recoveryState.earlySteerPostToolRequests : ++recoveryState.steerPostToolRequests;
           if (requests === 1) {
             recoveryState.steerInterruptedStreams++;
             sse(res, 'message_start', { type: 'message_start', message: { id: 'msg_steer_interrupted', type: 'message', role: 'assistant', model: 'deepseek-flash', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
@@ -172,12 +182,12 @@ const fixture = createServer(async (req, res) => {
             return;
           }
           recoveryState.staleToolResponses++;
-          toolResponse(res, 'This stale retry must never run', `printf 'stale\\n' >> ${JSON.stringify(recoveryMarkers[early ? 'early' : 'steered'])}`);
+          toolResponse(res, 'This stale retry must never run', `printf 'stale\\n' >> ${JSON.stringify(markerPath)}`);
           return;
         }
         const automatic = transcript.includes('AUTO_RECOVERY');
         const marker = automatic ? 'auto-once' : 'steer-once';
-        const markerPath = automatic ? recoveryMarkers.automatic : recoveryMarkers[transcript.includes('EARLY_STEER_RECOVERY') ? 'early' : 'steered'];
+        const markerPath = automatic ? recoveryMarkers.automatic : recoveryMarkers[rateLimited ? 'rateLimit' : transcript.includes('EARLY_STEER_RECOVERY') ? 'early' : 'steered'];
         toolResponse(res, 'Create the recovery marker once', `printf '${marker}\\n' >> ${JSON.stringify(markerPath)}`);
         return;
       }

@@ -2,6 +2,7 @@ import { estateCampaignContentSchema } from '../../../packages/estate-agents/src
 
 type Segment = 'brand' | 'campaign';
 interface ExportFile { filename: string; kind: string; contentType: string }
+interface DecodedExportFile extends ExportFile { bytes: Uint8Array }
 type Format = readonly [kind: string, contentType: string];
 
 const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -44,6 +45,36 @@ export function exportManifestComplete(files: readonly ExportFile[], segment: Se
 
 const decoder = new TextDecoder();
 const strictDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+
+function jsonEqual(left:unknown,right:unknown):boolean{
+  if(left===right)return true;
+  if(Array.isArray(left)&&Array.isArray(right))return left.length===right.length&&left.every((value,index)=>jsonEqual(value,right[index]));
+  if(typeof left!=='object'||left===null||Array.isArray(left)||typeof right!=='object'||right===null||Array.isArray(right))return false;
+  const leftRecord=left as Record<string,unknown>,rightRecord=right as Record<string,unknown>,leftKeys=Object.keys(leftRecord).sort(),rightKeys=Object.keys(rightRecord).sort();
+  return leftKeys.length===rightKeys.length&&leftKeys.every((key,index)=>key===rightKeys[index]&&jsonEqual(leftRecord[key],rightRecord[key]));
+}
+
+export function campaignExportsMatchContent(files:readonly DecodedExportFile[],content:unknown):boolean{
+  const expected=estateCampaignContentSchema.safeParse(content);
+  if(!expected.success)return false;
+  const byName=new Map(files.map(file=>[file.filename,file]));
+  try{
+    const listing=byName.get('listing-copy.json');
+    if(listing){const parsed=estateCampaignContentSchema.safeParse(JSON.parse(strictDecoder.decode(listing.bytes)));if(!parsed.success||!jsonEqual(parsed.data,expected.data))return false;}
+    const captions=byName.get('social-captions.txt');
+    if(captions&&strictDecoder.decode(captions.bytes)!==`${expected.data.socialCaptions.join('\n\n')}\n`)return false;
+    const approval=byName.get('approval-email.txt');
+    if(approval&&strictDecoder.decode(approval.bytes)!==`${expected.data.approvalEmail}\n`)return false;
+    return true;
+  }catch{return false;}
+}
+
+export function brandExportsMatchSpecification(files:readonly DecodedExportFile[],specification:unknown):boolean{
+  const specificationFile=files.find(file=>file.filename==='brand-specification.json');
+  if(!specificationFile)return true;
+  try{return jsonEqual(JSON.parse(strictDecoder.decode(specificationFile.bytes)) as unknown,specification);}
+  catch{return false;}
+}
 
 function validDocx(bytes: Uint8Array, view: DataView): boolean {
   // The renderer writes a ZIP without archive comments. Inspect the central

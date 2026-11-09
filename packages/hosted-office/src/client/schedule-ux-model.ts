@@ -59,6 +59,34 @@ export const OFFICE_SCHEDULE_CATALOG_COPY = {
   'mark.aria': '{count} scheduled tasks',
 } as const;
 
+const SCHEDULE_LABEL_KEYS = {
+  createGroup: 'host.create',
+  newTask: 'new.action',
+  moreCreate: 'host.createMethod',
+  manualCreate: 'host.manualCreate',
+  repeat: 'rule.repeat',
+  date: 'timing.date',
+  time: 'timing.time',
+  zone: 'timing.zone',
+  workspace: 'host.project',
+  behaviour: 'host.target',
+  interval: 'host.interval',
+  monthDay: 'host.monthDay',
+  weekdayOption: 'rule.weekdayOption',
+  customRule: 'host.customRule',
+} as const;
+
+export type ScheduleLabelName = keyof typeof SCHEDULE_LABEL_KEYS;
+export type ScheduleLabelCatalog = Readonly<Record<ScheduleLabelName, readonly string[]>>;
+
+/** Collect every registered locale's visible labels for copy-independent DOM matching. */
+export function officeScheduleLabelCatalog(dicts: Record<string, Record<string, string>>): ScheduleLabelCatalog {
+  return Object.fromEntries(Object.entries(SCHEDULE_LABEL_KEYS).map(([name, key]) => [
+    name,
+    [...new Set(Object.values(dicts).map(dictionary => dictionary[key]).filter((value): value is string => typeof value === 'string' && value !== ''))],
+  ])) as unknown as ScheduleLabelCatalog;
+}
+
 export function officeScheduleDictionaries<T extends Record<string, Record<string, string>>>(dicts: T): T {
   if (dicts.en === undefined) return dicts;
   return { ...dicts, en: { ...dicts.en, ...OFFICE_SCHEDULE_COPY } };

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 // @ts-expect-error The account UI is shipped as a browser-native JavaScript module.
 import * as estateUi from '../apps/gateway/public/estate-agents.js';
 
-const { editableBrandVersion, estateAssistantMessages, estateBrandJob, estateCampaignApprovalState, estateCampaignAssetSummary, estateCampaignJobTarget, estateFactEvidence, estateJobRefreshTargets, estatePollDelay, estatePropertyContextMatches, estatePropertyJobs, estatePropertyListRequestMatches, estatePropertyOperation, reconcileEstatePhotoOrder } = estateUi;
+const { editableBrandVersion, estateAcknowledgedAssistantMessage, estateAssistantMessages, estateBrandJob, estateCampaignApprovalState, estateCampaignAssetSummary, estateCampaignJobTarget, estateCampaignPhotos, estateFactEvidence, estateJobRefreshTargets, estatePollDelay, estatePropertyContextMatches, estatePropertyJobs, estatePropertyListRequestMatches, estatePropertyOperation, estateUploadFailureMessage, estateUploadFiles, reconcileEstatePhotoOrder } = estateUi;
 
 describe('Estate Agents account UI state helpers', () => {
   it('edits only the brand version selected in the rendered form', () => {
@@ -35,10 +35,53 @@ describe('Estate Agents account UI state helpers', () => {
       .toEqual([{ role: 'assistant', text: '' }]);
   });
 
+  it('publishes the server-acknowledged assistant message after submission', () => {
+    expect(estateAcknowledgedAssistantMessage(
+      { message: { role: 'user', content: 'Canonical saved message' } },
+      'Unsaved local draft',
+    )).toEqual({ role: 'user', text: 'Canonical saved message' });
+  });
+
   it('appends newly uploaded photos to a complete movable order', () => {
     const photos = [{ id: 'new-photo' }, { id: 'first' }, { id: 'second' }];
     expect(reconcileEstatePhotoOrder(photos, ['first', 'removed', 'second', 'first']))
       .toEqual(['first', 'second', 'new-photo']);
+  });
+
+  it('orders only photos selected for the campaign', () => {
+    const assets = [
+      { id: 'selected-a', kind: 'photo' },
+      { id: 'hidden-b', kind: 'photo' },
+      { id: 'selected-c', kind: 'photo' },
+      { id: 'particulars', kind: 'particulars' },
+    ];
+    const photos = estateCampaignPhotos(assets, ['selected-a', 'selected-c', 'particulars']);
+    expect(reconcileEstatePhotoOrder(photos, ['selected-a', 'hidden-b', 'selected-c']))
+      .toEqual(['selected-a', 'selected-c']);
+  });
+
+  it('reports every failed filename after a partially successful batch upload', () => {
+    expect(estateUploadFailureMessage([
+      { filename: 'large.pdf', message: 'The file is larger than 50 MB.' },
+      { filename: 'wrong.exe', message: 'Unknown binary files are not supported' },
+    ])).toBe('large.pdf: The file is larger than 50 MB. wrong.exe: Unknown binary files are not supported');
+  });
+
+  it('retains successful batch uploads when another file fails', async () => {
+    const files = [
+      { name: 'first.pdf', type: 'application/pdf', size: 10 },
+      { name: 'broken.pdf', type: 'application/pdf', size: 10 },
+      { name: 'last.pdf', type: 'application/pdf', size: 10 },
+    ];
+    const result = await estateUploadFiles(files, {
+      endpoint: '/properties/property/assets', organisationId: 'org-a', getOrganisationId: () => 'org-a',
+      request: async (_endpoint: string, options: { body: { name: string } }) => {
+        if (options.body.name === 'broken.pdf') throw new Error('File contents do not match');
+        return { asset: { id: options.body.name, filename: options.body.name } };
+      },
+    });
+    expect(result.uploaded.map((asset: { id: string }) => asset.id)).toEqual(['first.pdf', 'last.pdf']);
+    expect(result.failures).toEqual([{ filename: 'broken.pdf', message: 'File contents do not match' }]);
   });
 
   it('totals only selected live campaign assets and enforces the client-side bounds', () => {

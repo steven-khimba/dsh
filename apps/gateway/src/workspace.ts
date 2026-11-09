@@ -20,6 +20,8 @@ export class WorkspaceSaveIncompleteError extends Error {
     this.name = 'WorkspaceSaveIncompleteError';
   }
 }
+class WorkspaceUnavailableError extends Error {}
+class WorkspaceAccessRevokedError extends Error {}
 export class Workspace extends Container<Env> {
   defaultPort = 8080;
   sleepAfter = '5m';
@@ -48,11 +50,11 @@ export class Workspace extends Container<Env> {
   }
   private async record(): Promise<WorkspaceRecord> {
     const id = await this.ctx.storage.get<string>('workspaceId');
-    if (!id || await this.ctx.storage.get('deleted') || await this.ctx.storage.get('deletionPending')) throw new Error('Workspace is unavailable');
+    if (!id || await this.ctx.storage.get('deleted') || await this.ctx.storage.get('deletionPending')) throw new WorkspaceUnavailableError('Workspace is unavailable');
     const row = await this.env.DB.prepare(`SELECT w.* FROM workspaces w JOIN memberships m ON m.user_id=w.user_id AND m.organisation_id=w.organisation_id
       JOIN organisations o ON o.id=w.organisation_id WHERE w.id=? AND w.deleted_at IS NULL AND m.status='active' AND o.deleted_at IS NULL`).bind(id).first<WorkspaceRecord>();
-    if (!row) throw new Error('Workspace access has been revoked');
-    if (await this.ctx.storage.get('deleted') || await this.ctx.storage.get('deletionPending')) throw new Error('Workspace is unavailable');
+    if (!row) throw new WorkspaceAccessRevokedError('Workspace access has been revoked');
+    if (await this.ctx.storage.get('deleted') || await this.ctx.storage.get('deletionPending')) throw new WorkspaceUnavailableError('Workspace is unavailable');
     return row;
   }
   async initialise(id: string): Promise<void> {
@@ -88,7 +90,17 @@ export class Workspace extends Container<Env> {
   /** Cloudflare alarm callback: start the Host so its native scheduler can deliver. */
   async wakeScheduledTask(_payload?: { scheduledAt?: string }): Promise<void> {
     try { await this.record(); }
-    catch { this.deleteSchedules('wakeScheduledTask'); return; }
+    catch (error) {
+      if (error instanceof WorkspaceUnavailableError || error instanceof WorkspaceAccessRevokedError) {
+        this.deleteSchedules('wakeScheduledTask');
+      } else {
+        // A transient D1/storage failure is not revocation. Retain a bounded
+        // watchdog so the durable native task is not orphaned until a user
+        // happens to revisit this workspace.
+        await this.reconcileScheduleWake(60);
+      }
+      return;
+    }
     let scheduledAt: number | undefined;
     try { scheduledAt = nextScheduleWakeAt(this.store.loadUnit('schedule')); }
     catch { return; }
@@ -125,23 +137,32 @@ export class Workspace extends Container<Env> {
     if (physicalRunning) {
       const epoch = await this.ctx.storage.get<string>('epoch');
       const initialising = await this.ctx.storage.get<string>('initialising');
-      let ready: Response;
-      try {
-        ready = await this.checkpointRuntime('http://container/__bridge/ready', { signal: AbortSignal.timeout(60000) });
-      } catch (error) {
-        // Transport failure is not evidence that an established workspace is
-        // safe to destroy. Only a never-ready epoch can be recycled here.
+      if (!epoch) {
+        // A successful checkpoint clears the epoch before destroy. If destroy
+        // then fails, the old process is still physically running but its
+        // bridge is permanently quiesced. Missing epoch is the durable marker
+        // that makes a later launch finish that cleanup before bootstrapping.
+        await this.destroy();
+        await super.stop();
+      } else {
+        let ready: Response;
+        try {
+          ready = await this.checkpointRuntime('http://container/__bridge/ready', { signal: AbortSignal.timeout(60000) });
+        } catch (error) {
+          // Transport failure is not evidence that an established workspace is
+          // safe to destroy. Only a never-ready epoch can be recycled here.
+          if (initialising && initialising === epoch) await this.discardFailedRuntime();
+          throw error;
+        }
+        if (ready.ok) {
+          if (initialising && initialising === epoch) await this.ctx.storage.delete('initialising');
+          return;
+        }
+        // The pinned SDK can synthesize non-ok responses before reaching the
+        // bridge. Preserve established runtimes; recycle only our bootstrap epoch.
         if (initialising && initialising === epoch) await this.discardFailedRuntime();
-        throw error;
+        throw new Error('Harness runtime did not become ready');
       }
-      if (ready.ok) {
-        if (initialising && initialising === epoch) await this.ctx.storage.delete('initialising');
-        return;
-      }
-      // The pinned SDK can synthesize non-ok responses before reaching the
-      // bridge. Preserve established runtimes; recycle only our bootstrap epoch.
-      if (initialising && initialising === epoch) await this.discardFailedRuntime();
-      throw new Error('Harness runtime did not become ready');
     }
     // The pinned SDK delivers a stopped Container's pending onStop at the
     // beginning of the next start. Drain it before assigning the replacement

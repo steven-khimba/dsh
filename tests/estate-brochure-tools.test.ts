@@ -67,6 +67,16 @@ describe('Estate Agents brochure tools', () => {
     expect(names).not.toContain('estate_brand_activate');
   });
 
+  it('forwards an explicit selection of property assets to the campaign route', async () => {
+    const request = vi.fn(async (_path: string, _options: unknown): Promise<any> => ({}));
+    const generate = estateBrochureTools(request).find(tool => tool.name === 'estate_brochure_generate')!;
+    const assetId = crypto.randomUUID();
+    await generate.execute({ property_id: 'property_123', revision: 1, idempotency_key: 'brochure-request-123', asset_ids: [assetId] }, exec);
+    expect(request).toHaveBeenCalledWith('/estate-agents/properties/property_123/campaigns', expect.objectContaining({
+      body: { revision: 1, idempotencyKey: 'brochure-request-123', assetIds: [assetId] },
+    }));
+  });
+
   it('rejects stale or malformed generation inputs before the gateway request', async () => {
     const request = vi.fn(async (_path: string, _options: unknown): Promise<any> => ({}));
     const generate = estateBrochureTools(request).find(tool => tool.name === 'estate_brochure_generate')!;

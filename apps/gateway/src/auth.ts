@@ -72,7 +72,8 @@ async function enrol(env: Env, identity: LoginIdentity, inviteHash: string | nul
       .bind(time, redemptionId, inviteHash, identity.email, time),
     env.DB.prepare(`INSERT INTO memberships(organisation_id,user_id,role,status)
       SELECT organisation_id,?,role,'active' FROM invitations WHERE token_hash=? AND redemption_id=?
-      ON CONFLICT(organisation_id,user_id) DO UPDATE SET status='active',role=CASE WHEN memberships.role='owner' THEN 'owner' ELSE excluded.role END`)
+      ON CONFLICT(organisation_id,user_id) DO UPDATE SET status='active',role=CASE WHEN memberships.role='owner' THEN 'owner' ELSE excluded.role END
+      WHERE memberships.status<>'active'`)
       .bind(userId, inviteHash, redemptionId),
   ]);
   if (!await env.DB.prepare('SELECT id FROM invitations WHERE token_hash=? AND redemption_id=?').bind(inviteHash, redemptionId).first()) throw new HTTPException(409, { message: 'This invitation was already used. Start sign-in again.' });

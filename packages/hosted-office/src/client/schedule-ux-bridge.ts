@@ -1,4 +1,4 @@
-import { OFFICE_SCHEDULE_CATALOG_COPY, officeScheduleDictionaries } from './schedule-ux-model.js';
+import { OFFICE_SCHEDULE_CATALOG_COPY, officeScheduleDictionaries, officeScheduleLabelCatalog, type ScheduleLabelCatalog } from './schedule-ux-model.js';
 
 export type ScheduleUnknownRecord = Record<string, unknown>;
 export type ScheduleComponent = (props: ScheduleUnknownRecord) => unknown;
@@ -22,14 +22,16 @@ function bindProxy<T extends object>(target: T, overrides: Partial<Record<Proper
 export function applyNativeScheduleBridge(
   context: unknown,
   nativeSchedule: NativeScheduleModule,
-  wrapMain: (component: ScheduleComponent) => ScheduleComponent,
+  wrapMain: (component: ScheduleComponent, labels: () => ScheduleLabelCatalog) => ScheduleComponent,
 ): void {
   const ctx = context as { readonly locale: object; readonly slots: object };
+  let managerLabels = officeScheduleLabelCatalog({});
   const locale = bindProxy(ctx.locale, {
     register: (...args: unknown[]) => {
       const register = Reflect.get(ctx.locale, 'register', ctx.locale) as (...values: unknown[]) => unknown;
       if (args[0] === 'schedule.manager' && args.length === 2) {
         args[1] = officeScheduleDictionaries(args[1] as Record<string, Record<string, string>>);
+        managerLabels = officeScheduleLabelCatalog(args[1] as Record<string, Record<string, string>>);
       } else if (args[0] === 'schedule.catalog' && args.length === 2) {
         const dictionaries = args[1] as Record<string, Record<string, string>>;
         args[1] = dictionaries.en === undefined ? dictionaries : {
@@ -47,7 +49,7 @@ export function applyNativeScheduleBridge(
         face: ScheduleComponent,
       ) => unknown;
       const wrapped = registration.name === 'main' && registration.key === 'schedules'
-        ? wrapMain(component)
+        ? wrapMain(component, () => managerLabels)
         : component;
       return Reflect.apply(register, ctx.slots, [registration, wrapped]);
     },

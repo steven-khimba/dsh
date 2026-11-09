@@ -24,6 +24,10 @@ export function estateAssistantMessages(messages) {
   }));
 }
 
+export function estateAcknowledgedAssistantMessage(result, fallbackText) {
+  return estateAssistantMessages(result?.message ? [result.message] : [])[0] ?? { role: 'user', text: fallbackText };
+}
+
 export function editableBrandVersion(versions, selectedId) {
   return asArray(versions).find(version => version.id === selectedId
     && version.specification
@@ -47,6 +51,34 @@ export function estateCampaignAssetSummary(assets, selectedIds) {
     tooMany: available.length > 100,
     tooLarge: bytes > CAMPAIGN_ASSET_LIMIT,
   };
+}
+
+export function estateCampaignPhotos(assets, selectedIds) {
+  return estateCampaignAssetSummary(assets, selectedIds).assets.filter(asset => asset.kind === 'photo');
+}
+
+export function estateUploadFailureMessage(failures) {
+  return asArray(failures).map(failure => `${failure.filename}: ${failure.message}`).join(' ');
+}
+
+export async function estateUploadFiles(files, { endpoint, headers = {}, organisationId, getOrganisationId, request }) {
+  const uploaded = [];
+  const failures = [];
+  for (const file of files) {
+    if (getOrganisationId() !== organisationId) throw new Error('Your organisation changed. Open the property or brand again to continue uploading.');
+    try {
+      if (file.size > 50 * 1024 * 1024) throw new Error('The file is larger than 50 MB.');
+      const fileHeaders = typeof headers === 'function' ? headers(file) : headers;
+      const result = await request(endpoint, { organisationId, method: 'POST', headers: { 'x-filename': encodeURIComponent(file.name), 'content-type': file.type || 'application/octet-stream', ...fileHeaders }, body: file });
+      if (result.asset) uploaded.push(result.asset);
+      else failures.push({ filename: file.name, message: 'The upload completed without an attached asset.' });
+    } catch (error) {
+      if (error?.code === 'organisation_changed' || getOrganisationId() !== organisationId) throw error;
+      failures.push({ filename: file.name, message: error?.message || 'Upload failed.' });
+    }
+  }
+  if (getOrganisationId() !== organisationId) throw new Error('Your organisation changed. Open the property or brand again to review the uploaded files.');
+  return { uploaded, failures };
 }
 
 export function estateFactEvidence(items) {
@@ -384,7 +416,7 @@ export function createEstateAgentsUI(host) {
     if (!latest) return `${campaignAssetSelector(null)}<section class="panel">${empty('No campaign yet', state.status?.activeBrandId ? 'Generate a full pack from the confirmed property facts and active agency brand.' : 'An agency administrator must approve a brand specification before a campaign can be generated.', state.status?.activeBrandId ? `<button data-estate-generate ${selectionInvalid ? 'disabled' : ''}>Generate campaign pack</button>` : '<button class="secondary" data-estate-view="brand">Set up agency brand</button>')}</section>`;
     const copy = latest.content || {};
     const previews = asArray(latest.files).filter(file => file.previewUrl);
-    const photoAssets = selection.assets.filter(asset => asset.kind === 'photo');
+    const photoAssets = estateCampaignPhotos(state.property?.assets, state.campaignSelection.assetIds);
     const photoOrder = reconcileEstatePhotoOrder(photoAssets, latest.photoOrder);
     const orderIndex = new Map(photoOrder.map((id, index) => [id, index]));
     const orderedPhotos = [...photoAssets].sort((a, b) => orderIndex.get(a.id) - orderIndex.get(b.id));
@@ -563,16 +595,7 @@ export function createEstateAgentsUI(host) {
 
   async function uploadFiles(files, endpoint, headers = {}) {
     const organisationId = orgId();
-    const uploaded = [];
-    for (const file of files) {
-      if (orgId() !== organisationId) throw new Error('Your organisation changed. Open the property or brand again to continue uploading.');
-      if (file.size > 50 * 1024 * 1024) throw new Error(`${file.name} is larger than 50 MB.`);
-      const fileHeaders = typeof headers === 'function' ? headers(file) : headers;
-      const result = await request(endpoint, { organisationId, method: 'POST', headers: { 'x-filename': encodeURIComponent(file.name), 'content-type': file.type || 'application/octet-stream', ...fileHeaders }, body: file });
-      if (result.asset) uploaded.push(result.asset);
-    }
-    if (orgId() !== organisationId) throw new Error('Your organisation changed. Open the property or brand again to review the uploaded files.');
-    return uploaded;
+    return estateUploadFiles(files, { endpoint, headers, organisationId, getOrganisationId: orgId, request });
   }
 
   async function startBrandAnalysis() {
@@ -758,7 +781,7 @@ export function createEstateAgentsUI(host) {
     });
     if (button.dataset.estatePhotoUp || button.dataset.estatePhotoDown) await action(button, async () => {
       const campaign = latestCampaign(); const target = button.dataset.estatePhotoUp || button.dataset.estatePhotoDown;
-      const photos = asArray(state.property?.assets).filter(asset => asset.kind === 'photo');
+      const photos = estateCampaignPhotos(state.property?.assets, state.campaignSelection.assetIds);
       const order = reconcileEstatePhotoOrder(photos, campaign.photoOrder);
       const from = order.indexOf(target); const to = button.dataset.estatePhotoUp ? from - 1 : from + 1;
       if (from < 0 || to < 0 || to >= order.length) return;
@@ -803,8 +826,9 @@ export function createEstateAgentsUI(host) {
       } else if (form.id === 'estate-assistant-form') {
         const text = String(new FormData(form).get('message') || '').trim(); if (!text) return;
         const property = propertyPayload(); const context = propertyContext(); const threadId = state.assistant.threadId;
-        state.assistant.messages.push({ role: 'user', text }); const outcome = await propertyOperation(context, () => send(`/properties/${safeId(property.id)}/assistant`, { message: text, idempotencyKey: crypto.randomUUID(), ...(threadId ? { threadId } : {}) }));
+        const outcome = await propertyOperation(context, () => send(`/properties/${safeId(property.id)}/assistant`, { message: text, idempotencyKey: crypto.randomUUID(), ...(threadId ? { threadId } : {}) }));
         if (!outcome.current) return; const result = outcome.value;
+        state.assistant.messages.push(estateAcknowledgedAssistantMessage(result, text));
         state.assistant.job = result.job; rerender(); scheduleJobPoll();
       } else if (form.id === 'estate-create-form') {
         const context = propertyContext(); const outcome = await propertyOperation(context, () => send('/properties', formObject(form)));
@@ -850,21 +874,29 @@ export function createEstateAgentsUI(host) {
       }
     }
     if (event.target.id === 'estate-property-upload' && event.target.files?.length) {
+      const files = [...event.target.files]; event.target.value = '';
       const property = propertyPayload(); const context = propertyContext(); const kind = state.root.querySelector('#estate-asset-kind')?.value || 'other'; message('Uploading property assets…');
       try {
-        const uploaded = await uploadFiles(event.target.files, `/properties/${safeId(property.id)}/assets`, { 'x-asset-kind': kind });
+        const { uploaded, failures } = await uploadFiles(files, `/properties/${safeId(property.id)}/assets`, { 'x-asset-kind': kind });
         if (!propertyContextCurrent(context)) return;
-        await refreshProperty(context);
+        if (uploaded.length) await refreshProperty(context);
         if (!propertyContextCurrent(context)) return;
+        let extractionStarted = false;
         if (kind !== 'photo') {
-          const attached = await startFactExtraction(uploaded.map(asset => asset.id), property, context);
-          if (attached) message('Assets uploaded. Fact extraction started.');
-        } else if (propertyContextCurrent(context)) message('Photographs uploaded.');
+          if (uploaded.length) extractionStarted = await startFactExtraction(uploaded.map(asset => asset.id), property, context);
+        }
+        if (!propertyContextCurrent(context)) return;
+        if (failures.length) {
+          const completed = uploaded.length ? `${uploaded.length} file${uploaded.length === 1 ? '' : 's'} uploaded${extractionStarted ? ' and fact extraction started' : ''}. ` : '';
+          message(`${completed}${estateUploadFailureMessage(failures)}`, true);
+        } else if (kind !== 'photo') message(extractionStarted ? 'Assets uploaded. Fact extraction started.' : 'Assets uploaded.');
+        else message('Photographs uploaded.');
       } catch (error) { if (propertyContextCurrent(context)) message(error.message, true); }
     }
     if (event.target.id === 'estate-brand-upload' && event.target.files?.length) {
+      const files = [...event.target.files]; event.target.value = '';
       const selection = state.root.querySelector('#estate-brand-kind')?.value || 'automatic';
-      message('Uploading brand assets…'); try { const uploaded = await uploadFiles(event.target.files, '/brand/assets', file => { const metadata = estateBrandUploadMetadata(file.name, file.type, selection); return { 'x-asset-kind': metadata.kind, 'content-type': metadata.contentType }; }); state.brandAssets.push(...uploaded.map(asset => ({ ...asset, selected: true }))); applyBrandDetail(await request('/brand')); rerender(); await startBrandAnalysis(); message('Brand assets uploaded. Analysis started.'); } catch (error) { message(error.message, true); }
+      message('Uploading brand assets…'); try { const { uploaded, failures } = await uploadFiles(files, '/brand/assets', file => { const metadata = estateBrandUploadMetadata(file.name, file.type, selection); return { 'x-asset-kind': metadata.kind, 'content-type': metadata.contentType }; }); if (uploaded.length) { state.brandAssets.push(...uploaded.map(asset => ({ ...asset, selected: true }))); applyBrandDetail(await request('/brand')); rerender(); await startBrandAnalysis(); } if (failures.length) { const completed = uploaded.length ? `${uploaded.length} brand file${uploaded.length === 1 ? '' : 's'} uploaded and analysis started. ` : ''; message(`${completed}${estateUploadFailureMessage(failures)}`, true); } else message('Brand assets uploaded. Analysis started.'); } catch (error) { message(error.message, true); }
     }
     if (event.target.dataset.estateBrandSelect) { const asset = state.brandAssets.find(item => item.id === event.target.dataset.estateBrandSelect); if (asset) asset.selected = event.target.checked; rerender(); }
     if (event.target.dataset.estateCampaignAsset) {

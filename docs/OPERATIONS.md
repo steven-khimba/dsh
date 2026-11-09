@@ -35,7 +35,7 @@ npm run db:remote -- staging
 
 Use `production` for a fresh production database. The command targets the database ID in the selected deployment settings. Run it once per database.
 
-`scripts/deploy.mjs` generates `.wrangler.staging.json` and deploys the Worker and Linux/amd64 images. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
+`scripts/deploy.mjs` generates `.wrangler.staging.json` and checks the target D1 schema against `db/schema.sql` before uploading the Worker and Linux/amd64 images. The schema check reads metadata only. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
 
 ## Secrets
 
@@ -199,7 +199,7 @@ The hosted persona lives in `runtime/persona.mjs`. It prioritises the latest dir
 
 The pinned Harness retry mechanism now recognises `STREAM_CLOSED`, with at most two automatic retries of the failed model step and a 1–2 second base backoff. Completed local tool results remain in the durable checkpoint; retrying the model request does not replay them. Provider-hosted read-only web tools may be requested again and still count towards usage limits. This does not automatically restart a task after container loss or bypass explicit cancellation. The `SessionRecoveryGuard` cancels a pending interrupted-stream retry when new user input arrives, preserves that input and wakes it through the loop's runtime-context path. Per-session gateway run start/end operations are serialised so an old cancelled turn cannot close the replacement run's lease.
 
-Run `npm run test:session-recovery` for the real-harness fault fixture (ports 8080 and 8799 must be free). It exercises a completed file side effect followed by a truncated stream, automatic recovery, user steering during retry backoff, prevention of a stale tool call and explicit cancellation. The fixture uses synthetic inputs and requires no provider credentials. Estate brochure layout and font checks run through `npm run test:estate-runtime`.
+After building, run `npm run test:session-recovery` for the real-harness fault fixture (ports 8080 and 8799 must be free). It exercises a completed file side effect followed by a truncated stream, automatic recovery, user steering after a truncated stream or HTTP 429, prevention of a stale tool call and explicit cancellation. The fixture uses synthetic inputs and requires no provider credentials. Estate brochure layout and font checks run through `npm run test:estate-runtime`.
 
 Brochure requests use the Estate Agents plugin and its `estate-brochure` skill in `packages/estate-agents/skills`, including common misspellings such as ‘brocheur’. The Create a brochure starter opens Properties. Chat checks the agency's plugin setup, lets the user select the property and uses the existing campaign job pipeline with confirmed facts and an approved, versioned brand. There is no generic local brochure fallback. Missing setup links to Properties or Agency brand; brand activation and campaign approval remain human actions. Rendered output must be inspected; a clean preview in LibreOffice does not prove identical layout in every version of Word.
 

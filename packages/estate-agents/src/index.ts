@@ -65,7 +65,7 @@ export function estateBrochureTools(request = estateRequest): ToolDefinition[] {
     }),
     defineTool({
       name: 'estate_brochure_property',
-      description: 'Read one authorised property’s confirmed facts, missing information, preparation state and latest campaign before requesting a brochure. Use only a property id returned by estate_brochure_context. Never infer missing facts from photographs.',
+      description: 'Read one authorised property’s confirmed facts, preparation state, available assets, campaign input budget and latest campaign. Use only a property id returned by estate_brochure_context. Never infer missing facts from photographs.',
       parameters: {
         property_id: { type: 'string', required: true, description: 'Property id returned by estate_brochure_context.' },
       },
@@ -74,17 +74,18 @@ export function estateBrochureTools(request = estateRequest): ToolDefinition[] {
     }),
     defineTool({
       name: 'estate_brochure_generate',
-      description: 'Queue a complete Estate Agents campaign draft through the active approved agency brand renderer. Call only after estate_brochure_property returns readiness.ready=true. This creates a reviewable draft; it never approves, publishes, emails or activates branding.',
+      description: 'Queue a complete Estate Agents campaign draft through the active approved agency brand renderer. Call only after estate_brochure_property returns readiness.ready=true. When its input budget requires selection, obtain a fitting selection from the user first. This creates a reviewable draft; it never approves, publishes, emails or activates branding.',
       parameters: {
         property_id: { type: 'string', required: true, description: 'Ready property id returned by estate_brochure_property.' },
         revision: { type: 'integer', required: true, description: 'Current positive property revision returned by estate_brochure_property.' },
         idempotency_key: { type: 'string', required: true, description: 'A new stable key of 8–200 letters, digits, underscores or hyphens. Reuse it only when retrying the same unchanged request.' },
+        asset_ids: { type: 'array', items: { type: 'string' }, description: 'Selected property asset IDs returned by estate_brochure_property. Omit to use all available property assets. The required brand assets are added automatically and count towards the combined limits.' },
       },
       output,
       execute: (args, exec) => {
         if (!Number.isSafeInteger(args.revision) || args.revision < 1) throw new Error('Property revision is invalid. Refresh the property before generating.');
         return request(`/estate-agents/properties/${encodeURIComponent(checkedIdentifier(args.property_id, 'Property id'))}/campaigns`, {
-          method: 'POST', body: { revision: args.revision, idempotencyKey: checkedIdentifier(args.idempotency_key, 'Idempotency key') }, signal: exec.signal,
+          method: 'POST', body: { revision: args.revision, idempotencyKey: checkedIdentifier(args.idempotency_key, 'Idempotency key'), assetIds: args.asset_ids }, signal: exec.signal,
         });
       },
     }),

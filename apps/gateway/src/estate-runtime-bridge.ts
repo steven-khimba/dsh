@@ -1,11 +1,11 @@
 import { z } from 'zod';
 import { HTTPException } from 'hono/http-exception';
-import { estateAgentRequestForPrincipal } from './estate-agents.js';
+import { estateAgentRequestForPrincipal, estateCampaignAssetIds, estateCampaignInputBudget } from './estate-agents.js';
 import { boundedBody } from './security.js';
 import type { Env, Principal, WorkspaceRecord } from './types.js';
 
 const identifier=z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/);
-const generation=z.object({revision:z.number().int().positive(),idempotencyKey:z.string().min(8).max(200)}).strict();
+const generation=z.object({revision:z.number().int().positive(),idempotencyKey:z.string().min(8).max(200),assetIds:estateCampaignAssetIds}).strict();
 const listQuery=z.object({q:z.string().trim().max(200).optional(),type:z.enum(['sale','letting']).optional(),status:z.enum(['draft','facts_confirmed','campaign_ready','approved','archived']).optional()}).strict();
 
 interface EstateDto {
@@ -92,9 +92,17 @@ async function readiness(env:Env,workspace:WorkspaceRecord,propertyId:string,sta
   const property=detail.body.property??{},blockers:string[]=[];
   if(!current.activeBrandId)blockers.push('An agency owner or administrator must activate an approved brand specification.');
   if(property.factsStatus!=='confirmed')blockers.push('Confirm the current property facts and resolve any contradictions.');
+  let inputBudget;
+  if(current.activeBrandId){
+    try{inputBudget=await estateCampaignInputBudget(env,workspace.organisation_id,propertyId,current.activeBrandId);}
+    catch(error){
+      if(!(error instanceof HTTPException))throw error;
+      blockers.push(error.message);
+    }
+  }
   return jsonResponse({
     property:publicProperty(property,true),
-    readiness:{ready:blockers.length===0,activeBrandId:current.activeBrandId??null,factsConfirmed:property.factsStatus==='confirmed',blockers,actionUrl:actionUrl(env)},
+    readiness:{ready:blockers.length===0,activeBrandId:current.activeBrandId??null,factsConfirmed:property.factsStatus==='confirmed',blockers,inputBudget,actionUrl:actionUrl(env)},
     assets:detail.body.assets?.map(asset=>({id:asset.id,kind:asset.kind,filename:asset.filename,contentType:asset.contentType,bytes:asset.bytes}))??[],
     campaigns:detail.body.campaigns?.map(campaignSummary)??[],
   });

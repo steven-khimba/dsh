@@ -1,6 +1,6 @@
 import { applyScheduleUx } from './schedule-ux.js';
 import { applyDeliverableUx } from './deliverable-ux.js';
-import { restoreLaunchIntent, type LaunchContext, type SnapshotStore } from './launch-intent.js';
+import { beginLaunchIntentRestore, type LaunchContext, type SnapshotStore } from './launch-intent.js';
 
 type ModuleRequire = (id: string) => Record<string, unknown>;
 
@@ -350,16 +350,11 @@ moduleWindow.__ModuleLoader__.load({
         }, 'hosted-office: live account context');
 
         ctx.effect(() => {
-          const controller = new AbortController();
-          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
-          const restore = () => restoreLaunchIntent(ctx, signal);
-          const work = navigator.locks
-            ? navigator.locks.request('dsh-office-launch-intent', { signal }, restore)
-            : restore();
-          void work.catch(() => {
-            if (!controller.signal.aborted) console.warn('[hosted-office] Could not restore the workspace launch. Reload to retry.');
+          const restore = beginLaunchIntentRestore(ctx);
+          void restore.completion.catch(() => {
+            if (!restore.signal.aborted) console.warn('[hosted-office] Could not restore the workspace launch. Reload to retry.');
           });
-          return () => controller.abort();
+          return () => restore.dispose();
         }, 'hosted-office: launch intent');
 
         ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark', priority: -100 }, OfficeMark as (props: Record<string, unknown>) => unknown));

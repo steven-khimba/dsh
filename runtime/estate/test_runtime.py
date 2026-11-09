@@ -13,6 +13,7 @@ from docx.oxml.ns import qn
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageStat
 from pypdf import PdfReader, PdfWriter
+from pypdf.errors import PdfReadError
 from reportlab.pdfgen import canvas as pdf_canvas
 
 
@@ -41,6 +42,47 @@ def spec():
 
 
 class EstateRuntimeTest(unittest.TestCase):
+    def test_generated_output_validation_rejects_marker_only_pdf(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            (output / "fake.pdf").write_bytes(b"%PDF-1.7\nnot a PDF object graph\n%%EOF\n")
+            (output / "output-manifest.json").write_text(json.dumps({"files": [{
+                "path": "fake.pdf", "filename": "fake.pdf", "kind": "brochure", "contentType": "application/pdf",
+            }]}), encoding="utf-8")
+            with self.assertRaises(PdfReadError):
+                worker.validate_outputs(output)
+
+    def test_social_layout_rejects_ber_and_logo_collisions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            configured = spec()
+            configured["logos"]["primaryAssetId"] = None
+            configured["ber"]["placement"] = "footer"
+            fonts = render.Fonts(configured, {"assets": []}, [])
+            payload = {"brandSpec": configured, "property": {
+                "address": "10 Test Street", "marketingType": "sale", "price": 475000,
+                "priceQualifier": "Offers in excess of this fully confirmed guide price for the complete property and contents",
+                "factsStatus": "confirmed",
+                "facts": {"berRating": "A", "berNumber": "123456789", "berIssueDate": "2026-06-01", "berEpi": "45"},
+            }}
+            copy = {
+                "headline": "Exceptional family residence with generous accommodation private garden bright interiors convenient access and beautifully presented rooms throughout",
+                "description": "Description", "features": [], "socialCaptions": ["Caption"], "approvalEmail": "Review",
+            }
+            with self.assertRaisesRegex(ValueError, "BER panel overlaps"):
+                render.social_image(root / "footer.png", payload, {"assets": []}, copy, fonts, "socialSquare", [])
+
+            logo = root / "logo.png"
+            Image.new("RGBA", (480, 160), "#17324D").save(logo)
+            configured["ber"]["placement"] = "details"
+            configured["logos"]["primaryAssetId"] = "logo"
+            configured["logos"]["placement"] = "top-right"
+            manifest = {"assets": [{"id": "logo", "kind": "logo", "contentType": "image/png", "path": str(logo)}]}
+            fonts = render.Fonts(configured, manifest, [])
+            copy["headline"] = "Short supported headline"
+            with self.assertRaisesRegex(ValueError, "logo overlaps"):
+                render.social_image(root / "logo-collision.png", payload, manifest, copy, fonts, "socialSquare", [])
+
     def test_backend_snapshot_renders_complete_letting_pack(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder); out = root / "out"; out.mkdir()

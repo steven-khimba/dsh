@@ -107,6 +107,30 @@ describe('DSH Auth0 sign-in',()=>{
     const invite=await f.invite();expect((await f.finish(await f.start(invite),{sub:'other-subject'})).response.status).toBe(409);
     expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM login_identities').get()?.n).toBe(1);
   });
+  it('does not change an active membership role when an existing user redeems another invitation',async()=>{
+    const f=await fixture();
+    f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)').run('auth0',`https://${f.env.AUTH0_DOMAIN}/`,'alice-subject','alice',now());
+    f.db.raw.prepare("UPDATE memberships SET role='admin' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    const invitation=await f.invite('alice@example.com','member');
+
+    const {response}=await f.finish(await f.start(invitation),{sub:'alice-subject',email:'alice@example.com'});
+
+    expect(response.status).toBe(302);
+    expect(f.db.raw.prepare("SELECT role,status FROM memberships WHERE organisation_id='org-a' AND user_id='alice'").get())
+      .toEqual({role:'admin',status:'active'});
+  });
+  it('reactivates an inactive membership with the invited role',async()=>{
+    const f=await fixture();
+    f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)').run('auth0',`https://${f.env.AUTH0_DOMAIN}/`,'alice-subject','alice',now());
+    f.db.raw.prepare("UPDATE memberships SET role='admin',status='inactive' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    const invitation=await f.invite('alice@example.com','member');
+
+    const {response}=await f.finish(await f.start(invitation),{sub:'alice-subject',email:'alice@example.com'});
+
+    expect(response.status).toBe(302);
+    expect(f.db.raw.prepare("SELECT role,status FROM memberships WHERE organisation_id='org-a' AND user_id='alice'").get())
+      .toEqual({role:'member',status:'active'});
+  });
   it('rejects tokens issued to another client rather than the dedicated DSH client',async()=>{
     const f=await fixture();expect((await f.finish(await f.start(await f.invite()),{aud:'ai-ireland-client'})).response.status).toBe(403);
   });

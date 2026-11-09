@@ -21,6 +21,7 @@ from docx import Document
 from fontTools.ttLib import TTFont
 from lxml import etree
 from PIL import Image, ImageOps
+from pypdf import PdfReader
 
 MAX_TEXT_CHARS = 250_000
 MAX_PDF_PAGES = 80
@@ -229,15 +230,97 @@ def extract(manifest_path: Path, output_dir: Path) -> None:
     write_json(output_dir / "extraction.json", {"assets": findings})
 
 
+def validate_pdf(path: Path) -> None:
+    reader = PdfReader(path, strict=True)
+    if not reader.pages:
+        raise ValueError("Generated PDF has no pages")
+    for page in reader.pages:
+        width = float(page.mediabox.width)
+        height = float(page.mediabox.height)
+        if not (math.isfinite(width) and math.isfinite(height) and width > 0 and height > 0):
+            raise ValueError("Generated PDF has invalid page geometry")
+    document = pdfium.PdfDocument(str(path))
+    try:
+        if len(document) != len(reader.pages):
+            raise ValueError("Generated PDF page structure is inconsistent")
+    finally:
+        document.close()
+
+
+def validate_docx(path: Path) -> None:
+    with zipfile.ZipFile(path) as archive:
+        required = {"[Content_Types].xml", "word/document.xml"}
+        if not required.issubset(archive.namelist()):
+            raise ValueError("Generated DOCX is missing required document parts")
+        corrupt = archive.testzip()
+        if corrupt is not None:
+            raise ValueError(f"Generated DOCX contains a corrupt part: {corrupt}")
+    Document(path)
+
+
+def validate_image(path: Path, expected_format: str) -> None:
+    with Image.open(path) as image:
+        if image.format != expected_format:
+            raise ValueError(f"Generated image is not a valid {expected_format} file")
+        width, height = image.size
+        if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+            raise ValueError("Generated image dimensions exceed the processing limit")
+        image.verify()
+    with Image.open(path) as image:
+        image.load()
+
+
+def validate_outputs(output_dir: Path) -> None:
+    manifest = read_json(output_dir / "output-manifest.json")
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(files, list) or not files:
+        raise ValueError("Generated output manifest is empty or invalid")
+    seen: set[str] = set()
+    for item in files:
+        if not isinstance(item, dict):
+            raise ValueError("Generated output manifest contains an invalid entry")
+        relative = item.get("path")
+        content_type = item.get("contentType")
+        if not isinstance(relative, str) or re.fullmatch(r"[A-Za-z0-9._-]+", relative) is None:
+            raise ValueError("Generated output manifest contains an unsafe path")
+        if relative in seen:
+            raise ValueError("Generated output manifest contains a duplicate path")
+        seen.add(relative)
+        path = output_dir / relative
+        if not path.is_file():
+            raise ValueError(f"Generated output is missing: {relative}")
+        if content_type == "application/pdf":
+            validate_pdf(path)
+        elif content_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+            validate_docx(path)
+        elif content_type == "image/png":
+            validate_image(path, "PNG")
+        elif content_type == "image/jpeg":
+            validate_image(path, "JPEG")
+        elif content_type == "application/json":
+            read_json(path)
+        elif content_type in {"text/plain", "text/markdown"}:
+            path.read_text(encoding="utf-8")
+        else:
+            raise ValueError(f"Generated output has an unsupported content type: {content_type}")
+
+
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["extract"])
+    parser.add_argument("command", choices=["extract", "validate-outputs"])
     parser.add_argument("manifest")
-    parser.add_argument("output")
+    parser.add_argument("output", nargs="?")
     args = parser.parse_args()
     try:
-        extract(Path(args.manifest), Path(args.output))
+        if args.command == "extract":
+            if args.output is None:
+                parser.error("extract requires an output directory")
+            extract(Path(args.manifest), Path(args.output))
+        else:
+            if args.output is not None:
+                parser.error("validate-outputs accepts only an output directory")
+            validate_outputs(Path(args.manifest))
         return 0
     except Exception as error:
         print(json.dumps({"error": str(error)[:500]}), file=sys.stderr)

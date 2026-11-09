@@ -1,14 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EstateContainer } from '../apps/gateway/src/estate-container.js';
 import type { Env } from '../apps/gateway/src/types.js';
-function setup() {
+function deferred() {
+  let resolve!:()=>void;
+  const promise=new Promise<void>(done=>{resolve=done;});
+  return{promise,resolve};
+}
+function setup(options:{pauseConsumption?:boolean}={}) {
   const values = new Map<string, unknown>([['jobId','job-a'],['epoch','epoch-a']]);
   let active = true;
-  const prepare = vi.fn((sql: string) => ({ bind: () => ({ first: async () => sql.includes('estate_jobs') ? active ? { organisation_id: 'org-a' } : null : { requests: 1 }, run: async () => ({ success: true }) }) }));
+  const consumptionStarted=deferred(),consumptionReleased=deferred();
+  const prepare = vi.fn((sql: string) => ({ bind: () => ({ first: async () => {
+    if(sql.includes('estate_jobs'))return active ? { organisation_id: 'org-a' } : null;
+    if(options.pauseConsumption){consumptionStarted.resolve();await consumptionReleased.promise;}
+    return{requests:1};
+  }, run: async () => ({ success: true }) }) }));
   const env = { DB: { prepare }, OPENROUTER_API_KEY: 'test-secret', MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', OPENROUTER_MODEL: 'deepseek/example', DAILY_MODEL_REQUEST_LIMIT: '100' } as unknown as Env;
-  const ctx = { storage: { get: async (key: string) => values.get(key) } } as unknown as DurableObjectState<object>;
+  const ctx = { storage: { get: async (key: string) => values.get(key), delete: async (key:string) => values.delete(key) } } as unknown as DurableObjectState<object>;
   const container = new EstateContainer(ctx, env);
-  return { container, revoke: () => { active = false; } };
+  return { container, revoke: () => { active = false; }, consumptionStarted:consumptionStarted.promise, releaseConsumption:consumptionReleased.resolve };
 }
 const request = (body: unknown) => new Request('http://office.internal/model', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body) });
 describe('isolated estate model broker', () => {
@@ -47,5 +57,23 @@ describe('isolated estate model broker', () => {
   it('fails visibly when output is truncated', async () => {
     const { container }=setup(); vi.stubGlobal('fetch',vi.fn(async()=>Response.json({choices:[{finish_reason:'length',message:{content:'partial'}}]})));
     expect((await container.model(request({kind:'vision',system:'s',prompt:'p'}),'job-a','epoch-a')).status).toBe(422);
+  });
+  it('fences provider dispatch when cancellation happens while usage is being consumed',async()=>{
+    const {container,consumptionStarted,releaseConsumption}=setup({pauseConsumption:true}),provider=vi.fn();
+    vi.stubGlobal('fetch',provider);Object.defineProperty(container,'destroy',{value:vi.fn(async()=>undefined)});
+    const pending=container.model(request({kind:'vision',system:'s',prompt:'p'}),'job-a','epoch-a');
+    await consumptionStarted;await container.cancel();releaseConsumption();
+    expect((await pending).status).toBe(403);expect(provider).not.toHaveBeenCalled();
+  });
+  it('aborts an in-flight provider request and reports a stable stale-job response',async()=>{
+    const {container}=setup(),providerStarted=deferred();let providerSignal:AbortSignal|undefined;
+    const provider=vi.fn(async (_url:string,options:RequestInit)=>new Promise<Response>((_resolve,reject)=>{
+      providerSignal=options.signal as AbortSignal;providerStarted.resolve();
+      providerSignal.addEventListener('abort',()=>reject(providerSignal?.reason),{once:true});
+    }));
+    vi.stubGlobal('fetch',provider);Object.defineProperty(container,'destroy',{value:vi.fn(async()=>undefined)});
+    const pending=container.model(request({kind:'vision',system:'s',prompt:'p'}),'job-a','epoch-a');
+    await providerStarted.promise;await container.cancel();
+    expect(providerSignal?.aborted).toBe(true);expect((await pending).status).toBe(403);
   });
 });

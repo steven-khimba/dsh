@@ -294,17 +294,32 @@ def find_logo(spec: dict[str, Any], manifest: dict[str, Any]) -> dict[str, Any] 
     return match
 
 
-def paste_logo(image: Image.Image, spec: dict[str, Any], manifest: dict[str, Any]) -> None:
+def boxes_overlap(left: tuple[int, int, int, int], right: tuple[int, int, int, int]) -> bool:
+    return left[0] < right[2] and left[2] > right[0] and left[1] < right[3] and left[3] > right[1]
+
+
+def paste_logo(
+    image: Image.Image,
+    spec: dict[str, Any],
+    manifest: dict[str, Any],
+    occupied: list[tuple[int, int, int, int]] | None = None,
+) -> None:
     logo = find_logo(spec, manifest)
-    if not logo: return
-    with Image.open(logo["path"]) as source: mark = ImageOps.exif_transpose(source).convert("RGBA")
-    minimum = int(spec["logos"]["minimumWidthPx"]); target_width = max(minimum, image.width // 7)
+    if not logo:
+        return
+    with Image.open(logo["path"]) as source:
+        mark = ImageOps.exif_transpose(source).convert("RGBA")
+    minimum = int(spec["logos"]["minimumWidthPx"])
+    target_width = max(minimum, image.width // 7)
     require(target_width <= image.width * 0.4, "Logo minimum width does not fit the approved layout")
     mark.thumbnail((target_width, image.height // 6), Image.Resampling.LANCZOS)
-    clear = round(mark.width * float(spec["logos"]["clearSpaceRatio"])); placement = spec["logos"]["placement"]
+    clear = round(mark.width * float(spec["logos"]["clearSpaceRatio"]))
+    placement = spec["logos"]["placement"]
     x = clear if placement.endswith("left") else image.width - mark.width - clear if placement.endswith("right") else (image.width - mark.width) // 2
     y = clear if placement.startswith("top") else image.height - mark.height - clear
     require(x >= 0 and y >= 0, "Logo clear space does not fit the approved layout")
+    box = (x, y, x + mark.width, y + mark.height)
+    require(not any(boxes_overlap(box, other) for other in occupied or []), "Approved logo overlaps another social layout element")
     image.paste(mark, (x, y), mark)
 
 
@@ -706,10 +721,22 @@ def social_text_colour(image: Image.Image, box: tuple[int,int,int,int]) -> str:
     raise ValueError("Approved social overlay does not provide reliable text contrast; increase overlay opacity or change its colour")
 
 
-def draw_social_ber(image: Image.Image, ber: dict[str, Any], spec: dict[str, Any], fonts: Fonts, warnings: list[str]) -> None:
-    width,height=image.size;panel_width=max(round(width*0.40),round(float(spec["ber"]["minimumWidthMm"])*96/25.4));panel_height=max(round(height*0.16),180)
+def social_ber_box(image: Image.Image, spec: dict[str, Any]) -> tuple[int, int, int, int]:
+    width, height = image.size
+    panel_width = max(round(width * 0.40), round(float(spec["ber"]["minimumWidthMm"]) * 96 / 25.4))
+    panel_height = max(round(height * 0.16), 180)
     require(panel_width<width*0.7 and panel_height<height*0.35,"BER minimum size does not fit the approved social layout")
-    placement=spec["ber"]["placement"];margin=max(16,width//45);x=width-panel_width-margin;y=margin if placement in {"details","sidebar"} else height-panel_height-margin
+    placement = spec["ber"]["placement"]
+    margin = max(16, width // 45)
+    x = width - panel_width - margin
+    y = margin if placement in {"details", "sidebar"} else height - panel_height - margin
+    return x, y, x + panel_width, y + panel_height
+
+
+def draw_social_ber(image: Image.Image, ber: dict[str, Any], spec: dict[str, Any], fonts: Fonts, warnings: list[str]) -> None:
+    x, y, right, bottom = social_ber_box(image, spec)
+    panel_width, panel_height = right - x, bottom - y
+    margin = max(16, image.width // 45)
     draw=ImageDraw.Draw(image);draw.rounded_rectangle((x,y,x+panel_width,y+panel_height),radius=min(12,int(spec["imagery"]["cornerRadiusPx"])),fill=spec["ber"]["background"])
     artwork=ber_artwork(ber);text_x=x+margin
     if artwork:
@@ -718,7 +745,7 @@ def draw_social_ber(image: Image.Image, ber: dict[str, Any], spec: dict[str, Any
         image.paste(motif,(x+margin,y+margin),motif);text_x=x+margin
     elif ber.get("exempt") is not True:
         warnings.append("Social graphics use a BER text placeholder because rating or issue date is missing.")
-    body=fonts.pil("body",max(14,min(24,width//55)));lines=ber_lines(ber);line_y=y+panel_height-margin-body.size*len(lines)
+    body=fonts.pil("body",max(14,min(24,image.width//55)));lines=ber_lines(ber);line_y=y+panel_height-margin-body.size*len(lines)
     for line in lines:
         require(draw.textbbox((0,0),line,font=body)[2]<=panel_width-2*margin,"BER text does not fit the approved social layout")
         draw.text((text_x,line_y),line,font=body,fill=spec_colour(spec,"text"));line_y+=round(body.size*1.15)
@@ -734,11 +761,22 @@ def social_image(path: Path, payload: dict[str, Any], manifest: dict[str, Any], 
     price=display_price(facts);price_font,price_lines,price_leading=fitted_pil_lines(draw,str(price),fonts,"body",max(20,size[0]//34),max(14,round(18*size[0]/1080)),size[0]-2*margin,max(36,overlay_height//4),2,"Social property price")
     price_height=len(price_lines)*price_leading
     title_font,title_lines,title_leading=fitted_pil_lines(draw,str(copy["headline"]),fonts,"heading",max(28,size[0]//19),max(16,round(24*size[0]/1080)),size[0]-2*margin,overlay_height-3*margin-price_height,5,"Social campaign headline")
-    for line in title_lines:draw.text((margin,y),line,font=title_font,fill=text_fill);y+=title_leading
+    copy_boxes=[]
+    for line in title_lines:
+        box=draw.textbbox((margin,y),line,font=title_font)
+        copy_boxes.append(box)
+        draw.text((margin,y),line,font=title_font,fill=text_fill)
+        y+=title_leading
     price_y=size[1]-margin-price_height
-    for line in price_lines:draw.text((margin,price_y),line,font=price_font,fill=text_fill);price_y+=price_leading
+    for line in price_lines:
+        box=draw.textbbox((margin,price_y),line,font=price_font)
+        copy_boxes.append(box)
+        draw.text((margin,price_y),line,font=price_font,fill=text_fill)
+        price_y+=price_leading
+    ber_box=social_ber_box(image,spec)
+    require(not any(boxes_overlap(ber_box,box) for box in copy_boxes),"Approved BER panel overlaps social campaign copy")
     draw_social_ber(image,facts.get("ber") if isinstance(facts.get("ber"),dict) else {},spec,fonts,warnings)
-    paste_logo(image,spec,manifest);image.convert("RGB").save(path,"PNG",optimize=True)
+    paste_logo(image,spec,manifest,[ber_box,*copy_boxes]);image.convert("RGB").save(path,"PNG",optimize=True)
 
 
 def first_page_preview(pdf_path: Path, image_path: Path) -> None:
@@ -783,10 +821,11 @@ def render_brand(spec_path: Path, manifest_path: Path, output: Path) -> None:
             finally:
                 brochure_pdf.unlink(missing_ok=True);window_pdf.unlink(missing_ok=True)
     finally:synthetic_path.unlink(missing_ok=True)
+    spec["warnings"] = list(dict.fromkeys([*spec["warnings"], *warnings]))[:100]
     spec_file=output/"brand-specification.json";dump_json(spec_file,spec);files.append({"path":spec_file.name,"filename":spec_file.name,"kind":"brand-specification","contentType":"application/json"})
-    lines=[f"# {spec['agencyName']} brand specification","","## Colours",""]+[f"- {key}: `{value}`" for key,value in spec["colours"].items()]+["","## Typography","",f"- Heading: {spec['typography']['heading']['family']} {spec['typography']['heading']['weight']}",f"- Body: {spec['typography']['body']['family']} {spec['typography']['body']['weight']}","","## Evidence",""]+[f"- [{item['status']}] {item['rule']}: {item['detail']}" for item in spec["evidence"]]+["","## Warnings",""]+[f"- {value}" for value in [*spec["warnings"],*warnings]]
+    lines=[f"# {spec['agencyName']} brand specification","","## Colours",""]+[f"- {key}: `{value}`" for key,value in spec["colours"].items()]+["","## Typography","",f"- Heading: {spec['typography']['heading']['family']} {spec['typography']['heading']['weight']}",f"- Body: {spec['typography']['body']['family']} {spec['typography']['body']['weight']}","","## Evidence",""]+[f"- [{item['status']}] {item['rule']}: {item['detail']}" for item in spec["evidence"]]+["","## Warnings",""]+[f"- {value}" for value in spec["warnings"]]
     readable=output/"brand-specification.md";readable.write_text("\n".join(lines)+"\n",encoding="utf-8");files.append({"path":readable.name,"filename":readable.name,"kind":"brand-specification","contentType":"text/markdown"})
-    dump_json(output/"output-manifest.json",{"files":files,"warnings":[*spec["warnings"],*warnings]})
+    dump_json(output/"output-manifest.json",{"files":files,"warnings":spec["warnings"]})
 
 
 def pdf_previews(pdf_path: Path, output: Path, prefix: str) -> list[dict[str, str]]:

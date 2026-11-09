@@ -2,6 +2,8 @@ import {
   preferredScheduleWorkspace,
   scheduleReview,
   workspacePathChoice,
+  type ScheduleLabelCatalog,
+  type ScheduleLabelName,
   type ScheduleWorkspace,
 } from './schedule-ux-model.js';
 import {
@@ -33,23 +35,6 @@ interface ScheduleComponentProps extends UnknownRecord {
   readonly useWorkspaces: (selector: (snapshot: ScheduleWorkspacesSnapshot) => ScheduleWorkspacesSnapshot) => ScheduleWorkspacesSnapshot;
 }
 
-const LABELS = {
-  createGroup: 'Create scheduled task',
-  newTask: 'New scheduled task',
-  moreCreate: 'More ways to create',
-  manualCreate: 'Set up manually',
-  repeat: 'Repeat',
-  date: 'Date',
-  time: 'Time',
-  zone: 'Time zone',
-  workspace: 'Where will the result be?',
-  behaviour: 'Session behaviour',
-  interval: 'Interval',
-  monthDay: 'Day of the month',
-  weekdayPrefix: 'Weekday ',
-  customRule: 'Customize',
-} as const;
-
 const STYLE_ID = 'dsh-office-schedule-ux';
 const STYLE = `
 [data-office-schedule-root] [data-office-schedule-behaviour-row] { order: 30; display: none; }
@@ -66,19 +51,25 @@ function text(element: Element | null | undefined): string {
   return element?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
 }
 
-function buttonWithLabel(root: ParentNode, label: string): HTMLButtonElement | undefined {
+function matchesLabel(labels: ScheduleLabelCatalog, name: ScheduleLabelName, value: string): boolean {
+  return labels[name].includes(value);
+}
+
+function buttonWithLabel(root: ParentNode, labels: ScheduleLabelCatalog, name: ScheduleLabelName): HTMLButtonElement | undefined {
   return Array.from(root.querySelectorAll('button')).find(button => {
-    const marker = Array.from(button.querySelectorAll('span')).find(span => text(span) === label);
+    const marker = Array.from(button.querySelectorAll('span')).find(span => matchesLabel(labels, name, text(span)));
     return marker !== undefined;
   });
 }
 
-function selectedValue(root: ParentNode, label: string): string | undefined {
-  const ariaButton = root.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
-  if (ariaButton !== null) return text(ariaButton.querySelector('span')) || text(ariaButton);
-  const button = buttonWithLabel(root, label);
+function selectedValue(root: ParentNode, labels: ScheduleLabelCatalog, name: ScheduleLabelName): string | undefined {
+  const ariaButton = Array.from(root.querySelectorAll<HTMLButtonElement>('button[aria-label]'))
+    .find(button => matchesLabel(labels, name, button.getAttribute('aria-label') ?? ''));
+  if (ariaButton !== undefined) return text(ariaButton.querySelector('span')) || text(ariaButton);
+  const button = buttonWithLabel(root, labels, name);
   if (button === undefined) return undefined;
-  const value = text(button).slice(label.length).trim();
+  const marker = Array.from(button.querySelectorAll('span')).find(span => matchesLabel(labels, name, text(span)));
+  const value = text(button).slice(text(marker).length).trim();
   return value === '' ? undefined : value;
 }
 
@@ -89,34 +80,47 @@ function rowOf(button: HTMLButtonElement | undefined): HTMLElement | undefined {
 
 function labelledControlValue(
   root: ParentNode,
-  label: string,
+  labels: ScheduleLabelCatalog,
+  name: ScheduleLabelName,
   selector: 'input' | 'textarea',
 ): string | undefined {
-  const labelElement = Array.from(root.querySelectorAll('label')).find(element => text(element) === label);
+  const labelElement = Array.from(root.querySelectorAll('label')).find(element => matchesLabel(labels, name, text(element)));
   const control = labelElement?.parentElement?.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)
     ?? labelElement?.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
   const value = control?.value.replace(/\s+/g, ' ').trim();
   return value === '' ? undefined : value;
 }
 
-function visibleRuleDetails(form: HTMLFieldSetElement): string[] {
+function templateValue(value: string, templates: readonly string[]): string | undefined {
+  for (const template of templates) {
+    const marker = '{weekday}';
+    const index = template.indexOf(marker);
+    if (index < 0) continue;
+    const before = template.slice(0, index);
+    const after = template.slice(index + marker.length);
+    if (value.startsWith(before) && value.endsWith(after)) return value.slice(before.length, value.length - after.length).trim();
+  }
+  return undefined;
+}
+
+function visibleRuleDetails(form: HTMLFieldSetElement, labels: ScheduleLabelCatalog): string[] {
   const details: string[] = [];
-  const interval = labelledControlValue(form, LABELS.interval, 'input');
-  if (interval !== undefined) details.push(`${LABELS.interval}: ${interval}`);
-  const monthDay = labelledControlValue(form, LABELS.monthDay, 'input');
-  if (monthDay !== undefined) details.push(`${LABELS.monthDay}: ${monthDay}`);
+  const interval = labelledControlValue(form, labels, 'interval', 'input');
+  if (interval !== undefined) details.push(`Interval: ${interval}`);
+  const monthDay = labelledControlValue(form, labels, 'monthDay', 'input');
+  if (monthDay !== undefined) details.push(`Day of the month: ${monthDay}`);
   const weekdays = Array.from(form.querySelectorAll<HTMLButtonElement>('button[aria-pressed="true"]'))
     .map(button => button.getAttribute('aria-label') ?? '')
-    .filter(label => label.startsWith(LABELS.weekdayPrefix))
-    .map(label => label.slice(LABELS.weekdayPrefix.length).trim())
+    .map(label => templateValue(label, labels.weekdayOption))
+    .filter((label): label is string => label !== undefined)
     .filter(Boolean);
   if (weekdays.length > 0) details.push(`Days: ${weekdays.join(', ')}`);
-  const customRule = labelledControlValue(form, LABELS.customRule, 'textarea');
+  const customRule = labelledControlValue(form, labels, 'customRule', 'textarea');
   if (customRule !== undefined) details.push(`Rule: ${customRule}`);
   return details;
 }
 
-function setReview(root: HTMLElement, form: HTMLFieldSetElement): void {
+function setReview(root: HTMLElement, form: HTMLFieldSetElement, labels: ScheduleLabelCatalog): void {
   const host = form.parentElement;
   if (host === null) return;
   for (const stale of Array.from(root.querySelectorAll<HTMLElement>('[data-office-schedule-review]'))) {
@@ -136,13 +140,13 @@ function setReview(root: HTMLElement, form: HTMLFieldSetElement): void {
     host.append(review);
   }
   const summary = scheduleReview({
-    repeat: selectedValue(form, LABELS.repeat) ?? '',
-    details: visibleRuleDetails(form),
-    date: selectedValue(form, LABELS.date),
-    time: selectedValue(form, LABELS.time),
-    timeZone: selectedValue(form, LABELS.zone),
-    workspace: selectedValue(form, LABELS.workspace) ?? '',
-    sessionBehaviour: selectedValue(form, LABELS.behaviour),
+    repeat: selectedValue(form, labels, 'repeat') ?? '',
+    details: visibleRuleDetails(form, labels),
+    date: selectedValue(form, labels, 'date'),
+    time: selectedValue(form, labels, 'time'),
+    timeZone: selectedValue(form, labels, 'zone'),
+    workspace: selectedValue(form, labels, 'workspace') ?? '',
+    sessionBehaviour: selectedValue(form, labels, 'behaviour'),
   });
   const when = review.querySelector<HTMLElement>('[data-office-schedule-when]');
   const result = review.querySelector<HTMLElement>('[data-office-schedule-result]');
@@ -154,9 +158,9 @@ function setReview(root: HTMLElement, form: HTMLFieldSetElement): void {
   }
 }
 
-function installAdvancedControl(root: HTMLElement, form: HTMLFieldSetElement): void {
-  const behaviour = buttonWithLabel(form, LABELS.behaviour);
-  const workspace = buttonWithLabel(form, LABELS.workspace);
+function installAdvancedControl(root: HTMLElement, form: HTMLFieldSetElement, labels: ScheduleLabelCatalog): void {
+  const behaviour = buttonWithLabel(form, labels, 'behaviour');
+  const workspace = buttonWithLabel(form, labels, 'workspace');
   const behaviourRow = rowOf(behaviour);
   const workspaceRow = rowOf(workspace);
   const group = behaviourRow?.parentElement;
@@ -182,12 +186,13 @@ function chooseWorkspace(
   form: HTMLFieldSetElement,
   workspace: ScheduleWorkspace | undefined,
   timers: Set<number>,
+  labels: ScheduleLabelCatalog,
 ): void {
   if (workspace === undefined || form.dataset.officeScheduleWorkspaceDefaulted !== undefined) return;
   const name = form.querySelector<HTMLInputElement>('input');
   const instruction = form.querySelector<HTMLTextAreaElement>('textarea');
   if ((name?.value ?? '') !== '' || (instruction?.value ?? '') !== '') return;
-  const button = buttonWithLabel(form, LABELS.workspace);
+  const button = buttonWithLabel(form, labels, 'workspace');
   if (button === undefined) return;
   form.dataset.officeScheduleWorkspaceDefaulted = 'pending';
   button.click();
@@ -211,7 +216,7 @@ function chooseWorkspace(
   timers.add(timer);
 }
 
-function enhance(root: HTMLElement, workspace: ScheduleWorkspace | undefined, timers: Set<number>): void {
+function enhance(root: HTMLElement, workspace: ScheduleWorkspace | undefined, timers: Set<number>, labels: ScheduleLabelCatalog): void {
   const form = root.querySelector<HTMLFieldSetElement>('fieldset');
   if (form === null) {
     for (const review of Array.from(root.querySelectorAll('[data-office-schedule-review]'))) review.remove();
@@ -219,20 +224,21 @@ function enhance(root: HTMLElement, workspace: ScheduleWorkspace | undefined, ti
     timers.clear();
     return;
   }
-  installAdvancedControl(root, form);
-  chooseWorkspace(form, workspace, timers);
-  setReview(root, form);
+  installAdvancedControl(root, form, labels);
+  chooseWorkspace(form, workspace, timers, labels);
+  setReview(root, form, labels);
 }
 
-function requestManualForm(root: HTMLElement, timers: Set<number>): void {
-  const more = root.querySelector<HTMLButtonElement>(`button[aria-label="${LABELS.moreCreate}"]`);
-  if (more === null) return;
+function requestManualForm(root: HTMLElement, timers: Set<number>, labels: ScheduleLabelCatalog): void {
+  const more = Array.from(root.querySelectorAll<HTMLButtonElement>('button[aria-label]'))
+    .find(button => matchesLabel(labels, 'moreCreate', button.getAttribute('aria-label') ?? ''));
+  if (more === undefined) return;
   more.click();
   let attempts = 0;
   const timer = window.setInterval(() => {
     attempts += 1;
     const manual = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
-      .find(item => text(item) === LABELS.manualCreate);
+      .find(item => matchesLabel(labels, 'manualCreate', text(item)));
     if (manual !== undefined) {
       window.clearInterval(timer);
       timers.delete(timer);
@@ -245,7 +251,7 @@ function requestManualForm(root: HTMLElement, timers: Set<number>): void {
   timers.add(timer);
 }
 
-function scheduleComponent(React: ReactApi, NativeComponent: Component, hostedWorkspaceRoot: string): Component {
+function scheduleComponent(React: ReactApi, NativeComponent: Component, hostedWorkspaceRoot: string, labels: () => ScheduleLabelCatalog): Component {
   return function OfficeScheduleUx(rawProps: UnknownRecord): unknown {
     const props = rawProps as ScheduleComponentProps;
     const sessions = props.useSessions(snapshot => snapshot);
@@ -260,7 +266,7 @@ function scheduleComponent(React: ReactApi, NativeComponent: Component, hostedWo
       let frame = 0;
       const refresh = () => {
         window.cancelAnimationFrame(frame);
-        frame = window.requestAnimationFrame(() => enhance(root, workspace, timersRef.current));
+        frame = window.requestAnimationFrame(() => enhance(root, workspace, timersRef.current, labels()));
       };
       const observer = new MutationObserver(refresh);
       observer.observe(root, { subtree: true, childList: true, characterData: true });
@@ -284,12 +290,13 @@ function scheduleComponent(React: ReactApi, NativeComponent: Component, hostedWo
       onClickCapture: (event: Event) => {
         const target = event.target;
         const button = target instanceof Element ? target.closest('button') : null;
-        if (!(button instanceof HTMLButtonElement) || text(button) !== LABELS.newTask) return;
+        const currentLabels = labels();
+        if (!(button instanceof HTMLButtonElement) || !matchesLabel(currentLabels, 'newTask', text(button))) return;
         const group = button.closest('[role="group"]');
-        if (group?.getAttribute('aria-label') !== LABELS.createGroup) return;
+        if (!matchesLabel(currentLabels, 'createGroup', group?.getAttribute('aria-label') ?? '')) return;
         event.preventDefault();
         event.stopPropagation();
-        requestManualForm(rootRef.current ?? button, timersRef.current);
+        requestManualForm(rootRef.current ?? button, timersRef.current, currentLabels);
       },
     }, React.createElement(NativeComponent, rawProps));
   };
@@ -315,6 +322,6 @@ export function applyScheduleUx(
   applyNativeScheduleBridge(
     context,
     nativeSchedule,
-    component => scheduleComponent(React, component, options.hostedWorkspaceRoot ?? '/workspace'),
+    (component, labels) => scheduleComponent(React, component, options.hostedWorkspaceRoot ?? '/workspace', labels),
   );
 }

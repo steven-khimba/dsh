@@ -4,6 +4,11 @@ interface LaunchIntent {
   prompt?: string;
 }
 
+interface LaunchEnvelope {
+  intent: LaunchIntent | null;
+  receipt?: string;
+}
+
 interface AppliedLaunchReceipt {
   receipt: string;
   appliedAt: number;
@@ -18,6 +23,7 @@ export interface LaunchReceiptStore {
 const RECEIPT_STORAGE_KEY = 'dsh-office.applied-launch-receipts.v1';
 const MAX_RECEIPTS = 16;
 const RECEIPT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const LOCK_ATTEMPT_TIMEOUT_MS = 30_000;
 
 function validReceipt(value: unknown): value is string {
   return typeof value === 'string' && value.length >= 8 && value.length <= 256;
@@ -142,6 +148,16 @@ export interface LaunchContext {
   };
 }
 
+interface LaunchLockManager {
+  request<T>(name: string, options: { signal: AbortSignal }, callback: () => Promise<T>): Promise<T>;
+}
+
+export interface LaunchIntentRestore {
+  readonly completion: Promise<void>;
+  readonly signal: AbortSignal;
+  dispose(): void;
+}
+
 async function waitFor<T>(store: SnapshotStore<T>, ready: (value: T) => boolean, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   if (ready(store.getSnapshot())) return;
@@ -181,23 +197,30 @@ function selectWorkspace(workspaces: readonly LaunchWorkspace[], sessions: Recor
   return recent;
 }
 
-async function applyLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signal: AbortSignal): Promise<void> {
-  if (intent.intent === 'schedule') {
-    ctx.layout.selectPanel('schedules');
-    return;
-  }
-
+async function prepareLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signal: AbortSignal): Promise<void> {
+  if (intent.intent === 'schedule') return;
   await waitFor(ctx.sessions.list, state => state.phase === 'ready', signal);
   if (intent.sessionId) {
     if (!ctx.sessions.list.getSnapshot().byId[intent.sessionId]) await ctx.sessions.refresh();
     signal.throwIfAborted();
     if (!ctx.sessions.list.getSnapshot().byId[intent.sessionId]) throw new Error('The saved conversation is unavailable.');
+    return;
+  }
+  if (intent.intent !== 'new') throw new Error('Unknown launch destination.');
+  await waitFor(ctx.workspaces.list, state => state.phase === 'ready' && state.items.length > 0, signal);
+}
+
+async function applyPreparedLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signal: AbortSignal): Promise<void> {
+  if (intent.intent === 'schedule') {
+    ctx.layout.selectPanel('schedules');
+    return;
+  }
+  if (intent.sessionId) {
+    signal.throwIfAborted();
     ctx.uiWorkspace.openSession(intent.sessionId);
     return;
   }
-
   if (intent.intent !== 'new') throw new Error('Unknown launch destination.');
-  await waitFor(ctx.workspaces.list, state => state.phase === 'ready' && state.items.length > 0, signal);
   const workspace = selectWorkspace(ctx.workspaces.list.getSnapshot().items, ctx.sessions.list.getSnapshot().byId);
   if (!workspace) throw new Error('No workspace is available for the new task.');
   const prompt = intent.prompt?.trim();
@@ -215,29 +238,81 @@ async function applyLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signa
   if (!opened) throw new Error('The launch was superseded by another navigation.');
 }
 
-export async function restoreLaunchIntent(
-  ctx: LaunchContext,
-  signal: AbortSignal,
-  receipts: LaunchReceiptStore = launchReceiptStore,
-): Promise<void> {
+async function readLaunchIntent(signal: AbortSignal): Promise<LaunchEnvelope> {
   const request = { credentials: 'same-origin', signal } as const;
   const response = await fetch('/office-launch-intent', { ...request, method: 'POST' });
   if (!response.ok) throw new Error('Could not retrieve the workspace launch.');
-  const { intent, receipt } = await response.json() as { intent: LaunchIntent | null; receipt?: string };
-  if (!intent || !receipt) return;
+  return response.json() as Promise<LaunchEnvelope>;
+}
 
-  if (!receipts.has(receipt)) {
-    signal.throwIfAborted();
-    await applyLaunchIntent(ctx, intent, signal);
-    // Persist before acknowledgement: a lost response can then be retried
-    // without creating another draft or reopening a completed destination.
-    receipts.mark(receipt);
-  }
+async function acknowledgeLaunchIntent(receipt: string, signal: AbortSignal): Promise<void> {
+  const request = { credentials: 'same-origin', signal } as const;
   const acknowledged = await fetch('/office-launch-intent', {
-    ...request,
-    method: 'DELETE',
-    headers: { 'x-office-launch-receipt': receipt },
+    ...request, method: 'DELETE', headers: { 'x-office-launch-receipt': receipt },
   });
   if (!acknowledged.ok) throw new Error('Could not acknowledge the workspace launch.');
-  receipts.remove(receipt);
+}
+
+function sameLaunch(left: LaunchEnvelope, right: LaunchEnvelope): boolean {
+  return left.receipt === right.receipt
+    && left.intent?.sessionId === right.intent?.sessionId
+    && left.intent?.intent === right.intent?.intent
+    && left.intent?.prompt === right.intent?.prompt;
+}
+
+async function applyAndAcknowledgePreparedLaunch(
+  ctx: LaunchContext,
+  launch: LaunchEnvelope,
+  signal: AbortSignal,
+  receipts: LaunchReceiptStore,
+): Promise<void> {
+  if (!launch.intent || !launch.receipt) return;
+  if (!receipts.has(launch.receipt)) {
+    signal.throwIfAborted();
+    await applyPreparedLaunchIntent(ctx, launch.intent, signal);
+    // Persist before acknowledgement: a lost response can then be retried
+    // without creating another draft or reopening a completed destination.
+    receipts.mark(launch.receipt);
+  }
+  await acknowledgeLaunchIntent(launch.receipt, signal);
+  receipts.remove(launch.receipt);
+}
+
+/**
+ * Keep launch restoration alive for the mounted client lifetime. Native stores
+ * can legitimately take longer than a minute to hydrate after a cold start;
+ * disposal, rather than wall-clock time, is the safe cancellation boundary.
+ */
+export function beginLaunchIntentRestore(
+  ctx: LaunchContext,
+  receipts: LaunchReceiptStore = launchReceiptStore,
+  locks: LaunchLockManager | undefined = (globalThis as typeof globalThis & { navigator?: { locks?: LaunchLockManager } }).navigator?.locks,
+): LaunchIntentRestore {
+  const controller = new AbortController();
+  const completion = (async () => {
+    let expected = await readLaunchIntent(controller.signal);
+    while (expected.intent && expected.receipt) {
+      // Hydration and session refresh happen before locking. A tab that never
+      // becomes ready cannot starve another healthy tab, while schedule and
+      // already-applied receipts remain independent of native store hydration.
+      if (!receipts.has(expected.receipt)) await prepareLaunchIntent(ctx, expected.intent, controller.signal);
+      let replacement: LaunchEnvelope | undefined;
+      const consume = async () => {
+        const attemptSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(LOCK_ATTEMPT_TIMEOUT_MS)]);
+        const current = await readLaunchIntent(attemptSignal);
+        if (!current.intent || !current.receipt) return;
+        if (!sameLaunch(expected, current)) { replacement = current; return; }
+        await applyAndAcknowledgePreparedLaunch(ctx, current, attemptSignal, receipts);
+      };
+      if (locks === undefined) await consume();
+      else await locks.request('dsh-office-launch-intent', { signal: controller.signal }, consume);
+      if (!replacement) return;
+      expected = replacement;
+    }
+  })();
+  return {
+    completion,
+    signal: controller.signal,
+    dispose() { controller.abort(); },
+  };
 }

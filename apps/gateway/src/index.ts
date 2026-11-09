@@ -13,7 +13,7 @@ import { boundedBody, hash, now, randomToken, requireSameOrigin, safeFilename } 
 import { modelConfigured, modelConnection } from './model.js';
 import { userTheme, themeWorkspace } from './theme.js';
 import { WORKSPACE_SAVE_INCOMPLETE } from './workspace.js';
-import type { AppBindings, Env, Role, WorkspaceRecord } from './types.js';
+import type { AppBindings, Env, WorkspaceRecord } from './types.js';
 export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
 
@@ -140,21 +140,35 @@ app.post('/api/invitations', async c => {
   const p = c.get('principal'); const role = await membership(c.env, p, ['owner', 'admin']);
   const input = z.object({ email: z.email(), role: z.enum(['admin', 'member']).default('member') }).strict().parse(await c.req.json());
   if (role === 'admin' && input.role !== 'member') throw new HTTPException(403, { message: 'Only owners can invite administrators' });
+  const email = input.email.toLowerCase();
+  const existing = await c.env.DB.prepare(`SELECT m.role,m.status FROM users u JOIN memberships m ON m.user_id=u.id
+    WHERE u.email=? AND m.organisation_id=?`).bind(email, p.organisationId).first<{ role: string; status: string }>();
+  if (existing?.status === 'active') throw new HTTPException(409, { message: 'This person already has access to the organisation' });
+  if (existing?.role === 'owner' || (role === 'admin' && existing?.role !== undefined && existing.role !== 'member')) {
+    throw new HTTPException(403, { message: 'This membership cannot be changed by invitation' });
+  }
   const token = randomToken(); const id = crypto.randomUUID();
-  await c.env.DB.prepare('INSERT INTO invitations(id,organisation_id,email,role,token_hash,created_by,expires_at) VALUES(?,?,?,?,?,?,?)').bind(id, p.organisationId, input.email.toLowerCase(), input.role, await hash(token), p.userId, now() + 7 * 86400).run();
+  await c.env.DB.prepare('INSERT INTO invitations(id,organisation_id,email,role,token_hash,created_by,expires_at) VALUES(?,?,?,?,?,?,?)').bind(id, p.organisationId, email, input.role, await hash(token), p.userId, now() + 7 * 86400).run();
   await audit(c.env, 'invitation.created', 'success', p, id);
   return c.json({ url: `${c.env.APP_ORIGIN}/?invite=${token}`, expiresInDays: 7 });
 });
 app.delete('/api/members/:id', async c => {
-  const p = c.get('principal'); const actorRole = await membership(c.env, p, ['owner', 'admin']);
-  const target = await c.env.DB.prepare('SELECT role FROM memberships WHERE organisation_id=? AND user_id=?').bind(p.organisationId, c.req.param('id')).first<{ role: Role }>();
-  if (!target || target.role === 'owner' || (actorRole === 'admin' && target.role !== 'member')) throw new HTTPException(403, { message: 'This membership cannot be removed here' });
-  await c.env.DB.batch([
-    c.env.DB.prepare(`UPDATE memberships SET status='inactive' WHERE organisation_id=? AND user_id=?`).bind(p.organisationId, c.req.param('id')),
-    c.env.DB.prepare('DELETE FROM invitations WHERE organisation_id=? AND email=(SELECT email FROM users WHERE id=?) AND redeemed_at IS NULL').bind(p.organisationId, c.req.param('id')),
-    c.env.DB.prepare('DELETE FROM sessions WHERE organisation_id=? AND user_id=?').bind(p.organisationId, c.req.param('id')),
+  const p = c.get('principal'); await membership(c.env, p, ['owner', 'admin']);
+  const targetId = c.req.param('id');
+  const permitted = `SELECT 1 FROM memberships target JOIN memberships actor ON actor.organisation_id=target.organisation_id
+    JOIN organisations o ON o.id=target.organisation_id
+    WHERE target.organisation_id=? AND target.user_id=? AND actor.user_id=? AND actor.status='active'
+    AND o.deleted_at IS NULL AND target.role<>'owner' AND (actor.role='owner' OR (actor.role='admin' AND target.role='member'))`;
+  const [removed] = await c.env.DB.batch<{ user_id: string }>([
+    c.env.DB.prepare(`UPDATE memberships SET status='inactive' WHERE organisation_id=? AND user_id=? AND EXISTS(${permitted}) RETURNING user_id`)
+      .bind(p.organisationId, targetId, p.organisationId, targetId, p.userId),
+    c.env.DB.prepare(`DELETE FROM invitations WHERE organisation_id=? AND email=(SELECT email FROM users WHERE id=?)
+      AND redeemed_at IS NULL AND EXISTS(${permitted})`).bind(p.organisationId, targetId, p.organisationId, targetId, p.userId),
+    c.env.DB.prepare(`DELETE FROM sessions WHERE organisation_id=? AND user_id=? AND EXISTS(${permitted})`)
+      .bind(p.organisationId, targetId, p.organisationId, targetId, p.userId),
   ]);
-  const spaces = await c.env.DB.prepare('SELECT id FROM workspaces WHERE organisation_id=? AND user_id=?').bind(p.organisationId, c.req.param('id')).all<{ id: string }>();
+  if (!removed?.results.length) throw new HTTPException(403, { message: 'This membership cannot be removed here' });
+  const spaces = await c.env.DB.prepare('SELECT id FROM workspaces WHERE organisation_id=? AND user_id=?').bind(p.organisationId, targetId).all<{ id: string }>();
   await Promise.all(spaces.results.map(w => c.env.WORKSPACES.getByName(w.id).stopWorkspace(true)));
   return c.json({ ok: true });
 });

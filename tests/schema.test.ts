@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { assertDatabaseSchema, schemaMetadataQuery } from '../scripts/database-schema.mjs';
 import { database } from './helpers.js';
 
 const schema = readFileSync('db/schema.sql', 'utf8');
@@ -101,6 +102,26 @@ describe('greenfield database schema', () => {
 });
 
 describe('greenfield database configuration', () => {
+  it('blocks deployment when required columns or guards are missing', () => {
+    const raw = freshDatabase();
+    raw.exec('DROP TRIGGER estate_job_asset_guard; ALTER TABLE estate_assets DROP COLUMN delete_requested_at;');
+    expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all()))
+      .toThrow(/missing trigger estate_job_asset_guard.*missing column estate_assets\.delete_requested_at/);
+  });
+
+  it('accepts the complete schema with additional database metadata', () => {
+    const raw = freshDatabase();
+    raw.exec('CREATE TABLE deployment_metadata (id TEXT PRIMARY KEY);');
+    expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all())).not.toThrow();
+  });
+
+  it('rejects a stale definition of a required database guard', () => {
+    const raw = freshDatabase();
+    raw.exec('DROP TRIGGER estate_job_asset_guard; CREATE TRIGGER estate_job_asset_guard BEFORE INSERT ON estate_jobs BEGIN SELECT 1; END;');
+    expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all()))
+      .toThrow('different definition for trigger estate_job_asset_guard');
+  });
+
   it('uses one schema file and declarative Durable Object exports without migration history', () => {
     const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
     expect(config).not.toHaveProperty('migrations');

@@ -112,6 +112,23 @@ describe('gateway authorisation', () => {
     expect(db.raw.prepare("SELECT token_hash FROM sessions WHERE user_id='bob'").get()).toBeDefined();
     expect(stub.stopWorkspace).not.toHaveBeenCalled();
   });
+  it('rechecks actor and target roles atomically when removing a member', async () => {
+    const { env, db, stub } = await environment();
+    db.raw.exec("UPDATE memberships SET role='admin' WHERE organisation_id='org-a' AND user_id='alice'");
+    db.raw.exec("INSERT INTO memberships VALUES ('org-a','bob','member','active')");
+    const originalBatch = env.DB.batch.bind(env.DB);
+    env.DB.batch = async statements => {
+      db.raw.exec("UPDATE memberships SET role='admin' WHERE organisation_id='org-a' AND user_id='bob'");
+      return originalBatch(statements);
+    };
+
+    const response = await app.fetch(accountRequest('/api/members/bob', 'DELETE'), env);
+
+    expect(response.status).toBe(403);
+    expect(db.raw.prepare("SELECT role,status FROM memberships WHERE organisation_id='org-a' AND user_id='bob'").get())
+      .toEqual({ role: 'admin', status: 'active' });
+    expect(stub.stopWorkspace).not.toHaveBeenCalled();
+  });
   it('keeps file reads on the authenticated user workspace', async () => {
     const { env, db } = await environment(); await app.fetch(accountRequest('/api/files/arbitrary-other-user-file'),env);
     const row = db.raw.prepare('SELECT user_id,organisation_id FROM workspaces').get(); expect(row).toMatchObject({ user_id:'alice',organisation_id:'org-a' });
@@ -147,6 +164,15 @@ describe('gateway authorisation', () => {
     expect(response.status).toBe(200); const {url} = await response.json() as {url:string}; const token = new URL(url).searchParams.get('invite')!;
     const row = db.raw.prepare('SELECT token_hash FROM invitations').get(); expect(row?.token_hash).toBe(await hash(token)); expect(row?.token_hash).not.toBe(token);
     expect((await app.fetch(accountRequest('/api/invitations','POST',{email:'c@example.com',role:'owner'}),env)).status).toBe(400);
+  });
+  it('does not let invitations change active members but permits inactive-member reactivation', async () => {
+    const { env, db } = await environment();
+    db.raw.exec("UPDATE memberships SET role='admin' WHERE organisation_id='org-a' AND user_id='alice'");
+    db.raw.exec("INSERT INTO memberships VALUES ('org-a','bob','admin','active')");
+
+    expect((await app.fetch(accountRequest('/api/invitations','POST',{email:'bob@example.com',role:'member'}),env)).status).toBe(409);
+    db.raw.exec("UPDATE memberships SET role='member',status='inactive' WHERE organisation_id='org-a' AND user_id='bob'");
+    expect((await app.fetch(accountRequest('/api/invitations','POST',{email:'bob@example.com',role:'member'}),env)).status).toBe(200);
   });
   it('removes the old identity webhook endpoint', async () => { const { env } = await environment(); expect((await app.fetch(accountRequest('/auth/webhook','POST',{}),env)).status).toBe(404); });
 });

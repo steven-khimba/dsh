@@ -17,6 +17,7 @@ export class EstateContainer extends Container<Env> {
   sleepAfter = '20m';
   enableInternet = false;
   allowedHosts = ['office.internal'];
+  private readonly providerRequests = new Set<AbortController>();
 
   async run(jobId: string, input: unknown): Promise<unknown> {
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(jobId)) throw new Error('Invalid job identity');
@@ -36,7 +37,12 @@ export class EstateContainer extends Container<Env> {
     }
     return response.json();
   }
-  async cancel(): Promise<void> { await this.ctx.storage.delete('epoch'); await this.destroy(); }
+  async cancel(): Promise<void> {
+    for (const request of this.providerRequests) request.abort();
+    this.providerRequests.clear();
+    try { await this.ctx.storage.delete('epoch'); }
+    finally { await this.destroy(); }
+  }
   private async activeJob(jobId: string): Promise<{ organisation_id: string }> {
     const job = await this.env.DB.prepare(`SELECT j.organisation_id FROM estate_jobs j JOIN memberships m ON m.organisation_id=j.organisation_id AND m.user_id=j.actor_user_id JOIN organisations o ON o.id=j.organisation_id JOIN estate_settings es ON es.organisation_id=j.organisation_id WHERE j.id=? AND j.status='running' AND m.status='active' AND o.deleted_at IS NULL AND es.enabled=1`).bind(jobId).first<{ organisation_id: string }>();
     if (!job) throw new Error('Property job access revoked');
@@ -54,42 +60,52 @@ export class EstateContainer extends Container<Env> {
     const parsed = modelInput.safeParse(raw);
     if (!parsed.success) return Response.json({ error: 'The selected sources exceed the model processing limit; select fewer source files' }, { status: 422 });
     const input = parsed.data;
-    if (!await consumeModelRequest(this.env, job.organisation_id)) return new Response('Daily model limit reached', { status: 429 });
-    const maxTokens = input.maxTokens ?? 16384;
-    let endpoint: string; let body: unknown; let headers: Record<string, string>;
-    if (input.kind === 'vision') {
-      if (!this.env.OPENROUTER_API_KEY) return new Response('Visual analysis is not configured', { status: 503 });
-      endpoint = 'https://openrouter.ai/api/v1/chat/completions';
-      headers = { 'content-type': 'application/json', authorization: `Bearer ${this.env.OPENROUTER_API_KEY}` };
-      body = { model: this.env.ESTATE_VISION_MODEL || 'google/gemini-2.5-flash', max_tokens: maxTokens, stream: false,
-        messages: [{ role: 'system', content: input.system }, { role: 'user', content: [{ type: 'text', text: input.prompt }, ...(input.images ?? []).map(image => ({ type: 'image_url', image_url: { url: `data:${image.mimeType};base64,${image.data}` } }))] }], response_format: { type: 'json_object' } };
-    } else {
-      const connection = modelConnection(this.env); if (!connection) return new Response('Copy model is not configured', { status: 503 });
-      endpoint = connection.endpoint;
-      headers = { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', ...(connection.provider === 'openrouter' ? { authorization: `Bearer ${connection.apiKey}` } : { 'x-api-key': connection.apiKey }) };
-      body = { model: connection.upstreamModel, max_tokens: maxTokens, stream: false, system: input.system, messages: [{ role: 'user', content: input.prompt }] };
-    }
-    console.log(JSON.stringify({ event: 'estate_provider_request', jobId, kind: input.kind, budget: maxTokens }));
-    const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(240000) });
-    console.log(JSON.stringify({ event: 'estate_provider_status', jobId, status: response.status }));
-    if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel();
-      return Response.json({ error: 'The model provider returned an unexpected redirect' }, { status: 422 });
-    }
-    if (!response.ok) {
-      const permanent = [400, 401, 402, 403, 404, 422].includes(response.status);
-      const error = response.status === 402 ? 'The model provider account needs credit before this job can continue' : [401, 403].includes(response.status) ? 'The model provider rejected the configured credentials' : permanent ? 'The model provider rejected the configured model or request' : response.status === 429 ? 'The model provider rate limit was reached; retry later' : 'The model provider could not complete this job';
-      return Response.json({ error }, { status: permanent ? 422 : response.status === 429 ? 429 : 502 });
-    }
-    const result = await response.json() as { choices?: { finish_reason?: string; message?: { content?: string } }[]; content?: { type: string; text?: string }[]; stop_reason?: string; usage?: Record<string, unknown> };
-    const usage = Object.fromEntries(Object.entries(result.usage ?? {}).filter(([key, value]) => ['input_tokens','output_tokens','prompt_tokens','completion_tokens','total_tokens'].includes(key) && typeof value === 'number' && Number.isFinite(value)));
-    console.log(JSON.stringify({ event: 'estate_model_usage', jobId, kind: input.kind, budget: maxTokens, usage }));
-    if (result.stop_reason === 'max_tokens' || result.choices?.[0]?.finish_reason === 'length') return Response.json({ error: 'Model output exceeded its budget; reduce the input or increase the configured budget' }, { status: 422 });
-    const text = input.kind === 'vision' ? result.choices?.[0]?.message?.content : result.content?.filter(item => item.type === 'text').map(item => item.text ?? '').join('');
-    if (!text) return Response.json({ error: 'Model returned no usable content' }, { status: 502 });
-    await this.activeJob(jobId);
-    if (epoch !== await this.ctx.storage.get('epoch')) return new Response('Stale job', { status: 403 });
-    return Response.json({ text }, { headers: { 'cache-control': 'no-store' } });
+    const providerRequest = new AbortController();
+    this.providerRequests.add(providerRequest);
+    try {
+      if (epoch !== await this.ctx.storage.get('epoch') || providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
+      const quotaAvailable = await consumeModelRequest(this.env, job.organisation_id);
+      if (epoch !== await this.ctx.storage.get('epoch') || providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
+      if (!quotaAvailable) return new Response('Daily model limit reached', { status: 429 });
+      const maxTokens = input.maxTokens ?? 16384;
+      let endpoint: string; let body: unknown; let headers: Record<string, string>;
+      if (input.kind === 'vision') {
+        if (!this.env.OPENROUTER_API_KEY) return new Response('Visual analysis is not configured', { status: 503 });
+        endpoint = 'https://openrouter.ai/api/v1/chat/completions';
+        headers = { 'content-type': 'application/json', authorization: `Bearer ${this.env.OPENROUTER_API_KEY}` };
+        body = { model: this.env.ESTATE_VISION_MODEL || 'google/gemini-2.5-flash', max_tokens: maxTokens, stream: false,
+          messages: [{ role: 'system', content: input.system }, { role: 'user', content: [{ type: 'text', text: input.prompt }, ...(input.images ?? []).map(image => ({ type: 'image_url', image_url: { url: `data:${image.mimeType};base64,${image.data}` } }))] }], response_format: { type: 'json_object' } };
+      } else {
+        const connection = modelConnection(this.env); if (!connection) return new Response('Copy model is not configured', { status: 503 });
+        endpoint = connection.endpoint;
+        headers = { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', ...(connection.provider === 'openrouter' ? { authorization: `Bearer ${connection.apiKey}` } : { 'x-api-key': connection.apiKey }) };
+        body = { model: connection.upstreamModel, max_tokens: maxTokens, stream: false, system: input.system, messages: [{ role: 'user', content: input.prompt }] };
+      }
+      console.log(JSON.stringify({ event: 'estate_provider_request', jobId, kind: input.kind, budget: maxTokens }));
+      const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), redirect: 'manual', signal: AbortSignal.any([providerRequest.signal, AbortSignal.timeout(240000)]) });
+      console.log(JSON.stringify({ event: 'estate_provider_status', jobId, status: response.status }));
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel();
+        return Response.json({ error: 'The model provider returned an unexpected redirect' }, { status: 422 });
+      }
+      if (!response.ok) {
+        const permanent = [400, 401, 402, 403, 404, 422].includes(response.status);
+        const error = response.status === 402 ? 'The model provider account needs credit before this job can continue' : [401, 403].includes(response.status) ? 'The model provider rejected the configured credentials' : permanent ? 'The model provider rejected the configured model or request' : response.status === 429 ? 'The model provider rate limit was reached; retry later' : 'The model provider could not complete this job';
+        return Response.json({ error }, { status: permanent ? 422 : response.status === 429 ? 429 : 502 });
+      }
+      const result = await response.json() as { choices?: { finish_reason?: string; message?: { content?: string } }[]; content?: { type: string; text?: string }[]; stop_reason?: string; usage?: Record<string, unknown> };
+      const usage = Object.fromEntries(Object.entries(result.usage ?? {}).filter(([key, value]) => ['input_tokens','output_tokens','prompt_tokens','completion_tokens','total_tokens'].includes(key) && typeof value === 'number' && Number.isFinite(value)));
+      console.log(JSON.stringify({ event: 'estate_model_usage', jobId, kind: input.kind, budget: maxTokens, usage }));
+      if (result.stop_reason === 'max_tokens' || result.choices?.[0]?.finish_reason === 'length') return Response.json({ error: 'Model output exceeded its budget; reduce the input or increase the configured budget' }, { status: 422 });
+      const text = input.kind === 'vision' ? result.choices?.[0]?.message?.content : result.content?.filter(item => item.type === 'text').map(item => item.text ?? '').join('');
+      if (!text) return Response.json({ error: 'Model returned no usable content' }, { status: 502 });
+      await this.activeJob(jobId);
+      if (epoch !== await this.ctx.storage.get('epoch') || providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
+      return Response.json({ text }, { headers: { 'cache-control': 'no-store' } });
+    } catch (error) {
+      if (providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
+      throw error;
+    } finally { this.providerRequests.delete(providerRequest); }
   }
   static { this.outboundHandlers = { estate: async (request: Request, env: Env, context: { containerId: string; params?: unknown }) => {
     const { jobId, epoch } = z.object({ jobId: z.string(), epoch: z.string() }).parse(context.params);

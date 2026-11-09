@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createLaunchReceiptStore, restoreLaunchIntent, type LaunchContext } from '../packages/hosted-office/src/client/launch-intent.js';
+import { beginLaunchIntentRestore, createLaunchReceiptStore, type LaunchContext } from '../packages/hosted-office/src/client/launch-intent.js';
 
 function fixture() {
   const listeners = new Set<() => void>();
@@ -45,12 +45,12 @@ function fixture() {
 describe('restoring a workspace launch in the browser', () => {
   it('waits for slow startup and acknowledges only after the draft is prepared', async () => {
     const { ctx, fetch, ready, listeners, binding, receipts } = fixture();
-    const work = restoreLaunchIntent(ctx, new AbortController().signal, receipts);
+    const { completion } = beginLaunchIntentRestore(ctx, receipts);
     await vi.waitFor(() => expect(listeners.size).toBe(1));
     expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledTimes(1);
     ready();
-    await work;
+    await completion;
     expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledWith(binding, { prompt: 'Pending draft', whenDraftExists: 'replace' });
     expect(fetch).toHaveBeenLastCalledWith('/office-launch-intent', expect.objectContaining({
       method: 'DELETE', headers: { 'x-office-launch-receipt': 'launch-receipt' },
@@ -58,14 +58,67 @@ describe('restoring a workspace launch in the browser', () => {
     expect(listeners.size).toBe(0);
   });
 
+  it('keeps restoration pending beyond one minute of native-store hydration', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx, ready, receipts } = fixture();
+      let lockRequests = 0;
+      const locks = { async request<T>(_name: string, _options: { signal: AbortSignal }, callback: () => Promise<T>): Promise<T> { lockRequests += 1; return callback(); } };
+      const restore = beginLaunchIntentRestore(ctx, receipts, locks);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
+      expect(lockRequests).toBe(0);
+      ready();
+      await restore.completion;
+      expect(lockRequests).toBe(1);
+      expect(ctx.uiWorkspace.openWorkspace).toHaveBeenCalledTimes(1);
+      expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledTimes(1);
+      restore.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies schedule and empty launches without waiting for native stores', async () => {
+    const { ctx, fetch, receipts } = fixture();
+    fetch.mockResolvedValueOnce(Response.json({ intent: { intent: 'schedule' }, receipt: 'schedule-receipt' }));
+    fetch.mockResolvedValueOnce(Response.json({ intent: { intent: 'schedule' }, receipt: 'schedule-receipt' }));
+    const schedule = beginLaunchIntentRestore(ctx, receipts, undefined);
+    await schedule.completion;
+    expect(ctx.layout.selectPanel).toHaveBeenCalledWith('schedules');
+
+    fetch.mockResolvedValueOnce(Response.json({ intent: null }));
+    await beginLaunchIntentRestore(ctx, receipts, undefined).completion;
+    expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('rechecks a replaced browser-session receipt under the lock before applying', async () => {
+    const { ctx, fetch, ready, receipts } = fixture();
+    let reads = 0;
+    fetch.mockImplementation(async (_path: string, options: RequestInit) => {
+      if (options.method === 'DELETE') return new Response(null, { status: 204 });
+      reads += 1;
+      if (reads === 1) return Response.json({ intent: { intent: 'new', prompt: 'Old draft' }, receipt: 'old-receipt' });
+      return Response.json({ intent: { intent: 'new', prompt: 'Replacement draft' }, receipt: 'new-receipt' });
+    });
+    let lockRequests = 0;
+    const locks = { async request<T>(_name: string, _options: { signal: AbortSignal }, callback: () => Promise<T>): Promise<T> { lockRequests += 1; return callback(); } };
+    const restore = beginLaunchIntentRestore(ctx, receipts, locks);
+    ready();
+    await restore.completion;
+    expect(lockRequests).toBe(2);
+    expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledTimes(1);
+    expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ prompt: 'Replacement draft' }));
+  });
+
   it('leaves the launch pending if draft preparation is blocked or navigation is superseded', async () => {
     const { ctx, fetch, ready, receipts } = fixture();
     ready();
     ctx.conversation.input.requestDraftInitialization.mockReturnValueOnce('blocked');
-    await expect(restoreLaunchIntent(ctx, new AbortController().signal, receipts)).rejects.toThrow('Could not prepare');
+    await expect(beginLaunchIntentRestore(ctx, receipts).completion).rejects.toThrow('Could not prepare');
     ctx.uiWorkspace.openWorkspace.mockResolvedValueOnce(undefined);
-    await expect(restoreLaunchIntent(ctx, new AbortController().signal, receipts)).rejects.toThrow('superseded');
-    expect(fetch.mock.calls.map(([, options]) => options.method)).toEqual(['POST', 'POST']);
+    await expect(beginLaunchIntentRestore(ctx, receipts).completion).rejects.toThrow('superseded');
+    expect(fetch.mock.calls.some(([, options]) => options.method === 'DELETE')).toBe(false);
   });
 
   it('retries a lost acknowledgement without applying the draft twice', async () => {
@@ -83,12 +136,12 @@ describe('restoring a workspace launch in the browser', () => {
       return acknowledgements === 1 ? Response.json({ error: 'temporary failure' }, { status: 503 }) : new Response(null, { status: 204 });
     });
 
-    await expect(restoreLaunchIntent(ctx, new AbortController().signal, createLaunchReceiptStore(storage))).rejects.toThrow('acknowledge');
+    await expect(beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage)).completion).rejects.toThrow('acknowledge');
     expect(ctx.uiWorkspace.openWorkspace).toHaveBeenCalledTimes(1);
     expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledTimes(1);
 
     // A new store represents a reload or another tab sharing the same origin.
-    await restoreLaunchIntent(ctx, new AbortController().signal, createLaunchReceiptStore(storage));
+    await beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage)).completion;
     expect(ctx.uiWorkspace.openWorkspace).toHaveBeenCalledTimes(1);
     expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledTimes(1);
     expect(acknowledgements).toBe(2);
@@ -114,10 +167,10 @@ describe('restoring a workspace launch in the browser', () => {
     });
 
     const storage = [localStorage, sessionStorage];
-    await expect(restoreLaunchIntent(ctx, new AbortController().signal, createLaunchReceiptStore(storage))).rejects.toThrow('acknowledge');
+    await expect(beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage)).completion).rejects.toThrow('acknowledge');
     expect(sessionValue).not.toBeNull();
 
-    await restoreLaunchIntent(ctx, new AbortController().signal, createLaunchReceiptStore(storage));
+    await beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage)).completion;
     expect(ctx.uiWorkspace.openWorkspace).toHaveBeenCalledTimes(1);
     expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledTimes(1);
     expect(acknowledgements).toBe(2);
