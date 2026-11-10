@@ -41,25 +41,11 @@ describe('Estate Agents brochure tools', () => {
     );
   });
 
-  it('uses the confirmed property revision and preserves one idempotency key across a retry', async () => {
-    const request = vi.fn(async (_path: string, _options: unknown): Promise<any> => ({ campaign: { id: 'campaign_123' }, job: { id: 'job_123', status: 'queued' }, approvalRequired: true }));
-    const generate = estateBrochureTools(request).find(tool => tool.name === 'estate_brochure_generate')!;
-    const args = { property_id: 'property_123', revision: 7, idempotency_key: 'brochure-request-123' };
-    await generate.execute(args, exec);
-    await generate.execute(args, exec);
-    expect(request).toHaveBeenCalledTimes(2);
-    for (const [path, options] of request.mock.calls) {
-      expect(path).toBe('/estate-agents/properties/property_123/campaigns');
-      expect(options).toMatchObject({ method: 'POST', body: { revision: 7, idempotencyKey: 'brochure-request-123' } });
-    }
-  });
-
-  it('only exposes read, draft generation and status tools', () => {
+  it('exposes only read-only tools to chat', () => {
     const names = estateBrochureTools().map(tool => tool.name);
     expect(names).toEqual([
       'estate_brochure_context',
       'estate_brochure_property',
-      'estate_brochure_generate',
       'estate_brochure_status',
       'estate_brochure_campaign',
     ]);
@@ -67,22 +53,10 @@ describe('Estate Agents brochure tools', () => {
     expect(names).not.toContain('estate_brand_activate');
   });
 
-  it('forwards an explicit selection of property assets to the campaign route', async () => {
+  it('rejects malformed property identifiers before the gateway request', async () => {
     const request = vi.fn(async (_path: string, _options: unknown): Promise<any> => ({}));
-    const generate = estateBrochureTools(request).find(tool => tool.name === 'estate_brochure_generate')!;
-    const assetId = crypto.randomUUID();
-    await generate.execute({ property_id: 'property_123', revision: 1, idempotency_key: 'brochure-request-123', asset_ids: [assetId] }, exec);
-    expect(request).toHaveBeenCalledWith('/estate-agents/properties/property_123/campaigns', expect.objectContaining({
-      body: { revision: 1, idempotencyKey: 'brochure-request-123', assetIds: [assetId] },
-    }));
-  });
-
-  it('rejects stale or malformed generation inputs before the gateway request', async () => {
-    const request = vi.fn(async (_path: string, _options: unknown): Promise<any> => ({}));
-    const generate = estateBrochureTools(request).find(tool => tool.name === 'estate_brochure_generate')!;
-    await expect(generate.execute({ property_id: 'property_123', revision: 0, idempotency_key: 'brochure-request-123' }, exec))
-      .rejects.toThrow('Property revision is invalid');
-    await expect(generate.execute({ property_id: '../property', revision: 1, idempotency_key: 'brochure-request-123' }, exec))
+    const property = estateBrochureTools(request).find(tool => tool.name === 'estate_brochure_property')!;
+    await expect(property.execute({ property_id: '../property' }, exec))
       .rejects.toThrow('Property id is invalid');
     expect(request).not.toHaveBeenCalled();
   });

@@ -139,7 +139,7 @@ try {
   assert(legacyBrandSpec.status===400&&legacyBrandSpec.value.retryable===false,'Legacy top-level brandSpec campaign input was still accepted');
   const legacyRun=await fetch(`http://127.0.0.1:${runtimePort}/v1/jobs/run`,{method:'POST',headers:{connection:'close'}});
   assert(legacyRun.status===404,'Legacy /v1/jobs/run route was still available');
-  console.log(JSON.stringify({passed:true,pythonTests:12,brandFiles:brand.value.files.length,campaignFiles:campaign.value.files.length,editorialManyPhotoBytes:manyPhotoOutputBytes,contracts:['brand-analysis','brand-overlay-validation','campaign-render','editorial-a4','editorial-a4-output-budget','layout-overflow-copy-preservation','layout-contrast-copy-preservation','strict-model-output-validation','property-extraction','property-page-provenance','property-no-text-disclosure','property-assistant-history','cancel','provider-failure']}));
+  console.log(JSON.stringify({passed:true,pythonTests:23,brandFiles:brand.value.files.length,campaignFiles:campaign.value.files.length,editorialManyPhotoBytes:manyPhotoOutputBytes,contracts:['brand-analysis','brand-overlay-validation','campaign-render','editorial-a4','editorial-a4-output-budget','layout-overflow-copy-preservation','layout-contrast-copy-preservation','strict-model-output-validation','property-extraction','property-page-provenance','property-no-text-disclosure','property-assistant-history','cancel','provider-failure']}));
 } finally {
   runtime.kill('SIGTERM'); mock.close();
 }

@@ -44,27 +44,20 @@ describe('estate agents private-workspace bridge',()=>{
     expect(db.raw.prepare("SELECT status FROM estate_brand_versions WHERE id='b1'").get()).toEqual({status:'active'});
   });
 
-  it('queues an idempotent campaign through the existing handler but exposes no approval or activation operation',async()=>{
+  it('directs campaign creation to the property page and exposes no approval or activation operation',async()=>{
     const {env,db}=await environment();enable(db);property(db,'p1','confirmed');brand(db);
     const enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
-    const first=await call(env,'/estate-agents/properties/p1/campaigns','POST',{revision:2,idempotencyKey:'brochure-request-1'}),firstBody=await first.json() as any;
-    expect(first.status).toBe(202);expect(firstBody).toMatchObject({campaign:{propertyRevision:2,status:'generating'},job:{status:'queued'},approvalRequired:true});expect(enqueue).toHaveBeenCalledOnce();
-    const repeated=await call(env,'/estate-agents/properties/p1/campaigns','POST',{revision:2,idempotencyKey:'brochure-request-1'}),repeatedBody=await repeated.json() as any;
-    expect(repeatedBody.job.id).toBe(firstBody.job.id);expect(db.raw.prepare("SELECT COUNT(*) AS count FROM estate_campaigns WHERE property_id='p1'").get()).toEqual({count:1});
-    expect((await call(env,`/estate-agents/campaigns/${firstBody.campaign.id}/approve`,'POST',{revision:1})).status).toBe(403);
+    const response=await call(env,'/estate-agents/properties/p1/campaigns','POST',{revision:2,idempotencyKey:'brochure-request-1'});
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({code:'property_page_required',actionUrl:'https://office.example.com/#properties'});
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(db.raw.prepare("SELECT COUNT(*) AS count FROM estate_campaigns WHERE property_id='p1'").get()).toEqual({count:0});
+    expect((await call(env,'/estate-agents/campaigns/c1/approve','POST',{revision:1})).status).toBe(403);
     expect((await call(env,'/estate-agents/brand/b1/activate','POST',{revision:1})).status).toBe(403);
   });
 
-  it('rejects malformed generation input at the internal boundary',async()=>{
+  it('reports the combined property and brand budget for the existing property',async()=>{
     const {env,db}=await environment();enable(db);property(db,'p1','confirmed');brand(db);
-    const response=await call(env,'/estate-agents/properties/p1/campaigns','POST',{revision:2});
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({error:'Invalid Estate Agents request.',code:'invalid_request',actionUrl:'https://office.example.com/#properties'});
-  });
-
-  it('reports the required brand budget and queues a campaign with a fitting property selection',async()=>{
-    const {env,db}=await environment();enable(db);property(db,'p1','confirmed');brand(db);
-    const enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
     const selected=crypto.randomUUID(),omitted=crypto.randomUUID(),brandAsset=crypto.randomUUID(),mib=1024*1024;
     const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a',?,?,?,'asset.jpg','image/jpeg',?,?,'fixture','alice',?)");
     insert.run(selected,'p1',null,'photo',selected,11*mib,now());
@@ -76,14 +69,6 @@ describe('estate agents private-workspace bridge',()=>{
     expect(await detail.json()).toMatchObject({readiness:{ready:true,inputBudget:{
       maxFiles:100,maxBytes:20*mib,requiredBrandFiles:1,requiredBrandBytes:mib,allPropertyFiles:2,allPropertyBytes:22*mib,selectionRequired:true,
     }}});
-    const path='/estate-agents/properties/p1/campaigns';
-    const rejected=await call(env,path,'POST',{revision:2,idempotencyKey:'brochure-over-budget'});
-    expect(rejected.status).toBe(413);
-    const accepted=await call(env,path,'POST',{revision:2,idempotencyKey:'brochure-selected',assetIds:[selected]});
-    expect(accepted.status).toBe(202);
-    const snapshot=db.raw.prepare("SELECT snapshot_json FROM estate_jobs WHERE type='campaign_render'").get();
-    expect(JSON.parse(String(snapshot?.snapshot_json)).assetIds).toEqual([selected,brandAsset]);
-    expect(enqueue).toHaveBeenCalledOnce();
   });
 
   it('returns campaign previews after a job succeeds and withholds final downloads before approval',async()=>{

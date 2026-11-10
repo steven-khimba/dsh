@@ -42,6 +42,372 @@ def spec():
 
 
 class EstateRuntimeTest(unittest.TestCase):
+    def test_crm_brochure_photo_order_is_brochure_only(self):
+        manifest = {"assets": [
+            {"id": "gallery-a", "kind": "photo", "contentType": "image/png"},
+            {"id": "document", "kind": "photo", "contentType": "image/png"},
+            {"id": "gallery-b", "kind": "photo", "contentType": "image/png"},
+        ]}
+        payload = {
+            "photoOrder": ["document", "gallery-a", "gallery-b"],
+            "brochurePhotoOrder": ["gallery-b", "gallery-a"],
+        }
+        self.assertEqual(
+            [photo["id"] for photo in render.brochure_photos(payload, manifest)],
+            ["gallery-b", "gallery-a", "document"],
+        )
+        self.assertEqual(
+            [photo["id"] for photo in render.campaign_photos(payload, manifest)],
+            ["document"],
+        )
+        self.assertEqual(
+            [photo["id"] for photo in render.ordered_photos({"photoOrder": ["document"]}, manifest)],
+            ["document", "gallery-a", "gallery-b"],
+        )
+
+        strict = dict(payload, brochurePhotoSelectionStrict=True)
+        self.assertEqual(
+            [photo["id"] for photo in render.brochure_photos(strict, manifest)],
+            ["gallery-b", "gallery-a"],
+        )
+        strict_empty = dict(payload, brochurePhotoSelectionStrict=True, brochurePhotoOrder=[])
+        self.assertEqual(render.brochure_photos(strict_empty, manifest), [])
+        self.assertEqual(
+            [photo["id"] for photo in render.campaign_photos(strict_empty, manifest)],
+            ["document", "gallery-a", "gallery-b"],
+        )
+        with self.assertRaisesRegex(ValueError, "requires brochurePhotoOrder"):
+            render.brochure_photos({"brochurePhotoSelectionStrict": True}, manifest)
+
+    def test_brochure_photo_labels_are_trimmed_bounded_and_allow_listed(self):
+        photos = [{"id": "hero"}, {"id": "bedroom"}]
+        self.assertEqual(
+            render.brochure_photo_labels(
+                {"brochurePhotoLabels": {"hero": "Front elevation", "bedroom": ""}},
+                photos,
+            ),
+            {"hero": "Front elevation"},
+        )
+        for labels, message in (
+            ({"other": "Hidden"}, "unavailable brochure photo"),
+            ({"hero": " padded "}, "trimmed"),
+            ({"hero": "x" * 181}, "no longer than 180"),
+            ({"hero": "Bedroom\u0000one"}, "control characters"),
+        ):
+            with self.subTest(labels=labels), self.assertRaisesRegex(ValueError, message):
+                render.brochure_photo_labels({"brochurePhotoLabels": labels}, photos)
+
+    def test_strict_standard_brochures_render_only_allowed_photos_and_optional_labels(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            configured = spec()
+            configured["logos"]["primaryAssetId"] = None
+            assets = []
+            for index, asset_id in enumerate(("hero", "bedroom", "excluded")):
+                image = root / f"{asset_id}.png"
+                Image.new("RGB", (640, 420), (50 + index * 50, 80, 120)).save(image)
+                assets.append({"id": asset_id, "kind": "photo", "contentType": "image/png", "path": str(image)})
+            hero_label = "Front elevation & entrance <north>"
+            bedroom_label = "Bedroom 1 is a double bedroom, 3m × 3.2m, with one window."
+            payload = {
+                "brandSpec": configured,
+                "brochurePhotoSelectionStrict": True,
+                "brochurePhotoOrder": ["bedroom", "hero"],
+                "brochurePhotoLabels": {"bedroom": bedroom_label, "hero": hero_label},
+                "property": {
+                    "address": "10 Test Street", "marketingType": "sale", "price": 475000,
+                    "factsStatus": "confirmed", "facts": {"berExempt": True, "berExemptionReason": "Test"},
+                },
+            }
+            copy = {"headline": "10 Test Street", "description": "Confirmed description.",
+                    "features": [], "socialCaptions": ["Caption"], "approvalEmail": "Review"}
+            manifest = {"assets": assets}
+            warnings = []
+            fonts = render.Fonts(configured, manifest, warnings)
+
+            pdf = root / "strict.pdf"
+            with patch.object(render, "draw_pdf_photo", wraps=render.draw_pdf_photo) as draw_photo:
+                render.campaign_brochure(pdf, payload, manifest, copy, fonts, warnings)
+            rendered = [call.args[1]["id"] for call in draw_photo.call_args_list if call.args[1]]
+            self.assertEqual(rendered, ["bedroom", "hero"])
+            pdf_text = "\n".join(page.extract_text() for page in PdfReader(pdf).pages)
+            self.assertIn(bedroom_label, pdf_text)
+            self.assertIn(hero_label, pdf_text)
+
+            docx = root / "strict.docx"
+            render.campaign_docx(docx, payload, manifest, copy, fonts, warnings)
+            word = Document(docx)
+            self.assertEqual(len(word.inline_shapes), 2)
+            word_text = "\n".join(
+                [paragraph.text for paragraph in word.paragraphs]
+                + [paragraph.text for table in word.tables for row in table.rows for cell in row.cells for paragraph in cell.paragraphs]
+            )
+            self.assertIn(bedroom_label, word_text)
+            self.assertIn(hero_label, word_text)
+
+            configured["layouts"]["sales"]["brochure"]["template"] = "editorial-a4"
+            editorial = root / "strict-editorial.pdf"
+            with patch.object(render, "prepared_image", wraps=render.prepared_image) as prepare:
+                render.campaign_brochure(editorial, payload, manifest, copy, fonts, warnings)
+            prepared_ids = [call.args[0]["id"] for call in prepare.call_args_list]
+            self.assertEqual(prepared_ids, ["bedroom", "hero"])
+            editorial_text = "\n".join(page.extract_text() for page in PdfReader(editorial).pages)
+            self.assertIn(bedroom_label, editorial_text)
+            self.assertIn(hero_label, editorial_text)
+
+    def test_editorial_photo_labels_are_autoescaped(self):
+        markup = render.EditorialBrochure._template().render({
+            "title": "Test", "agency": "Agency", "pages": [{
+                "kind": "cover", "heading": "Residential",
+                "hero": {"src": "hero.jpg", "alt": "Hero", "h": 300, "label": "Bedroom <one> & ensuite"},
+                "photos": [], "panels": [], "footer": "",
+                "title": "Title", "subtitle": "", "intro": "", "summary": "", "price": "", "method": "",
+            }],
+            "details": None,
+        })
+        self.assertIn("<figcaption>Bedroom &lt;one&gt; &amp; ensuite</figcaption>", markup)
+        self.assertNotIn("<figcaption>Bedroom <one>", markup)
+
+    def test_crm_standard_brochures_include_every_ordered_photo(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            configured = spec()
+            configured["logos"]["primaryAssetId"] = None
+            gallery_ids = [f"gallery-{index}" for index in range(7)]
+            assets = []
+            for index, asset_id in enumerate([*gallery_ids, "document-photo"]):
+                image = root / f"{asset_id}.png"
+                Image.new("RGB", (640, 420), (30 + index * 20, 60, 180 - index * 10)).save(image)
+                assets.append({"id": asset_id, "filename": image.name, "kind": "photo",
+                               "contentType": "image/png", "path": str(image)})
+            payload = {
+                "brandSpec": configured,
+                "brochurePhotoOrder": list(reversed(gallery_ids)),
+                "agency": {"licenceNumber": "001234"},
+                "property": {
+                    "address": "10 Test Street", "marketingType": "sale", "price": 475000,
+                    "factsStatus": "confirmed", "facts": {"berExempt": True, "berExemptionReason": "Test"},
+                },
+            }
+            copy = {
+                "headline": "10 Test Street", "description": "Confirmed description.",
+                "features": ["Confirmed feature"], "socialCaptions": ["Caption"], "approvalEmail": "Review",
+            }
+            manifest = {"assets": assets}
+            warnings = []
+            fonts = render.Fonts(configured, manifest, warnings)
+            expected = [*reversed(gallery_ids), "document-photo"]
+            pdf = root / "brochure.pdf"
+            with patch.object(render, "draw_pdf_photo", wraps=render.draw_pdf_photo) as draw_photo:
+                render.campaign_brochure(pdf, payload, manifest, copy, fonts, warnings)
+            rendered = [call.args[1]["id"] for call in draw_photo.call_args_list if call.args[1]]
+            self.assertEqual(rendered, expected)
+            self.assertGreaterEqual(len(PdfReader(pdf).pages), 3)
+
+            docx = root / "brochure.docx"
+            render.campaign_docx(docx, payload, manifest, copy, fonts, warnings)
+            self.assertEqual(len(Document(docx).inline_shapes), len(expected))
+
+    def test_editorial_compacts_raster_assets_when_the_base_pack_exhausts_the_budget(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            configured = spec()
+            configured["layouts"]["sales"]["brochure"]["template"] = "editorial-a4"
+            configured["logos"]["primaryAssetId"] = None
+            plan = root / "floor-plan.jpg"
+            Image.effect_noise((900, 1200), 70).convert("RGB").save(plan, quality=70)
+            payload = {"brandSpec": configured, "property": {
+                "address": "10 Test Street", "marketingType": "sale", "price": 475000,
+                "factsStatus": "confirmed", "facts": {"berExempt": True, "berExemptionReason": "Test"},
+            }}
+            copy = {"headline": "Test property", "description": "Full narrative.",
+                    "features": [], "socialCaptions": ["Caption"], "approvalEmail": "Review"}
+            manifest = {"assets": [{"id": "plan", "filename": plan.name, "kind": "floor_plan",
+                                    "contentType": "image/jpeg", "path": str(plan)}]}
+            for filename, content in (("payload", payload), ("manifest", manifest), ("copy", copy)):
+                (root / f"{filename}.json").write_text(json.dumps(content), encoding="utf-8")
+            args = (root / "payload.json", root / "manifest.json", root / "copy.json")
+            normal = root / "normal"
+            render.render_campaign(*args, normal)
+            normal_files = render.load_json(normal / "output-manifest.json")["files"]
+            budget = sum((normal / item["path"]).stat().st_size for item in normal_files
+                         if not item["path"].startswith("brochure-preview")) - 4096
+            compact = root / "compact"
+            with patch.object(render, "EDITORIAL_OUTPUT_TARGET_BYTES", budget):
+                render.render_campaign(*args, compact)
+            worker.validate_outputs(compact)
+            result = render.load_json(compact / "output-manifest.json")
+            self.assertLessEqual(sum((compact / item["path"]).stat().st_size for item in result["files"]), budget)
+            self.assertTrue(any("downsampled" in warning for warning in result["warnings"]))
+            self.assertEqual(len(result["files"]), len(normal_files))
+            pages = PdfReader(compact / "property-brochure.pdf").pages
+            self.assertIn("Floor Plans", pages[1].extract_text())
+            self.assertIn("Full narrative.", pages[2].extract_text())
+
+    def test_editorial_cover_fits_excerpt_and_preserves_full_narrative(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            configured = spec()
+            configured["layouts"]["sales"]["brochure"]["template"] = "editorial-a4"
+            configured["logos"]["primaryAssetId"] = None
+            hero = root / "hero.png"
+            Image.new("RGB", (800, 500), "red").save(hero)
+            description = "\n".join(f"Confirmed {index:02d}." for index in range(1, 17)) + " COVER_TAIL_MARKER"
+            payload = {
+                "brandSpec": configured,
+                "photoOrder": ["hero"],
+                "property": {
+                    "address": "10 Test Street", "marketingType": "sale", "price": 475000,
+                    "factsStatus": "confirmed", "facts": {"berExempt": True, "berExemptionReason": "Test"},
+                },
+            }
+            copy = {
+                "headline": "A confirmed property at 10 Test Street", "description": description,
+                "features": ["Confirmed feature"], "socialCaptions": ["Caption"], "approvalEmail": "Review",
+            }
+            manifest = {"assets": [{"id": "hero", "filename": hero.name, "kind": "photo",
+                                    "contentType": "image/png", "path": str(hero)}]}
+            output = root / "out"
+            for filename, content in (("payload", payload), ("manifest", manifest), ("copy", copy)):
+                (root / f"{filename}.json").write_text(json.dumps(content), encoding="utf-8")
+            render.render_campaign(root / "payload.json", root / "manifest.json", root / "copy.json", output)
+            pages = PdfReader(output / "property-brochure.pdf").pages
+            self.assertNotIn("COVER_TAIL_MARKER", pages[0].extract_text())
+            self.assertIn("…", pages[0].extract_text())
+            self.assertIn("COVER_TAIL_MARKER", "\n".join(page.extract_text() for page in pages[1:]))
+
+    def test_editorial_logo_honours_supported_size_and_horizontal_placement(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            logo = root / "logo.png"
+            Image.new("RGB", (400, 100), "#00FF00").save(logo)
+            manifest = {"assets": [{"id": "logo", "filename": logo.name, "kind": "logo",
+                                    "contentType": "image/png", "path": str(logo)}]}
+            copy = {"headline": "Test property", "description": "Confirmed description", "features": [],
+                    "socialCaptions": ["Caption"], "approvalEmail": "Review"}
+            centres = {}
+            for placement in ("top-left", "top-right"):
+                configured = spec()
+                configured["layouts"]["sales"]["brochure"]["template"] = "editorial-a4"
+                configured["logos"]["placement"] = placement
+                configured["logos"]["minimumWidthPx"] = 220
+                render.validate_spec(configured)
+                payload = {"brandSpec": configured, "property": {
+                    "address": "10 Test Street", "marketingType": "sale", "price": 475000,
+                    "factsStatus": "confirmed", "facts": {"berExempt": True, "berExemptionReason": "Test"},
+                }}
+                warnings = []
+                pdf = root / f"{placement}.pdf"
+                preview = root / f"{placement}.png"
+                render.campaign_brochure(pdf, payload, manifest, copy, render.Fonts(configured, manifest, warnings), warnings)
+                render.first_page_preview(pdf, preview)
+                with Image.open(preview) as image:
+                    pixels = image.convert("RGB")
+                    green = Image.new("1", pixels.size)
+                    green.putdata([g > 220 and r < 40 and b < 40 for r, g, b in pixels.getdata()])
+                    bounds = green.getbbox()
+                    self.assertIsNotNone(bounds)
+                    points_per_pixel = 595.276 / pixels.width
+                    self.assertGreaterEqual((bounds[2] - bounds[0]) * points_per_pixel, 164)
+                    self.assertGreaterEqual(bounds[1] * points_per_pixel - 11, 32)
+                    centres[placement] = (bounds[0] + bounds[2]) / 2 / pixels.width
+            self.assertLess(centres["top-left"], 0.4)
+            self.assertGreater(centres["top-right"], 0.6)
+
+    def test_editorial_brand_qualification_rejects_unsupported_logo_settings(self):
+        configured = spec()
+        configured["layouts"]["sales"]["brochure"]["template"] = "editorial-a4"
+        configured["logos"]["placement"] = "bottom-left"
+        with self.assertRaisesRegex(ValueError, "supports only top-left, top-centre or top-right"):
+            render.validate_spec(configured)
+        configured["logos"]["primaryAssetId"] = None
+        render.validate_spec(configured)
+
+    def test_editorial_brand_qualification_rejects_logo_below_minimum_after_contain(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            configured = spec()
+            configured["layouts"]["sales"]["brochure"]["template"] = "editorial-a4"
+            logo = root / "tall-logo.png"
+            Image.new("RGB", (50, 400), "#00FF00").save(logo)
+            manifest = {"assets": [{"id": "logo", "filename": logo.name, "kind": "logo",
+                                    "contentType": "image/png", "path": str(logo)}]}
+            spec_path = root / "spec.json"
+            manifest_path = root / "manifest.json"
+            spec_path.write_text(json.dumps(configured), encoding="utf-8")
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "logo configuration does not fit.*aspect ratio, minimum width and clear space"):
+                render.render_brand(spec_path, manifest_path, root / "out")
+
+    def test_editorial_brochure_uses_approved_template_and_paginates_full_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            configured = spec()
+            configured["layouts"]["lettings"]["brochure"]["template"] = "editorial-a4"
+            configured["logos"]["primaryAssetId"] = None
+            configured["ber"]["placement"] = "sidebar"
+            assets = []
+            for name in ("blue", "red"):
+                image = root / f"{name}.png"
+                Image.new("RGB", (620, 370), name).save(image)
+                assets.append({"id": name, "kind": "photo", "contentType": "image/png", "path": str(image)})
+            plan = root / "floor-plan.pdf"
+            plan_pdf = pdf_canvas.Canvas(str(plan))
+            plan_pdf.drawString(100, 500, "Ground floor")
+            plan_pdf.save()
+            assets.append({"id": "plan", "filename": plan.name, "kind": "floor_plan",
+                           "contentType": "application/pdf", "path": str(plan)})
+            payload = {
+                "brandSpec": configured,
+                "photoOrder": ["red", "blue"],
+                "agency": {"licenceNumber": "001234"},
+                "property": {
+                    "address": "42 <Elm> Road", "marketingType": "letting", "price": 1900, "factsStatus": "confirmed",
+                    "facts": {"rentPeriod": "month", "berRating": "B2", "berNumber": "123456789",
+                              "berEpi": 105, "berIssueDate": "2025-01-01",
+                              "accommodation.Entrance hall.dimensions": {
+                                  "value": "3.36 m by 2.42 m", "status": "confirmed",
+                              },
+                              "accommodation.Entrance hall.description": {
+                                  "value": "Tiled floor and coving", "status": "confirmed",
+                              },
+                              "accommodation.Utility room.description": "Sink and shelving",
+                              "accommodation.Store room.dimensions": {
+                                  "value": "Unconfirmed store room measurement", "status": "proposed",
+                              }},
+                },
+            }
+            copy = {
+                "headline": "Four bedroom residence at 42 <Elm> Road",
+                "description": ("A property description with confirmed information for prospective tenants. " * 80)[:5800]
+                + "Final description marker.",
+                "features": ["Confirmed feature"] * 15,
+                "socialCaptions": ["Caption"],
+                "approvalEmail": "Review",
+            }
+            output = root / "out"
+            for filename, content in (("payload", payload), ("manifest", {"assets": assets}), ("copy", copy)):
+                (root / f"{filename}.json").write_text(json.dumps(content), encoding="utf-8")
+            render.render_campaign(root / "payload.json", root / "manifest.json", root / "copy.json", output)
+            worker.validate_outputs(output)
+            pages = PdfReader(output / "property-brochure.pdf").pages
+            self.assertGreaterEqual(len(pages), 5)
+            self.assertTrue(all(abs(float(page.mediabox.width) - 595.276) < .01 for page in pages))
+            self.assertRegex(pages[0].extract_text(), r"Four bedroom residence at\s*42 <Elm> Road")
+            self.assertRegex(pages[0].extract_text(), r"€1,900 per\s+month")
+            self.assertIn("Floor Plans", pages[2].extract_text())
+            self.assertTrue(all("Property details" in page.extract_text() for page in pages[3:]))
+            all_text = "\n".join(page.extract_text() for page in pages)
+            self.assertIn("Final description marker.", all_text)
+            self.assertIn("Accommodation", all_text)
+            self.assertRegex(all_text, r"Entrance hall\s*3\.36\s+m by 2\.42\s+m\s*Tiled floor and coving")
+            self.assertRegex(all_text, r"Utility room\s*Sink and shelving")
+            self.assertNotIn("Unconfirmed store room measurement", all_text)
+            self.assertIn("BER number: 123456789", all_text)
+            with Image.open(output / "brochure-preview-page-1.png") as cover:
+                red, green, blue = cover.convert("RGB").getpixel((cover.width // 2, cover.height // 3))
+                self.assertGreater(red, max(green, blue) + 100)
+
     def test_generated_output_validation_rejects_marker_only_pdf(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder)
