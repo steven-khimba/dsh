@@ -4,7 +4,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import Ajv2020 from 'ajv/dist/2020.js';
 import brandSpecSchema from '../../../runtime/estate/brand-spec.schema.json' with { type: 'json' };
-import { estateAssistantMessageSchema, estateCampaignContentSchema } from '../../../packages/estate-agents/src/contracts.js';
+import { estateAssistantMessageSchema, estateCampaignContentSchema, estatePropertyCategory } from '../../../packages/estate-agents/src/contracts.js';
 import { audit, membership } from './db.js';
 import { brandExportsMatchSpecification, campaignExportsMatchContent, exportManifestComplete, validGeneratedExport } from './estate-exports.js';
 import { modelConfigured } from './model.js';
@@ -18,7 +18,7 @@ type AssetKind = 'photo'|'floor_plan'|'ber'|'particulars'|'brand'|'font'|'logo'|
 interface AssetRow { id:string; organisation_id:string; property_id:string|null; brand_version_id:string|null; kind:AssetKind; filename:string; content_type:string; storage_key:string; bytes:number; digest:string; created_by:string; created_at:number; delete_requested_at:number|null; deleted_at:number|null; is_generated:number; generated_by_job_id:string|null }
 type JobType = 'brand_analysis'|'property_extraction'|'property_assistant'|'campaign_render';
 interface JobRow { id:string; organisation_id:string; actor_user_id:string; type:JobType; target_id:string; status:string; attempts:number; snapshot_json:string; result_json:string|null; error:string|null; created_at:number; started_at:number|null; finished_at:number|null; retry_of:string|null }
-interface PropertyRow { id:string; organisation_id:string; marketing_type:'sale'|'letting'; address:string; price:number|null; price_qualifier:string|null; bedrooms:number|null; bathrooms:number|null; status:string; facts_json:string; fact_suggestions_json:string; fact_suggestions_job_id:string|null; facts_status:string; revision:number; created_at:number; updated_at:number }
+interface PropertyRow { id:string; organisation_id:string; category:z.infer<typeof estatePropertyCategory>|null; marketing_type:'sale'|'letting'; is_auction:number; address:string; price:number|null; price_qualifier:string|null; bedrooms:number|null; bathrooms:number|null; status:string; facts_json:string; fact_suggestions_json:string; fact_suggestions_job_id:string|null; facts_status:string; revision:number; created_at:number; updated_at:number }
 interface PropertyListRow extends PropertyRow { cover_photo_id:string|null }
 const thumbnailSourceMaxBytes = 20_000_000;
 const thumbnailMaxBytes = 512 * 1024;
@@ -70,12 +70,18 @@ const estateCrop=z.union([z.enum(['centre','top','bottom','left','right']),estat
 const estateCrops=z.record(z.uuid(),estateCrop);
 const jobRowAccessGuard=(alias:string)=>`EXISTS(SELECT 1 FROM memberships access JOIN estate_settings settings ON settings.organisation_id=access.organisation_id JOIN organisations organisation ON organisation.id=access.organisation_id WHERE access.organisation_id=${alias}.organisation_id AND access.user_id=${alias}.actor_user_id AND access.status='active' AND settings.enabled=1 AND organisation.deleted_at IS NULL)`;
 const factsValue=z.record(z.string().max(100),z.unknown()).refine(value=>new TextEncoder().encode(JSON.stringify(value)).length<=64*1024,'Property facts exceed 64 KB');
+const marketingType=z.enum(['sale','letting']);
+export const estatePropertyListType=z.enum([...marketingType.options,'auction']);
 const propertyInput = z.object({
-  address:z.string().trim().min(3).max(500), marketingType:z.enum(['sale','letting']), price:z.number().int().nonnegative().max(1_000_000_000).nullable().optional(),
+  address:z.string().trim().min(3).max(500), category:estatePropertyCategory.nullable().optional(),
+  marketingType, isAuction:z.boolean().optional(), price:z.number().int().nonnegative().max(1_000_000_000).nullable().optional(),
   priceQualifier:z.string().trim().max(100).nullable().optional(), bedrooms:z.number().int().nonnegative().max(100).nullable().optional(),
   bathrooms:z.number().int().nonnegative().max(100).nullable().optional(), facts:factsValue.default({}),
 }).strict();
-const mutableProperty = propertyInput.partial().omit({ marketingType:true }).extend({ revision:z.number().int().positive(), status:z.enum(['draft','archived']).optional() }).strict();
+const mutableProperty = propertyInput.partial().extend({ revision:z.number().int().positive(), status:z.enum(['draft','archived']).optional() }).strict();
+function validateListingType(type:z.infer<typeof marketingType>,isAuction:boolean){
+  if(isAuction&&type!=='sale')throw new HTTPException(400,{message:'Only properties for sale can be listed for auction.'});
+}
 const campaignContent = estateCampaignContentSchema;
 const brandResult = z.object({ humanSpecification:z.string().min(1).max(100000), specification:z.record(z.string(),z.unknown()), observations:z.array(z.unknown()).max(500).default([]), conflicts:z.array(z.unknown()).max(500).default([]), missingAssets:z.array(z.unknown()).max(500).default([]) }).strict();
 const campaignResult = z.object({ content:campaignContent, issues:z.array(z.object({ code:z.string().max(100), message:z.string().max(1000), blocking:z.boolean() }).strict()).max(200).default([]) }).strict();
@@ -92,7 +98,7 @@ function readableBrandSpecification(specification:BrandSpecification):string{
   if(!specification.evidence.length)lines.push('- No source-backed rules recorded.');else for(const item of specification.evidence)lines.push(`- [${item.status}] Asset ${asset(item.assetId)} — ${inline(item.rule)}: ${inline(item.detail)}`);
   lines.push('','## Review warnings',...(specification.warnings.length?specification.warnings.map((warning:unknown)=>`- ${inline(warning)}`):['- None']));return lines.join('\n');
 }
-function propertyView(row:PropertyRow,factConflicts:unknown[]=[]){return{id:row.id,address:row.address,marketingType:row.marketing_type,price:row.price,priceQualifier:row.price_qualifier,bedrooms:row.bedrooms,bathrooms:row.bathrooms,status:row.status,facts:json<JsonObject>(row.facts_json,{}),factSuggestions:json<unknown[]>(row.fact_suggestions_json,[]),factConflicts,factsStatus:row.facts_status,revision:row.revision,createdAt:row.created_at,updatedAt:row.updated_at};}
+function propertyView(row:PropertyRow,factConflicts:unknown[]=[]){return{id:row.id,address:row.address,category:row.category,marketingType:row.marketing_type,isAuction:row.is_auction===1,price:row.price,priceQualifier:row.price_qualifier,bedrooms:row.bedrooms,bathrooms:row.bathrooms,status:row.status,facts:json<JsonObject>(row.facts_json,{}),factSuggestions:json<unknown[]>(row.fact_suggestions_json,[]),factConflicts,factsStatus:row.facts_status,revision:row.revision,createdAt:row.created_at,updatedAt:row.updated_at};}
 function assetView(row:AssetRow) { return { id:row.id,propertyId:row.property_id,brandVersionId:row.brand_version_id,kind:row.kind,filename:row.filename,contentType:row.content_type,bytes:row.bytes,digest:row.digest,createdAt:row.created_at,...(row.property_id?{downloadUrl:`/api/estate-agents/properties/${row.property_id}/assets/${row.id}`}:{}) }; }
 function jobView(row:JobRow){return{id:row.id,type:row.type,targetId:row.target_id,status:row.status,attempts:row.attempts,error:row.error,result:json<unknown>(row.result_json,null),createdAt:row.created_at,startedAt:row.started_at,finishedAt:row.finished_at};}
 function runtimeContentType(asset:AssetRow):string{if(!['application/octet-stream','application/font-sfnt'].includes(asset.content_type))return asset.content_type;const ext=asset.filename.toLowerCase().split('.').pop();return ext==='ttf'?'font/ttf':ext==='otf'?'font/otf':ext==='woff'?'font/woff':ext==='woff2'?'font/woff2':asset.content_type;}
@@ -178,11 +184,14 @@ estateAgents.post('/disable',async c=>{const p=c.get('principal');await membersh
 
 estateAgents.get('/properties', async c => {
   const org = await enabled(c.env, c.get('principal'));
-  const type = c.req.query('type'), status = c.req.query('status'), query = (c.req.query('q') ?? '').trim();
-  if (type && !['sale', 'letting'].includes(type)) throw new HTTPException(400, { message: 'Invalid property type' });
+  const type = c.req.query('type'), category = c.req.query('category'), status = c.req.query('status'), query = (c.req.query('q') ?? '').trim();
+  if (type && !estatePropertyListType.safeParse(type).success) throw new HTTPException(400, { message: 'Invalid listing type' });
+  if (category && !estatePropertyCategory.safeParse(category).success) throw new HTTPException(400, { message: 'Invalid property category' });
   const conditions = ['property.organisation_id=?'];
   const values = [org];
-  if (type) { conditions.push('property.marketing_type=?'); values.push(type); }
+  if (type === 'auction') conditions.push('property.is_auction=1');
+  else if (type) { conditions.push('property.marketing_type=?'); values.push(type); }
+  if (category) { conditions.push('property.category=?'); values.push(category); }
   if (status) { conditions.push('property.status=?'); values.push(status); }
   if (query) {
     conditions.push("property.address LIKE ? ESCAPE '\\'");
@@ -203,7 +212,15 @@ estateAgents.get('/properties', async c => {
     ...(row.cover_photo_id ? { coverPhotoUrl: `/api/estate-agents/properties/${row.id}/assets/${row.cover_photo_id}/thumbnail` } : {}),
   })) });
 });
-estateAgents.post('/properties',async c=>{ const p=c.get('principal'),org=await enabled(c.env,p),input=propertyInput.parse(await c.req.json()),id=crypto.randomUUID(),ts=now();await c.env.DB.prepare(`INSERT INTO estate_properties(id,organisation_id,marketing_type,address,price,price_qualifier,bedrooms,bathrooms,facts_json,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,org,input.marketingType,input.address,input.price??null,input.priceQualifier??null,input.bedrooms??null,input.bathrooms??null,JSON.stringify(input.facts),p.userId,ts,p.userId,ts).run();await history(c.env,p,'property.created',id,id);const row=await c.env.DB.prepare('SELECT * FROM estate_properties WHERE id=?').bind(id).first<PropertyRow>();if(!row)throw new Error('Property insert did not return a row');return c.json({property:propertyView(row)},201); });
+estateAgents.post('/properties',async c=>{
+  const p=c.get('principal'),org=await enabled(c.env,p),input=propertyInput.parse(await c.req.json()),id=crypto.randomUUID(),ts=now();
+  const isAuction=input.isAuction??false;
+  validateListingType(input.marketingType,isAuction);
+  const row=await c.env.DB.prepare(`INSERT INTO estate_properties(id,organisation_id,category,marketing_type,is_auction,address,price,price_qualifier,bedrooms,bathrooms,facts_json,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`).bind(id,org,input.category??null,input.marketingType,Number(isAuction),input.address,input.price??null,input.priceQualifier??null,input.bedrooms??null,input.bathrooms??null,JSON.stringify(input.facts),p.userId,ts,p.userId,ts).first<PropertyRow>();
+  if(!row)throw new Error('Property insert did not return a row');
+  await history(c.env,p,'property.created',id,id);
+  return c.json({property:propertyView(row)},201);
+});
 estateAgents.get('/properties/:id',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p),id=c.req.param('id');
   const campaignLimit=z.coerce.number().int().min(1).max(estateCampaignPageMaximum).parse(c.req.query('campaignLimit')??estateCampaignPageDefault);
@@ -268,9 +285,10 @@ estateAgents.get('/properties/:id',async c=>{
 estateAgents.patch('/properties/:id',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p),input=mutableProperty.parse(await c.req.json()),id=c.req.param('id'),ts=now();
   const current=await c.env.DB.prepare('SELECT * FROM estate_properties WHERE id=? AND organisation_id=?').bind(id,org).first<PropertyRow>();if(!current)throw new HTTPException(404,{message:'Property not found'});
-  const values={address:input.address??current.address,price:input.price===undefined?current.price:input.price,priceQualifier:input.priceQualifier===undefined?current.price_qualifier:input.priceQualifier,bedrooms:input.bedrooms===undefined?current.bedrooms:input.bedrooms,bathrooms:input.bathrooms===undefined?current.bathrooms:input.bathrooms,facts:input.facts??json(current.facts_json,{})};
-  const factsJson=JSON.stringify(values.facts),factsChanged=factsJson!==current.facts_json,confirmedFieldsChanged=values.address!==current.address||values.price!==current.price||values.priceQualifier!==current.price_qualifier||values.bedrooms!==current.bedrooms||values.bathrooms!==current.bathrooms,factsInvalidated=factsChanged||confirmedFieldsChanged,status=input.status??(factsInvalidated?'draft':current.status);
-  const row=await c.env.DB.prepare(`UPDATE estate_properties SET address=?,price=?,price_qualifier=?,bedrooms=?,bathrooms=?,facts_json=?,fact_suggestions_json=?,fact_suggestions_job_id=?,facts_status=?,status=?,revision=revision+1,updated_by=?,updated_at=? WHERE id=? AND organisation_id=? AND revision=? RETURNING *`).bind(values.address,values.price,values.priceQualifier,values.bedrooms,values.bathrooms,factsJson,factsInvalidated?'[]':current.fact_suggestions_json,factsInvalidated?null:current.fact_suggestions_job_id,factsInvalidated?'unconfirmed':current.facts_status,status,p.userId,ts,id,org,input.revision).first<PropertyRow>();
+  const values={category:input.category===undefined?current.category:input.category,marketingType:input.marketingType??current.marketing_type,isAuction:input.isAuction??(current.is_auction===1),address:input.address??current.address,price:input.price===undefined?current.price:input.price,priceQualifier:input.priceQualifier===undefined?current.price_qualifier:input.priceQualifier,bedrooms:input.bedrooms===undefined?current.bedrooms:input.bedrooms,bathrooms:input.bathrooms===undefined?current.bathrooms:input.bathrooms,facts:input.facts??json(current.facts_json,{})};
+  validateListingType(values.marketingType,values.isAuction);
+  const factsJson=JSON.stringify(values.facts),factsChanged=factsJson!==current.facts_json,confirmedFieldsChanged=values.category!==current.category||values.marketingType!==current.marketing_type||Number(values.isAuction)!==current.is_auction||values.address!==current.address||values.price!==current.price||values.priceQualifier!==current.price_qualifier||values.bedrooms!==current.bedrooms||values.bathrooms!==current.bathrooms,factsInvalidated=factsChanged||confirmedFieldsChanged,status=input.status??(factsInvalidated?'draft':current.status);
+  const row=await c.env.DB.prepare(`UPDATE estate_properties SET category=?,marketing_type=?,is_auction=?,address=?,price=?,price_qualifier=?,bedrooms=?,bathrooms=?,facts_json=?,fact_suggestions_json=?,fact_suggestions_job_id=?,facts_status=?,status=?,revision=revision+1,updated_by=?,updated_at=? WHERE id=? AND organisation_id=? AND revision=? RETURNING *`).bind(values.category,values.marketingType,Number(values.isAuction),values.address,values.price,values.priceQualifier,values.bedrooms,values.bathrooms,factsJson,factsInvalidated?'[]':current.fact_suggestions_json,factsInvalidated?null:current.fact_suggestions_job_id,factsInvalidated?'unconfirmed':current.facts_status,status,p.userId,ts,id,org,input.revision).first<PropertyRow>();
   if(!row)throw new HTTPException(409,{message:'This property changed. Refresh and try again.'});await history(c.env,p,'property.updated',id,id,{revision:row.revision});return c.json({property:propertyView(row)});
 });
 estateAgents.post('/properties/:id/facts/confirm',async c=>{const p=c.get('principal'),org=await enabled(c.env,p),input=z.object({revision:z.number().int().positive(),facts:factsValue}).strict().parse(await c.req.json()),id=c.req.param('id');const row=await c.env.DB.prepare("UPDATE estate_properties SET facts_json=?,facts_status='confirmed',status='facts_confirmed',revision=revision+1,updated_by=?,updated_at=? WHERE id=? AND organisation_id=? AND revision=? RETURNING *").bind(JSON.stringify(input.facts),p.userId,now(),id,org,input.revision).first<PropertyRow>();if(!row)throw new HTTPException(409,{message:'This property changed. Refresh and try again.'});await history(c.env,p,'property.facts_confirmed',id,id,{revision:row.revision});return c.json({property:propertyView(row)});});

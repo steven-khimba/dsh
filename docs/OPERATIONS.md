@@ -39,6 +39,8 @@ Use `production` for a fresh production database. The command targets the databa
 
 `scripts/deploy.mjs` generates `.wrangler.staging.json` and checks the target D1 schema against `db/schema.sql` before uploading the Worker and Linux/amd64 images. The schema check reads metadata only. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
 
+For an existing database without property categories, apply [add-estate-property-categories.sql](../db/operations/add-estate-property-categories.sql) once before deploying the updated Properties workspace. Existing listings keep their sale or letting status and have no category until one is selected. A fresh database already includes these columns.
+
 ## Secrets
 
 ```sh

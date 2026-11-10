@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import { HTTPException } from 'hono/http-exception';
-import { estateAgentRequestForPrincipal, estateCampaignInputBudget } from './estate-agents.js';
+import { estatePropertyCategory } from '../../../packages/estate-agents/src/contracts.js';
+import { estateAgentRequestForPrincipal, estateCampaignInputBudget, estatePropertyListType } from './estate-agents.js';
 import type { Env, Principal, WorkspaceRecord } from './types.js';
 
 const identifier=z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/);
-const listQuery=z.object({q:z.string().trim().max(200).optional(),type:z.enum(['sale','letting']).optional(),status:z.enum(['draft','facts_confirmed','campaign_ready','approved','archived']).optional()}).strict();
+const listQuery=z.object({q:z.string().trim().max(200).optional(),type:estatePropertyListType.optional(),category:estatePropertyCategory.optional(),status:z.enum(['draft','facts_confirmed','campaign_ready','approved','archived']).optional()}).strict();
 
 interface EstateDto {
   [key:string]:unknown;
@@ -59,7 +60,7 @@ async function requireEnabled(env:Env,workspace:WorkspaceRecord):Promise<{body:E
 }
 
 const publicProperty=(property:EstateDto,includeFacts=false)=>({
-  id:property.id,address:property.address,marketingType:property.marketingType,price:property.price,priceQualifier:property.priceQualifier,
+  id:property.id,address:property.address,category:property.category,marketingType:property.marketingType,isAuction:property.isAuction,price:property.price,priceQualifier:property.priceQualifier,
   bedrooms:property.bedrooms,bathrooms:property.bathrooms,status:property.status,factsStatus:property.factsStatus,revision:property.revision,updatedAt:property.updatedAt,
   ...(includeFacts?{facts:property.facts}:{}),
 });
@@ -121,7 +122,7 @@ async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspac
   }
   if(path==='/estate-agents/properties'&&request.method==='GET'){
     const enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
-    const query=listQuery.parse(Object.fromEntries([...url.searchParams].filter(([key])=>['q','type','status'].includes(key))));
+    const query=listQuery.parse(Object.fromEntries([...url.searchParams].filter(([key])=>['q','type','category','status'].includes(key))));
     const params=new URLSearchParams();for(const[key,value]of Object.entries(query))if(value)params.set(key,value);
     const result=await routed(env,workspace,`/properties${params.size?`?${params}`:''}`);if(!result.response.ok)return errorResult(env,result.response,result.body);
     return jsonResponse({properties:(result.body.properties??[]).map(item=>publicProperty(item)),actionUrl:deepLink});

@@ -42,6 +42,29 @@ def spec():
 
 
 class EstateRuntimeTest(unittest.TestCase):
+    def test_property_category_and_auction_are_confirmed_campaign_context(self):
+        payload = {"property": {
+            "address": "10 Test Street", "marketingType": "sale", "category": "farm", "isAuction": True,
+            "factsStatus": "confirmed", "facts": {"category": "commercial", "isAuction": False},
+        }}
+        facts = render.property_facts(payload)
+        self.assertEqual(facts["category"], "farm")
+        self.assertIs(facts["isAuction"], True)
+        self.assertEqual(render.category_heading(facts), "Farm")
+        self.assertEqual(render.transaction_method(facts), "For auction")
+        configured = spec()
+        self.assertIs(render.layout_set(configured, facts), configured["layouts"]["sales"])
+
+        letting = render.property_facts({"property": {"marketingType": "letting", "category": "commercial", "isAuction": False}})
+        self.assertEqual(render.category_heading(letting), "Commercial letting")
+        self.assertEqual(render.transaction_method(letting), "To let")
+        self.assertIs(render.layout_set(configured, letting), configured["layouts"]["lettings"])
+
+        with self.assertRaisesRegex(ValueError, "Only a property for sale"):
+            render.property_facts({"property": {"marketingType": "letting", "category": "residential", "isAuction": True}})
+        with self.assertRaisesRegex(ValueError, "category is invalid"):
+            render.property_facts({"property": {"marketingType": "sale", "category": "office", "isAuction": False}})
+
     def test_crm_brochure_photo_order_is_brochure_only(self):
         manifest = {"assets": [
             {"id": "gallery-a", "kind": "photo", "contentType": "image/png"},
@@ -108,7 +131,7 @@ class EstateRuntimeTest(unittest.TestCase):
                 Image.new("RGB", (640, 420), (50 + index * 50, 80, 120)).save(image)
                 assets.append({"id": asset_id, "kind": "photo", "contentType": "image/png", "path": str(image)})
             hero_label = "Front elevation & entrance <north>"
-            bedroom_label = "Bedroom 1 is a double bedroom, 3m × 3.2m, with one window."
+            bedroom_label = "Bedroom 1 is a double bedroom, 3m \u00d7 3.2m, with one window."
             payload = {
                 "brandSpec": configured,
                 "brochurePhotoSelectionStrict": True,
@@ -257,7 +280,7 @@ class EstateRuntimeTest(unittest.TestCase):
                 "brandSpec": configured,
                 "photoOrder": ["hero"],
                 "property": {
-                    "address": "10 Test Street", "marketingType": "sale", "price": 475000,
+                    "address": "10 Test Street", "marketingType": "sale", "category": "farm", "isAuction": True, "price": 475000,
                     "factsStatus": "confirmed", "facts": {"berExempt": True, "berExemptionReason": "Test"},
                 },
             }
@@ -272,6 +295,9 @@ class EstateRuntimeTest(unittest.TestCase):
                 (root / f"{filename}.json").write_text(json.dumps(content), encoding="utf-8")
             render.render_campaign(root / "payload.json", root / "manifest.json", root / "copy.json", output)
             pages = PdfReader(output / "property-brochure.pdf").pages
+            cover_text = pages[0].extract_text().lower()
+            self.assertIn("farm", cover_text)
+            self.assertIn("for auction", cover_text)
             self.assertNotIn("COVER_TAIL_MARKER", pages[0].extract_text())
             self.assertIn("…", pages[0].extract_text())
             self.assertIn("COVER_TAIL_MARKER", "\n".join(page.extract_text() for page in pages[1:]))

@@ -10,5 +10,6 @@ export const estateCampaignContentSchema = z.object({
 }).strict();
 
 export const estateAssistantMessageSchema = z.string().trim().min(1).max(4000);
+export const estatePropertyCategory = z.enum(['residential', 'new_homes', 'commercial', 'farm', 'stud_farm', 'development_land']);
 
 export type EstateCampaignContent = z.infer<typeof estateCampaignContentSchema>;

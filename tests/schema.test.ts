@@ -91,6 +91,24 @@ describe('greenfield database schema', () => {
     expect(raw.prepare("SELECT name FROM sqlite_master WHERE name IN ('webhook_receipts','workos_id','workos_session_id')").all()).toEqual([]);
   });
 
+  it('upgrades existing property records without assigning a category or changing confirmed facts', () => {
+    const raw = freshDatabase();
+    raw.exec(`
+      ALTER TABLE estate_properties DROP COLUMN is_auction;
+      ALTER TABLE estate_properties DROP COLUMN category;
+      INSERT INTO users VALUES('agent','agent@example.com','Agent',1);
+      INSERT INTO organisations(id,name,created_at) VALUES('agency','Agency',1);
+      INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,revision,created_by,created_at,updated_by,updated_at)
+      VALUES('existing','agency','letting','1 Main Street','confirmed',4,'agent',1,'agent',2);
+    `);
+    raw.exec(readFileSync('db/operations/add-estate-property-categories.sql', 'utf8'));
+    assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all());
+    expect(raw.prepare("SELECT category,is_auction,marketing_type,facts_status,revision FROM estate_properties WHERE id='existing'").get()).toEqual({
+      category: null, is_auction: 0, marketing_type: 'letting', facts_status: 'confirmed', revision: 4,
+    });
+    expect(() => raw.exec("UPDATE estate_properties SET is_auction=1 WHERE id='existing'")).toThrow(/CHECK constraint failed/);
+  });
+
   it('keeps sign-in identities distinct from Google and Microsoft office connectors', () => {
     const raw = freshDatabase();
     raw.exec("INSERT INTO users VALUES('person','person@example.com','Person',1)");

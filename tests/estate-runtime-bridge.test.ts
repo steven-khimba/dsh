@@ -19,9 +19,11 @@ describe('estate agents private-workspace bridge',()=>{
 
   it('lists only safe metadata and reveals facts only for the selected authorised property',async()=>{
     const {env,db}=await environment();enable(db);property(db);
+    db.raw.prepare("UPDATE estate_properties SET category='farm',is_auction=1 WHERE id='p1'").run();
     db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_json,created_by,created_at,updated_by,updated_at) VALUES('other','org-b','letting','Other agency','{\"secret\":true}','bob',?,'bob',?)").run(now(),now());
-    const list=await call(env,'/estate-agents/properties'),listed=await list.json() as any;
-    expect(listed.properties).toHaveLength(1);expect(listed.properties[0]).toMatchObject({id:'p1',address:'1 Main Street'});expect(listed.properties[0]).not.toHaveProperty('facts');
+    const list=await call(env,'/estate-agents/properties?category=farm&type=auction'),listed=await list.json() as any;
+    expect(listed.properties).toHaveLength(1);expect(listed.properties[0]).toMatchObject({id:'p1',address:'1 Main Street',category:'farm',isAuction:true});expect(listed.properties[0]).not.toHaveProperty('facts');
+    expect((await (await call(env,'/estate-agents/properties?category=commercial')).json() as any).properties).toEqual([]);
     const selected=await call(env,'/estate-agents/properties/p1'),detail=await selected.json() as any;
     expect(detail.property.facts).toEqual({bedrooms:{value:3}});expect(detail).not.toHaveProperty('messages');expect(detail).not.toHaveProperty('history');
     expect((await call(env,'/estate-agents/properties/other')).status).toBe(404);

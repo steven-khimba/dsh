@@ -10,6 +10,17 @@ const BASE_FACTS = [
   ['berExempt','BER exempt','boolean'], ['berExemptionReason','BER exemption reason','text']
 ];
 const LETTING_FACTS = [['rentPeriod','Rent period','text'],['furnishing','Furnishing','text'],['availability','Availability','date']];
+const PROPERTY_CATEGORIES = {
+  residential: 'Residential', new_homes: 'New Homes', commercial: 'Commercial',
+  farm: 'Farms', stud_farm: 'Stud Farms', development_land: 'Development Land',
+};
+const LISTING_TYPES = { sale: 'For sale', letting: 'To let', auction: 'For auction' };
+const listingType = property => property.isAuction ? 'auction' : property.marketingType;
+const categoryLabel = property => PROPERTY_CATEGORIES[property.category] || 'Uncategorised';
+const selectOptions = (options, selected) => Object.entries(options).map(([value, label]) =>
+  `<option value="${value}" ${value === selected ? 'selected' : ''}>${label}</option>`).join('');
+const propertyListPath = ({ type, category, preparationStatus, query }) =>
+  `/properties?type=${safeId(type)}&status=${safeId(preparationStatus)}&q=${safeId(query)}${category ? `&category=${safeId(category)}` : ''}`;
 
 const safeId = value => encodeURIComponent(String(value ?? ''));
 const asArray = value => Array.isArray(value) ? value : [];
@@ -188,6 +199,7 @@ export function estatePropertyListRequestMatches(expected, current) {
     && expected?.organisationId === current?.organisationId
     && expected?.query === current?.query
     && expected?.type === current?.type
+    && expected?.category === current?.category
     && expected?.preparationStatus === current?.preparationStatus;
 }
 
@@ -225,7 +237,7 @@ export function createEstateAgentsUI(host) {
   const state = {
     root: null, status: null, properties: [], property: null, brand: null,
     brandAssets: [], selectedBrandId: null, assistant: { open: false, messages: [], job: null, threadId: null }, extractionJob: null, view: 'list', loading: false, loaded: false, query: '',
-    type: '', preparationStatus: '', poll: null, pollFailures: 0,
+    type: '', category: '', preparationStatus: '', poll: null, pollFailures: 0,
     pendingRefresh: { brand: false, property: false }, campaignHistory: null,
     propertyListLoaded: false, propertyListPending: false, propertyListError: null,
     campaignSelection: { propertyId: null, campaignId: null, assetIds: [], dirty: false }
@@ -240,7 +252,11 @@ export function createEstateAgentsUI(host) {
   let propertyFilterRequestVersion = 0;
   let pollGeneration = 0;
   const propertyContext = () => ({ version: propertyContextVersion, propertyId: selectedPropertyId });
-  const propertyListContext = () => ({ version: propertyFilterRequestVersion, organisationId: orgId(), query: state.query, type: state.type, preparationStatus: state.preparationStatus });
+  const propertyListContext = () => ({ version: propertyFilterRequestVersion, organisationId: orgId(), query: state.query, type: state.type, category: state.category, preparationStatus: state.preparationStatus });
+  const nextPropertyListRequest = () => {
+    propertyFilterRequestVersion += 1;
+    return propertyListContext();
+  };
   const propertyContextCurrent = expected => estatePropertyContextMatches(expected, propertyContext());
   const beginPropertyContext = (propertyId = null) => {
     propertyContextVersion += 1;
@@ -295,7 +311,7 @@ export function createEstateAgentsUI(host) {
     propertyFilterRequestVersion += 1;
     selectedPropertyId = null;
     state.campaignHistory = null;
-    Object.assign(state, { status: null, properties: [], property: null, brand: null, brandAssets: [], selectedBrandId: null, assistant: { open: false, messages: [], job: null, threadId: null }, extractionJob: null, view: 'list', loading: false, loaded: false, query: '', type: '', preparationStatus: '', pollFailures: 0, pendingRefresh: { brand: false, property: false }, propertyListLoaded: false, propertyListPending: false, propertyListError: null, campaignSelection: { propertyId: null, campaignId: null, assetIds: [], dirty: false } });
+    Object.assign(state, { status: null, properties: [], property: null, brand: null, brandAssets: [], selectedBrandId: null, assistant: { open: false, messages: [], job: null, threadId: null }, extractionJob: null, view: 'list', loading: false, loaded: false, query: '', type: '', category: '', preparationStatus: '', pollFailures: 0, pendingRefresh: { brand: false, property: false }, propertyListLoaded: false, propertyListPending: false, propertyListError: null, campaignSelection: { propertyId: null, campaignId: null, assetIds: [], dirty: false } });
     loadedOrg = undefined;
   }
 
@@ -324,7 +340,7 @@ export function createEstateAgentsUI(host) {
 
   function featureSetup() {
     const admin = isAdmin();
-    return `<header class="page-heading"><div><p class="eyebrow">ESTATE AGENTS</p><h1>Property marketing</h1><p>Create consistent, reviewable marketing packs for residential sales and lettings.</p></div></header>
+    return `<header class="page-heading"><div><p class="eyebrow">ESTATE AGENTS</p><h1>Property marketing</h1><p>Create consistent, reviewable marketing packs for sales, lettings and auctions.</p></div></header>
       <section class="panel estate-setup"><div><h2>Set up your agency workspace</h2><p>Properties, brand rules and campaign approvals are shared with active members of ${esc(getOrganisation()?.name || 'your agency')}.</p></div>
       ${admin ? '<button id="estate-enable">Enable for this agency</button>' : '<p class="estate-callout">An agency owner or administrator needs to enable this workspace.</p>'}</section>`;
   }
@@ -346,11 +362,16 @@ export function createEstateAgentsUI(host) {
   }
 
   function propertyFilters() {
-    return `<section class="estate-filters" aria-label="Property filters"><label><span class="sr-only">Search properties</span><input id="estate-search" type="search" value="${esc(state.query)}" placeholder="Search by address…"></label><label><span class="sr-only">Marketing type</span><select id="estate-type"><option value="">Sales and lettings</option><option value="sale" ${state.type === 'sale' ? 'selected' : ''}>Sales</option><option value="letting" ${state.type === 'letting' ? 'selected' : ''}>Lettings</option></select></label><label><span class="sr-only">Preparation status</span><select id="estate-status"><option value="">All statuses</option>${['draft','facts_confirmed','campaign_ready','approved','archived'].map(v => `<option value="${v}" ${state.preparationStatus === v ? 'selected' : ''}>${statusLabel(v)}</option>`).join('')}</select></label></section>`;
+    return `<section class="estate-filters" aria-label="Property filters">
+      <label><span class="sr-only">Search properties</span><input id="estate-search" type="search" value="${esc(state.query)}" placeholder="Search by address…"></label>
+      <label><span class="sr-only">Property category</span><select id="estate-category"><option value="">All categories</option>${selectOptions(PROPERTY_CATEGORIES, state.category)}</select></label>
+      <label><span class="sr-only">Listing type</span><select id="estate-type"><option value="">All listing types</option>${selectOptions({ sale: 'Sales', letting: 'Lettings', auction: 'Auctions' }, state.type)}</select></label>
+      <label><span class="sr-only">Preparation status</span><select id="estate-status"><option value="">All statuses</option>${['draft','facts_confirmed','campaign_ready','approved','archived'].map(v => `<option value="${v}" ${state.preparationStatus === v ? 'selected' : ''}>${statusLabel(v)}</option>`).join('')}</select></label>
+    </section>`;
   }
 
   function listPage() {
-    const filtered = Boolean(state.query || state.type || state.preparationStatus);
+    const filtered = Boolean(state.query || state.type || state.category || state.preparationStatus);
     if (state.propertyListPending) {
       return `${topbar()}${propertyFilters()}<div class="estate-loading" aria-live="polite"><span></span><p>Updating properties…</p></div>`;
     }
@@ -359,7 +380,6 @@ export function createEstateAgentsUI(host) {
     }
     if (state.propertyListLoaded && !state.properties.length && !filtered) return `${topbar()}${welcomePage()}`;
     const rows = state.properties.map(property => {
-      const letting = property.marketingType === 'letting';
       const updated = property.updatedAt || property.createdAt;
       const priceDisplay = property.price != null ? `€${Number(property.price).toLocaleString('en-IE')}` : 'Price not added';
       const photo = safePreviewUrl(property.coverPhotoUrl);
@@ -370,18 +390,23 @@ export function createEstateAgentsUI(host) {
       const details = [property.bedrooms != null ? `${property.bedrooms} beds` : '', property.bathrooms != null ? `${property.bathrooms} baths` : '', factValue('floorArea') ? `${factValue('floorArea')}` : ''].filter(Boolean);
       const nextAction = property.status === 'approved' ? 'View marketing pack' : property.status === 'campaign_ready' ? 'Review marketing' : 'Continue preparation';
       return `<button class="estate-property" data-estate-property="${esc(property.id)}" data-estate-destination="${['approved', 'campaign_ready'].includes(property.status) ? 'campaign' : 'details'}">
-        <span class="estate-property__photo ${photo ? '' : 'estate-property__photo--empty'}">${photo ? `<img src="${esc(photo)}" alt="" loading="lazy" data-estate-cover><span class="estate-property__cover-fallback" hidden><span class="estate-property__placeholder" aria-hidden="true">⌂</span><span class="estate-property__photo-note">Photography unavailable</span></span>` : '<span class="estate-property__placeholder" aria-hidden="true">⌂</span><span class="estate-property__photo-note">Photography to follow</span>'}<span class="estate-property__type">${letting ? 'To let' : 'For sale'}</span></span>
-        <span class="estate-property__main"><strong>${esc(property.address || 'Untitled property')}</strong><span class="estate-property__price">${esc(priceDisplay)}</span>${property.priceQualifier ? `<small>${esc(property.priceQualifier)}</small>` : ''}<span class="estate-property__facts">${details.map(detail => `<span>${esc(detail)}</span>`).join('') || 'Add the property details'}</span><span class="estate-property__status">${badge(property.status)}<small>${updated ? `Updated ${esc(date(updated))}` : ''}</small></span><span class="estate-property__action">${nextAction}<span aria-hidden="true">→</span></span></span></button>`;
+        <span class="estate-property__photo ${photo ? '' : 'estate-property__photo--empty'}">${photo ? `<img src="${esc(photo)}" alt="" loading="lazy" data-estate-cover><span class="estate-property__cover-fallback" hidden><span class="estate-property__placeholder" aria-hidden="true">⌂</span><span class="estate-property__photo-note">Photography unavailable</span></span>` : '<span class="estate-property__placeholder" aria-hidden="true">⌂</span><span class="estate-property__photo-note">Photography to follow</span>'}<span class="estate-property__type">${LISTING_TYPES[listingType(property)] || 'For sale'}</span></span>
+        <span class="estate-property__main"><small class="estate-property__category">${categoryLabel(property)}</small><strong>${esc(property.address || 'Untitled property')}</strong><span class="estate-property__price">${esc(priceDisplay)}</span>${property.priceQualifier ? `<small>${esc(property.priceQualifier)}</small>` : ''}<span class="estate-property__facts">${details.map(detail => `<span>${esc(detail)}</span>`).join('') || 'Add the property details'}</span><span class="estate-property__status">${badge(property.status)}<small>${updated ? `Updated ${esc(date(updated))}` : ''}</small></span><span class="estate-property__action">${nextAction}<span aria-hidden="true">→</span></span></span></button>`;
     }).join('');
     return `${topbar()}${propertyFilters()}
       <div class="estate-list-heading"><p>${state.properties.length}${state.properties.length === 200 ? '+' : ''} ${state.properties.length === 1 ? 'property' : 'properties'}${filtered ? ' found' : ''}</p>${filtered ? '<button class="text-button" data-estate-clear-filters>Clear filters <span aria-hidden="true">×</span></button>' : ''}</div>
       <section class="estate-list ${rows ? '' : 'estate-list--empty'}" aria-label="Properties" aria-live="polite">${rows || empty('No matching properties', 'Try another address or clear your filters to see all properties.', '<button class="secondary" data-estate-clear-filters>Clear filters</button>')}</section>`;
   }
 
+  function listingFields(prefix, property) {
+    return `<div class="estate-field"><label for="${prefix}-category">Property category</label><select id="${prefix}-category" name="category" ${property ? '' : 'required'}><option value="">${property ? 'Uncategorised' : 'Choose a category'}</option>${selectOptions(PROPERTY_CATEGORIES, property?.category)}</select></div>
+      <div class="estate-field"><label for="${prefix}-listing-type">Listing type</label><select id="${prefix}-listing-type" name="listingType">${selectOptions(LISTING_TYPES, property ? listingType(property) : 'sale')}</select></div>`;
+  }
+
   function createPage() {
-    return `${topbar()}<section class="estate-page"><button class="estate-back text-button" data-estate-view="list">← All properties</button><header><h2>New property</h2><p>Start with the commercial details. You can add source documents and photographs next.</p></header><form id="estate-create-form" class="estate-form panel">
+    return `${topbar()}<section class="estate-page"><button class="estate-back text-button" data-estate-view="list">← All properties</button><header><h2>New property</h2><p>Start with the listing details. You can add source documents and photographs next.</p></header><form id="estate-create-form" class="estate-form panel">
       <div class="estate-field estate-field--wide"><label for="estate-address">Property address</label><input id="estate-address" name="address" autocomplete="street-address" required></div>
-      <div class="estate-field"><label for="estate-marketing-type">Marketing type</label><select id="estate-marketing-type" name="marketingType"><option value="sale">For sale</option><option value="letting">To let</option></select></div>
+      ${listingFields('estate-create', null)}
       <div class="estate-field"><label for="estate-price">Asking price or rent</label><input id="estate-price" name="price" inputmode="decimal" placeholder="e.g. 450000"></div>
       <div class="estate-field"><label for="estate-qualifier">Price wording</label><input id="estate-qualifier" name="priceQualifier" placeholder="e.g. Asking price"></div>
       <div class="estate-field"><label for="estate-bedrooms">Bedrooms</label><input id="estate-bedrooms" name="bedrooms" type="number" min="0" max="50"></div>
@@ -426,7 +451,7 @@ export function createEstateAgentsUI(host) {
     const evidenceList = items => `<ul>${items.map(item => { const sources = asArray(item.sourceAssetIds).map(id => asArray(state.property?.assets).find(asset => asset.id === id)?.filename).filter(Boolean); return `<li>${item.field && item.field !== 'source_evidence' ? `<strong>${esc(DEFAULT_FACT_LABELS[item.field] || titleCase(item.field))}:</strong> ` : ''}${esc(item.message || 'Review the source evidence.')}${sources.length ? ` <small>Sources: ${esc(sources.join(', '))}</small>` : ''}</li>`; }).join('')}</ul>`;
     return `<section class="estate-detail-grid"><form id="estate-details-form" class="panel estate-form">
       <div class="estate-field estate-field--wide"><label for="estate-detail-address">Address</label><input id="estate-detail-address" name="address" required value="${esc(property.address || '')}"></div>
-      <div class="estate-field"><label for="estate-detail-type">Marketing type</label><select id="estate-detail-type" disabled><option value="sale" ${property.marketingType === 'sale' ? 'selected' : ''}>For sale</option><option value="letting" ${property.marketingType === 'letting' ? 'selected' : ''}>To let</option></select></div>
+      ${listingFields('estate-detail', property)}
       <div class="estate-field"><label for="estate-detail-price">Price or rent</label><input id="estate-detail-price" name="price" inputmode="decimal" value="${esc(property.price ?? '')}"></div>
       <div class="estate-field"><label for="estate-detail-qualifier">Price wording</label><input id="estate-detail-qualifier" name="priceQualifier" value="${esc(property.priceQualifier || '')}"></div>
       <div class="estate-field"><label for="estate-detail-beds">Bedrooms</label><input id="estate-detail-beds" name="bedrooms" type="number" min="0" value="${esc(property.bedrooms ?? '')}"></div>
@@ -461,7 +486,7 @@ export function createEstateAgentsUI(host) {
       ${campaign ? `<div class="estate-form__actions"><button class="secondary" data-estate-save-assets ${!state.campaignSelection.dirty || invalid ? 'disabled' : ''}>Save selection and regenerate previews</button></div>` : ''}</section>`;
   }
 
-  function campaignTab(_property) {
+  function campaignTab(property) {
     const campaigns = asArray(state.property?.campaigns);
     const currentIds = new Set(campaigns.map(campaign => campaign.id));
     const versions = [...campaigns, ...asArray(state.campaignHistory?.versions).filter(campaign => !currentIds.has(campaign.id))];
@@ -476,7 +501,9 @@ export function createEstateAgentsUI(host) {
     const orderIndex = new Map(photoOrder.map((id, index) => [id, index]));
     const orderedPhotos = [...photoAssets].sort((a, b) => orderIndex.get(a.id) - orderIndex.get(b.id));
     const issues = asArray(latest.issues);
-    const approval = estateCampaignApprovalState(latest);
+    const approval = estateCampaignApprovalState({
+      ...latest, stale: latest.stale || (latest.propertyRevision != null && latest.propertyRevision !== property.revision),
+    });
     const factsConfirmed = state.property?.property?.factsStatus === 'confirmed';
     return `<section class="estate-campaign-head panel"><div><div class="estate-inline"><h2>Campaign version ${esc(latest.version)}</h2>${badge(latest.status)}</div><p>Uses property revision ${esc(latest.propertyRevision)} and brand specification ${esc(latest.brandVersionId)}.</p></div>${approval.approvalEligible ? `<button data-estate-approve ${state.campaignSelection.dirty ? 'disabled title="Save the source selection before approval"' : ''}>Approve campaign</button>` : ''}</section>
       ${approval.stale ? `<section class="estate-warning"><strong>This campaign is out of date</strong><p>Its property facts or agency brand have changed. ${factsConfirmed ? 'Regenerate it with the current inputs before approval.' : 'Review and confirm the current property facts before regenerating it.'}</p><div class="estate-form__actions"><button class="secondary" data-estate-regenerate ${!factsConfirmed ? 'disabled title="Confirm the current property facts first"' : ''}>Regenerate with current inputs</button></div></section>` : ''}
@@ -503,7 +530,8 @@ export function createEstateAgentsUI(host) {
     const priceDisplay = property.price != null ? `${property.priceQualifier ? `${property.priceQualifier} ` : ''}€${Number(property.price).toLocaleString()}` : '';
     const tab = state.view.startsWith('property:') ? state.view.split(':')[1] : 'details';
     const page = { details: detailsTab, assets: assetsTab, campaign: campaignTab, history: historyTab }[tab] || detailsTab;
-    return `${topbar()}<section class="estate-page"><button class="estate-back text-button" data-estate-view="list">← All properties</button><header class="estate-property-heading"><div><div class="estate-inline"><h2>${esc(property.address || 'Untitled property')}</h2>${badge(property.status)}</div><p>${property.marketingType === 'letting' ? 'Residential letting' : 'Residential sale'}${priceDisplay ? ` · ${esc(priceDisplay)}` : ''}</p></div><button class="secondary" data-estate-assistant>${state.assistant.open ? 'Close' : 'Open'} property assistant</button></header>${state.assistant.open ? assistantPanel() : ''}<nav class="estate-tabs" aria-label="Property"><button data-estate-tab="details" ${tab === 'details' ? 'aria-current="page"' : ''}>Details</button><button data-estate-tab="assets" ${tab === 'assets' ? 'aria-current="page"' : ''}>Assets <span>${asArray(state.property?.assets).length}</span></button><button data-estate-tab="campaign" ${tab === 'campaign' ? 'aria-current="page"' : ''}>Campaign</button><button data-estate-tab="history" ${tab === 'history' ? 'aria-current="page"' : ''}>History</button></nav>${page(property)}</section>`;
+    const listingSummary = [categoryLabel(property), LISTING_TYPES[listingType(property)], priceDisplay].filter(Boolean).join(' · ');
+    return `${topbar()}<section class="estate-page"><button class="estate-back text-button" data-estate-view="list">← All properties</button><header class="estate-property-heading"><div><div class="estate-inline"><h2>${esc(property.address || 'Untitled property')}</h2>${badge(property.status)}</div><p>${esc(listingSummary)}</p></div><button class="secondary" data-estate-assistant>${state.assistant.open ? 'Close' : 'Open'} property assistant</button></header>${state.assistant.open ? assistantPanel() : ''}<nav class="estate-tabs" aria-label="Property"><button data-estate-tab="details" ${tab === 'details' ? 'aria-current="page"' : ''}>Details</button><button data-estate-tab="assets" ${tab === 'assets' ? 'aria-current="page"' : ''}>Assets <span>${asArray(state.property?.assets).length}</span></button><button data-estate-tab="campaign" ${tab === 'campaign' ? 'aria-current="page"' : ''}>Campaign</button><button data-estate-tab="history" ${tab === 'history' ? 'aria-current="page"' : ''}>History</button></nav>${page(property)}</section>`;
   }
 
   function assistantPanel() {
@@ -632,16 +660,15 @@ export function createEstateAgentsUI(host) {
 
   async function ensureLoaded(force = false) {
     if (!active() || state.loading || (state.loaded && !force && loadedOrg === orgId())) return;
-    const requestedOrg = orgId();
-    const filters = { query: state.query, type: state.type, preparationStatus: state.preparationStatus };
-    const propertyRequest = { ...filters, version: ++propertyFilterRequestVersion, organisationId: requestedOrg };
+    const propertyRequest = nextPropertyListRequest();
+    const requestedOrg = propertyRequest.organisationId;
     state.loading = true; rerender();
     try {
       const status = await request('/status');
       if (requestedOrg !== orgId()) return;
       state.status = status;
       if (status.enabled) {
-        const [properties, brand] = await Promise.allSettled([request(`/properties?type=${safeId(filters.type)}&status=${safeId(filters.preparationStatus)}&q=${safeId(filters.query)}`), request('/brand')]);
+        const [properties, brand] = await Promise.allSettled([request(propertyListPath(propertyRequest)), request('/brand')]);
         if (requestedOrg !== orgId()) return;
         if (estatePropertyListRequestMatches(propertyRequest, propertyListContext())) {
           if (properties.status === 'fulfilled') {
@@ -697,6 +724,12 @@ export function createEstateAgentsUI(host) {
 
   function formObject(form) {
     const values = Object.fromEntries(new FormData(form));
+    if ('category' in values) values.category = values.category || null;
+    if ('listingType' in values) {
+      values.marketingType = values.listingType === 'letting' ? 'letting' : 'sale';
+      values.isAuction = values.listingType === 'auction';
+      delete values.listingType;
+    }
     for (const field of ['bedrooms','bathrooms']) values[field] = values[field] === '' ? null : Number(values[field]);
     if ('price' in values) values.price = values.price === '' ? null : Number(values.price);
     return values;
@@ -823,9 +856,8 @@ export function createEstateAgentsUI(host) {
             const failedCampaign = campaignJob?.status === 'failed' && asArray(state.property?.campaigns).find(campaign => campaign.id === campaignJob.targetId);
             if (failedCampaign && !failedCampaign.job) failedCampaign.job = campaignJob;
           } else {
-            const filters = { query: state.query, type: state.type, preparationStatus: state.preparationStatus };
-            const propertyRequest = { ...filters, version: ++propertyFilterRequestVersion, organisationId: requestedOrg };
-            const properties = await request(`/properties?type=${safeId(filters.type)}&status=${safeId(filters.preparationStatus)}&q=${safeId(filters.query)}`);
+            const propertyRequest = nextPropertyListRequest();
+            const properties = await request(propertyListPath(propertyRequest));
             if (generation !== pollGeneration || !propertyContextCurrent(context) || !estatePropertyListRequestMatches(propertyRequest, propertyListContext())) return;
             state.properties = asArray(properties.properties);
             state.propertyListLoaded = true;
@@ -857,7 +889,7 @@ export function createEstateAgentsUI(host) {
     }
     if (button.hasAttribute('data-estate-create')) { beginPropertyContext(); state.view = 'create'; rerender(); scheduleJobPoll(); return; }
     if (button.hasAttribute('data-estate-retry-list')) { await refreshFilteredList(); return; }
-    if (button.hasAttribute('data-estate-clear-filters')) { state.query = ''; state.type = ''; state.preparationStatus = ''; await refreshFilteredList(); return; }
+    if (button.hasAttribute('data-estate-clear-filters')) { state.query = ''; state.type = ''; state.category = ''; state.preparationStatus = ''; await refreshFilteredList(); return; }
     if (button.dataset.estateProperty) { await loadProperty(button.dataset.estateProperty, button.dataset.estateDestination === 'campaign' ? 'campaign' : 'details'); return; }
     if (button.dataset.estateTab) { state.view = `property:${button.dataset.estateTab}`; rerender(); return; }
     if (button.dataset.estateBrandVersion) { state.selectedBrandId = button.dataset.estateBrandVersion; rerender(); return; }
@@ -1015,11 +1047,11 @@ export function createEstateAgentsUI(host) {
   }
 
   async function refreshFilteredList() {
-    const requestedOrg = orgId(); const filters = { query: state.query, type: state.type, preparationStatus: state.preparationStatus }; const propertyRequest = { ...filters, version: ++propertyFilterRequestVersion, organisationId: requestedOrg };
+    const propertyRequest = nextPropertyListRequest();
     state.propertyListPending = true; state.propertyListError = null;
     if (state.view === 'list') rerender();
     try {
-      const result = await request(`/properties?type=${safeId(filters.type)}&status=${safeId(filters.preparationStatus)}&q=${safeId(filters.query)}`);
+      const result = await request(propertyListPath(propertyRequest));
       if (!estatePropertyListRequestMatches(propertyRequest, propertyListContext())) return;
       state.properties = asArray(result.properties); state.propertyListLoaded = true; state.propertyListPending = false; state.propertyListError = null;
       if (state.view === 'list') rerender();
@@ -1045,8 +1077,11 @@ export function createEstateAgentsUI(host) {
         height.value = '297';
       }
     }
-    if (event.target.id === 'estate-search' || event.target.id === 'estate-type' || event.target.id === 'estate-status') {
-      state.query = state.root.querySelector('#estate-search')?.value.trim() || ''; state.type = state.root.querySelector('#estate-type')?.value || ''; state.preparationStatus = state.root.querySelector('#estate-status')?.value || '';
+    if (['estate-search', 'estate-type', 'estate-category', 'estate-status'].includes(event.target.id)) {
+      state.query = state.root.querySelector('#estate-search')?.value.trim() || '';
+      state.type = state.root.querySelector('#estate-type')?.value || '';
+      state.category = state.root.querySelector('#estate-category')?.value || '';
+      state.preparationStatus = state.root.querySelector('#estate-status')?.value || '';
       await refreshFilteredList();
     }
     if (event.target.id === 'estate-property-upload' && event.target.files?.length) {

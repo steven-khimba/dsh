@@ -50,6 +50,35 @@ describe('estate agency workspace',()=>{
     await expect((await app.fetch(accountRequest('/api/estate-agents/properties','GET',undefined,'bob'),env)).json()).resolves.toEqual({properties:[]});
   });
 
+  it('combines category and listing filters and sends reclassified properties back for review',async()=>{
+    const {env,db}=await environment();await enableDirect(db);
+    const path='/api/estate-agents/properties';
+    const create=(body:unknown)=>app.fetch(accountRequest(path,'POST',body),env);
+    const commercial=await create({address:'Market Street shop',category:'commercial',marketingType:'letting'});
+    expect(commercial.status).toBe(201);
+    const {property:shop}=await commercial.json() as any;
+    const auction=await create({address:'Market Street farm',category:'farm',marketingType:'sale',isAuction:true});
+    expect(auction.status).toBe(201);
+    const {property:farm}=await auction.json() as any;
+    expect(await (await create({address:'Old listing',marketingType:'sale'})).json()).toMatchObject({property:{category:null,isAuction:false}});
+    expect((await create({address:'Invalid auction',category:'commercial',marketingType:'letting',isAuction:true})).status).toBe(400);
+    expect((await create({address:'Invalid category',category:'unknown',marketingType:'sale'})).status).toBe(400);
+    const list=async(query:string)=>(await (await app.fetch(accountRequest(`${path}?${query}`),env)).json() as any).properties;
+    expect(await list('category=commercial&type=letting&q=Market')).toMatchObject([{id:shop.id,category:'commercial',marketingType:'letting',isAuction:false}]);
+    expect(await list('category=farm&type=auction')).toMatchObject([{id:farm.id,category:'farm',marketingType:'sale',isAuction:true}]);
+    expect(await list('category=farm&type=letting')).toEqual([]);
+    expect((await app.fetch(accountRequest(`${path}?category=unknown`),env)).status).toBe(400);
+
+    const detailPath=`${path}/${farm.id}`;
+    const confirm=await app.fetch(accountRequest(`${detailPath}/facts/confirm`,'POST',{revision:1,facts:{}}),env);
+    expect(confirm.status).toBe(200);
+    const edit=await app.fetch(accountRequest(detailPath,'PATCH',{revision:2,category:'stud_farm',marketingType:'letting',isAuction:false}),env);
+    expect(edit.status).toBe(200);
+    expect(await edit.json()).toMatchObject({property:{id:farm.id,category:'stud_farm',marketingType:'letting',isAuction:false,factsStatus:'unconfirmed',status:'draft',revision:3}});
+    expect(await list('type=auction')).toEqual([]);
+    expect(await list('category=stud_farm&type=letting')).toMatchObject([{id:farm.id}]);
+  });
+
   it('lists the earliest eligible thumbnail without crossing agency boundaries',async()=>{
     const {env,db}=await environment();await enableDirect(db);await enableDirect(db,'org-b','bob');const ts=now();
     env.ESTATE_IMAGES={ input:vi.fn() } as unknown as ImagesBinding;

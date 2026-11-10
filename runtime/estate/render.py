@@ -415,6 +415,10 @@ def property_facts(payload: dict[str, Any]) -> dict[str, Any]:
     prop = payload.get("property", {})
     facts = prop.get("facts", {})
     result: dict[str, Any] = {}
+    category = prop.get("category")
+    require(category is None or (isinstance(category, str) and category in CATEGORY_HEADINGS), "Property category is invalid")
+    require("isAuction" not in prop or isinstance(prop.get("isAuction"), bool), "Property auction status must be true or false")
+    require(prop.get("isAuction") is not True or prop.get("marketingType") == "sale", "Only a property for sale can be marked for auction")
     if prop.get("factsStatus") == "confirmed" and isinstance(facts, dict):
         for key, value in facts.items():
             if not isinstance(value, dict) or "status" not in value or value.get("status") == "confirmed":
@@ -422,6 +426,8 @@ def property_facts(payload: dict[str, Any]) -> dict[str, Any]:
     for key in ("address", "price", "priceQualifier", "bedrooms", "bathrooms"):
         if key in prop and key not in result:
             result[key] = prop[key]
+    result["category"] = category
+    result["isAuction"] = prop.get("isAuction") is True
     if prop.get("marketingType") in {"sale", "letting"}:
         result["transactionType"] = prop["marketingType"]
     if result.get("transactionType") == "letting" and result.get("rent") is None and result.get("price") is not None:
@@ -469,6 +475,23 @@ def display_price(facts: dict[str, Any]) -> str:
 
 def layout_set(spec: dict[str, Any], facts: dict[str, Any]) -> dict[str, Any]:
     return spec["layouts"]["lettings" if facts.get("transactionType") == "letting" else "sales"]
+
+
+CATEGORY_HEADINGS = {
+    "residential": "Residential", "new_homes": "New homes", "commercial": "Commercial",
+    "farm": "Farm", "stud_farm": "Stud farm", "development_land": "Development land",
+}
+
+
+def category_heading(facts: dict[str, Any]) -> str:
+    heading = CATEGORY_HEADINGS.get(facts.get("category"), "Property")
+    return f"{heading} letting" if facts.get("transactionType") == "letting" else heading
+
+
+def transaction_method(facts: dict[str, Any]) -> str:
+    if facts.get("isAuction") is True:
+        return "For auction"
+    return "To let" if facts.get("transactionType") == "letting" else "For sale"
 
 
 def ber_artwork(ber: dict[str, Any]) -> Path | None:
@@ -869,7 +892,7 @@ def editorial_brochure(
         logo_clear = cover_logo_clear = 38
     pages = [{
         "kind": "cover",
-        "heading": "Residential letting" if letting else "Residential",
+        "heading": category_heading(facts),
         "hero": {"src": photo_source(photos[0], 573, hero_height), "alt": "Lead property photograph", "h": hero_height, "label": labels.get(photos[0]["id"], "")} if photos else None,
         "badge": badge if spec["ber"]["placement"] == "sidebar" and badge_width <= 150 else None,
         "badge_width": badge_width,
@@ -880,7 +903,7 @@ def editorial_brochure(
         "summary": excerpt(str(copy["features"][0]), 130) if copy["features"] else "",
         "price_label": price_label,
         "price": price if len(price) <= 85 else None,
-        "method": "To let" if letting else "For sale",
+        "method": transaction_method(facts),
     }]
     # Larger selections use two columns to limit the number of preview files.
     per_page = 2 if len(photos) <= 20 else 4
@@ -1184,7 +1207,7 @@ def render_brand(spec_path: Path, manifest_path: Path, output: Path) -> None:
             ("lettings","brand-lettings-brochure-preview.png","brand-lettings-window-preview.png",{"address":"Sample letting property address","marketingType":"letting","price":2450,"factsStatus":"confirmed","facts":{**sample_facts,"rentPeriod":"month"}}),
         )
         for transaction,brochure_name,window_name,property_value in print_samples:
-            sample_payload={"brandSpec":spec,"property":property_value,"photoOrder":["brand-synthetic-property"],"crops":{"brand-synthetic-property":"centre"}}
+            sample_payload={"brandSpec":spec,"property":{**property_value,"category":"residential"},"photoOrder":["brand-synthetic-property"],"crops":{"brand-synthetic-property":"centre"}}
             brochure_pdf=output/f".brand-{transaction}-brochure.pdf";window_pdf=output/f".brand-{transaction}-window.pdf"
             try:
                 campaign_brochure(brochure_pdf,sample_payload,synthetic_manifest,sample_copy,fonts,warnings)

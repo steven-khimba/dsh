@@ -180,7 +180,9 @@ CREATE TABLE estate_properties (
   created_at INTEGER NOT NULL,
   updated_by TEXT NOT NULL REFERENCES users(id),
   updated_at INTEGER NOT NULL,
-  fact_suggestions_job_id TEXT
+  fact_suggestions_job_id TEXT,
+  category TEXT CHECK(category IN ('residential','new_homes','commercial','farm','stud_farm','development_land')),
+  is_auction INTEGER NOT NULL DEFAULT 0 CHECK(is_auction IN (0,1) AND (is_auction=0 OR marketing_type='sale'))
 );
 CREATE INDEX estate_properties_org_updated ON estate_properties(organisation_id,updated_at DESC);
 

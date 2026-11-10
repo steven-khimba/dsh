@@ -211,7 +211,7 @@ describe('Estate Agents background rendering', () => {
     vi.stubGlobal('location', new URL('https://office.example/#properties'));
     vi.stubGlobal('document', { activeElement: null });
     const events = new Map<string, (event: unknown) => void>();
-    const filters = { query: '', type: '', status: '' };
+    const filters = { query: '', type: '', category: '', status: '' };
     const root = {
       html: '',
       control: null as null | { form: { id: string }; name: string; type: string; tagName: string; dataset: Record<string, string>; value: string; defaultValue: string },
@@ -227,6 +227,7 @@ describe('Estate Agents background rendering', () => {
       querySelector(selector: string) {
         if (selector === '#estate-search') return { value: filters.query };
         if (selector === '#estate-type') return { value: filters.type };
+        if (selector === '#estate-category') return { value: filters.category };
         if (selector === '#estate-status') return { value: filters.status };
         return null;
       },
@@ -330,12 +331,12 @@ describe('Estate Agents background rendering', () => {
 
   it('hides stale rows and retries the active filters after a filtered request fails', async () => {
     const oldProperty = { id: 'old', address: 'Old result' };
-    const filteredProperty = { id: 'filtered', address: 'Park Avenue' };
+    const filteredProperty = { id: 'filtered', address: 'Park Avenue', category: 'commercial', marketingType: 'letting' };
     let filterFails = true;
     const api = vi.fn((path: string) => {
       if (path.endsWith('/status')) return { enabled: true };
       if (path.endsWith('/brand')) return { versions: [] };
-      if (path.includes('q=Park')) {
+      if (path.includes('q=Park') && path.includes('category=commercial') && path.includes('type=letting')) {
         if (filterFails) throw new Error('Filtered properties are unavailable');
         return { properties: [filteredProperty] };
       }
@@ -344,8 +345,8 @@ describe('Estate Agents background rendering', () => {
     const { root, click, events, setFilters } = accountUI(api);
     await vi.advanceTimersByTimeAsync(0);
     expect(root.html).toContain(oldProperty.address);
-    setFilters({ query: 'Park' });
-    events.get('change')?.({ target: { id: 'estate-search', dataset: {}, hasAttribute: () => false } });
+    setFilters({ query: 'Park', category: 'commercial', type: 'letting' });
+    events.get('change')?.({ target: { id: 'estate-category', dataset: {}, hasAttribute: () => false } });
     await vi.advanceTimersByTimeAsync(0);
     expect(root.html).toContain('Filtered properties are unavailable');
     expect(root.html).toContain('value="Park"');
@@ -355,6 +356,8 @@ describe('Estate Agents background rendering', () => {
     click('data-estate-retry-list');
     await vi.advanceTimersByTimeAsync(0);
     expect(root.html).toContain(filteredProperty.address);
+    expect(root.html).toContain('estate-property__category">Commercial');
+    expect(root.html).toContain('estate-property__type">To let');
     expect(root.html).not.toContain(oldProperty.address);
     expect(api).toHaveBeenLastCalledWith(expect.stringContaining('q=Park'), undefined);
   });
