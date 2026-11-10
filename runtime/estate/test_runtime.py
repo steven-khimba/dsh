@@ -393,7 +393,7 @@ class EstateRuntimeTest(unittest.TestCase):
             pages = PdfReader(output / "property-brochure.pdf").pages
             self.assertGreaterEqual(len(pages), 5)
             self.assertTrue(all(abs(float(page.mediabox.width) - 595.276) < .01 for page in pages))
-            self.assertRegex(pages[0].extract_text(), r"Four bedroom residence at\s*42 <Elm> Road")
+            self.assertRegex(pages[0].extract_text(), r"Four bedroom residence\s*at\s*42 <Elm> Road")
             self.assertRegex(pages[0].extract_text(), r"€1,900 per\s+month")
             self.assertIn("Floor Plans", pages[2].extract_text())
             self.assertTrue(all("Property details" in page.extract_text() for page in pages[3:]))
