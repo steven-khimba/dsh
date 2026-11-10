@@ -206,11 +206,12 @@ describe('Estate Agents background rendering', () => {
     vi.unstubAllGlobals();
   });
 
-  function accountUI(api: (path: string) => unknown) {
+  function accountUI(api: (path: string, options?: RequestInit) => unknown) {
     vi.useFakeTimers();
     vi.stubGlobal('location', new URL('https://office.example/#properties'));
     vi.stubGlobal('document', { activeElement: null });
     const events = new Map<string, (event: unknown) => void>();
+    const filters = { query: '', type: '', status: '' };
     const root = {
       html: '',
       control: null as null | { form: { id: string }; name: string; type: string; tagName: string; dataset: Record<string, string>; value: string; defaultValue: string },
@@ -223,10 +224,16 @@ describe('Estate Agents background rendering', () => {
           : null;
       },
       querySelectorAll(selector: string) { return selector === '[data-job-id]' || !this.control ? [] : [this.control]; },
-      querySelector() { return null; },
+      querySelector(selector: string) {
+        if (selector === '#estate-search') return { value: filters.query };
+        if (selector === '#estate-type') return { value: filters.type };
+        if (selector === '#estate-status') return { value: filters.status };
+        return null;
+      },
       contains() { return true; },
       addEventListener(name: string, fn: (event: unknown) => void) { events.set(name, fn); },
     };
+    const message = vi.fn();
     const ui = estateUi.createEstateAgentsUI({
       api,
       action: (_button: unknown, work: () => Promise<unknown>) => work(),
@@ -234,15 +241,236 @@ describe('Estate Agents background rendering', () => {
       getOrganisation: () => ({ name: 'Agency' }),
       isAdmin: () => true,
       esc: (value: unknown) => String(value ?? ''),
-      message: vi.fn(),
+      message,
     });
     ui.bind(root);
     const click = (name: string, dataset: Record<string, string> = {}) => {
       const button = { dataset, hasAttribute: (attribute: string) => attribute === name };
       events.get('click')?.({ target: { closest: () => button } });
     };
-    return { root, click };
+    return { root, click, message, events, ui, setFilters: (next: Partial<typeof filters>) => Object.assign(filters, next) };
   }
+
+  it('lets an administrator approve compatible logo settings in an Editorial A4 proposal', async () => {
+    const print = { width: 210, height: 297, unit: 'mm', orientation: 'portrait', heroRatio: .48 };
+    const layoutSet = {
+      brochure: print,
+      windowCard: { ...print, width: 420, orientation: 'landscape' },
+      socialSquare: { ...print, width: 1080, height: 1080, unit: 'px', orientation: 'square' },
+      socialPortrait: { ...print, width: 1080, height: 1350, unit: 'px' },
+    };
+    const layouts = { sales: structuredClone(layoutSet), lettings: structuredClone(layoutSet) };
+    const version = { id: 'brand-1', status: 'active', revision: 1, specification: {
+      agencyName: 'Agency', layouts, colours: {}, typography: { heading: {}, body: {} }, imagery: {},
+      logos: { primaryAssetId: 'logo-1', placement: 'bottom-left', minimumWidthPx: 220, clearSpaceRatio: .2 },
+    } };
+    const api = vi.fn((path: string, options?: RequestInit) => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [version] };
+      if (options?.method === 'PATCH') return { version: { id: 'new-proposal' } };
+      return { properties: [] };
+    });
+    const { root, click, events } = accountUI(api);
+    await vi.advanceTimersByTimeAsync(0);
+    click('', { estateView: 'brand' });
+    expect(root.html).toContain('value="bottom-left" selected');
+    expect(root.html).toContain('name="logoMinimumWidth"');
+    const values = {
+      ...Object.fromEntries(Object.entries(layouts).flatMap(([market, set]) => Object.entries(set).flatMap(([key, layout]) => [
+        [`${market}_${key}_width`, String(layout.width)], [`${market}_${key}_height`, String(layout.height)],
+      ]))),
+      logoPlacement: 'top-left', logoMinimumWidth: '220', logoClearSpace: '0.15', sales_brochure_template: 'editorial-a4',
+    };
+    vi.stubGlobal('FormData', class {
+      [Symbol.iterator]() { return Object.entries(values)[Symbol.iterator](); }
+    });
+    events.get('submit')?.({ target: { id: 'estate-brand-form' }, submitter: {}, preventDefault() {} });
+    await vi.advanceTimersByTimeAsync(0);
+    const patch = api.mock.calls.find(([, options]) => options?.method === 'PATCH')?.[1];
+    expect(JSON.parse(String(patch?.body)).specification).toMatchObject({
+      logos: { primaryAssetId: 'logo-1', placement: 'top-left', minimumWidthPx: 220, clearSpaceRatio: .15 },
+      layouts: { sales: { ...layoutSet, brochure: { ...print, template: 'editorial-a4' } }, lettings: layoutSet },
+    });
+  });
+
+  it('keeps a populated property list when brand loading fails', async () => {
+    const property = { id: 'p1', address: '1 Main Street' };
+    const api = vi.fn((path: string) => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) throw new Error('Temporary brand failure');
+      return { properties: [property] };
+    });
+    const { root, message } = accountUI(api);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain(property.address);
+    expect(root.html).not.toContain('Add your first property');
+    expect(message).toHaveBeenCalledWith('Temporary brand failure', true);
+  });
+
+  it('shows a retryable error until the initial property list loads successfully', async () => {
+    const property = { id: 'p1', address: 'Recovered property' };
+    let attempts = 0;
+    const api = vi.fn((path: string) => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      attempts += 1;
+      if (attempts === 1) throw new Error('Temporary property failure');
+      return { properties: [property] };
+    });
+    const { root, click } = accountUI(api);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Properties could not be loaded');
+    expect(root.html).toContain('data-estate-retry-list');
+    expect(root.html).not.toContain('Add your first property');
+    click('data-estate-retry-list');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain(property.address);
+    expect(root.html).not.toContain('Properties could not be loaded');
+  });
+
+  it('hides stale rows and retries the active filters after a filtered request fails', async () => {
+    const oldProperty = { id: 'old', address: 'Old result' };
+    const filteredProperty = { id: 'filtered', address: 'Park Avenue' };
+    let filterFails = true;
+    const api = vi.fn((path: string) => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      if (path.includes('q=Park')) {
+        if (filterFails) throw new Error('Filtered properties are unavailable');
+        return { properties: [filteredProperty] };
+      }
+      return { properties: [oldProperty] };
+    });
+    const { root, click, events, setFilters } = accountUI(api);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain(oldProperty.address);
+    setFilters({ query: 'Park' });
+    events.get('change')?.({ target: { id: 'estate-search', dataset: {}, hasAttribute: () => false } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Filtered properties are unavailable');
+    expect(root.html).toContain('value="Park"');
+    expect(root.html).toContain('data-estate-retry-list');
+    expect(root.html).not.toContain(oldProperty.address);
+    filterFails = false;
+    click('data-estate-retry-list');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain(filteredProperty.address);
+    expect(root.html).not.toContain(oldProperty.address);
+    expect(api).toHaveBeenLastCalledWith(expect.stringContaining('q=Park'), undefined);
+  });
+
+  it('ignores a superseded filter response while the current filter is pending', async () => {
+    const initial = { id: 'initial', address: 'Initial result' };
+    const first = { id: 'first', address: 'First result' };
+    let resolveFirst!: (value: { properties: Array<typeof first> }) => void;
+    let rejectSecond!: (error: Error) => void;
+    const api = vi.fn((path: string) => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      if (path.includes('q=First')) return new Promise(resolve => { resolveFirst = resolve; });
+      if (path.includes('q=Second')) return new Promise((_resolve, reject) => { rejectSecond = reject; });
+      return { properties: [initial] };
+    });
+    const { root, events, setFilters } = accountUI(api);
+    await vi.advanceTimersByTimeAsync(0);
+    setFilters({ query: 'First' });
+    events.get('change')?.({ target: { id: 'estate-search', dataset: {}, hasAttribute: () => false } });
+    setFilters({ query: 'Second' });
+    events.get('change')?.({ target: { id: 'estate-search', dataset: {}, hasAttribute: () => false } });
+    resolveFirst({ properties: [first] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Updating properties');
+    expect(root.html).toContain('value="Second"');
+    expect(root.html).not.toContain(first.address);
+    rejectSecond(new Error('Second filter failed'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Second filter failed');
+    expect(root.html).toContain('value="Second"');
+    expect(root.html).not.toContain(first.address);
+  });
+
+  it('replaces confirmed empty onboarding with a retry when a later list refresh fails', async () => {
+    let attempts = 0;
+    const { root, ui } = accountUI(path => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      attempts += 1;
+      if (attempts > 1) throw new Error('The refreshed list is unavailable');
+      return { properties: [] };
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Add your first property');
+    await ui.refresh();
+    expect(root.html).toContain('Properties could not be loaded');
+    expect(root.html).toContain('data-estate-retry-list');
+    expect(root.html).not.toContain('Add your first property');
+  });
+
+  it('refreshes property cards when returning from a property detail', async () => {
+    const property = { id: 'p1', address: '1 Main Street' };
+    const coverPhotoUrl = '/api/estate-agents/properties/p1/assets/photo-a';
+    let listRequests = 0;
+    const api = vi.fn((path: string) => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      if (path.endsWith('/properties/p1')) return { property, assets: [] };
+      listRequests += 1;
+      return { properties: [{ ...property, ...(listRequests > 1 ? { coverPhotoUrl } : {}) }] };
+    });
+    const { root, click } = accountUI(api);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Photography to follow');
+    click('', { estateProperty: 'p1' });
+    await vi.advanceTimersByTimeAsync(0);
+    click('', { estateView: 'list' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listRequests).toBe(2);
+    expect(root.html).toContain(coverPhotoUrl);
+    expect(root.html).not.toContain('Photography to follow');
+  });
+
+  it('does not remount a form opened while the returning list refresh is in flight', async () => {
+    const property = { id: 'p1', address: '1 Main Street' };
+    let listRequests = 0;
+    let resolveRefresh!: (value: { properties: Array<typeof property> }) => void;
+    const api = vi.fn((path: string) => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      if (path.endsWith('/properties/p1')) return { property, assets: [] };
+      listRequests += 1;
+      if (listRequests === 1) return { properties: [property] };
+      return new Promise(resolve => { resolveRefresh = resolve; });
+    });
+    const { root, click } = accountUI(api);
+    await vi.advanceTimersByTimeAsync(0);
+    click('', { estateProperty: 'p1' });
+    await vi.advanceTimersByTimeAsync(0);
+    click('', { estateView: 'list' });
+    click('data-estate-create');
+    expect(root.html).toContain('id="estate-create-form"');
+    const writes = root.writes;
+    resolveRefresh({ properties: [{ ...property, address: 'Updated address' }] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.writes).toBe(writes);
+    expect(root.html).toContain('id="estate-create-form"');
+  });
+
+  it('reveals the card fallback when a cover thumbnail cannot load', async () => {
+    const property = { id: 'p1', address: '1 Main Street', coverPhotoUrl: '/api/estate-agents/properties/p1/assets/photo-a' };
+    const { root, events } = accountUI(path => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      return { properties: [property] };
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('data-estate-cover');
+    expect(root.html).toContain('Photography unavailable');
+    const fallback = { hidden: true, classList: { contains: (value: string) => value === 'estate-property__cover-fallback' } };
+    const image = { hidden: false, hasAttribute: (value: string) => value === 'data-estate-cover', nextElementSibling: fallback };
+    events.get('error')?.({ target: image });
+    expect(image.hidden).toBe(true);
+    expect(fallback.hidden).toBe(false);
+  });
 
   it('leaves the New Property form mounted when an unrelated brand job polls', async () => {
     const job = { id: 'brand-job', type: 'brand_analysis', targetId: 'brand', status: 'running' };

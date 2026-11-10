@@ -7,6 +7,7 @@ export interface Env {
   ESTATE_JOBS: DurableObjectNamespace<EstateJob>;
   ESTATE_CONTAINERS: DurableObjectNamespace<EstateContainer>;
   ESTATE_VISION_MODEL?: string;
+  ESTATE_IMAGES?: ImagesBinding;
   DB: D1Database; FILES: R2Bucket; ASSETS: Fetcher;
   WORKSPACES: DurableObjectNamespace<Workspace>;
   GRANTS: DurableObjectNamespace<GrantVault>;
@@ -14,8 +15,9 @@ export interface Env {
   SETUP_ONLY?: string;
   WORKSPACE_ROUTING?: 'shared' | 'subdomain';
   APP_ORIGIN: string; WORKSPACE_DOMAIN: string;
+  LEGACY_APP_ORIGIN?: string;
   TOKEN_ENCRYPTION_KEYS: string;
-  AUTH0_DOMAIN: string; AUTH0_CLIENT_ID: string; AUTH0_CLIENT_SECRET: string;
+  GOOGLE_LOGIN_CLIENT_ID?: string; GOOGLE_LOGIN_CLIENT_SECRET?: string;
   GOOGLE_CLIENT_ID: string; GOOGLE_CLIENT_SECRET: string;
   MICROSOFT_CLIENT_ID: string; MICROSOFT_CLIENT_SECRET: string; MICROSOFT_TENANT: string;
   MODEL_PROVIDER?: string;

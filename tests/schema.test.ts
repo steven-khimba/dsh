@@ -4,6 +4,7 @@ import { assertDatabaseSchema, schemaMetadataQuery } from '../scripts/database-s
 import { database } from './helpers.js';
 
 const schema = readFileSync('db/schema.sql', 'utf8');
+const finishGoogleLogin = readFileSync('db/operations/finish-google-only-login.sql', 'utf8');
 const expectedTables = [
   'audit_events',
   'connections',
@@ -18,6 +19,7 @@ const expectedTables = [
   'estate_property_messages',
   'estate_settings',
   'estate_storage_deletions',
+  'google_login_transfers',
   'invitations',
   'login_identities',
   'memberships',
@@ -89,15 +91,34 @@ describe('greenfield database schema', () => {
     expect(raw.prepare("SELECT name FROM sqlite_master WHERE name IN ('webhook_receipts','workos_id','workos_session_id')").all()).toEqual([]);
   });
 
-  it('reserves login identities for Auth0 while retaining Google and Microsoft connector providers', () => {
+  it('keeps sign-in identities distinct from Google and Microsoft office connectors', () => {
     const raw = freshDatabase();
     raw.exec("INSERT INTO users VALUES('person','person@example.com','Person',1)");
-    raw.exec("INSERT INTO login_identities VALUES('auth0','https://tenant.auth0.com/','auth0|person','person',1)");
-    expect(() => raw.exec("INSERT INTO login_identities VALUES('google','https://accounts.google.com','subject','person',1)")).toThrow();
+    raw.exec("INSERT INTO login_identities VALUES('google','https://accounts.google.com','subject','person',1)");
+    expect(() => raw.exec("INSERT INTO login_identities VALUES('microsoft','https://login.microsoftonline.com','subject','person',1)")).toThrow();
     raw.exec(`INSERT INTO connections VALUES
       ('google-connection','org','person','google','subject','person@example.com','scope','connected',1,1,1),
       ('microsoft-connection','org','person','microsoft','subject','person@example.com','scope','connected',1,1,1)`);
     expect(() => raw.exec("INSERT INTO connections VALUES('auth0-connection','org','person','auth0','subject','person@example.com','scope','connected',1,1,1)")).toThrow();
+  });
+
+  it('removes legacy credentials while preserving existing Google identities and approved transfers', () => {
+    const legacy = schema.replace("CHECK(provider = 'google')", "CHECK(provider IN ('auth0','google'))");
+    const { raw, storage } = database();
+    raw.exec(legacy);
+    raw.exec("INSERT INTO users VALUES('person','person@example.com','Person',1),('owner','owner@gmail.com','Owner',1)");
+    raw.exec("INSERT INTO login_identities VALUES('auth0','https://tenant.auth0.com/','auth0|person','person',1)");
+    raw.exec("INSERT INTO login_identities VALUES('google','https://accounts.google.com','google-person','person',2)");
+    raw.exec("INSERT INTO google_login_transfers VALUES('owner','owner@gmail.com',100)");
+    raw.exec("INSERT INTO oauth_states VALUES('legacy','login:auth0',NULL,'sealed',100),('current','login:google',NULL,'sealed',100)");
+
+    storage.transactionSync(() => raw.exec(finishGoogleLogin));
+
+    expect(raw.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(() => raw.exec("INSERT INTO login_identities VALUES('auth0','issuer','subject','person',3)")).toThrow();
+    expect(raw.prepare('SELECT provider,subject FROM login_identities').all()).toEqual([{ provider: 'google', subject: 'google-person' }]);
+    expect(raw.prepare('SELECT state_hash FROM oauth_states').all()).toEqual([{ state_hash: 'current' }]);
+    expect(raw.prepare('SELECT user_id FROM google_login_transfers').all()).toEqual([{ user_id: 'owner' }]);
   });
 });
 
@@ -163,5 +184,6 @@ describe('greenfield database configuration', () => {
     expect(scripts['db:local']).toContain('--file db/schema.sql');
     expect(scripts['db:remote']).toBe('node scripts/bootstrap.mjs --init-database');
     expect(readFileSync('scripts/deploy.mjs', 'utf8')).not.toMatch(/d1['"],['"]migrations|d1\s+migrations/);
+    expect(finishGoogleLogin).not.toMatch(/^\s*(?:BEGIN|COMMIT)\b/im);
   });
 });

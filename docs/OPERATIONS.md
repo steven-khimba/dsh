@@ -2,15 +2,17 @@
 
 ## Required configuration
 
-Use a separate staging environment before enabling a customer beta. Copy `deployment.example.json` to `deployment.staging.json` and supply the Cloudflare account ID, zone, account origin, workspace domain, D1 database ID, Auth0 client ID and selected model provider. Office connector client IDs are optional. The account host and wildcard workspace host must be different in the default `subdomain` routing mode. Set `workspaceRouting: "shared"` to serve private workspaces at the account origin, with account controls at `/account`. Shared mode attaches only the account custom domain and selects the workspace from the authenticated user and organisation. The settings files are ignored by Git.
+Use a separate staging environment before enabling a customer beta. Copy `deployment.example.json` to `deployment.staging.json` and supply the Cloudflare account ID, zone, account origin, workspace domain, D1 database ID, Google login client ID and selected model provider. Office connector client IDs are optional and separate from Google sign-in. The account host and wildcard workspace host must be different in the default `subdomain` routing mode. Set `workspaceRouting: "shared"` to serve private workspaces at the account origin, with account controls at `/account`. Shared mode attaches only the account custom domain and selects the workspace from the authenticated user and organisation. The settings files are ignored by Git.
 
 To publish the account page before provider setup, set `setupOnly: true` in the deployment settings. By default this deploys the actual Worker and container with only the account custom-domain route. The gateway blocks every authentication, connection, workspace and private-data route, including requests carrying an existing session. `/health` reports `setupRequired: true`. Only a valid encryption key is required in this mode; blank provider secrets are omitted from the upload. This is a closed setup deployment, not a usable customer beta.
 
 To qualify workspace DNS and HTTPS before activation, keep `setupOnly: true` and set `workspaceRoutingEnabled: true`. This attaches the workspace base hostname as a Worker Custom Domain and adds the wildcard Worker route while the same gateway setup gate remains active. A matching workspace hostname must return the setup-in-progress `503` response and cannot open a private workspace. The base workspace hostname deliberately has no application route and returns `404`. The default remains `false`; full mode always attaches both routes regardless of this setting.
 
-Before activation, configure Auth0 and one model provider, provision wildcard workspace DNS/TLS, then set `setupOnly: false` and redeploy. Full mode requires the encryption key, Auth0 secret and the selected model-provider secret. Google Workspace and Microsoft 365 connectors can be added independently; each configured client ID requires its matching secret. Do not disable the setup gate until the enabled features have completed staging acceptance.
+Before activation, configure the production Google login client and one model provider, provision wildcard workspace DNS/TLS, then set `setupOnly: false` and redeploy. Full mode requires the encryption key, Google login secret and the selected model-provider secret. Google Workspace and Microsoft 365 connectors can be configured independently with their own client IDs and secrets.
 
 Example layout: `office.example.com` for accounts and `w-<workspace-id>.workspaces.example.com` for each private workspace. The Worker has no `workers.dev` route. Provision a proxied wildcard DNS record for the workspace domain. A proxied `A` record whose content is the documentation-only address `192.0.2.1` can act as the DNS placeholder because the matching Worker route handles requests before an origin is used; do not expose it as DNS-only. Cloudflare provisions a managed certificate for the workspace base Custom Domain without requiring the paid Advanced Certificate Manager add-on, but do not infer wildcard coverage from successful base-host HTTPS. Inspect the issued certificate and verify that its SANs explicitly cover `*.workspaces.example.com`, then verify the setup-only `503` response on an actual `w-...` hostname before release.
+
+For the Reagent cutover, set `appOrigin` to `https://reagent.khimba.ai`, `legacyAppOrigin` to `https://dsh.khimba.ai`, and `workspaceRouting` to `subdomain`. Old invitation links redirect to Reagent with the invitation token preserved. Google sign-in on Reagent opens the existing private workspaces on `dsh-workspaces.khimba.ai` after the reviewed identity migration.
 
 Do not configure R2 public access, a public bucket domain or a blanket container egress rule. The Worker supplies file downloads after checking membership; only the named `office.internal` outbound handler is permitted from the Container. No API keys, OAuth secrets or refresh tokens are passed to the runtime.
 
@@ -48,7 +50,7 @@ This creates a mode-0600 `.secrets.staging.json` with a new encryption key and e
 | Secret | Purpose |
 | --- | --- |
 | `TOKEN_ENCRYPTION_KEYS` | JSON key ring: newest key first; each value is 32 random bytes encoded as base64url |
-| `AUTH0_CLIENT_SECRET` | Dedicated DSH Regular Web Application in the US Auth0 tenant |
+| `GOOGLE_LOGIN_CLIENT_SECRET` | Dedicated Google OAuth web client for Reagent sign-in |
 | `GOOGLE_CLIENT_SECRET` | Optional Google delegated connector code/refresh exchange |
 | `MICROSOFT_CLIENT_SECRET` | Optional Microsoft delegated connector code/refresh exchange |
 | `DEEPSEEK_API_KEY` | Direct DeepSeek model proxy when `modelProvider` is `deepseek` |
@@ -92,23 +94,13 @@ The Workspace Durable Object mirrors the earliest active occurrence into a wake 
 
 Before release, create both a near-term one-off task and a recurrence from the UI, then create another through chat. Stop the Container before each due time and confirm it cold-starts, runs once, persists the resulting conversation/files and advances or completes the schedule correctly. Also verify pause, edit, deletion, an upstream failure, revoked membership and quota exhaustion. A browser-visible schedule alone does not establish that cold-start delivery works.
 
-## DSH sign-in through Auth0
+## Reagent sign-in through Google
 
-DSH uses the accessible US Auth0 tenant `dev-tdy02dxcrbljwlwa.us.auth0.com`. **DSH Office Production** is a dedicated Regular Web Application with client ID `G4FfaUvwaydQNCXH7jVy9qKRlC2ESw7K`, its own secret and callback. DSH requests only `openid email profile`; it neither requests Management API access nor stores Auth0 access, refresh or ID tokens.
+Use a dedicated Google Auth Platform web client in the production Khimba project. Register the exact callback `https://reagent.khimba.ai/auth/callback/google`. Set the public client ID as `googleLoginClientId` and store its secret as `GOOGLE_LOGIN_CLIENT_SECRET`. Sign-in requests `openid email profile` and uses PKCE, a browser-bound one-use state and nonce. Google Workspace data access uses separate connector credentials.
 
-The exact application settings are in [`auth0-production.application.json`](auth0-production.application.json). Before activation:
+When upgrading a deployment with legacy identities, apply [prepare-google-login-transfer.sql](../db/operations/prepare-google-login-transfer.sql) first. Record a time-limited transfer for each approved Gmail account using its existing user ID and exact email. The first verified Google sign-in claims that transfer and binds the existing user to the Google subject. After deploying the Google sign-in release, verify that every active legacy user has a Google identity or a valid transfer, then apply [finish-google-only-login.sql](../db/operations/finish-google-only-login.sql).
 
-1. Confirm **DSH Office Production** remains a **Regular Web Application** with the exact callback `https://dsh.khimba.ai/auth/callback`, allowed logout URL `https://dsh.khimba.ai/`, and web origin `https://dsh.khimba.ai`.
-2. Use Authorization Code only, RS256 ID tokens, OIDC conformity and `client_secret_post`. The Worker also uses PKCE, one-use browser-bound state and nonce checks. No API audience, offline access or client-credentials grant is needed.
-3. Verify the intended identity connection is enabled for this application and that no unintended development, social or database connections are enabled. Preserve other applications' connection settings.
-4. Put the public client ID in `deployment.production.json` as `auth0ClientId`, with the US tenant hostname in `auth0Domain`. Store the dedicated client secret as `AUTH0_CLIENT_SECRET` in the mode-0600 `.secrets.production.json`. Never paste a secret in chat or commit it. Keep `setupOnly: true` until all release prerequisites are satisfied.
-5. Confirm the callback and enabled connection after saving, deploy, and exercise a real invited login. If another enabled connection creates a different Auth0 subject, it is a different DSH identity. DSH never links accounts by email.
-
-The dedicated application has been created in the US tenant. The `Username-Password-Authentication` database connection is enabled for DSH; the default Google social connection is disabled for this application. Callback URLs, Authorization Code-only grants, RS256, OIDC conformity and Client Secret (Post) were verified. The client secret is stored directly as an encrypted Cloudflare Worker secret and retained through `preserveRemoteSecrets: true`; there is no local plaintext copy. Production sign-in is enabled with a private owner invitation. The first owner completed Auth0 email verification and a real invited login. See `VALIDATION.md` for current hosted acceptance results.
-
-The login flow verifies signature, exact issuer, DSH audience, expiry, nonce, authorised party and verified email. Tokens issued for another Auth0 client cannot sign into DSH. Invitations and active membership are required even for a valid identity from the configured tenant. No public Auth0 signup grants DSH access.
-
-Google Workspace and Microsoft 365 office consent remains separate. Their client IDs/secrets are for delegated access to those providers' APIs; Auth0 login does not supply those credentials or authorise mail/calendar/file access. The connector callbacks remain `https://dsh.khimba.ai/connections/google/callback` and `https://dsh.khimba.ai/connections/microsoft/callback`. Direct Google/Microsoft login callbacks are no longer used.
+Google Workspace and Microsoft 365 connectors use separate consent flows. The landing page marks Microsoft sign-in as **Coming soon**.
 
 Create the first organisation and owner invitation after initialising D1:
 
@@ -118,11 +110,11 @@ npm run bootstrap -- production --email owner@company.com --name "Company"
 
 This creates a local organisation and a seven-day private invitation. It prints the link and sends no email. Each invocation creates a new organisation; use the team UI for invitations to an existing organisation.
 
-The recipient opens the private link and chooses **Sign in to DSH**. First enrolment requires the unexpired single-use invitation and the same verified email. Treat the invitation link as an access credential. Later logins are bound to the exact Auth0 issuer and subject, with no automatic account linking. An existing session in the configured Auth0 tenant may permit sign-in without another credential prompt.
+The recipient opens the private link and chooses **Continue with Google**. First enrolment requires the unexpired single-use invitation and the same verified Google email. Treat the invitation link as an access credential. Later logins use the exact Google issuer and subject.
 
-The app issues an opaque eight-hour local session. Sign out invalidates that DSH session and closes workspace streams; it leaves the Auth0 browser session in place. A subsequent sign-in may therefore complete without another credential prompt. Removing a member immediately revokes their local access and stops their workspace. There are no enterprise deprovisioning webhooks: disabling an upstream account alone does not instantly revoke an already-issued DSH session. Use local member removal for immediate revocation.
+The app issues an opaque eight-hour local session. Sign out invalidates that DSH session and closes workspace streams; it does not sign the user out of Google. Removing a member immediately revokes their local access and stops their workspace. Disabling a Google account alone does not instantly revoke an already-issued DSH session. Use local member removal for immediate revocation.
 
-Implementation references: [Auth0 regular web application flow](https://auth0.com/docs/get-started/authentication-and-authorization-flow/authorization-code-flow/add-login-auth-code-flow), [ID token validation](https://auth0.com/docs/secure/tokens/id-tokens/validate-id-tokens), and [application settings](https://auth0.com/docs/get-started/applications/application-settings).
+Implementation references: [Google OAuth web-server flow](https://developers.google.com/identity/protocols/oauth2/web-server) and [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect).
 
 ## Optional Google Workspace connector
 
@@ -179,9 +171,9 @@ The hosted package now includes a browser client. `npm run build` must emit its 
 
 Local verification is recorded in `docs/VALIDATION.md`. Complete these with two invited users in different organisations before customer release:
 
-The live invitation-only private beta currently has one verified owner path: Auth0 enrolment, native workspace launch, a hosted DeepSeek task through OpenRouter, saved Word-file restoration and account download. Stop/destroy/restart also restored the conversation and existing document, which the restarted runtime reopened and converted to a verified one-page PDF. Google Workspace and Microsoft 365 connectors remain disabled. Treat this as operator-beta evidence; it does not replace the multi-user, isolation, remaining lifecycle and optional-connector checks below.
+Earlier hosted acceptance verified native workspace launch, a hosted DeepSeek task through OpenRouter, saved Word-file restoration and account download. Stop, destroy and restart also restored the conversation and existing document, which the restarted runtime reopened and converted to a verified one-page PDF. Verify direct Google sign-in separately from the workspace and connector checks.
 
-1. Real DSH/Auth0 login and local logout, repeat sign-in behaviour, verified-email enforcement, invite email mismatch, expired/replayed invitation and local member removal. Verify that a different Auth0 subject or a token for another client cannot take over an existing account. No public signup gains workspace access.
+1. Real Google login and local logout, repeat sign-in behaviour, verified-email enforcement, invite email mismatch, expired/replayed invitation and local member removal. Verify that a different Google subject or a token for another client cannot take over an existing account. Confirm an explicitly migrated user resumes the same workspace. No public signup gains workspace access.
 2. For each enabled office connector, exercise real consent, mail/calendar/file search, source links, download, refresh after expiry, partial consent, user-revoked consent and reconnect to a different office account. No write/send scope may appear.
 3. Request an Office deliverable using an uploaded or connected source. Reopen the DOCX/XLSX/PPTX/PDF, inspect layout, verify a spreadsheet formula, download it and confirm source files were unchanged.
 4. Stop/restart and destroy/recreate a Container. Confirm complete ordered history and generated files restore. An interrupted task must be shown as interrupted rather than automatically restarted or billed again.
@@ -201,9 +193,9 @@ The pinned Harness retry mechanism now recognises `STREAM_CLOSED`, with at most 
 
 After building, run `npm run test:session-recovery` for the real-harness fault fixture (ports 8080 and 8799 must be free). It exercises a completed file side effect followed by a truncated stream, automatic recovery, user steering after a truncated stream or HTTP 429, prevention of a stale tool call and explicit cancellation. The fixture uses synthetic inputs and requires no provider credentials. Estate brochure layout and font checks run through `npm run test:estate-runtime`.
 
-Brochure requests use the Estate Agents plugin and its `estate-brochure` skill in `packages/estate-agents/skills`, including common misspellings such as ‘brocheur’. The Create a brochure starter opens Properties. Chat checks the agency's plugin setup, lets the user select the property and uses the existing campaign job pipeline with confirmed facts and an approved, versioned brand. There is no generic local brochure fallback. Missing setup links to Properties or Agency brand; brand activation and campaign approval remain human actions. Rendered output must be inspected; a clean preview in LibreOffice does not prove identical layout in every version of Word.
+Brochure requests use the Estate Agents plugin and its `estate-brochure` skill in `packages/estate-agents/skills`, including common misspellings such as ‘brocheur’. The Create a brochure starter opens Properties. Staff start a draft from the open property page using the confirmed facts and approved brand. CRM property brochures use the saved order of flagged photos, with optional room captions. Staff activate brands and approve campaigns in the UI.
 
-The Estate Agents package registers five native tools: `estate_brochure_context`, `estate_brochure_property`, `estate_brochure_generate`, `estate_brochure_status` and `estate_brochure_campaign`. They call an allowlisted `office.internal/estate-agents` bridge, which derives identity from the current workspace, rechecks active agency membership, and delegates to the existing Estate API. Generation uses the current property revision and a stable idempotency key; it carries no private conversation content into the shared campaign. The bridge cannot enable the plugin, activate branding or approve campaigns.
+The Estate Agents package registers four read-only native tools for Marketing Studio. `estate_brochure_context`, `estate_brochure_property`, `estate_brochure_status` and `estate_brochure_campaign` call an allowlisted `office.internal/estate-agents` bridge. The bridge derives identity from the current workspace and rechecks active agency membership before delegating to the Estate API.
 
 The hosted deliverables client wraps the pinned native plugin's dictionary registration. Preview, download, changed-file review and file actions remain native. The hosted copy directs users to previews and Files instead of explaining the absence of a desktop. Like the scheduling wrapper, native `ui-deliverables` activation is disabled to prevent duplicate registration, and the build includes its browser factory. Requalify both wrappers when upgrading Harness.
 

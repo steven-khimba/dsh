@@ -1,63 +1,52 @@
-/* Provider-inspired light themes. DSH keeps its native appearance unchanged. */
-html[data-office-theme="google"] body {
-  --office-accent: #1967d2;
-  --office-accent-hover: #174ea6;
-  --office-tint: #e8f0fe;
-  --office-sidebar: #f6f8fc;
-  --office-text: #202124;
-  --office-muted: #5f6368;
-  --dsh-font-family-text: Arial, sans-serif;
-  --dsw-radius-sm: 12px;
-  --dsw-radius-md: 16px;
-  --dsw-radius-lg: 24px;
-}
-html[data-office-theme="microsoft"] body {
-  --office-accent: #0067b8;
-  --office-accent-hover: #005a9e;
-  --office-tint: #e5f1fb;
-  --office-sidebar: #f5f5f5;
-  --office-text: #242424;
-  --office-muted: #616161;
-  --dsh-font-family-text: "Segoe UI", Arial, sans-serif;
-  --dsw-radius-sm: 4px;
-  --dsw-radius-md: 6px;
-  --dsw-radius-lg: 8px;
-  --dsw-radius-panel: 12px;
-}
-html:is([data-office-theme="google"], [data-office-theme="microsoft"]) body {
-  color-scheme: light;
-  color: var(--office-text);
-  background: #fff;
-  --dsw-alias-bg-base: #fff;
-  --dsw-alias-bg-layer-1: #fff;
-  --dsw-alias-bg-layer-2: #fff;
-  --dsw-alias-bg-layer-3: #fff;
-  --dsw-alias-bg-overlay: #f1f3f4;
+/* Warm editorial workspace theme. Product copy and conversations remain sans serif. */
+html[data-office-theme] body,
+html[data-office-theme] body[data-ds-dark-theme] {
+  --office-accent: #224d42;
+  --office-accent-hover: #183c32;
+  --office-tint: #e3eadc;
+  --office-sidebar: #f7f5ef;
+  --office-text: #202722;
+  --office-muted: #667069;
+  --dsh-font-family-text: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --dsw-radius-xs: 5px;
+  --dsw-radius-sm: 7px;
+  --dsw-radius-md: 7px;
+  --dsw-radius-lg: 10px;
+  --dsw-radius-xl: 10px;
+  --dsw-radius-panel: 10px;
+  --dsw-focus-ring-color: #4d756a;
+  --dsw-elevation-panel: 0 8px 28px #26382f17, 0 0 0 .5px #786f5c2b;
+  --dsw-alias-bg-base: #f7f6f2;
+  --dsw-alias-bg-layer-1: #fbfaf6;
+  --dsw-alias-bg-layer-2: #f7f5ef;
+  --dsw-alias-bg-layer-3: #f0eee7;
+  --dsw-alias-bg-overlay: #efede6;
   --dsw-alias-bg-module-platform: var(--office-sidebar);
   --dsw-alias-bg-multi-select: var(--office-tint);
-  --dsw-alias-bg-document-preview: #eef0f3;
-  --dsw-alias-bg-skeleton: #0000000a;
-  --dsw-alias-bg-mask-drop: #ffffffb3;
-  --dsw-alias-markdown-inline-code: #f1f3f4;
-  --dsw-alias-markdown-code-block: #f6f8fa;
-  --dsw-alias-markdown-code-block-banner: #eef1f5;
-  --dsw-alias-markdown-code-segment-selected: #fff;
-  --dsw-alias-markdown-code-segment-unselected: #eef1f5;
-  --dsw-alias-markdown-citation: #e8eef5;
-  --dsw-alias-markdown-placeholder: #f1f3f4;
-  --dsw-alias-markdown-tag: #eef1f5;
-  --dsw-alias-border-l1: #e8eaed;
-  --dsw-alias-border-l2: #dadce0;
-  --dsw-alias-border-l2-darkmode-thin: #dadce0;
-  --dsw-alias-border-l3: #dadce0;
-  --dsw-alias-border-l4: #bdc1c6;
+  --dsw-alias-bg-document-preview: #eeece5;
+  --dsw-alias-bg-skeleton: #25382f0a;
+  --dsw-alias-bg-mask-drop: #f7f6f2c7;
+  --dsw-alias-bg-mask-1: #223d3340;
+  --dsw-alias-markdown-inline-code: #ece9e0;
+  --dsw-alias-markdown-code-block: #f1efe8;
+  --dsw-alias-markdown-code-block-banner: #e7e4da;
+  --dsw-alias-markdown-code-segment-selected: #fbfaf6;
+  --dsw-alias-markdown-code-segment-unselected: #e7e4da;
+  --dsw-alias-markdown-citation: #dfe8d9;
+  --dsw-alias-markdown-placeholder: #ece9e0;
+  --dsw-alias-markdown-tag: #e3eadc;
+  --dsw-alias-border-l1: #e8e4da;
+  --dsw-alias-border-l2: #ded9cd;
+  --dsw-alias-border-l2-darkmode-thin: #ded9cd;
+  --dsw-alias-border-l3: #d5d0c4;
+  --dsw-alias-border-l4: #aaa69c;
   --dsw-alias-label-primary: var(--office-text);
   --dsw-alias-label-primary-dimmed: var(--office-text);
   --dsw-alias-label-primary-bluish: var(--office-accent);
   --dsw-alias-label-secondary: var(--office-muted);
-  --dsw-alias-label-tertiary: #70757a;
-  --dsw-alias-label-caption: #70757a;
-  --dsw-alias-label-dimmed: #bdc1c6;
+  --dsw-alias-label-tertiary: #7c847e;
+  --dsw-alias-label-caption: #7c847e;
+  --dsw-alias-label-dimmed: #a7aaa4;
   --dsw-alias-label-document-preview: var(--office-muted);
   --dsw-alias-label-primary-foreground: #fff;
   --dsw-alias-label-primary-inverted: #fff;
@@ -69,30 +58,104 @@ html:is([data-office-theme="google"], [data-office-theme="microsoft"]) body {
   --dsw-alias-brand-primary-new-colorprimary-new-color: var(--office-accent);
   --dsw-alias-button-primary-fill: var(--office-accent);
   --dsw-alias-button-primary-hover: var(--office-accent-hover);
-  --dsw-alias-button-primary-dimmed: #e8eaed;
+  --dsw-alias-button-primary-dimmed: #d9ddd8;
   --dsw-alias-button-contrast-fill: var(--office-muted);
-  --dsw-alias-button-elevated-fill: #fff;
-  --dsw-alias-button-floating-fill: #fff;
+  --dsw-alias-button-elevated-fill: #fbfaf6;
+  --dsw-alias-button-floating-fill: #fbfaf6;
   --dsw-alias-button-floating-hover: var(--office-tint);
+  --dsw-alias-button-ghost-active-border: #9daf9f;
   --dsw-alias-button-ghost-active-fill: var(--office-tint);
-  --dsw-alias-button-ghost-active-hover: var(--office-tint);
+  --dsw-alias-button-ghost-active-hover: #d9e3d1;
   --dsw-alias-button-info-fill: var(--office-accent);
   --dsw-alias-button-info-hover: var(--office-accent-hover);
   --dsw-alias-link: var(--office-accent);
-  --dsw-alias-interactive-bg-hover: #00000008;
-  --dsw-alias-interactive-bg-hover-solid: #f1f3f4;
+  --dsw-alias-interactive-bg-hover: #224d420a;
+  --dsw-alias-interactive-bg-hover-danger: #a53b2c14;
+  --dsw-alias-interactive-bg-hover-solid: #eeece5;
   --dsw-alias-interactive-bg-hover-accent: var(--office-tint);
   --dsw-alias-interactive-bg-active: var(--office-tint);
   --dsw-alias-state-business-primary: var(--office-accent);
   --dsw-alias-state-business-tertiary: var(--office-tint);
+  --dsw-alias-state-done-primary: #6d4c8d;
+  --dsw-alias-state-error-primary: #a53b2c;
+  --dsw-alias-state-error-secondary: #c34b39;
+  --dsw-alias-state-idle-primary: #7c847e;
+  --dsw-alias-state-success-primary: #28633c;
+  --dsw-alias-state-success-secondary: #3d8557;
+  --dsw-alias-state-success-tertiary: #e8f3ea;
+  --dsw-alias-state-warn-label: #805415;
+  --dsw-alias-state-warn-primary: #a56815;
+  --dsw-alias-state-warn-secondary: #bd7d24;
+  --dsw-alias-state-warn-tertiary: #fff3d7;
+  --dsw-alias-scrollbar-bg-l1: #d5d0c4;
+  --dsw-alias-scrollbar-bg-l2: #aaa69c;
+  --dsw-alias-scrollbar-hover-l1: #aaa69c;
+  --dsw-alias-scrollbar-hover-l2: #7c847e;
+  --dsw-alias-toast-bg: #223d33;
+  --dsw-alias-toast-label: #fff;
+  --dsw-alias-tooltip-bg: #223d33;
+  --dsw-alias-tooltip-key-bg: #ffffff24;
   --dsw-specific-sidebar-fill: var(--office-sidebar);
   --dsw-specific-sidebar-nav-item-active: var(--office-tint);
   --dsw-specific-sidebar-nav-item-active-accent: var(--office-tint);
   --dsw-specific-bubble: var(--office-tint);
-  --dsw-specific-bubble-highlight: #d2e3fc;
-  --dsw-specific-input-major: #fff;
-  --dsw-specific-menu: #fff;
-  --dsw-menu-surface-fill: #fff;
+  --dsw-specific-bubble-highlight: #d3dfca;
+  --dsw-specific-input-major: #fbfaf6;
+  --dsw-specific-login-input: #fbfaf6;
+  --dsw-specific-menu: #fbfaf6;
+  --dsw-specific-selector: var(--office-tint);
+  --dsw-specific-tip: #eeece5;
+  --dsw-menu-surface-fill: #fbfaf6;
+  color-scheme: light;
+  color: var(--office-text);
+  background: #f7f6f2;
+}
+
+body .dsh-office-wordmark {
+  color: #223d33;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -.025em;
+}
+
+body .dsh-office-mark {
+  border-radius: 5px;
+  background: #224d42;
+}
+
+body .dsh-office-hero-title {
+  color: #223d33;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(28px, 4vw, 42px);
+  font-weight: 600;
+  letter-spacing: -.035em;
+}
+
+body .dsh-office-starter {
+  border-color: #d5d0c4;
+  border-radius: 7px;
+  background: #fbfaf6;
+  color: #4f5b54;
+}
+
+body .dsh-office-starter:hover {
+  border-color: #9daf9f;
+  background: #e3eadc;
+  color: #224d42;
+}
+
+body section[aria-label="Scheduled tasks"] h1 {
+  color: #223d33;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(28px, 3vw, 38px);
+  font-weight: 600;
+  letter-spacing: -.035em;
+  line-height: 1.15;
+}
+
+@media (max-width: 620px) {
+  body .dsh-office-hero-title { font-size: 21px; }
 }
 
 /* Detailed per-response usage is available when the office Advanced panel is open. */

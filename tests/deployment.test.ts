@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { parseRemoteSecretNames, requiredSecretNames, validateSecrets, workerRoutes } from '../scripts/config.mjs';
 import type { DeploymentSettings } from '../scripts/config.mjs';
 import { parseKeys } from '../apps/gateway/src/security.js';
@@ -6,24 +7,31 @@ import { parseKeys } from '../apps/gateway/src/security.js';
 const keyRing = JSON.stringify({ v1: Buffer.alloc(32, 7).toString('base64url') });
 const allNames = new Set([
   'TOKEN_ENCRYPTION_KEYS',
-  'AUTH0_CLIENT_SECRET',
+  'GOOGLE_LOGIN_CLIENT_SECRET',
   'GOOGLE_CLIENT_SECRET',
   'MICROSOFT_CLIENT_SECRET',
   'DEEPSEEK_API_KEY',
   'OPENROUTER_API_KEY'
 ]);
-type SecretSettings = Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleClientId' | 'microsoftClientId'>;
-const settings = (overrides: Partial<SecretSettings> = {}): SecretSettings => ({ setupOnly: false, modelProvider: 'deepseek', googleClientId: '', microsoftClientId: '', ...overrides });
+type SecretSettings = Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId'>;
+const settings = (overrides: Partial<SecretSettings> = {}): SecretSettings => ({
+  setupOnly: false,
+  modelProvider: 'deepseek',
+  googleLoginClientId: 'google-login-client',
+  googleClientId: '',
+  microsoftClientId: '',
+  ...overrides,
+});
 
 describe('deployment secret recovery', () => {
   it('accepts a partial local update only after all other required names are verified remotely', () => {
-    const supplied = validateSecrets({ AUTH0_CLIENT_SECRET: 'replacement' }, settings(), true, allNames);
-    expect(supplied).toEqual({ AUTH0_CLIENT_SECRET: 'replacement' });
+    const supplied = validateSecrets({ GOOGLE_LOGIN_CLIENT_SECRET: 'replacement' }, settings(), true, allNames);
+    expect(supplied).toEqual({ GOOGLE_LOGIN_CLIENT_SECRET: 'replacement' });
   });
 
   it('fails closed when a required remote secret name cannot be verified', () => {
     const incomplete = new Set([...allNames].filter(name => name !== 'DEEPSEEK_API_KEY'));
-    expect(() => validateSecrets({ AUTH0_CLIENT_SECRET: 'replacement' }, settings(), true, incomplete))
+    expect(() => validateSecrets({ GOOGLE_LOGIN_CLIENT_SECRET: 'replacement' }, settings(), true, incomplete))
       .toThrow('Missing secret values: DEEPSEEK_API_KEY');
     expect(() => parseRemoteSecretNames('authentication failed')).toThrow('unreadable response');
     expect(() => parseRemoteSecretNames('[{"name":"TOKEN_ENCRYPTION_KEYS","type":"plain_text"}]'))
@@ -57,15 +65,24 @@ describe('deployment secret recovery', () => {
 
   it('requires only the selected model provider secret', () => {
     const openrouter = settings({ modelProvider: 'openrouter' });
-    expect(requiredSecretNames(openrouter)).toEqual(['TOKEN_ENCRYPTION_KEYS', 'AUTH0_CLIENT_SECRET', 'OPENROUTER_API_KEY']);
-    const remote = new Set(['TOKEN_ENCRYPTION_KEYS', 'AUTH0_CLIENT_SECRET', 'DEEPSEEK_API_KEY']);
+    expect(requiredSecretNames(openrouter)).toEqual(['TOKEN_ENCRYPTION_KEYS', 'GOOGLE_LOGIN_CLIENT_SECRET', 'OPENROUTER_API_KEY']);
+    const remote = new Set(['TOKEN_ENCRYPTION_KEYS', 'GOOGLE_LOGIN_CLIENT_SECRET', 'DEEPSEEK_API_KEY']);
     expect(() => validateSecrets({}, openrouter, true, remote)).toThrow('Missing secret values: OPENROUTER_API_KEY');
     expect(validateSecrets({ OPENROUTER_API_KEY: 'openrouter-key' }, openrouter, true, remote))
       .toEqual({ OPENROUTER_API_KEY: 'openrouter-key' });
   });
 
+  it('requires production Google login credentials for every active deployment', () => {
+    expect(requiredSecretNames(settings())).toEqual(['TOKEN_ENCRYPTION_KEYS', 'GOOGLE_LOGIN_CLIENT_SECRET', 'DEEPSEEK_API_KEY']);
+    expect(() => requiredSecretNames(settings({ googleLoginClientId: '' })))
+      .toThrow('Configure Google sign-in before activation');
+    expect(() => validateSecrets({}, settings(), true, new Set(['TOKEN_ENCRYPTION_KEYS', 'DEEPSEEK_API_KEY'])))
+      .toThrow('Missing secret values: GOOGLE_LOGIN_CLIENT_SECRET');
+    expect(requiredSecretNames(settings({ setupOnly: true, googleLoginClientId: '' }))).toEqual(['TOKEN_ENCRYPTION_KEYS']);
+  });
+
   it('keeps office connectors optional but requires a matching secret for each configured client', () => {
-    const openrouterNames = new Set(['TOKEN_ENCRYPTION_KEYS', 'AUTH0_CLIENT_SECRET', 'OPENROUTER_API_KEY']);
+    const openrouterNames = new Set(['TOKEN_ENCRYPTION_KEYS', 'GOOGLE_LOGIN_CLIENT_SECRET', 'OPENROUTER_API_KEY']);
     expect(validateSecrets({}, settings({ modelProvider: 'openrouter' }), true, openrouterNames)).toEqual({});
     const google = settings({ modelProvider: 'openrouter', googleClientId: 'google-client' });
     expect(() => validateSecrets({}, google, true, openrouterNames)).toThrow('Missing secret values: GOOGLE_CLIENT_SECRET');
@@ -99,5 +116,31 @@ describe('deployment workspace routing', () => {
       expect(workerRoutes('dsh.khimba.ai', { ...settings, setupOnly: false, workspaceRoutingEnabled }))
         .toEqual([{ pattern: 'dsh.khimba.ai', custom_domain: true }, workspaceDomain, wildcard]);
     }
+  });
+
+  it('keeps the old account host attached for redirects', () => {
+    expect(workerRoutes('reagent.khimba.ai', { ...settings, setupOnly: false, workspaceRoutingEnabled: true, legacyAppOrigin: 'https://dsh.khimba.ai' }))
+      .toEqual([{ pattern: 'reagent.khimba.ai', custom_domain: true }, { pattern: 'dsh.khimba.ai', custom_domain: true }, workspaceDomain, wildcard]);
+  });
+});
+
+describe('deployment identity configuration', () => {
+  it('exposes Google login separately from the optional office connectors and contains no Auth0 configuration', () => {
+    const wranglerSource = readFileSync('wrangler.jsonc', 'utf8');
+    const exampleSource = readFileSync('deployment.example.json', 'utf8');
+    const wrangler = JSON.parse(wranglerSource) as { vars: Record<string, unknown> };
+    const example = JSON.parse(exampleSource) as Record<string, unknown>;
+
+    expect(wrangler.vars).toMatchObject({
+      GOOGLE_LOGIN_CLIENT_ID: '',
+      GOOGLE_CLIENT_ID: '',
+      MICROSOFT_CLIENT_ID: '',
+    });
+    expect(example).toMatchObject({
+      googleLoginClientId: '',
+      googleClientId: '',
+      microsoftClientId: '',
+    });
+    expect(`${wranglerSource}\n${exampleSource}`).not.toMatch(/auth0/i);
   });
 });

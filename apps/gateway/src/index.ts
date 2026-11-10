@@ -18,6 +18,7 @@ export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
 
 const app = new Hono<AppBindings>();
+const estateWelcomeImage = '/images/estate-welcome.webp';
 app.onError((error, c) => {
   const incompleteSave = error.message === WORKSPACE_SAVE_INCOMPLETE;
   const status = incompleteSave ? 503 : error instanceof HTTPException ? error.status : error instanceof z.ZodError ? 400 : 500;
@@ -29,6 +30,13 @@ app.onError((error, c) => {
 app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
   if (c.env.ENVIRONMENT !== 'local' && url.protocol !== 'https:') return c.redirect(`https://${url.host}${url.pathname}${url.search}`, 308);
+  if (url.origin === c.env.LEGACY_APP_ORIGIN && ['GET', 'HEAD'].includes(c.req.method)) {
+    const target = new URL(c.env.APP_ORIGIN);
+    target.pathname = url.pathname;
+    target.search = url.search;
+    c.header('Cache-Control', 'no-store');
+    return c.redirect(target.toString(), 302);
+  }
   const workspace = /^w-([a-f0-9]{32})\./.exec(url.hostname);
   if (workspace && url.hostname === `w-${workspace[1]}.${c.env.WORKSPACE_DOMAIN}`) return c.env.SETUP_ONLY === 'true' ? c.json({ error: 'Workspace setup is in progress' }, 503) : workspaceRequest(c.req.raw, c.env, workspace[1]!);
   if (url.origin !== c.env.APP_ORIGIN) return c.json({ error: 'Unknown host' }, 404);
@@ -37,7 +45,8 @@ app.use('*', async (c, next) => {
   }
   await next();
   c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
-  c.header('Cache-Control', 'no-store');
+  const publicIllustration = url.pathname === estateWelcomeImage && [200, 304].includes(c.res.status);
+  c.header('Cache-Control', publicIllustration ? 'public, max-age=86400' : 'no-store');
   const ancestor = c.get('officePanelAncestor') ?? "'none'";
   c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
@@ -54,11 +63,13 @@ app.route('/connections', connections);
 app.get('/api/me', async c => {
   const p = await readPrincipal(c.env, getCookie(c, sessionCookie(c.env)));
   const accountURL = c.env.WORKSPACE_ROUTING === 'shared' ? `${c.env.APP_ORIGIN}/account` : c.env.APP_ORIGIN;
-  if (!p) return c.json({ authenticated: false, loginConfigured: loginConfigured(c.env), environment: c.env.ENVIRONMENT, accountURL });
+  const loginProviders = { google: loginConfigured(c.env), microsoft: false };
+  const login = { loginConfigured: loginProviders.google, loginProviders };
+  if (!p) return c.json({ authenticated: false, environment: c.env.ENVIRONMENT, accountURL, ...login });
   const organisations = await c.env.DB.prepare(`SELECT o.id,o.name,m.role FROM memberships m JOIN organisations o ON o.id=m.organisation_id WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`).bind(p.userId).all();
   return c.json({ authenticated: true, user: { email: p.email, name: p.name }, organisationId: p.organisationId, organisations: organisations.results,
     providers: { google: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET), microsoft: Boolean(c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET) },
-    modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId), accountURL });
+    modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId), accountURL, ...login });
 });
 app.get('/office-panel', async c => {
   const p = await readPrincipal(c.env, getCookie(c, sessionCookie(c.env)));
@@ -214,6 +225,7 @@ function workspaceOrigin(env: Env, id: string): string {
 const sharedAccountPaths = [
   '/health', '/auth', '/connections', '/office-panel', '/account',
   '/app.js', '/app.css', '/account-themes.css', '/estate-agents.js', '/estate-agents.css',
+  estateWelcomeImage, '/mobile-login', '/mobile-login.html', '/mobile-login.js',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents', '/api/workspace',
   '/api/files', '/api/conversations', '/api/members', '/api/invitations',
 ];

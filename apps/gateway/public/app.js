@@ -15,12 +15,18 @@ const panelWorkspace = inOfficePanel ? new URL(location.href).searchParams.get('
 if (inOfficePanel) document.documentElement.dataset.officePanel = '';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const size = n => n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`;
-const themeNames = { google: 'Google', microsoft: 'Microsoft', dsh: 'DSH' };
 const routes = ['work', 'files', 'scheduled', 'connections', 'settings', 'properties', 'agency-brand'];
 const requestedRoute = () => routes.includes(location.hash.slice(1)) ? location.hash.slice(1) : undefined;
 const route = () => requestedRoute() ?? 'work';
 const accountPath = () => `/account${requestedRoute() ? location.hash : ''}`;
 const invitation = new URL(location.href).searchParams.get('invite');
+const signInMessages = new Map([
+  ['expired', 'Your Google sign-in attempt expired. Try again below. If you were invited, reopen your invitation link.'],
+  ['cancelled', 'Google sign-in was cancelled. Try again below.'],
+  ['invitation', 'Use the Google account you joined with, or reopen the invitation sent to your email address.'],
+  ['retry', 'Google sign-in could not be completed. Try again in this browser.'],
+]);
+const signInMessage = signInMessages.get(new URL(location.href).searchParams.get('signIn'));
 if (invitation) history.replaceState(null, '', accountPath());
 const currentOrg = () => me.organisations.find(o => o.id === me.organisationId);
 const isAdmin = () => ['owner', 'admin'].includes(currentOrg()?.role);
@@ -29,8 +35,16 @@ const fileType = filename => (filename.split('.').pop() ?? '').toLowerCase();
 const generatedFile = file => file.kind === 'generated' && !['py','js','mjs','cjs','ts','tsx','jsx','json','yaml','yml','toml','sh','bash'].includes(fileType(file.filename));
 const fileIcon = filename => ({ docx:'W', xlsx:'X', pptx:'P', pdf:'PDF', txt:'TXT', csv:'CSV', png:'IMG', jpg:'IMG', jpeg:'IMG' }[fileType(filename)] ?? 'FILE');
 
+function loginHref() {
+  const login = new URL('/auth/login', location.origin);
+  login.searchParams.set('provider', 'google');
+  const destination = requestedRoute();
+  if (invitation) login.searchParams.set('invite', invitation);
+  if (destination) login.searchParams.set('returnTo', destination);
+  return login.pathname + login.search;
+}
+
 function applyTheme() { const theme = me?.theme?.effective; if (['google','microsoft','dsh'].includes(theme)) document.documentElement.dataset.officeTheme = theme; else delete document.documentElement.dataset.officeTheme; }
-function renderThemePicker() { const preference = me.theme?.preference ?? 'auto'; const automatic = themeNames[me.theme?.default] ?? 'DSH'; return `<div class="setting-row"><div><label for="theme">Appearance</label><p>Choose the look used here and in your workspace.</p></div><select id="theme"><option value="auto" ${preference === 'auto' ? 'selected' : ''}>Automatic (${automatic})</option><option value="google" ${preference === 'google' ? 'selected' : ''}>Google</option><option value="microsoft" ${preference === 'microsoft' ? 'selected' : ''}>Microsoft</option><option value="dsh" ${preference === 'dsh' ? 'selected' : ''}>DSH</option></select></div>`; }
 function message(text, error = false) { clearTimeout(noticeTimer); notice.textContent = text; notice.hidden = false; notice.className = error ? 'error' : ''; noticeTimer = setTimeout(() => { notice.hidden = true; }, error ? 15000 : 6000); }
 function navigate(url) {
   if (inOfficePanel) window.top.location.href = new URL(url, location.origin).href;
@@ -42,7 +56,7 @@ function notifyWorkspace(type, value) {
 }
 async function api(path, { organisationId = me?.organisationId, ...options } = {}) {
   const pathname = path.split('?')[0];
-  const scoped = pathname === '/connections' || pathname.startsWith('/connections/')
+  const scoped = pathname === '/auth/mobile-link' || pathname === '/connections' || pathname.startsWith('/connections/')
     || (pathname.startsWith('/api/') && !['/api/me', '/api/organisation', '/api/preferences/theme'].includes(pathname));
   const headers = new Headers(options.headers);
   if (scoped && organisationId) headers.set('x-office-organisation', organisationId);
@@ -100,11 +114,13 @@ function scheduledPage() { return `<header class="page-heading"><div><p class="e
 function providerCard(provider,title,description) { const conn = connections.find(c => c.provider === provider); const active = conn?.status === 'connected'; const problem = conn?.status === 'needs_auth'; const configured = me.providers[provider]; const ownerHelp = isAdmin() ? 'An OAuth application and callback credentials must be configured by the deployment administrator.' : 'Your administrator has not enabled this connection yet.'; return `<article class="connection"><div class="connection-head"><div><h2>${title}</h2><p>${description}</p></div><span class="status ${active ? 'connected' : problem ? 'problem' : ''}">${active ? 'Connected' : problem ? 'Reconnect needed' : configured ? 'Available' : 'Not available'}</span></div>${active || problem ? `<p class="connection-account">${esc(conn.email)}</p>` : ''}<p class="scope">Read-only access. DSH cannot send mail or change connected files and calendars.</p><div class="actions">${configured ? `<button class="secondary" data-connect="${provider}">${active ? 'Manage access' : problem ? 'Reconnect' : 'Connect'}</button>` : '<a class="button secondary" href="#settings">Setup guidance</a>'}${active || problem ? `<button class="text-button" data-disconnect="${provider}">Disconnect</button>` : ''}</div>${configured ? '' : `<p class="availability-note">${ownerHelp}</p>`}</article>`; }
 function connectionsPage() { return `<header class="page-heading"><div><p class="eyebrow">CONNECTIONS</p><h1>Bring your sources together</h1><p>Choose which email, calendar and file sources DSH can read.</p></div></header><div class="connection-grid">${providerCard('google','Google Workspace','Gmail, Calendar, Drive, Docs, Sheets and Slides.')}${providerCard('microsoft','Microsoft 365','Outlook, Calendar, OneDrive and SharePoint.')}</div><section class="panel continue-card"><div><h2>Keep working without a connection</h2><p>Upload a file or use current web research at any time.</p></div><div class="actions"><a class="button secondary" href="#files">Upload a file</a><button data-starter="Research a topic using current web sources and give me a concise, cited briefing. Ask what I need to decide." ${me.modelConfigured ? '' : 'disabled'}>Start web research</button></div></section>`; }
 function connectorSetupGuide() { const origin = esc(location.origin); return `<section class="panel connector-setup"><div class="panel-heading"><div><h2>Connector setup</h2><p>Deployment administrators can use the steps below to enable either provider. Client secrets stay in deployment secrets and are never entered or displayed in this UI.</p></div></div><details><summary>Set up Google Workspace</summary><ol><li>Create a Google OAuth <strong>Web application</strong>, enable Gmail, Calendar, Drive, Docs, Sheets and Slides APIs, and configure the consent screen and beta users.</li><li>Add this exact authorised redirect URI: <code>${origin}/connections/google/callback</code></li><li>Set <code>googleClientId</code> in <code>deployment.production.json</code> and store the secret as <code>GOOGLE_CLIENT_SECRET</code> in the deployment secrets file or Cloudflare Worker secret.</li></ol></details><details><summary>Set up Microsoft 365</summary><ol><li>Register a confidential web application using delegated permissions. Use an organisations-only or specific-tenant authority.</li><li>Add this exact redirect URI: <code>${origin}/connections/microsoft/callback</code></li><li>Set <code>microsoftClientId</code> and <code>microsoftTenant</code> in <code>deployment.production.json</code>, and store the secret as <code>MICROSOFT_CLIENT_SECRET</code> in the deployment secrets file or Cloudflare Worker secret.</li></ol></details><p class="setup-finish">Redeploy after saving the provider settings, then return to <a href="#connections">Connections</a> to connect an account.</p></section>`; }
-function settingsPage() { const org = currentOrg(); const histories = workspace?.conversations ?? []; const switcher = me.organisations.length > 1 ? `<section class="panel"><h2>Organisation</h2>${organisationSelector()}</section>` : ''; const history = histories.length ? `<section class="panel"><div class="panel-heading"><div><h2>Conversation history</h2><p>Delete an individual saved conversation.</p></div></div><ul class="member-list">${histories.map(s => `<li><span><strong>${esc(s.title ?? 'Untitled task')}</strong><small>${date(s.header.createdAt)}</small></span><button class="text-button danger-link" data-delete-conversation="${esc(s.header.id)}">Delete</button></li>`).join('')}</ul></section>` : ''; return `<header class="page-heading"><div><p class="eyebrow">SETTINGS</p><h1>Account and workspace settings</h1><p>Manage appearance, your organisation and saved data.</p></div></header>${switcher}<section class="panel settings-panel"><h2>Appearance</h2>${renderThemePicker()}</section><details class="panel supporting"><summary>Workspace troubleshooting</summary><p>Restart if your workspace is not reconnecting or has not picked up an update. Saved files and conversations stay available.</p><button class="secondary" id="restart-workspace">Restart workspace</button></details>${isAdmin() ? `<section class="panel"><div class="panel-heading"><div><h2>Your team</h2><p>Invite a colleague with a private link. Each person gets their own workspace.</p></div></div><form id="invite" class="member-form"><div><label for="invite-email">Email address</label><input type="email" id="invite-email" autocomplete="email" required placeholder="colleague@company.com"></div><div><label for="invite-role">Role</label><select id="invite-role"><option value="member">Member</option>${org.role === 'owner' ? '<option value="admin">Administrator</option>' : ''}</select></div><button class="secondary">Create invitation</button></form><div id="invite-result"></div><div id="members"></div></section>${connectorSetupGuide()}` : ''}${history}<section class="panel danger-zone"><div><h2>Delete saved work</h2><p>Permanently remove files and conversation history from this organisation’s workspace. Your account and connections remain.</p></div><button id="delete-workspace" class="danger">Delete workspace data</button></section>`; }
+function settingsPage() { const org = currentOrg(); const histories = workspace?.conversations ?? []; const switcher = me.organisations.length > 1 ? `<section class="panel"><h2>Organisation</h2>${organisationSelector()}</section>` : ''; const history = histories.length ? `<section class="panel"><div class="panel-heading"><div><h2>Conversation history</h2><p>Delete an individual saved conversation.</p></div></div><ul class="member-list">${histories.map(s => `<li><span><strong>${esc(s.title ?? 'Untitled task')}</strong><small>${date(s.header.createdAt)}</small></span><button class="text-button danger-link" data-delete-conversation="${esc(s.header.id)}">Delete</button></li>`).join('')}</ul></section>` : ''; return `<header class="page-heading"><div><p class="eyebrow">SETTINGS</p><h1>Account and workspace settings</h1><p>Manage your organisation, team and saved data.</p></div></header>${switcher}<section class="panel settings-panel"><h2>Appearance</h2><div class="setting-row appearance-summary"><div><strong>Warm editorial</strong><p>Ivory surfaces, forest-green accents and considered typography throughout your workspace.</p></div><span class="appearance-palette" aria-hidden="true"><i></i><i></i><i></i></span></div></section><section class="panel"><h2>Sign in on your phone</h2><p>Create a private, one-use link to open your account on another device without signing in again. The link is valid for up to five minutes. Your phone stays signed in until this session expires.</p><button class="secondary" id="create-mobile-link">Create mobile sign-in link</button><div id="mobile-link-result" aria-live="polite"></div></section><details class="panel supporting"><summary>Workspace troubleshooting</summary><p>Restart if your workspace is not reconnecting or has not picked up an update. Saved files and conversations stay available.</p><button class="secondary" id="restart-workspace">Restart workspace</button></details>${isAdmin() ? `<section class="panel"><div class="panel-heading"><div><h2>Your team</h2><p>Invite a colleague with a private link. Each person gets their own workspace.</p></div></div><form id="invite" class="member-form"><div><label for="invite-email">Email address</label><input type="email" id="invite-email" autocomplete="email" required placeholder="colleague@company.com"></div><div><label for="invite-role">Role</label><select id="invite-role"><option value="member">Member</option>${org.role === 'owner' ? '<option value="admin">Administrator</option>' : ''}</select></div><button class="secondary">Create invitation</button></form><div id="invite-result"></div><div id="members"></div></section>${connectorSetupGuide()}` : ''}${history}<section class="panel danger-zone"><div><h2>Delete saved work</h2><p>Permanently remove files and conversation history from this organisation’s workspace. Your account and connections remain.</p></div><button id="delete-workspace" class="danger">Delete workspace data</button></section>`; }
 
 function render() {
   const org = currentOrg();
   const page = route();
+  if (org && ['properties', 'agency-brand'].includes(page)) document.documentElement.dataset.estatePage = '';
+  else delete document.documentElement.dataset.estatePage;
   applyTheme();
   account.innerHTML = `<div class="account-identity"><span class="email">${esc(me.user.email)}</span><button class="text-button" id="logout">Sign out</button></div>`;
   renderNav();
@@ -123,7 +139,6 @@ function bind() {
   const boundApi = (path, options) => api(path, { ...options, organisationId });
   const boundPost = (path, data) => post(path, data, organisationId);
   document.querySelector('#logout').onclick = e => action(e.currentTarget, async () => { const result = await post('/auth/logout'); navigate(result.url ?? '/'); });
-  document.querySelector('#theme')?.addEventListener('change', async e => { const select = e.currentTarget; const prior = me.theme ?? {preference:'auto',effective:'dsh',default:'dsh'}; const preference = select.value; select.disabled = true; me.theme = {...prior,preference,effective:preference === 'auto' ? prior.default : preference}; applyTheme(); try { const result = await post('/api/preferences/theme',{theme:preference}); me.theme = result.theme; applyTheme(); notifyWorkspace('dsh-office:theme', me.theme.effective); message('Appearance saved and applied.'); } catch (error) { me.theme = prior; applyTheme(); select.value = prior.preference; message(error.message,true); } finally { select.disabled = false; } });
   document.querySelector('#organisation')?.addEventListener('change', async e => {
     const select = e.currentTarget;
     if (!select.value || switchingOrganisation || activeActions || dialog.open) {
@@ -154,6 +169,24 @@ function bind() {
       ? notifyWorkspace('dsh-office:new-task', button.dataset.starter)
       : openWorkspace(button, { intent: 'new', prompt: button.dataset.starter }, organisationId);
   });
+  document.querySelector('#create-mobile-link')?.addEventListener('click', e => action(e.currentTarget, async () => {
+    const target = document.querySelector('#mobile-link-result');
+    target.replaceChildren();
+    const result = await boundPost('/auth/mobile-link');
+    if (!target.isConnected || me.organisationId !== organisationId) return;
+    target.className = 'mobile-link-result';
+    target.innerHTML = `<label for="mobile-sign-in-url">Your private sign-in link</label><input id="mobile-sign-in-url" type="text" readonly autocomplete="off" spellcheck="false" value="${esc(result.url)}"><p class="small">Open this link on your phone. It signs in as ${esc(me.user.email)}, so keep it private. Expires at ${esc(new Date(result.expiresAt * 1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}))}. Creating another link replaces this one.</p><div class="actions"><button class="secondary" id="copy-mobile-link">Copy link</button>${navigator.share ? '<button class="secondary" id="share-mobile-link">Share to your phone</button>' : ''}</div>`;
+    const input = target.querySelector('input');
+    input.onclick = () => input.select();
+    target.querySelector('#copy-mobile-link').onclick = async () => {
+      try { await navigator.clipboard.writeText(input.value); message('Sign-in link copied. Open it on your phone.'); }
+      catch { input.focus(); input.select(); message('Select and copy the link above.'); }
+    };
+    target.querySelector('#share-mobile-link')?.addEventListener('click', async () => {
+      try { await navigator.share({title:'Your private DSH sign-in link',url:input.value}); }
+      catch (error) { if (error.name !== 'AbortError') message('Copy the link above to open it on your phone.', true); }
+    });
+  }));
   document.querySelector('#restart-workspace')?.addEventListener('click', e => action(e.currentTarget, async () => { if (!await confirmDialog('<h2>Restart workspace?</h2><p>Any active task will stop. Your saved files and conversations will be kept.</p>','Restart workspace')) return; await boundPost('/api/workspace/stop'); message('Opening your workspace…'); const result = await boundPost('/api/workspace/launch'); navigate(result.url); }));
   document.querySelector('#stop')?.addEventListener('click', e => action(e.currentTarget, async () => { await boundPost('/api/workspace/stop'); await load(); message('Task stopped.'); }));
   document.querySelectorAll('[data-connect]').forEach(button => { button.onclick = () => action(button, async () => { const provider = button.dataset.connect; const org = currentOrg(); const choices = [['mail','Email','Search and read messages and their contents.'],['calendar','Calendar','Read events and availability.'],['files','Files','Search, read and download documents.']]; if (provider === 'microsoft' && ['owner','admin'].includes(org.role)) choices.push(['sharepoint','SharePoint','Read sites and document libraries you can access.']); const accepted = await confirmDialog(`<h2>Connect ${provider === 'google' ? 'Google Workspace' : 'Microsoft 365'}</h2><p>Choose what DSH can read. Nothing will be sent or changed in this account.</p>${choices.map(([value,title,help]) => `<label class="choice"><input type="checkbox" name="capability" value="${value}" ${value === 'files' ? 'checked' : ''}><span><strong>${title}</strong><small>${help}</small></span></label>`).join('')}<p class="small">Existing permissions are retained when adding access. Disconnect first to remove permissions or change account.</p>`,'Continue to sign in'); if (!accepted) return; const capabilities = [...dialog.querySelectorAll('input:checked')].map(i => i.value); if (!capabilities.length) throw new Error('Choose at least one source.'); navigate((await boundPost(`/connections/${provider}/connect`,{capabilities})).url); }); });
@@ -225,11 +258,14 @@ async function load(retryOrganisationChange = true) {
     if (!nextMe.authenticated || invitation) {
       me = nextMe;
       renderedRoute = undefined;
-      const login = new URL('/auth/login', location.origin);
-      const destination = requestedRoute();
-      if (invitation) login.searchParams.set('invite', invitation);
-      if (destination) login.searchParams.set('returnTo', destination);
-      delete document.documentElement.dataset.officeTheme; primaryNav.hidden=true; account.innerHTML='<span class="status">Private beta</span>'; main.innerHTML=`<div class="intro signed-out"><p class="eyebrow">A PLACE TO GET WORK DONE</p><h1>From scattered sources<br>to finished work.</h1><p>Work with email, calendar and files. Create documents, spreadsheets and presentations in your own private workspace.</p>${me.loginConfigured ? `<div class="actions"><a href="${esc(login.pathname + login.search)}"${inOfficePanel ? ' target="_top"' : ''} class="button secondary">Sign in to DSH</a></div><p class="small">${invitation ? 'Sign in with the email address on your invitation.' : 'An invitation from your organisation is required.'}</p>` : '<div class="setup-note"><h3>This workspace is being prepared.</h3><p>Sign-in will be available once account setup is complete.</p></div>'}</div>`; main.setAttribute('aria-busy','false');
+      delete document.documentElement.dataset.estatePage;
+      const target = inOfficePanel ? ' target="_top"' : '';
+      const googleAvailable = me.loginProviders?.google ?? me.loginConfigured;
+      const loginActions = googleAvailable
+        ? `<a href="${esc(loginHref())}"${target} class="button secondary">Continue with Google</a><button class="secondary" disabled>Continue with Microsoft <span class="small">Coming soon</span></button>`
+        : '';
+      const signInNotice = signInMessage ? `<p class="setup-note" role="alert">${esc(signInMessage)}</p>` : '';
+      delete document.documentElement.dataset.officeTheme; primaryNav.hidden=true; account.innerHTML='<span class="status">Private beta</span>'; main.innerHTML=`<div class="intro signed-out"><p class="eyebrow">A PLACE TO GET WORK DONE</p><h1>From scattered sources<br>to finished work.</h1><p>Work with email, calendar and files. Create documents, spreadsheets and presentations in your own private workspace.</p>${signInNotice}${loginActions ? `<div class="actions">${loginActions}</div><p class="small">${invitation ? 'Sign in with the email address on your invitation.' : 'An invitation from your organisation is required.'}</p>` : '<div class="setup-note"><h3>This workspace is being prepared.</h3><p>Sign-in will be available once account setup is complete.</p></div>'}</div>`; main.setAttribute('aria-busy','false');
       return;
     }
 

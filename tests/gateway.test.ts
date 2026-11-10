@@ -4,11 +4,35 @@ import { WorkspaceSaveIncompleteError } from '../apps/gateway/src/workspace.js';
 import { environment, accountRequest } from './helpers.js';
 import { hash } from '../apps/gateway/src/security.js';
 describe('gateway authorisation', () => {
+  it('caches the public estate illustration on the shared host without caching account responses', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const image = await app.fetch(new Request(`${env.APP_ORIGIN}/images/estate-welcome.webp`), env);
+    expect(image.status).toBe(200);
+    expect(image.headers.get('cache-control')).toBe('public, max-age=86400');
+    expect(stub.fetch).not.toHaveBeenCalled();
+    const account = await app.fetch(accountRequest('/account'), env);
+    expect(account.headers.get('cache-control')).toBe('no-store');
+  });
   it('preserves query parameters when upgrading a request to HTTPS', async () => {
     const { env } = await environment();
     const response = await app.fetch(new Request('http://office.example.com/auth/callback?code=provider-code&state=opaque-state'), env);
     expect(response.status).toBe(308);
     expect(response.headers.get('location')).toBe('https://office.example.com/auth/callback?code=provider-code&state=opaque-state');
+  });
+  it('serves the landing page on the new account host and redirects old links', async () => {
+    const { env } = await environment();
+    env.LEGACY_APP_ORIGIN = 'https://old.example.com';
+    expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/`), env)).text()).toBe('account ui');
+
+    const oldInvitation = await app.fetch(new Request(`${env.LEGACY_APP_ORIGIN}/?invite=invitation-token`), env);
+    expect(oldInvitation.status).toBe(302);
+    expect(oldInvitation.headers.get('location')).toBe(`${env.APP_ORIGIN}/?invite=invitation-token`);
+    expect(oldInvitation.headers.get('cache-control')).toBe('no-store');
+
+    const nested = await app.fetch(new Request(`${env.LEGACY_APP_ORIGIN}//external.example.com`, { method: 'HEAD' }), env);
+    expect(nested.headers.get('location')).toBe(`${env.APP_ORIGIN}//external.example.com`);
+    expect((await app.fetch(new Request(`${env.LEGACY_APP_ORIGIN}/auth/logout`, { method: 'POST' }), env)).status).toBe(404);
   });
   it('keeps setup-only publication closed even when credentials and a valid session exist', async () => {
     const { env, stub } = await environment(); env.SETUP_ONLY = 'true';
@@ -20,7 +44,7 @@ describe('gateway authorisation', () => {
     expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/health`),env)).json()).toMatchObject({ status:'ok',setupRequired:true });
   });
   it('serves a configured-off sign-in state without exposing secrets', async () => {
-    const { env } = await environment(); env.AUTH0_CLIENT_SECRET=''; const response = await app.fetch(new Request(`${env.APP_ORIGIN}/api/me`),env);
+    const { env } = await environment(); env.GOOGLE_LOGIN_CLIENT_SECRET=''; const response = await app.fetch(new Request(`${env.APP_ORIGIN}/api/me`),env);
     expect(await response.json()).toMatchObject({ authenticated:false, loginConfigured:false }); expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
   });
   it('keeps shared-host account routes separate while opening the private workspace at root', async () => {

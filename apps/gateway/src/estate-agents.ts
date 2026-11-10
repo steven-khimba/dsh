@@ -19,6 +19,12 @@ interface AssetRow { id:string; organisation_id:string; property_id:string|null;
 type JobType = 'brand_analysis'|'property_extraction'|'property_assistant'|'campaign_render';
 interface JobRow { id:string; organisation_id:string; actor_user_id:string; type:JobType; target_id:string; status:string; attempts:number; snapshot_json:string; result_json:string|null; error:string|null; created_at:number; started_at:number|null; finished_at:number|null; retry_of:string|null }
 interface PropertyRow { id:string; organisation_id:string; marketing_type:'sale'|'letting'; address:string; price:number|null; price_qualifier:string|null; bedrooms:number|null; bathrooms:number|null; status:string; facts_json:string; fact_suggestions_json:string; fact_suggestions_job_id:string|null; facts_status:string; revision:number; created_at:number; updated_at:number }
+interface PropertyListRow extends PropertyRow { cover_photo_id:string|null }
+const thumbnailSourceMaxBytes = 20_000_000;
+const thumbnailMaxBytes = 512 * 1024;
+const thumbnailSources = "asset.kind='photo' AND asset.content_type IN ('image/jpeg','image/png') AND asset.bytes BETWEEN 1 AND ?";
+const thumbnailCacheName = 'estate-photo-thumbnails-v1';
+const thumbnailHeaders = { 'content-type': 'image/webp', 'cache-control': 'private, no-store' };
 interface BrandVersionRow { id:string; organisation_id:string; version:number; revision:number; status:string; source_asset_ids:string; human_specification:string|null; specification_json:string|null; observations_json:string; conflicts_json:string; missing_assets_json:string; created_at:number; activated_at:number|null; analysis_job_id:string|null }
 interface CampaignRow { id:string; organisation_id:string; property_id:string; brand_version_id:string; version:number; revision:number; property_revision:number; status:string; content_json:string; issues_json:string; photo_order_json:string; crops_json:string; asset_ids:string; created_at:number; updated_at:number; approved_by:string|null; approved_at:number|null }
 interface CampaignJoinedRow extends CampaignRow { current_property_revision:number; brand_status:string; facts_status:string }
@@ -26,7 +32,7 @@ interface JobTargetRow { id:string; type:JobType; target_id:string }
 interface CampaignFileRow { id:string; campaign_id:string; kind:string; filename:string; content_type:string; storage_key:string; bytes:number; digest:string }
 interface HistoryQueryRow { action:string; targetId:string; metadata_json:string; createdAt:number; actorUserId:string }
 interface PropertyMessageRow { id:string; user_id:string; role:string; content:string; job_id:string; created_at:number }
-interface BrandLayout { width:number; height:number; unit:string; orientation:string; heroRatio:number }
+interface BrandLayout { width:number; height:number; unit:string; orientation:string; heroRatio:number; template?:'editorial-a4' }
 interface BrandSpecification {
   schemaVersion:number; agencyName:string; confidence:number; colours:Record<string,unknown>;
   typography:{heading:{family:string;weight:number;fallbacks:unknown[]};body:{family:string;weight:number;fallbacks:unknown[]}};
@@ -81,7 +87,7 @@ const isBrandSpecification=(value:unknown):value is BrandSpecification=>validate
 function json<T>(value:string|T|null|undefined,fallback:T):T { if(value===null||value===undefined||value==='')return fallback;if(typeof value!=='string')return value;try{return JSON.parse(value) as T;}catch{return fallback;} }
 function readableBrandSpecification(specification:BrandSpecification):string{
   const inline=(value:unknown)=>String(value??'').replace(/\s+/g,' ').trim(),asset=(value:unknown)=>inline(value)||'not supplied',lines=[`# ${inline(specification.agencyName)} brand specification`,'',`Schema version: ${specification.schemaVersion}`,`Confidence: ${specification.confidence}`,'','## Colours',...Object.entries(specification.colours).map(([name,value])=>`- ${name}: ${inline(value)}`),'','## Typography',`- Heading: ${inline(specification.typography.heading.family)}; weight ${specification.typography.heading.weight}; fallbacks ${specification.typography.heading.fallbacks.map(inline).join(', ')}`,`- Body: ${inline(specification.typography.body.family)}; weight ${specification.typography.body.weight}; fallbacks ${specification.typography.body.fallbacks.map(inline).join(', ')}`,'','## Logos',`- Primary asset: ${asset(specification.logos.primaryAssetId)}`,`- Dark-background asset: ${asset(specification.logos.darkAssetId)}`,`- Placement: ${specification.logos.placement}`,`- Minimum width: ${specification.logos.minimumWidthPx}px`,`- Clear-space ratio: ${specification.logos.clearSpaceRatio}`,'','## Spacing and grid',`- Base spacing unit: ${specification.spacing.unitPx}px`,`- Page margins (top, right, bottom, left): ${specification.spacing.pageMarginsMm.join(', ')}mm`,`- Grid: ${specification.spacing.gridColumns} columns; ${specification.spacing.gutterMm}mm gutter`,'','## Layouts'];
-  const labels:Record<string,string>={brochure:'Brochure',windowCard:'Window card',socialSquare:'Social square',socialPortrait:'Social portrait'};for(const [channel,set] of Object.entries(specification.layouts)) {lines.push('',`### ${channel[0]!.toUpperCase()}${channel.slice(1)}`);for(const [name,layout] of Object.entries(set))lines.push(`- ${labels[name]??name}: ${layout.width} × ${layout.height}${layout.unit}; ${layout.orientation}; hero ratio ${layout.heroRatio}`);}
+  const labels:Record<string,string>={brochure:'Brochure',windowCard:'Window card',socialSquare:'Social square',socialPortrait:'Social portrait'};for(const [channel,set] of Object.entries(specification.layouts)) {lines.push('',`### ${channel[0]!.toUpperCase()}${channel.slice(1)}`);for(const [name,layout] of Object.entries(set))lines.push(`- ${labels[name]??name}: ${layout.width} × ${layout.height}${layout.unit}; ${layout.orientation}; hero ratio ${layout.heroRatio}${layout.template ? `; template ${layout.template}` : '; template standard'}`);}
   lines.push('','## Imagery',`- Crop: ${specification.imagery.crop}`,`- Corner radius: ${specification.imagery.cornerRadiusPx}px`,`- Overlay opacity: ${specification.imagery.overlayOpacity}`,'','## Content',`- Tone: ${inline(specification.content.tone)}`,`- Feature style: ${specification.content.featureStyle}`,`- Prohibited claims: ${specification.content.prohibitedClaims.length?specification.content.prohibitedClaims.map(inline).join('; '):'none'}`,'','## Footer',`- Show licence number: ${specification.footer.showLicenceNumber?'yes':'no'}`,`- Alignment: ${specification.footer.alignment}`,`- Contact lines: ${specification.footer.contactLines.length?specification.footer.contactLines.map(inline).join(' | '):'none'}`,'','## BER',`- Placement: ${specification.ber.placement}`,`- Minimum width: ${specification.ber.minimumWidthMm}mm`,`- Background: ${specification.ber.background}`,'','## Evidence');
   if(!specification.evidence.length)lines.push('- No source-backed rules recorded.');else for(const item of specification.evidence)lines.push(`- [${item.status}] Asset ${asset(item.assetId)} — ${inline(item.rule)}: ${inline(item.detail)}`);
   lines.push('','## Review warnings',...(specification.warnings.length?specification.warnings.map((warning:unknown)=>`- ${inline(warning)}`):['- None']));return lines.join('\n');
@@ -170,7 +176,33 @@ estateAgents.get('/status',async c=>{ const p=c.get('principal');const role=awai
 estateAgents.post('/enable',async c=>{ const p=c.get('principal');await membership(c.env,p,['owner','admin']);if(!c.env.OPENROUTER_API_KEY||!modelConfigured(c.env)||!c.env.ESTATE_JOBS||!c.env.ESTATE_CONTAINERS)throw new HTTPException(503,{message:'Configure visual analysis, copy generation and the estate runtime before enabling this plugin'});await c.env.DB.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,1,?,?) ON CONFLICT(organisation_id) DO UPDATE SET enabled=1,enabled_at=excluded.enabled_at,enabled_by=excluded.enabled_by').bind(p.organisationId,now(),p.userId).run();await audit(c.env,'estate.enabled','success',p,'estate-agents');return c.json({enabled:true}); });
 estateAgents.post('/disable',async c=>{const p=c.get('principal');await membership(c.env,p,['owner','admin']);const org=p.organisationId!,ts=now(),running=await c.env.DB.prepare("SELECT id FROM estate_jobs WHERE organisation_id=? AND status IN ('queued','retry','running')").bind(org).all<{id:string}>();await c.env.DB.batch([c.env.DB.prepare('UPDATE estate_settings SET enabled=0 WHERE organisation_id=?').bind(org),c.env.DB.prepare("UPDATE estate_brand_versions SET status='failed' WHERE organisation_id=? AND status='analysing' AND EXISTS(SELECT 1 FROM estate_jobs job WHERE job.id=estate_brand_versions.analysis_job_id AND job.organisation_id=? AND job.type='brand_analysis' AND job.status IN ('queued','retry','running'))").bind(org,org),c.env.DB.prepare("UPDATE estate_campaigns SET status='failed' WHERE organisation_id=? AND status='generating' AND EXISTS(SELECT 1 FROM estate_jobs job WHERE job.target_id=estate_campaigns.id AND job.organisation_id=? AND job.type='campaign_render' AND job.status IN ('queued','retry','running'))").bind(org,org),c.env.DB.prepare("UPDATE estate_jobs SET status='cancelled',error='Cancelled because Estate Agents was disabled.',finished_at=?,updated_at=? WHERE organisation_id=? AND status IN ('queued','retry','running')").bind(ts,ts,org)]);await Promise.allSettled(running.results.map(job=>c.env.ESTATE_CONTAINERS.getByName(job.id).cancel()));await audit(c.env,'estate.disabled','success',p,'estate-agents');return c.json({enabled:false,preserved:true});});
 
-estateAgents.get('/properties',async c=>{ const p=c.get('principal'),org=await enabled(c.env,p);const type=c.req.query('type'),status=c.req.query('status'),q=(c.req.query('q')??'').trim();if(type&&!['sale','letting'].includes(type))throw new HTTPException(400,{message:'Invalid property type'});const conditions=['organisation_id=?'],values:string[]=[org];if(type){conditions.push('marketing_type=?');values.push(type);}if(status){conditions.push('status=?');values.push(status);}if(q){conditions.push("address LIKE ? ESCAPE '\\'");values.push(`%${q.replaceAll('\\','\\\\').replaceAll('%','\\%').replaceAll('_','\\_')}%`);}const rows=await c.env.DB.prepare(`SELECT * FROM estate_properties WHERE ${conditions.join(' AND ')} ORDER BY updated_at DESC LIMIT 200`).bind(...values).all<PropertyRow>();return c.json({properties:rows.results.map(row=>propertyView(row))}); });
+estateAgents.get('/properties', async c => {
+  const org = await enabled(c.env, c.get('principal'));
+  const type = c.req.query('type'), status = c.req.query('status'), query = (c.req.query('q') ?? '').trim();
+  if (type && !['sale', 'letting'].includes(type)) throw new HTTPException(400, { message: 'Invalid property type' });
+  const conditions = ['property.organisation_id=?'];
+  const values = [org];
+  if (type) { conditions.push('property.marketing_type=?'); values.push(type); }
+  if (status) { conditions.push('property.status=?'); values.push(status); }
+  if (query) {
+    conditions.push("property.address LIKE ? ESCAPE '\\'");
+    values.push(`%${query.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`);
+  }
+  const rows = await c.env.DB.prepare(`
+    SELECT property.*, (
+      SELECT asset.id FROM estate_assets asset
+      WHERE asset.organisation_id=property.organisation_id AND asset.property_id=property.id
+        AND ${thumbnailSources} AND asset.deleted_at IS NULL AND asset.delete_requested_at IS NULL
+      ORDER BY asset.created_at, asset.id LIMIT 1
+    ) AS cover_photo_id
+    FROM estate_properties property WHERE ${conditions.join(' AND ')}
+    ORDER BY property.updated_at DESC LIMIT 200
+  `).bind(c.env.ESTATE_IMAGES ? thumbnailSourceMaxBytes : 0, ...values).all<PropertyListRow>();
+  return c.json({ properties: rows.results.map(row => ({
+    ...propertyView(row),
+    ...(row.cover_photo_id ? { coverPhotoUrl: `/api/estate-agents/properties/${row.id}/assets/${row.cover_photo_id}/thumbnail` } : {}),
+  })) });
+});
 estateAgents.post('/properties',async c=>{ const p=c.get('principal'),org=await enabled(c.env,p),input=propertyInput.parse(await c.req.json()),id=crypto.randomUUID(),ts=now();await c.env.DB.prepare(`INSERT INTO estate_properties(id,organisation_id,marketing_type,address,price,price_qualifier,bedrooms,bathrooms,facts_json,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,org,input.marketingType,input.address,input.price??null,input.priceQualifier??null,input.bedrooms??null,input.bathrooms??null,JSON.stringify(input.facts),p.userId,ts,p.userId,ts).run();await history(c.env,p,'property.created',id,id);const row=await c.env.DB.prepare('SELECT * FROM estate_properties WHERE id=?').bind(id).first<PropertyRow>();if(!row)throw new Error('Property insert did not return a row');return c.json({property:propertyView(row)},201); });
 estateAgents.get('/properties/:id',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p),id=c.req.param('id');
@@ -277,6 +309,50 @@ async function upload(c:Context<AppBindings>,owner:'property'|'brand'){
 }
 estateAgents.post('/properties/:id/assets',c=>upload(c,'property'));
 estateAgents.post('/brand/assets',c=>upload(c,'brand'));
+estateAgents.get('/properties/:id/assets/:assetId/thumbnail', async c => {
+  const org = await enabled(c.env, c.get('principal'));
+  const images = c.env.ESTATE_IMAGES;
+  if (!images) throw new HTTPException(503, { message: 'Property thumbnails are unavailable' });
+  const propertyId = c.req.param('id'), assetId = c.req.param('assetId');
+  const asset = await c.env.DB.prepare(`
+    SELECT asset.storage_key, asset.digest FROM estate_assets asset
+    WHERE asset.id=? AND asset.organisation_id=? AND asset.property_id=? AND ${thumbnailSources}
+      AND asset.deleted_at IS NULL AND asset.delete_requested_at IS NULL
+  `).bind(assetId, org, propertyId, thumbnailSourceMaxBytes).first<{ storage_key: string; digest: string }>();
+  if (!asset) throw new HTTPException(404, { message: 'Property thumbnail not found' });
+
+  // This named edge cache is only consulted after checking the current agency and source asset.
+  const cache = typeof caches === 'undefined' ? undefined : await caches.open(thumbnailCacheName).catch(() => undefined);
+  const cachePath = [org, propertyId, assetId, asset.digest].map(encodeURIComponent).join('/');
+  const cacheKey = new Request(new URL(`/_estate-thumbnail-cache/${cachePath}`, c.env.APP_ORIGIN));
+  const cached = await cache?.match(cacheKey).catch(() => undefined);
+  if (cached) return new Response(cached.body, { headers: thumbnailHeaders });
+
+  const original = await c.env.FILES.get(asset.storage_key);
+  if (!original) throw new HTTPException(503, { message: 'Property asset could not be restored' });
+  if (original.size > thumbnailSourceMaxBytes) {
+    await original.body.cancel();
+    throw new HTTPException(404, { message: 'Property thumbnail not found' });
+  }
+  try {
+    const thumbnail = await images.input(original.body)
+      .transform({ width: 768, height: 768, fit: 'scale-down' })
+      .output({ format: 'image/webp', quality: 75, anim: false });
+    const response = thumbnail.response();
+    if (!response.ok || thumbnail.contentType() !== 'image/webp') {
+      await response.body?.cancel();
+      throw new Error('Invalid property thumbnail');
+    }
+    const bytes = await boundedBody(response, thumbnailMaxBytes);
+    if (!bytes.length) throw new Error('Empty property thumbnail');
+    await cache?.put(cacheKey, new Response(bytes, {
+      headers: { 'content-type': 'image/webp', 'cache-control': 'max-age=3600' },
+    })).catch(() => undefined);
+    return new Response(bytes, { headers: thumbnailHeaders });
+  } catch {
+    throw new HTTPException(503, { message: 'Property thumbnail could not be generated' });
+  }
+});
 estateAgents.get('/properties/:id/assets/:assetId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare('SELECT * FROM estate_assets WHERE id=? AND organisation_id=? AND property_id=? AND deleted_at IS NULL AND delete_requested_at IS NULL').bind(c.req.param('assetId'),org,c.req.param('id')).first<AssetRow>();if(!row)throw new HTTPException(404,{message:'Property asset not found'});const object=await c.env.FILES.get(row.storage_key);if(!object)throw new HTTPException(503,{message:'Property asset could not be restored'});return new Response(object.body,{headers:{'content-type':row.content_type,'content-length':String(row.bytes),'content-disposition':`attachment; filename*=UTF-8''${encodeURIComponent(row.filename)}`,'x-content-type-options':'nosniff','cache-control':'private, no-store'}});});
 estateAgents.delete('/properties/:id/assets/:assetId',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p),assetId=c.req.param('assetId'),propertyId=c.req.param('id'),ts=now();

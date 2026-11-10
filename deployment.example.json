@@ -8,6 +8,7 @@
   "databaseName": "dsh-office-staging",
   "bucketName": "dsh-office-staging",
   "bucketJurisdiction": "default",
+  "googleLoginClientId": "",
   "googleClientId": "",
   "microsoftClientId": "",
   "microsoftTenant": "organizations",
@@ -18,7 +19,5 @@
   "setupOnly": false,
   "workspaceRoutingEnabled": false,
   "preserveRemoteSecrets": false,
-  "auth0Domain": "",
-  "auth0ClientId": "",
   "estateMaxInstances": 3
 }

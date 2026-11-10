@@ -3,18 +3,21 @@ import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { z } from 'zod';
 import { parseEncryptionKeyRing } from '../shared/encryption-keys.mjs';
-export const secretNames = ['TOKEN_ENCRYPTION_KEYS','AUTH0_CLIENT_SECRET','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_SECRET','DEEPSEEK_API_KEY','OPENROUTER_API_KEY'];
+export const secretNames = ['TOKEN_ENCRYPTION_KEYS','GOOGLE_LOGIN_CLIENT_SECRET','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_SECRET','DEEPSEEK_API_KEY','OPENROUTER_API_KEY'];
 const hostname = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/);
-const settingsSchema = z.object({ environment:z.enum(['staging','production']),cloudflareAccountId:z.string().regex(/^[a-f0-9]{32}$/),zoneName:hostname,appOrigin:z.url(),workspaceDomain:hostname,workspaceRouting:z.enum(['subdomain','shared']).default('subdomain'),databaseId:z.uuid(),databaseName:z.string().regex(/^[a-z][a-z0-9-]+$/),bucketName:z.string().regex(/^[a-z][a-z0-9-]+$/),bucketJurisdiction:z.enum(['default','eu','fedramp']).default('default'),auth0Domain:z.union([hostname,z.literal('')]).default(''),auth0ClientId:z.string().default(''),googleClientId:z.string().default(''),microsoftClientId:z.string().default(''),microsoftTenant:z.string().default('organizations'),modelProvider:z.enum(['deepseek','openrouter']).default('deepseek'),deepseekModel:z.string().min(1).default('deepseek-flash'),openrouterModel:z.string().min(1).default('deepseek/deepseek-v4.1-flash-1017'),estateMaxInstances:z.number().int().min(1).max(100).default(3),maxInstances:z.number().int().min(1).max(100).default(10),setupOnly:z.boolean().default(false),workspaceRoutingEnabled:z.boolean().default(false),preserveRemoteSecrets:z.boolean().default(false) }).strict();
+const settingsSchema = z.object({ environment:z.enum(['staging','production']),cloudflareAccountId:z.string().regex(/^[a-f0-9]{32}$/),zoneName:hostname,appOrigin:z.url(),legacyAppOrigin:z.url().optional(),workspaceDomain:hostname,workspaceRouting:z.enum(['subdomain','shared']).default('subdomain'),databaseId:z.uuid(),databaseName:z.string().regex(/^[a-z][a-z0-9-]+$/),bucketName:z.string().regex(/^[a-z][a-z0-9-]+$/),bucketJurisdiction:z.enum(['default','eu','fedramp']).default('default'),googleLoginClientId:z.string().default(''),googleClientId:z.string().default(''),microsoftClientId:z.string().default(''),microsoftTenant:z.string().default('organizations'),modelProvider:z.enum(['deepseek','openrouter']).default('deepseek'),deepseekModel:z.string().min(1).default('deepseek-flash'),openrouterModel:z.string().min(1).default('deepseek/deepseek-v4.1-flash-1017'),estateMaxInstances:z.number().int().min(1).max(100).default(3),maxInstances:z.number().int().min(1).max(100).default(10),setupOnly:z.boolean().default(false),workspaceRoutingEnabled:z.boolean().default(false),preserveRemoteSecrets:z.boolean().default(false) }).strict();
 export function requiredSecretNames(settings) {
   if(settings.setupOnly)return ['TOKEN_ENCRYPTION_KEYS'];
-  const required=['TOKEN_ENCRYPTION_KEYS','AUTH0_CLIENT_SECRET',settings.modelProvider==='openrouter'?'OPENROUTER_API_KEY':'DEEPSEEK_API_KEY'];
+  if(!settings.googleLoginClientId?.trim())throw new Error('Configure Google sign-in before activation');
+  const required=['TOKEN_ENCRYPTION_KEYS','GOOGLE_LOGIN_CLIENT_SECRET'];
+  required.push(settings.modelProvider==='openrouter'?'OPENROUTER_API_KEY':'DEEPSEEK_API_KEY');
   if(settings.googleClientId?.trim())required.push('GOOGLE_CLIENT_SECRET');
   if(settings.microsoftClientId?.trim())required.push('MICROSOFT_CLIENT_SECRET');
   return required;
 }
 export function workerRoutes(originHostname, settings) {
   const routes=[{pattern:originHostname,custom_domain:true}];
+  if (settings.legacyAppOrigin) routes.push({ pattern: new URL(settings.legacyAppOrigin).hostname, custom_domain: true });
   if(settings.workspaceRouting !== 'shared' && (!settings.setupOnly||settings.workspaceRoutingEnabled))routes.push(
     {pattern:settings.workspaceDomain,custom_domain:true},
     {pattern:`*.${settings.workspaceDomain}/*`,zone_name:settings.zoneName}
@@ -25,14 +28,23 @@ export async function configuration(environment = 'staging') {
   if (!['staging','production'].includes(environment)) throw new Error('Choose staging or production');
   const settings = settingsSchema.parse(JSON.parse(await readFile(`deployment.${environment}.json`, 'utf8')));
   if (settings.environment !== environment) throw new Error('Deployment environment does not match');
-  if (!settings.setupOnly && [settings.auth0Domain,settings.auth0ClientId].some(value=>!value.trim())) throw new Error('Configure Auth0 before activation');
+  requiredSecretNames(settings);
   const origin = new URL(settings.appOrigin);
   if (origin.protocol !== 'https:' || origin.origin !== settings.appOrigin || origin.username || origin.password || origin.port || origin.hostname === settings.workspaceDomain || origin.hostname.endsWith(`.${settings.workspaceDomain}`)) throw new Error('Use separate HTTPS account and workspace hosts');
   if (![origin.hostname,settings.workspaceDomain].every(h=>h.endsWith(`.${settings.zoneName}`))) throw new Error('Both hosts must be inside the configured Cloudflare zone');
+  if (settings.legacyAppOrigin) {
+    const legacy = new URL(settings.legacyAppOrigin);
+    if (legacy.protocol !== 'https:' || legacy.origin !== settings.legacyAppOrigin || legacy.port || legacy.origin === origin.origin ||
+      !hostname.safeParse(legacy.hostname).success || !legacy.hostname.endsWith(`.${settings.zoneName}`) ||
+      legacy.hostname === settings.workspaceDomain || legacy.hostname.endsWith(`.${settings.workspaceDomain}`)) {
+      throw new Error('Use a separate HTTPS legacy account host inside the configured Cloudflare zone');
+    }
+  }
   if (settings.zoneName === 'example.com' || origin.hostname.includes('example.com')) throw new Error('Replace the example domain before deployment');
   const config = JSON.parse(await readFile('wrangler.jsonc','utf8'));
   config.name = `dsh-office-${environment}`; config.account_id = settings.cloudflareAccountId;
-  config.vars = { ...config.vars, ENVIRONMENT:environment,APP_ORIGIN:settings.appOrigin,WORKSPACE_DOMAIN:settings.workspaceDomain,WORKSPACE_ROUTING:settings.workspaceRouting,AUTH0_DOMAIN:settings.auth0Domain,AUTH0_CLIENT_ID:settings.auth0ClientId,GOOGLE_CLIENT_ID:settings.googleClientId,MICROSOFT_CLIENT_ID:settings.microsoftClientId,MICROSOFT_TENANT:settings.microsoftTenant,MODEL_PROVIDER:settings.modelProvider,DEEPSEEK_MODEL:settings.deepseekModel,OPENROUTER_MODEL:settings.openrouterModel,SETUP_ONLY:String(settings.setupOnly) };
+  config.vars = { ...config.vars, ENVIRONMENT:environment,APP_ORIGIN:settings.appOrigin,WORKSPACE_DOMAIN:settings.workspaceDomain,WORKSPACE_ROUTING:settings.workspaceRouting,GOOGLE_LOGIN_CLIENT_ID:settings.googleLoginClientId,GOOGLE_CLIENT_ID:settings.googleClientId,MICROSOFT_CLIENT_ID:settings.microsoftClientId,MICROSOFT_TENANT:settings.microsoftTenant,MODEL_PROVIDER:settings.modelProvider,DEEPSEEK_MODEL:settings.deepseekModel,OPENROUTER_MODEL:settings.openrouterModel,SETUP_ONLY:String(settings.setupOnly) };
+  if (settings.legacyAppOrigin) config.vars.LEGACY_APP_ORIGIN = settings.legacyAppOrigin;
   config.d1_databases[0] = {...config.d1_databases[0],database_id:settings.databaseId,database_name:settings.databaseName}; config.r2_buckets[0].bucket_name=settings.bucketName;
   if(settings.bucketJurisdiction!=='default')config.r2_buckets[0].jurisdiction=settings.bucketJurisdiction;
   config.containers[0].max_instances=settings.maxInstances;

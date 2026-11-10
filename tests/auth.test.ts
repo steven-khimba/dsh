@@ -14,8 +14,10 @@ async function fixture() {
     // Match workerd, which rejects the standard Fetch 'error' redirect mode.
     if (init?.redirect === 'error') throw new TypeError('Unsupported redirect mode');
     const url = String(input);
-    if (url === `https://${f.env.AUTH0_DOMAIN}/.well-known/jwks.json`) return Response.json({ keys: [{ ...jwk, kid:'test-key', alg:'RS256', use:'sig' }] });
-    if (url !== `https://${f.env.AUTH0_DOMAIN}/oauth/token`) throw new Error('Unexpected provider endpoint');
+    if (url === 'https://www.googleapis.com/oauth2/v3/certs') {
+      return Response.json({ keys: [{ ...jwk, kid:'test-key', alg:'RS256', use:'sig' }] });
+    }
+    if (url !== 'https://oauth2.googleapis.com/token') throw new Error('Unexpected provider endpoint');
     const body = new URLSearchParams(String(init?.body));posts.push(body);
     return Response.json({ id_token:tokens.get(body.get('code')!), access_token:'discard-login-access-token', refresh_token:'discard-login-refresh-token' });
   });
@@ -35,16 +37,18 @@ async function fixture() {
   async function finish(flow: Awaited<ReturnType<typeof start>>, claims: JWTPayload={}, options:{ badSignature?:boolean; kid?:string; cookie?:string }={}) {
     const id=crypto.randomUUID();
     const token=await new SignJWT({ sub:'new-subject',email:'new@example.com',name:'New colleague',email_verified:true,nonce:flow.location.searchParams.get('nonce'),
-      iss:`https://${f.env.AUTH0_DOMAIN}/`,aud:f.env.AUTH0_CLIENT_ID,
+      iss:'https://accounts.google.com',aud:f.env.GOOGLE_LOGIN_CLIENT_ID,
       iat:now(),exp:now()+300,...claims }).setProtectedHeader({alg:'RS256',kid:options.kid??'test-key'}).sign(options.badSignature?other.privateKey:signing.privateKey);
     tokens.set(id,token);
-    const request=new Request(`${f.env.APP_ORIGIN}/auth/callback?code=${id}&state=${flow.location.searchParams.get('state')}`,{headers:{cookie:options.cookie??flow.cookie}});
+    const callback = new URL(flow.location.searchParams.get('redirect_uri')!);
+    callback.search = new URLSearchParams({ code: id, state: flow.location.searchParams.get('state')! }).toString();
+    const request=new Request(callback,{headers:{cookie:options.cookie??flow.cookie}});
     return {response:await app.fetch(request,f.env),request,token};
   }
   return {...f,fetch,posts,invite,start,finish};
 }
 
-describe('DSH Auth0 sign-in',()=>{
+describe('Reagent Google sign-in',()=>{
   it.each([['settings', '/account#settings'], [undefined, '']])('returns shared-host sign-ins to the requested destination %s', async (returnTo, suffix) => {
     const f = await fixture();
     f.env.WORKSPACE_ROUTING = 'shared';
@@ -62,24 +66,27 @@ describe('DSH Auth0 sign-in',()=>{
       expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);
     },
   );
-  it('uses only identity scopes, PKCE and the shared Auth0 authority without forcing a fresh login',async()=>{
+  it('uses only identity scopes, PKCE and the Google authority without forcing a fresh login',async()=>{
     const f=await fixture();const flow=await f.start();const p=flow.location.searchParams;
     expect(p.get('scope')).toBe('openid email profile');expect(p.get('code_challenge_method')).toBe('S256');expect(p.get('nonce')).toHaveLength(43);
-    expect(p.get('redirect_uri')).toBe(`${f.env.APP_ORIGIN}/auth/callback`);expect(p.has('access_type')).toBe(false);expect(p.has('prompt')).toBe(false);expect(p.has('audience')).toBe(false);expect(flow.location.origin).toBe(`https://${f.env.AUTH0_DOMAIN}`);
-    expect(flow.cookie).toContain('__Host-office_login_auth0');
+    expect(p.get('redirect_uri')).toBe(`${f.env.APP_ORIGIN}/auth/callback/google`);expect(p.has('access_type')).toBe(false);expect(p.has('prompt')).toBe(false);expect(p.has('audience')).toBe(false);expect(flow.location.origin).toBe('https://accounts.google.com');
+    expect(flow.cookie).toContain('__Host-office_login_google');
   });
-  it('enrols an invited Auth0 identity and retains no provider tokens',async()=>{
-    const f=await fixture();const flow=await f.start(await f.invite());const {response,token}=await f.finish(flow);
+  it('enrols an invited Google identity and retains no provider tokens',async()=>{
+    const f=await fixture();const flow=await f.start(await f.invite());const {response,token}=await f.finish(flow,{iss:'accounts.google.com'});
     expect(response.status).toBe(302);expect(response.headers.get('set-cookie')).toContain('HttpOnly');expect(response.headers.get('location')).toBe(f.env.APP_ORIGIN);
-    const identity=f.db.raw.prepare('SELECT * FROM login_identities').get();expect(identity).toMatchObject({provider:'auth0',subject:'new-subject'});
+    const identity=f.db.raw.prepare('SELECT * FROM login_identities').get();expect(identity).toMatchObject({provider:'google',issuer:'https://accounts.google.com',subject:'new-subject'});
     expect(f.db.raw.prepare('SELECT role,status FROM memberships WHERE user_id=?').get(identity!.user_id!)).toMatchObject({role:'member',status:'active'});
+    expect(f.db.raw.prepare('SELECT id,organisation_id,deleted_at FROM workspaces WHERE user_id=?').all(identity!.user_id!))
+      .toEqual([{ id: expect.stringMatching(/^[a-f0-9]{32}$/), organisation_id: 'org-a', deleted_at: null }]);
+    expect(f.env.WORKSPACES.getByName).not.toHaveBeenCalled();
     const sessionCookie=response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
     expect(f.db.raw.prepare('SELECT token_hash FROM sessions WHERE user_id=?').get(identity!.user_id!)?.token_hash).toBe(await hash(sessionCookie));
     expect(await hash(f.posts[0]!.get('code_verifier')!)).toBe(flow.location.searchParams.get('code_challenge'));
     const saved=JSON.stringify(f.db.raw.prepare('SELECT * FROM users').all())+JSON.stringify(f.db.raw.prepare('SELECT * FROM sessions').all())+JSON.stringify(f.db.raw.prepare('SELECT * FROM login_identities').all());
     expect(saved).not.toContain(token);expect(saved).not.toContain('discard-login');expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM connections').get()?.n).toBe(0);
   });
-  it('rejects Auth0 token redirects without forwarding credentials',async()=>{
+  it('rejects Google token redirects without forwarding credentials',async()=>{
     const f=await fixture();const flow=await f.start(await f.invite());
     f.fetch.mockResolvedValueOnce(new Response(null,{status:302,headers:{location:'https://untrusted.example/token'}}));
     const {response}=await f.finish(flow);
@@ -90,6 +97,43 @@ describe('DSH Auth0 sign-in',()=>{
   it('refuses public signup and never links an existing account by its email alone',async()=>{
     const f=await fixture();expect((await f.finish(await f.start(),{email:'alice@example.com'})).response.status).toBe(403);
     expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM users').get()?.n).toBe(2);
+  });
+  it('transfers an approved Gmail account once and opens its original workspace', async () => {
+    const f = await fixture();
+    const email = 'alice@gmail.com';
+    const workspace = 'a'.repeat(32);
+    f.db.raw.prepare("UPDATE users SET email=? WHERE id='alice'").run(email);
+    f.db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)').run(workspace, 'org-a', 'alice', now());
+    expect((await f.finish(await f.start(), { email })).response.status).toBe(403);
+
+    f.db.raw.prepare('INSERT INTO google_login_transfers VALUES(?,?,?)').run('alice', email, now() + 600);
+    const { response } = await f.finish(await f.start(), { email });
+    expect(response.status).toBe(302);
+    expect(f.db.raw.prepare('SELECT user_id,subject FROM login_identities').all()).toEqual([{ user_id: 'alice', subject: 'new-subject' }]);
+    expect(f.db.raw.prepare('SELECT user_id FROM google_login_transfers').all()).toEqual([]);
+    const session = response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
+    expect((await app.fetch(accountRequest('/api/workspace/launch', 'POST', {}, session), f.env)).status).toBe(200);
+    expect(f.env.WORKSPACES.getByName).toHaveBeenLastCalledWith(workspace);
+    expect((await f.finish(await f.start(), { email, sub: 'different-subject' })).response.status).toBe(403);
+    expect((await f.finish(await f.start(), { email })).response.status).toBe(302);
+  });
+  it.each(['expired', 'revoked'])('keeps an %s transfer from granting sign-in', async condition => {
+    const f = await fixture();
+    const email = 'alice@gmail.com';
+    f.db.raw.prepare("UPDATE users SET email=? WHERE id='alice'").run(email);
+    f.db.raw.prepare('INSERT INTO google_login_transfers VALUES(?,?,?)').run('alice', email, now() + (condition === 'expired' ? -1 : 600));
+    if (condition === 'revoked') f.db.raw.prepare("UPDATE memberships SET status='inactive' WHERE user_id='alice'").run();
+    expect((await f.finish(await f.start(), { email })).response.status).toBe(403);
+    expect(f.db.raw.prepare('SELECT user_id FROM login_identities').all()).toEqual([]);
+  });
+  it('keeps Microsoft as a stub and removes the legacy sign-in endpoints', async () => {
+    const f = await fixture();
+    const request = (path: string) => app.fetch(new Request(`${f.env.APP_ORIGIN}${path}`), f.env);
+    expect(await (await request('/api/me')).json()).toMatchObject({ loginProviders: { google: true, microsoft: false } });
+    expect((await request('/auth/login?provider=microsoft')).status).toBe(501);
+    expect((await request('/auth/login?provider=auth0')).status).toBe(400);
+    expect((await request('/auth/callback')).status).toBe(404);
+    expect(f.db.raw.prepare('SELECT state_hash FROM oauth_states').all()).toEqual([]);
   });
   it('requires an invitation matching the presented address',async()=>{
     const f=await fixture();expect((await f.finish(await f.start(await f.invite('another@example.com')))).response.status).toBe(403);
@@ -110,26 +154,61 @@ describe('DSH Auth0 sign-in',()=>{
   });
   it('requires the initiating browser and consumes the state once',async()=>{
     const f=await fixture();const flow=await f.start(await f.invite());expect((await f.finish(flow,{},{cookie:''})).response.status).toBe(403);
-    expect(f.fetch).not.toHaveBeenCalled();expect((await f.finish(flow)).response.status).toBe(400);
+    expect(f.fetch).not.toHaveBeenCalled();
+    const { response, request } = await f.finish(flow);
+    expect(response.status).toBe(302);
+    expect((await app.fetch(request, f.env)).status).toBe(400);
+  });
+  it('returns an expired browser callback to the sign-in page without exchanging a code', async () => {
+    const f = await fixture();
+    const flow = await f.start();
+    f.db.raw.prepare("UPDATE oauth_states SET expires_at=? WHERE purpose='login:google'").run(now() - 1);
+    const callback = new URL(flow.location.searchParams.get('redirect_uri')!);
+    callback.search = new URLSearchParams({ state: flow.location.searchParams.get('state')!, code: 'unused' }).toString();
+    const response = await app.fetch(new Request(callback, { headers: { accept: 'text/html,application/xhtml+xml', cookie: flow.cookie } }), f.env);
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}/?signIn=expired`);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(f.fetch).not.toHaveBeenCalled();
   });
   it('does not accept office connection state as a login transaction',async()=>{
     const f=await fixture();const flow=await f.start(await f.invite());
     f.db.raw.prepare("UPDATE oauth_states SET purpose='connect:google'").run();
     expect((await f.finish(flow)).response.status).toBe(400);expect(f.fetch).not.toHaveBeenCalled();
   });
-  it('rejects callback replay and allows a subsequent login with the same immutable identity',async()=>{
-    const f=await fixture();const {response,request}=await f.finish(await f.start(await f.invite()));expect(response.status).toBe(302);
-    expect((await app.fetch(request,f.env)).status).toBe(400);expect((await f.finish(await f.start())).response.status).toBe(302);
+  it('rejects callback replay and reopens the same workspace after stopping and signing back in', async () => {
+    const f = await fixture();
+    const { response, request } = await f.finish(await f.start(await f.invite()));
+    expect(response.status).toBe(302);
+    const workspaces = f.db.raw.prepare('SELECT id FROM workspaces ORDER BY id');
+    const workspaceId = workspaces.get()!.id;
+    const firstSession = response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
+    const launch = (session: string, input: { sessionId?: string } = {}) =>
+      app.fetch(accountRequest('/api/workspace/launch', 'POST', input, session), f.env);
+    expect((await launch(firstSession)).status).toBe(200);
+    expect(f.env.WORKSPACES.getByName).toHaveBeenLastCalledWith(workspaceId);
+    expect((await app.fetch(accountRequest('/api/workspace/stop', 'POST', undefined, firstSession), f.env)).status).toBe(200);
+    expect((await app.fetch(accountRequest('/auth/logout', 'POST', undefined, firstSession), f.env)).status).toBe(200);
+    expect((await app.fetch(request, f.env)).status).toBe(400);
+
+    const next = await f.finish(await f.start());
+    expect(next.response.status).toBe(302);
+    const nextSession = next.response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
+    f.stub.hasSession.mockResolvedValueOnce(true);
+    expect((await launch(nextSession, { sessionId: 'saved-conversation' })).status).toBe(200);
+    expect(f.stub.hasSession).toHaveBeenCalledWith('saved-conversation');
+    expect(f.env.WORKSPACES.getByName).toHaveBeenLastCalledWith(workspaceId);
+    expect(workspaces.all()).toEqual([{ id: workspaceId }]);
     expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM login_identities').get()?.n).toBe(1);
   });
-  it('prevents linking another Auth0 subject even with a fresh invitation for the same address',async()=>{
+  it('prevents linking another Google subject even with a fresh invitation for the same address',async()=>{
     const f=await fixture();expect((await f.finish(await f.start(await f.invite()))).response.status).toBe(302);
     const invite=await f.invite();expect((await f.finish(await f.start(invite),{sub:'other-subject'})).response.status).toBe(409);
     expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM login_identities').get()?.n).toBe(1);
   });
   it('does not change an active membership role when an existing user redeems another invitation',async()=>{
     const f=await fixture();
-    f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)').run('auth0',`https://${f.env.AUTH0_DOMAIN}/`,'alice-subject','alice',now());
+    f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)').run('google','https://accounts.google.com','alice-subject','alice',now());
     f.db.raw.prepare("UPDATE memberships SET role='admin' WHERE organisation_id='org-a' AND user_id='alice'").run();
     const invitation=await f.invite('alice@example.com','member');
 
@@ -139,10 +218,12 @@ describe('DSH Auth0 sign-in',()=>{
     expect(f.db.raw.prepare("SELECT role,status FROM memberships WHERE organisation_id='org-a' AND user_id='alice'").get())
       .toEqual({role:'admin',status:'active'});
   });
-  it('reactivates an inactive membership with the invited role',async()=>{
+  it('reactivates an inactive membership with the invited role and its original workspace',async()=>{
     const f=await fixture();
-    f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)').run('auth0',`https://${f.env.AUTH0_DOMAIN}/`,'alice-subject','alice',now());
+    f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)').run('google','https://accounts.google.com','alice-subject','alice',now());
     f.db.raw.prepare("UPDATE memberships SET role='admin',status='inactive' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    const workspaceId = 'a'.repeat(32);
+    f.db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)').run(workspaceId, 'org-a', 'alice', 1);
     const invitation=await f.invite('alice@example.com','member');
 
     const {response}=await f.finish(await f.start(invitation),{sub:'alice-subject',email:'alice@example.com'});
@@ -150,14 +231,16 @@ describe('DSH Auth0 sign-in',()=>{
     expect(response.status).toBe(302);
     expect(f.db.raw.prepare("SELECT role,status FROM memberships WHERE organisation_id='org-a' AND user_id='alice'").get())
       .toEqual({role:'member',status:'active'});
+    expect(f.db.raw.prepare("SELECT id,created_at FROM workspaces WHERE organisation_id='org-a' AND user_id='alice'").all())
+      .toEqual([{ id: workspaceId, created_at: 1 }]);
   });
   it('rejects tokens issued to another client rather than the dedicated DSH client',async()=>{
     const f=await fixture();expect((await f.finish(await f.start(await f.invite()),{aud:'ai-ireland-client'})).response.status).toBe(403);
   });
-  it('disables login for a missing secret or malformed authority',async()=>{
-    const f=await fixture();f.env.AUTH0_CLIENT_SECRET='';
+  it('disables login for a missing secret or invalid client ID',async()=>{
+    const f=await fixture();f.env.GOOGLE_LOGIN_CLIENT_SECRET='';
     expect((await app.fetch(new Request(`${f.env.APP_ORIGIN}/auth/login`),f.env)).status).toBe(503);
-    f.env.AUTH0_CLIENT_SECRET='test';f.env.AUTH0_DOMAIN='tenant.auth0.com@evil.example/path';
+    f.env.GOOGLE_LOGIN_CLIENT_SECRET='test';f.env.GOOGLE_LOGIN_CLIENT_ID='wrong-client';
     expect((await app.fetch(new Request(`${f.env.APP_ORIGIN}/auth/login`),f.env)).status).toBe(503);expect(f.fetch).not.toHaveBeenCalled();
   });
   it('keeps an invitation single-use when enrolment races',async()=>{
@@ -165,10 +248,23 @@ describe('DSH Auth0 sign-in',()=>{
     const responses=await Promise.all([f.finish(first,{sub:'one'}),f.finish(second,{sub:'two'})]);
     expect(responses.filter(r=>r.response.status===302)).toHaveLength(1);expect(responses.every(r=>[302,403,409].includes(r.response.status))).toBe(true);
     expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM login_identities').get()?.n).toBe(1);
+    expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM workspaces').get()?.n).toBe(1);
+  });
+  it('keeps the invitation usable when workspace provisioning fails', async () => {
+    const f = await fixture();
+    const invitation = await f.invite();
+    f.db.raw.exec(`CREATE TRIGGER fail_workspace BEFORE INSERT ON workspaces BEGIN SELECT RAISE(ABORT, 'test failure'); END`);
+
+    expect((await f.finish(await f.start(invitation))).response.status).toBe(500);
+    expect(f.db.raw.prepare('SELECT redeemed_at FROM invitations').get()?.redeemed_at).toBeNull();
+    expect(f.db.raw.prepare("SELECT id FROM users WHERE email='new@example.com'").get()).toBeUndefined();
+
+    f.db.raw.exec('DROP TRIGGER fail_workspace');
+    expect((await f.finish(await f.start(invitation))).response.status).toBe(302);
+    expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM workspaces').get()?.n).toBe(1);
   });
   it('removes local access and prevents a removed member from signing back in',async()=>{
     const f=await fixture();await f.finish(await f.start(await f.invite()));const row=f.db.raw.prepare('SELECT user_id FROM login_identities').get()!;
-    f.db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)').run('a'.repeat(32),'org-a',row.user_id!,now());
     expect((await app.fetch(accountRequest(`/api/members/${row.user_id}`,'DELETE'),f.env)).status).toBe(200);
     expect(f.stub.stopWorkspace).toHaveBeenCalled();expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id=?').get(row.user_id!)?.n).toBe(0);
     expect((await f.finish(await f.start())).response.status).toBe(403);

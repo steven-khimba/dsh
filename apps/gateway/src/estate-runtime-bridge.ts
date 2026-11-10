@@ -1,11 +1,9 @@
 import { z } from 'zod';
 import { HTTPException } from 'hono/http-exception';
-import { estateAgentRequestForPrincipal, estateCampaignAssetIds, estateCampaignInputBudget } from './estate-agents.js';
-import { boundedBody } from './security.js';
+import { estateAgentRequestForPrincipal, estateCampaignInputBudget } from './estate-agents.js';
 import type { Env, Principal, WorkspaceRecord } from './types.js';
 
 const identifier=z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/);
-const generation=z.object({revision:z.number().int().positive(),idempotencyKey:z.string().min(8).max(200),assetIds:estateCampaignAssetIds}).strict();
 const listQuery=z.object({q:z.string().trim().max(200).optional(),type:z.enum(['sale','letting']).optional(),status:z.enum(['draft','facts_confirmed','campaign_ready','approved','archived']).optional()}).strict();
 
 interface EstateDto {
@@ -31,8 +29,8 @@ const actionUrl=(env:Env)=>`${env.APP_ORIGIN.replace(/\/$/u,'')}/#properties`;
 const principal=(workspace:WorkspaceRecord):Principal=>({userId:workspace.user_id,organisationId:workspace.organisation_id,email:'',name:'',sessionHash:''});
 const jsonResponse=(body:unknown,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store'}});
 
-async function routed(env:Env,workspace:WorkspaceRecord,path:string,init:RequestInit={}):Promise<{response:Response;body:EstateDto}>{
-  const response=await estateAgentRequestForPrincipal(new Request(`https://estate.internal${path}`,init),env,principal(workspace));
+async function routed(env:Env,workspace:WorkspaceRecord,path:string):Promise<{response:Response;body:EstateDto}>{
+  const response=await estateAgentRequestForPrincipal(new Request(`https://estate.internal${path}`),env,principal(workspace));
   let body:EstateDto;
   try{
     // The internal route is the single untyped JSON boundary; consumers below use this narrow DTO.
@@ -134,14 +132,7 @@ async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspac
     return readiness(env,workspace,decodeURIComponent(propertyMatch[1]!),enabled.body);
   }
   if(propertyMatch&&propertyMatch[2]==='campaigns'&&request.method==='POST'){
-    const enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
-    const input=generation.parse(JSON.parse(new TextDecoder().decode(await boundedBody(request,16*1024))));
-    const id=identifier.parse(decodeURIComponent(propertyMatch[1]!));
-    const result=await routed(env,workspace,`/properties/${encodeURIComponent(id)}/campaigns`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});
-    if(!result.response.ok)return errorResult(env,result.response,result.body);
-    const generatedCampaign=result.body.campaign,job=result.body.job;
-    if(!generatedCampaign||!job)throw new Error('Estate campaign response was incomplete');
-    return jsonResponse({campaign:campaignSummary(generatedCampaign),job:{id:job.id,status:job.status},actionUrl:deepLink,approvalRequired:true},result.response.status);
+    return jsonResponse({error:'Open the property in Properties to create its brochure.',code:'property_page_required',actionUrl:deepLink},403);
   }
   const campaignMatch=/^\/estate-agents\/campaigns\/([^/]+)$/.exec(path);
   if(campaignMatch&&request.method==='GET')return campaign(env,workspace,decodeURIComponent(campaignMatch[1]!));

@@ -14,6 +14,12 @@ A campaign records its property revision, brand version and approver. Editing in
 
 If a layout or contrast check blocks rendering, generated copy remains an editable draft. Saving it creates a new version using the current confirmed property facts and active brand, including after an administrator activates a corrected brand specification. Existing versions remain unchanged.
 
+Under **Agency brand → Adjust brand specification**, an administrator can select **Editorial A4** for the sale or letting PDF brochure. Brand analysis can propose it when examples show a repeated branded masthead and photo spreads. It uses the approved brand palette, fonts and logo with a photo-led cover, gallery, property details and up to 24 uploaded floor-plan pages in PDF, PNG or JPEG. The layout requires 210 × 297 mm portrait. The standard template remains the default.
+
+Editorial A4 requires an uploaded logo to fit the top masthead at its approved minimum width and clear space. Adjust those settings in the brand editor if qualification flags the logo. Large packs use smaller preview images and may also use lower-resolution brochure images to keep every page within the output limit.
+
+For property walkthrough recordings, transcribe the audio first and upload the searchable PDF or DOCX under **Properties → Assets → Existing particulars**. Keep the original timestamps in the transcript for fact review. The [voice note intake workflow](../packages/estate-agents/skills/estate-brochure/references/voice-note-intake.md) includes a helper for timestamped JSON transcripts. Confirm the extracted facts and supply property photos, plans and BER evidence separately before preparing the campaign.
+
 ## Architecture
 
 - `@dsh-office/estate-agents` registers native navigation through supported UI slots.
@@ -30,6 +36,8 @@ Run `npm run check` and `npm run test:estate-runtime` before deployment. The run
 The estate container capacity defaults to three instances and can be changed with `estateMaxInstances` in deployment settings. Enabling the plugin requires both a configured copy model and an OpenRouter key for visual analysis. The enable endpoint reports missing setup without enabling the agency.
 
 Individual uploads retain the Office upload limit. A single property job accepts at most 20 MiB of selected source assets and produces at most 20 MiB of outputs; oversized jobs fail with an actionable error before processing. Optimise photographs and choose the relevant source files for each job.
+
+Property cards display a WebP thumbnail from the earliest eligible JPEG or PNG photo. The Worker checks agency access and source availability before consulting its one-hour edge cache or using the `ESTATE_IMAGES` binding to resize a photo from private R2. The binding accepts source images up to 20 MB. Cards show a placeholder when a thumbnail is unavailable, and the property record still offers the original download. Cloudflare counts distinct transformations against the account's [Images allowance](https://developers.cloudflare.com/images/pricing/).
 
 Keep the plugin disabled for other organisations during the pilot. Test both a sale and a letting with real agency assets and inspect actual downloaded files before enabling more organisations. Disabling the plugin preserves its saved data.
 

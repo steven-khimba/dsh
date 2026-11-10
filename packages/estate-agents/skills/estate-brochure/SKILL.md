@@ -1,24 +1,22 @@
 ---
 name: estate-brochure
-description: Create or review property brochures through the DSH Estate Agents plugin. Use for any brochure request, including brochure, brocheur, brochuer, bricheur, booklet, leaflet, property particulars, sales pack or letting pack. Never generate a standalone brochure in the private workspace.
+description: Create or review property brochures through the DSH Estate Agents plugin, including brochures based on a property walkthrough recording, agent voice note or transcript. Use for any property brochure, brocheur, brochuer, bricheur, booklet, leaflet, property particulars, sales pack or letting pack.
 ---
 
 # Estate Agents brochures
 
 Every brochure is an Estate Agents campaign output. The plugin keeps confirmed property facts, photographs, approved agency branding, versions and human approvals together. Do not create a DOCX, PDF or brochure-generation script directly in the private workspace.
 
+The sale or letting PDF layout comes from the approved agency brand. An agency administrator can select **Editorial A4** under **Agency brand → Adjust brand specification** for a photo-led brochure with a branded masthead, gallery, property details and uploaded floor plans.
+
+When the user supplies a recording or transcript, read [Voice note intake](references/voice-note-intake.md) before treating it as property evidence. The recording can supply candidate facts and descriptions. Property photographs, plans and branding come from the agency's authorised assets.
+
 ## Workflow
 
-1. Call `estate_brochure_context` first. It reports whether the organisation has the plugin enabled, an active approved brand, and suitable properties.
-2. When the user has not identified a property, use the returned minimal property list. Select only when their wording identifies one property unambiguously; otherwise ask which property they mean.
-3. Call `estate_brochure_property` before generation. It returns authorised confirmed facts, the current property revision, preparation status, missing information, available property assets and their sizes, and the latest campaign state. Never infer factual claims from photographs or fill missing commercial, room, facility or BER details.
-4. If the plugin, brand or property preparation is incomplete, do not generate a local fallback. Give the account link returned by the tool and the precise next action:
-   - enable **Estate Agents** for the agency;
-   - upload examples and approve **Agency brand**;
-   - create or open the property, upload its assets, and confirm extracted facts.
-5. When `readiness.ready` is explicitly `true`, check `readiness.inputBudget`. If `selectionRequired` is true, ask the user which property files to include or propose a fitting selection for their confirmation. The selection plus `requiredBrandFiles` and `requiredBrandBytes` must fit within `maxFiles` and `maxBytes`. Call `estate_brochure_generate` with the property ID, its current revision, and a stable idempotency key. Pass `asset_ids` for an explicit selection. Omit it to use every available property file when they fit. Reuse the key only when retrying the same unchanged request. This creates an immutable campaign draft through the approved brand renderer.
-6. Poll `estate_brochure_status` using the returned job ID until it succeeds, fails, or requires user action. Do not resubmit an unchanged job.
-7. On success, call `estate_brochure_campaign` with the returned campaign ID. Present its preview links and direct the user to review copy, photograph order, crops, BER artwork and layout in **Properties → Campaign**.
+1. For a new brochure, direct the user to **Properties** and ask them to open the relevant property. Use the Properties link returned by `estate_brochure_context` when a link is needed.
+2. In a CRM property, use **Photos and media** to tick **Brochure** on the photos to include, drag them into order and save. An optional room label appears as a caption. Use **Show archived photos** to find and restore an archived photo before selecting it. Use only confirmed details and never infer room dimensions or features from photographs.
+3. Create the draft from that property page. The CRM renders only the saved, flagged photos, in their saved order. The page shows any missing instruction approval or brand setup. Properties in Marketing Studio use the **Campaign** tab to start a draft.
+4. Review the draft preview and approve it in the property page. For an existing Marketing Studio campaign, the read-only `estate_brochure_property`, `estate_brochure_status` and `estate_brochure_campaign` tools can report readiness, job status and available previews.
 
 ## Approval boundary
 

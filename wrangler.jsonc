@@ -13,6 +13,9 @@
     "binding": "ASSETS",
     "run_worker_first": true
   },
+  "images": {
+    "binding": "ESTATE_IMAGES"
+  },
   "observability": {
     "enabled": true,
     "logs": {
@@ -23,6 +26,7 @@
     "ENVIRONMENT": "local",
     "APP_ORIGIN": "http://localhost:8787",
     "WORKSPACE_DOMAIN": "localhost",
+    "GOOGLE_LOGIN_CLIENT_ID": "",
     "GOOGLE_CLIENT_ID": "",
     "MICROSOFT_CLIENT_ID": "",
     "MICROSOFT_TENANT": "organizations",
@@ -33,8 +37,6 @@
     "MAX_RUN_SECONDS": "900",
     "MAX_FILE_BYTES": "52428800",
     "MAX_STORAGE_BYTES": "1073741824",
-    "AUTH0_DOMAIN": "",
-    "AUTH0_CLIENT_ID": "",
     "ESTATE_VISION_MODEL": "google/gemini-2.5-flash"
   },
   "d1_databases": [

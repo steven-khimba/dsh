@@ -103,11 +103,31 @@
         "heroRatio": { "type": "number", "minimum": 0.2, "maximum": 0.8 }
       }
     },
+    "brochureLayout": {
+      "type": "object", "additionalProperties": false, "required": ["width", "height", "unit", "orientation", "heroRatio"],
+      "properties": {
+        "width": { "type": "number", "minimum": 1, "maximum": 10000 },
+        "height": { "type": "number", "minimum": 1, "maximum": 10000 },
+        "unit": { "enum": ["mm", "px"] },
+        "orientation": { "enum": ["portrait", "landscape", "square"] },
+        "heroRatio": { "type": "number", "minimum": 0.2, "maximum": 0.8 },
+        "template": { "enum": ["editorial-a4"] }
+      },
+      "allOf": [{
+        "if": { "required": ["template"], "properties": { "template": { "const": "editorial-a4" } } },
+        "then": {
+          "properties": {
+            "width": { "const": 210 }, "height": { "const": 297 },
+            "unit": { "const": "mm" }, "orientation": { "const": "portrait" }
+          }
+        }
+      }]
+    },
     "layoutSet": {
       "type": "object", "additionalProperties": false,
       "required": ["brochure", "windowCard", "socialSquare", "socialPortrait"],
       "properties": {
-        "brochure": { "$ref": "#/$defs/layout" }, "windowCard": { "$ref": "#/$defs/layout" },
+        "brochure": { "$ref": "#/$defs/brochureLayout" }, "windowCard": { "$ref": "#/$defs/layout" },
         "socialSquare": { "$ref": "#/$defs/layout" }, "socialPortrait": { "$ref": "#/$defs/layout" }
       }
     },

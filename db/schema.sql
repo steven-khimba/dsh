@@ -53,7 +53,7 @@ CREATE TABLE oauth_states (
 );
 
 CREATE TABLE login_identities (
-  provider TEXT NOT NULL CHECK(provider = 'auth0'),
+  provider TEXT NOT NULL CHECK(provider = 'google'),
   issuer TEXT NOT NULL,
   subject TEXT NOT NULL,
   user_id TEXT NOT NULL REFERENCES users(id),
@@ -61,6 +61,12 @@ CREATE TABLE login_identities (
   PRIMARY KEY(provider,issuer,subject)
 );
 CREATE INDEX login_identity_user ON login_identities(user_id);
+
+CREATE TABLE google_login_transfers (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  email TEXT NOT NULL UNIQUE CHECK(email LIKE '%@gmail.com'),
+  expires_at INTEGER NOT NULL
+);
 
 CREATE TABLE user_preferences (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

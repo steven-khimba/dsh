@@ -50,6 +50,86 @@ describe('estate agency workspace',()=>{
     await expect((await app.fetch(accountRequest('/api/estate-agents/properties','GET',undefined,'bob'),env)).json()).resolves.toEqual({properties:[]});
   });
 
+  it('lists the earliest eligible thumbnail without crossing agency boundaries',async()=>{
+    const {env,db}=await environment();await enableDirect(db);await enableDirect(db,'org-b','bob');const ts=now();
+    env.ESTATE_IMAGES={ input:vi.fn() } as unknown as ImagesBinding;
+    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Photographed home','alice',?,'alice',?)").run(ts,ts);
+    const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at,delete_requested_at,deleted_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    insert.run('other-agency','org-b','p1','photo','foreign.jpg','image/jpeg','foreign-key',1,'digest','bob',ts-50,null,null);
+    insert.run('document','org-a','p1','particulars','details.pdf','application/pdf','document-key',1,'digest','alice',ts-40,null,null);
+    insert.run('unsupported','org-a','p1','photo','photo.pdf','application/pdf','unsupported-key',1,'digest','alice',ts-30,null,null);
+    insert.run('deleted','org-a','p1','photo','deleted.jpg','image/jpeg','deleted-key',1,'digest','alice',ts-20,null,ts);
+    insert.run('pending','org-a','p1','photo','pending.jpg','image/jpeg','pending-key',1,'digest','alice',ts-10,ts,null);
+    insert.run('oversized','org-a','p1','photo','large.jpg','image/jpeg','large-key',20_000_001,'digest','alice',ts-3,null,null);
+    insert.run('vector','org-a','p1','photo','drawing.svg','image/svg+xml','vector-key',1,'digest','alice',ts-2,null,null);
+    insert.run('cover','org-a','p1','photo','cover.png','image/png','cover-key',1,'digest','alice',ts,null,null);
+    insert.run('later','org-a','p1','photo','later.jpg','image/jpeg','later-key',1,'digest','alice',ts+10,null,null);
+
+    const response=await app.fetch(accountRequest('/api/estate-agents/properties'),env);
+    expect(response.status).toBe(200);
+    expect((await response.json() as any).properties).toEqual([
+      expect.objectContaining({id:'p1',coverPhotoUrl:'/api/estate-agents/properties/p1/assets/cover/thumbnail'}),
+    ]);
+  });
+
+  it('serves only a bounded thumbnail to active members of the property agency', async () => {
+    const { env, db } = await environment();
+    await enableDirect(db);
+    await enableDirect(db, 'org-b', 'bob');
+    const ts = now();
+    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Photo home','alice',?,'alice',?)").run(ts, ts);
+    db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES('a1','org-a','p1','photo','cover.jpg','image/jpeg','original-key',8,'digest','alice',?)").run(ts);
+    const source = new Response('original').body!;
+    const get = vi.fn().mockResolvedValue({ body: source, size: 8 });
+    env.FILES = { get } as unknown as R2Bucket;
+    const output = vi.fn().mockResolvedValue({ contentType: () => 'image/webp', response: () => new Response('small WebP') });
+    const transform = vi.fn().mockReturnValue({ output });
+    const input = vi.fn().mockReturnValue({ transform });
+    env.ESTATE_IMAGES = { input } as unknown as ImagesBinding;
+    const entries = new Map<string, Response>();
+    const match = vi.fn(async (key: Request) => entries.get(key.url)?.clone());
+    const put = vi.fn(async (key: Request, response: Response) => { entries.set(key.url, response); });
+    vi.stubGlobal('caches', { open: vi.fn().mockResolvedValue({ match, put }) });
+    const path = '/api/estate-agents/properties/p1/assets/a1/thumbnail';
+
+    expect((await app.fetch(accountRequest(path, 'GET', undefined, 'bob'), env)).status).toBe(404);
+    expect((await app.fetch(accountRequest(path.replace('/p1/', '/wrong/')), env)).status).toBe(404);
+    expect(get).not.toHaveBeenCalled();
+    expect(match).not.toHaveBeenCalled();
+    const response = await app.fetch(accountRequest(path), env);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/webp');
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    expect(await response.text()).toBe('small WebP');
+    expect(get).toHaveBeenCalledWith('original-key');
+    expect(input).toHaveBeenCalledWith(source);
+    expect(transform).toHaveBeenCalledWith({ width: 768, height: 768, fit: 'scale-down' });
+    expect(output).toHaveBeenCalledWith({ format: 'image/webp', quality: 75, anim: false });
+
+    const cached = await app.fetch(accountRequest(path), env);
+    expect(cached.headers.get('cache-control')).toContain('no-store');
+    expect(await cached.text()).toBe('small WebP');
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(input).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect((await app.fetch(accountRequest(path, 'GET', undefined, 'bob'), env)).status).toBe(404);
+    expect(match).toHaveBeenCalledTimes(2);
+    db.raw.prepare("UPDATE estate_assets SET delete_requested_at=? WHERE id='a1'").run(ts);
+    expect((await app.fetch(accountRequest(path), env)).status).toBe(404);
+    expect(match).toHaveBeenCalledTimes(2);
+
+    db.raw.prepare("UPDATE estate_assets SET delete_requested_at=NULL,digest='changed' WHERE id='a1'").run();
+    match.mockRejectedValueOnce(new Error('Cache unavailable'));
+    put.mockRejectedValueOnce(new Error('Cache unavailable'));
+    const uncached = await app.fetch(accountRequest(path), env);
+    expect(await uncached.text()).toBe('small WebP');
+
+    output.mockResolvedValueOnce({ contentType: () => 'image/webp', response: () => new Response(new Uint8Array(512 * 1024 + 1)) });
+    expect((await app.fetch(accountRequest(path), env)).status).toBe(503);
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(put).toHaveBeenCalledTimes(2);
+  });
+
   it('records confirmed facts with their source provenance',async()=>{
     const {env,db}=await environment();await enableDirect(db);
     const created=await app.fetch(accountRequest('/api/estate-agents/properties','POST',{address:'2 Main Street, Cork',marketingType:'sale',facts:{}},'alice'),env);

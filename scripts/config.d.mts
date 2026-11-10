@@ -10,8 +10,10 @@ export interface DeploymentSettings {
   deepseekModel: string;
   openrouterModel: string;
   googleClientId: string;
+  googleLoginClientId: string;
   microsoftClientId: string;
   appOrigin: string;
+  legacyAppOrigin?: string;
   [key: string]: unknown;
 }
 
@@ -21,19 +23,19 @@ export function configuration(environment?: string): Promise<{
   path: string;
 }>;
 export function command(args: string[], options?: Record<string, unknown>): unknown;
-export function workerRoutes(originHostname: string, settings: Pick<DeploymentSettings, 'setupOnly' | 'workspaceRoutingEnabled' | 'workspaceRouting'> & { workspaceDomain: string; zoneName: string }): Array<Record<string, unknown>>;
-export function requiredSecretNames(settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleClientId' | 'microsoftClientId'>): string[];
+export function workerRoutes(originHostname: string, settings: Pick<DeploymentSettings, 'setupOnly' | 'workspaceRoutingEnabled' | 'workspaceRouting' | 'legacyAppOrigin'> & { workspaceDomain: string; zoneName: string }): Array<Record<string, unknown>>;
+export function requiredSecretNames(settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId'>): string[];
 export function parseRemoteSecretNames(output: string): Set<string>;
 export function remoteSecretNames(path: string): Set<string>;
 export function validateSecrets(
   values: Record<string, unknown>,
-  settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleClientId' | 'microsoftClientId'>,
+  settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId'>,
   preserveRemoteSecrets?: boolean,
   remoteNames?: Set<string>
 ): Record<string, string>;
 export function secrets(
   environment: string,
-  settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleClientId' | 'microsoftClientId'>,
+  settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId'>,
   preserveRemoteSecrets?: boolean,
   remoteNames?: Set<string>
 ): Promise<{ path: string; values: Record<string, string> }>;

@@ -87,14 +87,51 @@ describe('default account entry', () => {
   it('preserves invitation sign-in even when the visitor is already authenticated', async () => {
     const { fetch, element, location } = await accountPage('/account?invite=private-invite');
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(element('#main').innerHTML).toContain('/auth/login?invite=private-invite');
+    expect(element('#main').innerHTML).toContain('/auth/login?provider=google&amp;invite=private-invite');
     expect(location.pathname).toBe('/account');
     expect(location.search).toBe('');
   });
 
   it.each(['files', 'settings'])('carries the %s destination into sign-in', async destination => {
     const { element } = await accountPage(`/account#${destination}`, { authenticated: false });
-    expect(element('#main').innerHTML).toContain(`href="/auth/login?returnTo=${destination}"`);
+    expect(element('#main').innerHTML).toContain(`href="/auth/login?provider=google&amp;returnTo=${destination}"`);
+  });
+
+  it('shows a fresh Google sign-in link after an expired browser callback', async () => {
+    const { element } = await accountPage('/account?signIn=expired', { authenticated: false });
+    const html = element('#main').innerHTML;
+    expect(html).toContain('Your Google sign-in attempt expired');
+    expect(html).toContain('href="/auth/login?provider=google"');
+  });
+
+  it('offers Google sign-in and a disabled Microsoft placeholder', async () => {
+    const { element } = await accountPage('/account?invite=private-invite#settings', {
+      authenticated: false,
+      loginProviders: { google: true, microsoft: false },
+    });
+    const html = element('#main').innerHTML;
+    expect(html).toContain('Continue with Google');
+    expect(html).toContain('/auth/login?provider=google&amp;invite=private-invite&amp;returnTo=settings');
+    expect(html).toContain('<button class="secondary" disabled>Continue with Microsoft');
+    expect(html).toContain('Coming soon');
+    expect(html).not.toContain('Auth0');
+    expect(html).not.toContain('legacy');
+  });
+
+  it('keeps organisation selection and mobile pairing in Settings without account-linking controls', async () => {
+    const { element } = await accountPage('/account#settings', {
+      organisations: [
+        { id: 'org-a', name: 'Example', role: 'member' },
+        { id: 'org-b', name: 'Second', role: 'member' },
+      ],
+      loginProviders: { google: true, microsoft: false },
+    });
+    const html = element('#main').innerHTML;
+    expect(html).toContain('<h2>Organisation</h2>');
+    expect(html).toContain('id="organisation"');
+    expect(html).toContain('Create mobile sign-in link');
+    expect(html).not.toContain('Link Google sign-in');
+    expect(html).not.toContain('Auth0');
   });
 
   it('polls when the Work dashboard is rendered', async () => {

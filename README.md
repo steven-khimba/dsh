@@ -1,6 +1,6 @@
 # DSH Office
 
-An invited-customer office workspace built on DeepSeek Harness and Cloudflare. The native Harness chat, files, previews and conversation interface is retained. A small account application adds dedicated DSH sign-in through Auth0, organisation selection, invitations, office connections, durable downloads and deletion.
+An invited-customer office workspace built on DeepSeek Harness and Cloudflare. The native Harness chat, files, previews and conversation interface is retained. The Reagent landing page provides Google sign-in, organisation selection, invitations, office connections, durable downloads and deletion.
 
 The repository targets fresh installations. See [the operations guide](docs/OPERATIONS.md) for provisioning and [the validation record](docs/VALIDATION.md) for earlier hosted acceptance results.
 
@@ -8,9 +8,9 @@ The repository targets fresh installations. See [the operations guide](docs/OPER
 
 - Pinned DeepSeek Harness `0.2.2-rc.1`, native web UI and a curated office preset.
 - Word, Excel and PowerPoint skills; PDF workflow; bundled Python libraries; LibreOffice conversion, recalculation and page rendering.
-- Auth0 OpenID Connect login with PKCE, verified signed ID tokens, opaque HTTP-only sessions, invitation-only membership and local organisation roles.
-- Sign-in opens the user's existing private workspace automatically (after organisation selection when needed). Explicit account links such as `/#settings` and `/#files` remain available, including the workspace's Account & downloads footer. Startup failures offer retry and account settings.
-- Separate read-only Google Workspace and Microsoft Graph connectors, exposed to the model as MCP tools. Office account consent is separate from app login.
+- Google OpenID Connect login with PKCE, verified ID tokens, opaque HTTP-only sessions and invitation-only membership.
+- Accepting an invitation provisions a private workspace for that user in the organisation. Sign-in opens the same workspace automatically (after organisation selection when needed), with saved work available across visits. Explicit account links such as `/#settings` and `/#files` remain available, including the workspace's Account & downloads footer. Startup failures offer retry and account settings.
+- Separate read-only Google Workspace and Microsoft 365 connectors expose office tools to the model. Microsoft account sign-in is marked **Coming soon**.
 - Selectable direct DeepSeek or OpenRouter model proxy; upstream API keys remain in the Worker.
 - OpenRouter-hosted web search and page fetch, bounded per model request and requiring no separate search or fetch credentials. The workspace Container remains network locked.
 - Native Automation tasks for one-off and recurring work, created from the UI or through chat and retained in durable workspace storage. A due task wakes an idle workspace automatically.
@@ -19,7 +19,7 @@ The repository targets fresh installations. See [the operations guide](docs/OPER
 - Default limits: 10 running containers, 100 model requests per organisation per UTC day, one active task per workspace, 15-minute task limit, five-minute idle shutdown, 50 MiB per file, 1 GiB saved files and 256 MiB conversation/metadata storage per workspace.
 - Account controls for downloading/deleting files, deleting conversations, deleting all workspace data, managing connections, creating invitation links and removing member access.
 - Office-focused Work, Files, Scheduled tasks, Connections and Settings navigation; recent-work Resume links, unsent starter drafts, and separate source files and generated deliverables.
-- Google-inspired and Microsoft-inspired UI themes for the account page and native workspace. Automatic appearance uses recognised Gmail/Googlemail or Microsoft email domains; other addresses retain DSH. Settings → Appearance saves a per-user override (or resets to Automatic), independent of connected services. Open workspaces refresh appearance on focus and while visible.
+- A shared warm editorial appearance across the account page and native workspace. Settings → Appearance shows the active palette.
 
 There is no billing or public signup flow. No mail-send, calendar-write or connected-file-write tools are exposed. Arbitrary plugin installation is disabled in the curated profile.
 
