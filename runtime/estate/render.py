@@ -14,6 +14,7 @@ import json
 import math
 import re
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Mm, Pt, RGBColor
+from editorial import EditorialBrochure
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
 from reportlab.lib.colors import HexColor
@@ -42,6 +44,18 @@ MM_TO_PT = 72 / 25.4
 PX_TO_PT = 72 / 96
 MAX_RENDER_PIXELS = 30_000_000
 MAX_PDF_PREVIEW_PIXELS = 4_000_000
+MAX_EDITORIAL_FLOOR_PLAN_PAGES = 24
+MAX_GENERATED_OUTPUT_BYTES = 20 * 1024 * 1024
+EDITORIAL_OUTPUT_TARGET_BYTES = MAX_GENERATED_OUTPUT_BYTES - 64 * 1024
+EDITORIAL_LARGE_PACK_PHOTO_SCALE = 1.25
+EDITORIAL_LARGE_PACK_PHOTO_QUALITY = 72
+EDITORIAL_LOGO_BASE_WIDTH_PT = 106
+EDITORIAL_COVER_LOGO_BASE_WIDTH_PT = 153
+EDITORIAL_LOGO_MAX_WIDTH_PT = 175
+
+
+class PreviewBudgetError(ValueError):
+    """The generated previews cannot fit in the remaining campaign budget."""
 
 
 def load_json(path: str | Path) -> Any:
@@ -97,6 +111,26 @@ def validate_spec(spec: dict[str, Any]) -> None:
         require(section in spec["layouts"], f"Missing {section} layout set")
         layouts = spec["layouts"][section]
         page_points(layouts["brochure"], f"layouts.{section}.brochure")
+        brochure = layouts["brochure"]
+        template = brochure.get("template")
+        require(template in (None, "editorial-a4"), "Unknown brochure template")
+        if template == "editorial-a4":
+            require(
+                (brochure["unit"], brochure["orientation"], brochure["width"], brochure["height"])
+                == ("mm", "portrait", 210, 297),
+                "The Editorial A4 brochure template requires 210 x 297 mm portrait",
+            )
+            if spec["logos"]["primaryAssetId"] is not None:
+                placement = spec["logos"]["placement"]
+                require(
+                    placement.startswith("top-"),
+                    "The Editorial A4 masthead supports only top-left, top-centre or top-right logo placement",
+                )
+                logo_width = max(EDITORIAL_COVER_LOGO_BASE_WIDTH_PT, float(spec["logos"]["minimumWidthPx"]) * PX_TO_PT)
+                require(
+                    logo_width <= EDITORIAL_LOGO_MAX_WIDTH_PT,
+                    "The approved logo minimum width is too large for the Editorial A4 masthead",
+                )
         page_points(layouts["windowCard"], f"layouts.{section}.windowCard")
         pixel_dimensions(layouts["socialSquare"], f"layouts.{section}.socialSquare")
         pixel_dimensions(layouts["socialPortrait"], f"layouts.{section}.socialPortrait")
@@ -354,6 +388,18 @@ def property_facts(payload: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def accommodation_rows(facts: dict[str, Any]) -> list[tuple[str, str, str]]:
+    rooms: dict[str, dict[str, str]] = {}
+    for key, value in facts.items():
+        match = re.fullmatch(r"accommodation\.(.+)\.(dimensions|description)", key)
+        if not match or not isinstance(value, str) or not value.strip():
+            continue
+        room, column = match.groups()
+        if room := room.strip():
+            rooms.setdefault(room, {})[column] = value.strip()
+    return [(room, values.get("dimensions", ""), values.get("description", "")) for room, values in rooms.items()]
+
+
 def display_price(facts: dict[str, Any]) -> str:
     value=facts.get("rent") if facts.get("rent") is not None else facts.get("price")
     if value is None:return "Price on application"
@@ -542,6 +588,9 @@ def draw_pdf_footer(pdf: canvas.Canvas, width: float, spec: dict[str, Any], payl
 
 def campaign_brochure(path: Path, payload: dict[str, Any], manifest: dict[str, Any], copy: dict[str, Any], fonts: Fonts, warnings: list[str]) -> None:
     spec = payload["brandSpec"]; facts = property_facts(payload); layout = layout_set(spec, facts)["brochure"]
+    if layout.get("template") == "editorial-a4":
+        editorial_brochure(path, payload, manifest, copy, fonts, warnings)
+        return
     width, height = page_points(layout, "brochure")
     top_mm, right_mm, bottom_mm, left_mm = map(float, spec["spacing"]["pageMarginsMm"])
     top, right, bottom, left = top_mm*MM_TO_PT, right_mm*MM_TO_PT, bottom_mm*MM_TO_PT, left_mm*MM_TO_PT
@@ -617,6 +666,210 @@ def campaign_brochure(path: Path, payload: dict[str, Any], manifest: dict[str, A
         draw_pdf_footer(pdf,width,spec,payload,fonts,warnings);pdf.showPage();y=begin_details_page("Building Energy Rating")
     draw_pdf_ber(pdf,ber,left,bottom,usable_width,ber_height,spec,fonts)
     draw_pdf_footer(pdf,width,spec,payload,fonts,warnings); pdf.save()
+
+
+def editorial_brochure(
+    path: Path,
+    payload: dict[str, Any],
+    manifest: dict[str, Any],
+    copy: dict[str, Any],
+    fonts: Fonts,
+    warnings: list[str],
+    *,
+    compact: bool = False,
+) -> None:
+    spec = payload["brandSpec"]
+    facts = property_facts(payload)
+    layout = layout_set(spec, facts)["brochure"]
+    address = str(facts.get("address") or copy["headline"])
+    photos = ordered_photos(payload, manifest)
+    ber = facts.get("ber") if isinstance(facts.get("ber"), dict) else {}
+    document = EditorialBrochure()
+    large_photo_pack = len(photos) > 20
+    photo_scale = EDITORIAL_LARGE_PACK_PHOTO_SCALE if large_photo_pack else 2
+    photo_quality = EDITORIAL_LARGE_PACK_PHOTO_QUALITY if large_photo_pack else 83
+    if compact:
+        photo_scale, photo_quality = 1, 65
+
+    def photo_source(asset: dict[str, Any], width: float, height: float) -> str:
+        image = prepared_image(
+            asset,
+            payload,
+            spec,
+            (round(width * photo_scale), round(height * photo_scale)),
+        )
+        with io.BytesIO() as stream:
+            image.save(stream, "JPEG", quality=photo_quality, optimize=True)
+            return document.asset(stream.getvalue(), "image/jpeg")
+
+    def excerpt(value: str, limit: int) -> str:
+        if len(value) <= limit:
+            return value
+        prefix = value[:limit - 1]
+        return (prefix.rsplit(" ", 1)[0] or prefix) + "…"
+
+    primary = spec_colour(spec, "primary")
+    paper = spec_colour(spec, "background")
+    ink = spec_colour(spec, "text")
+    price_colour = spec_colour(spec, "accent")
+
+    def on_colour(colour: str) -> str:
+        rgb = ImageColor.getrgb(colour)
+        return max(("#FFFFFF", "#000000"), key=lambda text: contrast(rgb, ImageColor.getrgb(text)))
+
+    logo = find_logo(spec, manifest)
+    artwork = ber_artwork(ber)
+    badge = document.file(artwork, "image/png") if artwork else None
+    badge_width = max(32, float(spec["ber"]["minimumWidthMm"])) * MM_TO_PT
+    badge_background = safe_colour(spec["ber"]["background"], "ber.background")
+    letting = facts.get("transactionType") == "letting"
+    price = display_price(facts)
+    price_label = "Rent" if letting else "Price"
+    hero_height = min(330, 841.89 * float(layout["heroRatio"]))
+    logo_minimum_width = float(spec["logos"]["minimumWidthPx"]) * PX_TO_PT
+    logo_width = max(EDITORIAL_LOGO_BASE_WIDTH_PT, logo_minimum_width)
+    cover_logo_width = max(EDITORIAL_COVER_LOGO_BASE_WIDTH_PT, logo_minimum_width)
+    logo_alignment = spec["logos"]["placement"].split("-")[-1] if logo else ""
+    logo_clear_ratio = float(spec["logos"]["clearSpaceRatio"])
+    logo_height = 90
+    cover_logo_height = 90
+    logo_top = 20
+    cover_logo_top = 18
+    logo_clear = logo_width * logo_clear_ratio
+    cover_logo_clear = cover_logo_width * logo_clear_ratio
+    if logo:
+        with Image.open(logo["path"]) as source:
+            logo_ratio = source.width / source.height
+
+        def fitted_logo(target_width: float, masthead_height: float) -> tuple[float, float, float, float]:
+            # Centre placement shares the upper masthead with a heading below it.
+            available_height = 95 if logo_alignment == "centre" else masthead_height
+            maximum_width = available_height / (1 / logo_ratio + 2 * logo_clear_ratio)
+            width = min(target_width, maximum_width)
+            height = width / logo_ratio
+            clear = width * logo_clear_ratio
+            top = (available_height - height) / 2
+            return width, height, clear, top
+
+        logo_width, logo_height, logo_clear, logo_top = fitted_logo(logo_width, 140)
+        cover_logo_width, cover_logo_height, cover_logo_clear, cover_logo_top = fitted_logo(cover_logo_width, 142)
+        require(
+            logo_width >= logo_minimum_width and cover_logo_width >= logo_minimum_width,
+            "The approved logo configuration does not fit the approved brochure layout because its aspect ratio, minimum width and clear space are incompatible",
+        )
+    else:
+        logo_clear = cover_logo_clear = 38
+    pages = [{
+        "kind": "cover",
+        "heading": "Residential letting" if letting else "Residential",
+        "hero": {"src": photo_source(photos[0], 573, hero_height), "alt": "Lead property photograph", "h": hero_height} if photos else None,
+        "badge": badge if spec["ber"]["placement"] == "sidebar" and badge_width <= 150 else None,
+        "badge_width": badge_width,
+        "badge_background": badge_background,
+        "title": copy["headline"],
+        "subtitle": excerpt(address, 95) if address.casefold() not in copy["headline"].casefold() else "",
+        "intro": excerpt(str(copy["description"]), 240),
+        "summary": excerpt(str(copy["features"][0]), 130) if copy["features"] else "",
+        "price_label": price_label,
+        "price": price if len(price) <= 85 else None,
+        "method": "To let" if letting else "For sale",
+    }]
+    # Larger selections use two columns to limit the number of preview files.
+    per_page = 2 if len(photos) <= 20 else 4
+    for start in range(1, len(photos), per_page):
+        group = photos[start:start + per_page]
+        columns = 2 if len(group) > 2 else 1
+        rows = math.ceil(len(group) / columns)
+        width = (511 - 10 * (columns - 1)) / columns
+        height = min(490, (601 - 10 * (rows - 1)) / rows)
+        panels = [
+            {"x": 42 + index % columns * (width + 10), "y": 172 + index // columns * (height + 10),
+             "w": width, "h": height, "src": photo_source(photo, width, height), "alt": f"Property photograph {start + index + 1}"}
+            for index, photo in enumerate(group)
+        ]
+        pages.append({"kind": "gallery", "heading": "Property", "photos": panels})
+
+    first_floor_plan = len(pages)
+    for asset in manifest.get("assets", []):
+        if asset["kind"] != "floor_plan":
+            continue
+        if asset["contentType"] in {"image/jpeg", "image/png"}:
+            check_floor_plan_count(len(pages) - first_floor_plan + 1)
+            with Image.open(asset["path"]) as image:
+                append_floor_plan(document, pages, ImageOps.exif_transpose(image), asset["filename"], compact=compact)
+        elif asset["contentType"] == "application/pdf":
+            with closing(pdfium.PdfDocument(asset["path"])) as plan:
+                check_floor_plan_count(len(pages) - first_floor_plan + len(plan))
+                for page in plan:
+                    with closing(page), closing(page.render(scale=1200 / max(page.get_size()))) as bitmap:
+                        append_floor_plan(document, pages, bitmap.to_pil(), asset["filename"], compact=compact)
+        else:
+            warnings.append(f"Floor plan '{asset['filename']}' needs to be a PDF, PNG or JPEG to appear in the brochure.")
+
+    document.render(path, {
+        "title": address,
+        "agency": spec["agencyName"],
+        "logo": document.file(Path(logo["path"]), logo["contentType"]) if logo else None,
+        "logo_alignment": logo_alignment,
+        "logo_width": logo_width,
+        "cover_logo_width": cover_logo_width,
+        "logo_height": logo_height,
+        "cover_logo_height": cover_logo_height,
+        "logo_top": logo_top,
+        "cover_logo_top": cover_logo_top,
+        "logo_clear": logo_clear,
+        "cover_logo_clear": cover_logo_clear,
+        "primary": primary,
+        "on_primary": on_colour(primary),
+        "price_colour": price_colour,
+        "on_price": on_colour(price_colour),
+        "background": paper,
+        "ink": ink,
+        "label": primary if contrast(ImageColor.getrgb(primary), ImageColor.getrgb(paper)) >= 4.5 else ink,
+        "heading_font": document.file(fonts.paths["heading"], "font/ttf"),
+        "body_font": document.file(fonts.paths["body"], "font/ttf"),
+        "pages": pages,
+        "details": {
+            "address": address,
+            "description": copy["description"],
+            "features": copy["features"],
+            "feature_style": spec["content"]["featureStyle"],
+            "accommodation": accommodation_rows(facts),
+            "contact": footer_text(spec, payload, warnings).replace(" | ", "\n"),
+            "price": price,
+            "price_label": price_label,
+            "ber": ber_lines(ber),
+            "badge": badge,
+            "badge_width": badge_width,
+            "badge_background": badge_background,
+        },
+    })
+
+
+def append_floor_plan(
+    document: EditorialBrochure,
+    pages: list[dict[str, Any]],
+    image: Image.Image,
+    name: str,
+    *,
+    compact: bool,
+) -> None:
+    dimensions, quality = ((650, 760), 70) if compact else ((900, 1057), 80)
+    with io.BytesIO() as stream:
+        ImageOps.contain(image.convert("RGB"), dimensions).save(stream, "JPEG", quality=quality, optimize=True)
+        src = document.asset(stream.getvalue(), "image/jpeg")
+    pages.append({
+        "kind": "floor-plan",
+        "heading": "Floor Plans",
+        "photos": [{"x": 42, "y": 172, "w": 511, "h": 600, "src": src, "alt": name, "contain": True}],
+    })
+
+
+def check_floor_plan_count(count: int) -> None:
+    require(
+        count <= MAX_EDITORIAL_FLOOR_PLAN_PAGES,
+        f"Editorial A4 supports up to {MAX_EDITORIAL_FLOOR_PLAN_PAGES} floor plan pages; select fewer floor plans",
+    )
 
 
 def window_card(path: Path, payload: dict[str, Any], manifest: dict[str, Any], copy: dict[str, Any], fonts: Fonts, warnings: list[str]) -> None:
@@ -828,13 +1081,37 @@ def render_brand(spec_path: Path, manifest_path: Path, output: Path) -> None:
     dump_json(output/"output-manifest.json",{"files":files,"warnings":spec["warnings"]})
 
 
-def pdf_previews(pdf_path: Path, output: Path, prefix: str) -> list[dict[str, str]]:
+def pdf_previews(
+    pdf_path: Path,
+    output: Path,
+    prefix: str,
+    *,
+    editorial: bool = False,
+    maximum_bytes: int | None = None,
+) -> list[dict[str, str]]:
+    if maximum_bytes is not None and maximum_bytes <= 0:
+        raise PreviewBudgetError("No campaign output budget remains for previews")
     document=pdfium.PdfDocument(str(pdf_path));files=[]
     try:
-        for index in range(len(document)):
-            page=document[index];width,height=float(page.get_width()),float(page.get_height());scale=min(2.0,1600/max(width,height,1));require(max(1,math.ceil(width*scale))*max(1,math.ceil(height*scale))<=MAX_PDF_PREVIEW_PIXELS,"PDF preview exceeds the rendering pixel limit");image=page.render(scale=scale).to_pil().convert("RGB");page.close()
-            filename=f"{prefix}-page-{index+1}.png" if len(document)>1 else f"{prefix}.png";image.save(output/filename,"PNG",optimize=True)
-            files.append({"path":filename,"filename":filename,"kind":"preview","contentType":"image/png"})
+        if editorial:
+            preview_pixel_budget = 3300 if len(document) <= 6 else 2400
+            max_dimension = min(1600, round(preview_pixel_budget / math.sqrt(len(document))))
+        else:
+            max_dimension = 1600
+        while True:
+            files=[]
+            total_bytes=0
+            for index in range(len(document)):
+                page=document[index];width,height=float(page.get_width()),float(page.get_height());scale=min(2.0,max_dimension/max(width,height,1));require(max(1,math.ceil(width*scale))*max(1,math.ceil(height*scale))<=MAX_PDF_PREVIEW_PIXELS,"PDF preview exceeds the rendering pixel limit");image=page.render(scale=scale).to_pil().convert("RGB");page.close()
+                filename=f"{prefix}-page-{index+1}.png" if len(document)>1 else f"{prefix}.png";image.save(output/filename,"PNG",optimize=True)
+                total_bytes += (output/filename).stat().st_size
+                files.append({"path":filename,"filename":filename,"kind":"preview","contentType":"image/png"})
+            if maximum_bytes is None or total_bytes <= maximum_bytes:
+                break
+            reduced = max(160, math.floor(max_dimension * math.sqrt(maximum_bytes / total_bytes) * 0.94))
+            if reduced >= max_dimension:
+                raise PreviewBudgetError("Generated previews exceed the output processing limit")
+            max_dimension = reduced
     finally:document.close()
     return files
 
@@ -849,10 +1126,32 @@ def render_campaign(payload_path: Path, manifest_path: Path, copy_path: Path, ou
     if not isinstance(ber,dict) or (ber.get("exempt") is not True and any(not ber.get(field) for field in ("rating","number","epi","issueDate"))):warnings.append("BER information is incomplete; generated files are drafts and must not be approved.")
     operations=[("property-brochure.pdf","brochure","application/pdf",lambda p:campaign_brochure(p,payload,manifest,copy,fonts,warnings)),("property-brochure.docx","brochure","application/vnd.openxmlformats-officedocument.wordprocessingml.document",lambda p:campaign_docx(p,payload,manifest,copy,fonts,warnings)),("window-card.pdf","window-card","application/pdf",lambda p:window_card(p,payload,manifest,copy,fonts,warnings)),("social-square.png","social","image/png",lambda p:social_image(p,payload,manifest,copy,fonts,"socialSquare",warnings)),("social-portrait.png","social","image/png",lambda p:social_image(p,payload,manifest,copy,fonts,"socialPortrait",warnings))]
     for filename,kind,mime,operation in operations:operation(output/filename);files.append({"path":filename,"filename":filename,"kind":kind,"contentType":mime})
-    files.extend(pdf_previews(output/"property-brochure.pdf",output,"brochure-preview"))
-    files.extend(pdf_previews(output/"window-card.pdf",output,"window-card-preview"))
+    editorial = layout_set(spec, property_facts(payload))["brochure"].get("template") == "editorial-a4"
     text_files=[("listing-copy.json","listing-copy","application/json",json.dumps(copy,ensure_ascii=False,indent=2)),("social-captions.txt","social-copy","text/plain","\n\n".join(map(str,copy["socialCaptions"]))+"\n"),("approval-email.txt","approval-email","text/plain",str(copy["approvalEmail"])+"\n")]
+    if editorial:
+        files.extend(pdf_previews(output/"window-card.pdf",output,"window-card-preview"))
+        brochure = output / "property-brochure.pdf"
+        fixed_bytes = sum((output / item["path"]).stat().st_size for item in files if item["path"] != brochure.name)
+        fixed_bytes += sum(len(value.encode("utf-8")) for _, _, _, value in text_files)
+        for compact in (False, True):
+            if compact:
+                editorial_brochure(brochure, payload, manifest, copy, fonts, [], compact=True)
+                warnings.append("Brochure images were downsampled to keep the complete Editorial A4 pack within the output limit.")
+            preview_budget = EDITORIAL_OUTPUT_TARGET_BYTES - fixed_bytes - brochure.stat().st_size
+            try:
+                previews = pdf_previews(brochure, output, "brochure-preview", editorial=True, maximum_bytes=preview_budget)
+            except PreviewBudgetError:
+                if compact:
+                    raise ValueError("Editorial campaign exceeds the 20 MiB output limit. Select fewer photos or floor plans, or reduce the approved output dimensions.") from None
+            else:
+                files.extend(previews)
+                break
+    else:
+        files.extend(pdf_previews(output/"property-brochure.pdf",output,"brochure-preview"))
+        files.extend(pdf_previews(output/"window-card.pdf",output,"window-card-preview"))
     for filename,kind,mime,value in text_files:(output/filename).write_text(value,encoding="utf-8");files.append({"path":filename,"filename":filename,"kind":kind,"contentType":mime})
+    if editorial:
+        require(sum((output/item["path"]).stat().st_size for item in files) <= MAX_GENERATED_OUTPUT_BYTES, "Generated files exceed the output processing limit")
     dump_json(output/"output-manifest.json",{"files":files,"warnings":warnings})
 
 

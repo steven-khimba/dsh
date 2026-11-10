@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en-IE">
+<head>
+<meta charset="utf-8">
+<title>{{ title }}</title>
+<meta name="author" content="{{ agency }}">
+<style>
+@font-face {
+  font-family: BrochureBody;
+  src: url("{{ body_font }}");
+}
+@font-face {
+  font-family: BrochureHeading;
+  src: url("{{ heading_font }}");
+}
+:root {
+  --primary: {{ primary }};
+  --on-primary: {{ on_primary }};
+  --price: {{ price_colour }};
+  --on-price: {{ on_price }};
+  --paper: {{ background }};
+  --ink: {{ ink }};
+  --label: {{ label }};
+}
+@page { size: A4 portrait; margin: 0; background: var(--paper); }
+@page narrative {
+  margin: 171pt 0 42pt;
+  @top-center { content: element(narrative-masthead); width: 210mm; vertical-align: top; }
+  @bottom-center { content: counter(page); font: 7pt BrochureBody, sans-serif; }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--paper);
+  font: 10.5pt/1.37 BrochureBody, sans-serif;
+  overflow-wrap: anywhere;
+}
+h1, h2, h3, p, ul, figure { margin: 0; }
+h1, h2, h3, strong, th { font-family: BrochureHeading, sans-serif; font-weight: normal; }
+h2, h3 { color: var(--label); }
+ul { padding-left: 1em; }
+.sheet { position: relative; width: 210mm; height: 296.9mm; }
+.sheet + .sheet { break-before: page; }
+.masthead {
+  position: absolute;
+  top: 11pt;
+  left: 11pt;
+  width: 573pt;
+  height: 140pt;
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.masthead h2 {
+  position: absolute;
+  left: 31pt;
+  top: 50%;
+  transform: translateY(-50%);
+  color: inherit;
+  font: 25pt/1.1 BrochureBody, sans-serif;
+}
+.masthead-logo, .masthead-name { position: absolute; right: var(--logo-clear, 38pt); }
+.masthead-logo { top: var(--logo-top, 20pt); width: var(--logo-width, 106pt); height: var(--logo-height, 100pt); object-fit: contain; }
+.masthead-name { top: 50%; transform: translateY(-50%); width: 175pt; font: 14pt/1.2 BrochureHeading, sans-serif; text-align: right; }
+.masthead.logo-left h2 { left: auto; right: 38pt; }
+.masthead.logo-left .masthead-logo, .masthead.logo-left .masthead-name { left: var(--logo-clear, 31pt); right: auto; text-align: left; }
+.cover .masthead { height: 142pt; }
+.cover .masthead h2 { font-size: 31pt; }
+.cover .masthead:not(.logo-left) h2, .directions .masthead h2 { left: 18pt; }
+.cover .masthead-logo { top: var(--cover-logo-top, 18pt); right: var(--cover-logo-clear, 38pt); width: var(--cover-logo-width, 153pt); height: var(--cover-logo-height, 106pt); }
+.cover .masthead.logo-left .masthead-logo { left: var(--cover-logo-clear, 31pt); right: auto; }
+.reference .masthead-logo { right: 37.846pt; top: 42.837pt; width: 105.836pt; height: 65.226pt; }
+.reference.cover .masthead-logo { right: 36.891pt; top: 29.689pt; width: 153.094pt; height: 94.351pt; }
+.masthead.logo-centre h2 { left: 0; right: 0; top: 105pt; transform: none; text-align: center; font-size: 20pt; }
+.masthead.logo-centre .masthead-logo, .masthead.logo-centre .masthead-name { left: 50%; right: auto; transform: translateX(-50%); text-align: center; }
+.masthead.logo-centre .masthead-logo { top: var(--logo-top, 5pt); }
+.masthead.logo-centre .masthead-name { top: 24pt; width: 270pt; }
+.photo { position: absolute; margin: 0; }
+.photo.has-caption { display: flex; flex-direction: column; }
+.photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.photo.has-caption > img:first-child { flex: 1 1 auto; min-height: 0; height: auto; }
+.photo figcaption { flex: 0 0 auto; padding: 4pt 6pt; background: var(--paper); color: var(--ink); font: 7.5pt/1.25 BrochureBody, sans-serif; overflow-wrap: anywhere; }
+.photo.contain img { object-fit: contain; }
+.hero { left: 11pt; top: 169pt; width: 573pt; height: var(--hero-height, 330pt); }
+.hero .cover-badge {
+  position: absolute;
+  right: 29pt;
+  bottom: 10pt;
+  width: var(--badge-width, 80pt);
+  height: 30pt;
+  object-fit: contain;
+  object-position: right center;
+  background: var(--badge-background, transparent);
+}
+.hero.has-caption .cover-badge { top: 10pt; bottom: auto; }
+.cover-copy, .cover-sidebar { position: absolute; top: var(--copy-top); }
+.cover-copy { left: 49pt; width: 350pt; }
+.cover-copy h1 { font-size: 23pt; line-height: 1.04; }
+.cover-copy h1.long { font-size: 18pt; }
+.cover-subtitle { font-size: 18pt; line-height: 1.1; margin: 1pt 0 4pt; }
+.cover-intro { margin: 7pt 0; font-size: 11pt; white-space: pre-line; }
+.cover-features { font-size: 9.5pt; line-height: 1.27; }
+.cover-disclaimer { font-size: 8pt; }
+.reference .cover-features { font-size: 7.9pt; line-height: 1.37; }
+.cover-sidebar { left: 405pt; width: 153pt; }
+.cover-sidebar > div { padding: 11pt 9pt; overflow-wrap: anywhere; }
+.cover-summary, .cover-method { background: var(--primary); color: var(--on-primary); }
+.cover-summary { font: 13pt/1.32 BrochureHeading, sans-serif; }
+.cover-price { background: var(--price); color: var(--on-price); }
+.cover-price span { display: block; font-size: 15pt; }
+.cover-price strong { display: block; font-size: 22pt; line-height: 1.12; }
+.cover-price strong.long { font-size: 15pt; }
+.cover-method { font: 13pt/1.2 BrochureHeading, sans-serif; }
+.reference .cover-summary { min-height: 133pt; }
+.reference .cover-price { min-height: 96pt; padding-top: 19pt; }
+.reference .cover-method { min-height: 77pt; padding-top: 29pt; }
+.panel { position: absolute; }
+.panel h3 { font-size: 11.5pt; }
+.panel p + p, .panel section + section { margin-top: 6pt; }
+.panel.lines p + p { margin-top: 2pt; }
+.accommodation { width: 100%; border-collapse: collapse; }
+.accommodation td, .accommodation th { vertical-align: top; padding: 7pt 7pt 6pt 0; text-align: left; border-bottom: .7pt solid var(--label); }
+.reference .accommodation td, .reference .accommodation th { padding-top: 8pt; padding-bottom: 7pt; line-height: 1.42; }
+.accommodation td:last-child { padding-right: 0; }
+.accommodation td.measure { width: 20%; color: var(--label); }
+.accommodation th { width: 19.5%; }
+.contact-list { list-style: none; padding-left: 0; }
+.panel.table-start table { border-top: .7pt solid var(--label); }
+.panel.plan-label { color: white; }
+.page-number { position: absolute; bottom: 6pt; width: 100%; text-align: center; font-size: 7pt; }
+.page-footer { position: absolute; bottom: 32pt; left: 42pt; right: 42pt; font-size: 9pt; }
+.narrative { page: narrative; break-before: page; padding: 0 42pt; }
+.running-masthead .masthead {
+  position: running(narrative-masthead);
+  margin: 11pt auto 0;
+}
+.narrative h3 { margin: 0 0 5pt; font-size: 15pt; break-after: avoid; }
+.narrative h3:not(:first-of-type) { margin-top: 15pt; }
+.narrative p { margin-bottom: 7pt; white-space: pre-line; }
+.narrative li { margin-bottom: 3pt; }
+.narrative .accommodation tr { break-inside: avoid; }
+.narrative .energy img { display: block; height: auto; margin: 0 0 6pt; }
+.narrative .energy { break-inside: avoid; }
+@media screen {
+  body { background: #e4e7e8; }
+  .sheet, .narrative { margin: 16px auto; background: var(--paper); }
+  .narrative { width: 210mm; padding: 171pt 42pt 42pt; position: relative; }
+  .running-masthead { display: none; }
+}
+</style>
+</head>
+<body>
+{% macro masthead(name) -%}
+<header class="masthead{% if logo_alignment %} logo-{{ logo_alignment }}{% endif %}" style="--logo-width: {{ logo_width }}pt; --cover-logo-width: {{ cover_logo_width }}pt; --logo-height: {{ logo_height }}pt; --cover-logo-height: {{ cover_logo_height }}pt; --logo-top: {{ logo_top }}pt; --cover-logo-top: {{ cover_logo_top }}pt; --logo-clear: {{ logo_clear }}pt; --cover-logo-clear: {{ cover_logo_clear }}pt">
+  <h2>{{ name }}</h2>
+  {% if logo %}<img class="masthead-logo" src="{{ logo }}" alt="{{ agency }}">
+  {% elif agency %}<span class="masthead-name">{{ agency }}</span>{% endif %}
+</header>
+{%- endmacro %}
+{% macro place(item) -%}
+left: {{ item.x }}pt; top: {{ item.y }}pt; width: {{ item.w }}pt;{% if item.h is defined %} height: {{ item.h }}pt;{% endif %}
+{%- endmacro %}
+{% macro photo(item) -%}
+<figure class="photo{% if item.label %} has-caption{% endif %}{% if item.contain %} contain{% endif %}{% if item.class %} {{ item.class }}{% endif %}" style="{{ place(item) }}">
+  <img src="{{ item.src }}" alt="{{ item.alt }}">
+  {% if item.label %}<figcaption>{{ item.label }}</figcaption>{% endif %}
+</figure>
+{%- endmacro %}
+{% macro accommodation_table(rows) -%}
+<table class="accommodation" aria-label="Accommodation">
+  <tbody>{% for name, measure, description in rows %}
+    <tr><th scope="row">{{ name }}</th><td class="measure">{{ measure }}</td><td>{{ description }}</td></tr>
+  {% endfor %}</tbody>
+</table>
+{%- endmacro %}
+{% for page in pages %}
+<section class="sheet {{ page.kind }}{% if reference %} reference{% endif %}"{% if page.kind == 'cover' %} style="--hero-height: {{ page.hero.h if page.hero else 0 }}pt; --copy-top: {{ 179 + page.hero.h if page.hero else 179 }}pt"{% endif %}>
+  {{ masthead(page.heading) }}
+  {% if page.kind == 'cover' %}
+    {% if page.hero %}
+    <figure class="photo hero{% if page.hero.label %} has-caption{% endif %}">
+      <img src="{{ page.hero.src }}" alt="{{ page.hero.alt }}">
+      {% if page.badge %}<img class="cover-badge" src="{{ page.badge }}" alt="Building Energy Rating"{% if page.badge_width %} style="--badge-width: {{ page.badge_width }}pt; --badge-background: {{ page.badge_background }}"{% endif %}>{% endif %}
+      {% if page.hero.label %}<figcaption>{{ page.hero.label }}</figcaption>{% endif %}
+    </figure>
+    {% endif %}
+    <div class="cover-copy">
+      <h1{% if page.title|length > 65 %} class="long"{% endif %}>{{ page.title }}</h1>
+      {% if page.subtitle %}<p class="cover-subtitle">{{ page.subtitle }}</p>{% endif %}
+      {% if page.intro %}<p class="cover-intro">{{ page.intro }}</p>{% endif %}
+      {% if page.features %}<ul class="cover-features">{% for feature in page.features %}<li>{{ feature }}</li>{% endfor %}</ul>{% endif %}
+      {% if page.note %}<p class="cover-disclaimer">{{ page.note }}</p>{% endif %}
+    </div>
+    <aside class="cover-sidebar">
+      {% if page.summary %}<div class="cover-summary">{{ page.summary }}</div>{% endif %}
+      {% if page.price %}<div class="cover-price">{% if page.price_label %}<span>{{ page.price_label }}</span>{% endif %}<strong{% if page.price|length > 14 %} class="long"{% endif %}>{{ page.price }}</strong></div>{% endif %}
+      {% if page.method %}<div class="cover-method">{{ page.method }}</div>{% endif %}
+    </aside>
+  {% endif %}
+  {% for item in page.photos %}{{ photo(item) }}{% endfor %}
+  {% for item in page.panels %}
+  <section class="panel{% if item.class %} {{ item.class }}{% endif %}" style="{{ place(item) }}{% if item.size %} font-size: {{ item.size }}pt;{% endif %}">
+    {% if item.heading %}<h3>{{ item.heading }}</h3>{% endif %}
+    {% for paragraph in item.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}
+    {% if item.bullets %}<ul>{% for bullet in item.bullets %}<li>{{ bullet }}</li>{% endfor %}</ul>{% endif %}
+    {% if item.rows %}{{ accommodation_table(item.rows) }}{% endif %}
+  </section>
+  {% endfor %}
+  {% if page.footer %}<p class="page-footer" style="text-align: {{ footer_alignment }}">{{ page.footer }}</p>{% endif %}
+  <span class="page-number">{{ loop.index }}</span>
+</section>
+{% endfor %}
+{% if details %}
+<div class="running-masthead">{{ masthead('Property details') }}</div>
+<section class="narrative">
+  <h3>{{ details.address }}</h3>
+  <p>{{ details.description }}</p>
+  {% if details.features %}
+  <h3>Key features</h3>
+  {% if details.feature_style == 'prose' %}
+  <p>{{ details.features | join(' ') }}</p>
+  {% else %}
+  <ul{% if details.feature_style == 'short-lines' %} class="contact-list"{% endif %}>{% for feature in details.features %}<li>{{ feature }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% endif %}
+  {% if details.accommodation %}
+  <h3>Accommodation</h3>
+  {{ accommodation_table(details.accommodation) }}
+  {% endif %}
+  {% if details.price %}<h3>{{ details.price_label }}</h3><p>{{ details.price }}</p>{% endif %}
+  <div class="energy">
+    <h3>Building Energy Rating</h3>
+    {% if details.badge %}<img src="{{ details.badge }}" alt="Building Energy Rating" style="width: {{ details.badge_width }}pt; background: {{ details.badge_background }}">{% endif %}
+    {% for line in details.ber %}<div>{{ line }}</div>{% endfor %}
+  </div>
+  {% if details.contact %}
+  <h3>Contact information</h3>
+  <p>{{ details.contact }}</p>
+  {% endif %}
+</section>
+{% endif %}
+</body>
+</html>

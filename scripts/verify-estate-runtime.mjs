@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
+import sharp from 'sharp';
 
 function assert(condition, message) { if (!condition) throw new Error(message); }
 const exportValidator = await build({ entryPoints: ['apps/gateway/src/estate-exports.ts'], bundle: true, platform: 'node', format: 'esm', write: false });
@@ -73,6 +74,12 @@ try {
   const customSpec=brandSpec('proposal');for(const transaction of ['sales','lettings'])customSpec.layouts[transaction].windowCard={width:360,height:240,unit:'mm',orientation:'landscape',heroRatio:.6};
   const customBrand=await job({jobId:'qualification-brand-custom1',type:'brand-analysis',organisationId:'qualification',payload:{previewOnly:true,providedSpecification:customSpec},assets:[]});
   assert(customBrand.status===200,JSON.stringify(customBrand.value));for(const transaction of ['sales','lettings']){const windowCard=customBrand.value.result.specification.layouts[transaction].windowCard;assert(windowCard.width===360&&windowCard.height===240&&windowCard.orientation==='landscape','Admin-approved custom window-card format was overwritten');}
+  const editorialSpec=brandSpec('proposal');
+  editorialSpec.layouts.lettings.brochure.template='editorial-a4';
+  const editorialBrand=await job({jobId:'qualification-brand-editorial1',type:'brand-analysis',organisationId:'qualification',payload:{previewOnly:true,providedSpecification:editorialSpec},assets:[]});
+  assert(editorialBrand.status===200,JSON.stringify(editorialBrand.value));
+  assert(editorialBrand.value.result.specification.layouts.lettings.brochure.template==='editorial-a4','Approved brochure template was lost');
+  verifyExports(editorialBrand.value.files, 'brand');
   const unsafeAdminSpec=brandSpec('proposal');unsafeAdminSpec.imagery.overlayOpacity=.05;const unsafeAdminBrand=await job({jobId:'qualification-brand-unsafe1',type:'brand-analysis',organisationId:'qualification',payload:{previewOnly:true,providedSpecification:unsafeAdminSpec},assets:[]});
   assert(unsafeAdminBrand.status===422&&unsafeAdminBrand.value.retryable===false,'Unsafe admin overlay was not rejected permanently');assert(unsafeAdminBrand.value.error.includes('Social overlay contrast is unsafe across light and dark property photos'),'Unsafe admin overlay did not return actionable validation');
   const malformedVision=await job({jobId:'qualification-vision-bad1',type:'brand-analysis',organisationId:'qualification',payload:{agencyName:'Qualification Agency'},assets:[{id:'bad-vision',filename:'malformed-vision-response.png',kind:'example',contentType:'image/png',dataBase64:onePixel}]});
@@ -81,6 +88,22 @@ try {
   const campaign=await job({jobId:'qualification-campaign-01',type:'campaign-render',organisationId:'qualification',payload:{property,brand:{specification:brandSpec('proposal')}},assets:[]});
   assert(campaign.status===200,JSON.stringify(campaign.value)); assert(campaign.value.result.content.headline.length>100,'Long model-shaped headline fixture was shortened before rendering'); const names=new Set(campaign.value.files.map(file=>file.filename)); for(const name of ['property-brochure.pdf','property-brochure.docx','window-card.pdf','social-square.png','social-portrait.png','listing-copy.json','social-captions.txt','approval-email.txt','brochure-preview-page-1.png','brochure-preview-page-2.png','window-card-preview.png'])assert(names.has(name),`Missing ${name}`);
   verifyExports(campaign.value.files, 'campaign');
+  const editorialCampaign=await job({jobId:'qualification-campaign-editorial1',type:'campaign-render',organisationId:'qualification',payload:{property,brand:{specification:editorialSpec}},assets:[]});
+  assert(editorialCampaign.status===200,JSON.stringify(editorialCampaign.value));
+  verifyExports(editorialCampaign.value.files, 'campaign');
+  const editorialCover=editorialCampaign.value.files.find(file=>file.filename==='brochure-preview-page-1.png');
+  assert(editorialCover,'Editorial campaign cover preview is missing');
+  const mastheadPixel=await sharp(Buffer.from(editorialCover.dataBase64,'base64')).extract({left:30,top:30,width:1,height:1}).removeAlpha().raw().toBuffer();
+  assert(mastheadPixel.equals(Buffer.from([0x17,0x32,0x4d])),'Campaign preview did not use the approved editorial masthead');
+  const noise=Buffer.alloc(1200*800*3);let noiseState=0x12345678;for(let index=0;index<noise.length;index++){noiseState^=noiseState<<13;noiseState^=noiseState>>>17;noiseState^=noiseState<<5;noise[index]=noiseState&0xff;}
+  const manyPhotoBytes=await sharp(noise,{raw:{width:1200,height:800,channels:3}}).jpeg({quality:20}).toBuffer();
+  const manyPhotoBase64=manyPhotoBytes.toString('base64'),manyPhotoAssets=Array.from({length:60},(_,index)=>({id:`editorial-photo-${String(index).padStart(2,'0')}`,filename:`editorial-photo-${String(index).padStart(2,'0')}.jpg`,kind:'photo',contentType:'image/jpeg',dataBase64:manyPhotoBase64}));
+  assert(manyPhotoBytes.length*manyPhotoAssets.length<20*1024*1024,'Many-photo qualification input exceeded the processing limit');
+  const manyPhotoCopy={headline:'Complete editorial photo selection',description:'Every selected photograph must remain in the bounded editorial brochure pack.',features:['Sixty selected photographs'],socialCaptions:['Complete editorial selection.'],approvalEmail:'Please review the complete editorial pack.'};
+  const manyPhotoCampaign=await job({jobId:'qualification-editorial-many1',type:'campaign-render',organisationId:'qualification',payload:{property,brand:{specification:editorialSpec},contentOverride:manyPhotoCopy,photoOrder:manyPhotoAssets.map(asset=>asset.id)},assets:manyPhotoAssets});
+  assert(manyPhotoCampaign.status===200,JSON.stringify(manyPhotoCampaign.value));verifyExports(manyPhotoCampaign.value.files,'campaign');
+  const manyPhotoOutputBytes=manyPhotoCampaign.value.files.reduce((total,file)=>total+Buffer.from(file.dataBase64,'base64').length,0),manyPhotoPreviews=manyPhotoCampaign.value.files.filter(file=>file.filename.startsWith('brochure-preview-page-'));
+  assert(manyPhotoOutputBytes<=20*1024*1024,`Editorial 60-photo pack exceeded 20 MiB: ${manyPhotoOutputBytes}`);assert(manyPhotoPreviews.length===17,'Editorial 60-photo pack did not preserve all gallery pages');
   const brochure=campaign.value.files.find(file=>file.filename==='property-brochure.pdf');const malformedExtraction=await job({jobId:'qualification-extract-bad1',type:'property-extraction',organisationId:'qualification',payload:{assetIds:['bad-extraction']},assets:[{id:'bad-extraction',filename:'malformed-extraction-response.pdf',kind:'particulars',contentType:'application/pdf',dataBase64:brochure.dataBase64}]});
   assert(malformedExtraction.status===422&&malformedExtraction.value.retryable===false&&malformedExtraction.value.error.includes('required output schema'),'Malformed fact-extraction envelope was not rejected permanently');
   const provenance=await job({jobId:'qualification-provenance1',type:'property-extraction',organisationId:'qualification',payload:{assetIds:['provenance']},assets:[{id:'provenance',filename:'provenance-check.pdf',kind:'particulars',contentType:'application/pdf',dataBase64:brochure.dataBase64}]});
@@ -116,7 +139,7 @@ try {
   assert(legacyBrandSpec.status===400&&legacyBrandSpec.value.retryable===false,'Legacy top-level brandSpec campaign input was still accepted');
   const legacyRun=await fetch(`http://127.0.0.1:${runtimePort}/v1/jobs/run`,{method:'POST',headers:{connection:'close'}});
   assert(legacyRun.status===404,'Legacy /v1/jobs/run route was still available');
-  console.log(JSON.stringify({passed:true,pythonTests:12,brandFiles:brand.value.files.length,campaignFiles:campaign.value.files.length,contracts:['brand-analysis','brand-overlay-validation','campaign-render','layout-overflow-copy-preservation','layout-contrast-copy-preservation','strict-model-output-validation','property-extraction','property-page-provenance','property-no-text-disclosure','property-assistant-history','cancel','provider-failure']}));
+  console.log(JSON.stringify({passed:true,pythonTests:12,brandFiles:brand.value.files.length,campaignFiles:campaign.value.files.length,editorialManyPhotoBytes:manyPhotoOutputBytes,contracts:['brand-analysis','brand-overlay-validation','campaign-render','editorial-a4','editorial-a4-output-budget','layout-overflow-copy-preservation','layout-contrast-copy-preservation','strict-model-output-validation','property-extraction','property-page-provenance','property-no-text-disclosure','property-assistant-history','cancel','provider-failure']}));
 } finally {
   runtime.kill('SIGTERM'); mock.close();
 }
