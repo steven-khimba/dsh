@@ -14,7 +14,11 @@ const flowCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__Host-'
 const loginPurpose = 'login:google';
 const invitationToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const mobileToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-const accountPage = z.enum(['work', 'files', 'scheduled', 'connections', 'settings', 'properties', 'agency-brand']);
+const propertyPage = /^properties\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$/u;
+const accountPage = z.union([
+  z.enum(['work', 'files', 'scheduled', 'connections', 'settings', 'properties', 'agency-brand']),
+  z.string().regex(propertyPage),
+]);
 interface LoginState {
   verifier: string; nonce: string; browserHash: string; inviteHash: string | null;
   returnTo?: z.infer<typeof accountPage>;
@@ -290,7 +294,10 @@ auth.get('/callback/google', async c => {
       WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`)
       .bind(userId).all<{ organisation_id: string; estate_enabled: number | null }>();
     if (!organisations.results.length) throw new HTTPException(403, { message: 'An active organisation invitation is required.' });
-    const organisation = organisations.results.length === 1 ? organisations.results[0] : undefined;
+    const linkedOrganisation = returnTo ? propertyPage.exec(returnTo)?.[1] : undefined;
+    const organisation = linkedOrganisation
+      ? organisations.results.find(org => org.organisation_id === linkedOrganisation)
+      : organisations.results.length === 1 ? organisations.results[0] : undefined;
     const organisationId = organisation?.organisation_id ?? null;
     stage = 'issue_session';
     const session = randomToken();
@@ -300,14 +307,14 @@ auth.get('/callback/google', async c => {
     if (!saved) throw new HTTPException(403, { message: 'Organisation access has been removed.' });
     await audit(c.env, 'login', 'success', { userId, organisationId });
     setCookie(c, sessionCookie(c.env), session, { ...cookieOptions(c.env), maxAge: 8 * 3600 });
-    if (returnTo) return c.redirect(`${accountURL}#${returnTo}`);
+    if (returnTo) return c.redirect(`${linkedOrganisation ? `${c.env.APP_ORIGIN}/account` : accountURL}#${returnTo}`);
     return c.redirect(organisation?.estate_enabled === 1 ? accountURL : c.env.APP_ORIGIN);
   } catch (error) {
     // Stage metadata makes production failures diagnosable without logging codes,
     // identity claims, encrypted state, secrets or provider response bodies.
     console.error(JSON.stringify({ event: 'auth_callback_failed', stage, category: error instanceof Error ? error.name : 'Unknown' }));
     if (c.req.header('accept')?.includes('text/html')) {
-      const target = new URL(accountURL);
+      const target = new URL(returnTo && propertyPage.test(returnTo) ? '/account' : accountURL, c.env.APP_ORIGIN);
       const status = error instanceof HTTPException ? error.status : 500;
       const reason = stage === 'state' && status === 400 ? 'expired'
         : stage === 'request' && status === 400 ? 'cancelled'

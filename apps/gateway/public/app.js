@@ -16,14 +16,16 @@ if (inOfficePanel) document.documentElement.dataset.officePanel = '';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const size = n => n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const routes = ['work', 'files', 'scheduled', 'connections', 'settings', 'properties', 'agency-brand'];
-const requestedRoute = () => routes.includes(location.hash.slice(1)) ? location.hash.slice(1) : undefined;
+const propertyLink = () => /^#properties\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$/u.exec(location.hash);
+const requestedDestination = () => routes.includes(location.hash.slice(1)) || propertyLink() ? location.hash.slice(1) : undefined;
+const requestedRoute = () => propertyLink() ? 'properties' : requestedDestination();
 const homeRoute = (profile = me) => profile?.estateAgents?.enabled ? 'properties' : 'work';
 const route = (profile = me) => requestedRoute() ?? homeRoute(profile);
 const isEstateRoute = page => page === 'properties' || page === 'agency-brand';
 const soleUnselectedOrganisation = profile => !profile.organisationId && profile.organisations?.length === 1
   ? profile.organisations[0].id
   : undefined;
-const accountPath = () => `/account${requestedRoute() ? location.hash : ''}`;
+const accountPath = () => `/account${requestedDestination() ? location.hash : ''}`;
 const invitation = new URL(location.href).searchParams.get('invite');
 const signInMessages = new Map([
   ['expired', 'Your Google sign-in attempt expired. Try again below. If you were invited, reopen your invitation link.'],
@@ -43,7 +45,7 @@ const fileIcon = filename => ({ docx:'W', xlsx:'X', pptx:'P', pdf:'PDF', txt:'TX
 function loginHref() {
   const login = new URL('/auth/login', location.origin);
   login.searchParams.set('provider', 'google');
-  const destination = requestedRoute();
+  const destination = requestedDestination();
   if (invitation) login.searchParams.set('invite', invitation);
   if (destination) login.searchParams.set('returnTo', destination);
   return login.pathname + login.search;
@@ -149,6 +151,14 @@ function render() {
   document.querySelector('.wordmark').href = `#${homeRoute()}`;
   account.innerHTML = `<div class="account-identity"><span class="email">${esc(me.user.email)}</span><button class="text-button" id="logout">Sign out</button></div>`;
   renderNav(page);
+  const linkedOrganisation = propertyLink()?.[1];
+  if (linkedOrganisation && (linkedOrganisation !== org?.id || !me.crmScope)) {
+    main.innerHTML = '<div class="intro"><h1>Property unavailable</h1><p>This property may have been removed, or your account may not have access.</p><a class="button secondary" href="#properties">Back to properties</a></div>';
+    renderedRoute = page;
+    main.setAttribute('aria-busy', 'false');
+    bind();
+    return;
+  }
   main.innerHTML = org
     ? ({work:workPage,files:filesPage,scheduled:scheduledPage,connections:connectionsPage,settings:settingsPage,properties:estate.page,'agency-brand':estate.page})[page]()
     : `<div class="intro"><p class="eyebrow">YOUR ACCOUNT</p><h1>Choose a workspace</h1><p>Select the organisation you want to work in.</p>${organisationSelector()}</div>`;
@@ -287,9 +297,13 @@ async function load(retryOrganisationChange = true) {
   try {
     let nextMe = await api('/api/me');
     if (version !== accountLoadVersion) return;
-    const onlyOrganisation = !inOfficePanel && !invitation && nextMe.authenticated && soleUnselectedOrganisation(nextMe);
-    if (onlyOrganisation && !activeActions && !dialog.open) {
-      await post('/api/organisation', { organisationId: onlyOrganisation });
+    const linkedOrganisation = propertyLink()?.[1];
+    const destinationOrganisation = linkedOrganisation
+      ? nextMe.organisations?.find(org => org.id === linkedOrganisation)?.id
+      : soleUnselectedOrganisation(nextMe);
+    if (!inOfficePanel && !invitation && nextMe.authenticated && destinationOrganisation
+      && destinationOrganisation !== nextMe.organisationId && !activeActions && !dialog.open) {
+      await post('/api/organisation', { organisationId: destinationOrganisation });
       if (version !== accountLoadVersion) return;
       nextMe = await api('/api/me');
       if (version !== accountLoadVersion) return;
@@ -382,6 +396,12 @@ addEventListener('hashchange', () => {
   const section = route();
   if (section !== initialSection && section !== 'agency-brand') notifyWorkspace('dsh-office:section', section);
   if (!me) return;
+  const linkedOrganisation = propertyLink()?.[1];
+  if (!inOfficePanel && linkedOrganisation && linkedOrganisation !== me.organisationId
+    && me.organisations?.some(org => org.id === linkedOrganisation)) {
+    void load();
+    return;
+  }
   if (renderedRoute && (workspace || isEstateRoute(section))) render();
   else void load();
 });

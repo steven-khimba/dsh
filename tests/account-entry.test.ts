@@ -133,6 +133,28 @@ describe('default account entry', () => {
     expect(element('#main').innerHTML).toContain(`href="/auth/login?provider=google&amp;returnTo=${destination}"`);
   });
 
+  it('preserves a linked property for signed-out visitors', async () => {
+    const { element, fetch } = await accountPage('/account#properties/org-a/property:one', { authenticated: false });
+    expect(element('#main').innerHTML).toContain('returnTo=properties%2Forg-a%2Fproperty%3Aone');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
+  });
+
+  it('selects the workspace linked by a property when the account belongs to it', async () => {
+    const { fetch, location } = await accountPage('/account#properties/org-b/property-1', {
+      crmScope: 'catalogue_demo',
+      organisations: [{ id: 'org-a', name: 'Example', role: 'member' }, { id: 'org-b', name: 'Other', role: 'member' }],
+    });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/organisation', '/api/me']);
+    expect(fetch.mock.calls[1]?.[1]?.body).toBe('{"organisationId":"org-b"}');
+    expect(location.hash).toBe('#properties/org-b/property-1');
+  });
+
+  it('shows a generic unavailable page for a property in another workspace', async () => {
+    const { element, fetch } = await accountPage('/account#properties/org-b/property-1', { crmScope: 'catalogue_demo' });
+    expect(element('#main').innerHTML).toContain('Property unavailable');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
+  });
+
   it('shows a fresh Google sign-in link after an expired browser callback', async () => {
     const { element } = await accountPage('/account?signIn=expired', { authenticated: false });
     const html = element('#main').innerHTML;

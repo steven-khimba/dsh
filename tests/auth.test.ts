@@ -61,7 +61,7 @@ describe('Reagent Google sign-in',()=>{
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);
   });
-  it.each([['settings', '/#settings'], ['https://external.example/', ''], ['//external.example/', '']])(
+  it.each([['settings', '/#settings'], ['https://external.example/', ''], ['//external.example/', ''], ['properties/org-a/../../example', '']])(
     'limits the post-sign-in destination for %s to an account route', async (returnTo, suffix) => {
       const f = await fixture();
       const flow = await f.start(await f.invite(), returnTo);
@@ -71,6 +71,28 @@ describe('Reagent Google sign-in',()=>{
       expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);
     },
   );
+  it('continues to a shared property after Google sign-in and selects its workspace', async () => {
+    const f = await fixture();
+    await f.finish(await f.start(await f.invite()));
+    const user = f.db.raw.prepare("SELECT id FROM users WHERE email='new@example.com'").get()?.id;
+    if (typeof user !== 'string') throw new Error('Expected the signed-in test account');
+    f.db.raw.prepare("INSERT INTO memberships VALUES('org-b',?,'member','active')").run(user);
+    const destination = 'properties/org-b/property:one';
+    const { response } = await f.finish(await f.start(undefined, destination));
+    expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}/account#${destination}`);
+    const session = response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
+    expect(f.db.raw.prepare('SELECT organisation_id FROM sessions WHERE token_hash=?').get(await hash(session)))
+      .toEqual({ organisation_id: 'org-b' });
+  });
+  it('does not grant a linked workspace to an account outside its membership', async () => {
+    const f = await fixture();
+    const destination = 'properties/org-b/property-one';
+    const { response } = await f.finish(await f.start(await f.invite(), destination));
+    expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}/account#${destination}`);
+    const session = response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
+    expect(f.db.raw.prepare('SELECT organisation_id FROM sessions WHERE token_hash=?').get(await hash(session)))
+      .toEqual({ organisation_id: null });
+  });
   it('uses only identity scopes, PKCE and the Google authority without forcing a fresh login',async()=>{
     const f=await fixture();const flow=await f.start();const p=flow.location.searchParams;
     expect(p.get('scope')).toBe('openid email profile');expect(p.get('code_challenge_method')).toBe('S256');expect(p.get('nonce')).toHaveLength(43);
