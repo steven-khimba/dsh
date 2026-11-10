@@ -13,6 +13,7 @@ interface ClientModuleLoader {
 
 interface OfficeContext {
   accountURL: string;
+  accountName?: string;
   workspaceId: string;
   capabilities?: { webSearch: boolean; webFetch: boolean };
   theme: {
@@ -37,10 +38,12 @@ interface ClientContext extends LaunchContext {
 }
 
 interface ReactModule {
+  Fragment: unknown;
   createElement(type: unknown, props?: Record<string, unknown> | null, ...children: unknown[]): unknown;
   useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
   useLayoutEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
   useRef<T>(value: T): { current: T };
+  useState<T>(value: T): [T, (value: T) => void];
   useSyncExternalStore<T>(
     subscribe: (listener: () => void) => () => void,
     getSnapshot: () => T,
@@ -71,6 +74,55 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 [data-composer-dock] button[aria-label$="of context used" i],[data-composer-dock] button[aria-label^="Usage" i]{display:none!important}
 .dsh-office-panel-message{box-sizing:border-box;display:grid;place-items:center;width:100%;height:100%;padding:32px;color:var(--dsw-alias-label-secondary);font:14px/20px var(--dsh-font-family-text,system-ui)}
 .dsh-office-account-panel{display:block;width:100%;height:100%;border:0}
+.dsh-office-profile{
+  box-sizing:border-box;display:flex;align-items:center;gap:10px;width:100%;min-width:0;min-height:44px;
+  padding:6px 10px;border:0;border-radius:14px;background:transparent;color:var(--dsw-alias-label-primary);
+  font:500 14px/20px var(--dsh-font-family-text,system-ui);text-align:start;cursor:pointer;
+}
+.dsh-office-profile-compact{justify-content:center;padding-inline:0}
+.dsh-office-profile-avatar{
+  flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;corner-shape:round;
+  background:var(--office-accent,#224d42);color:#fff;font-weight:600;
+}
+.dsh-office-profile-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-office-profile-more,.dsh-office-account-chevron{flex:none;color:var(--dsw-alias-label-secondary)}
+.dsh-office-profile-more svg{stroke-width:3}
+.dsh-office-profile:hover,.dsh-office-account-action:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-office-profile:focus-visible,.dsh-office-account-action:focus-visible{
+  outline:2px solid var(--dsw-focus-ring-color);outline-offset:-2px;
+}
+.dsh-office-account-sheet[role="dialog"]{
+  box-sizing:border-box;width:min(420px,100%);max-height:100%;padding:0;overflow:auto;border-radius:28px;
+  background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);
+}
+.dsh-office-account-sheet-content > div:has(> h2){
+  display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;gap:8px;padding:12px 16px;
+}
+.dsh-office-account-sheet-content h2{grid-column:2;text-align:center;font-size:17px;font-weight:600}
+.dsh-office-account-sheet-content > div > button{
+  width:44px;height:44px;border:1px solid var(--dsw-alias-border-l1);border-radius:50%;corner-shape:round;
+  color:var(--dsw-alias-label-primary);
+}
+.dsh-office-account-sheet-content > div:has(> .dsh-office-account-group){margin:0;padding:4px 16px 20px}
+.dsh-office-account-group{
+  margin:0 0 8px;padding-inline:12px;color:var(--dsw-alias-label-secondary);
+  font:400 13px/18px var(--dsh-font-family-text,system-ui);
+}
+.dsh-office-account-actions{overflow:hidden;border-radius:20px;background:var(--dsw-alias-bg-layer-1)}
+.dsh-office-account-action{
+  box-sizing:border-box;display:flex;align-items:center;gap:12px;position:relative;width:100%;min-height:52px;
+  padding:10px 14px;border:0;background:transparent;color:inherit;text-align:start;text-decoration:none;
+  font:500 16px/22px var(--dsh-font-family-text,system-ui);cursor:pointer;
+}
+.dsh-office-account-action + .dsh-office-account-action::before{
+  position:absolute;inset:0 14px auto 46px;border-top:1px solid var(--dsw-alias-border-l1);content:"";
+}
+.dsh-office-account-chevron{margin-inline-start:auto}
+@media (max-width:767px){
+  [role="presentation"]:has(> .dsh-office-account-sheet){padding:12px 0 0}
+  .dsh-office-account-sheet[role="dialog"]{align-self:end;width:100%;border-radius:28px 28px 0 0}
+  .dsh-office-account-sheet-content > div:has(> .dsh-office-account-group){padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+}
 @media (max-width:620px){.dsh-office-hero-brand{white-space:normal;max-width:calc(100vw - 32px)}.dsh-office-hero-title{font-size:21px;min-width:0}.dsh-office-starters{display:grid;grid-template-columns:1fr 1fr;width:100%;max-width:100%;overflow:visible;padding:0;gap:8px}.dsh-office-starter{min-width:0;white-space:normal}}
 `;
 
@@ -114,6 +166,7 @@ moduleWindow.__ModuleLoader__.load({
   id: '@dsh-office/hosted-office',
   factory(require) {
     const React = require('react') as unknown as ReactModule;
+    const { Modal } = require('@deepseek-ai/dsh-client-ui-primitives');
     const nativeSchedule = require('@deepseek-ai/dsh-client-ui-schedule') as unknown as {
       apply(context: unknown): void;
       inject?: readonly string[];
@@ -184,6 +237,64 @@ moduleWindow.__ModuleLoader__.load({
     const FilesIcon = createIcon('M3.5 6.5h6l2 2H20.5v10H3.5z');
     const ConnectionsIcon = createIcon('M8.5 8.5 6 6a2.1 2.1 0 0 0-3 3l3 3a2.1 2.1 0 0 0 3 0l1-1 M15.5 15.5 18 18a2.1 2.1 0 0 0 3-3l-3-3a2.1 2.1 0 0 0-3 0l-1 1 M8.5 15.5l7-7');
     const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
+    const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
+    const DownloadIcon = createIcon('M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4');
+    const ChevronIcon = createIcon('m9 6 6 6-6 6');
+    const MoreIcon = createIcon('M5 12h.5m6.25 0h.5m6.25 0h.5');
+
+    function AccountFooter(ctx: ClientContext): (props: Record<string, unknown>) => unknown {
+      return function OfficeAccountFooter({ wide }: Record<string, unknown>): unknown {
+        const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
+        const [open, setOpen] = React.useState(false);
+        const name = typeof context?.accountName === 'string' ? context.accountName.trim() : '';
+        const initial = Array.from(name)[0]?.toLocaleUpperCase();
+        const actions = [
+          { section: 'settings', panel: 'office-settings', label: 'Account settings', icon: ProfileIcon },
+          { section: 'files', panel: 'office-files', label: 'Downloads', icon: DownloadIcon },
+        ];
+        const actionRows = actions.map(({ section, panel, label, icon }) => h(context ? 'a' : 'button', {
+          key: section,
+          ...(context ? { href: new URL(`#${section}`, context.accountURL).href } : { type: 'button' }),
+          className: 'dsh-office-account-action',
+          onClick: (event: MouseEvent) => {
+            if (context && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
+            event.preventDefault();
+            setOpen(false);
+            ctx.layout.selectPanel(panel);
+          },
+        },
+          h(icon, { size: 20 }),
+          label,
+          h('span', { className: 'dsh-office-account-chevron' }, h(ChevronIcon, { size: 16 })),
+        ));
+
+        return h(React.Fragment, null,
+          h('button', {
+            type: 'button',
+            className: wide ? 'dsh-office-profile' : 'dsh-office-profile dsh-office-profile-compact',
+            'aria-haspopup': 'dialog',
+            'aria-label': name ? `${name}, Account & downloads` : 'Account & downloads',
+            title: wide ? name || undefined : 'Account & downloads',
+            onClick: () => setOpen(true),
+          },
+            h('span', { className: 'dsh-office-profile-avatar', 'aria-hidden': 'true' }, initial ?? h(ProfileIcon, { size: 18 })),
+            wide && h('span', { className: 'dsh-office-profile-name' }, name || 'Account & downloads'),
+            wide && h('span', { className: 'dsh-office-profile-more' }, h(MoreIcon, { size: 20 })),
+          ),
+          h(Modal, {
+            open,
+            title: 'Account',
+            closeLabel: 'Close account',
+            className: 'dsh-office-account-sheet',
+            contentClassName: 'dsh-office-account-sheet-content',
+            onClose: () => setOpen(false),
+          },
+            h('p', { className: 'dsh-office-account-group' }, 'Workspace'),
+            h('div', { className: 'dsh-office-account-actions' }, ...actionRows),
+          ),
+        );
+      };
+    }
 
     function StarterActions(ctx: ClientContext): (props: Record<string, unknown>) => unknown {
       return function OfficeStarterActions(props: Record<string, unknown>): unknown {
@@ -327,20 +438,6 @@ moduleWindow.__ModuleLoader__.load({
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
         ctx.effect(() => {
-          const link = document.querySelector<HTMLAnchorElement>('#dsh-office-footer a');
-          const destination = link?.hash || '#files';
-          const panel = ACCOUNT_PANELS.find(panel => destination === `#${panel.section}`);
-          if (link === null || panel === undefined) return;
-          const openPanel = (event: Event) => {
-            if (!(event instanceof MouseEvent) || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            ctx.layout.selectPanel(panel.id);
-          };
-          link.addEventListener('click', openPanel);
-          return () => link.removeEventListener('click', openPanel);
-        }, 'hosted-office: footer navigation');
-
-        ctx.effect(() => {
           let disposed = false;
           let request: AbortController | null = null;
 
@@ -396,6 +493,7 @@ moduleWindow.__ModuleLoader__.load({
 
         ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark', priority: -100 }, OfficeMark as (props: Record<string, unknown>) => unknown));
         ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name', priority: -100 }, OfficeName));
+        ctx.slots.inject('sidebar.settings', () => ctx.slots.register({ name: 'sidebar.settings', priority: -100 }, AccountFooter(ctx)));
         ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', priority: -100 }, HeroBrand));
 
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({

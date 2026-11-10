@@ -41,6 +41,8 @@ Use `production` for a fresh production database. The command targets the databa
 
 For an existing database without property categories, apply [add-estate-property-categories.sql](../db/operations/add-estate-property-categories.sql) once before deploying the updated Properties workspace. Existing listings keep their sale or letting status and have no category until one is selected. A fresh database already includes these columns.
 
+Apply [add-organisation-logos.sql](../db/operations/add-organisation-logos.sql) before deploying office logo uploads to an existing database. The gateway uses the existing `ESTATE_IMAGES` binding to resize and validate uploads.
+
 ## Secrets
 
 ```sh

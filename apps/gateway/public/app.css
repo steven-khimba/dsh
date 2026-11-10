@@ -25,8 +25,15 @@ button, .button { display: inline-flex; align-items: center; justify-content: ce
 button:disabled { cursor: not-allowed; opacity: .45; }
 .masthead, .primary-nav, main, footer { margin: 0 auto; }
 .masthead { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+.office-brand { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .wordmark { font-weight: 700; text-decoration: none; white-space: nowrap; }
-.wordmark span { font-weight: 400; }
+.wordmark span span { font-weight: 400; }
+.wordmark:has(img:not([hidden])) { min-width: 0; }
+#office-logo { display: block; width: auto; height: auto; max-width: min(100%, 180px); max-height: 42px; object-fit: contain; }
+#edit-office-logo { flex-shrink: 0; white-space: nowrap; }
+#office-logo[hidden], #edit-office-logo[hidden], #remove-office-logo[hidden] { display: none; }
+#office-logo-dialog fieldset { margin: 18px 0 0; padding: 0; border: 0; min-width: 0; }
+#office-logo-file { width: 100%; }
 #account, .account-identity { display: flex; align-items: center; min-width: 0; }
 .account-identity { gap: 10px; }
 #account .email { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 13px; }
@@ -146,7 +153,7 @@ footer { display: flex; justify-content: space-between; gap: 20px; padding-top: 
   dialog { padding: 22px; }
 }
 [data-office-panel] .masthead { justify-content: flex-end; }
-[data-office-panel] .masthead .wordmark, [data-office-panel] footer { display: none; }
+[data-office-panel] .office-brand, [data-office-panel] footer { display: none; }
 [data-office-panel] main { min-height: 0; }
 
 /* Shared warm editorial design for every account and embedded office page. */
@@ -166,7 +173,7 @@ footer { display: flex; justify-content: space-between; gap: 20px; padding-top: 
 :root[data-office-panel] .masthead { height: 54px; }
 :root[data-office-panel] main { padding-top: 28px; }
 :root .wordmark { font-family: var(--office-serif); color: var(--office-green); font-size: 25px; letter-spacing: -.8px; }
-:root .wordmark span { color: var(--office-green); font-style: italic; }
+:root .wordmark span span { color: var(--office-green); font-style: italic; }
 :root .primary-nav { padding-block: 5px; background: transparent; border-color: var(--line); }
 :root .primary-nav a { padding: 11px 15px; border-radius: 6px; }
 :root .primary-nav a:hover { background: var(--soft); }
@@ -223,6 +230,8 @@ footer { display: flex; justify-content: space-between; gap: 20px; padding-top: 
   :root :is(.masthead, .primary-nav, main, footer) { padding-inline: 20px; }
   :root main, :root[data-office-panel] main { padding-top: 22px; padding-bottom: 32px; }
   :root .masthead { height: 60px; }
+  .masthead { gap: 12px; }
+  #office-logo { max-height: 32px; }
   :root[data-office-panel] .masthead { height: 44px; }
   :root :is(.page-heading, .work-hero) { margin-bottom: 24px; gap: 20px; }
   :root :is(.panel, .connection) { padding: 20px; }

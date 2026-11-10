@@ -4,15 +4,12 @@ import { renderAccountFooter } from '../packages/hosted-office/src/account-foote
 const INDEX = '<!doctype html><html><head></head><body><div id="root"></div></body></html>';
 
 describe('hosted account footer', () => {
-  it('reserves space below the app instead of overlaying native controls', () => {
+  it('offers a direct fallback without reserving workspace space', () => {
     const rendered = renderAccountFooter(INDEX, 'https://dsh.khimba.ai/account');
 
-    expect(rendered).toContain('body>#root');
-    expect(rendered).toContain('height:calc(100% - 36px)');
-    expect(rendered).toContain('<footer id="dsh-office-footer">');
+    expect(rendered).toContain('<noscript><footer id="dsh-office-footer">');
     expect(rendered).toContain('href="https://dsh.khimba.ai/account#files"');
-    expect(rendered).not.toContain('position:fixed');
-    expect(rendered).not.toContain('z-index:1000');
+    expect(rendered).not.toContain('<style');
   });
 
   it('preserves an explicit account destination', () => {

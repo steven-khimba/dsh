@@ -11,6 +11,7 @@ import { connections } from './connections.js';
 import { membership, privateWorkspace, audit } from './db.js';
 import { boundedBody, hash, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
 import { modelConfigured, modelConnection } from './model.js';
+import { officeLogo, officeLogoURL } from './office-logo.js';
 import { userTheme, themeWorkspace } from './theme.js';
 import { WORKSPACE_SAVE_INCOMPLETE } from './workspace.js';
 import type { AppBindings, Env, WorkspaceRecord } from './types.js';
@@ -66,14 +67,16 @@ app.get('/api/me', async c => {
   const loginProviders = { google: loginConfigured(c.env), microsoft: false };
   const login = { loginConfigured: loginProviders.google, loginProviders };
   if (!p) return c.json({ authenticated: false, environment: c.env.ENVIRONMENT, accountURL, ...login });
-  const organisations = await c.env.DB.prepare(`SELECT o.id,o.name,m.role,e.enabled AS estate_enabled
+  const organisations = await c.env.DB.prepare(`SELECT o.id,o.name,m.role,e.enabled AS estate_enabled,l.version AS logo_version
     FROM memberships m JOIN organisations o ON o.id=m.organisation_id
     LEFT JOIN estate_settings e ON e.organisation_id=o.id
+    LEFT JOIN organisation_logos l ON l.organisation_id=o.id
     WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`)
-    .bind(p.userId).all<{ id: string; name: string; role: string; estate_enabled: number | null }>();
+    .bind(p.userId).all<{ id: string; name: string; role: string; estate_enabled: number | null; logo_version: string | null }>();
   const selected = organisations.results.find(org => org.id === p.organisationId);
   return c.json({ authenticated: true, user: { email: p.email, name: p.name }, organisationId: selected?.id ?? null,
     organisations: organisations.results.map(({ id, name, role }) => ({ id, name, role })), estateAgents: { enabled: selected?.estate_enabled === 1 },
+    officeLogoURL: selected?.logo_version ? officeLogoURL(selected.id, selected.logo_version) : null,
     providers: { google: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET), microsoft: Boolean(c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET) },
     modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId), accountURL, ...login });
 });
@@ -96,6 +99,7 @@ app.use('/api/*', (c, next) => {
   return organisationContext(c, next);
 });
 app.route('/api/estate-agents', estateAgents);
+app.route('/api/office-logo', officeLogo);
 app.post('/api/preferences/theme', async c => {
   const { theme } = z.object({ theme: z.enum(['auto', 'google', 'microsoft', 'dsh']) }).strict().parse(await c.req.json());
   const p = c.get('principal');
@@ -233,7 +237,7 @@ const sharedAccountPaths = [
   '/app.js', '/app.css', '/estate-agents.js',
   estateWelcomeImage, '/mobile-login', '/mobile-login.html', '/mobile-login.js',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents', '/api/workspace',
-  '/api/files', '/api/conversations', '/api/members', '/api/invitations',
+  '/api/files', '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo',
 ];
 
 function isSharedWorkspacePath(pathname: string): boolean {
@@ -314,10 +318,14 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   if (!['GET','HEAD'].includes(request.method) || request.headers.get('upgrade') === 'websocket') requireSameOrigin(request, local ? env.APP_ORIGIN : url.origin);
   if (request.headers.get('sec-fetch-site') === 'cross-site') return new Response('Cross-site request refused', { status: 403 });
   if (url.pathname === '/office-context' && request.method === 'GET') {
-    const estate = await env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?').bind(allowed.organisation_id).first<{ enabled: number }>();
+    const [estate, profile, theme] = await Promise.all([
+      env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?').bind(allowed.organisation_id).first<{ enabled: number }>(),
+      env.DB.prepare('SELECT name FROM users WHERE id=?').bind(allowed.user_id).first<{ name: string }>(),
+      userTheme(env, allowed.user_id),
+    ]);
     const webEnabled = modelConnection(env)?.provider === 'openrouter';
     const accountURL = env.WORKSPACE_ROUTING === 'shared' ? `${env.APP_ORIGIN}/account` : env.APP_ORIGIN;
-    return Response.json({ accountURL, workspaceId, theme: await userTheme(env, allowed.user_id), estateAgents: { enabled: estate?.enabled === 1 }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
+    return Response.json({ accountURL, workspaceId, accountName: profile?.name, theme, estateAgents: { enabled: estate?.enabled === 1 }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
   }
   if (url.pathname === '/office-storage-guard.js' && request.method === 'GET' && env.WORKSPACE_ROUTING === 'shared') {
     const identity = JSON.stringify(workspaceId);

@@ -18,6 +18,8 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
     if (!elements.has(selector)) elements.set(selector, {
       innerHTML: '', dataset: {}, open: false, listeners: {},
       setAttribute: vi.fn(),
+      getAttribute(name: string) { return this[name] ?? null; },
+      removeAttribute(name: string) { delete this[name]; },
       addEventListener(event: string, callback: unknown) { this.listeners[event] = callback; },
     });
     return elements.get(selector);
@@ -54,6 +56,19 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
 }
 
 describe('default account entry', () => {
+  it('shows the organisation logo to members and offers editing to administrators', async () => {
+    const officeLogoURL = '/api/office-logo/org-a/version';
+    const member = await accountPage('/account#properties', { officeLogoURL });
+    expect(member.element('#office-logo').src).toBe(officeLogoURL);
+    expect(member.element('#office-logo').alt).toBe('Example');
+    expect(member.element('.office-brand-default').hidden).toBe(true);
+    expect(member.element('#edit-office-logo').hidden).toBe(true);
+
+    const admin = await accountPage('/account#properties', { organisations: [{ id: 'org-a', name: 'Example', role: 'admin' }] });
+    expect(admin.element('.office-brand-default').hidden).toBeFalsy();
+    expect(admin.element('#edit-office-logo').hidden).toBe(false);
+  });
+
   it('opens the private workspace without loading the dashboard or creating a new task', async () => {
     const { fetch, location } = await accountPage();
     expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace/launch']);

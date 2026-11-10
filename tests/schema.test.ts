@@ -25,6 +25,7 @@ const expectedTables = [
   'memberships',
   'model_usage',
   'oauth_states',
+  'organisation_logos',
   'organisations',
   'sessions',
   'user_preferences',

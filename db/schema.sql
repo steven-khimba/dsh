@@ -8,6 +8,12 @@ CREATE TABLE organisations (
   deleted_at INTEGER
 );
 
+CREATE TABLE organisation_logos (
+  organisation_id TEXT PRIMARY KEY REFERENCES organisations(id) ON DELETE CASCADE,
+  version TEXT NOT NULL,
+  image BLOB NOT NULL CHECK(length(image) BETWEEN 1 AND 262144)
+);
+
 CREATE TABLE users (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,

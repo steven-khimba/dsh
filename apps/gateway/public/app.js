@@ -4,6 +4,11 @@ const account = document.querySelector('#account');
 const primaryNav = document.querySelector('#primary-nav');
 const notice = document.querySelector('#notice');
 const dialog = document.querySelector('#dialog');
+const officeLogoDialog = document.querySelector('#office-logo-dialog');
+const editOfficeLogo = document.querySelector('#edit-office-logo');
+const wordmark = document.querySelector('.wordmark');
+const officeLogo = document.querySelector('#office-logo');
+const defaultWordmark = document.querySelector('.office-brand-default');
 let me; let workspace; let connections = []; let noticeTimer; let activeActions = 0; let refreshingWorkspace = false;
 let memberRequestVersion = 0;
 let switchingOrganisation = false;
@@ -122,6 +127,68 @@ function renderNav(page) {
     return `<a href="#${id}" ${current ? 'aria-current="page"' : ''}>${label}</a>`;
   }).join('');
 }
+function renderOfficeBranding() {
+  const org = me?.authenticated && !invitation ? currentOrg() : null;
+  const url = org ? me.officeLogoURL ?? null : null;
+  wordmark.href = `#${homeRoute()}`;
+  editOfficeLogo.hidden = !org || !isAdmin();
+  if (url === officeLogo.getAttribute('src')) return;
+  officeLogo.hidden = !url;
+  defaultWordmark.hidden = Boolean(url);
+  if (url) {
+    officeLogo.alt = org.name;
+    officeLogo.src = url;
+  } else officeLogo.removeAttribute('src');
+}
+
+officeLogo.addEventListener('error', () => {
+  officeLogo.hidden = true;
+  defaultWordmark.hidden = false;
+});
+
+const logoForm = document.querySelector('#office-logo-form');
+const logoFile = document.querySelector('#office-logo-file');
+const logoError = document.querySelector('#office-logo-error');
+const removeOfficeLogo = document.querySelector('#remove-office-logo');
+let logoOrganisationId;
+editOfficeLogo.onclick = () => {
+  if (switchingOrganisation || activeActions) return;
+  logoOrganisationId = me.organisationId;
+  logoForm.reset();
+  logoError.hidden = true;
+  removeOfficeLogo.hidden = !me.officeLogoURL;
+  officeLogoDialog.showModal();
+};
+document.querySelector('#cancel-office-logo').onclick = () => officeLogoDialog.close();
+officeLogoDialog.addEventListener('cancel', event => { if (activeActions) event.preventDefault(); });
+async function saveOfficeLogo(button, file) {
+  const organisationId = logoOrganisationId;
+  const fields = logoForm.querySelector('fieldset');
+  await action(button, async () => {
+    fields.disabled = true;
+    logoError.hidden = true;
+    try {
+      if (file?.size > 2 * 1024 * 1024) throw new Error('Choose a logo up to 2 MB.');
+      const result = await api('/api/office-logo', file
+        ? { organisationId, method: 'PUT', headers: { 'content-type': file.type }, body: file }
+        : { organisationId, method: 'DELETE' });
+      if (me.organisationId === organisationId) {
+        me.officeLogoURL = result.officeLogoURL;
+        renderOfficeBranding();
+      }
+      officeLogoDialog.close();
+      message(file ? 'Office logo saved.' : 'Office logo removed.');
+    } catch (error) {
+      logoError.textContent = error.message;
+      logoError.hidden = false;
+    } finally { fields.disabled = false; }
+  });
+}
+logoForm.onsubmit = event => {
+  event.preventDefault();
+  if (logoFile.files.length) void saveOfficeLogo(event.submitter, logoFile.files[0]);
+};
+removeOfficeLogo.onclick = () => saveOfficeLogo(removeOfficeLogo);
 function runtimeState() { if (workspace?.run) return {label:'Working',className:'working',help:'A task is running in your workspace.'}; if (['starting','scheduling'].includes(workspace?.runtime)) return {label:'Starting',className:'starting',help:'Your workspace is getting ready.'}; return {label:'Idle',className:'idle',help:workspace?.runtime === 'stopped' ? 'It will start when you open it.' : 'Ready for your next task.'}; }
 function statusCard() { const state = runtimeState(); return `<div class="workspace-state"><span class="status ${state.className}">${state.label}</span><span>${state.help}</span>${workspace?.run ? '<button class="text-button" id="stop">Stop task</button>' : ''}</div>`; }
 
@@ -151,7 +218,7 @@ function render() {
     }
     document.documentElement.dataset.estatePage = '';
   } else delete document.documentElement.dataset.estatePage;
-  document.querySelector('.wordmark').href = `#${homeRoute()}`;
+  renderOfficeBranding();
   account.innerHTML = `<div class="account-identity"><span class="email">${esc(me.user.email)}</span><button class="text-button" id="logout">Sign out</button></div>`;
   renderNav(page);
   const linkedOrganisation = propertyLink()?.[1];
@@ -313,6 +380,7 @@ async function load(retryOrganisationChange = true) {
     }
     if (!nextMe.authenticated || invitation) {
       me = nextMe;
+      renderOfficeBranding();
       renderedRoute = undefined;
       delete document.documentElement.dataset.estatePage;
       const target = inOfficePanel ? ' target="_top"' : '';
@@ -377,15 +445,19 @@ async function load(retryOrganisationChange = true) {
 
 let checkingOrganisation = false;
 async function refreshAccountOrganisation() {
-  if (checkingOrganisation || loadingAccount || switchingOrganisation || activeActions || dialog.open || !me?.authenticated) return;
+  if (checkingOrganisation || loadingAccount || switchingOrganisation || activeActions || dialog.open || officeLogoDialog.open || !me?.authenticated) return;
   checkingOrganisation = true;
   const version = accountLoadVersion;
   try {
     const current = await api('/api/me');
-    if (version !== accountLoadVersion || switchingOrganisation || activeActions || dialog.open) return;
+    if (version !== accountLoadVersion || switchingOrganisation || activeActions || dialog.open || officeLogoDialog.open) return;
     if (!current.authenticated || current.organisationId !== me.organisationId || homeRoute(current) !== homeRoute()
       || (!inOfficePanel && soleUnselectedOrganisation(current))) await load();
-    else void refreshWorkPage();
+    else {
+      me.officeLogoURL = current.officeLogoURL;
+      renderOfficeBranding();
+      void refreshWorkPage();
+    }
   } catch (error) {
     message(error.message, true);
   } finally {
