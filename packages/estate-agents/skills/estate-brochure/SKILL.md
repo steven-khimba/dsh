@@ -10,7 +10,7 @@ Every brochure is an Estate Agents campaign output. The plugin keeps confirmed p
 ## Workflow
 
 1. For a new brochure, direct the user to **Properties** and ask them to open the relevant property. Use the Properties link returned by `estate_brochure_context` when a link is needed.
-2. In a CRM property, use **Photos and media** to mark **Include in brochure**, arrange the photos, and save. An optional room label appears as a caption for that photo. Optional internal comments are private to the agency. Use only confirmed details and never infer room dimensions or features from photographs.
+2. In a CRM property, use **Photos and media** to tick **Brochure** on the photos to include, drag them into order and save. An optional room label appears as a caption. Use **Show archived photos** to find and restore an archived photo before selecting it. Use only confirmed details and never infer room dimensions or features from photographs.
 3. Create the draft from that property page. The CRM renders only the saved, flagged photos, in their saved order. The page shows any missing instruction approval or brand setup. Properties in Marketing Studio use the **Campaign** tab to start a draft.
 4. Review the draft preview and approve it in the property page. For an existing Marketing Studio campaign, the read-only `estate_brochure_property`, `estate_brochure_status` and `estate_brochure_campaign` tools can report readiness, job status and available previews.
 
