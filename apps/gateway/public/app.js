@@ -20,6 +20,9 @@ const requestedRoute = () => routes.includes(location.hash.slice(1)) ? location.
 const homeRoute = (profile = me) => profile?.estateAgents?.enabled ? 'properties' : 'work';
 const route = (profile = me) => requestedRoute() ?? homeRoute(profile);
 const isEstateRoute = page => page === 'properties' || page === 'agency-brand';
+const soleUnselectedOrganisation = profile => !profile.organisationId && profile.organisations?.length === 1
+  ? profile.organisations[0].id
+  : undefined;
 const accountPath = () => `/account${requestedRoute() ? location.hash : ''}`;
 const invitation = new URL(location.href).searchParams.get('invite');
 const signInMessages = new Map([
@@ -282,8 +285,15 @@ async function load(retryOrganisationChange = true) {
   const version = ++accountLoadVersion;
   loadingAccount = true;
   try {
-    const nextMe = await api('/api/me');
+    let nextMe = await api('/api/me');
     if (version !== accountLoadVersion) return;
+    const onlyOrganisation = !inOfficePanel && !invitation && nextMe.authenticated && soleUnselectedOrganisation(nextMe);
+    if (onlyOrganisation && !activeActions && !dialog.open) {
+      await post('/api/organisation', { organisationId: onlyOrganisation });
+      if (version !== accountLoadVersion) return;
+      nextMe = await api('/api/me');
+      if (version !== accountLoadVersion) return;
+    }
     if (!nextMe.authenticated || invitation) {
       me = nextMe;
       renderedRoute = undefined;
@@ -358,7 +368,8 @@ async function refreshAccountOrganisation() {
   try {
     const current = await api('/api/me');
     if (version !== accountLoadVersion || switchingOrganisation || activeActions || dialog.open) return;
-    if (!current.authenticated || current.organisationId !== me.organisationId || homeRoute(current) !== homeRoute()) await load();
+    if (!current.authenticated || current.organisationId !== me.organisationId || homeRoute(current) !== homeRoute()
+      || (!inOfficePanel && soleUnselectedOrganisation(current))) await load();
     else void refreshWorkPage();
   } catch (error) {
     message(error.message, true);

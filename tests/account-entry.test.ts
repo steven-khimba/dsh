@@ -88,7 +88,13 @@ describe('default account entry', () => {
   );
 
   it('waits for organisation selection and then opens the selected workspace', async () => {
-    const { fetch, location, element } = await accountPage('/account', { organisationId: null });
+    const { fetch, location, element } = await accountPage('/account', {
+      organisationId: null,
+      organisations: [
+        { id: 'org-a', name: 'Example', role: 'member' },
+        { id: 'org-b', name: 'Second', role: 'member' },
+      ],
+    });
     expect(element('#main').innerHTML).toContain('Choose a workspace');
     expect(location.replace).not.toHaveBeenCalled();
     const select = element('#organisation');
@@ -96,6 +102,16 @@ describe('default account entry', () => {
     await select.listeners.change({ currentTarget: select });
     expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/organisation', '/api/me', '/api/workspace/launch']);
     expect(location.replace).toHaveBeenCalledOnce();
+  });
+
+  it('selects the only available workspace when the session has no selection', async () => {
+    const { fetch, location, element } = await accountPage('/account', {
+      organisationId: null, estateAgents: { enabled: true },
+    });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/organisation', '/api/me']);
+    expect(fetch.mock.calls[1]?.[1]?.body).toBe('{"organisationId":"org-a"}');
+    expect(location.hash).toBe('#properties');
+    expect(element('#main').innerHTML).toContain('<h1>Properties</h1>');
   });
 
   it.each([{ authenticated: false }, { modelConfigured: false }])('does not launch when entry is unavailable: %j', async overrides => {

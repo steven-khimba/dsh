@@ -71,9 +71,9 @@ app.get('/api/me', async c => {
     LEFT JOIN estate_settings e ON e.organisation_id=o.id
     WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`)
     .bind(p.userId).all<{ id: string; name: string; role: string; estate_enabled: number | null }>();
-  const estateEnabled = organisations.results.find(org => org.id === p.organisationId)?.estate_enabled === 1;
-  return c.json({ authenticated: true, user: { email: p.email, name: p.name }, organisationId: p.organisationId,
-    organisations: organisations.results.map(({ id, name, role }) => ({ id, name, role })), estateAgents: { enabled: estateEnabled },
+  const selected = organisations.results.find(org => org.id === p.organisationId);
+  return c.json({ authenticated: true, user: { email: p.email, name: p.name }, organisationId: selected?.id ?? null,
+    organisations: organisations.results.map(({ id, name, role }) => ({ id, name, role })), estateAgents: { enabled: selected?.estate_enabled === 1 },
     providers: { google: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET), microsoft: Boolean(c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET) },
     modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId), accountURL, ...login });
 });
@@ -257,9 +257,11 @@ async function openSharedWorkspace(request: Request, env: Env): Promise<Response
   if (!principal?.organisationId || !modelConfigured(env)) {
     return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
   }
-  const estate = await env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?')
-    .bind(principal.organisationId).first<{ enabled: number }>();
-  if (estate?.enabled === 1) return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
+  const organisation = await env.DB.prepare(`SELECT e.enabled FROM memberships m
+    JOIN organisations o ON o.id=m.organisation_id LEFT JOIN estate_settings e ON e.organisation_id=o.id
+    WHERE m.user_id=? AND o.id=? AND m.status='active' AND o.deleted_at IS NULL`)
+    .bind(principal.userId, principal.organisationId).first<{ enabled: number | null }>();
+  if (!organisation || organisation.enabled === 1) return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
   const workspace = await privateWorkspace(env, principal);
   const stub = env.WORKSPACES.getByName(workspace.id);
   await stub.initialise(workspace.id);

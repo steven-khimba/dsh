@@ -120,6 +120,23 @@ describe('gateway authorisation', () => {
     expect(await (await app.fetch(accountRequest('/api/me', 'GET', undefined, 'bob'), env)).json())
       .toMatchObject({ estateAgents: { enabled: false } });
   });
+  it('returns a session with a retired workspace to the account app for selection', async () => {
+    const { env, db, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    db.raw.prepare("INSERT INTO memberships VALUES('org-b','alice','member','active')").run();
+    db.raw.prepare("UPDATE organisations SET deleted_at=1 WHERE id='org-a'").run();
+
+    const entry = await app.fetch(accountRequest('/'), env);
+    expect(entry.status).toBe(303);
+    expect(entry.headers.get('location')).toBe(`${env.APP_ORIGIN}/account`);
+    expect(stub.launch).not.toHaveBeenCalled();
+    expect(await (await app.fetch(accountRequest('/api/me'), env)).json())
+      .toMatchObject({ organisationId: null, organisations: [{ id: 'org-b' }] });
+
+    const selected = await app.fetch(accountRequest('/api/organisation', 'POST', { organisationId: 'org-b' }), env);
+    expect(selected.status).toBe(200);
+    expect(await (await app.fetch(accountRequest('/api/me'), env)).json()).toMatchObject({ organisationId: 'org-b' });
+  });
   it('refuses unauthenticated file and workspace access', async () => {
     const { env, stub } = await environment(); expect((await app.fetch(new Request(`${env.APP_ORIGIN}/api/files/secret`),env)).status).toBe(401); expect(stub.artifact).not.toHaveBeenCalled();
   });
