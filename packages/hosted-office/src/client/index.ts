@@ -72,6 +72,8 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-office-advanced-card strong{display:block;margin-bottom:4px;color:var(--dsw-alias-label-primary);font-size:12px}
 .dsh-office-advanced-card p{margin:0}
 [data-composer-dock] button[aria-label$="of context used" i],[data-composer-dock] button[aria-label^="Usage" i]{display:none!important}
+/* Toolbar classes from the pinned Harness workspace browser. */
+.bhn1Oq_sectionHeader,.bhn1Oq_rail > .bhn1Oq_search{display:none!important}
 .dsh-office-panel-message{box-sizing:border-box;display:grid;place-items:center;width:100%;height:100%;padding:32px;color:var(--dsw-alias-label-secondary);font:14px/20px var(--dsh-font-family-text,system-ui)}
 .dsh-office-account-panel{display:block;width:100%;height:100%;border:0}
 .dsh-office-profile{
@@ -233,7 +235,6 @@ moduleWindow.__ModuleLoader__.load({
     }
 
     const ScheduleIcon = createIcon('M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4 M16 2.5v4 M4 9h16 M8 13h3 M8 16.5h7');
-    const ConnectionsIcon = createIcon('M8.5 8.5 6 6a2.1 2.1 0 0 0-3 3l3 3a2.1 2.1 0 0 0 3 0l1-1 M15.5 15.5 18 18a2.1 2.1 0 0 0 3-3l-3-3a2.1 2.1 0 0 0-3 0l-1 1 M8.5 15.5l7-7');
     const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
     const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
     const DownloadIcon = createIcon('M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4');
@@ -491,7 +492,6 @@ moduleWindow.__ModuleLoader__.load({
 
         ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark', priority: -100 }, OfficeMark as (props: Record<string, unknown>) => unknown));
         ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name', priority: -100 }, OfficeName));
-        ctx.slots.inject('sidebar.workspaces', () => ctx.slots.register({ name: 'sidebar.workspaces', priority: -100 }, Empty));
         ctx.slots.inject('sidebar.settings', () => ctx.slots.register({ name: 'sidebar.settings', priority: -100 }, AccountFooter(ctx)));
         ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', priority: -100 }, HeroBrand));
 
@@ -515,7 +515,6 @@ moduleWindow.__ModuleLoader__.load({
 
         const navigation = [
           { id: 'schedules', order: -80, label: 'Scheduled tasks', component: ScheduleIcon },
-          { id: 'office-connections', order: -70, label: 'Connections', component: ConnectionsIcon },
           { id: 'office-settings', order: -60, label: 'Settings', component: SettingsIcon },
         ];
         for (const item of navigation) {
