@@ -9,7 +9,7 @@ The repository targets fresh installations. See [the operations guide](docs/OPER
 - Pinned DeepSeek Harness `0.2.2-rc.1`, native web UI and a curated office preset.
 - Word, Excel and PowerPoint skills; PDF workflow; bundled Python libraries; LibreOffice conversion, recalculation and page rendering.
 - Google OpenID Connect login with PKCE, verified ID tokens, opaque HTTP-only sessions and invitation-only membership.
-- Accepting an invitation provisions a private workspace for that user in the organisation. Sign-in opens the same workspace automatically (after organisation selection when needed), with saved work available across visits. Explicit account links such as `/#settings` and `/#files` remain available, including the workspace's Account & downloads footer. Startup failures offer retry and account settings.
+- Accepting an invitation provisions a private workspace for that user in the organisation. After sign-in and any organisation selection, agencies with Estate Agents enabled land on Properties. Other organisations open their private workspace. Explicit account links such as `/#settings` and `/#files` remain available, including the workspace's Account & downloads footer. Startup failures offer retry and account settings.
 - Separate read-only Google Workspace and Microsoft 365 connectors expose office tools to the model. Microsoft account sign-in is marked **Coming soon**.
 - Selectable direct DeepSeek or OpenRouter model proxy; upstream API keys remain in the Worker.
 - OpenRouter-hosted web search and page fetch, bounded per model request and requiring no separate search or fetch credentials. The workspace Container remains network locked.

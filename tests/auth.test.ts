@@ -49,9 +49,14 @@ async function fixture() {
 }
 
 describe('Reagent Google sign-in',()=>{
-  it.each([['settings', '/account#settings'], [undefined, '']])('returns shared-host sign-ins to the requested destination %s', async (returnTo, suffix) => {
+  it.each([
+    { returnTo: 'settings', estateEnabled: true, suffix: '/account#settings' },
+    { returnTo: undefined, estateEnabled: true, suffix: '/account' },
+    { returnTo: undefined, estateEnabled: false, suffix: '' },
+  ])('returns shared-host sign-ins to $suffix', async ({ returnTo, estateEnabled, suffix }) => {
     const f = await fixture();
     f.env.WORKSPACE_ROUTING = 'shared';
+    if (estateEnabled) f.db.raw.prepare('INSERT INTO estate_settings VALUES(?,?,?,?,NULL)').run('org-a', 1, now(), 'alice');
     const { response } = await f.finish(await f.start(await f.invite(), returnTo));
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);

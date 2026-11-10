@@ -284,10 +284,14 @@ auth.get('/callback/google', async c => {
     const identity = await verifyLoginToken(c.env, token.id_token, stored.nonce);
     stage = 'enrol';
     const userId = await enrol(c.env, identity, stored.inviteHash);
-    const organisations = await c.env.DB.prepare(`SELECT m.organisation_id FROM memberships m JOIN organisations o ON o.id=m.organisation_id
-      WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`).bind(userId).all<{ organisation_id: string }>();
+    const organisations = await c.env.DB.prepare(`SELECT m.organisation_id,e.enabled AS estate_enabled
+      FROM memberships m JOIN organisations o ON o.id=m.organisation_id
+      LEFT JOIN estate_settings e ON e.organisation_id=o.id
+      WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`)
+      .bind(userId).all<{ organisation_id: string; estate_enabled: number | null }>();
     if (!organisations.results.length) throw new HTTPException(403, { message: 'An active organisation invitation is required.' });
-    const organisationId = organisations.results.length === 1 ? organisations.results[0]!.organisation_id : null;
+    const organisation = organisations.results.length === 1 ? organisations.results[0] : undefined;
+    const organisationId = organisation?.organisation_id ?? null;
     stage = 'issue_session';
     const session = randomToken();
     const saved = await c.env.DB.prepare(`INSERT INTO sessions(token_hash,user_id,organisation_id,expires_at,created_at)
@@ -296,7 +300,8 @@ auth.get('/callback/google', async c => {
     if (!saved) throw new HTTPException(403, { message: 'Organisation access has been removed.' });
     await audit(c.env, 'login', 'success', { userId, organisationId });
     setCookie(c, sessionCookie(c.env), session, { ...cookieOptions(c.env), maxAge: 8 * 3600 });
-    return c.redirect(returnTo ? `${accountURL}#${returnTo}` : c.env.APP_ORIGIN);
+    if (returnTo) return c.redirect(`${accountURL}#${returnTo}`);
+    return c.redirect(organisation?.estate_enabled === 1 ? accountURL : c.env.APP_ORIGIN);
   } catch (error) {
     // Stage metadata makes production failures diagnosable without logging codes,
     // identity claims, encrypted state, secrets or provider response bodies.

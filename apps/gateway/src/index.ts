@@ -66,8 +66,14 @@ app.get('/api/me', async c => {
   const loginProviders = { google: loginConfigured(c.env), microsoft: false };
   const login = { loginConfigured: loginProviders.google, loginProviders };
   if (!p) return c.json({ authenticated: false, environment: c.env.ENVIRONMENT, accountURL, ...login });
-  const organisations = await c.env.DB.prepare(`SELECT o.id,o.name,m.role FROM memberships m JOIN organisations o ON o.id=m.organisation_id WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`).bind(p.userId).all();
-  return c.json({ authenticated: true, user: { email: p.email, name: p.name }, organisationId: p.organisationId, organisations: organisations.results,
+  const organisations = await c.env.DB.prepare(`SELECT o.id,o.name,m.role,e.enabled AS estate_enabled
+    FROM memberships m JOIN organisations o ON o.id=m.organisation_id
+    LEFT JOIN estate_settings e ON e.organisation_id=o.id
+    WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`)
+    .bind(p.userId).all<{ id: string; name: string; role: string; estate_enabled: number | null }>();
+  const estateEnabled = organisations.results.find(org => org.id === p.organisationId)?.estate_enabled === 1;
+  return c.json({ authenticated: true, user: { email: p.email, name: p.name }, organisationId: p.organisationId,
+    organisations: organisations.results.map(({ id, name, role }) => ({ id, name, role })), estateAgents: { enabled: estateEnabled },
     providers: { google: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET), microsoft: Boolean(c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET) },
     modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId), accountURL, ...login });
 });
@@ -224,7 +230,7 @@ function workspaceOrigin(env: Env, id: string): string {
 
 const sharedAccountPaths = [
   '/health', '/auth', '/connections', '/office-panel', '/account',
-  '/app.js', '/app.css', '/account-themes.css', '/estate-agents.js', '/estate-agents.css',
+  '/app.js', '/app.css', '/estate-agents.js',
   estateWelcomeImage, '/mobile-login', '/mobile-login.html', '/mobile-login.js',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents', '/api/workspace',
   '/api/files', '/api/conversations', '/api/members', '/api/invitations',
@@ -251,6 +257,9 @@ async function openSharedWorkspace(request: Request, env: Env): Promise<Response
   if (!principal?.organisationId || !modelConfigured(env)) {
     return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
   }
+  const estate = await env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?')
+    .bind(principal.organisationId).first<{ enabled: number }>();
+  if (estate?.enabled === 1) return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
   const workspace = await privateWorkspace(env, principal);
   const stub = env.WORKSPACES.getByName(workspace.id);
   await stub.initialise(workspace.id);

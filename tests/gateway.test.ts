@@ -106,6 +106,20 @@ describe('gateway authorisation', () => {
     expect((await app.fetch(runtimeAPI, env)).status).toBe(200);
     expect(stub.fetch).toHaveBeenCalled();
   });
+  it('routes an enabled agency on the shared host to the account app without launching Office', async () => {
+    const { env, db, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    db.raw.prepare('INSERT INTO estate_settings VALUES(?,?,?,?,NULL)').run('org-a', 1, 1, 'alice');
+
+    const response = await app.fetch(accountRequest('/'), env);
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/account`);
+    expect(stub.launch).not.toHaveBeenCalled();
+    expect(await (await app.fetch(accountRequest('/api/me'), env)).json())
+      .toMatchObject({ estateAgents: { enabled: true } });
+    expect(await (await app.fetch(accountRequest('/api/me', 'GET', undefined, 'bob'), env)).json())
+      .toMatchObject({ estateAgents: { enabled: false } });
+  });
   it('refuses unauthenticated file and workspace access', async () => {
     const { env, stub } = await environment(); expect((await app.fetch(new Request(`${env.APP_ORIGIN}/api/files/secret`),env)).status).toBe(401); expect(stub.artifact).not.toHaveBeenCalled();
   });

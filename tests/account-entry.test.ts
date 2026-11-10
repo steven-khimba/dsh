@@ -24,6 +24,7 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
   }
   const location = Object.assign(new URL(path, 'https://office.example.com'), { replace: vi.fn(), assign: vi.fn() });
   const poll = vi.fn<(callback: () => void, interval: number) => void>();
+  const listeners = new Map<string, () => void>();
   const fetch = vi.fn(async (path: string, options: RequestInit = {}) => {
     if (path === '/api/me') return Response.json(me);
     if (path === '/api/organisation') {
@@ -42,10 +43,14 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
     URL, Headers, location, fetch,
     history: { replaceState: (_state: unknown, _title: string, url: string) => { location.href = new URL(url, location.href).href; } },
     document: { querySelector: element, querySelectorAll: () => [], documentElement: element('html'), addEventListener: vi.fn(), visibilityState: 'visible' },
-    addEventListener: vi.fn(), setInterval: poll, setTimeout: vi.fn(), clearTimeout: vi.fn(),
-    createEstateAgentsUI: () => ({ reset: vi.fn(), bind: vi.fn(), page: () => '' }),
+    addEventListener: (event: string, callback: () => void) => listeners.set(event, callback),
+    setInterval: poll, setTimeout: vi.fn(), clearTimeout: vi.fn(),
+    createEstateAgentsUI: () => ({ reset: vi.fn(), bind: vi.fn(), page: () => '<h1>Properties</h1>' }),
   });
-  return { fetch, location, element, poll: () => poll.mock.calls[0]![0]() };
+  return {
+    fetch, location, element, poll: () => poll.mock.calls[0]![0](),
+    navigate(hash: string) { location.hash = hash; listeners.get('hashchange')?.(); },
+  };
 }
 
 describe('default account entry', () => {
@@ -57,6 +62,21 @@ describe('default account entry', () => {
     expect(launch.body).toBe('{}');
     expect(new Headers(launch.headers).get('x-office-organisation')).toBe('org-a');
     expect(location.replace).toHaveBeenCalledWith('https://agency.example.com/__office/enter?ticket=private');
+  });
+
+  it('opens Properties for an estate agency and loads Office data only when needed', async () => {
+    const { fetch, location, element, navigate } = await accountPage('/account', { estateAgents: { enabled: true } });
+    expect(location.hash).toBe('#properties');
+    expect(element('#main').innerHTML).toContain('<h1>Properties</h1>');
+    expect(element('#primary-nav').innerHTML).not.toContain('href="#work"');
+    expect(element('#primary-nav').innerHTML).not.toContain('href="#files"');
+    expect(element('.wordmark').href).toBe('#properties');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
+    expect(location.replace).not.toHaveBeenCalled();
+
+    navigate('#files');
+    await vi.waitFor(() => expect(element('#main').innerHTML).toContain('<h1>Your files</h1>'));
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/me', '/api/workspace', '/connections']);
   });
 
   it.each(['/account#settings', '/account#files', '/account#work', '/account#properties', '/account?connected=google', '/account?workspaceRestart=pending'])(

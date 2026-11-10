@@ -241,7 +241,6 @@ moduleWindow.__ModuleLoader__.load({
             if (data?.type === 'dsh-office:new-task' && typeof data.value === 'string' && data.value.length <= 4000) {
               ctx.uiWorkspace.startSession(undefined, { prompt: data.value, whenDraftExists: 'replace' });
             }
-            if (data?.type === 'dsh-office:theme' && isOfficeTheme(data.value)) document.documentElement.dataset.officeTheme = data.value;
           };
           window.addEventListener('message', receive);
           return () => window.removeEventListener('message', receive);

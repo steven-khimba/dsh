@@ -17,7 +17,9 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;',
 const size = n => n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const routes = ['work', 'files', 'scheduled', 'connections', 'settings', 'properties', 'agency-brand'];
 const requestedRoute = () => routes.includes(location.hash.slice(1)) ? location.hash.slice(1) : undefined;
-const route = () => requestedRoute() ?? 'work';
+const homeRoute = (profile = me) => profile?.estateAgents?.enabled ? 'properties' : 'work';
+const route = (profile = me) => requestedRoute() ?? homeRoute(profile);
+const isEstateRoute = page => page === 'properties' || page === 'agency-brand';
 const accountPath = () => `/account${requestedRoute() ? location.hash : ''}`;
 const invitation = new URL(location.href).searchParams.get('invite');
 const signInMessages = new Map([
@@ -44,7 +46,6 @@ function loginHref() {
   return login.pathname + login.search;
 }
 
-function applyTheme() { const theme = me?.theme?.effective; if (['google','microsoft','dsh'].includes(theme)) document.documentElement.dataset.officeTheme = theme; else delete document.documentElement.dataset.officeTheme; }
 function message(text, error = false) { clearTimeout(noticeTimer); notice.textContent = text; notice.hidden = false; notice.className = error ? 'error' : ''; noticeTimer = setTimeout(() => { notice.hidden = true; }, error ? 15000 : 6000); }
 function navigate(url) {
   if (inOfficePanel) window.top.location.href = new URL(url, location.origin).href;
@@ -97,7 +98,22 @@ async function openWorkspace(button, options = {}, organisationId = me?.organisa
   });
 }
 const estate = createEstateAgentsUI({ api, post, action, message, confirmDialog, openWorkspace, esc, size, date, getMe: () => me, getOrganisation: currentOrg, isAdmin });
-function renderNav() { if (inOfficePanel || !me?.authenticated || !me.organisationId) { primaryNav.hidden = true; primaryNav.innerHTML = ''; return; } primaryNav.hidden = false; primaryNav.innerHTML = [['work','Work'],['files','Files'],['properties','Properties'],['scheduled','Scheduled tasks'],['connections','Connections'],['settings','Settings']].map(([id,label]) => `<a href="#${id}" ${(route() === id || (id === 'properties' && route() === 'agency-brand')) ? 'aria-current="page"' : ''}>${label}</a>`).join(''); }
+function renderNav(page) {
+  if (inOfficePanel || !me?.authenticated || !me.organisationId) {
+    primaryNav.hidden = true;
+    primaryNav.innerHTML = '';
+    return;
+  }
+  const sections = me.estateAgents?.enabled
+    ? [['properties', 'Properties']]
+    : [['work', 'Work'], ['files', 'Files'], ['properties', 'Properties']];
+  sections.push(['scheduled', 'Scheduled tasks'], ['connections', 'Connections'], ['settings', 'Settings']);
+  primaryNav.hidden = false;
+  primaryNav.innerHTML = sections.map(([id, label]) => {
+    const current = page === id || (id === 'properties' && page === 'agency-brand');
+    return `<a href="#${id}" ${current ? 'aria-current="page"' : ''}>${label}</a>`;
+  }).join('');
+}
 function runtimeState() { if (workspace?.run) return {label:'Working',className:'working',help:'A task is running in your workspace.'}; if (['starting','scheduling'].includes(workspace?.runtime)) return {label:'Starting',className:'starting',help:'Your workspace is getting ready.'}; return {label:'Idle',className:'idle',help:workspace?.runtime === 'stopped' ? 'It will start when you open it.' : 'Ready for your next task.'}; }
 function statusCard() { const state = runtimeState(); return `<div class="workspace-state"><span class="status ${state.className}">${state.label}</span><span>${state.help}</span>${workspace?.run ? '<button class="text-button" id="stop">Stop task</button>' : ''}</div>`; }
 
@@ -119,18 +135,24 @@ function settingsPage() { const org = currentOrg(); const histories = workspace?
 function render() {
   const org = currentOrg();
   const page = route();
-  if (org && ['properties', 'agency-brand'].includes(page)) document.documentElement.dataset.estatePage = '';
-  else delete document.documentElement.dataset.estatePage;
-  applyTheme();
+  if (org && isEstateRoute(page)) {
+    if (!requestedRoute()) {
+      const url = new URL(location.href);
+      url.hash = page;
+      history.replaceState(null, '', url);
+    }
+    document.documentElement.dataset.estatePage = '';
+  } else delete document.documentElement.dataset.estatePage;
+  document.querySelector('.wordmark').href = `#${homeRoute()}`;
   account.innerHTML = `<div class="account-identity"><span class="email">${esc(me.user.email)}</span><button class="text-button" id="logout">Sign out</button></div>`;
-  renderNav();
+  renderNav(page);
   main.innerHTML = org
     ? ({work:workPage,files:filesPage,scheduled:scheduledPage,connections:connectionsPage,settings:settingsPage,properties:estate.page,'agency-brand':estate.page})[page]()
     : `<div class="intro"><p class="eyebrow">YOUR ACCOUNT</p><h1>Choose a workspace</h1><p>Select the organisation you want to work in.</p>${organisationSelector()}</div>`;
   renderedRoute = org ? page : undefined;
   main.setAttribute('aria-busy', 'false');
   bind();
-  if (org && ['properties','agency-brand'].includes(page)) estate.bind(main);
+  if (org && isEstateRoute(page)) estate.bind(main);
   if (page === 'settings' && isAdmin()) void loadMembers();
 }
 function organisationSelector() { return `<div class="organisation"><label for="organisation">Organisation</label><select id="organisation"><option value="">Choose an organisation</option>${me.organisations.map(o => `<option value="${esc(o.id)}" ${o.id === me.organisationId ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>`; }
@@ -194,7 +216,14 @@ function bind() {
   document.querySelector('#upload')?.addEventListener('change', async e => { const file = e.target.files[0]; if (!file || switchingOrganisation) return; try { if (file.size > 52428800) throw new Error('Choose a file smaller than 50 MB.'); message(`Saving ${file.name}…`); await boundApi('/api/workspace/upload',{method:'POST',headers:{'x-filename':encodeURIComponent(file.name),'content-type':file.type || 'application/octet-stream'},body:file}); await load(); message('File saved.'); } catch (error) { message(error.message,true); } });
   document.querySelectorAll('[data-delete-file]').forEach(button => { button.onclick = () => action(button, async () => { if (!await confirmDialog(`<h2>Delete ${esc(button.dataset.filename)}?</h2><p>This permanently removes the saved file and its earlier versions. Any active task will stop.</p>`,'Delete file')) return; await boundApi(`/api/files/${encodeURIComponent(button.dataset.deleteFile)}`,{method:'DELETE'}); await load(); message('File deleted.'); }); });
   document.querySelectorAll('[data-delete-conversation]').forEach(button => { button.onclick = () => action(button, async () => { if (!await confirmDialog('<h2>Delete this conversation?</h2><p>Its history will be permanently removed. Any active task will stop.</p>','Delete conversation')) return; await boundApi(`/api/conversations/${encodeURIComponent(button.dataset.deleteConversation)}`,{method:'DELETE'}); await load(); message('Conversation deleted.'); }); });
-  document.querySelector('#delete-workspace')?.addEventListener('click', e => action(e.currentTarget, async () => { if (!await confirmDialog('<h2>Delete all saved work?</h2><p>This permanently removes files and conversation history. Any active task will stop. Your account and office connections stay available.</p>','Delete all saved work')) return; await boundApi('/api/workspace',{method:'DELETE'}); if (inOfficePanel) return navigate((await boundPost('/api/workspace/launch')).url); location.hash='#work'; await load(); message('Workspace data deleted. A new empty workspace is ready.'); }));
+  document.querySelector('#delete-workspace')?.addEventListener('click', e => action(e.currentTarget, async () => {
+    if (!await confirmDialog('<h2>Delete all saved work?</h2><p>This permanently removes files and conversation history. Any active task will stop. Your account and office connections stay available.</p>', 'Delete all saved work')) return;
+    await boundApi('/api/workspace', { method: 'DELETE' });
+    if (inOfficePanel) return navigate((await boundPost('/api/workspace/launch')).url);
+    location.hash = homeRoute();
+    await load();
+    message('Workspace data deleted. A new empty workspace is ready.');
+  }));
   document.querySelector('#invite')?.addEventListener('submit', e => { e.preventDefault(); action(e.submitter, async () => { const result = await boundPost('/api/invitations',{email:document.querySelector('#invite-email').value,role:document.querySelector('#invite-role').value}); const target = document.querySelector('#invite-result'); target.className='invite-result'; target.innerHTML = `<strong>Invitation ready</strong><p>Share this link with your colleague. It expires in seven days and only works for the invited email.</p><p><a href="${esc(result.url)}">${esc(result.url)}</a></p>`; }); });
 }
 async function loadMembers() {
@@ -265,18 +294,17 @@ async function load(retryOrganisationChange = true) {
         ? `<a href="${esc(loginHref())}"${target} class="button secondary">Continue with Google</a><button class="secondary" disabled>Continue with Microsoft <span class="small">Coming soon</span></button>`
         : '';
       const signInNotice = signInMessage ? `<p class="setup-note" role="alert">${esc(signInMessage)}</p>` : '';
-      delete document.documentElement.dataset.officeTheme; primaryNav.hidden=true; account.innerHTML='<span class="status">Private beta</span>'; main.innerHTML=`<div class="intro signed-out"><p class="eyebrow">A PLACE TO GET WORK DONE</p><h1>From scattered sources<br>to finished work.</h1><p>Work with email, calendar and files. Create documents, spreadsheets and presentations in your own private workspace.</p>${signInNotice}${loginActions ? `<div class="actions">${loginActions}</div><p class="small">${invitation ? 'Sign in with the email address on your invitation.' : 'An invitation from your organisation is required.'}</p>` : '<div class="setup-note"><h3>This workspace is being prepared.</h3><p>Sign-in will be available once account setup is complete.</p></div>'}</div>`; main.setAttribute('aria-busy','false');
+      primaryNav.hidden=true; account.innerHTML='<span class="status">Private beta</span>'; main.innerHTML=`<div class="intro signed-out"><p class="eyebrow">A PLACE TO GET WORK DONE</p><h1>From scattered sources<br>to finished work.</h1><p>Work with email, calendar and files. Create documents, spreadsheets and presentations in your own private workspace.</p>${signInNotice}${loginActions ? `<div class="actions">${loginActions}</div><p class="small">${invitation ? 'Sign in with the email address on your invitation.' : 'An invitation from your organisation is required.'}</p>` : '<div class="setup-note"><h3>This workspace is being prepared.</h3><p>Sign-in will be available once account setup is complete.</p></div>'}</div>`; main.setAttribute('aria-busy','false');
       return;
     }
 
     const organisationId = nextMe.organisationId;
     const entryURL = new URL(location.href);
-    if (!inOfficePanel && organisationId && nextMe.modelConfigured && !entryURL.hash
+    if (!inOfficePanel && organisationId && homeRoute(nextMe) === 'work' && nextMe.modelConfigured && !entryURL.hash
       && !entryURL.searchParams.has('connected') && !entryURL.searchParams.has('workspaceRestart')) {
       if (activeActions || dialog.open) return;
       me = nextMe;
       renderedRoute = undefined;
-      applyTheme();
       primaryNav.hidden = true;
       main.setAttribute('aria-busy', 'true');
       main.innerHTML = '<div class="intro"><p class="eyebrow">YOUR WORKSPACE</p><h1>Opening your workspace…</h1><p>Getting your private workspace ready.</p></div>';
@@ -287,7 +315,8 @@ async function load(retryOrganisationChange = true) {
       location.replace(result.url);
       return;
     }
-    const [nextWorkspace, nextConnections] = organisationId ? await Promise.all([
+    const needsOfficeData = inOfficePanel || !isEstateRoute(route(nextMe));
+    const [nextWorkspace, nextConnections] = organisationId && needsOfficeData ? await Promise.all([
       api('/api/workspace', { organisationId }),
       api('/connections', { organisationId }),
     ]) : [null, { connections: [] }];
@@ -312,9 +341,9 @@ async function load(retryOrganisationChange = true) {
     renderedRoute = undefined;
     main.setAttribute('aria-busy', 'false');
     const recovery = inOfficePanel
-      ? '<a class="button secondary" href="/" target="_top">Reopen workspace</a>'
+      ? '<a class="button secondary" href="/account" target="_top">Return to your account</a>'
       : '<a class="button secondary" href="/account#settings">Account settings</a>';
-    main.innerHTML = `<div class="intro"><h1>We couldn’t load your workspace.</h1><div class="error-panel">${esc(error.message)}</div><div class="actions"><button id="retry">Try again</button>${recovery}</div></div>`;
+    main.innerHTML = `<div class="intro"><h1>We couldn’t load your account.</h1><div class="error-panel">${esc(error.message)}</div><div class="actions"><button id="retry">Try again</button>${recovery}</div></div>`;
     document.querySelector('#retry').onclick = () => load();
   } finally {
     if (version === accountLoadVersion) loadingAccount = false;
@@ -329,7 +358,7 @@ async function refreshAccountOrganisation() {
   try {
     const current = await api('/api/me');
     if (version !== accountLoadVersion || switchingOrganisation || activeActions || dialog.open) return;
-    if (!current.authenticated || current.organisationId !== me.organisationId) await load();
+    if (!current.authenticated || current.organisationId !== me.organisationId || homeRoute(current) !== homeRoute()) await load();
     else void refreshWorkPage();
   } catch (error) {
     message(error.message, true);
@@ -342,7 +371,7 @@ addEventListener('hashchange', () => {
   const section = route();
   if (section !== initialSection && section !== 'agency-brand') notifyWorkspace('dsh-office:section', section);
   if (!me) return;
-  if (renderedRoute) render();
+  if (renderedRoute && (workspace || isEstateRoute(section))) render();
   else void load();
 });
 addEventListener('focus', () => { void refreshAccountOrganisation(); });
