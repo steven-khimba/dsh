@@ -1,6 +1,6 @@
 interface LaunchIntent {
   sessionId?: string;
-  intent?: 'new' | 'schedule';
+  intent?: 'new' | 'schedule' | 'properties';
   prompt?: string;
 }
 
@@ -198,7 +198,7 @@ function selectWorkspace(workspaces: readonly LaunchWorkspace[], sessions: Recor
 }
 
 async function prepareLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signal: AbortSignal): Promise<void> {
-  if (intent.intent === 'schedule') return;
+  if (intent.intent === 'schedule' || intent.intent === 'properties') return;
   await waitFor(ctx.sessions.list, state => state.phase === 'ready', signal);
   if (intent.sessionId) {
     if (!ctx.sessions.list.getSnapshot().byId[intent.sessionId]) await ctx.sessions.refresh();
@@ -211,8 +211,8 @@ async function prepareLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, sig
 }
 
 async function applyPreparedLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signal: AbortSignal): Promise<void> {
-  if (intent.intent === 'schedule') {
-    ctx.layout.selectPanel('schedules');
+  if (intent.intent === 'schedule' || intent.intent === 'properties') {
+    ctx.layout.selectPanel(intent.intent === 'schedule' ? 'schedules' : 'estate-properties');
     return;
   }
   if (intent.sessionId) {

@@ -1,5 +1,8 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+import { patchClientLayout } from './patch-client-layout.mjs';
+
+await patchClientLayout();
 const root = '/opt/primary-runtime';
 await mkdir(root, { recursive: true });
 const metadata = JSON.parse(execFileSync(`${root}/dependencies/python/bin/python3`, ['-c', 'import json,sys,importlib.metadata; print(json.dumps({"python":".".join(map(str,sys.version_info[:3])), "pythonPackages":{d.metadata["Name"]:d.version for d in importlib.metadata.distributions()}}))'], { encoding: 'utf8' }));

@@ -22,6 +22,9 @@ const requestedRoute = () => propertyLink() ? 'properties' : requestedDestinatio
 const homeRoute = (profile = me) => profile?.estateAgents?.enabled ? 'properties' : 'work';
 const route = (profile = me) => requestedRoute() ?? homeRoute(profile);
 const isEstateRoute = page => page === 'properties' || page === 'agency-brand';
+const shouldOpenWorkspace = (profile, url) => !inOfficePanel && profile.organisationId && profile.modelConfigured
+  && (!url.hash || (url.hash === '#properties' && homeRoute(profile) === 'properties'))
+  && !url.searchParams.has('connected') && !url.searchParams.has('workspaceRestart');
 const soleUnselectedOrganisation = profile => !profile.organisationId && profile.organisations?.length === 1
   ? profile.organisations[0].id
   : undefined;
@@ -324,15 +327,13 @@ async function load(retryOrganisationChange = true) {
 
     const organisationId = nextMe.organisationId;
     const entryURL = new URL(location.href);
-    if (!inOfficePanel && organisationId && homeRoute(nextMe) === 'work' && nextMe.modelConfigured && !entryURL.hash
-      && !entryURL.searchParams.has('connected') && !entryURL.searchParams.has('workspaceRestart')) {
-      if (activeActions || dialog.open) return;
+    if (shouldOpenWorkspace(nextMe, entryURL) && !activeActions && !dialog.open) {
       me = nextMe;
       renderedRoute = undefined;
       primaryNav.hidden = true;
       main.setAttribute('aria-busy', 'true');
       main.innerHTML = '<div class="intro"><p class="eyebrow">YOUR WORKSPACE</p><h1>Opening your workspace…</h1><p>Getting your private workspace ready.</p></div>';
-      const result = await post('/api/workspace/launch', {}, organisationId);
+      const result = await post('/api/workspace/launch', homeRoute(nextMe) === 'properties' ? { intent: 'properties' } : {}, organisationId);
       if (version !== accountLoadVersion) return;
       // Honour account navigation made while the workspace was starting.
       if (location.href !== entryURL.href) return load();
@@ -396,6 +397,10 @@ addEventListener('hashchange', () => {
   const section = route();
   if (section !== initialSection && section !== 'agency-brand') notifyWorkspace('dsh-office:section', section);
   if (!me) return;
+  if (shouldOpenWorkspace(me, new URL(location.href)) && !activeActions && !dialog.open) {
+    void load();
+    return;
+  }
   const linkedOrganisation = propertyLink()?.[1];
   if (!inOfficePanel && linkedOrganisation && linkedOrganisation !== me.organisationId
     && me.organisations?.some(org => org.id === linkedOrganisation)) {

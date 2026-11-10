@@ -161,7 +161,7 @@ If Docker stalls while obtaining a **public** base image and a `docker-credentia
 
 The account app separates Work, Files, Scheduled tasks, Connections and Settings. Work shows recent conversations with Resume and draft starters; Settings contains appearance, organisation/team administration and deletion controls. Files distinguishes generated deliverables from source and attachment files. Google and Microsoft connector setup guidance does not enable OAuth by itself.
 
-A launch may carry a saved session ID, a new-task draft, or the schedules destination. The gateway verifies saved-session ownership and stores the intent server-side so prompts stay out of redirect URLs. The browser reads the intent through `POST /office-launch-intent` and acknowledges it with `DELETE /office-launch-intent` after navigation and draft preparation succeed. Reloading can retry an intent that remains pending.
+A launch may carry a saved session ID, a new-task draft, or a destination such as Scheduled tasks or Properties. The gateway verifies saved-session ownership and stores the intent server-side so prompts stay out of redirect URLs. The browser reads the intent through `POST /office-launch-intent` and acknowledges it with `DELETE /office-launch-intent` after navigation and draft preparation succeed. Reloading can retry an intent that remains pending.
 
 `GET /office-context` supplies the authenticated account URL and effective appearance without starting a Container. The client refreshes appearance on focus, visibility and every 30 seconds while visible. Account runtime status refreshes every 15 seconds while the Work page is visible and idle. An idle running Container is labelled Idle; Stop appears only while a task is active.
 

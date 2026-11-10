@@ -79,16 +79,22 @@ describe('restoring a workspace launch in the browser', () => {
     }
   });
 
-  it('applies schedule and empty launches without waiting for native stores', async () => {
+  it.each([['schedule', 'schedules'], ['properties', 'estate-properties']])('opens the %s panel without waiting for native stores', async (intent, panel) => {
     const { ctx, fetch, receipts } = fixture();
-    fetch.mockResolvedValueOnce(Response.json({ intent: { intent: 'schedule' }, receipt: 'schedule-receipt' }));
-    fetch.mockResolvedValueOnce(Response.json({ intent: { intent: 'schedule' }, receipt: 'schedule-receipt' }));
-    const schedule = beginLaunchIntentRestore(ctx, receipts, undefined);
-    await schedule.completion;
-    expect(ctx.layout.selectPanel).toHaveBeenCalledWith('schedules');
+    const launch = { intent: { intent }, receipt: 'panel-receipt' };
+    fetch.mockResolvedValueOnce(Response.json(launch));
+    fetch.mockResolvedValueOnce(Response.json(launch));
+    await beginLaunchIntentRestore(ctx, receipts, undefined).completion;
+    expect(ctx.layout.selectPanel).toHaveBeenCalledExactlyOnceWith(panel);
+    expect(fetch.mock.calls[2]?.[1]).toMatchObject({ method: 'DELETE' });
+    expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
+  });
 
+  it('leaves the workspace open for an empty launch', async () => {
+    const { ctx, fetch, receipts } = fixture();
     fetch.mockResolvedValueOnce(Response.json({ intent: null }));
     await beginLaunchIntentRestore(ctx, receipts, undefined).completion;
+    expect(ctx.layout.selectPanel).not.toHaveBeenCalled();
     expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
   });
 

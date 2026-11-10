@@ -64,9 +64,23 @@ describe('default account entry', () => {
     expect(location.replace).toHaveBeenCalledWith('https://agency.example.com/__office/enter?ticket=private');
   });
 
-  it('opens Properties for an estate agency and loads Office data only when needed', async () => {
-    const { fetch, location, element, navigate } = await accountPage('/account', { estateAgents: { enabled: true } });
-    expect(location.hash).toBe('#properties');
+  it.each(['/', '/#properties', '/account', '/account#properties'])('opens Properties inside the agency workspace from %s', async path => {
+    const { fetch, location } = await accountPage(path, { estateAgents: { enabled: true } });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace/launch']);
+    expect(fetch.mock.calls[1]?.[1]?.body).toBe('{"intent":"properties"}');
+    expect(location.replace).toHaveBeenCalledExactlyOnceWith('https://agency.example.com/__office/enter?ticket=private');
+  });
+
+  it('opens the agency workspace when Properties is chosen from account settings', async () => {
+    const { fetch, location, navigate } = await accountPage('/account#settings', { estateAgents: { enabled: true } });
+    expect(location.replace).not.toHaveBeenCalled();
+    navigate('#properties');
+    await vi.waitFor(() => expect(location.replace).toHaveBeenCalledOnce());
+    expect(fetch.mock.calls.find(([path]) => path === '/api/workspace/launch')?.[1]?.body).toBe('{"intent":"properties"}');
+  });
+
+  it('keeps Properties accessible when the workspace model is unconfigured', async () => {
+    const { fetch, location, element, navigate } = await accountPage('/account#properties', { estateAgents: { enabled: true }, modelConfigured: false });
     expect(element('#main').innerHTML).toContain('<h1>Properties</h1>');
     expect(element('#primary-nav').innerHTML).not.toContain('href="#work"');
     expect(element('#primary-nav').innerHTML).not.toContain('href="#files"');
@@ -105,13 +119,13 @@ describe('default account entry', () => {
   });
 
   it('selects the only available workspace when the session has no selection', async () => {
-    const { fetch, location, element } = await accountPage('/account', {
+    const { fetch, location } = await accountPage('/account', {
       organisationId: null, estateAgents: { enabled: true },
     });
-    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/organisation', '/api/me']);
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/organisation', '/api/me', '/api/workspace/launch']);
     expect(fetch.mock.calls[1]?.[1]?.body).toBe('{"organisationId":"org-a"}');
-    expect(location.hash).toBe('#properties');
-    expect(element('#main').innerHTML).toContain('<h1>Properties</h1>');
+    expect(fetch.mock.calls[3]?.[1]?.body).toBe('{"intent":"properties"}');
+    expect(location.replace).toHaveBeenCalledOnce();
   });
 
   it.each([{ authenticated: false }, { modelConfigured: false }])('does not launch when entry is unavailable: %j', async overrides => {

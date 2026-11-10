@@ -68,6 +68,12 @@ describe('office launch destinations', () => {
     const { origin, cookie } = await enter(env, { sessionId: 'owned-session' });
     expect(await (await app.fetch(new Request(`${origin}/office-launch-intent`, { method: 'POST', headers: { cookie, origin } }), env)).json()).toMatchObject({ intent: { sessionId: 'owned-session' } });
   });
+  it('carries a Properties launch through the workspace ticket', async () => {
+    const { env } = await environment();
+    const { origin, cookie } = await enter(env, { intent: 'properties' });
+    const response = await app.fetch(new Request(`${origin}/office-launch-intent`, { method: 'POST', headers: { cookie, origin } }), env);
+    expect(await response.json()).toMatchObject({ intent: { intent: 'properties' }, receipt: expect.any(String) });
+  });
   it('blocks cross-origin consumption, invalid destinations and unauthenticated context reads', async () => {
     const { env } = await environment();
     for (const input of [{ intent: 'elsewhere' }, { sessionId: 'a', intent: 'new' }, { prompt: 'auto send' }, { intent: 'new', prompt: 'a'.repeat(4001) }, { url: 'https://evil.test' }]) {

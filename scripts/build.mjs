@@ -2,6 +2,9 @@ import { spawnSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
+import { patchClientLayout } from '../runtime/patch-client-layout.mjs';
+
+await patchClientLayout();
 const node = resolve('node_modules/node/bin/node');
 const compile = spawnSync(node, ['node_modules/typescript/bin/tsc', '-p', 'packages/hosted-office/tsconfig.json'], { stdio: 'inherit', env: { ...process.env, PATH: `${resolve('node_modules/node/bin')}:${process.env.PATH}` } });
 if (compile.status) process.exit(compile.status);

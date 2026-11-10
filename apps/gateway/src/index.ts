@@ -126,7 +126,7 @@ app.get('/api/workspace', async c => {
 app.post('/api/workspace/launch', async c => {
   const input = z.object({
     sessionId: z.string().min(1).max(200).optional(),
-    intent: z.enum(['new', 'schedule']).optional(),
+    intent: z.enum(['new', 'schedule', 'properties']).optional(),
     prompt: z.string().max(4000).optional(),
   }).strict().refine(value => !(value.sessionId && (value.intent || value.prompt)), 'Choose one launch destination')
     .refine(value => !value.prompt || value.intent === 'new', 'Drafts require a new task')

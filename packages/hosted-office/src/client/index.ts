@@ -266,11 +266,15 @@ moduleWindow.__ModuleLoader__.load({
 
     function installAccessibleOfficeCopy(): () => void {
       const update = () => {
-        for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="New session" i]'))) {
+        for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="New session" i],button[data-office-new-task]'))) {
           button.setAttribute('aria-label', 'New task');
           button.dataset.officeNewTask = '';
           for (const span of Array.from(button.querySelectorAll('span'))) {
-            if (span.textContent?.trim().toLowerCase() === 'new session') span.replaceChildren('New task');
+            // Preserve the nodes React reconciles when the sidebar switches to its compact rail.
+            const label = span.firstChild;
+            if (label instanceof Text && label === span.lastChild && label.data.trim().toLowerCase() === 'new session') {
+              label.data = 'New task';
+            }
           }
         }
         for (const input of Array.from(document.querySelectorAll<HTMLElement>('[data-placeholder]'))) {
