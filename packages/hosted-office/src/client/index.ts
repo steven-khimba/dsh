@@ -232,9 +232,7 @@ moduleWindow.__ModuleLoader__.load({
       };
     }
 
-    const WorkIcon = createIcon('M4 6.5h16v12H4z M8 6.5V4h8v2.5 M4 11h16');
     const ScheduleIcon = createIcon('M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4 M16 2.5v4 M4 9h16 M8 13h3 M8 16.5h7');
-    const FilesIcon = createIcon('M3.5 6.5h6l2 2H20.5v10H3.5z');
     const ConnectionsIcon = createIcon('M8.5 8.5 6 6a2.1 2.1 0 0 0-3 3l3 3a2.1 2.1 0 0 0 3 0l1-1 M15.5 15.5 18 18a2.1 2.1 0 0 0 3-3l-3-3a2.1 2.1 0 0 0-3 0l-1 1 M8.5 15.5l7-7');
     const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
     const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
@@ -493,6 +491,7 @@ moduleWindow.__ModuleLoader__.load({
 
         ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark', priority: -100 }, OfficeMark as (props: Record<string, unknown>) => unknown));
         ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name', priority: -100 }, OfficeName));
+        ctx.slots.inject('sidebar.workspaces', () => ctx.slots.register({ name: 'sidebar.workspaces', priority: -100 }, Empty));
         ctx.slots.inject('sidebar.settings', () => ctx.slots.register({ name: 'sidebar.settings', priority: -100 }, AccountFooter(ctx)));
         ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', priority: -100 }, HeroBrand));
 
@@ -515,8 +514,6 @@ moduleWindow.__ModuleLoader__.load({
         }, Advanced));
 
         const navigation = [
-          { id: 'conversation', order: -100, label: 'Work', component: WorkIcon },
-          { id: 'office-files', order: -90, label: 'Files', component: FilesIcon },
           { id: 'schedules', order: -80, label: 'Scheduled tasks', component: ScheduleIcon },
           { id: 'office-connections', order: -70, label: 'Connections', component: ConnectionsIcon },
           { id: 'office-settings', order: -60, label: 'Settings', component: SettingsIcon },
