@@ -63,6 +63,8 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
     createEstateAgentsUI: () => estate,
     createTodayController: () => ({ reset: vi.fn(), bind: vi.fn(), refresh: vi.fn() }),
     todayPage,
+    createEmailController: () => ({ reset: vi.fn(), bind: vi.fn() }),
+    emailPage: () => '<h1>Inbox</h1>',
     clearLocalDrafts: vi.fn(async () => undefined),
     clearNativeComposerDrafts: vi.fn(),
     purgeExpiredLocalDrafts: vi.fn(async () => undefined),
@@ -78,6 +80,20 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
 }
 
 describe('default account entry', () => {
+  it('opens Email directly without starting a workspace', async () => {
+    const page = await accountPage('/account#email');
+    expect(page.element('#primary-nav').innerHTML).toContain('href="#email" aria-current="page"');
+    expect(page.element('#main').innerHTML).toContain('<h1>Inbox</h1>');
+    expect(page.fetch.mock.calls.map(([path]) => path)).not.toContain('/api/workspace');
+    expect(page.location.replace).not.toHaveBeenCalled();
+  });
+
+  it('keeps Email in the agency navigation', async () => {
+    const page = await accountPage('/account#email', { agencyExperience: true, estateAgents: { enabled: true } });
+    expect(page.element('#primary-nav').innerHTML).toContain('href="#email" aria-current="page"');
+    expect(page.element('#main').innerHTML).toContain('<h1>Inbox</h1>');
+  });
+
   it('replaces private page state when a different account signs into the same agency', async () => {
     const page = await accountPage('/account#today', {
       agencyExperience: true, estateAgents: { enabled: true },

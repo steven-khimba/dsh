@@ -61,7 +61,7 @@ describe('Reagent Google sign-in',()=>{
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);
   });
-  it.each([['settings', '/#settings'], ['https://external.example/', ''], ['//external.example/', ''], ['properties/org-a/../../example', '']])(
+  it.each([['email', '/#email'], ['settings', '/#settings'], ['https://external.example/', ''], ['//external.example/', ''], ['properties/org-a/../../example', '']])(
     'limits the post-sign-in destination for %s to an account route', async (returnTo, suffix) => {
       const f = await fixture();
       const flow = await f.start(await f.invite(), returnTo);

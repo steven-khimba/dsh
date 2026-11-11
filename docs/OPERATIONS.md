@@ -53,6 +53,14 @@ Wait for the Worker and estate container rollout to complete. With a pilot accou
 
 To roll back the interface, remove the agency ID from `estateGuidedOrganisations` and disable new voice intake for that agency. Keep the compatible Worker, container and database schema so existing transcripts, drafts and jobs remain readable and recoverable.
 
+## Email demo inbox
+
+The Email account selector includes **Demo · Estate agency demo**. It opens automatically when no connected account has email read permission; connected Gmail or Outlook accounts remain the default when available. The demo is labelled as fictional and never substitutes for a failed live mailbox request.
+
+Authenticated organisation members can use `GET /api/email/mock/inbox` and `GET /api/email/mock/messages/:id`. The inbox returns ten messages per page and an optional `nextCursor`; pass that value as `?cursor=...` for the next page. Responses include `mock: true` and otherwise use the live email response format. Message IDs come from the inbox response, for example `mock-viewing-request`.
+
+The twelve fixed examples cover viewings, offers, vendor feedback, conveyancing, lettings, maintenance, tenancy reviews, photography, BER appointments, valuations, surveys and key collection. All names, addresses and correspondence are fictional; sender addresses use `example.com`. Fixtures live in `apps/gateway/src/email-mock.ts`, do not call email providers or CRM, and create no persisted records. Reading or refreshing does not change them.
+
 ## Secrets
 
 ```sh

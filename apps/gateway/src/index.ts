@@ -14,6 +14,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { auth, authenticated, organisationContext, readPrincipal, sessionCookie } from './auth.js';
 import { loginConfigured } from './oidc.js';
+import { email } from './email.js';
 import { connections } from './connections.js';
 import { membership, privateWorkspace, audit } from './db.js';
 import { boundedBody, hash, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
@@ -120,6 +121,7 @@ app.use('/api/*', (c, next) => {
 });
 app.route('/api/estate-agents', estateAgents);
 app.route('/api/drafts', drafts);
+app.route('/api/email', email);
 app.route('/api/crm', crmAccountRoutes);
 app.route('/api/office-logo', officeLogo);
 app.post('/api/preferences/theme', async c => {
@@ -280,7 +282,7 @@ function workspaceOrigin(env: Env, id: string): string {
 
 const sharedAccountPaths = [
   '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath,
-  '/app.js', '/app.css', '/appearance.js', '/paper-tokens.css', '/paper.css', '/estate-agents.js', '/today.js', '/today.css',
+  '/app.js', '/app.css', '/email.js', '/email.css', '/appearance.js', '/paper-tokens.css', '/paper.css', '/estate-agents.js', '/today.js', '/today.css',
   '/estate-draft-material.js', '/estate-form-drafts.js', '/estate-operation.js', '/estate-workflow.js', '/estate-workflow.css', '/estate-voice.js', '/estate-voice.css', '/estate-voice-storage.js', '/office-drafts.js', '/private-drafts.js',
   '/crm-panel.js',
   '/crm-connections.js',
@@ -300,7 +302,7 @@ const sharedAccountPaths = [
   '/api/crm',
   estateWelcomeImage, '/mobile-login', '/mobile-login.html', '/mobile-login.js',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents', '/api/workspace',
-  '/api/today', '/api/drafts', '/api/files', '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo',
+  '/api/today', '/api/drafts', '/api/email', '/api/files', '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo',
 ];
 
 function isSharedWorkspacePath(pathname: string): boolean {

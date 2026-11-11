@@ -1,6 +1,6 @@
 export interface AccountNavigationTarget {
-  panel: 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings';
-  section: 'today' | 'properties' | 'people' | 'settings';
+  panel: 'office-email' | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings';
+  section: 'email' | 'today' | 'properties' | 'people' | 'settings';
   destination: string;
 }
 
@@ -12,6 +12,7 @@ export const LEGACY_ACCOUNT_PANELS = [
 ] as const;
 
 const PANELS = {
+  email: 'office-email',
   today: 'office-today',
   properties: 'estate-properties',
   people: 'estate-people',
