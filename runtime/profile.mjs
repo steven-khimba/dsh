@@ -7,7 +7,7 @@ export async function prepareProfile(home, root, gateway) {
   const profile = resolve(home, 'profiles/hosted-office'); await mkdir(profile, { recursive: true });
   const manifest = { name: 'dsh-office-profile', private: true, version: '0.1.0', type: 'module',
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
-    dependencies: { '@deepseek-ai/dsh-base': '0.2.2-rc.1', '@deepseek-ai/dsh-web-app': '0.2.2-rc.1', '@dsh-office/hosted-office': '0.1.0', '@dsh-office/estate-agents': '0.1.0' } };
+    dependencies: { '@deepseek-ai/dsh-base': '0.2.2-rc.1', '@deepseek-ai/dsh-web-app': '0.2.2-rc.1', '@dsh-office/hosted-office': '0.1.0', '@dsh-office/estate-agents': '0.1.0', '@khimba/dsh-crm-tools': '0.1.0' } };
   await writeFile(resolve(profile, 'package.json'), JSON.stringify(manifest, null, 2));
   await writeFile(resolve(profile, 'cordis.yml'), '[]\n');
   try { await symlink(resolve(root, 'node_modules'), resolve(profile, 'node_modules'), 'dir'); } catch (e) { if (e.code !== 'EEXIST') throw e; }
@@ -37,7 +37,7 @@ export async function prepareProfile(home, root, gateway) {
     ...['google', 'microsoft'].map(provider => ({ id: `office-${provider}`, name: '@deepseek-ai/dsh-mcp-client', config: { transport: 'streamable-http', serverName: provider, url: `${gateway}/mcp/${provider}`, failOnStartupError: true, toolCallTimeoutMs: 60000 } })),
   ];
   patch.push({ id: 'preset-standard', config: { id: 'standard', order: 1, plugins } });
-  patch.push({ insert: [{ id: 'hosted-office', name: '@dsh-office/hosted-office' }, { id: 'estate-agents', name: '@dsh-office/estate-agents' }] });
+  patch.push({ insert: [{ id: 'hosted-office', name: '@dsh-office/hosted-office' }, { id: 'estate-agents', name: '@dsh-office/estate-agents' }, { id: 'crm-tools', name: '@khimba/dsh-crm-tools' }] });
   await writeFile(resolve(profile, 'cordis.patch.yml'), stringify(patch));
   return profile;
 }

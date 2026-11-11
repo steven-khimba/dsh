@@ -8,7 +8,7 @@ export interface Env {
   ESTATE_CONTAINERS: DurableObjectNamespace<EstateContainer>;
   ESTATE_VISION_MODEL?: string;
   ESTATE_IMAGES?: ImagesBinding;
-  DB: D1Database; FILES: R2Bucket; ASSETS: Fetcher;
+  DB: D1Database; FILES: R2Bucket; ASSETS: Fetcher; CRM?: Fetcher;
   WORKSPACES: DurableObjectNamespace<Workspace>;
   GRANTS: DurableObjectNamespace<GrantVault>;
   ENVIRONMENT: 'local' | 'staging' | 'production';
@@ -26,7 +26,7 @@ export interface Env {
   DAILY_MODEL_REQUEST_LIMIT: string; MAX_RUN_SECONDS: string;
   MAX_FILE_BYTES: string; MAX_STORAGE_BYTES: string;
 }
-export interface Principal { userId: string; email: string; name: string; organisationId: string | null; sessionHash: string; }
+export interface Principal { userId: string; email: string; name: string; organisationId: string | null; sessionHash: string; activeCrmMembership?: number; }
 export type Role = 'owner' | 'admin' | 'member';
 export type Provider = 'google' | 'microsoft';
 export interface WorkspaceRecord { id: string; organisation_id: string; user_id: string; deleted_at: number | null; }

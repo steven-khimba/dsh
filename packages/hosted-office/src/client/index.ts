@@ -15,6 +15,8 @@ interface OfficeContext {
   accountURL: string;
   accountName?: string;
   workspaceId: string;
+  crmScope?: 'full' | 'catalogue_demo' | null;
+  crmPeopleEnabled?: boolean;
   capabilities?: { webSearch: boolean; webFetch: boolean };
   theme: {
     preference: string;
@@ -154,9 +156,14 @@ const STARTERS = [
 const ACCOUNT_PANELS = [
   { id: 'office-files', section: 'files', label: 'Files' },
   { id: 'estate-properties', section: 'properties', label: 'Properties' },
+  { id: 'estate-people', section: 'people', label: 'People' },
   { id: 'office-connections', section: 'connections', label: 'Connections' },
   { id: 'office-settings', section: 'settings', label: 'Settings' },
 ] as const;
+
+function canAccessPeople(context: OfficeContext | null): boolean {
+  return context?.crmPeopleEnabled === true || context?.crmScope === 'full';
+}
 
 function isOfficeTheme(value: unknown): value is OfficeContext['theme']['effective'] {
   return value === 'google' || value === 'microsoft' || value === 'dsh';
@@ -179,6 +186,7 @@ moduleWindow.__ModuleLoader__.load({
     };
     const h = React.createElement;
     let officeContext: OfficeContext | null = null;
+    const panelDestinations = new Map<string, string>();
     const contextListeners = new Set<() => void>();
 
     const contextStore: SnapshotStore<OfficeContext | null> = {
@@ -333,20 +341,30 @@ moduleWindow.__ModuleLoader__.load({
       );
     }
 
+    const PeopleIcon = createIcon('M15.5 10a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0z M4.5 21a7.5 7.5 0 0 1 15 0 M17.5 5.5a2.5 2.5 0 0 1 0 5 M19 14.5a5 5 0 0 1 3 4.5');
+
     function AccountPanel(ctx: ClientContext, section: string, label: string): () => unknown {
       return function OfficeAccountPanel(): unknown {
         const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
         const frame = React.useRef<HTMLIFrameElement | null>(null);
+        const initialDestination = React.useRef<string | null>(null);
         const accountOrigin = context?.accountURL;
         React.useEffect(() => {
           if (accountOrigin === undefined) return;
           const origin = new URL(accountOrigin).origin;
           const receive = (event: MessageEvent<unknown>) => {
             if (event.origin !== origin || event.source !== frame.current?.contentWindow) return;
-            const data = event.data as { type?: unknown; value?: unknown } | null;
-            if (data?.type === 'dsh-office:section') {
+            const data = event.data as { type?: unknown; value?: unknown; destination?: unknown } | null;
+            if (data?.type === 'dsh-office:section' || data?.type === 'dsh-office:destination') {
               const panel = ACCOUNT_PANELS.find(panel => panel.section === data.value);
-              if (panel) ctx.layout.selectPanel(panel.id);
+              if (panel && (panel.section !== 'people' || canAccessPeople(contextStore.getSnapshot()))) {
+                const destination = typeof data.destination === 'string' && data.destination.length <= 300
+                  && (data.destination === `#${panel.section}` || /^#(?:properties|people)\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(data.destination)
+                    && data.destination.startsWith(`#${panel.section}/`))
+                  ? data.destination : `#${panel.section}`;
+                panelDestinations.set(panel.section, destination);
+                if (data.type === 'dsh-office:section') ctx.layout.selectPanel(panel.id);
+              }
             }
             if (data?.type === 'dsh-office:new-task' && typeof data.value === 'string' && data.value.length <= 4000) {
               ctx.uiWorkspace.startSession(undefined, { prompt: data.value, whenDraftExists: 'replace' });
@@ -358,7 +376,8 @@ moduleWindow.__ModuleLoader__.load({
         if (context === null) return h('div', { className: 'dsh-office-panel-message', role: 'status' }, `Loading ${label.toLowerCase()}…`);
         const url = new URL('/office-panel', context.accountURL);
         url.searchParams.set('workspace', context.workspaceId);
-        url.hash = section;
+        initialDestination.current ??= panelDestinations.get(section) ?? section;
+        url.hash = initialDestination.current;
         return h('iframe', { ref: frame, className: 'dsh-office-account-panel', title: label, src: url.href });
       };
     }
@@ -517,6 +536,24 @@ moduleWindow.__ModuleLoader__.load({
           { id: 'schedules', order: -80, label: 'Scheduled tasks', component: ScheduleIcon },
           { id: 'office-settings', order: -60, label: 'Settings', component: SettingsIcon },
         ];
+        ctx.effect(() => {
+          let removePeopleNavigation: (() => void) | undefined;
+          const syncPeopleNavigation = () => {
+            const enabled = canAccessPeople(contextStore.getSnapshot());
+            if (enabled && removePeopleNavigation === undefined) {
+              removePeopleNavigation = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+                name: 'sidebar.panellist', id: 'estate-people', order: -84, priority: -100, label: () => 'People',
+              }, PeopleIcon));
+            } else if (!enabled && removePeopleNavigation !== undefined) {
+              removePeopleNavigation();
+              removePeopleNavigation = undefined;
+            }
+          };
+          const unsubscribe = contextStore.subscribe(syncPeopleNavigation);
+          syncPeopleNavigation();
+          return () => { unsubscribe(); removePeopleNavigation?.(); };
+        }, 'hosted-office: CRM people navigation');
+
         for (const item of navigation) {
           ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
             name: 'sidebar.panellist', id: item.id, order: item.order, priority: -100, label: () => item.label,

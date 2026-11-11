@@ -71,13 +71,13 @@ describe('Reagent Google sign-in',()=>{
       expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);
     },
   );
-  it('continues to a shared property after Google sign-in and selects its workspace', async () => {
+  it.each(['properties', 'people'])('continues to a shared %s record after Google sign-in and selects its workspace', async section => {
     const f = await fixture();
     await f.finish(await f.start(await f.invite()));
     const user = f.db.raw.prepare("SELECT id FROM users WHERE email='new@example.com'").get()?.id;
     if (typeof user !== 'string') throw new Error('Expected the signed-in test account');
     f.db.raw.prepare("INSERT INTO memberships VALUES('org-b',?,'member','active')").run(user);
-    const destination = 'properties/org-b/property:one';
+    const destination = `${section}/org-b/record:one`;
     const { response } = await f.finish(await f.start(undefined, destination));
     expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}/account#${destination}`);
     const session = response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;

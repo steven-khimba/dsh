@@ -243,7 +243,7 @@ export function createEstateAgentsUI(host) {
     campaignSelection: { propertyId: null, campaignId: null, assetIds: [], dirty: false }
   };
   const boundRoots = new WeakSet();
-  const active = () => ['properties', 'agency-brand'].includes(location.hash.slice(1));
+  const active = () => ['properties', 'legacy-properties', 'agency-brand'].includes(location.hash.slice(1));
   const orgId = () => getMe()?.organisationId;
   const date = value => formatDate(typeof value === 'number' && value < 1_000_000_000_000 ? value * 1000 : value);
   let loadedOrg;

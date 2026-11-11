@@ -8,7 +8,7 @@ import { hash, now, randomToken, seal, unseal } from './security.js';
 import { hasScope, providerConfig, requestedScopes } from './providers.js';
 import type { AppBindings, ConnectionRecord, Env, Provider } from './types.js';
 
-const connectInput = z.object({ capabilities: z.array(z.enum(['mail', 'calendar', 'files', 'sharepoint'])).min(1).max(4) }).strict();
+const connectInput = z.object({ capabilities: z.array(z.enum(['mail', 'calendar', 'calendar-write', 'calendar-shared-write', 'files', 'sharepoint'])).min(1).max(6) }).strict();
 const tokenSchema = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1).optional(), expires_in: z.number().positive(), scope: z.string().optional() });
 interface ConnectionState { provider: Provider; verifier: string; browserHash: string; scopes: string[]; organisationId: string; userId: string; expectedGeneration: number; }
 export const connections = new Hono<AppBindings>();
@@ -24,6 +24,9 @@ connections.post('/:provider/connect', async c => {
   const provider = z.enum(['google', 'microsoft']).parse(c.req.param('provider'));
   const input = connectInput.parse(await c.req.json());
   const p = c.get('principal'); await membership(c.env, p);
+  if (provider !== 'microsoft' && input.capabilities.includes('calendar-shared-write')) {
+    throw new HTTPException(400, { message: 'Shared Outlook calendar access requires a Microsoft connection' });
+  }
   if (input.capabilities.includes('sharepoint')) {
     if (provider !== 'microsoft') throw new HTTPException(400, { message: 'SharePoint requires a Microsoft connection' });
   }

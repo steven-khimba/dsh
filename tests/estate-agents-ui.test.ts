@@ -208,7 +208,7 @@ describe('Estate Agents background rendering', () => {
 
   function accountUI(api: (path: string, options?: RequestInit) => unknown) {
     vi.useFakeTimers();
-    vi.stubGlobal('location', new URL('https://office.example/#properties'));
+    vi.stubGlobal('location', new URL('https://office.example/#legacy-properties'));
     vi.stubGlobal('document', { activeElement: null });
     const events = new Map<string, (event: unknown) => void>();
     const filters = { query: '', type: '', category: '', status: '' };

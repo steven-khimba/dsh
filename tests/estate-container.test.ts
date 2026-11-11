@@ -12,6 +12,7 @@ function setup(options:{pauseConsumption?:boolean}={}) {
   const consumptionStarted=deferred(),consumptionReleased=deferred();
   const prepare = vi.fn((sql: string) => ({ bind: () => ({ first: async () => {
     if(sql.includes('estate_jobs'))return active ? { organisation_id: 'org-a' } : null;
+    if(sql.includes('crm_brochure_reservations'))return null;
     if(options.pauseConsumption){consumptionStarted.resolve();await consumptionReleased.promise;}
     return{requests:1};
   }, run: async () => ({ success: true }) }) }));

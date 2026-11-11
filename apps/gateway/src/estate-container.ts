@@ -37,6 +37,24 @@ export class EstateContainer extends Container<Env> {
     }
     return response.json();
   }
+  async runCrm(jobId: string, input: unknown): Promise<unknown> {
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(jobId)) throw new Error('Invalid job identity');
+    const previous = await this.ctx.storage.get<string>('jobId');
+    if (previous && previous !== jobId) throw new Error('Job identity mismatch');
+    await this.ctx.storage.put('jobId', jobId);
+    await this.activeJob(jobId);
+    const epoch = randomToken(); await this.ctx.storage.put('epoch', epoch);
+    await this.setOutboundByHost('office.internal', 'estate', { jobId, epoch });
+    await this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: { OFFICE_RUNTIME_MODE: 'estate', OFFICE_GATEWAY: 'http://office.internal' } } });
+    const response = await this.containerFetch('http://container/job', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(input as object), jobId }), signal: AbortSignal.timeout(Number(this.env.MAX_RUN_SECONDS || 900) * 1000) }, 8080);
+    console.log(JSON.stringify({ event: 'crm_estate_runtime_status', jobId, status: response.status }));
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({})) as { error?: string; retryable?: boolean };
+      const permanent = detail.retryable === false || [400, 413, 422].includes(response.status);
+      throw new Error(`${permanent ? 'Permanent job failure: ' : ''}${detail.error?.slice(0, 1000) || 'CRM property rendering failed'}`);
+    }
+    return response.json();
+  }
   async cancel(): Promise<void> {
     for (const request of this.providerRequests) request.abort();
     this.providerRequests.clear();
@@ -44,7 +62,8 @@ export class EstateContainer extends Container<Env> {
     finally { await this.destroy(); }
   }
   private async activeJob(jobId: string): Promise<{ organisation_id: string }> {
-    const job = await this.env.DB.prepare(`SELECT j.organisation_id FROM estate_jobs j JOIN memberships m ON m.organisation_id=j.organisation_id AND m.user_id=j.actor_user_id JOIN organisations o ON o.id=j.organisation_id JOIN estate_settings es ON es.organisation_id=j.organisation_id WHERE j.id=? AND j.status='running' AND m.status='active' AND o.deleted_at IS NULL AND es.enabled=1`).bind(jobId).first<{ organisation_id: string }>();
+    let job = await this.env.DB.prepare(`SELECT j.organisation_id FROM estate_jobs j JOIN memberships m ON m.organisation_id=j.organisation_id AND m.user_id=j.actor_user_id JOIN organisations o ON o.id=j.organisation_id JOIN estate_settings es ON es.organisation_id=j.organisation_id WHERE j.id=? AND j.status='running' AND m.status='active' AND o.deleted_at IS NULL AND es.enabled=1`).bind(jobId).first<{ organisation_id: string }>();
+    job ??= await this.env.DB.prepare(`SELECT r.agency_id AS organisation_id FROM crm_brochure_reservations r JOIN memberships m ON m.organisation_id=r.agency_id AND m.user_id=r.actor_user_id JOIN organisations o ON o.id=r.agency_id JOIN estate_settings es ON es.organisation_id=r.agency_id WHERE r.job_id=? AND r.status='running' AND m.status='active' AND o.deleted_at IS NULL AND es.enabled=1`).bind(jobId).first<{ organisation_id: string }>();
     if (!job) throw new Error('Property job access revoked');
     return job;
   }

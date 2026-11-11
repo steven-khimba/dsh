@@ -43,6 +43,8 @@ export async function configuration(environment = 'staging') {
   if (settings.zoneName === 'example.com' || origin.hostname.includes('example.com')) throw new Error('Replace the example domain before deployment');
   const config = JSON.parse(await readFile('wrangler.jsonc','utf8'));
   config.name = `dsh-office-${environment}`; config.account_id = settings.cloudflareAccountId;
+  config.services=config.services.map(service=>service.binding==='CRM'?{...service,service:`estate-crm-${environment}`,entrypoint:'CrmService'}:service);
+  if(settings.setupOnly)config.services=config.services.filter(service=>service.binding!=='CRM');
   config.vars = { ...config.vars, ENVIRONMENT:environment,APP_ORIGIN:settings.appOrigin,WORKSPACE_DOMAIN:settings.workspaceDomain,WORKSPACE_ROUTING:settings.workspaceRouting,GOOGLE_LOGIN_CLIENT_ID:settings.googleLoginClientId,GOOGLE_CLIENT_ID:settings.googleClientId,MICROSOFT_CLIENT_ID:settings.microsoftClientId,MICROSOFT_TENANT:settings.microsoftTenant,MODEL_PROVIDER:settings.modelProvider,DEEPSEEK_MODEL:settings.deepseekModel,OPENROUTER_MODEL:settings.openrouterModel,SETUP_ONLY:String(settings.setupOnly) };
   if (settings.legacyAppOrigin) config.vars.LEGACY_APP_ORIGIN = settings.legacyAppOrigin;
   config.d1_databases[0] = {...config.d1_databases[0],database_id:settings.databaseId,database_name:settings.databaseName}; config.r2_buckets[0].bucket_name=settings.bucketName;

@@ -8,6 +8,10 @@ const finishGoogleLogin = readFileSync('db/operations/finish-google-only-login.s
 const expectedTables = [
   'audit_events',
   'connections',
+  'crm_brochure_files',
+  'crm_brochure_reservations',
+  'crm_brochure_source_assets',
+  'crm_brochure_styles',
   'estate_assets',
   'estate_brand_versions',
   'estate_campaign_approvals',
@@ -36,6 +40,10 @@ const expectedTables = [
 ];
 const expectedIndexes = [
   'audit_organisation',
+  'crm_brochure_files_job',
+  'crm_brochure_reservations_due',
+  'crm_brochure_reservations_job',
+  'crm_brochure_source_job',
   'estate_assets_brand',
   'estate_assets_generated_job',
   'estate_assets_property',
@@ -196,9 +204,10 @@ describe('greenfield database configuration', () => {
     const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
     expect(config).not.toHaveProperty('migrations');
     expect(config.d1_databases[0]).not.toHaveProperty('migrations_dir');
-    expect(config.exports).toEqual(Object.fromEntries(
-      ['Workspace', 'GrantVault', 'EstateJob', 'EstateContainer'].map(name => [name, { type: 'durable-object', storage: 'sqlite' }]),
-    ));
+    expect(config.exports).toEqual({
+      ...Object.fromEntries(['Workspace', 'GrantVault', 'EstateJob', 'EstateContainer'].map(name => [name, { type: 'durable-object', storage: 'sqlite' }])),
+      CrmOfficeBridge: { type: 'worker' }, CrmEstateBridge: { type: 'worker' },
+    });
     const scripts = JSON.parse(readFileSync('package.json', 'utf8')).scripts;
     expect(scripts['db:local']).toContain('--file db/schema.sql');
     expect(scripts['db:remote']).toBe('node scripts/bootstrap.mjs --init-database');

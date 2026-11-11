@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
 const source = readFileSync(new URL('../apps/gateway/public/app.js', import.meta.url), 'utf8')
-  .replace(/^import .*\n/, '');
+  .replace(/^import .*\n/gm, '');
 
 async function accountPage(path = '/account', overrides: Record<string, unknown> = {}, failLaunch = false) {
   const me = {
@@ -48,6 +48,8 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
     addEventListener: (event: string, callback: () => void) => listeners.set(event, callback),
     setInterval: poll, setTimeout: vi.fn(), clearTimeout: vi.fn(),
     createEstateAgentsUI: () => ({ reset: vi.fn(), bind: vi.fn(), page: () => '<h1>Properties</h1>' }),
+    createCrmPropertiesUI: () => ({ reset: vi.fn(), bind: vi.fn(), page: () => '' }),
+    createCrmPeopleUI: () => ({ reset: vi.fn(), bind: vi.fn(), page: () => '<h1>People</h1>' }),
   });
   return {
     fetch, location, element, poll: () => poll.mock.calls[0]![0](),
@@ -108,7 +110,7 @@ describe('default account entry', () => {
     expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/me', '/api/workspace', '/connections']);
   });
 
-  it.each(['/account#settings', '/account#files', '/account#work', '/account#properties', '/account?connected=google', '/account?workspaceRestart=pending'])(
+  it.each(['/account#settings', '/account#files', '/account#work', '/account#properties', '/account#legacy-properties', '/account?connected=google', '/account?workspaceRestart=pending'])(
     'keeps intentional account visits accessible at %s', async path => {
       const { fetch, location } = await accountPage(path);
       expect(fetch.mock.calls.some(([path]) => path === '/api/workspace/launch')).toBe(false);
@@ -160,6 +162,28 @@ describe('default account entry', () => {
   it.each(['files', 'settings'])('carries the %s destination into sign-in', async destination => {
     const { element } = await accountPage(`/account#${destination}`, { authenticated: false });
     expect(element('#main').innerHTML).toContain(`href="/auth/login?provider=google&amp;returnTo=${destination}"`);
+  });
+
+  it('preserves a linked person for signed-out visitors', async () => {
+    const { element, fetch } = await accountPage('/account#people/org-a/person-1', { authenticated: false });
+    expect(element('#main').innerHTML).toContain('returnTo=people%2Forg-a%2Fperson-1');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
+  });
+
+  it('hides People navigation and contact records from catalogue-only users', async () => {
+    const { element } = await accountPage('/account#people/org-a/person-1', { crmScope: 'catalogue_demo' });
+    expect(element('#main').innerHTML).toContain('Person unavailable');
+    expect(element('#primary-nav').innerHTML).not.toContain('href="#people"');
+  });
+
+  it.each([
+    { crmScope: 'full' },
+    { crmScope: 'catalogue_demo', crmPeopleEnabled: true },
+  ])('opens a linked person and shows People navigation with %o', async access => {
+    const { element, fetch } = await accountPage('/account#people/org-a/person-1', access);
+    expect(element('#main').innerHTML).toContain('<h1>People</h1>');
+    expect(element('#primary-nav').innerHTML).toContain('href="#people"');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
   });
 
   it('preserves a linked property for signed-out visitors', async () => {

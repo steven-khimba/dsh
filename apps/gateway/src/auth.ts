@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { readDirectory, transientDirectoryFailure } from './crm-directory-retry.js';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import type { MiddlewareHandler } from 'hono';
@@ -14,10 +15,10 @@ const flowCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__Host-'
 const loginPurpose = 'login:google';
 const invitationToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const mobileToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-const propertyPage = /^properties\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$/u;
+const crmRecordPage = /^(?:properties|people)\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$/u;
 const accountPage = z.union([
-  z.enum(['work', 'files', 'scheduled', 'connections', 'settings', 'properties', 'agency-brand']),
-  z.string().regex(propertyPage),
+  z.enum(['work', 'files', 'scheduled', 'connections', 'settings', 'properties', 'people', 'agency-brand']),
+  z.string().regex(crmRecordPage),
 ]);
 interface LoginState {
   verifier: string; nonce: string; browserHash: string; inviteHash: string | null;
@@ -63,16 +64,27 @@ async function requireCompatibleRecipient(env: Env, grant: Awaited<ReturnType<ty
     throw new HTTPException(409, { message: 'Sign out of the current account before using this mobile sign-in link.' });
   }
 }
-export async function readPrincipal(env: Env, token: string | undefined): Promise<Principal | null> {
+export async function readPrincipal(env: Env, token: string | undefined, checkCrmMembership = false): Promise<Principal | null> {
   if (!token) return null;
   const sessionHash = await hash(token);
-  const row = await env.DB.prepare(`SELECT u.id AS userId,u.email,u.name,s.organisation_id AS organisationId
+  const crmMembershipColumn = checkCrmMembership ? `, EXISTS(
+      SELECT 1 FROM memberships m JOIN organisations o ON o.id=m.organisation_id AND o.deleted_at IS NULL
+      WHERE m.organisation_id=s.organisation_id AND m.user_id=s.user_id AND m.status='active'
+        AND m.role IN ('owner','admin','member')
+    ) AS activeCrmMembership` : '';
+  const row = await env.DB.prepare(`SELECT u.id AS userId,u.email,u.name,s.organisation_id AS organisationId${crmMembershipColumn}
     FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?`)
     .bind(sessionHash, now()).first<Omit<Principal, 'sessionHash'>>();
   return row ? { ...row, sessionHash } : null;
 }
 export const authenticated: MiddlewareHandler<AppBindings> = async (c, next) => {
-  const principal = await readPrincipal(c.env, getCookie(c, sessionCookie(c.env)));
+  const path = c.req.path;
+  const checkCrmMembership = path === '/api/crm/openapi.json' || path.startsWith('/api/crm/operations/') || path.startsWith('/api/crm/properties/');
+  const readSession = () => readPrincipal(c.env, getCookie(c, sessionCookie(c.env)), checkCrmMembership);
+  const principal = path.startsWith('/api/crm/') ? await readDirectory(readSession).catch((error: unknown) => {
+    if (transientDirectoryFailure(error)) throw new HTTPException(503, { message: 'The account directory is temporarily unavailable.' });
+    throw error;
+  }) : await readSession();
   if (!principal) throw new HTTPException(401, { message: 'Sign in to continue' });
   c.set('principal', principal);
   if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
@@ -294,7 +306,7 @@ auth.get('/callback/google', async c => {
       WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`)
       .bind(userId).all<{ organisation_id: string; estate_enabled: number | null }>();
     if (!organisations.results.length) throw new HTTPException(403, { message: 'An active organisation invitation is required.' });
-    const linkedOrganisation = returnTo ? propertyPage.exec(returnTo)?.[1] : undefined;
+    const linkedOrganisation = returnTo ? crmRecordPage.exec(returnTo)?.[1] : undefined;
     const organisation = linkedOrganisation
       ? organisations.results.find(org => org.organisation_id === linkedOrganisation)
       : organisations.results.length === 1 ? organisations.results[0] : undefined;
@@ -314,7 +326,7 @@ auth.get('/callback/google', async c => {
     // identity claims, encrypted state, secrets or provider response bodies.
     console.error(JSON.stringify({ event: 'auth_callback_failed', stage, category: error instanceof Error ? error.name : 'Unknown' }));
     if (c.req.header('accept')?.includes('text/html')) {
-      const target = new URL(returnTo && propertyPage.test(returnTo) ? '/account' : accountURL, c.env.APP_ORIGIN);
+      const target = new URL(returnTo && crmRecordPage.test(returnTo) ? '/account' : accountURL, c.env.APP_ORIGIN);
       const status = error instanceof HTTPException ? error.status : 500;
       const reason = stage === 'state' && status === 400 ? 'expired'
         : stage === 'request' && status === 400 ? 'cancelled'
