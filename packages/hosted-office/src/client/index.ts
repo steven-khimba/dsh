@@ -1,6 +1,7 @@
 import { applyScheduleUx } from './schedule-ux.js';
 import { applyDeliverableUx } from './deliverable-ux.js';
 import { beginLaunchIntentRestore, type LaunchContext, type SnapshotStore } from './launch-intent.js';
+import { installNativeAppearanceBridge, type NativeThemeRuntime } from './native-appearance.js';
 import { clearLocalDrafts, clearNativeComposerDrafts, installNativeDraftRecovery } from './native-drafts.js';
 
 type ModuleRequire = (id: string) => Record<string, unknown>;
@@ -33,10 +34,7 @@ interface OfficeContext {
 
 interface ClientContext extends LaunchContext {
   effect(effect: () => void | (() => void), label?: string): void;
-  theme: {
-    getTheme(): { preference: string };
-    setTheme(preference: 'system' | 'light' | 'dark'): void;
-  };
+  theme: NativeThemeRuntime;
   slots: {
     inject(name: string, effect: () => (() => void) | Iterable<() => void>): () => void;
     register(options: Record<string, unknown>, component: (props: Record<string, unknown>) => unknown): () => void;
@@ -196,7 +194,10 @@ function draftIdentity(context: OfficeContext | null) {
 
 const moduleWindow = window as unknown as Window & {
   __ModuleLoader__: ClientModuleLoader;
-  officeAppearance?: { setPreference(preference: OfficeContext['theme']['appearance']): string };
+  officeAppearance?: {
+    resolved: 'light' | 'dark';
+    setPreference(preference: OfficeContext['theme']['appearance']): string;
+  };
 };
 
 moduleWindow.__ModuleLoader__.load({
@@ -228,8 +229,8 @@ moduleWindow.__ModuleLoader__.load({
     function publishContext(next: OfficeContext): void {
       officeContext = next;
       document.documentElement.dataset.officeTheme = next.theme.effective;
-      document.documentElement.dataset.appearancePreference = next.theme.appearance;
-      moduleWindow.officeAppearance?.setPreference(next.theme.appearance);
+      if (moduleWindow.officeAppearance) moduleWindow.officeAppearance.setPreference(next.theme.appearance);
+      else document.documentElement.dataset.appearancePreference = next.theme.appearance;
       for (const listener of contextListeners) listener();
     }
 
@@ -532,15 +533,22 @@ moduleWindow.__ModuleLoader__.load({
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
         ctx.effect(() => installNativeDraftRecovery(ctx, () => draftIdentity(officeContext), contextStore.subscribe), 'hosted-office: private drafts');
-        ctx.effect(() => {
-          const sync = () => {
-            const appearance = contextStore.getSnapshot()?.theme.appearance;
-            if (appearance && ctx.theme.getTheme().preference !== appearance) ctx.theme.setTheme(appearance);
-          };
-          const unsubscribe = contextStore.subscribe(sync);
-          sync();
-          return unsubscribe;
-        }, 'hosted-office: Paper appearance');
+        ctx.effect(() => installNativeAppearanceBridge({
+          theme: ctx.theme,
+          getPreference: () => {
+            const contextAppearance = contextStore.getSnapshot()?.theme.appearance;
+            if (isAppearance(contextAppearance)) return contextAppearance;
+            const bootstrapAppearance = document.documentElement.dataset.appearancePreference;
+            return isAppearance(bootstrapAppearance) ? bootstrapAppearance : undefined;
+          },
+          getResolved: () => moduleWindow.officeAppearance?.resolved
+            ?? (document.documentElement.dataset.appearance === 'dark' ? 'dark' : 'light'),
+          subscribePreference: contextStore.subscribe,
+          subscribeResolved: listener => {
+            window.addEventListener('dsh-office:appearance-change', listener);
+            return () => window.removeEventListener('dsh-office:appearance-change', listener);
+          },
+        }), 'hosted-office: Paper appearance');
         ctx.effect(() => {
           let removeCatalogueNavigation: (() => void) | undefined;
           const syncCatalogueNavigation = () => {

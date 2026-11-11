@@ -21,6 +21,9 @@ Shared colours live in `apps/gateway/public/paper-tokens.css`. The synchronous
 `appearance.js` bootstrap resolves the scheme before page content renders.
 `office-theme.css` maps those colours to native Harness tokens. Native theme state
 also follows the persisted appearance so menus and native controls stay aligned.
+The native bridge uses registered transient light/dark themes, including resolved
+System changes. Office remains the persistence authority; the bridge does not
+write to the hosted runtime's read-only settings service.
 
 ## Navigation
 
