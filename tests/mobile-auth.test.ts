@@ -67,6 +67,7 @@ describe('mobile session pairing', () => {
   });
 
   it('redeems once into the normal secure session without retaining the bearer token', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     const { env, db, token } = await createLink('shared');
     const response = await app.fetch(mobileRequest('/auth/mobile-redeem', token), env);
     expect(response.status).toBe(200);
@@ -100,6 +101,7 @@ describe('mobile session pairing', () => {
   });
 
   it('never extends a source session, including an unmarked session issued before this fix', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     const { env, db } = await environment();
     const sourceExpiry = now() + 600;
     db.raw.prepare("UPDATE sessions SET expires_at=? WHERE user_id='alice'").run(sourceExpiry);
