@@ -254,7 +254,9 @@ export function createEstateAgentsUI(host) {
   };
   const boundRoots = new WeakSet();
   const guided = () => getMe()?.agencyExperience === true;
-  const active = () => ['properties', 'legacy-properties', 'agency-brand'].includes(location.hash.slice(1)) || Boolean(parseEstateLocation(location.hash));
+  const active = () => location.hash === '#agency-brand'
+    || (!getMe()?.crmScope && ['properties', 'legacy-properties'].includes(location.hash.slice(1)))
+    || Boolean(parseEstateLocation(location.hash));
   const orgId = () => getMe()?.organisationId;
   const date = value => formatDate(typeof value === 'number' ? value * 1000 : value);
   const identity = () => ({ organisationId: orgId(), userId: getMe()?.user?.id ?? getMe()?.userId });
@@ -894,6 +896,10 @@ export function createEstateAgentsUI(host) {
   }
 
   function setEstateLocation(hash, replace = false) {
+    if (hash === '#properties' && getMe()?.crmScope) {
+      if (location.hash !== hash) location.hash = hash;
+      return;
+    }
     if (!guided() || location.hash === hash) return;
     const method = replace ? 'replaceState' : 'pushState';
     history[method](null, '', hash);
@@ -936,6 +942,7 @@ export function createEstateAgentsUI(host) {
   }
 
   async function returnToPropertyList() {
+    if (getMe()?.crmScope) { setEstateLocation('#properties'); return; }
     state.view = 'list';
     beginPropertyContext();
     state.property = null;
@@ -1265,6 +1272,7 @@ export function createEstateAgentsUI(host) {
     if (!button || !state.root?.contains(button)) return;
     if (button.dataset.estateView) {
       if (button.dataset.estateView === 'list') {
+        if (getMe()?.crmScope) { setEstateLocation('#properties'); return; }
         setEstateLocation('#properties');
         await returnToPropertyList();
         return;

@@ -1,5 +1,6 @@
 import { applyScheduleUx } from './schedule-ux.js';
 import { applyDeliverableUx } from './deliverable-ux.js';
+import { LEGACY_ACCOUNT_PANELS, resolveAccountNavigation } from './account-navigation.js';
 import { beginLaunchIntentRestore, type LaunchContext, type SnapshotStore } from './launch-intent.js';
 import { installNativeAppearanceBridge, type NativeThemeRuntime } from './native-appearance.js';
 import { clearLocalDrafts, clearNativeComposerDrafts, installNativeDraftRecovery } from './native-drafts.js';
@@ -164,20 +165,16 @@ const STARTERS = [
 const ACCOUNT_PANELS = [
   { id: 'office-today', section: 'today', label: 'Today' },
   { id: 'office-chats', section: 'chats', label: 'Chats' },
+  // Retained for old saved panel state and direct links; it is not exposed in navigation.
   { id: 'office-files', section: 'files', label: 'Files' },
   { id: 'estate-properties', section: 'properties', label: 'Properties' },
-  { id: 'estate-catalogue', section: 'catalogue', label: 'Catalogue' },
   { id: 'estate-people', section: 'people', label: 'People' },
-  { id: 'office-connections', section: 'connections', label: 'Connections' },
   { id: 'office-settings', section: 'settings', label: 'Settings' },
+  ...LEGACY_ACCOUNT_PANELS,
 ] as const;
 
 function canAccessPeople(context: OfficeContext | null): boolean {
   return context?.crmPeopleEnabled === true || context?.crmScope === 'full';
-}
-
-function canAccessCatalogue(context: OfficeContext | null): boolean {
-  return context?.agencyExperience === true && context.crmScope != null;
 }
 
 function isOfficeTheme(value: unknown): value is OfficeContext['theme']['effective'] {
@@ -276,12 +273,8 @@ moduleWindow.__ModuleLoader__.load({
     const ScheduleIcon = createIcon('M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4 M16 2.5v4 M4 9h16 M8 13h3 M8 16.5h7');
     const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
     const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
-    const DownloadIcon = createIcon('M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4');
     const TodayIcon = createIcon('M4 4h16v16H4z M8 8h8M8 12h8M8 16h4');
     const ChatsIcon = createIcon('M3 4h18v13H9l-5 4v-4H3z M7 9h10M7 13h7');
-    const FilesIcon = createIcon('M4 3h10l5 5v13H4z M14 3v5h5M8 12h7M8 16h7');
-    const ConnectionsIcon = createIcon('M10 8l2-2a4 4 0 0 1 6 6l-2 2M14 16l-2 2a4 4 0 0 1-6-6l2-2M9 15l6-6');
-    const CatalogueIcon = createIcon('M4 4h6a3 3 0 0 1 3 3v13a3 3 0 0 0-3-3H4z M20 4h-6a3 3 0 0 0-3 3v13a3 3 0 0 1 3-3h6z');
     const ChevronIcon = createIcon('m9 6 6 6-6 6');
     const MoreIcon = createIcon('M5 12h.5m6.25 0h.5m6.25 0h.5');
 
@@ -293,7 +286,6 @@ moduleWindow.__ModuleLoader__.load({
         const initial = Array.from(name)[0]?.toLocaleUpperCase();
         const actions = [
           { section: 'settings', panel: 'office-settings', label: 'Account settings', icon: ProfileIcon },
-          { section: 'files', panel: 'office-files', label: 'Downloads', icon: DownloadIcon },
         ];
         const actionRows = actions.map(({ section, panel, label, icon }) => h(context ? 'a' : 'button', {
           key: section,
@@ -316,12 +308,12 @@ moduleWindow.__ModuleLoader__.load({
             type: 'button',
             className: wide ? 'dsh-office-profile' : 'dsh-office-profile dsh-office-profile-compact',
             'aria-haspopup': 'dialog',
-            'aria-label': name ? `${name}, Account & downloads` : 'Account & downloads',
-            title: wide ? name || undefined : 'Account & downloads',
+            'aria-label': name ? `${name}, Account` : 'Account',
+            title: wide ? name || undefined : 'Account',
             onClick: () => setOpen(true),
           },
             h('span', { className: 'dsh-office-profile-avatar', 'aria-hidden': 'true' }, initial ?? h(ProfileIcon, { size: 18 })),
-            wide && h('span', { className: 'dsh-office-profile-name' }, name || 'Account & downloads'),
+            wide && h('span', { className: 'dsh-office-profile-name' }, name || 'Account'),
             wide && h('span', { className: 'dsh-office-profile-more' }, h(MoreIcon, { size: 20 })),
           ),
           h(Modal, {
@@ -415,22 +407,13 @@ moduleWindow.__ModuleLoader__.load({
                 return;
               }
               const current = contextStore.getSnapshot();
-              const requestedSection = data.value;
-              const mappedSection = requestedSection === 'catalogue' && !current?.agencyExperience ? 'properties' : requestedSection;
-              const panel = ACCOUNT_PANELS.find(panel => panel.section === mappedSection);
-              const permitted = requestedSection !== 'catalogue' || current?.crmScope != null;
-              if (panel && permitted && (panel.section !== 'people' || canAccessPeople(current))) {
-                const linkedDestination = typeof data.destination === 'string'
-                  && /^#(?:properties|catalogue|people)\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(data.destination);
-                const legacyCatalogueDestination = requestedSection === 'catalogue' && linkedDestination
-                  && typeof data.destination === 'string' && data.destination.startsWith('#properties/');
-                const destination = typeof data.destination === 'string' && data.destination.length <= 300
-                  && (data.destination === `#${requestedSection}`
-                    || linkedDestination && data.destination.startsWith(`#${requestedSection}/`)
-                    || legacyCatalogueDestination)
-                  ? data.destination : `#${requestedSection}`;
-                panelDestinations.set(panel.section, destination);
-                if (data.type === 'dsh-office:section') ctx.layout.selectPanel(panel.id);
+              const target = resolveAccountNavigation(data.value, data.destination, {
+                catalogue: current?.crmScope != null,
+                people: canAccessPeople(current),
+              });
+              if (target) {
+                panelDestinations.set(target.section, target.destination);
+                if (data.type === 'dsh-office:section') ctx.layout.selectPanel(target.panel);
               }
             }
             if (data?.type === 'dsh-office:new-task' && typeof data.value === 'string' && data.value.length <= 4000) {
@@ -550,24 +533,6 @@ moduleWindow.__ModuleLoader__.load({
           },
         }), 'hosted-office: Paper appearance');
         ctx.effect(() => {
-          let removeCatalogueNavigation: (() => void) | undefined;
-          const syncCatalogueNavigation = () => {
-            const enabled = canAccessCatalogue(contextStore.getSnapshot());
-            if (enabled && removeCatalogueNavigation === undefined) {
-              removeCatalogueNavigation = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-                name: 'sidebar.panellist', id: 'estate-catalogue', order: -84.5, priority: -100, label: () => 'Catalogue',
-              }, CatalogueIcon));
-            } else if (!enabled && removeCatalogueNavigation !== undefined) {
-              removeCatalogueNavigation();
-              removeCatalogueNavigation = undefined;
-            }
-          };
-          const unsubscribe = contextStore.subscribe(syncCatalogueNavigation);
-          syncCatalogueNavigation();
-          return () => { unsubscribe(); removeCatalogueNavigation?.(); };
-        }, 'hosted-office: CRM catalogue navigation');
-
-        ctx.effect(() => {
           let disposed = false;
           let request: AbortController | null = null;
 
@@ -678,8 +643,6 @@ moduleWindow.__ModuleLoader__.load({
         const agencyNavigation = [
           { id: 'office-today', order: -100, label: 'Today', component: TodayIcon },
           { id: 'office-chats', order: -84, label: 'Chats', component: ChatsIcon },
-          { id: 'office-files', order: -82, label: 'Files', component: FilesIcon },
-          { id: 'office-connections', order: -70, label: 'Connections', component: ConnectionsIcon },
         ];
         ctx.slots.inject('sidebar.panellist', () => {
           let registered = false;

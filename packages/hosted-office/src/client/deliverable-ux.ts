@@ -1,12 +1,12 @@
 const hostedFileGuidance: Record<string, string> = {
-  en: 'Preview your finished files below. Downloads are available in Files.',
-  zh: '在下方预览已完成的文件。可在“文件”中下载。',
-  ja: '完成したファイルを下でプレビューできます。「ファイル」からダウンロードできます。',
-  es: 'Previsualiza los archivos terminados a continuación. Puedes descargarlos desde Archivos.',
-  fr: 'Prévisualisez vos fichiers terminés ci-dessous. Vous pouvez les télécharger depuis Fichiers.',
-  de: 'Sehen Sie sich Ihre fertigen Dateien unten an. Downloads finden Sie unter Dateien.',
-  ru: 'Готовые файлы можно просмотреть ниже и скачать в разделе «Файлы».',
-  pt: 'Pré-visualize os ficheiros concluídos abaixo. Pode descarregá-los em Ficheiros.',
+  en: 'Preview or download your finished files below.',
+  zh: '在下方预览或下载已完成的文件。',
+  ja: '完成したファイルを下でプレビューまたはダウンロードできます。',
+  es: 'Previsualiza o descarga los archivos terminados a continuación.',
+  fr: 'Prévisualisez ou téléchargez vos fichiers terminés ci-dessous.',
+  de: 'Sehen Sie sich Ihre fertigen Dateien unten an oder laden Sie sie herunter.',
+  ru: 'Готовые файлы можно просмотреть или скачать ниже.',
+  pt: 'Pré-visualize ou descarregue os ficheiros concluídos abaixo.',
 };
 
 /** Keep the native preview/download actions, with copy suited to a hosted workspace. */

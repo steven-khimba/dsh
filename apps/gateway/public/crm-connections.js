@@ -142,8 +142,8 @@ export function createCrmConnectionsView({ account, operation, request, hasOpera
     const grants = (dsh.connections ?? []).filter(item => item.status === 'connected' && ['google', 'microsoft'].includes(item.provider));
     const configured = new Map((crm?.connections ?? []).map(item => [item.id, item]));
     if (!grants.length && ![...configured.values()].some(item => item.configuredStatus !== 'disconnected')) {
-      const empty = element('div', 'crm-panel__empty'); empty.append(element('p', '', 'Connect Google Workspace or Microsoft 365 in DSH before designating it for CRM.'), element('a', '', 'Open DSH Connections'));
-      empty.querySelector('a').href = '#connections'; root.replaceChildren(empty); return;
+      const empty = element('div', 'crm-panel__empty'); empty.append(element('p', '', 'Connect Google Workspace or Microsoft 365 in DSH Settings before designating it for CRM.'), element('a', '', 'Open DSH Settings'));
+      empty.querySelector('a').href = '#settings'; root.replaceChildren(empty); return;
     }
     const intro = element('div', 'crm-connection__notice', 'Only the exact mailbox and calendars submitted below are used by CRM. OAuth consent remains managed by DSH.');
     const grantIds = new Set(grants.map(grant => grant.id));

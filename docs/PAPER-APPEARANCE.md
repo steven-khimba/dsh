@@ -1,7 +1,7 @@
 # Paper appearance
 
 Paper is the shared interface for the account pages, agency workflows, People,
-Catalogue and hosted workspace. It uses system typography, neutral surfaces and
+Properties and hosted workspace. It uses system typography, neutral surfaces and
 blue actions. Property photographs, organisation logos, brand swatches and
 document artwork retain their own colours.
 
@@ -28,10 +28,21 @@ write to the hosted runtime's read-only settings service.
 ## Navigation
 
 Standalone phone pages use labelled bottom navigation. More contains the other
-available destinations, including People, Catalogue, schedules and settings as
-permitted by the account. Desktop pages retain a labelled sidebar. Embedded
+available destinations, including People, schedules and settings as permitted by
+the account. Desktop pages retain a labelled sidebar. Embedded
 account pages use the workspace navigation; on phones the native workspace opens
 its sidebar as a drawer and reserves no narrow rail beside the content.
+
+Properties combines accessible CRM listings and guided-agency preparation records
+in one searchable collection. Each record opens its existing details and marketing
+workflow. The stores retain their own IDs; matching addresses are not silently
+merged. Preparation records appear on the first results page, with CRM pagination
+continuing after it. Old Catalogue links still resolve to Properties.
+
+Connections appears within Settings, including provider connect/disconnect actions.
+Files is no longer a navigation section; chat attachments and generated deliverable
+downloads remain available. Old file URLs and saved native panel state remain
+compatible.
 
 ## Release
 

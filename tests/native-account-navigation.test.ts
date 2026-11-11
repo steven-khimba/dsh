@@ -1,0 +1,37 @@
+import { describe, expect, it } from 'vitest';
+import { LEGACY_ACCOUNT_PANELS, resolveAccountNavigation } from '../packages/hosted-office/src/client/account-navigation.js';
+
+const allAccess = { catalogue: true, people: true };
+
+describe('native account navigation consolidation', () => {
+  it('keeps persisted Catalogue and Connections panel selections on canonical content', () => {
+    expect(LEGACY_ACCOUNT_PANELS).toEqual([
+      { id: 'estate-catalogue', section: 'properties', label: 'Properties' },
+      { id: 'office-connections', section: 'settings', label: 'Settings' },
+    ]);
+  });
+
+  it('maps catalogue links onto the single Properties panel', () => {
+    expect(resolveAccountNavigation('catalogue', '#catalogue', allAccess)).toEqual({
+      panel: 'estate-properties', section: 'properties', destination: '#properties',
+    });
+    expect(resolveAccountNavigation('catalogue', '#catalogue/org-1/property-1', allAccess)).toEqual({
+      panel: 'estate-properties', section: 'properties', destination: '#properties/org-1/property-1',
+    });
+  });
+
+  it('maps Connections onto Settings and removes Files as a destination', () => {
+    expect(resolveAccountNavigation('connections', '#connections', allAccess)).toEqual({
+      panel: 'office-settings', section: 'settings', destination: '#settings',
+    });
+    expect(resolveAccountNavigation('files', '#files', allAccess)).toBeNull();
+  });
+
+  it('keeps property creation and capability-gated records reachable', () => {
+    expect(resolveAccountNavigation('properties', '#properties/new', allAccess)?.destination).toBe('#properties/new');
+    expect(resolveAccountNavigation('properties', '#properties/org/property/assets', allAccess)?.destination)
+      .toBe('#properties/org/property/assets');
+    expect(resolveAccountNavigation('catalogue', '#catalogue/org/property', { ...allAccess, catalogue: false })).toBeNull();
+    expect(resolveAccountNavigation('people', '#people/org/person', { ...allAccess, people: false })).toBeNull();
+  });
+});

@@ -34,6 +34,7 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
   const poll = vi.fn<(callback: () => void, interval: number) => void>();
   const listeners = new Map<string, () => void>();
   const estate = { reset: vi.fn(), bind: vi.fn(), page: () => '<h1>Properties</h1>' };
+  const crmProperties = { reset: vi.fn(), bind: vi.fn(), page: () => '' };
   const fetch = vi.fn(async (path: string, options: RequestInit = {}) => {
     if (path === '/api/me') return Response.json(me);
     if (path === '/api/organisation') {
@@ -66,11 +67,11 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
     purgeExpiredLocalDrafts: vi.fn(async () => undefined),
     clearEstateVoiceLocal: vi.fn(async () => undefined),
     checkpointEstateVoiceDraft: vi.fn(async () => undefined),
-    createCrmPropertiesUI: () => ({ reset: vi.fn(), bind: vi.fn(), page: () => '' }),
+    createCrmPropertiesUI: () => crmProperties,
     createCrmPeopleUI: () => ({ reset: vi.fn(), bind: vi.fn(), page: () => '<h1>People</h1>' }),
   });
   return {
-    fetch, location, element, estate, profile: me, focus: () => listeners.get('focus')?.(), poll: () => poll.mock.calls[0]![0](),
+    fetch, location, element, estate, crmProperties, profile: me, focus: () => listeners.get('focus')?.(), poll: () => poll.mock.calls[0]![0](),
     navigate(hash: string) { location.hash = hash; listeners.get('hashchange')?.(); },
   };
 }
@@ -107,7 +108,7 @@ describe('default account entry', () => {
     expect(html).toContain('id="restart-workspace"');
     expect(html).toContain('id="retry-workspace-history"');
     expect(html).not.toContain('We couldn’t load your account');
-    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace']);
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace', '/connections']);
   });
 
   it('blocks organisation switching during a file upload and allows retrying the same file after failure', async () => {
@@ -154,7 +155,7 @@ describe('default account entry', () => {
     expect(element('#primary-nav').innerHTML).toContain('href="#chats"');
   });
 
-  it('keeps the CRM catalogue available without replacing the guided pilot home', async () => {
+  it('keeps one Properties destination for CRM-enabled guided agencies', async () => {
     const { fetch, element, location } = await accountPage('/account', {
       estateAgents: { enabled: true }, agencyExperience: true, crmScope: 'catalogue_demo', crmPeopleEnabled: true,
     });
@@ -162,8 +163,18 @@ describe('default account entry', () => {
     expect(location.replace).not.toHaveBeenCalled();
     expect(element('#main').innerHTML).toContain('<h1>Today</h1>');
     expect(element('#primary-nav').innerHTML).toContain('href="#properties"');
-    expect(element('#primary-nav').innerHTML).toContain('href="#catalogue"');
+    expect(element('#primary-nav').innerHTML).not.toContain('href="#catalogue"');
     expect(element('#primary-nav').innerHTML).toContain('href="#people"');
+  });
+
+  it('normalises a non-guided CRM Today link to the unified Properties collection', async () => {
+    const { fetch, location, estate, crmProperties } = await accountPage('/account#today', {
+      crmScope: 'catalogue_demo', modelConfigured: false,
+    });
+    expect(location.hash).toBe('#properties');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
+    expect(crmProperties.bind).toHaveBeenCalledOnce();
+    expect(estate.bind).not.toHaveBeenCalled();
   });
 
   it('moves the pilot logo editor into agency settings with voice management for administrators', async () => {
@@ -361,6 +372,52 @@ describe('default account entry', () => {
     expect(html).toContain('Create mobile sign-in link');
     expect(html).not.toContain('Link Google sign-in');
     expect(html).not.toContain('Auth0');
+  });
+
+  it('keeps provider connections inside Settings and out of the primary navigation', async () => {
+    const { fetch, element } = await accountPage('/account#settings', {
+      agencyExperience: true,
+      estateAgents: { enabled: true },
+      providers: { google: true, microsoft: true },
+    });
+    const html = element('#main').innerHTML;
+    expect(html).toContain('<h2>Connections</h2>');
+    expect(html).toContain('Google Workspace');
+    expect(html).toContain('Microsoft 365');
+    const nav = element('#primary-nav').innerHTML;
+    expect(nav).not.toContain('href="#connections"');
+    expect(nav).not.toContain('href="#files"');
+    expect(nav).not.toContain('href="#catalogue"');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace', '/connections']);
+  });
+
+  it('renders legacy Connections links as Settings', async () => {
+    const { element } = await accountPage('/account#connections', {
+      providers: { google: true, microsoft: false },
+    });
+    expect(element('#main').innerHTML).toContain('Account and workspace settings');
+    expect(element('#main').innerHTML).toContain('<h2>Connections</h2>');
+    expect(element('#main').innerHTML).not.toContain('Bring your sources together');
+  });
+
+  it('lands successful connector callbacks in Settings with provider cards loaded', async () => {
+    const { fetch, location, element } = await accountPage('/account?connected=google', {
+      providers: { google: true, microsoft: true },
+    });
+    expect(location.hash).toBe('#settings');
+    expect(location.search).toBe('?connected=google');
+    expect(element('#main').innerHTML).toContain('<h2>Connections</h2>');
+    expect(element('#main').innerHTML).toContain('Google Workspace');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace', '/connections']);
+  });
+
+  it('preserves an explicit callback destination', async () => {
+    const { fetch, location, element } = await accountPage('/account?connected=google#today', {
+      agencyExperience: true, estateAgents: { enabled: true },
+    });
+    expect(location.hash).toBe('#today');
+    expect(element('#main').innerHTML).toContain('<h1>Today</h1>');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
   });
 
   it('polls when the Work dashboard is rendered', async () => {

@@ -6,12 +6,12 @@ export { propertyDescriptionSections } from './crm-property-editor.js';
 
 const PAGE_SIZE = 24;
 const DEMO_SCOPE = 'catalogue_demo';
-const propertyHash = /^#catalogue\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$/u;
-const legacyPropertyHash = /^#properties\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$/u;
-const propertyLink = () => propertyHash.exec(location.hash) ?? legacyPropertyHash.exec(location.hash);
+const cataloguePropertyHash = /^#catalogue\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$/u;
+const propertyHash = /^#properties\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$/u;
+const propertyLink = () => propertyHash.exec(location.hash) ?? cataloguePropertyHash.exec(location.hash);
 function propertyHref(organisationId, propertyId) {
-  const hash = `#catalogue/${organisationId}/${propertyId}`;
-  return propertyHash.test(hash) ? `/account${hash}` : '#catalogue';
+  const hash = `#properties/${organisationId}/${propertyId}`;
+  return propertyHash.test(hash) ? `/account${hash}` : '#properties';
 }
 const ROOM_MEASUREMENT = /^(.{1,70}?)\s+((?:c\.\s*)?\d+(?:[.,]\d+)?\s*(?:m\s*(?:[x×]\s*)?|[x×]\s*)\d+(?:[.,]\d+)?\s*m\b.*)$/iu;
 const LIST_ITEM = /^(?:•\s*|[-*]\s+)(.+)$/u;
@@ -39,6 +39,31 @@ export function brochurePhotoSettingsReadiness({ dirty, saving }) {
   if (saving) return { allowed: false, message: 'Photo settings are still saving. Wait for the save to finish before creating the brochure.' };
   if (dirty) return { allowed: false, message: 'Save the photo settings before creating the brochure so it uses the selected photos in the saved order.' };
   return { allowed: true };
+}
+
+const ESTATE_TABS = new Set(['details', 'assets', 'campaign', 'history']);
+
+export function estatePropertyHref(organisationId, property) {
+  const requested = property?.workflow?.stage;
+  const tab = ESTATE_TABS.has(requested) ? requested
+    : ['approved', 'campaign_ready'].includes(property?.status) ? 'campaign' : 'details';
+  const hash = `#properties/${organisationId}/${property?.id}/${tab}`;
+  return /^#properties\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/(?:details|assets|campaign|history)$/u.test(hash)
+    ? `/account${hash}` : '#properties';
+}
+
+/** Keep the two stores distinct while presenting their records in one collection. */
+export function unifiedPropertyCollection({ crm, estate, crmError, estateError }) {
+  const entries = [
+    ...(Array.isArray(estate?.properties) ? estate.properties.map(property => ({ source: 'marketing', property })) : []),
+    ...(Array.isArray(crm?.properties) ? crm.properties.map(property => ({ source: 'crm', property })) : []),
+  ];
+  const unavailable = [crmError ? 'CRM records' : null, estateError ? 'marketing records' : null].filter(Boolean);
+  return { entries, next: crm?.next, unavailable };
+}
+
+export function loadEstatePropertyPage(getEstateProperties, query, organisationId, after) {
+  return after ? Promise.resolve({ properties: [] }) : Promise.resolve().then(() => getEstateProperties(query, organisationId));
 }
 
 function enablePhotoDragging(list, move) {
@@ -271,17 +296,27 @@ function renderPropertyOverview(property, editor) {
   return overview;
 }
 
-export function createCrmPropertiesUI({ getOrganisationId, getCrmScope = () => null, canAccessPeople = () => getCrmScope() === 'full', getRole = () => null, fetchImpl = fetch }) {
+export function createCrmPropertiesUI({
+  getOrganisationId,
+  getCrmScope = () => null,
+  canAccessPeople = () => getCrmScope() === 'full',
+  getRole = () => null,
+  getEstateProperties = async () => ({ properties: [] }),
+  canCreateProperty = () => false,
+  fetchImpl = fetch,
+}) {
   const state = { root: null, organisationId: null, propertyId: null, query: '', after: undefined, cursors: [], request: 0, timer: null, photoSettingsDirty: false, photoSettingsSaving: false, listingEditOpen: false };
   function canImportDemoCatalogue() {
     return getCrmScope() === DEMO_SCOPE && ['owner', 'admin'].includes(getRole());
   }
   function page() {
-    const brandLink = getCrmScope() === DEMO_SCOPE ? '' : '<a href="#agency-brand">Agency brand</a>';
+    const brandLink = getCrmScope() === DEMO_SCOPE ? '' : '<a class="button secondary" href="#agency-brand">Agency brand</a>';
+    const addProperty = canCreateProperty() ? '<a class="button" href="#properties/new">Add property</a>' : '';
+    const actions = addProperty || brandLink ? `<div class="actions">${addProperty}${brandLink}</div>` : '';
     const brochureStyle = getRole() === 'owner'
       ? '<details id="crm-workspace-brochure-style" class="panel crm-brochure-style"><summary>Brochure style</summary></details>' : '';
     const demoImport = canImportDemoCatalogue() ? '<div id="crm-demo-catalogue"></div>' : '';
-    return `<nav class="crm-properties__nav" aria-label="Property systems"><a href="#catalogue" aria-current="page">Property collection</a><a href="#legacy-properties">Marketing studio ↗</a>${brandLink}</nav><header class="page-heading crm-properties__heading"><div><p class="eyebrow">ESTATE CRM</p><h1>Property collection</h1></div></header><form id="crm-property-search" class="crm-properties__search" role="search"><label for="crm-property-query">Search properties</label><div><input id="crm-property-query" type="search" maxlength="200" autocomplete="off" placeholder="Find an address, town or reference…"><button class="secondary">Search</button></div></form>${brochureStyle}${demoImport}<p id="crm-property-status" class="crm-properties__status" role="status" aria-live="polite"></p><section id="crm-property-content" aria-live="polite"></section>`;
+    return `<header class="page-heading crm-properties__heading"><div><h1>Properties</h1></div>${actions}</header><form id="crm-property-search" class="crm-properties__search" role="search"><label for="crm-property-query">Search properties</label><div><input id="crm-property-query" type="search" maxlength="200" autocomplete="off" placeholder="Find an address, town or reference…"><button class="secondary">Search</button></div></form>${brochureStyle}${demoImport}<p id="crm-property-status" class="crm-properties__status" role="status" aria-live="polite"></p><section id="crm-property-content" aria-live="polite"></section>`;
   }
   function current(version, organisationId, root) {
     return version === state.request && organisationId === getOrganisationId() && root === state.root && root.isConnected
@@ -580,7 +615,7 @@ export function createCrmPropertiesUI({ getOrganisationId, getCrmScope = () => n
     target.append(section);
   }
   function renderDetail(property, savedSection) {
-    const content = state.root.querySelector('#crm-property-content'); const article = element('article', 'crm-property-detail'); const back = element('a', 'button text-button crm-property-detail__back', '← Back to properties'); back.href = '#catalogue'; article.append(back);
+    const content = state.root.querySelector('#crm-property-content'); const article = element('article', 'crm-property-detail'); const back = element('a', 'button text-button crm-property-detail__back', '← Back to properties'); back.href = '#properties'; article.append(back);
     const { request: version, organisationId, root } = state;
     const editor = property.editor && createListingEditor({
       property,
@@ -684,7 +719,6 @@ export function createCrmPropertiesUI({ getOrganisationId, getCrmScope = () => n
     if (source) { const link = element('a', 'button secondary crm-property-detail__source', 'Open source listing'); link.href = source; link.target = '_blank'; link.rel = 'noopener noreferrer'; article.append(link); }
     article.append(brochures);
     content.replaceChildren(article);
-    state.root.querySelector('.crm-properties__nav').hidden = true;
     state.root.querySelector('#crm-property-search').hidden = true;
     state.root.querySelector('.crm-properties__heading').hidden = true;
     status('');
@@ -704,45 +738,94 @@ export function createCrmPropertiesUI({ getOrganisationId, getCrmScope = () => n
       if (!current(version, organisationId, root)) return;
       const unavailable = error.status === 403 || error.status === 404;
       empty(unavailable ? 'This property may have been removed, or your account may not have access.' : error.message);
-      const back = element('a', 'button secondary', 'Back to properties'); back.href = '#catalogue';
+      const back = element('a', 'button secondary', 'Back to properties'); back.href = '#properties';
       root.querySelector('#crm-property-content').append(back);
       status(unavailable ? 'Property unavailable.' : 'CRM property details could not be loaded.', true);
     }
   }
+  function renderCrmCard(property) {
+    const link = element('a', 'crm-property-card');
+    link.href = propertyHref(state.organisationId, property.id);
+    if (location.pathname === '/office-panel') link.target = '_top';
+    const photo = propertyPhoto(property.primaryImageUrl, property.title);
+    photo.append(element('span', 'crm-property-card__badge', label(property.status || property.marketingType || 'Property')));
+    const copy = element('span', 'crm-property-card__copy');
+    const [title, locality] = listingHeading(property);
+    copy.append(element('span', 'crm-property-card__type', label(property.subtype || property.category)),
+      element('strong', 'crm-property-card__title', title));
+    if (locality) copy.append(element('span', 'crm-property-card__location', locality));
+    const facts = element('span', 'crm-property-card__facts');
+    roomFacts(property).forEach(fact => facts.append(element('span', 'crm-property-fact', fact)));
+    if (facts.childElementCount) copy.append(facts);
+    const footer = element('span', 'crm-property-card__footer');
+    const price = element('span', 'crm-property-card__price');
+    price.append(element('span', 'crm-property-price-label', 'Price'), element('span', '', property.priceDisplay || 'Price on enquiry'));
+    const action = element('span', 'crm-property-card__action', 'View property');
+    const arrow = element('span', 'crm-property-card__arrow', '↗');
+    arrow.setAttribute('aria-hidden', 'true'); action.append(arrow);
+    footer.append(price, action);
+    copy.append(footer); link.append(photo, copy);
+    return link;
+  }
+  function renderEstateCard(property) {
+    const link = element('a', 'crm-property-card crm-property-card--marketing');
+    link.href = estatePropertyHref(state.organisationId, property);
+    if (location.pathname === '/office-panel') link.target = '_top';
+    const photo = element('span', 'crm-property-photo');
+    const fallback = element('span', 'crm-property-photo__fallback', 'Photography to follow');
+    fallback.setAttribute('aria-hidden', 'true'); photo.append(fallback);
+    if (typeof property.coverPhotoUrl === 'string' && property.coverPhotoUrl.startsWith('/api/estate-agents/properties/')) {
+      const image = element('img'); image.alt = ''; image.loading = 'lazy'; image.decoding = 'async';
+      image.addEventListener('error', () => image.remove(), { once: true }); image.src = property.coverPhotoUrl; photo.append(image);
+    }
+    const stage = property.workflow?.action || (property.status === 'approved' ? 'Marketing approved' : 'Continue preparation');
+    photo.append(element('span', 'crm-property-card__badge', stage));
+    const copy = element('span', 'crm-property-card__copy');
+    copy.append(element('span', 'crm-property-card__type', label(property.category || property.marketingType || 'Property')),
+      element('strong', 'crm-property-card__title', property.address || 'Untitled property'));
+    const facts = element('span', 'crm-property-card__facts');
+    roomFacts(property).forEach(fact => facts.append(element('span', 'crm-property-fact', fact)));
+    if (facts.childElementCount) copy.append(facts);
+    const footer = element('span', 'crm-property-card__footer');
+    const price = element('span', 'crm-property-card__price');
+    const priceText = property.price == null ? 'Price not added' : `${property.priceQualifier ? `${property.priceQualifier} ` : ''}€${Number(property.price).toLocaleString('en-IE')}`;
+    price.append(element('span', 'crm-property-price-label', 'Price'), element('span', '', priceText));
+    const action = element('span', 'crm-property-card__action', stage);
+    const arrow = element('span', 'crm-property-card__arrow', '→');
+    arrow.setAttribute('aria-hidden', 'true'); action.append(arrow);
+    footer.append(price, action); copy.append(footer); link.append(photo, copy);
+    return link;
+  }
   function renderList(result) {
-    const content = state.root.querySelector('#crm-property-content'), properties = Array.isArray(result?.properties) ? result.properties : [];
-    if (!properties.length) { empty(state.query ? 'No CRM properties match this search.' : 'No properties are available in the CRM catalogue.'); status('No properties found.'); return; }
+    const content = state.root.querySelector('#crm-property-content');
+    const collection = unifiedPropertyCollection(result);
+    if (!collection.entries.length) {
+      const unavailable = collection.unavailable.length ? ` ${collection.unavailable.join(' and ')} could not be loaded.` : '';
+      empty(state.query ? `No properties match this search.${unavailable}` : `No properties are available yet.${unavailable}`);
+      status(collection.unavailable.length ? 'Properties could not be fully loaded.' : 'No properties found.', collection.unavailable.length > 0);
+      return;
+    }
     const list = element('div', 'crm-property-list');
-    properties.forEach(property => {
-      const link = element('a', 'crm-property-card');
-      link.href = propertyHref(state.organisationId, property.id);
-      if (location.pathname === '/office-panel') link.target = '_top';
-      const photo = propertyPhoto(property.primaryImageUrl, property.title);
-      photo.append(element('span', 'crm-property-card__badge', label(property.status || property.marketingType || 'Property')));
-      const copy = element('span', 'crm-property-card__copy');
-      const [title, locality] = listingHeading(property);
-      copy.append(element('span', 'crm-property-card__type', label(property.subtype || property.category)),
-        element('strong', 'crm-property-card__title', title));
-      if (locality) copy.append(element('span', 'crm-property-card__location', locality));
-      const facts = element('span', 'crm-property-card__facts');
-      roomFacts(property).forEach(fact => facts.append(element('span', 'crm-property-fact', fact)));
-      if (facts.childElementCount) copy.append(facts);
-      const footer = element('span', 'crm-property-card__footer');
-      const price = element('span', 'crm-property-card__price');
-      price.append(element('span', 'crm-property-price-label', 'Price'), element('span', '', property.priceDisplay || 'Price on enquiry'));
-      const action = element('span', 'crm-property-card__action', 'Details');
-      const arrow = element('span', 'crm-property-card__arrow', '↗');
-      arrow.setAttribute('aria-hidden', 'true'); action.append(arrow);
-      footer.append(price, action);
-      copy.append(footer); link.append(photo, copy); list.append(link);
-    });
-    const navigation = element('div', 'crm-properties__pagination'); if (state.cursors.length) { const previous = element('button', 'secondary', 'Previous page'); previous.type = 'button'; previous.addEventListener('click', () => { state.after = state.cursors.pop(); void loadList(); }); navigation.append(previous); } if (result.next) { const next = element('button', 'secondary', 'Next page'); next.type = 'button'; next.addEventListener('click', () => { state.cursors.push(state.after); state.after = result.next; void loadList(); }); navigation.append(next); }
-    content.replaceChildren(list, navigation); status(`${properties.length} propert${properties.length === 1 ? 'y' : 'ies'} shown.`);
+    collection.entries.forEach(entry => list.append(entry.source === 'marketing' ? renderEstateCard(entry.property) : renderCrmCard(entry.property)));
+    const navigation = element('div', 'crm-properties__pagination'); if (state.cursors.length) { const previous = element('button', 'secondary', 'Previous page'); previous.type = 'button'; previous.addEventListener('click', () => { state.after = state.cursors.pop(); void loadList(); }); navigation.append(previous); } if (collection.next) { const next = element('button', 'secondary', 'Next page'); next.type = 'button'; next.addEventListener('click', () => { state.cursors.push(state.after); state.after = collection.next; void loadList(); }); navigation.append(next); }
+    content.replaceChildren(list, navigation);
+    const partial = collection.unavailable.length ? ` ${collection.unavailable.join(' and ')} unavailable.` : '';
+    status(`${collection.entries.length} propert${collection.entries.length === 1 ? 'y' : 'ies'} shown.${partial}`, collection.unavailable.length > 0);
   }
   async function loadList() {
-    const root = state.root, organisationId = state.organisationId, version = ++state.request; state.propertyId = null; state.photoSettingsDirty = false; state.photoSettingsSaving = false; state.listingEditOpen = false; brochureWorkflow.reset(); relationshipEditor.reset(); state.root.querySelector('.crm-properties__nav').hidden = false; state.root.querySelector('#crm-property-search').hidden = false; state.root.querySelector('.crm-properties__heading').hidden = false; status('Loading properties…');
-    try { const input = { limit: PAGE_SIZE, ...(state.query ? { query: state.query } : {}), ...(state.after ? { after: state.after } : {}) }; const result = await operation('property.catalogue.list', input, organisationId); if (current(version, organisationId, root)) renderList(result); }
-    catch (error) { if (current(version, organisationId, root)) { empty(error.message); status('CRM properties could not be loaded.', true); } }
+    const root = state.root, organisationId = state.organisationId, version = ++state.request; state.propertyId = null; state.photoSettingsDirty = false; state.photoSettingsSaving = false; state.listingEditOpen = false; brochureWorkflow.reset(); relationshipEditor.reset(); state.root.querySelector('#crm-property-search').hidden = false; state.root.querySelector('.crm-properties__heading').hidden = false; status('Loading properties…');
+    const input = { limit: PAGE_SIZE, ...(state.query ? { query: state.query } : {}), ...(state.after ? { after: state.after } : {}) };
+    const [crm, estate] = await Promise.allSettled([
+      operation('property.catalogue.list', input, organisationId),
+      loadEstatePropertyPage(getEstateProperties, state.query, organisationId, state.after),
+    ]);
+    if (!current(version, organisationId, root)) return;
+    renderList({
+      crm: crm.status === 'fulfilled' ? crm.value : undefined,
+      estate: estate.status === 'fulfilled' ? estate.value : undefined,
+      crmError: crm.status === 'rejected' ? crm.reason : undefined,
+      estateError: estate.status === 'rejected' ? estate.reason : undefined,
+    });
   }
   function bind(root) {
     clearTimeout(state.timer); state.request += 1; brochureWorkflow.reset(); relationshipEditor.reset();
