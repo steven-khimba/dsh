@@ -2,6 +2,7 @@ import { bindBrochureStyleEditor, createPropertyBrochureWorkflow } from './crm-p
 import { mountCrmDemoCatalogue } from './crm-demo-catalogue.js';
 import { createListingEditor, listingPartLines, saleMethods, splitListingCopy } from './crm-property-editor.js';
 import { createRelationshipEditor } from './crm-relationships.js';
+import { archiveControl } from './crm-archive.js';
 export { propertyDescriptionSections } from './crm-property-editor.js';
 
 const PAGE_SIZE = 24;
@@ -290,16 +291,17 @@ export function createCrmPropertiesUI({
   canAccessPeople = () => getCrmScope() === 'full',
   getRole = () => null,
   canCreateProperty = () => false,
+  confirmDialog,
   fetchImpl = fetch,
 }) {
-  const state = { root: null, organisationId: null, propertyId: null, query: '', after: undefined, cursors: [], request: 0, timer: null, photoSettingsDirty: false, photoSettingsSaving: false, listingEditOpen: false };
+  const state = { root: null, organisationId: null, propertyId: null, query: '', archivedOnly: false, after: undefined, cursors: [], request: 0, timer: null, photoSettingsDirty: false, photoSettingsSaving: false, listingEditOpen: false };
   function canImportDemoCatalogue() {
     return getCrmScope() === DEMO_SCOPE && ['owner', 'admin'].includes(getRole());
   }
   function page() {
     const brandLink = getCrmScope() === DEMO_SCOPE ? '' : '<a class="button secondary" href="#agency-brand">Agency brand</a>';
     const addProperty = canCreateProperty() ? '<a class="button" href="#properties/new">Add property</a>' : '';
-    const actions = addProperty || brandLink ? `<div class="actions">${addProperty}${brandLink}</div>` : '';
+    const actions = `<div class="actions">${addProperty}${brandLink}<button type="button" class="secondary" id="crm-property-archive-filter" aria-pressed="false">Show archived properties</button></div>`;
     const brochureStyle = getRole() === 'owner'
       ? '<details id="crm-workspace-brochure-style" class="panel crm-brochure-style"><summary>Brochure style</summary></details>' : '';
     const demoImport = canImportDemoCatalogue() ? '<div id="crm-demo-catalogue"></div>' : '';
@@ -381,8 +383,9 @@ export function createCrmPropertiesUI({
     const section = element('section', 'crm-property-detail__section crm-property-gallery');
     section.append(element('h3', '', 'Photos and media'));
     const photoUrls = new Set(photos.map(photo => photo.url));
-    const otherMedia = media.filter(item => !photoUrls.has(securePropertyUrl(item?.url ?? item?.sourceUrl)));
-    if (photos.length || archivedPhotos.length) {
+    const otherMedia = property.archivedAt ? [...media, ...(property.archivedPhotos ?? [])]
+      : media.filter(item => !photoUrls.has(securePropertyUrl(item?.url ?? item?.sourceUrl)));
+    if (!property.archivedAt && (photos.length || archivedPhotos.length)) {
       const form = element('form', 'crm-property-gallery__form');
       const list = element('ol', 'crm-property-media');
       const fields = element('fieldset', 'crm-property-gallery__fields');
@@ -653,8 +656,8 @@ export function createCrmPropertiesUI({
       brochures.focus({ preventScroll: true });
       brochures.scrollIntoView({ block: 'start' });
     });
-    price.append(brochureButton);
-    if (canCreateProperty()) {
+    if (!property.archivedAt) price.append(brochureButton);
+    if (!property.archivedAt && canCreateProperty()) {
       const marketing = element('a', 'button secondary', 'Materials and marketing');
       marketing.href = propertyMarketingHref(organisationId, property.id);
       if (location.pathname === '/office-panel') marketing.target = '_top';
@@ -704,9 +707,27 @@ export function createCrmPropertiesUI({
       recordDetails.append(editor.editButton('Edit record details', recordDetails, 'details'));
     }
     article.append(recordDetails); renderAreas(property, article, editor); renderMedia(property, article);
+    const archive = archiveControl({
+      kind: 'property', record: property, blockedReason: property.archiveBlockedReason, confirmDialog,
+      operation: (name, input, key) => operation(name, input, organisationId, key),
+      current: () => article.isConnected && current(version, organisationId, root) && state.propertyId === property.id,
+      ready: () => {
+        if (!state.photoSettingsDirty && !state.photoSettingsSaving && !state.listingEditOpen) return true;
+        status('Save or cancel your property edits before archiving.', true);
+        return false;
+      },
+      report: status,
+      onArchived: saved => {
+        brochureWorkflow.reset();
+        relationshipEditor.reset();
+        renderDetail({ ...property, archivedAt: saved.archivedAt, revision: saved.revision, status: 'Archived', editor: undefined });
+        status('Property archived.');
+      },
+    });
+    if (archive) recordDetails.append(archive);
     if (people) {
       article.append(people);
-      void relationshipEditor.mount(people, { kind: 'property', id: property.id });
+      void relationshipEditor.mount(people, { kind: 'property', id: property.id, readOnly: Boolean(property.archivedAt) });
     }
     const source = securePropertyUrl(property.sourceUrl);
     if (source) { const link = element('a', 'button secondary crm-property-detail__source', 'Open source listing'); link.href = source; link.target = '_blank'; link.rel = 'noopener noreferrer'; article.append(link); }
@@ -726,7 +747,7 @@ export function createCrmPropertiesUI({
   async function loadDetail(id) {
     clearTimeout(state.timer); state.timer = null;
     const root = state.root, organisationId = state.organisationId, version = ++state.request; state.propertyId = id; state.photoSettingsDirty = false; state.photoSettingsSaving = false; state.listingEditOpen = false; brochureWorkflow.reset(); relationshipEditor.reset(); status('Loading property details…');
-    try { const result = await operation('property.catalogue.get', { id, includeArchivedPhotos: true, includeEditor: true }, organisationId); if (!current(version, organisationId, root)) return; if (!result?.property) throw new Error('The CRM returned no property details.'); renderDetail(result.property); }
+    try { const result = await operation('property.catalogue.get', { id, includeArchivedPhotos: true, includeEditor: true, includeArchived: true, includeArchiveState: true }, organisationId); if (!current(version, organisationId, root)) return; if (!result?.property) throw new Error('The CRM returned no property details.'); renderDetail(result.property); }
     catch (error) {
       if (!current(version, organisationId, root)) return;
       const unavailable = error.status === 403 || error.status === 404;
@@ -764,7 +785,7 @@ export function createCrmPropertiesUI({
     const content = state.root.querySelector('#crm-property-content');
     const collection = crmPropertyCollection(result);
     if (!collection.properties.length) {
-      empty(state.query ? 'No properties match this search.' : 'No properties are available yet.');
+      empty(state.archivedOnly ? 'No archived properties found.' : state.query ? 'No properties match this search.' : 'No properties are available yet.');
       status('No properties found.');
       return;
     }
@@ -776,7 +797,7 @@ export function createCrmPropertiesUI({
   }
   async function loadList() {
     const root = state.root, organisationId = state.organisationId, version = ++state.request; state.propertyId = null; state.photoSettingsDirty = false; state.photoSettingsSaving = false; state.listingEditOpen = false; brochureWorkflow.reset(); relationshipEditor.reset(); state.root.querySelector('#crm-property-search').hidden = false; state.root.querySelector('.crm-properties__heading').hidden = false; status('Loading properties…');
-    const input = { limit: PAGE_SIZE, ...(state.query ? { query: state.query } : {}), ...(state.after ? { after: state.after } : {}) };
+    const input = { limit: PAGE_SIZE, ...(state.archivedOnly ? { archivedOnly: true } : {}), ...(state.query ? { query: state.query } : {}), ...(state.after ? { after: state.after } : {}) };
     try {
       const result = await operation('property.catalogue.list', input, organisationId);
       if (!current(version, organisationId, root)) return;
@@ -790,7 +811,7 @@ export function createCrmPropertiesUI({
   function bind(root) {
     clearTimeout(state.timer); state.request += 1; brochureWorkflow.reset(); relationshipEditor.reset();
     const organisationId = getOrganisationId();
-    if (state.organisationId !== organisationId) { state.query = ''; state.after = undefined; state.cursors = []; }
+    if (state.organisationId !== organisationId) { state.query = ''; state.archivedOnly = false; state.after = undefined; state.cursors = []; }
     state.root = root; state.organisationId = organisationId; state.propertyId = null; state.photoSettingsDirty = false; state.photoSettingsSaving = false; state.listingEditOpen = false;
     const form = root.querySelector('#crm-property-search'), input = root.querySelector('#crm-property-query');
     const stylePanel = root.querySelector('#crm-workspace-brochure-style');
@@ -806,6 +827,17 @@ export function createCrmPropertiesUI({
       (method, data) => accountRequest('/api/crm/brochure-style', organisationId, method, data),
       () => stylePanel.isConnected && current(state.request, organisationId, root) && getRole() === 'owner');
     input.value = state.query;
+    const archiveFilter = root.querySelector('#crm-property-archive-filter');
+    function updateArchiveFilter() {
+      archiveFilter?.setAttribute('aria-pressed', String(state.archivedOnly));
+      if (archiveFilter) archiveFilter.textContent = state.archivedOnly ? 'Show current properties' : 'Show archived properties';
+    }
+    updateArchiveFilter();
+    archiveFilter?.addEventListener('click', () => {
+      state.archivedOnly = !state.archivedOnly;
+      updateArchiveFilter();
+      void search();
+    });
     function search() {
       clearTimeout(state.timer);
       state.query = input.value.trim();

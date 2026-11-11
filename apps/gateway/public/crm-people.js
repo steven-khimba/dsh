@@ -2,6 +2,7 @@ import { createRelationshipEditor } from './crm-relationships.js';
 import { mountPeoplePrivacy } from './crm-people-privacy.js';
 import { createPeopleMergeEditor } from './crm-people-merge.js';
 import { createPeopleActivityPanel } from './crm-people-activity.js';
+import { archiveControl } from './crm-archive.js';
 
 const pageSize = 24;
 const channels = { '': 'No preference recorded', email: 'Email', telephone: 'Telephone', post: 'Post', none: 'None' };
@@ -376,9 +377,10 @@ function showSummary(record, organisationId) {
   return { panel, badges };
 }
 
-export function createCrmPeopleUI({ getOrganisationId, getCrmScope, canAccessPeople = () => getCrmScope() === 'full', getRole = () => null, fetchImpl = fetch }) {
+export function createCrmPeopleUI({ getOrganisationId, getCrmScope, canAccessPeople = () => getCrmScope() === 'full', getRole = () => null, confirmDialog, fetchImpl = fetch }) {
   let session;
   let directoryKind = 'person';
+  let showArchivedPeople = false;
   const queries = { person: '', organisation: '', party_group: '' };
   const live = view => session === view && view.root.isConnected && getOrganisationId() === view.organisationId
     && canAccessPeople() && location.hash === view.hash;
@@ -419,6 +421,7 @@ export function createCrmPeopleUI({ getOrganisationId, getCrmScope, canAccessPeo
     session = undefined;
     if (clearQuery) {
       directoryKind = 'person';
+      showArchivedPeople = false;
       for (const kind of Object.keys(queries)) queries[kind] = '';
     }
   }
@@ -463,6 +466,15 @@ export function createCrmPeopleUI({ getOrganisationId, getCrmScope, canAccessPeo
     input.value = queries[kind];
     controls.append(input, element('button', 'secondary', 'Search'));
     search.append(searchLabel, controls);
+    const archived = kind === 'person' && showArchivedPeople;
+    if (kind === 'person') {
+      const toggle = button(archived ? 'Show current people' : 'Show archived people', () => {
+        showArchivedPeople = !showArchivedPeople;
+        showDirectory(view, kind);
+      });
+      toggle.setAttribute('aria-pressed', String(archived));
+      search.append(toggle);
+    }
     const results = element('div', 'crm-people__results');
     results.setAttribute('aria-live', 'polite');
     view.content.replaceChildren(tabs, search, results);
@@ -474,7 +486,7 @@ export function createCrmPeopleUI({ getOrganisationId, getCrmScope, canAccessPeo
       if (!after) results.replaceChildren();
       setStatus(view, q ? `Searching ${type.plural}…` : `Loading ${type.plural}…`);
       try {
-        const result = await operation(view, type.operation, { ...(kind === 'person' ? {} : { kind }), ...(q ? { query: q } : {}), ...(after ? { after } : {}), limit: pageSize });
+        const result = await operation(view, type.operation, { ...(kind === 'person' ? {} : { kind }), ...(archived ? { archivedOnly: true } : {}), ...(q ? { query: q } : {}), ...(after ? { after } : {}), limit: pageSize });
         if (!current()) return;
         const items = element('ul', 'crm-people__list');
         for (const record of result.records) {
@@ -493,7 +505,7 @@ export function createCrmPeopleUI({ getOrganisationId, getCrmScope, canAccessPeo
           items.append(item);
         }
         results.querySelector('.crm-people__more')?.remove();
-        if (!after && !items.children.length) results.append(element('p', 'crm-properties__empty', q ? `No ${type.plural} match this search.` : `There are no ${type.plural} in this agency yet.`));
+        if (!after && !items.children.length) results.append(element('p', 'crm-properties__empty', archived ? 'No archived people found.' : q ? `No ${type.plural} match this search.` : `There are no ${type.plural} in this agency yet.`));
         if (items.children.length) results.append(items);
         if (result.nextCursor) {
           const more = button('Load more', event => {
@@ -572,6 +584,16 @@ export function createCrmPeopleUI({ getOrganisationId, getCrmScope, canAccessPeo
     view.actions.replaceChildren(backLink());
     if (!record.archivedAt) view.actions.append(button(`Edit ${directoryTypes[record.kind].singular}`, () => showEditor(view, record.kind, detail)));
     const summary = partySummary(record, linkedParties, view.organisationId);
+    if (record.kind === 'person') {
+      const archive = archiveControl({
+        kind: 'person', record, blockedReason: detail.archiveBlockedReason, confirmDialog,
+        operation: (name, input, key) => operation(view, name, input, key),
+        current: () => live(view) && view.currentRecord === record,
+        report: (text, error) => setStatus(view, text, error),
+        onArchived: saved => showRecord(view, { ...detail, record: saved }),
+      });
+      if (archive) summary.panel.append(archive);
+    }
     const links = element('div');
     const activityTarget = element('div', 'crm-people__activity');
     const mergeTarget = element('div', 'crm-people__merge');
@@ -696,12 +718,12 @@ export function createCrmPeopleUI({ getOrganisationId, getCrmScope, canAccessPeo
     view.links = createRelationshipEditor({ operation: (name, input, key) => operation(view, name, input, key), current: () => live(view),
       canEditTransaction: () => getCrmScope() === 'full',
       onStatus: (notice, error) => { if (live(view)) setStatus(view, notice, error); },
-      onChanged: () => { if (live(view) && view.currentRecord?.kind === 'person') void view.refreshBadges?.(); },
+      onChanged: () => { if (live(view) && view.currentRecord?.kind === 'person') void loadParty(view, view.currentRecord.id); },
       recordHref: record => recordSections[record.kind] && !(record.kind === 'property' && record.archivedAt)
         ? recordHref(recordSections[record.kind], organisationId, record.id) : null });
     view.merge = createPeopleMergeEditor({ operation: (name, input, key) => operation(view, name, input, key), current: () => live(view),
       onStatus: (notice, error) => { if (live(view)) setStatus(view, notice, error); },
-      onMerged: survivor => showRecord(view, { record: survivor, linkedParties: [] }, 'People merged.') });
+      onMerged: survivor => void loadParty(view, survivor.id, 'People merged.') });
     view.activity = createPeopleActivityPanel({ operation: (name, input, key) => operation(view, name, input, key), current: () => live(view),
       onStatus: (notice, error) => { if (live(view)) setStatus(view, notice, error); } });
     const link = personHash.exec(view.hash);

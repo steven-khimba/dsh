@@ -1,5 +1,7 @@
 /** Direct staff operations that DSH may mark as coming from its human account UI. */
 export const dshHumanConfirmationOperations: ReadonlySet<string> = new Set([
+  'property.archive',
+  'person.archive',
   'demo.catalogue.import',
   'integration.connection.configure',
   'integration.connection.disconnect',

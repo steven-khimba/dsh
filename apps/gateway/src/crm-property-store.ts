@@ -11,6 +11,7 @@ export interface CrmPropertyRow {
   bedrooms: number | null; bathrooms: number | null; status: 'draft' | 'facts_confirmed' | 'campaign_ready' | 'approved' | 'archived';
   facts_json: string; fact_suggestions_json: string; fact_suggestions_job_id: string | null;
   facts_status: 'unconfirmed' | 'confirmed' | 'conflicted'; revision: number; created_at: number; updated_at: number;
+  archive_blocked_reason?: string | null;
 }
 export interface CrmPropertyInput {
   address: string; category?: CrmPropertyCategory | null; marketingType: 'sale' | 'letting'; isAuction?: boolean;
@@ -18,7 +19,7 @@ export interface CrmPropertyInput {
   facts?: CrmPropertyFacts;
 }
 export type CrmPropertyChanges = Partial<CrmPropertyInput> & {
-  status?: CrmPropertyRow['status']; facts?: CrmPropertyFacts;
+  status?: Exclude<CrmPropertyRow['status'], 'archived'>; facts?: CrmPropertyFacts;
 };
 type MutationKey = { idempotencyKey: string };
 
@@ -68,8 +69,8 @@ export function crmPropertyList(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
   return operation<{ properties: CrmPropertyRow[]; next: string | null }>(env, actor, 'property.marketing.list', input);
 }
 
-export function crmPropertyGet(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, id: string) {
-  return operation<CrmPropertyRow>(env, actor, 'property.marketing.get', { id });
+export function crmPropertyGet(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, id: string, options: { includeArchiveState?: boolean } = {}) {
+  return operation<CrmPropertyRow>(env, actor, 'property.marketing.get', { id, ...options });
 }
 
 export function crmPropertyCreate(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, input: CrmPropertyInput & MutationKey) {

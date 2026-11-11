@@ -132,8 +132,9 @@ async function api(path, { organisationId = me?.organisationId, ...options } = {
       else if (location.pathname + location.search + location.hash === target) location.reload();
       else location.assign(target);
     }
-    throw Object.assign(new Error(body.error ?? `The request failed (${response.status}). Try again.`), {
-      code: body.code, status: response.status, current: body.current,
+    const detail = typeof body.error === 'string' ? body.error : body.error?.message;
+    throw Object.assign(new Error(detail ?? `The request failed (${response.status}). Try again.`), {
+      code: body.code ?? body.error?.code, status: response.status, current: body.current,
     });
   }
   if (scoped && organisationId && response.headers.get('x-office-organisation') !== organisationId) {
@@ -168,8 +169,9 @@ const crmProperties = createCrmPropertiesUI({
   api, getOrganisationId: () => me?.organisationId, getCrmScope: () => me?.crmScope,
   canAccessPeople, getRole: () => currentOrg()?.role,
   canCreateProperty: () => me?.agencyExperience === true && me.estateAgents?.enabled === true,
+  confirmDialog,
 });
-const crmPeople = createCrmPeopleUI({ getOrganisationId: () => me?.organisationId, getCrmScope: () => me?.crmScope, canAccessPeople, getRole: () => currentOrg()?.role });
+const crmPeople = createCrmPeopleUI({ getOrganisationId: () => me?.organisationId, getCrmScope: () => me?.crmScope, canAccessPeople, getRole: () => currentOrg()?.role, confirmDialog });
 const today = createTodayController({
   api, openWorkspace,
   isCurrent: organisationId => !switchingOrganisation && me?.authenticated && me.agencyExperience

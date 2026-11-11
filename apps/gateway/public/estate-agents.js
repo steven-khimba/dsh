@@ -2,6 +2,7 @@ import { attachEstateDraftMaterial, bindEstateDraftMaterial, estateDraftMaterial
 import { bindEstateVoice, estateVoicePanel, finishEstateVoiceDraft, promoteEstateVoiceDraft } from './estate-voice.js';
 import { createEstateFormDrafts } from './estate-form-drafts.js';
 import { estateOperation } from './estate-operation.js';
+import { archiveControl } from './crm-archive.js';
 import { estatePreviewGroups, estatePropertyTabs, estateReviewGroups, estateWorkflowFilters, parseEstateLocation, renderEstateWorkflow } from './estate-workflow.js';
 
 const DEFAULT_FACT_LABELS = {
@@ -821,12 +822,13 @@ export function createEstateAgentsUI(host) {
       <button type="button" class="estate-back text-button" data-estate-view="list">← All properties</button>
       <header class="estate-property-heading"><div><div class="estate-inline"><h1>${esc(property.address || 'Untitled property')}</h1>${badge(property.status)}</div><p>${esc(listingSummary)}</p><span class="estate-sharing-label">Shared with your agency</span></div>
       <button type="button" class="secondary" data-estate-assistant>${state.assistant.open ? 'Close' : 'Open'} property assistant</button></header>
+      <div data-estate-archive></div>
       ${renderEstateWorkflow(property.workflow, tab, esc)}
       ${state.assistant.open ? assistantPanel() : ''}
       <nav class="estate-tabs" aria-label="Property">${Object.entries(estatePropertyTabs).map(([key, label]) => `<button type="button" data-estate-tab="${key}"${key === tab ? ' aria-current="page"' : ''}>${label}</button>`).join('')}</nav>
       <div id="estate-step-content" tabindex="-1">${page(property)}</div>
     </section>`;
-    return `${topbar()}<section class="estate-page"><button class="estate-back text-button" data-estate-view="list">← All properties</button><header class="estate-property-heading"><div><div class="estate-inline"><h2>${esc(property.address || 'Untitled property')}</h2>${badge(property.status)}</div><p>${esc(listingSummary)}</p></div><button class="secondary" data-estate-assistant>${state.assistant.open ? 'Close' : 'Open'} property assistant</button></header>${state.assistant.open ? assistantPanel() : ''}<nav class="estate-tabs" aria-label="Property"><button data-estate-tab="details" ${tab === 'details' ? 'aria-current="page"' : ''}>Details</button><button data-estate-tab="assets" ${tab === 'assets' ? 'aria-current="page"' : ''}>Assets <span>${asArray(state.property?.assets).length}</span></button><button data-estate-tab="campaign" ${tab === 'campaign' ? 'aria-current="page"' : ''}>Campaign</button><button data-estate-tab="history" ${tab === 'history' ? 'aria-current="page"' : ''}>History</button></nav>${page(property)}</section>`;
+    return `${topbar()}<section class="estate-page"><button class="estate-back text-button" data-estate-view="list">← All properties</button><header class="estate-property-heading"><div><div class="estate-inline"><h2>${esc(property.address || 'Untitled property')}</h2>${badge(property.status)}</div><p>${esc(listingSummary)}</p></div><button class="secondary" data-estate-assistant>${state.assistant.open ? 'Close' : 'Open'} property assistant</button></header><div data-estate-archive></div>${state.assistant.open ? assistantPanel() : ''}<nav class="estate-tabs" aria-label="Property"><button data-estate-tab="details" ${tab === 'details' ? 'aria-current="page"' : ''}>Details</button><button data-estate-tab="assets" ${tab === 'assets' ? 'aria-current="page"' : ''}>Assets <span>${asArray(state.property?.assets).length}</span></button><button data-estate-tab="campaign" ${tab === 'campaign' ? 'aria-current="page"' : ''}>Campaign</button><button data-estate-tab="history" ${tab === 'history' ? 'aria-current="page"' : ''}>History</button></nav>${page(property)}</section>`;
   }
 
   function assistantPanel() {
@@ -985,6 +987,7 @@ export function createEstateAgentsUI(host) {
     const disclosures = guided() ? [...root.querySelectorAll('[data-estate-disclosure]')].map(item => [item.dataset.estateDisclosure, item.open]) : [];
     const remount = () => {
       root.innerHTML = renderBody();
+      mountArchive(root);
       if (!guided()) return;
       for (const [key, open] of disclosures) {
         const item = root.querySelector(`[data-estate-disclosure="${key}"]`);
@@ -1835,8 +1838,33 @@ export function createEstateAgentsUI(host) {
     }
   }
 
+  function mountArchive(root) {
+    const target = root.querySelector('[data-estate-archive]');
+    if (!target) return;
+    const property = propertyPayload();
+    const organisationId = orgId();
+    const context = propertyContext();
+    const hash = location.hash;
+    const control = archiveControl({
+      kind: 'property', record: property, blockedReason: property.archiveBlockedReason, confirmDialog,
+      operation: async (name, input, idempotencyKey) => {
+        const body = await post(`/api/crm/operations/${name}`, { input, idempotencyKey }, organisationId);
+        return body.result;
+      },
+      current: () => root.isConnected && orgId() === organisationId && location.hash === hash && propertyContextCurrent(context),
+      report: message,
+      onArchived: () => {
+        message('Property archived.');
+        location.hash = getMe()?.crmScope ? estateCanonicalPropertyHash(organisationId, property.id) : '#properties';
+      },
+    });
+    if (control) target.replaceChildren(control);
+    target.hidden = !control;
+  }
+
   function bind(root) {
     state.root = root;
+    mountArchive(root);
     if (!boundRoots.has(root)) {
       root.addEventListener('click', event => { void onClick(event); });
       root.addEventListener('submit', event => { void onSubmit(event); });

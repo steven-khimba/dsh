@@ -91,7 +91,7 @@ const propertyInput = z.object({
   priceQualifier:z.string().trim().max(100).nullable().optional(), bedrooms:z.number().int().nonnegative().max(100).nullable().optional(),
   bathrooms:z.number().int().nonnegative().max(100).nullable().optional(), facts:factsValue.default({}),
 }).strict();
-const mutableProperty = propertyInput.partial().extend({ revision:z.number().int().positive(), status:z.enum(['draft','archived']).optional() }).strict();
+const mutableProperty = propertyInput.partial().extend({ revision:z.number().int().positive(), status:z.literal('draft').optional() }).strict();
 function validateListingType(type:z.infer<typeof marketingType>,isAuction:boolean){
   if(isAuction&&type!=='sale')throw new HTTPException(400,{message:'Only properties for sale can be listed for auction.'});
 }
@@ -111,7 +111,7 @@ function readableBrandSpecification(specification:BrandSpecification):string{
   if(!specification.evidence.length)lines.push('- No source-backed rules recorded.');else for(const item of specification.evidence)lines.push(`- [${item.status}] Asset ${asset(item.assetId)} — ${inline(item.rule)}: ${inline(item.detail)}`);
   lines.push('','## Review warnings',...(specification.warnings.length?specification.warnings.map((warning:unknown)=>`- ${inline(warning)}`):['- None']));return lines.join('\n');
 }
-function propertyView(row:PropertyRow,factConflicts:unknown[]=[]){return{id:row.id,address:row.address,category:row.category,marketingType:row.marketing_type,isAuction:row.is_auction===1,price:row.price,priceQualifier:row.price_qualifier,bedrooms:row.bedrooms,bathrooms:row.bathrooms,status:row.status,facts:json<JsonObject>(row.facts_json,{}),factSuggestions:json<unknown[]>(row.fact_suggestions_json,[]),factConflicts,factsStatus:row.facts_status,revision:row.revision,createdAt:row.created_at,updatedAt:row.updated_at};}
+function propertyView(row:PropertyRow,factConflicts:unknown[]=[]){return{id:row.id,address:row.address,category:row.category,marketingType:row.marketing_type,isAuction:row.is_auction===1,price:row.price,priceQualifier:row.price_qualifier,bedrooms:row.bedrooms,bathrooms:row.bathrooms,status:row.status,archiveBlockedReason:row.archive_blocked_reason,facts:json<JsonObject>(row.facts_json,{}),factSuggestions:json<unknown[]>(row.fact_suggestions_json,[]),factConflicts,factsStatus:row.facts_status,revision:row.revision,createdAt:row.created_at,updatedAt:row.updated_at};}
 function assetView(row:AssetRow) { return { id:row.id,propertyId:row.property_id,brandVersionId:row.brand_version_id,kind:row.kind,filename:row.filename,contentType:row.content_type,bytes:row.bytes,digest:row.digest,createdAt:row.created_at,...(row.property_id?{downloadUrl:`/api/estate-agents/properties/${row.property_id}/assets/${row.id}`}:{}) }; }
 function jobView(row:JobRow){return{id:row.id,type:row.type,targetId:row.target_id,status:row.status,attempts:row.attempts,error:row.error,result:json<unknown>(row.result_json,null),createdAt:row.created_at,startedAt:row.started_at,finishedAt:row.finished_at};}
 function runtimeContentType(asset:AssetRow):string{if(!['application/octet-stream','application/font-sfnt'].includes(asset.content_type))return asset.content_type;const ext=asset.filename.toLowerCase().split('.').pop();return ext==='ttf'?'font/ttf':ext==='otf'?'font/otf':ext==='woff'?'font/woff':ext==='woff2'?'font/woff2':asset.content_type;}
@@ -281,7 +281,7 @@ estateAgents.post('/properties',async c=>{
   return c.json({property:propertyView(row)},201);
 });
 estateAgents.get('/properties/:id',async c=>{
-  const p=c.get('principal'),org=await enabled(c.env,p),id=c.req.param('id'),property=await crmPropertyGet(c.env,propertyActor(p,org),id);
+  const p=c.get('principal'),org=await enabled(c.env,p),id=c.req.param('id'),property=await crmPropertyGet(c.env,propertyActor(p,org),id,{includeArchiveState:true});
   const campaignLimit=z.coerce.number().int().min(1).max(estateCampaignPageMaximum).parse(c.req.query('campaignLimit')??estateCampaignPageDefault);
   const campaignBeforeVersion=c.req.query('campaignBeforeVersion')===undefined?undefined:z.coerce.number().int().positive().parse(c.req.query('campaignBeforeVersion'));
   const workflow=(await estateWorkflowRows(c.env,org,[property])).get(id)!;
