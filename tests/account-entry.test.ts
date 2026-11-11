@@ -10,6 +10,7 @@ const source = readFileSync(new URL('../apps/gateway/public/app.js', import.meta
 
 async function accountPage(path = '/account', overrides: Record<string, unknown> = {}, failLaunch = false, failures: {
   workspace?: number;
+  compactNav?: boolean;
   upload?: () => Promise<Response>;
 } = {}) {
   const me = {
@@ -52,7 +53,7 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
   });
   await runInNewContext(`(async () => { ${source}\n })()`, {
     URL, Headers, location, fetch,
-    window: { matchMedia: () => ({ matches: false, addEventListener: vi.fn() }) },
+    window: { matchMedia: () => ({ matches: failures.compactNav === true, addEventListener: vi.fn() }) },
     history: { replaceState: (_state: unknown, _title: string, url: string) => { location.href = new URL(url, location.href).href; } },
     document: { querySelector: element, querySelectorAll: () => [], documentElement: element('html'), addEventListener: vi.fn(), visibilityState: 'visible' },
     addEventListener: (event: string, callback: () => void) => listeners.set(event, callback),
@@ -129,6 +130,17 @@ describe('default account entry', () => {
     await upload;
     expect(input.disabled).toBe(false);
     expect(input.value).toBe('');
+  });
+
+  it('keeps the guided navigation visible on phones and marks the current page', async () => {
+    const page = await accountPage('/account#today', {
+      agencyExperience: true, estateAgents: { enabled: true },
+    }, false, { compactNav: true });
+    expect(page.element('#agency-nav-toggle').hidden).toBe(true);
+    const nav = page.element('#primary-nav');
+    expect(nav.hidden).toBe(false);
+    expect(nav.innerHTML).toContain('href="#today" aria-current="page"');
+    expect(nav.innerHTML).toContain('<span class="nav-label">Properties</span>');
   });
 
   it('opens Today without loading or launching the private workspace for a pilot agency', async () => {

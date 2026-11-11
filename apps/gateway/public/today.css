@@ -83,3 +83,94 @@ html[data-agency-experience] :is(button, .button):not(.text-button) { min-height
 @media (max-width: 360px) {
   .today-section-header { display: grid; gap: 4px; }
 }
+
+/* The standalone agency pages use a rail. Embedded pages have the workspace rail. */
+html[data-agency-experience]:not([data-office-panel]) body {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr);
+  grid-template-rows: auto 1fr auto;
+  grid-template-areas: "header header" "nav content" "nav footer";
+}
+html[data-agency-experience]:not([data-office-panel]) .masthead {
+  grid-area: header;
+  width: 100%;
+  max-width: none;
+}
+html[data-agency-experience]:not([data-office-panel]) main {
+  grid-area: content;
+  width: 100%;
+  min-width: 0;
+}
+html[data-agency-experience]:not([data-office-panel]) footer {
+  grid-area: footer;
+  width: 100%;
+}
+html[data-agency-experience]:not([data-office-panel]) .primary-nav {
+  grid-area: nav;
+  position: sticky;
+  top: 0;
+  align-self: start;
+  flex-direction: column;
+  height: calc(100vh - 68px);
+  height: calc(100dvh - 68px);
+  margin: 0;
+  padding: 12px 8px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  overflow: auto;
+}
+html[data-agency-experience]:not([data-office-panel]) .primary-nav a {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 10px;
+}
+html[data-agency-experience]:not([data-office-panel]) .primary-nav svg {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+}
+html[data-agency-experience]:not([data-office-panel]) .primary-nav a:focus-visible {
+  outline-offset: -3px;
+}
+@media (max-width: 900px) {
+  html[data-agency-experience]:not([data-office-panel]) body {
+    grid-template-columns: 54px minmax(0, 1fr);
+  }
+  html[data-agency-experience]:not([data-office-panel]) .primary-nav {
+    padding-inline: 4px;
+  }
+  html[data-agency-experience]:not([data-office-panel]) .primary-nav a {
+    justify-content: center;
+    min-width: 44px;
+    padding-inline: 0;
+  }
+  html[data-agency-experience]:not([data-office-panel]) .primary-nav .nav-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@media (max-width: 620px) {
+  html[data-agency-experience]:not([data-office-panel]) :is(main, footer) {
+    padding-inline: 14px;
+  }
+}
+@media (max-width: 460px) {
+  html[data-agency-experience]:not([data-office-panel]) .today-section-header {
+    display: grid;
+    gap: 4px;
+  }
+  html[data-agency-experience]:not([data-office-panel]) .estate-property-heading .estate-inline {
+    flex-wrap: wrap;
+  }
+  html[data-agency-experience]:not([data-office-panel]) .estate-upload-kind select {
+    flex: 1;
+    min-width: 0;
+  }
+}

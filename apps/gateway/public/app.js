@@ -165,9 +165,21 @@ const today = createTodayController({
     && me.organisationId === organisationId && ['today', 'scheduled'].includes(route()),
 });
 void purgeExpiredLocalDrafts().catch(() => {});
+// Match the line icons in the hosted workspace navigation.
+const navIcons = {
+  today: 'M4 4h16v16H4z M8 8h8m-8 4h8m-8 4h4',
+  properties: 'm3 11 9-7 9 7 M5 10v10h14V10 M10 20v-6h4v6',
+  chats: 'M3 4h18v13H9l-5 4v-4H3z M7 9h10m-10 4h7',
+  files: 'M4 3h10l5 5v13H4z M14 3v5h5 M8 12h7m-7 4h7',
+  catalogue: 'M12 7c-2-2-5-3-9-2v14c4-1 7 0 9 2 2-2 5-3 9-2V5c-4-1-7 0-9 2v14',
+  people: 'M15.5 10a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0z M4.5 21a7.5 7.5 0 0 1 15 0 M17.5 5.5a2.5 2.5 0 0 1 0 5',
+  scheduled: 'M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4m8-4v4 M4 9h16 M8 13h3m-3 3.5h7',
+  connections: 'M10 8l2-2a4 4 0 0 1 6 6l-2 2m-2 2-2 2a4 4 0 0 1-6-6l2-2m1 5 6-6',
+  settings: 'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z',
+};
 function syncNavToggle() {
   const visible = !inOfficePanel && me?.authenticated && me.organisationId;
-  navToggle.hidden = !(visible && compactNav.matches);
+  navToggle.hidden = !(visible && !me.agencyExperience && compactNav.matches);
   primaryNav.hidden = !visible || (!navToggle.hidden && navToggle.getAttribute('aria-expanded') !== 'true');
 }
 navToggle.addEventListener('click', () => {
@@ -208,7 +220,9 @@ function renderNav(page) {
   primaryNav.innerHTML = sections.map(([id, label]) => {
     const current = page === id || (page === 'agency-brand' && id === (me.agencyExperience ? 'settings' : 'properties'))
       || (page === 'legacy-properties' && id === (me.crmScope ? 'catalogue' : 'properties'));
-    return `<a href="#${id}" ${current ? 'aria-current="page"' : ''}>${label}</a>`;
+    const icon = me.agencyExperience && navIcons[id]
+      ? `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${navIcons[id]}"/></svg>` : '';
+    return `<a href="#${id}" ${current ? 'aria-current="page"' : ''} title="${label}">${icon}<span class="nav-label">${label}</span></a>`;
   }).join('');
 }
 function renderOfficeBranding() {
