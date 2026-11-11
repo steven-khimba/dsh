@@ -7,6 +7,9 @@ export interface Env {
   ESTATE_JOBS: DurableObjectNamespace<EstateJob>;
   ESTATE_CONTAINERS: DurableObjectNamespace<EstateContainer>;
   ESTATE_VISION_MODEL?: string;
+  ESTATE_GUIDED_ORGANISATIONS?: string;
+  ESTATE_VOICE_DAILY_MINUTES?: string;
+  DEEPGRAM_API_KEY?: string;
   ESTATE_IMAGES?: ImagesBinding;
   DB: D1Database; FILES: R2Bucket; ASSETS: Fetcher;
   WORKSPACES: DurableObjectNamespace<Workspace>;

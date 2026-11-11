@@ -5,12 +5,14 @@ export interface SqlDatabase { sql: SqlExecutor; transactionSync<T>(callback: ()
 const identifier = z.string().min(1).max(256);
 const event = z.looseObject({ seq: z.number().int().nonnegative() });
 const descriptor = z.object({ name: z.string().regex(/^[a-z][a-z0-9_]*$/), version: z.number().int().nonnegative(), tables: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)), hasGlobal: z.boolean() });
+const promptReceipt = z.object({ sessionId: identifier, requestId: identifier, fingerprint: z.string().regex(/^[a-f0-9]{64}$/), owner: identifier }).strict();
 
 /** The same ordered SQL store is exercised by tests and the Durable Object. */
 export class WorkspaceStore {
   constructor(private db: SqlDatabase) {
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_sessions (id TEXT PRIMARY KEY,header TEXT NOT NULL,inherited INTEGER NOT NULL,next_seq INTEGER NOT NULL DEFAULT 0)');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_events (session_id TEXT NOT NULL,seq INTEGER NOT NULL,event TEXT NOT NULL,PRIMARY KEY(session_id,seq))');
+    db.sql.exec("CREATE TABLE IF NOT EXISTS office_prompt_receipts (session_id TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,owner TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','complete')),status INTEGER,response TEXT,content_type TEXT,PRIMARY KEY(session_id,request_id))");
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_units (name TEXT PRIMARY KEY,descriptor TEXT NOT NULL)');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_records (unit TEXT NOT NULL,table_name TEXT NOT NULL,record_key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(unit,table_name,record_key))');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_tombstones (kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id))');
@@ -70,12 +72,48 @@ export class WorkspaceStore {
       return this.session(id);
     });
   }
+  claimPrompt(input: unknown) {
+    const value = promptReceipt.parse(input);
+    return this.db.transactionSync(() => {
+      if (!this.session(value.sessionId)) throw new Error('Session not found');
+      const existing = this.db.sql.exec<{ fingerprint: string; owner: string; state: string; status: number | null; response: string | null; content_type: string | null }>('SELECT fingerprint,owner,state,status,response,content_type FROM office_prompt_receipts WHERE session_id=? AND request_id=?', value.sessionId, value.requestId).toArray()[0];
+      if (!existing) {
+        this.db.sql.exec("INSERT INTO office_prompt_receipts(session_id,request_id,fingerprint,owner,state) VALUES(?,?,?,?,'pending')", value.sessionId, value.requestId, value.fingerprint, value.owner);
+        return { state: 'claimed' as const };
+      }
+      if (existing.fingerprint !== value.fingerprint) return { state: 'conflict' as const };
+      if (existing.state === 'complete') return { state: 'complete' as const, status: existing.status ?? 200, response: existing.response ?? '', contentType: existing.content_type ?? 'application/json' };
+      const persisted = this.db.sql.exec<{ found: number }>("SELECT 1 AS found FROM office_events WHERE session_id=? AND json_extract(event,'$.type')='agent/inbox/spliced' AND json_extract(event,'$.data.inserted[0].source.rpcId')=? LIMIT 1", value.sessionId, value.requestId).toArray().length > 0;
+      if (persisted) {
+        const response = JSON.stringify({ result: { ok: true, value: { accepted: true } } });
+        this.db.sql.exec("UPDATE office_prompt_receipts SET state='complete',status=200,response=?,content_type='application/json' WHERE session_id=? AND request_id=?", response, value.sessionId, value.requestId);
+        return { state: 'complete' as const, status: 200, response, contentType: 'application/json' };
+      }
+      if (existing.owner !== value.owner) {
+        this.db.sql.exec('UPDATE office_prompt_receipts SET owner=? WHERE session_id=? AND request_id=?', value.owner, value.sessionId, value.requestId);
+        return { state: 'claimed' as const };
+      }
+      return { state: 'pending' as const };
+    });
+  }
+  completePrompt(input: unknown) {
+    const value = promptReceipt.extend({ status: z.number().int().min(100).max(599), response: z.string().max(1024 * 1024), contentType: z.string().max(256) }).parse(input);
+    const changed = this.db.sql.exec("UPDATE office_prompt_receipts SET state='complete',status=?,response=?,content_type=? WHERE session_id=? AND request_id=? AND fingerprint=? AND owner=? AND state='pending' RETURNING request_id", value.status, value.response, value.contentType, value.sessionId, value.requestId, value.fingerprint, value.owner).toArray().length;
+    if (!changed) throw new Error('Prompt receipt is no longer owned by this runtime');
+    return { ok: true };
+  }
+  releasePrompt(input: unknown) {
+    const value = promptReceipt.parse(input);
+    this.db.sql.exec("DELETE FROM office_prompt_receipts WHERE session_id=? AND request_id=? AND fingerprint=? AND owner=? AND state='pending'", value.sessionId, value.requestId, value.fingerprint, value.owner);
+    return { ok: true };
+  }
   deleteSession(id: string) {
     this.db.transactionSync(() => {
       this.db.sql.exec('INSERT OR IGNORE INTO office_tombstones VALUES(?,?)', 'session', identifier.parse(id));
       const bytes=this.db.sql.exec<{ bytes: number }>(`SELECT (SELECT COALESCE(SUM(LENGTH(CAST(event AS BLOB))),0) FROM office_events WHERE session_id=?) + (SELECT COALESCE(SUM(LENGTH(CAST(header AS BLOB))),0) FROM office_sessions WHERE id=?) AS bytes`,id,id).toArray()[0]!.bytes;
       this.reserveMetadata(-bytes);
       this.db.sql.exec('DELETE FROM office_events WHERE session_id=?', id);
+      this.db.sql.exec('DELETE FROM office_prompt_receipts WHERE session_id=?', id);
       this.db.sql.exec('DELETE FROM office_sessions WHERE id=?', id);
       // Derived UI records must not retain a deleted conversation's title or content.
       for (const row of this.db.sql.exec<{ unit: string; table_name: string; record_key: string; value: string }>('SELECT * FROM office_records').toArray()) {

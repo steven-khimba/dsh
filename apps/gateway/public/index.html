@@ -1,8 +1,9 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DSH Office</title><meta name="color-scheme" content="light"><link rel="stylesheet" href="/app.css"><script src="/app.js" type="module"></script></head>
-<body><header class="masthead"><div class="office-brand"><a href="#work" class="wordmark"><span class="office-brand-default">DSH <span>Office</span></span><img id="office-logo" alt="" hidden></a><button type="button" id="edit-office-logo" class="text-button" aria-haspopup="dialog" hidden>Edit logo</button></div><div id="account"></div></header>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DSH Office</title><meta name="color-scheme" content="light"><link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/today.css"><link rel="stylesheet" href="/email.css"><link rel="stylesheet" href="/estate-workflow.css"><link rel="stylesheet" href="/estate-voice.css"><script src="/app.js" type="module"></script></head>
+<body><a class="skip-link" href="#main">Skip to content</a><header class="masthead"><div class="office-brand"><a href="#work" class="wordmark"><span class="office-brand-default">DSH <span>Office</span></span><img id="office-logo" alt="" hidden></a><button type="button" id="edit-office-logo" class="text-button" aria-haspopup="dialog" hidden>Edit logo</button></div><div id="account"></div></header>
+<button type="button" id="agency-nav-toggle" class="agency-nav-toggle secondary" aria-controls="primary-nav" aria-expanded="false" hidden>Menu</button>
 <nav id="primary-nav" class="primary-nav" aria-label="Main navigation" hidden></nav>
-<main id="main" aria-busy="true"><div class="intro"><p class="eyebrow">YOUR WORKSPACE</p><h1>Getting things ready.</h1><p>Loading your account and saved work…</p></div></main>
+<main id="main" tabindex="-1" aria-busy="true"><div class="intro"><p class="eyebrow">YOUR WORKSPACE</p><h1>Getting things ready.</h1><p>Loading your account and saved work…</p></div></main>
 <div id="notice" role="status" aria-live="polite" hidden></div>
 <dialog id="dialog"><form method="dialog" id="dialog-form"><div id="dialog-body"></div><div class="actions"><button value="cancel" class="secondary">Cancel</button><button value="confirm" id="dialog-confirm">Continue</button></div></form></dialog>
 <dialog id="office-logo-dialog" aria-labelledby="office-logo-title">

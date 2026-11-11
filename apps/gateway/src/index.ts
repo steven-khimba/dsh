@@ -1,3 +1,7 @@
+import { deletePrivateResourceDrafts, drafts, listPrivateDrafts, purgeExpiredDrafts, workspaceDraftRequest } from './drafts.js';
+import { purgeEstateDraftMaterial } from './estate-draft-material.js';
+import { estateVoiceEnabled, purgeEstateVoiceDrafts } from './estate-voice.js';
+import { estateTodayAttention } from './estate-workflow.js';
 import { estateAgents, processEstateJobs } from './estate-agents.js';
 export { EstateJob } from './estate-agents.js';
 export { EstateContainer } from './estate-container.js';
@@ -7,6 +11,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { auth, authenticated, organisationContext, readPrincipal, sessionCookie } from './auth.js';
 import { loginConfigured } from './oidc.js';
+import { email } from './email.js';
 import { connections } from './connections.js';
 import { membership, privateWorkspace, audit } from './db.js';
 import { boundedBody, hash, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
@@ -19,6 +24,8 @@ export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
 
 const app = new Hono<AppBindings>();
+const agencyExperienceEnabled = (env: Env, organisationId: string) =>
+  (env.ESTATE_GUIDED_ORGANISATIONS ?? '').split(',').some(id => id.trim() === organisationId);
 const estateWelcomeImage = '/images/estate-welcome.webp';
 app.onError((error, c) => {
   const incompleteSave = error.message === WORKSPACE_SAVE_INCOMPLETE;
@@ -49,7 +56,7 @@ app.use('*', async (c, next) => {
   const publicIllustration = url.pathname === estateWelcomeImage && [200, 304].includes(c.res.status);
   c.header('Cache-Control', publicIllustration ? 'public, max-age=86400' : 'no-store');
   const ancestor = c.get('officePanelAncestor') ?? "'none'";
-  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
+  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
 });
 app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.1', setupRequired: c.env.SETUP_ONLY === 'true' }));
@@ -74,8 +81,11 @@ app.get('/api/me', async c => {
     WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`)
     .bind(p.userId).all<{ id: string; name: string; role: string; estate_enabled: number | null; logo_version: string | null }>();
   const selected = organisations.results.find(org => org.id === p.organisationId);
-  return c.json({ authenticated: true, user: { email: p.email, name: p.name }, organisationId: selected?.id ?? null,
-    organisations: organisations.results.map(({ id, name, role }) => ({ id, name, role })), estateAgents: { enabled: selected?.estate_enabled === 1 },
+  const agencyExperience = selected?.estate_enabled === 1 && agencyExperienceEnabled(c.env, selected.id);
+  const voiceEnabled = agencyExperience && await estateVoiceEnabled(c.env, selected.id);
+  return c.json({ authenticated: true, user: { id: p.userId, email: p.email, name: p.name }, organisationId: selected?.id ?? null,
+    organisations: organisations.results.map(({ id, name, role }) => ({ id, name, role })), estateAgents: { enabled: selected?.estate_enabled === 1, voiceEnabled },
+    agencyExperience,
     officeLogoURL: selected?.logo_version ? officeLogoURL(selected.id, selected.logo_version) : null,
     providers: { google: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET), microsoft: Boolean(c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET) },
     modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId), accountURL, ...login });
@@ -84,6 +94,10 @@ app.get('/office-panel', async c => {
   const p = await readPrincipal(c.env, getCookie(c, sessionCookie(c.env)));
   if (!p) throw new HTTPException(401, { message: 'Sign in to continue' });
   await membership(c.env, p);
+  const requestedOrganisation = c.req.query('organisation');
+  if (requestedOrganisation !== undefined && requestedOrganisation !== p.organisationId) {
+    throw new HTTPException(409, { message: 'This panel belongs to a different agency' });
+  }
   const workspace = await c.env.DB.prepare('SELECT id FROM workspaces WHERE organisation_id=? AND user_id=? AND deleted_at IS NULL')
     .bind(p.organisationId, p.userId).first<{ id: string }>();
   if (!workspace || workspace.id !== c.req.query('workspace') || !/^[a-f0-9]{32}$/.test(workspace.id)) {
@@ -99,6 +113,8 @@ app.use('/api/*', (c, next) => {
   return organisationContext(c, next);
 });
 app.route('/api/estate-agents', estateAgents);
+app.route('/api/drafts', drafts);
+app.route('/api/email', email);
 app.route('/api/office-logo', officeLogo);
 app.post('/api/preferences/theme', async c => {
   const { theme } = z.object({ theme: z.enum(['auto', 'google', 'microsoft', 'dsh']) }).strict().parse(await c.req.json());
@@ -122,6 +138,23 @@ app.post('/api/organisation', async c => {
   const spaces = await c.env.DB.prepare('SELECT id FROM workspaces WHERE user_id=? AND deleted_at IS NULL').bind(p.userId).all<{ id: string }>();
   await Promise.all(spaces.results.map(s => c.env.WORKSPACES.getByName(s.id).revokeBrowserSessions()));
   return c.json({ ok: true });
+});
+app.get('/api/today', async c => {
+  const principal = c.get('principal');
+  await membership(c.env, principal);
+  const organisationId = principal.organisationId!;
+  const enabled = agencyExperienceEnabled(c.env, organisationId)
+    && await c.env.DB.prepare('SELECT 1 FROM estate_settings WHERE organisation_id=? AND enabled=1').bind(organisationId).first();
+  if (!enabled) throw new HTTPException(404, { message: 'Today is unavailable for this agency' });
+  const section = z.enum(['attention', 'work', 'schedule']).parse(c.req.query('section'));
+  const updatedAt = new Date().toISOString();
+  if (section === 'attention') return c.json({ section, updatedAt, items: await estateTodayAttention(c.env, organisationId) });
+  const workspace = await privateWorkspace(c.env, principal);
+  const stub = c.env.WORKSPACES.getByName(workspace.id);
+  await stub.initialise(workspace.id);
+  if (section === 'schedule') return c.json({ section, updatedAt, items: await stub.todaySchedule() });
+  const [items, privateDrafts] = await Promise.all([stub.todayWork(), listPrivateDrafts(c.env, principal, 5)]);
+  return c.json({ section, updatedAt, items, drafts: privateDrafts });
 });
 app.get('/api/workspace', async c => {
   const w = await privateWorkspace(c.env, c.get('principal')); const stub = c.env.WORKSPACES.getByName(w.id);
@@ -164,7 +197,7 @@ app.delete('/api/files/:id', async c => {
 });
 app.delete('/api/conversations/:id', async c => {
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
-  await c.env.WORKSPACES.getByName(w.id).deleteHistory(c.req.param('id')); await audit(c.env, 'conversation.deleted', 'success', p, c.req.param('id')); return c.json({ ok: true });
+  await c.env.WORKSPACES.getByName(w.id).deleteHistory(c.req.param('id')); await deletePrivateResourceDrafts(c.env, { userId: p.userId, organisationId: w.organisation_id }, 'chat', c.req.param('id')); await audit(c.env, 'conversation.deleted', 'success', p, c.req.param('id')); return c.json({ ok: true });
 });
 app.delete('/api/workspace', async c => {
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
@@ -234,10 +267,11 @@ function workspaceOrigin(env: Env, id: string): string {
 
 const sharedAccountPaths = [
   '/health', '/auth', '/connections', '/office-panel', '/account',
-  '/app.js', '/app.css', '/estate-agents.js',
+  '/app.js', '/app.css', '/email.js', '/email.css', '/estate-agents.js', '/today.js', '/today.css',
+  '/estate-draft-material.js', '/estate-form-drafts.js', '/estate-operation.js', '/estate-workflow.js', '/estate-workflow.css', '/estate-voice.js', '/estate-voice.css', '/estate-voice-storage.js', '/office-drafts.js', '/private-drafts.js',
   estateWelcomeImage, '/mobile-login', '/mobile-login.html', '/mobile-login.js',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents', '/api/workspace',
-  '/api/files', '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo',
+  '/api/today', '/api/drafts', '/api/email', '/api/files', '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo',
 ];
 
 function isSharedWorkspacePath(pathname: string): boolean {
@@ -317,6 +351,9 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   workspaceId = allowed.id;
   if (!['GET','HEAD'].includes(request.method) || request.headers.get('upgrade') === 'websocket') requireSameOrigin(request, local ? env.APP_ORIGIN : url.origin);
   if (request.headers.get('sec-fetch-site') === 'cross-site') return new Response('Cross-site request refused', { status: 403 });
+  if (url.pathname === '/office-drafts' || url.pathname.startsWith('/office-drafts/')) {
+    return workspaceDraftRequest(request, env, { userId: allowed.user_id, organisationId: allowed.organisation_id });
+  }
   if (url.pathname === '/office-context' && request.method === 'GET') {
     const [estate, profile, theme] = await Promise.all([
       env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?').bind(allowed.organisation_id).first<{ enabled: number }>(),
@@ -325,7 +362,9 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     ]);
     const webEnabled = modelConnection(env)?.provider === 'openrouter';
     const accountURL = env.WORKSPACE_ROUTING === 'shared' ? `${env.APP_ORIGIN}/account` : env.APP_ORIGIN;
-    return Response.json({ accountURL, workspaceId, accountName: profile?.name, theme, estateAgents: { enabled: estate?.enabled === 1 }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
+    const agencyExperience = estate?.enabled === 1 && agencyExperienceEnabled(env, allowed.organisation_id);
+    const voiceEnabled = agencyExperience && await estateVoiceEnabled(env, allowed.organisation_id);
+    return Response.json({ accountURL, workspaceId, userId: allowed.user_id, organisationId: allowed.organisation_id, agencyExperience, accountName: profile?.name, theme, estateAgents: { enabled: estate?.enabled === 1, voiceEnabled }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
   }
   if (url.pathname === '/office-storage-guard.js' && request.method === 'GET' && env.WORKSPACE_ROUTING === 'shared') {
     const identity = JSON.stringify(workspaceId);
@@ -398,6 +437,12 @@ export default {
       env.DB.prepare('DELETE FROM workspace_sessions WHERE expires_at<?').bind(now()),
     ]);
     await processEstateJobs(env);
+    await Promise.allSettled([
+      purgeExpiredDrafts(env),
+      purgeEstateVoiceDrafts(env),
+      purgeEstateDraftMaterial(env),
+      env.DB.prepare('DELETE FROM estate_operation_receipts WHERE created_at<?').bind(now() - 30 * 86400).run(),
+    ]);
     const workspaces = await env.DB.prepare('SELECT id FROM workspaces').all<{ id: string }>();
     for (const workspace of workspaces.results) {
       const stub = env.WORKSPACES.getByName(workspace.id);

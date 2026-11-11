@@ -19,7 +19,34 @@ function brandSpec(assetId = 'proposal') {
 async function readJson(request) { const chunks=[]; for await (const chunk of request) chunks.push(chunk); return JSON.parse(Buffer.concat(chunks)); }
 
 const assistantPrompts=[];
+const pcmSamples = 16_000;
+const wav = Buffer.alloc(44 + 2 * pcmSamples);
+wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+wav.writeUInt32LE(16_000, 24); wav.writeUInt32LE(32_000, 28);
+wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(2 * pcmSamples, 40);
+for (let i = 0; i < pcmSamples; i++) wav.writeInt16LE(Math.round(500 * Math.sin(2 * Math.PI * 440 * i / 16_000)), 44 + 2 * i);
+let voiceSource = wav, voiceRequests = 0;
+const voiceTranscript = { duration: 1, segments: [{ id: '1', start: 0.12, end: 0.82, text: 'The property has two bedrooms.' }] };
 const mock = createServer(async (request,response) => {
+  if (request.url === '/voice/source' && request.method === 'GET') {
+    response.writeHead(200, { 'content-type': 'audio/wav', 'content-length': String(voiceSource.length) });
+    response.end(voiceSource);
+    return;
+  }
+  if (request.url === '/voice/transcribe' && request.method === 'POST') {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const source = Buffer.concat(chunks);
+    voiceRequests += 1;
+    const valid = request.headers['content-type'] === 'audio/flac'
+      && Number(request.headers['content-length']) === source.length
+      && source.subarray(0, 4).toString('ascii') === 'fLaC'
+      && Number(request.headers['x-audio-duration']) === 1;
+    response.writeHead(valid ? 200 : 422, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(valid ? voiceTranscript : { error: 'Normalised recording or duration was invalid.' }));
+    return;
+  }
   const input=await readJson(request); let value;
   assert(typeof input.prompt!=='string'||input.prompt.length<300000,'Runtime sent a prompt above the broker modelInput.prompt limit');
   if (input.prompt?.includes('provider-fail')) { response.writeHead(503,{'content-type':'application/json'}); response.end(JSON.stringify({error:'provider failed'})); return; }
@@ -29,6 +56,11 @@ const mock = createServer(async (request,response) => {
   else if (input.system?.startsWith('Write an Irish')) value={headline:'Elegant two-bedroom Dublin home with bright living spaces, a refined finish and convenient access to established local amenities',description:'A confirmed two bedroom home available to let.',features:['Two bedrooms'],socialCaptions:['10 Qualification Street is available to let.'],approvalEmail:'Please review the attached pack.'};
   else if (input.system?.startsWith('Extract candidate')&&input.prompt?.includes('malformed-extraction-response.pdf')) value=[];
   else if (input.system?.startsWith('Extract candidate')&&input.prompt?.includes('provenance-check.pdf')) { const payload=JSON.parse(input.prompt.replace(/^Input:\s*/,''));const page=payload.sources[0].pages.find(item=>item.text.trim());const quote=page.text.replace(/\s+/g,' ').trim().split(' ').slice(0,4).join(' ');const trivial=page.text.match(/\d/)?.[0]??page.text.trim()[0];value={suggestions:[{field:'description',value:quote,sourceAssetId:'provenance',page:page.page,sourceText:quote,confidence:.9},{field:'wrongPage',value:quote,sourceAssetId:'provenance',page:page.page+99,sourceText:quote,confidence:.9},{field:'bedrooms',value:Number(trivial)||3,sourceAssetId:'provenance',page:page.page,sourceText:trivial,confidence:.99},{field:'description',value:quote,sourceAssetId:'provenance',page:page.page,sourceText:'x'.repeat(1001),confidence:.9}],conflicts:[]}; }
+  else if (input.system?.startsWith('Extract candidate')&&input.prompt?.includes('voice-note.txt')) {
+    const payload=JSON.parse(input.prompt.replace(/^Input:\s*/,''));
+    assert(payload.sources[0].text.includes(voiceTranscript.segments[0].text),'Transcript text was absent from the fact extraction prompt');
+    value={suggestions:[{field:'bedrooms',value:2,sourceAssetId:'transcript-fixture',page:null,sourceText:'The property has two bedrooms.',confidence:.9}],conflicts:[]};
+  }
   else if (input.system?.startsWith('Extract candidate')) value={suggestions:[],conflicts:[]};
   else if (input.system?.startsWith('You assist')&&input.prompt?.includes('malformed-assistant-response')) value={answer:{unsupported:true}};
   else if (input.system?.startsWith('You assist')) { assistantPrompts.push({system:input.system,prompt:input.prompt}); value={answer:'The supplied confirmed facts do not include that information.'}; }
@@ -52,14 +84,25 @@ const sourceBudgetFixture=budgetSourceText(Array.from({length:4},(_,index)=>({as
 assert(sourceBudgetFixture.disclosure.truncated===true&&sourceBudgetFixture.disclosure.truncatedSources.length===4,'Four 80k sources were not truncated to the broker-safe budget');
 assert(JSON.stringify({sourceExcerpts:sourceBudgetFixture.sources,sourceTruncation:sourceBudgetFixture.disclosure}).length<300000,'Budgeted source fixture exceeded the broker input limit');
 
-const runtimePort=19473;
-const runtime=spawn(process.execPath,[resolve('runtime/entry.mjs')],{env:{...process.env,OFFICE_RUNTIME_MODE:'estate',OFFICE_BRIDGE_PORT:String(runtimePort),ESTATE_MODEL_URL:`http://127.0.0.1:${mockPort}/model`},stdio:['ignore','pipe','pipe']});
+const runtimePort=Number(process.env.ESTATE_TEST_PORT ?? 19473);
+const runtime=spawn(process.execPath,[resolve('runtime/entry.mjs')],{env:{...process.env,OFFICE_RUNTIME_MODE:'estate',OFFICE_BRIDGE_PORT:String(runtimePort),ESTATE_MODEL_URL:`http://127.0.0.1:${mockPort}/model`,ESTATE_VOICE_URL:`http://127.0.0.1:${mockPort}/voice/`},stdio:['ignore','pipe','pipe']});
 let diagnostics=''; runtime.stdout.on('data',chunk=>{diagnostics+=chunk;}); runtime.stderr.on('data',chunk=>{diagnostics+=chunk;});
 async function waitReady(){for(let index=0;index<100;index++){try{if((await fetch(`http://127.0.0.1:${runtimePort}/health`)).ok)return;}catch(_error){/* Runtime may still be starting. */}await new Promise(resolvePromise=>{setTimeout(resolvePromise,50);});}throw new Error(`Estate runtime did not start: ${diagnostics}`);}
-async function job(value){try{const response=await fetch(`http://127.0.0.1:${runtimePort}/job`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(value)});return{status:response.status,value:await response.json()};}catch(error){throw new Error(`Estate runtime request failed: ${error instanceof Error?error.message:String(error)}${diagnostics?`\n${diagnostics}`:''}`,{cause:error});}}
+async function job(value){try{const response=await fetch(`http://127.0.0.1:${runtimePort}/job`,{method:'POST',headers:{'content-type':'application/json',connection:'close'},body:JSON.stringify(value)});return{status:response.status,value:await response.json()};}catch(error){throw new Error(`Estate runtime request failed: ${error instanceof Error?error.message:String(error)}${diagnostics?`\n${diagnostics}`:''}`,{cause:error});}}
 
 try {
   await waitReady();
+  const voiceInput = { jobId: 'qualification-voice-note-01', type: 'property-transcription', organisationId: 'qualification', payload: {}, assets: [] };
+  const voice = await job(voiceInput);
+  assert(voice.status === 200 && JSON.stringify(voice.value.result) === JSON.stringify(voiceTranscript) && voiceRequests === 1,
+    `Voice recording did not pass FFmpeg and the mocked transcription broker: ${JSON.stringify(voice.value)}`);
+  voiceSource = Buffer.from('This is not an audio recording.');
+  const malformedVoice = await job({ ...voiceInput, jobId: 'qualification-voice-bad-01' });
+  assert(malformedVoice.status === 422 && malformedVoice.value.retryable === false && voiceRequests === 1,
+    'Malformed recording was not rejected before the transcription request');
+  if (process.env.ESTATE_VOICE_CHECK_ONLY === '1') {
+    console.log(JSON.stringify({ passed: true, contracts: ['voice-normalisation', 'malformed-recording-rejection'] }));
+  } else {
   const python=spawnSync('python3',['-m','unittest','runtime/estate/test_runtime.py','-v'],{env:{...process.env,PYTHONPATH:'runtime/estate'},encoding:'utf8'});
   assert(python.status===0,python.stderr||python.stdout);
   const svg='<svg xmlns="http://www.w3.org/2000/svg" width="480" height="160" viewBox="0 0 480 160"><rect width="480" height="160" fill="#17324D"/></svg>';
@@ -108,6 +151,11 @@ try {
   assert(malformedExtraction.status===422&&malformedExtraction.value.retryable===false&&malformedExtraction.value.error.includes('required output schema'),'Malformed fact-extraction envelope was not rejected permanently');
   const provenance=await job({jobId:'qualification-provenance1',type:'property-extraction',organisationId:'qualification',payload:{assetIds:['provenance']},assets:[{id:'provenance',filename:'provenance-check.pdf',kind:'particulars',contentType:'application/pdf',dataBase64:brochure.dataBase64}]});
   assert(provenance.status===200,JSON.stringify(provenance.value));assert(provenance.value.result.suggestions.length===1&&provenance.value.result.suggestions[0].field==='description','Valid page-level evidence was not retained');assert(provenance.value.result.conflicts.some(item=>item.field==='source_validation'),'Wrong-page or trivial evidence was not rejected');
+  const voiceExtraction = await job({ jobId: 'qualification-voice-facts-01', type: 'property-extraction', organisationId: 'qualification', payload: {}, assets: [
+    { id: 'transcript-fixture', filename: 'voice-note.txt', kind: 'transcript', contentType: 'text/plain', dataBase64: Buffer.from('[00:00:00] '+voiceTranscript.segments[0].text).toString('base64') },
+  ] });
+  assert(voiceExtraction.status === 200 && voiceExtraction.value.result.suggestions[0]?.value === 2,
+    'Searchable timestamped voice evidence did not produce an unconfirmed suggestion');
   const overflowSpec=brandSpec('proposal');overflowSpec.footer.contactLines=Array.from({length:8},(_,index)=>`Office ${index+1}: 01 555 01${String(index).padStart(2,'0')} | property@example.invalid | An intentionally long approved contact line for deterministic overflow qualification`);
   const overflowCopy={headline:'Copy retained after layout validation',description:'This generated copy must remain editable even when an approved layout cannot accommodate all configured brand elements.',features:['Confirmed feature'],socialCaptions:['Confirmed social caption.'],approvalEmail:'Please review this retained campaign copy.'};
   const overflow=await job({jobId:'qualification-overflow-001',type:'campaign-render',organisationId:'qualification',payload:{property,brand:{specification:overflowSpec},contentOverride:overflowCopy},assets:[]});
@@ -139,7 +187,8 @@ try {
   assert(legacyBrandSpec.status===400&&legacyBrandSpec.value.retryable===false,'Legacy top-level brandSpec campaign input was still accepted');
   const legacyRun=await fetch(`http://127.0.0.1:${runtimePort}/v1/jobs/run`,{method:'POST',headers:{connection:'close'}});
   assert(legacyRun.status===404,'Legacy /v1/jobs/run route was still available');
-  console.log(JSON.stringify({passed:true,pythonTests:18,brandFiles:brand.value.files.length,campaignFiles:campaign.value.files.length,editorialManyPhotoBytes:manyPhotoOutputBytes,contracts:['brand-analysis','brand-overlay-validation','campaign-render','editorial-a4','editorial-a4-output-budget','layout-overflow-copy-preservation','layout-contrast-copy-preservation','strict-model-output-validation','property-extraction','property-page-provenance','property-no-text-disclosure','property-assistant-history','cancel','provider-failure']}));
+  console.log(JSON.stringify({passed:true,pythonTests:18,brandFiles:brand.value.files.length,campaignFiles:campaign.value.files.length,editorialManyPhotoBytes:manyPhotoOutputBytes,contracts:['brand-analysis','brand-overlay-validation','campaign-render','editorial-a4','editorial-a4-output-budget','layout-overflow-copy-preservation','layout-contrast-copy-preservation','strict-model-output-validation','property-extraction','property-page-provenance','property-no-text-disclosure','property-assistant-history','cancel','provider-failure','voice-normalisation','malformed-recording-rejection','voice-fact-extraction']}));
+  }
 } finally {
   runtime.kill('SIGTERM'); mock.close();
 }

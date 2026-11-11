@@ -1,3 +1,5 @@
+import { createScheduleDraftManager, type NativeScheduleDraftProps } from './native-schedule-drafts.js';
+import type { DraftIdentitySource } from './native-drafts.js';
 import {
   preferredScheduleWorkspace,
   scheduleReview,
@@ -20,7 +22,7 @@ interface ReactApi {
 }
 
 interface NativeScheduleModule { apply(context: unknown): void }
-interface ScheduleUxConfig { readonly hostedWorkspaceRoot?: string }
+interface ScheduleUxConfig { readonly hostedWorkspaceRoot?: string; readonly useDraftIdentity?: DraftIdentitySource }
 
 interface ScheduleSessionsSnapshot {
   readonly byId: Readonly<Record<string, { readonly id: string; readonly retainedBy?: Readonly<Record<string, number | undefined>> } | undefined>>;
@@ -41,6 +43,7 @@ const STYLE = `
 [data-office-schedule-root][data-office-schedule-advanced="true"] [data-office-schedule-behaviour-row] { display: flex; }
 [data-office-schedule-root] [data-office-schedule-workspace-row] { order: 10; }
 [data-office-schedule-root] [data-office-schedule-advanced-toggle] { order: 20; width: 100%; min-height: 42px; padding: 0; color: var(--dsw-alias-label-secondary); text-align: left; background: transparent; border: 0; cursor: pointer; }
+[data-office-schedule-root] [data-office-schedule-draft-status] { padding: 6px 14px; font-size: 13px; color: var(--dsw-alias-label-secondary); }
 [data-office-schedule-root] [data-office-schedule-review] { margin-top: 20px; padding: 14px 16px; border: .5px solid var(--dsw-alias-border-l3); border-radius: 14px; background: var(--dsw-alias-bg-layer-1); }
 [data-office-schedule-root] [data-office-schedule-review] h3 { margin: 0 0 8px; font-size: 14px; font-weight: 500; }
 [data-office-schedule-root] [data-office-schedule-review] p { margin: 4px 0 0; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 20px; }
@@ -187,8 +190,10 @@ function chooseWorkspace(
   workspace: ScheduleWorkspace | undefined,
   timers: Set<number>,
   labels: ScheduleLabelCatalog,
+  nativeDefaultWorkspace: string,
+  beforeDefault: (path: string) => boolean,
 ): void {
-  if (workspace === undefined || form.dataset.officeScheduleWorkspaceDefaulted !== undefined) return;
+  if (workspace === undefined || workspace.path === nativeDefaultWorkspace || form.dataset.officeScheduleWorkspaceDefaulted !== undefined) return;
   const name = form.querySelector<HTMLInputElement>('input');
   const instruction = form.querySelector<HTMLTextAreaElement>('textarea');
   if ((name?.value ?? '') !== '' || (instruction?.value ?? '') !== '') return;
@@ -205,7 +210,8 @@ function chooseWorkspace(
     if (choice !== undefined) {
       window.clearInterval(timer);
       timers.delete(timer);
-      choice.click();
+      if (beforeDefault(workspace.path)) choice.click();
+      else button.click();
       form.dataset.officeScheduleWorkspaceDefaulted = workspace.path;
     } else if (attempts >= 20) {
       window.clearInterval(timer);
@@ -216,7 +222,10 @@ function chooseWorkspace(
   timers.add(timer);
 }
 
-function enhance(root: HTMLElement, workspace: ScheduleWorkspace | undefined, timers: Set<number>, labels: ScheduleLabelCatalog): void {
+function enhance(
+  root: HTMLElement, workspace: ScheduleWorkspace | undefined, timers: Set<number>, labels: ScheduleLabelCatalog,
+  nativeDefaultWorkspace: string, beforeDefault: (path: string) => boolean,
+): void {
   const form = root.querySelector<HTMLFieldSetElement>('fieldset');
   if (form === null) {
     for (const review of Array.from(root.querySelectorAll('[data-office-schedule-review]'))) review.remove();
@@ -225,7 +234,7 @@ function enhance(root: HTMLElement, workspace: ScheduleWorkspace | undefined, ti
     return;
   }
   installAdvancedControl(root, form, labels);
-  chooseWorkspace(form, workspace, timers, labels);
+  chooseWorkspace(form, workspace, timers, labels, nativeDefaultWorkspace, beforeDefault);
   setReview(root, form, labels);
 }
 
@@ -251,13 +260,34 @@ function requestManualForm(root: HTMLElement, timers: Set<number>, labels: Sched
   timers.add(timer);
 }
 
-function scheduleComponent(React: ReactApi, NativeComponent: Component, hostedWorkspaceRoot: string, labels: () => ScheduleLabelCatalog): Component {
+function scheduleComponent(React: ReactApi, NativeComponent: Component, hostedWorkspaceRoot: string, labels: () => ScheduleLabelCatalog, useDraftIdentity?: DraftIdentitySource): Component {
   return function OfficeScheduleUx(rawProps: UnknownRecord): unknown {
     const props = rawProps as ScheduleComponentProps;
     const sessions = props.useSessions(snapshot => snapshot);
     const workspaces = props.useWorkspaces(snapshot => snapshot);
     const workspace = preferredScheduleWorkspace(sessions.byId, workspaces.items, hostedWorkspaceRoot);
+    // Match the pinned Harness scheduler's projectChoices default.
+    const nativeDefaultWorkspace = (workspaces.items.find(item => item.title === 'default-workspace') ?? workspaces.items[0])?.path ?? '';
     const rootRef = React.useRef<HTMLElement | null>(null);
+    const draftProps = rawProps as NativeScheduleDraftProps;
+    const identity = useDraftIdentity?.() ?? null;
+    const editorDrafts = draftProps.useStore?.(state => state.drafts);
+    const draftManager = React.useRef<ReturnType<typeof createScheduleDraftManager> | null>(null);
+    const draftActions = React.useRef(draftProps.actions);
+    draftActions.current = draftProps.actions;
+    const hasDraftActions = draftProps.actions !== undefined;
+    React.useLayoutEffect(() => {
+      if (!rootRef.current || !identity || !hasDraftActions) return;
+      const manager = createScheduleDraftManager(identity, rootRef.current, {
+        setDraft: (key, entry) => draftActions.current?.setDraft(key, entry),
+        clearDraft: key => draftActions.current?.clearDraft(key),
+      });
+      draftManager.current = manager;
+      return () => { manager.dispose(); draftManager.current = null; };
+    }, [identity?.userId, identity?.organisationId, hasDraftActions]);
+    React.useLayoutEffect(() => {
+      if (editorDrafts) draftManager.current?.update(editorDrafts, nativeDefaultWorkspace);
+    }, [editorDrafts, identity?.userId, identity?.organisationId, nativeDefaultWorkspace]);
     const timersRef = React.useRef(new Set<number>());
 
     React.useLayoutEffect(() => {
@@ -266,7 +296,8 @@ function scheduleComponent(React: ReactApi, NativeComponent: Component, hostedWo
       let frame = 0;
       const refresh = () => {
         window.cancelAnimationFrame(frame);
-        frame = window.requestAnimationFrame(() => enhance(root, workspace, timersRef.current, labels()));
+        frame = window.requestAnimationFrame(() => enhance(root, workspace, timersRef.current, labels(), nativeDefaultWorkspace,
+          path => draftManager.current?.defaultWorkspace(path) ?? true));
       };
       const observer = new MutationObserver(refresh);
       observer.observe(root, { subtree: true, childList: true, characterData: true });
@@ -281,7 +312,7 @@ function scheduleComponent(React: ReactApi, NativeComponent: Component, hostedWo
         for (const timer of timersRef.current) window.clearInterval(timer);
         timersRef.current.clear();
       };
-    }, [workspace?.path]);
+    }, [workspace?.path, nativeDefaultWorkspace]);
 
     return React.createElement('div', {
       ref: rootRef,
@@ -322,6 +353,6 @@ export function applyScheduleUx(
   applyNativeScheduleBridge(
     context,
     nativeSchedule,
-    (component, labels) => scheduleComponent(React, component, options.hostedWorkspaceRoot ?? '/workspace', labels),
+    (component, labels) => scheduleComponent(React, component, options.hostedWorkspaceRoot ?? '/workspace', labels, options.useDraftIdentity),
   );
 }

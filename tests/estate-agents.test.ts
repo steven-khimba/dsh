@@ -764,11 +764,15 @@ describe('estate agency workspace',()=>{
 
   it('gives a failed job one retry successor without reopening an approved target',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Retry home','alice',?,'alice',?)").run(ts,ts);
+    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Retry home','confirmed','alice',?,'alice',?)").run(ts,ts);
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'failed','alice',?,'alice',?)").run(ts,ts);
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,finished_at,updated_at) VALUES('failed-job','org-a','alice','campaign_render','c1','failed','{}',?,?,?)").run(ts,ts,ts);
     const retry=()=>app.fetch(accountRequest('/api/estate-agents/jobs/failed-job/retry','POST',{}),env);
+    db.raw.prepare("UPDATE estate_properties SET revision=2 WHERE id='p1'").run();
+    expect((await retry()).status).toBe(409);
+    expect(enqueue).not.toHaveBeenCalled();
+    db.raw.prepare("UPDATE estate_campaigns SET property_revision=2 WHERE id='c1'").run();
     const [first,concurrent]=await Promise.all([retry(),retry()]),firstBody=await first.json() as any;
     expect(concurrent.status).toBe(202);
     expect(await concurrent.json()).toEqual(firstBody);

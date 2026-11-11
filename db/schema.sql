@@ -139,6 +139,7 @@ CREATE TABLE audit_events (
 CREATE INDEX audit_organisation ON audit_events(organisation_id,created_at);
 
 CREATE TABLE estate_settings (
+  voice_enabled INTEGER NOT NULL DEFAULT 0 CHECK(voice_enabled IN (0,1)),
   organisation_id TEXT PRIMARY KEY REFERENCES organisations(id) ON DELETE CASCADE,
   enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
   enabled_at INTEGER NOT NULL,
@@ -197,7 +198,7 @@ CREATE TABLE estate_assets (
   organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
   property_id TEXT REFERENCES estate_properties(id) ON DELETE CASCADE,
   brand_version_id TEXT REFERENCES estate_brand_versions(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL CHECK(kind IN ('photo','floor_plan','ber','particulars','brand','font','logo','guideline','example','generated_spec','other')),
+  kind TEXT NOT NULL CHECK(kind IN ('photo','floor_plan','ber','particulars','brand','font','logo','guideline','example','generated_spec','other','voice_note','transcript')),
   filename TEXT NOT NULL,
   content_type TEXT NOT NULL,
   storage_key TEXT NOT NULL UNIQUE,
@@ -289,7 +290,7 @@ CREATE TABLE estate_jobs (
   organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
   actor_user_id TEXT NOT NULL REFERENCES users(id),
   workspace_id TEXT,
-  type TEXT NOT NULL CHECK(type IN ('brand_analysis','property_extraction','property_assistant','campaign_render')),
+  type TEXT NOT NULL CHECK(type IN ('brand_analysis','property_extraction','property_assistant','campaign_render','property_transcription')),
   target_id TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('queued','running','retry','succeeded','failed','cancelled')),
   attempts INTEGER NOT NULL DEFAULT 0,
@@ -355,3 +356,165 @@ CREATE TABLE estate_history (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX estate_history_property ON estate_history(organisation_id,property_id,created_at DESC);
+CREATE TABLE estate_operation_receipts (
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  operation_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  resource_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(organisation_id,user_id,operation_id)
+);
+CREATE INDEX estate_operation_receipts_expiry ON estate_operation_receipts(created_at);
+CREATE INDEX estate_jobs_target_updated ON estate_jobs(organisation_id,type,target_id,created_at DESC);
+
+CREATE TABLE IF NOT EXISTS office_drafts (
+  organisation_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  resource_id TEXT,
+  base_revision TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  data_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (organisation_id, user_id, id),
+  FOREIGN KEY (organisation_id, user_id) REFERENCES memberships(organisation_id, user_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS office_drafts_expiry ON office_drafts(updated_at);
+
+CREATE TRIGGER IF NOT EXISTS office_drafts_membership_revoked
+AFTER UPDATE OF status ON memberships
+WHEN NEW.status <> 'active'
+BEGIN
+  DELETE FROM office_drafts WHERE organisation_id=NEW.organisation_id AND user_id=NEW.user_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS office_drafts_brand_role_removed
+AFTER UPDATE OF role ON memberships
+WHEN NEW.role NOT IN ('owner', 'admin')
+BEGIN
+  DELETE FROM office_drafts WHERE organisation_id=NEW.organisation_id AND user_id=NEW.user_id AND kind='brand';
+END;
+
+CREATE TRIGGER IF NOT EXISTS office_drafts_property_deleted
+AFTER DELETE ON estate_properties
+BEGIN
+  DELETE FROM office_drafts WHERE organisation_id=OLD.organisation_id AND resource_id=OLD.id
+    AND kind IN ('property-details', 'property-facts', 'property-assistant', 'marketing', 'transcript');
+END;
+
+CREATE TRIGGER IF NOT EXISTS office_drafts_brand_deleted
+AFTER DELETE ON estate_brand_versions
+BEGIN
+  DELETE FROM office_drafts WHERE organisation_id=OLD.organisation_id AND resource_id=OLD.id AND kind='brand';
+END;
+
+CREATE TRIGGER IF NOT EXISTS office_drafts_workspace_deleted
+AFTER UPDATE OF deleted_at ON workspaces
+WHEN NEW.deleted_at IS NOT NULL
+BEGIN
+  DELETE FROM office_drafts WHERE organisation_id=NEW.organisation_id AND user_id=NEW.user_id AND kind IN ('chat', 'schedule');
+END;
+
+CREATE TABLE estate_voice_drafts (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  property_id TEXT REFERENCES estate_properties(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  deleted_at INTEGER,
+  expected_chunks INTEGER CHECK(expected_chunks BETWEEN 1 AND 720)
+);
+CREATE INDEX estate_voice_drafts_owner ON estate_voice_drafts(organisation_id,user_id,property_id,updated_at);
+CREATE TABLE estate_voice_chunks (
+  draft_id TEXT NOT NULL REFERENCES estate_voice_drafts(id) ON DELETE CASCADE,
+  chunk_index INTEGER NOT NULL,
+  bytes INTEGER NOT NULL,
+  digest TEXT NOT NULL,
+  storage_key TEXT NOT NULL,
+  PRIMARY KEY (draft_id,chunk_index)
+);
+CREATE TABLE estate_voice_notes (
+  asset_id TEXT PRIMARY KEY REFERENCES estate_assets(id) ON DELETE CASCADE,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  property_id TEXT NOT NULL REFERENCES estate_properties(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  operation_key TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  draft_id TEXT UNIQUE,
+  provider_json TEXT,
+  UNIQUE (organisation_id,user_id,operation_key)
+);
+CREATE INDEX estate_voice_notes_property ON estate_voice_notes(organisation_id,property_id);
+CREATE TABLE estate_transcripts (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  property_id TEXT NOT NULL REFERENCES estate_properties(id) ON DELETE CASCADE,
+  source_asset_id TEXT NOT NULL REFERENCES estate_voice_notes(asset_id) ON DELETE CASCADE,
+  document_asset_id TEXT NOT NULL REFERENCES estate_assets(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL CHECK(revision>0),
+  segments_json TEXT NOT NULL,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  UNIQUE(source_asset_id,revision)
+);
+CREATE TABLE estate_voice_quota (
+  source_asset_id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  utc_day INTEGER NOT NULL,
+  seconds INTEGER NOT NULL CHECK(seconds>0)
+);
+CREATE INDEX estate_voice_quota_day ON estate_voice_quota(organisation_id,utc_day);
+CREATE TRIGGER estate_voice_draft_chunk_cleanup BEFORE DELETE ON estate_voice_drafts
+BEGIN
+  INSERT OR IGNORE INTO estate_storage_deletions(storage_key,organisation_id,bytes,created_at)
+  SELECT storage_key,OLD.organisation_id,bytes,unixepoch() FROM estate_voice_chunks WHERE draft_id=OLD.id;
+END;
+CREATE TRIGGER estate_voice_note_source_deleted AFTER UPDATE OF delete_requested_at ON estate_assets
+WHEN OLD.kind='voice_note' AND OLD.delete_requested_at IS NULL AND NEW.delete_requested_at IS NOT NULL
+BEGIN
+  UPDATE estate_properties SET
+    fact_suggestions_json=COALESCE((SELECT json_group_array(json(s.value)) FROM json_each(fact_suggestions_json) s
+      WHERE COALESCE(json_extract(s.value,'$.sourceAssetId'),'') NOT IN
+        (SELECT document_asset_id FROM estate_transcripts WHERE source_asset_id=NEW.id)), '[]'),
+    fact_suggestions_job_id=NULL,
+    facts_status=CASE WHEN facts_status='conflicted' THEN 'unconfirmed' ELSE facts_status END
+  WHERE id=NEW.property_id AND organisation_id=NEW.organisation_id
+    AND EXISTS(SELECT 1 FROM json_each(fact_suggestions_json) s JOIN estate_transcripts t
+      ON t.document_asset_id=json_extract(s.value,'$.sourceAssetId') WHERE t.source_asset_id=NEW.id);
+  UPDATE estate_assets SET delete_requested_at=NEW.delete_requested_at
+  WHERE id IN (SELECT document_asset_id FROM estate_transcripts WHERE source_asset_id=NEW.id)
+    AND deleted_at IS NULL AND delete_requested_at IS NULL;
+  UPDATE estate_voice_notes SET provider_json=NULL WHERE asset_id=NEW.id;
+  UPDATE estate_transcripts SET segments_json='[]' WHERE source_asset_id=NEW.id;
+END;
+
+CREATE TABLE estate_draft_material (
+  id TEXT PRIMARY KEY,
+  organisation_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  operation_id TEXT NOT NULL,
+  property_id TEXT REFERENCES estate_properties(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('photo','floor_plan','ber','particulars','other')),
+  filename TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  storage_key TEXT NOT NULL UNIQUE,
+  bytes INTEGER NOT NULL CHECK(bytes>0),
+  digest TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  delete_requested_at INTEGER,
+  UNIQUE(organisation_id,user_id,operation_id)
+);
+CREATE INDEX estate_draft_material_owner ON estate_draft_material(organisation_id,user_id,created_at);
+CREATE INDEX estate_draft_material_expiry ON estate_draft_material(created_at);
+CREATE TRIGGER estate_draft_material_cleanup BEFORE DELETE ON estate_draft_material
+WHEN OLD.property_id IS NULL
+BEGIN
+  INSERT OR IGNORE INTO estate_storage_deletions(storage_key,organisation_id,bytes,created_at)
+  SELECT OLD.storage_key,OLD.organisation_id,OLD.bytes,unixepoch()
+  WHERE EXISTS(SELECT 1 FROM organisations WHERE id=OLD.organisation_id);
+END;

@@ -26,3 +26,46 @@ export function nextScheduleWakeAt(unit: unknown): number | undefined {
   }
   return earliest;
 }
+
+const weekMs = 7 * 24 * 60 * 60 * 1000;
+const instant = (value: unknown): string | undefined => typeof value === 'string' && Number.isFinite(Date.parse(value))
+  ? new Date(value).toISOString() : undefined;
+
+function displayZone(value: unknown): string {
+  if (typeof value !== 'string') return 'UTC';
+  try { return new Intl.DateTimeFormat('en-IE', { timeZone: value }).resolvedOptions().timeZone; }
+  catch { return 'UTC'; }
+}
+
+/** Read the native scheduler's next occurrence and acknowledged delivery directly from its durable task table. */
+export function todayScheduleItems(tasks: unknown, nowMs: number) {
+  const items = Object.values(object(tasks) ?? {}).flatMap(value => {
+    const task = object(value);
+    const record = object(task?.record);
+    const status = task?.status ?? 'active';
+    if (!record || typeof record.id !== 'string' || typeof record.title !== 'string') return [];
+    if (!['active', 'paused', 'ended', 'inactive'].includes(String(status))) return [];
+    const scheduledAt = status === 'active' ? instant(record.scheduledAt) : undefined;
+    const delivery = object(task?.lastDelivery);
+    const deliveredAt = instant(delivery?.deliveredAt);
+    const lastDelivery = deliveredAt ? {
+      deliveredAt,
+      targetSessionId: typeof delivery?.targetSessionId === 'string' ? delivery.targetSessionId : undefined,
+    } : undefined;
+    const running = status === 'active' && typeof object(task?.pendingDelivery)?.targetSessionId === 'string';
+    return [{
+      id: record.id, title: record.title, scheduledAt, timezone: displayZone(record.timeZone), running, lastDelivery,
+    }];
+  });
+  const pending = items.filter(item => item.running || (item.scheduledAt && Date.parse(item.scheduledAt) < nowMs));
+  const upcoming = items.filter(item => !pending.includes(item) && item.scheduledAt && Date.parse(item.scheduledAt) <= nowMs + weekMs);
+  const latest = items.filter(item => !pending.includes(item) && !upcoming.includes(item)
+    && item.lastDelivery && Date.parse(item.lastDelivery.deliveredAt) >= nowMs - weekMs);
+  const byOccurrence = (a: typeof items[number], b: typeof items[number]) => (a.scheduledAt ?? '').localeCompare(b.scheduledAt ?? '')
+    || a.id.localeCompare(b.id);
+  return [
+    ...pending.sort((a, b) => Number(b.running) - Number(a.running) || byOccurrence(a, b)).slice(0, 5),
+    ...upcoming.sort(byOccurrence).slice(0, 5),
+    ...latest.sort((a, b) => (b.lastDelivery?.deliveredAt ?? '').localeCompare(a.lastDelivery?.deliveredAt ?? '')).slice(0, 3),
+  ];
+}

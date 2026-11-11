@@ -1,0 +1,60 @@
+# Data ownership
+
+## Authority
+
+CRM is the sole mutable store for property and People records. Property identity,
+address, category, price, room counts, confirmed facts and fact proposals belong
+to CRM. The plugin calls CRM with the signed-in or persisted job actor and fails
+closed if CRM cannot authorise or serve the request. It has no local master or
+stale-data fallback. People already follows this boundary.
+
+Marketing owns agency branding, source materials, transcripts, private drafts,
+job state and generated artefacts. These records carry an agency-scoped CRM
+property ID and, when derived from facts, the source CRM revision. They are not
+editable property masters. An immutable brochure snapshot or historical output
+may contain the facts it was generated from.
+
+CRM's property-marketing commands operate on existing canonical crm_records.
+Recognised facts update the typed record; additional facts retain provenance in
+its material claims. Review/proposal metadata uses the existing CRM metadata
+facility. No replacement property or People table is introduced.
+
+## Changes and concurrency
+
+Canonical mutations use CRM revision compare-and-swap and CRM idempotency receipts.
+Catalogue edits immediately affect marketing reads. A changed canonical revision
+invalidates the earlier fact confirmation and makes derived campaigns stale.
+
+Local artefact approval records a review of a specific property revision. It does
+not approve or update the canonical property. Rendering, approval, preview and
+download check CRM's current revision and confirmation; a concurrent later edit
+can make an artefact stale. CRM calls and D1 writes are not one atomic transaction.
+Do not imply otherwise or treat local artefact state as canonical authority.
+
+## Schema permission and enforcement
+
+Any new table requires explicit user approval under
+[TABLE-APPROVALS.md](TABLE-APPROVALS.md), including temporary migration helpers
+and tables in the CRM repository. Ownership classification is not approval.
+
+The repository check first checks the explicit table-permission register, then the
+ownership inventory. The ownership guard forbids recreating estate_properties
+or referencing it from runtime source. The one recorded historical SQL migration
+is retained for release history, not as a supported current write path.
+
+These checks are release safeguards, not proof against arbitrary computed SQL or
+semantic duplication inside an existing generic table. Reviewers must trace every
+entity change to its owning service and inspect altered columns, APIs and payloads.
+Do not change an inventory or approval register merely to clear a failed build.
+
+## Legacy cutover
+
+The cutover imports exact legacy IDs into CRM without matching by address, retains
+source digests, timestamps and revisions, and preserves materials and history.
+Conflicting IDs halt migration. Existing disabled agency access remains disabled.
+The existing child tables are rebuilt under the same names with external CRM
+references; the local master and its canonical-state triggers are removed.
+
+Follow CRM-PROPERTY-CUTOVER.md for the frozen export, reconciliation receipt,
+atomic schema rebuild, rollback and signed-in acceptance. Source changes alone
+are not evidence that production data has been migrated.

@@ -5,5 +5,5 @@
     "strict": true, "noUncheckedIndexedAccess": true, "skipLibCheck": true,
     "esModuleInterop": true, "resolveJsonModule": true, "noEmit": true
   },
-  "include": ["apps/gateway/src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"]
+  "include": ["apps/gateway/src/**/*.ts", "apps/gateway/public/private-drafts.d.ts", "tests/**/*.ts", "vitest.config.ts"]
 }

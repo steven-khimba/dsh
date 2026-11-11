@@ -22,6 +22,8 @@ const runLeases = new Set();
 const failNextRunEnd = new Set();
 let fileVersion = 0;
 const recoveryEnabled = process.env.OFFICE_SMOKE_RECOVERY === '1';
+const fixturePort = Number(process.env.OFFICE_SMOKE_GATEWAY_PORT ?? 8799);
+const bridgePort = Number(process.env.OFFICE_BRIDGE_PORT ?? 8080);
 const recoveryMarkers = {
   automatic: resolve(dataRoot, 'workspace', 'recovery-auto-side-effect.txt'),
   steered: resolve(dataRoot, 'workspace', 'recovery-steer-side-effect.txt'),
@@ -95,6 +97,9 @@ const fixture = createServer(async (req, res) => {
       runLeases.delete(body.sessionId); result = { ok: true };
     }
     else if (url.pathname === '/sessions') result = req.method === 'POST' ? store.createSession(body) : store.listSessions();
+    else if (url.pathname === '/prompt-receipts/claim') result = store.claimPrompt(body);
+    else if (url.pathname === '/prompt-receipts/complete') result = store.completePrompt(body);
+    else if (url.pathname === '/prompt-receipts/release') result = store.releasePrompt(body);
     else if (url.pathname.startsWith('/sessions/')) { const [, , id, operation] = url.pathname.split('/'); result = operation === 'append' ? store.append(id, body) : operation === 'events' ? store.readEvents(id, Number(url.searchParams.get('offset')), Number(url.searchParams.get('limit'))) : store.session(id); }
     else if (url.pathname === '/units/open') result = store.openUnit(body);
     else if (url.pathname.startsWith('/units/')) result = req.method === 'POST' ? store.mutateUnit(url.pathname.slice(7), body) : store.loadUnit(url.pathname.slice(7));
@@ -216,8 +221,8 @@ const fixture = createServer(async (req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result));
   } catch (e) { console.error('Fixture:', req.url, e.message); res.writeHead(500); res.end('Fixture failure'); }
 });
-await new Promise(resolve => { fixture.listen(8799, '127.0.0.1', resolve); });
-const env = { ...process.env, DSH_HOME: resolve(dataRoot,'home'), OFFICE_WORKSPACE_ROOT: resolve(dataRoot,'workspace'), OFFICE_GATEWAY: 'http://127.0.0.1:8799', OFFICE_PUBLIC_URL: 'http://localhost:8080', OFFICE_BRIDGE_HOST: '127.0.0.1' };
+await new Promise(resolve => { fixture.listen(fixturePort, '127.0.0.1', resolve); });
+const env = { ...process.env, DSH_HOME: resolve(dataRoot,'home'), OFFICE_WORKSPACE_ROOT: resolve(dataRoot,'workspace'), OFFICE_GATEWAY: `http://127.0.0.1:${fixturePort}`, OFFICE_PUBLIC_URL: `http://localhost:${bridgePort}`, OFFICE_BRIDGE_HOST: '127.0.0.1', OFFICE_BRIDGE_PORT: String(bridgePort) };
 const bridge = spawn(process.execPath, ['runtime/bridge.mjs'], { env, stdio: 'inherit', detached: true });
 let stopTimer;
 function stop() {

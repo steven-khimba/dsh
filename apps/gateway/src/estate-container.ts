@@ -4,6 +4,7 @@ import type { Env } from './types.js';
 import { boundedBody, randomToken } from './security.js';
 import { consumeModelRequest } from './db.js';
 import { modelConnection } from './model.js';
+import { estateVoiceBroker } from './estate-voice.js';
 
 const modelInput = z.object({
   kind: z.enum(['vision', 'copy']), system: z.string().max(32000), prompt: z.string().max(300000),
@@ -53,6 +54,16 @@ export class EstateContainer extends Container<Env> {
     const job = await this.activeJob(jobId);
     console.log(JSON.stringify({ event: 'estate_broker_authorised', jobId }));
     this.renewActivityTimeout();
+    if (new URL(request.url).pathname.startsWith('/voice/')) {
+      const controller = new AbortController();
+      this.providerRequests.add(controller);
+      try {
+        return await estateVoiceBroker(request, this.env, jobId, controller.signal, async () =>
+          !controller.signal.aborted && epoch === await this.ctx.storage.get('epoch'));
+      } finally {
+        this.providerRequests.delete(controller);
+      }
+    }
     if (request.method !== 'POST' || new URL(request.url).pathname !== '/model') return new Response('Not permitted', { status: 403 });
     let raw: unknown;
     try { raw = JSON.parse(new TextDecoder().decode(await boundedBody(request, 32 * 1024 * 1024))); }

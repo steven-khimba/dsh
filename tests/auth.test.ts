@@ -56,12 +56,12 @@ describe('Reagent Google sign-in',()=>{
   ])('returns shared-host sign-ins to $suffix', async ({ returnTo, estateEnabled, suffix }) => {
     const f = await fixture();
     f.env.WORKSPACE_ROUTING = 'shared';
-    if (estateEnabled) f.db.raw.prepare('INSERT INTO estate_settings VALUES(?,?,?,?,NULL)').run('org-a', 1, now(), 'alice');
+    if (estateEnabled) f.db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by,active_brand_id) VALUES(?,?,?,?,NULL)').run('org-a', 1, now(), 'alice');
     const { response } = await f.finish(await f.start(await f.invite(), returnTo));
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);
   });
-  it.each([['settings', '/#settings'], ['https://external.example/', ''], ['//external.example/', ''], ['properties/org-a/../../example', '']])(
+  it.each([['email', '/#email'], ['settings', '/#settings'], ['https://external.example/', ''], ['//external.example/', ''], ['properties/org-a/../../example', '']])(
     'limits the post-sign-in destination for %s to an account route', async (returnTo, suffix) => {
       const f = await fixture();
       const flow = await f.start(await f.invite(), returnTo);

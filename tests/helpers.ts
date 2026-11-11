@@ -9,7 +9,11 @@ export function database() {
   const storage = { sql, transactionSync<T>(fn: () => T) { raw.exec('BEGIN'); try { const result = fn(); raw.exec('COMMIT'); return result; } catch (e) { raw.exec('ROLLBACK'); throw e; } } };
   function prepare(query: string, bindings: any[] = []): any {
     return { bind: (...values: any[]) => prepare(query, values), first: async (column?: string) => { const row = sql.exec(query, ...bindings).toArray()[0] ?? null; return column && row ? row[column] : row; },
-      all: async () => ({ results: sql.exec(query, ...bindings).toArray(), success: true }), run: async () => ({ success: true, results: sql.exec(query, ...bindings).toArray() }) };
+      all: async () => ({ results: sql.exec(query, ...bindings).toArray(), success: true }), run: async () => {
+        const results = sql.exec(query, ...bindings).toArray();
+        const changes = Number(raw.prepare('SELECT changes() AS count').get()?.count ?? 0);
+        return { success: true, results, meta: { changes } };
+      } };
   }
   let batches: Promise<unknown> = Promise.resolve();
   const d1 = { prepare, batch: (statements: any[]) => { const result=batches.then(async()=>{raw.exec('BEGIN'); try { const result = []; for (const s of statements) result.push(await s.run()); raw.exec('COMMIT'); return result; } catch (e) { raw.exec('ROLLBACK'); throw e; }});batches=result.catch(()=>{});return result; } };

@@ -2,11 +2,17 @@ import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+// @ts-expect-error The account UI is shipped as a browser-native JavaScript module.
+import { todayPage } from '../apps/gateway/public/today.js';
 
 const source = readFileSync(new URL('../apps/gateway/public/app.js', import.meta.url), 'utf8')
-  .replace(/^import .*\n/, '');
+  .replace(/^import .*\n/gm, '');
 
-async function accountPage(path = '/account', overrides: Record<string, unknown> = {}, failLaunch = false) {
+async function accountPage(path = '/account', overrides: Record<string, unknown> = {}, failLaunch = false, failures: {
+  workspace?: number;
+  compactNav?: boolean;
+  upload?: () => Promise<Response>;
+} = {}) {
   const me = {
     authenticated: true, loginConfigured: true, modelConfigured: true,
     user: { email: 'member@example.com' }, organisationId: 'org-a',
@@ -27,6 +33,7 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
   const location = Object.assign(new URL(path, 'https://office.example.com'), { replace: vi.fn(), assign: vi.fn() });
   const poll = vi.fn<(callback: () => void, interval: number) => void>();
   const listeners = new Map<string, () => void>();
+  const estate = { reset: vi.fn(), bind: vi.fn(), page: () => '<h1>Properties</h1>' };
   const fetch = vi.fn(async (path: string, options: RequestInit = {}) => {
     if (path === '/api/me') return Response.json(me);
     if (path === '/api/organisation') {
@@ -37,25 +44,140 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
     if (path === '/api/workspace/launch') return failLaunch
       ? Response.json({ error: 'Workspace is temporarily unavailable' }, { status: 503, headers })
       : Response.json({ url: 'https://agency.example.com/__office/enter?ticket=private' }, { headers });
-    if (path === '/api/workspace') return Response.json({ conversations: [], artifacts: [] }, { headers });
+    if (path === '/api/workspace') return failures.workspace
+      ? Response.json({ error: 'Workspace unavailable' }, { status: failures.workspace, headers })
+      : Response.json({ conversations: [], artifacts: [] }, { headers });
+    if (path === '/api/workspace/upload' && failures.upload) return failures.upload();
     if (path === '/connections') return Response.json({ connections: [] }, { headers });
     throw new Error(`Unexpected request: ${path}`);
   });
   await runInNewContext(`(async () => { ${source}\n })()`, {
     URL, Headers, location, fetch,
+    window: { matchMedia: () => ({ matches: failures.compactNav === true, addEventListener: vi.fn() }) },
     history: { replaceState: (_state: unknown, _title: string, url: string) => { location.href = new URL(url, location.href).href; } },
     document: { querySelector: element, querySelectorAll: () => [], documentElement: element('html'), addEventListener: vi.fn(), visibilityState: 'visible' },
     addEventListener: (event: string, callback: () => void) => listeners.set(event, callback),
     setInterval: poll, setTimeout: vi.fn(), clearTimeout: vi.fn(),
-    createEstateAgentsUI: () => ({ reset: vi.fn(), bind: vi.fn(), page: () => '<h1>Properties</h1>' }),
+    createEstateAgentsUI: () => estate,
+    createTodayController: () => ({ reset: vi.fn(), bind: vi.fn(), refresh: vi.fn() }),
+    todayPage,
+    createEmailController: () => ({ reset: vi.fn(), bind: vi.fn() }),
+    emailPage: () => '<h1>Inbox</h1>',
+    clearLocalDrafts: vi.fn(async () => undefined),
+    clearNativeComposerDrafts: vi.fn(),
+    purgeExpiredLocalDrafts: vi.fn(async () => undefined),
+    clearEstateVoiceLocal: vi.fn(async () => undefined),
+    checkpointEstateVoiceDraft: vi.fn(async () => undefined),
   });
   return {
-    fetch, location, element, poll: () => poll.mock.calls[0]![0](),
+    fetch, location, element, estate, profile: me, focus: () => listeners.get('focus')?.(), poll: () => poll.mock.calls[0]![0](),
     navigate(hash: string) { location.hash = hash; listeners.get('hashchange')?.(); },
   };
 }
 
 describe('default account entry', () => {
+  it('opens Email directly without starting a workspace', async () => {
+    const page = await accountPage('/account#email');
+    expect(page.element('#primary-nav').innerHTML).toContain('href="#email" aria-current="page"');
+    expect(page.element('#main').innerHTML).toContain('<h1>Inbox</h1>');
+    expect(page.fetch.mock.calls.map(([path]) => path)).not.toContain('/api/workspace');
+    expect(page.location.replace).not.toHaveBeenCalled();
+  });
+
+  it('keeps Email in the agency navigation', async () => {
+    const page = await accountPage('/account#email', { agencyExperience: true, estateAgents: { enabled: true } });
+    expect(page.element('#primary-nav').innerHTML).toContain('href="#email" aria-current="page"');
+    expect(page.element('#main').innerHTML).toContain('<h1>Inbox</h1>');
+  });
+
+  it('replaces private page state when a different account signs into the same agency', async () => {
+    const page = await accountPage('/account#today', {
+      agencyExperience: true, estateAgents: { enabled: true },
+    });
+    page.estate.reset.mockClear();
+    page.profile.user = { email: 'another@example.com' };
+    page.focus();
+    await vi.waitFor(() => expect(page.element('#account').innerHTML).toContain('another@example.com'));
+    expect(page.estate.reset).toHaveBeenCalledOnce();
+  });
+
+  it('disposes the property controller when session expiry switches the page to sign-in', async () => {
+    const page = await accountPage('/account#properties', {
+      agencyExperience: true, estateAgents: { enabled: true },
+    });
+    page.estate.reset.mockClear();
+    page.profile.authenticated = false;
+    page.focus();
+    await vi.waitFor(() => expect(page.element('#main').innerHTML).toContain('Continue with Google'));
+    expect(page.estate.reset).toHaveBeenCalledOnce();
+  });
+
+  it('keeps Settings and restart controls available when conversation metadata cannot load', async () => {
+    const { fetch, element } = await accountPage('/account#settings', {
+      agencyExperience: true, estateAgents: { enabled: true },
+    }, false, { workspace: 503 });
+    const html = element('#main').innerHTML;
+    expect(html).toContain('Account and workspace settings');
+    expect(html).toContain('id="restart-workspace"');
+    expect(html).toContain('id="retry-workspace-history"');
+    expect(html).not.toContain('We couldn’t load your account');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace']);
+  });
+
+  it('blocks organisation switching during a file upload and allows retrying the same file after failure', async () => {
+    let finish: (response: Response) => void = () => {};
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    const { fetch, element } = await accountPage('/account#files', {
+      agencyExperience: true, estateAgents: { enabled: true },
+    }, false, { upload: () => pending });
+    const input = element('#upload');
+    input.files = [{ name: 'source.pdf', size: 12, type: 'application/pdf' }];
+    input.value = 'source.pdf';
+    const upload = input.listeners.change({ currentTarget: input });
+    expect(input.disabled).toBe(true);
+    const select = element('#organisation');
+    select.value = 'org-b';
+    await select.listeners.change({ currentTarget: select });
+    expect(select.value).toBe('org-a');
+    expect(fetch.mock.calls.some(([path]) => path === '/api/organisation')).toBe(false);
+    finish(Response.json({ error: 'Upload failed' }, { status: 503 }));
+    await upload;
+    expect(input.disabled).toBe(false);
+    expect(input.value).toBe('');
+  });
+
+  it('keeps the guided navigation visible on phones and marks the current page', async () => {
+    const page = await accountPage('/account#today', {
+      agencyExperience: true, estateAgents: { enabled: true },
+    }, false, { compactNav: true });
+    expect(page.element('#agency-nav-toggle').hidden).toBe(true);
+    const nav = page.element('#primary-nav');
+    expect(nav.hidden).toBe(false);
+    expect(nav.innerHTML).toContain('href="#today" aria-current="page"');
+    expect(nav.innerHTML).toContain('<span class="nav-label">Properties</span>');
+  });
+
+  it('opens Today without loading or launching the private workspace for a pilot agency', async () => {
+    const { fetch, element, location } = await accountPage('/account', {
+      estateAgents: { enabled: true }, agencyExperience: true,
+    });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
+    expect(location.replace).not.toHaveBeenCalled();
+    expect(element('#main').innerHTML).toContain('<h1>Today</h1>');
+    expect(element('#main').innerHTML).toContain('href="#properties/new"');
+    expect(element('#primary-nav').innerHTML).toContain('href="#chats"');
+  });
+
+  it('moves the pilot logo editor into agency settings with voice management for administrators', async () => {
+    const { element } = await accountPage('/account#settings', {
+      estateAgents: { enabled: true, voiceEnabled: true }, agencyExperience: true,
+      organisations: [{ id: 'org-a', name: 'Example', role: 'admin' }],
+    });
+    expect(element('#edit-office-logo').hidden).toBe(true);
+    expect(element('#main').innerHTML).toContain('id="settings-edit-office-logo"');
+    expect(element('#main').innerHTML).toContain('Disable voice notes');
+  });
+
   it('shows the organisation logo to members and offers editing to administrators', async () => {
     const officeLogoURL = '/api/office-logo/org-a/version';
     const member = await accountPage('/account#properties', { officeLogoURL });

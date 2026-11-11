@@ -43,6 +43,24 @@ For an existing database without property categories, apply [add-estate-property
 
 Apply [add-organisation-logos.sql](../db/operations/add-organisation-logos.sql) before deploying office logo uploads to an existing database. The gateway uses the existing `ESTATE_IMAGES` binding to resize and validate uploads.
 
+## Guided agency workspace pilot
+
+For an existing database, apply [the voice migration](../db/operations/add-estate-voice.sql), [the private draft migration](../db/operations/add-office-drafts.sql), [the operation receipt migration](../db/operations/add-estate-operation-receipts.sql), then [the draft material migration](../db/operations/add-estate-draft-material.sql) before deploying the compatible Worker and estate container. Apply each operation as an atomic batch and run schema preflight against the target. Fresh databases receive these changes through `db/schema.sql`.
+
+List the pilot agency IDs in `estateGuidedOrganisations` in the deployment settings. The list defaults to empty. For voice intake, provision the `DEEPGRAM_API_KEY` Worker secret and enable voice intake for the pilot agency in its estate settings. The setting defaults to disabled. `estateVoiceDailyMinutes` controls the per-agency daily source-audio allowance and defaults to 120.
+
+Wait for the Worker and estate container rollout to complete. With a pilot account, verify Today opens with the private container stopped. Complete a sale and a letting from property creation to approved download. Record and upload a representative property walkthrough, check the transcript against its source, and inspect the generated files. Test interrupted saves, a fresh sign-in, cross-device draft recovery and schedule delivery status before expanding the pilot.
+
+To roll back the interface, remove the agency ID from `estateGuidedOrganisations` and disable new voice intake for that agency. Keep the compatible Worker, container and database schema so existing transcripts, drafts and jobs remain readable and recoverable.
+
+## Email demo inbox
+
+The Email account selector includes **Demo · Estate agency demo**. It opens automatically when no connected account has email read permission; connected Gmail or Outlook accounts remain the default when available. The demo is labelled as fictional and never substitutes for a failed live mailbox request.
+
+Authenticated organisation members can use `GET /api/email/mock/inbox` and `GET /api/email/mock/messages/:id`. The inbox returns ten messages per page and an optional `nextCursor`; pass that value as `?cursor=...` for the next page. Responses include `mock: true` and otherwise use the live email response format. Message IDs come from the inbox response, for example `mock-viewing-request`.
+
+The twelve fixed examples cover viewings, offers, vendor feedback, conveyancing, lettings, maintenance, tenancy reviews, photography, BER appointments, valuations, surveys and key collection. All names, addresses and correspondence are fictional; sender addresses use `example.com`. Fixtures live in `apps/gateway/src/email-mock.ts`, do not call email providers or CRM, and create no persisted records. Reading or refreshing does not change them.
+
 ## Secrets
 
 ```sh

@@ -14,9 +14,9 @@ const flowCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__Host-'
 const loginPurpose = 'login:google';
 const invitationToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const mobileToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-const propertyPage = /^properties\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$/u;
+const propertyPage = /^properties\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})(?:\/(?:details|assets|campaign|history))?$/u;
 const accountPage = z.union([
-  z.enum(['work', 'files', 'scheduled', 'connections', 'settings', 'properties', 'agency-brand']),
+  z.enum(['today', 'chats', 'properties/new', 'work', 'files', 'scheduled', 'email', 'connections', 'settings', 'properties', 'agency-brand']),
   z.string().regex(propertyPage),
 ]);
 interface LoginState {

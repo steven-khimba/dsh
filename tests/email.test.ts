@@ -1,0 +1,115 @@
+import { describe, expect, it, vi } from 'vitest';
+import { app } from '../apps/gateway/src/index.js';
+import { now, seal } from '../apps/gateway/src/security.js';
+import { accountRequest, environment } from './helpers.js';
+
+const gmailScope = 'https://www.googleapis.com/auth/gmail.readonly';
+
+function connection(db: Awaited<ReturnType<typeof environment>>['db'], provider: 'google' | 'microsoft', scopes: string[], id = `${provider}-connection`, user = 'alice', organisation = 'org-a') {
+  db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+    .run(id, organisation, user, provider, 'subject', `${user}@example.com`, JSON.stringify(scopes), 'connected', 1, now(), now());
+}
+
+describe('read-only inbox API', () => {
+  it('requires an account session', async () => {
+    const { env } = await environment();
+    const response = await app.fetch(new Request(`${env.APP_ORIGIN}/api/email/google/inbox`), env);
+    expect(response.status).toBe(401);
+  });
+
+  it('lists Gmail inbox messages and returns a connection-bound next cursor', async () => {
+    const { env, db, grants } = await environment();
+    connection(db, 'google', [gmailScope]);
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/messages?')) return Response.json({ messages: [{ id: 'm1' }], nextPageToken: 'page-2' });
+      return Response.json({ id: 'm1', internalDate: '1735689600000', labelIds: ['INBOX', 'UNREAD'], snippet: 'Preview', payload: { headers: [
+        { name: 'Subject', value: 'Invoice' }, { name: 'From', value: 'Billing <billing@example.com>' }, { name: 'To', value: 'alice@example.com' },
+      ] } });
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    const response = await app.fetch(accountRequest('/api/email/google/inbox'), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ messages: [{ id: 'm1', subject: 'Invoice', from: 'Billing <billing@example.com>', to: 'alice@example.com', snippet: 'Preview', unread: true }], nextCursor: expect.any(String) });
+    expect(fetch.mock.calls[0]?.[0]).toContain('labelIds=INBOX');
+    expect(grants.access).toHaveBeenCalledWith('google-connection', 1);
+  });
+
+  it('uses an opaque Gmail cursor only for its own connection and rejects an unsafe cursor', async () => {
+    const { env, db } = await environment();
+    connection(db, 'google', [gmailScope]);
+    const unsafe = await seal({ provider: 'google', nextLink: 'https://evil.test/messages' }, 'email:google-connection:1', env.TOKEN_ENCRYPTION_KEYS);
+    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
+
+    const response = await app.fetch(accountRequest(`/api/email/google/inbox?cursor=${encodeURIComponent(unsafe)}`), env);
+    expect(response.status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('returns Gmail message text and HTML without fetching attachments', async () => {
+    const { env, db } = await environment();
+    connection(db, 'google', [gmailScope]);
+    // Gmail MIME bodies may retain standard base64 padding.
+    const text = 'UGFkZGluZw==';
+    const html = Buffer.from('<p>HTML body</p>').toString('base64url');
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ id: 'm1', internalDate: '1735689600000', labelIds: ['INBOX'], snippet: 'Preview', payload: { headers: [{ name: 'Subject', value: 'Invoice' }, { name: 'From', value: 'billing@example.com' }], parts: [
+      { mimeType: 'text/plain', body: { data: text } }, { mimeType: 'text/html', body: { data: html } },
+    ] } })));
+
+    const response = await app.fetch(accountRequest('/api/email/google/messages/m1'), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: { id: 'm1', subject: 'Invoice', from: 'billing@example.com', date: '2025-01-01T00:00:00.000Z', snippet: 'Preview', unread: false, text: 'Padding', html: '<p>HTML body</p>' } });
+  });
+
+  it('lists and reads Microsoft inbox mail using fixed Graph endpoints', async () => {
+    const { env, db, grants } = await environment();
+    connection(db, 'microsoft', ['Mail.Read']);
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/mailfolders('inbox')/messages")) return Response.json({ value: [] });
+      if (url.includes('/mailFolders/inbox/messages')) return Response.json({ value: [{ id: 'AAMk1=', subject: 'Hello', from: { emailAddress: { name: 'Ada', address: 'ada@example.com' } }, toRecipients: [{ emailAddress: { address: 'alice@example.com' } }], receivedDateTime: '2025-01-01T00:00:00Z', bodyPreview: 'Preview', isRead: false }], '@odata.nextLink': "https://graph.microsoft.com/v1.0/me/mailfolders('inbox')/messages?$skiptoken=next" });
+      return Response.json({ id: 'AAMk1=', subject: 'Hello', from: { emailAddress: { address: 'ada@example.com' } }, toRecipients: [], receivedDateTime: '2025-01-01T00:00:00Z', bodyPreview: 'Preview', isRead: true, body: { content: 'Message body' } });
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    const inbox = await app.fetch(accountRequest('/api/email/microsoft/inbox'), env);
+    const inboxBody = await inbox.json() as { messages: unknown[]; nextCursor?: string };
+    expect(inboxBody).toMatchObject({ messages: [{ id: 'AAMk1=', subject: 'Hello', from: 'Ada <ada@example.com>', to: 'alice@example.com', date: '2025-01-01T00:00:00Z', snippet: 'Preview', unread: true }], nextCursor: expect.any(String) });
+    const nextPage = await app.fetch(accountRequest(`/api/email/microsoft/inbox?cursor=${encodeURIComponent(inboxBody.nextCursor!)}`), env);
+    expect(await nextPage.json()).toEqual({ messages: [] });
+    const detail = await app.fetch(accountRequest('/api/email/microsoft/messages/AAMk1='), env);
+    expect(await detail.json()).toEqual({ message: { id: 'AAMk1=', subject: 'Hello', from: 'ada@example.com', date: '2025-01-01T00:00:00Z', snippet: 'Preview', unread: false, text: 'Message body' } });
+    expect(fetch.mock.calls[0]?.[0]).toContain('https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages');
+    expect(fetch.mock.calls[1]?.[0]).toContain("/mailfolders('inbox')/messages?$skiptoken=next");
+    expect(grants.access).toHaveBeenCalledWith('microsoft-connection', 1);
+  });
+
+  it('does not disclose another organisation’s connection and requires mail scope', async () => {
+    const { env, db } = await environment();
+    connection(db, 'google', [], 'no-mail-scope');
+    const noScope = await app.fetch(accountRequest('/api/email/google/inbox'), env);
+    expect(noScope.status).toBe(403);
+
+    db.raw.exec("DELETE FROM connections");
+    connection(db, 'google', [gmailScope], 'bob-mail', 'bob', 'org-b');
+    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
+    const foreign = await app.fetch(accountRequest('/api/email/google/inbox'), env);
+    expect(foreign.status).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not return provider data fetched after a connection is disconnected', async () => {
+    const { env, db } = await environment();
+    connection(db, 'google', [gmailScope]);
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      db.raw.exec("UPDATE connections SET status='disconnected',generation=2");
+      return Response.json({ id: 'm1', internalDate: '1735689600000', labelIds: ['INBOX'], snippet: 'secret', payload: { headers: [] } });
+    }));
+
+    const response = await app.fetch(accountRequest('/api/email/google/messages/m1'), env);
+    const body = await response.text();
+    expect(response.status).toBe(409);
+    expect(body).not.toContain('secret');
+  });
+});

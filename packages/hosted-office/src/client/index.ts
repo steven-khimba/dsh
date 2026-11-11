@@ -1,6 +1,7 @@
 import { applyScheduleUx } from './schedule-ux.js';
 import { applyDeliverableUx } from './deliverable-ux.js';
 import { beginLaunchIntentRestore, type LaunchContext, type SnapshotStore } from './launch-intent.js';
+import { clearLocalDrafts, clearNativeComposerDrafts, installNativeDraftRecovery } from './native-drafts.js';
 
 type ModuleRequire = (id: string) => Record<string, unknown>;
 
@@ -15,6 +16,10 @@ interface OfficeContext {
   accountURL: string;
   accountName?: string;
   workspaceId: string;
+  userId?: string;
+  organisationId?: string;
+  agencyExperience?: boolean;
+  estateAgents?: { enabled: boolean; voiceEnabled?: boolean };
   capabilities?: { webSearch: boolean; webFetch: boolean };
   theme: {
     preference: string;
@@ -68,7 +73,7 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-office-advanced summary{cursor:pointer;list-style:none;user-select:none;padding:2px 4px}
 .dsh-office-advanced summary::-webkit-details-marker{display:none}
 .dsh-office-advanced[open] summary{color:var(--dsw-alias-label-secondary)}
-.dsh-office-advanced-card{position:absolute;right:0;bottom:24px;z-index:20;box-sizing:border-box;width:min(300px,calc(100vw - 32px));padding:12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-panel);color:var(--dsw-alias-label-secondary)}
+.dsh-office-advanced-card{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);z-index:20;box-sizing:border-box;width:min(300px,calc(100vw - 80px));padding:12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-panel);color:var(--dsw-alias-label-secondary)}
 .dsh-office-advanced-card strong{display:block;margin-bottom:4px;color:var(--dsw-alias-label-primary);font-size:12px}
 .dsh-office-advanced-card p{margin:0}
 [data-composer-dock] button[aria-label$="of context used" i],[data-composer-dock] button[aria-label^="Usage" i]{display:none!important}
@@ -152,6 +157,9 @@ const STARTERS = [
 ] as const;
 
 const ACCOUNT_PANELS = [
+  { id: 'office-today', section: 'today', label: 'Today' },
+  { id: 'office-chats', section: 'chats', label: 'Chats' },
+  { id: 'office-email', section: 'email', label: 'Email' },
   { id: 'office-files', section: 'files', label: 'Files' },
   { id: 'estate-properties', section: 'properties', label: 'Properties' },
   { id: 'office-connections', section: 'connections', label: 'Connections' },
@@ -160,6 +168,11 @@ const ACCOUNT_PANELS = [
 
 function isOfficeTheme(value: unknown): value is OfficeContext['theme']['effective'] {
   return value === 'google' || value === 'microsoft' || value === 'dsh';
+}
+function draftIdentity(context: OfficeContext | null) {
+  return context?.agencyExperience && context.userId && context.organisationId
+    ? { userId: context.userId, organisationId: context.organisationId }
+    : null;
 }
 
 const moduleWindow = window as unknown as Window & { __ModuleLoader__: ClientModuleLoader };
@@ -238,6 +251,11 @@ moduleWindow.__ModuleLoader__.load({
     const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
     const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
     const DownloadIcon = createIcon('M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4');
+    const TodayIcon = createIcon('M4 4h16v16H4z M8 8h8M8 12h8M8 16h4');
+    const ChatsIcon = createIcon('M3 4h18v13H9l-5 4v-4H3z M7 9h10M7 13h7');
+    const FilesIcon = createIcon('M4 3h10l5 5v13H4z M14 3v5h5M8 12h7M8 16h7');
+    const EmailIcon = createIcon('M3 5h18v14H3z M3 6l9 7 9-7');
+    const ConnectionsIcon = createIcon('M10 8l2-2a4 4 0 0 1 6 6l-2 2M14 16l-2 2a4 4 0 0 1-6-6l2-2M9 15l6-6');
     const ChevronIcon = createIcon('m9 6 6 6-6 6');
     const MoreIcon = createIcon('M5 12h.5m6.25 0h.5m6.25 0h.5');
 
@@ -342,9 +360,27 @@ moduleWindow.__ModuleLoader__.load({
           if (accountOrigin === undefined) return;
           const origin = new URL(accountOrigin).origin;
           const receive = (event: MessageEvent<unknown>) => {
-            if (event.origin !== origin || event.source !== frame.current?.contentWindow) return;
+            const panelWindow = frame.current?.contentWindow;
+            if (event.origin !== origin || !panelWindow || event.source !== panelWindow) return;
             const data = event.data as { type?: unknown; value?: unknown } | null;
+            if (data?.type === 'dsh-office:signed-out' && typeof data.value === 'string' && context?.userId) {
+              const nonce = data.value;
+              if (!/^[a-f0-9-]{36}$/u.test(nonce)) return;
+              clearNativeComposerDrafts();
+              clearLocalDrafts({ userId: context.userId })
+                .then(() => panelWindow.postMessage({ type: 'dsh-office:signed-out-ack', value: nonce }, origin))
+                .catch(() => undefined);
+              return;
+            }
+            if (data?.type === 'dsh-office:profile-changed') {
+              window.dispatchEvent(new Event('dsh-office:refresh-context'));
+              return;
+            }
             if (data?.type === 'dsh-office:section') {
+              if (data.value === 'scheduled') {
+                ctx.layout.selectPanel('schedules');
+                return;
+              }
               const panel = ACCOUNT_PANELS.find(panel => panel.section === data.value);
               if (panel) ctx.layout.selectPanel(panel.id);
             }
@@ -354,12 +390,16 @@ moduleWindow.__ModuleLoader__.load({
           };
           window.addEventListener('message', receive);
           return () => window.removeEventListener('message', receive);
-        }, [accountOrigin]);
+        }, [accountOrigin, context?.userId]);
         if (context === null) return h('div', { className: 'dsh-office-panel-message', role: 'status' }, `Loading ${label.toLowerCase()}…`);
         const url = new URL('/office-panel', context.accountURL);
         url.searchParams.set('workspace', context.workspaceId);
+        if (context.agencyExperience && context.organisationId) url.searchParams.set('organisation', context.organisationId);
         url.hash = section;
-        return h('iframe', { ref: frame, className: 'dsh-office-account-panel', title: label, src: url.href });
+        return h('iframe', {
+          ref: frame, className: 'dsh-office-account-panel', title: label, src: url.href,
+          ...(section === 'properties' && context.estateAgents?.voiceEnabled ? { allow: 'microphone' } : {}),
+        });
       };
     }
 
@@ -376,14 +416,16 @@ moduleWindow.__ModuleLoader__.load({
 
     function installAccessibleOfficeCopy(): () => void {
       const update = () => {
+        const newLabel = officeContext?.agencyExperience ? 'New chat' : 'New task';
         for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="New session" i],button[data-office-new-task]'))) {
-          button.setAttribute('aria-label', 'New task');
+          button.setAttribute('aria-label', newLabel);
           button.dataset.officeNewTask = '';
           for (const span of Array.from(button.querySelectorAll('span'))) {
             // Preserve the nodes React reconciles when the sidebar switches to its compact rail.
             const label = span.firstChild;
-            if (label instanceof Text && label === span.lastChild && label.data.trim().toLowerCase() === 'new session') {
-              label.data = 'New task';
+            if (label instanceof Text && label === span.lastChild && label.data !== newLabel
+              && ['new session', 'new task', 'new chat'].includes(label.data.trim().toLowerCase())) {
+              label.data = newLabel;
             }
           }
         }
@@ -407,7 +449,8 @@ moduleWindow.__ModuleLoader__.load({
       update();
       const observer = new MutationObserver(update);
       observer.observe(document.body, { childList: true, subtree: true });
-      return () => observer.disconnect();
+      const unsubscribe = contextStore.subscribe(update);
+      return () => { observer.disconnect(); unsubscribe(); };
     }
 
     function installOfficeTitle(): () => void {
@@ -431,11 +474,15 @@ moduleWindow.__ModuleLoader__.load({
       ])),
       apply(ctx: ClientContext) {
         try {
-        applyScheduleUx(ctx, React, nativeSchedule, { hostedWorkspaceRoot: '/workspace' });
+        applyScheduleUx(ctx, React, nativeSchedule, {
+          hostedWorkspaceRoot: '/workspace',
+          useDraftIdentity: () => draftIdentity(React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot)),
+        });
         applyDeliverableUx(ctx, nativeDeliverables);
         ctx.effect(installStyles, 'hosted-office: client styles');
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
+        ctx.effect(() => installNativeDraftRecovery(ctx, () => draftIdentity(officeContext), contextStore.subscribe), 'hosted-office: private drafts');
         ctx.effect(() => {
           let disposed = false;
           let request: AbortController | null = null;
@@ -470,6 +517,7 @@ moduleWindow.__ModuleLoader__.load({
           const refreshOnFocus = () => { refresh().catch(() => undefined); };
           const timer = window.setInterval(refreshOnFocus, 30_000);
           window.addEventListener('focus', refreshOnFocus);
+          window.addEventListener('dsh-office:refresh-context', refreshOnFocus);
           document.addEventListener('visibilitychange', onVisibility);
           refresh().catch(() => undefined);
 
@@ -478,6 +526,7 @@ moduleWindow.__ModuleLoader__.load({
             request?.abort();
             window.clearInterval(timer);
             window.removeEventListener('focus', refreshOnFocus);
+            window.removeEventListener('dsh-office:refresh-context', refreshOnFocus);
             document.removeEventListener('visibilitychange', onVisibility);
           };
         }, 'hosted-office: live account context');
@@ -514,6 +563,7 @@ moduleWindow.__ModuleLoader__.load({
         }, Advanced));
 
         const navigation = [
+          { id: 'office-email', order: -81, label: 'Email', component: EmailIcon },
           { id: 'schedules', order: -80, label: 'Scheduled tasks', component: ScheduleIcon },
           { id: 'office-settings', order: -60, label: 'Settings', component: SettingsIcon },
         ];
@@ -522,6 +572,28 @@ moduleWindow.__ModuleLoader__.load({
             name: 'sidebar.panellist', id: item.id, order: item.order, priority: -100, label: () => item.label,
           }, item.component));
         }
+        const agencyNavigation = [
+          { id: 'office-today', order: -100, label: 'Today', component: TodayIcon },
+          { id: 'office-chats', order: -84, label: 'Chats', component: ChatsIcon },
+          { id: 'office-files', order: -82, label: 'Files', component: FilesIcon },
+          { id: 'office-connections', order: -70, label: 'Connections', component: ConnectionsIcon },
+        ];
+        ctx.slots.inject('sidebar.panellist', () => {
+          let registered = false;
+          let remove: (() => void)[] = [];
+          const sync = () => {
+            const enabled = officeContext?.agencyExperience === true;
+            if (enabled === registered) return;
+            registered = enabled;
+            for (const cleanup of remove) cleanup();
+            remove = enabled ? agencyNavigation.map(item => ctx.slots.register({
+              name: 'sidebar.panellist', id: item.id, order: item.order, priority: -100, label: () => item.label,
+            }, item.component)) : [];
+          };
+          sync();
+          const unsubscribe = contextStore.subscribe(sync);
+          return () => { unsubscribe(); for (const cleanup of remove) cleanup(); };
+        });
 
         for (const panel of ACCOUNT_PANELS) {
           ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: panel.id }, AccountPanel(ctx, panel.section, panel.label)));

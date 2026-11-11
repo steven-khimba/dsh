@@ -3,8 +3,10 @@ import { spawn } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash, randomUUID } from 'node:crypto';
 import httpProxy from 'http-proxy';
 import { prepareProfile } from './profile.mjs';
+import { promptResponse } from './prompt-response.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const home = process.env.DSH_HOME ?? '/data/dsh';
@@ -18,6 +20,8 @@ const ansiPattern = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 await mkdir(workspace, { recursive: true });
 await prepareProfile(home, root, gateway);
 let cookie; let failure; let closing = false; let quiescing = false; let quiesceRequest;
+const promptOwner = randomUUID();
+const promptRequests = new Map();
 const native = spawn(process.execPath, [resolve(root, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), '--profile', 'hosted-office', '--no-open', '--host', '127.0.0.1', '--port', String(nativePort), '--public-url', publicURL.origin], {
   cwd: workspace, stdio: ['ignore', 'pipe', 'pipe'],
   env: { ...process.env, DSH_HOME: home, OFFICE_GATEWAY: gateway, OFFICE_WORKSPACE_ROOT: workspace,
@@ -46,6 +50,22 @@ const proxy = httpProxy.createProxyServer({ target, ws: true, changeOrigin: true
 proxy.on('error', (_error, _req, res) => { if ('writeHead' in res && !res.headersSent) { res.writeHead(502); res.end('Harness connection interrupted. Reopen your workspace.'); } else res.destroy(); });
 proxy.on('proxyRes', response => { delete response.headers['set-cookie']; response.headers['cache-control'] = 'private, no-store'; });
 function prepare(req) { req.headers.cookie = cookie; req.headers.host = `127.0.0.1:${nativePort}`; if (req.headers.origin) req.headers.origin = target; delete req.headers.authorization; }
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
+  return JSON.stringify(value);
+}
+async function receipt(path, body) {
+  const response = await fetch(`${gateway}/prompt-receipts/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+  if (!response.ok) throw new Error(`Prompt receipt ${path} failed (${response.status})`);
+  return response.json();
+}
+function sendPromptResponse(res, result, rpcId) {
+  let body=result.response;
+  try { const envelope=JSON.parse(body);if(envelope&&typeof envelope==='object'&&envelope.result){envelope.type='server-response';envelope.rpcId=rpcId;body=JSON.stringify(envelope);} } catch { /* Preserve non-JSON upstream diagnostics. */ }
+  res.writeHead(result.status, { 'content-type': result.contentType ?? 'application/json', 'cache-control': 'no-store' });
+  res.end(body);
+}
 function quiesceNative() {
   if (quiesceRequest) return quiesceRequest;
   quiescing = true;
@@ -86,14 +106,35 @@ const server = createServer(async (req, res) => {
     try {
       let length=0;const chunks=[];
       for await(const chunk of req){length+=chunk.length;if(length>72*1024*1024){res.writeHead(413);res.end('Prompt exceeds the upload limit');return;}chunks.push(chunk);}
-      const headers={...req.headers};delete headers['transfer-encoding'];delete headers['connection'];
-      const response=await fetch(`${target}${req.url}`,{method:'POST',headers,body:Buffer.concat(chunks),signal:AbortSignal.timeout(120000)});
-      const text=await response.text();let envelope;try{envelope=JSON.parse(text);}catch{envelope=undefined;}
-      if(envelope?.result?.ok){
-        const saved=await fetch(`${target}/__office/flush`,{method:'POST',signal:AbortSignal.timeout(30000)});
-        if(!saved.ok){envelope.result={ok:false,error:{code:'gateway/internal',message:'Your message could not be confirmed saved. Reopen the conversation before retrying.',details:{}}};}
+      const bytes=Buffer.concat(chunks);let rpc;try{rpc=JSON.parse(bytes);}catch{rpc=undefined;}
+      const request=rpc?.payload?.args?.request;
+      if(!request||typeof request.sessionId!=='string'||typeof request.requestId!=='string') { res.writeHead(400,{'content-type':'application/json'});res.end(JSON.stringify({result:{ok:false,error:{code:'gateway/invalid-request',message:'This message is missing its retry identity.',details:{}}}}));return; }
+      const fingerprint=createHash('sha256').update(canonical(request)).digest('hex');
+      const key=`${request.sessionId}\0${request.requestId}`;
+      const descriptor={sessionId:request.sessionId,requestId:request.requestId,fingerprint,owner:promptOwner};
+      const active=promptRequests.get(key);
+      if(active&&active.fingerprint!==fingerprint){sendPromptResponse(res,{status:409,contentType:'application/json',response:JSON.stringify({result:{ok:false,error:{code:'gateway/conflict',message:'This message retry ID was already used for different content.',details:{}}}})},rpc.rpcId);return;}
+      let operation=active?.operation;
+      if(!operation){
+        operation=(async()=>{
+          const claimed=await receipt('claim',descriptor);
+          if(claimed.state==='conflict') return {status:409,contentType:'application/json',response:JSON.stringify({result:{ok:false,error:{code:'gateway/conflict',message:'This message retry ID was already used for different content.',details:{}}}})};
+          if(claimed.state==='complete') return {status:claimed.status,contentType:claimed.contentType,response:claimed.response};
+          if(claimed.state==='pending') return {status:503,contentType:'application/json',response:JSON.stringify({result:{ok:false,error:{code:'gateway/retry-pending',message:'This message is still being saved. Reopen the conversation before retrying.',details:{}}}})};
+          const headers={...req.headers};delete headers['transfer-encoding'];delete headers['connection'];
+          const response=await fetch(`${target}${req.url}`,{method:'POST',headers,body:bytes,signal:AbortSignal.timeout(120000)});
+          const text=await response.text(),outcome=promptResponse(text);
+          if(outcome.disposition==='rejected'){await receipt('release',descriptor).catch(()=>{});return {status:response.status,contentType:response.headers.get('content-type')??'application/json',response:text};}
+          if(outcome.disposition==='ambiguous')return {status:response.status,contentType:response.headers.get('content-type')??'application/json',response:text};
+          const saved=await fetch(`${target}/__office/flush`,{method:'POST',signal:AbortSignal.timeout(30000)});
+          if(!saved.ok)return {status:503,contentType:'application/json',response:JSON.stringify({result:{ok:false,error:{code:'gateway/internal',message:'Your message could not be confirmed saved. Reopen the conversation before retrying.',details:{}}}})};
+          const result={status:response.status,contentType:response.headers.get('content-type')??'application/json',response:text};
+          await receipt('complete',{...descriptor,...result});
+          return result;
+        })();
+        promptRequests.set(key,{fingerprint,operation});void operation.finally(()=>promptRequests.delete(key)).catch(()=>{});
       }
-      res.writeHead(response.status,{'content-type':response.headers.get('content-type')??'application/json','cache-control':'no-store'});res.end(envelope?JSON.stringify(envelope):text);
+      sendPromptResponse(res,await operation,rpc.rpcId);
     }catch{if(!res.headersSent){res.writeHead(503);res.end('Your message could not be confirmed saved. Reopen the conversation before retrying.');}}
     return;
   }
