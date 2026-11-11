@@ -127,8 +127,62 @@ export function auditTablePermissions(declarations, register) {
   return errors;
 }
 
+/**
+ * Authoritative backstop for the regex scanner: execute the canonical
+ * schema in SQLite and compare the tables it really creates with what
+ * the scanner extracted. Catches declarations hidden from the regex
+ * (for example a comment-split CREATE TABLE) and phantom declarations
+ * inside string literals. Only db/schema.sql is replayed; the other
+ * blind spots are documented in docs/DATA-OWNERSHIP.md.
+ */
+export async function executedSchemaTables(sql) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const database = new DatabaseSync(':memory:');
+  try {
+    database.exec(sql);
+    return database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()
+      .map(row => normaliseName(String(row.name)));
+  } finally {
+    database.close();
+  }
+}
+
+export async function auditCanonicalSchema(sql, register) {
+  let executed;
+  try {
+    executed = await executedSchemaTables(sql);
+  } catch (error) {
+    return [`Canonical schema db/schema.sql does not execute: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const errors = [];
+  const permitted = new Set(register.baselineTables.map(normaliseName));
+  for (const approval of register.approvals ?? []) if (validApproval(approval)) permitted.add(normaliseName(approval.name));
+  const extracted = new Set();
+  for (const declaration of extractTableDeclarations(sql, 'db/schema.sql')) {
+    if ('name' in declaration) { if (!declaration.temporary) extracted.add(declaration.name); }
+    else errors.push(`Canonical schema db/schema.sql contains a table declaration the permission scanner cannot resolve (${declaration.dynamicTarget}); use a literal table name.`);
+  }
+  for (const name of executed) {
+    if (!extracted.has(name)) {
+      errors.push(`Canonical schema creates table ${name} that the permission scanner does not see; fix the declaration formatting or the scanner.`);
+      if (!permitted.has(name)) errors.push(`New permanent table ${name} in db/schema.sql has no explicit user approval.`);
+    }
+  }
+  for (const name of extracted) {
+    if (!executed.includes(name)) errors.push(`Permission scanner reports table ${name} in db/schema.sql but executing the schema does not create it; remove the phantom declaration (comment or string literal).`);
+  }
+  return errors;
+}
+
 export async function auditRepositoryTablePermissions(root, register) {
-  return auditTablePermissions(await buildTableDeclarationInventory(root), register);
+  const errors = auditTablePermissions(await buildTableDeclarationInventory(root), register);
+  let schema;
+  try {
+    schema = await readFile(join(root, 'db/schema.sql'), 'utf8');
+  } catch {
+    return [...errors, 'Canonical schema db/schema.sql is missing.'];
+  }
+  return [...errors, ...await auditCanonicalSchema(schema, register)];
 }
 
 async function main() {

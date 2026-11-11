@@ -11,7 +11,7 @@ import { loadBrochureArtwork } from './crm-brochure-artwork.js';
 import { brochureStyleUpdate, loadBrochureFonts, maxBrochureStyleBytes, validateBrochureLogo, workspaceBrochureStyle } from './crm-brochure-style.js';
 import { modelConnection } from './model.js';
 import { peopleReleaseApproval, releaseQualificationClause } from './crm-release-policy.js';
-import { boundedBody, requireSameOrigin } from './security.js';
+import { boundedBody, integerLimit, requireSameOrigin } from './security.js';
 import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 
 const identifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
@@ -577,7 +577,7 @@ async function blockBrochure(env: Env, claim: Reservation, issues: z.infer<typeo
 async function processBrochure(env: Env, row: Reservation): Promise<Reservation> {
   const now = Math.floor(Date.now() / 1000);
   const claimed = await env.DB.prepare("UPDATE crm_brochure_reservations SET status='running',attempts=attempts+1,updated_at=? WHERE agency_id=? AND job_id=? AND (status IN ('queued','retry') OR (status='running' AND updated_at<?)) RETURNING *")
-    .bind(now, row.agency_id, row.job_id, now - Number(env.MAX_RUN_SECONDS || 900)).first<Reservation>();
+    .bind(now, row.agency_id, row.job_id, now - integerLimit(env.MAX_RUN_SECONDS, 900, 86400)).first<Reservation>();
   if (!claimed) return (await reservation(env, row.agency_id, row.job_id, true))!;
   const staged: Array<{ key: string }> = [];
   try {

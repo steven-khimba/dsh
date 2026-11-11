@@ -24,3 +24,5 @@ export function extractTableDeclarations(source: string, sourcePath?: string): T
 export function buildTableDeclarationInventory(root: string): Promise<TableDeclaration[]>;
 export function auditTablePermissions(declarations: TableDeclaration[], register: TablePermissionRegister): string[];
 export function auditRepositoryTablePermissions(root: string, register: TablePermissionRegister): Promise<string[]>;
+export function executedSchemaTables(sql: string): Promise<string[]>;
+export function auditCanonicalSchema(sql: string, register: TablePermissionRegister): Promise<string[]>;

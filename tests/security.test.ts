@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { seal, unseal, requireSameOrigin, boundedBody, safeFilename } from '../apps/gateway/src/security.js';
+import { seal, unseal, requireSameOrigin, boundedBody, integerLimit, safeFilename } from '../apps/gateway/src/security.js';
 import { consumeModelRequest, privateWorkspace } from '../apps/gateway/src/db.js';
 import { environment } from './helpers.js';
 describe('security boundaries', () => {
@@ -19,6 +19,11 @@ describe('security boundaries', () => {
     expect(() => requireSameOrigin(new Request('https://office.test', { headers: { origin:'https://office.test' } }), 'https://office.test')).not.toThrow();
   });
   it('enforces the actual body size even without content-length', async () => { await expect(boundedBody(new Response('123456'), 5)).rejects.toThrow(); });
+  it.each([Number.NaN, 0, -1, 1.5, Number.POSITIVE_INFINITY])('fails closed on invalid body limit %s', async maximum => { await expect(boundedBody(new Response('123'), maximum)).rejects.toThrow('Invalid deployment limit'); });
+  it('parses deployment limits with fallback and bounds', () => {
+    expect(integerLimit(undefined, 900, 86400)).toBe(900); expect(integerLimit('', 900, 86400)).toBe(900); expect(integerLimit('120', 900, 86400)).toBe(120);
+    expect(() => integerLimit('abc', 900, 86400)).toThrow('Invalid deployment limit'); expect(() => integerLimit('86401', 900, 86400)).toThrow('Invalid deployment limit'); expect(() => integerLimit('0', 900, 86400)).toThrow('Invalid deployment limit');
+  });
   it.each(['../file', '/absolute', 'x\\file', '..', 'x\nfile'])('rejects unsafe upload name %s', name => { expect(() => safeFilename(name)).toThrow(); });
   it('atomically caps model requests per organisation and keeps tenants independent', async () => {
     const { env } = await environment(); expect(await consumeModelRequest(env,'org-a')).toBe(true); expect(await consumeModelRequest(env,'org-a')).toBe(true); expect(await consumeModelRequest(env,'org-a')).toBe(false); expect(await consumeModelRequest(env,'org-b')).toBe(true);

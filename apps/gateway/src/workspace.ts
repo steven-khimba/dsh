@@ -202,7 +202,7 @@ export class Workspace extends Container<Env> {
     await this.ctx.storage.delete('initialising');
   }
   hasSession(sessionId: string): boolean { return this.store.session(sessionId) !== null; }
-  async status() { return { runtime: (await this.getState()).status, run: await this.ctx.storage.get('run') ?? null, artifacts: this.listArtifacts(), conversations: this.store.listSessions(), limits: { maxFileBytes: Number(this.env.MAX_FILE_BYTES), maxStorageBytes: Number(this.env.MAX_STORAGE_BYTES) } }; }
+  async status() { return { runtime: (await this.getState()).status, run: await this.ctx.storage.get('run') ?? null, artifacts: this.listArtifacts(), conversations: this.store.listSessions(), limits: { maxFileBytes: integerLimit(this.env.MAX_FILE_BYTES, 52428800, 52428800), maxStorageBytes: integerLimit(this.env.MAX_STORAGE_BYTES, 1073741824, 1073741824) } }; }
   async todayWork() {
     await this.record();
     return this.ctx.storage.sql.exec<{ id: string; title: string | null; updatedAt: number; presented: string | null }>(`
@@ -678,7 +678,7 @@ export class Workspace extends Container<Env> {
     if (path === '/anthropic/v1/messages' || path === '/anthropic/messages') return this.modelRequest(request, workspace, epoch);
     if (path === '/files' && request.method === 'GET') return Response.json(this.listArtifacts());
     if (path === '/files' && request.method === 'POST') {
-      const bytes = await boundedBody(request, Number(this.env.MAX_FILE_BYTES));
+      const bytes = await boundedBody(request, integerLimit(this.env.MAX_FILE_BYTES, 52428800, 52428800));
       return Response.json(await this.putArtifact(decodeURIComponent(request.headers.get('x-filename') ?? ''), bytes, request.headers.get('content-type') ?? 'application/octet-stream', request.headers.get('x-file-kind') === 'attachment' ? 'attachment' : 'generated',epoch));
     }
     if (path.startsWith('/files/') && request.method === 'GET') return this.artifact(path.slice(7));
@@ -691,7 +691,7 @@ export class Workspace extends Container<Env> {
         if (epoch !== await tx.get('epoch') || this.stopping) return { status: 403, error: 'Runtime is no longer active' };
         const current = await tx.get<{ sessionId: string; startedAt: number }>('run');
         if (current && current.sessionId !== sessionId) return { status: 409, error: 'Another task is running. Stop it or wait for it to finish.' };
-        if (current && now() - current.startedAt > Number(this.env.MAX_RUN_SECONDS)) return { status: 429, error: 'Task time limit reached' };
+        if (current && now() - current.startedAt > integerLimit(this.env.MAX_RUN_SECONDS, 900, 86400)) return { status: 429, error: 'Task time limit reached' };
         if (!current) await tx.put('run', { sessionId, startedAt: now() });
         return null;
       });

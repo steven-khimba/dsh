@@ -1,3 +1,4 @@
+import { ghostIcon } from './ghost-icons.js';
 import { moveVoiceRecording, readVoiceRecording, removeVoiceRecording, saveVoiceRecording, voiceStorageScope } from './estate-voice-storage.js';
 import { createDraftController } from './private-drafts.js';
 
@@ -69,8 +70,8 @@ export function estateVoicePanel({ draftOnly = false } = {}) {
     <div class="estate-voice__actions">
       <button type="button" class="secondary" data-voice-action="record">Record voice note</button>
       <label class="upload-label button secondary" data-voice-upload>Upload recording<input type="file" data-voice-file accept=".m4a,.mp4,.mp3,.wav,.webm"></label>
-      <button type="button" class="secondary" data-voice-action="pause" hidden>Pause</button>
-      <button type="button" class="secondary" data-voice-action="resume" hidden>Resume</button>
+      <button type="button" class="icon-button" aria-label="Pause recording" data-voice-action="pause" hidden>${ghostIcon('pause')}</button>
+      <button type="button" class="icon-button" aria-label="Resume recording" data-voice-action="resume" hidden>${ghostIcon('resume')}</button>
       <button type="button" data-voice-action="stop" hidden>Stop recording</button>
     </div>
     <p data-voice-timer hidden></p>

@@ -1,3 +1,4 @@
+import { setGhostIcon } from './ghost-icons.js';
 const DESCRIPTION_HEADINGS = new Set([
   'guide price', 'type of transaction', 'accommodation', 'description', 'location',
   'ground floor', 'first floor', 'second floor', 'upstairs (first floor)',
@@ -414,6 +415,7 @@ export function createListingEditor({ property, operation, current, canOpen, onO
     editButton(label, host, kind, part) {
       const trigger = button(label, () => showEditor(host, trigger, label, kind, part));
       trigger.classList.add('crm-listing-editor__trigger');
+      if (['copy', 'terms', 'areas'].includes(kind) && !label.startsWith('Add ')) setGhostIcon(trigger, 'edit', label);
       editButtons.push(trigger);
       return trigger;
     },

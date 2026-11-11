@@ -1,3 +1,4 @@
+import { setGhostIcon } from './ghost-icons.js';
 import { canManageCrmConnections, createCrmConnectionsView } from './crm-connections.js';
 import { renderCrmLedgerControls } from './crm-ledger-controls.js';
 import { renderCrmLedgerStatements } from './crm-ledger-statements.js';
@@ -104,6 +105,7 @@ export function createEstateCrmPanel({ fetchImpl = fetch, confirmImpl = message 
     element('p', '', 'Review bound proposals and current CRM records for this organisation.'));
   const refresh = element('button', 'secondary', 'Refresh');
   refresh.type = 'button';
+  setGhostIcon(refresh, 'refresh', 'Refresh staff review');
   heading.append(headingCopy, refresh);
   headingCopy.querySelector('h2').id = 'estate-crm-heading';
   const tabs = element('div', 'crm-panel__tabs');

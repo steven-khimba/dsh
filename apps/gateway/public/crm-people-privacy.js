@@ -1,3 +1,5 @@
+import { setGhostIcon } from './ghost-icons.js';
+
 const actions = {
   export: 'Export personal data',
   anonymise: 'Anonymise record',
@@ -85,6 +87,7 @@ export function mountPeoplePrivacy(target, { record, operation, current, onRedac
         } catch (error) { if (active()) status.textContent = error.message; }
         finally { refresh.disabled = false; }
       });
+      setGhostIcon(refresh, 'refresh', 'Check privacy-operation status');
       review.append(refresh);
     }
     if (operationName !== 'export' && ['pending_purge', 'completed'].includes(receipt.status)) {

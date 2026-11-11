@@ -4,6 +4,8 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 // @ts-expect-error The account UI is shipped as a browser-native JavaScript module.
 import { todayPage } from '../apps/gateway/public/today.js';
+// @ts-expect-error The account UI is shipped as a browser-native JavaScript module.
+import { ghostIcon, bindGhostIconTooltips } from '../apps/gateway/public/ghost-icons.js';
 
 const source = readFileSync(new URL('../apps/gateway/public/app.js', import.meta.url), 'utf8')
   .replace(/^import .*\n/gm, '');
@@ -61,7 +63,7 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
     setInterval: poll, setTimeout: vi.fn(), clearTimeout: vi.fn(),
     createEstateAgentsUI: () => estate,
     createTodayController: () => ({ reset: vi.fn(), bind: vi.fn(), refresh: vi.fn() }),
-    todayPage,
+    todayPage, ghostIcon, bindGhostIconTooltips,
     createEmailController: ({ launch, navigate }: { launch: (options: unknown, organisationId: string) => Promise<{ url: string }>; navigate: (url: string) => void }) => ({
       reset: vi.fn(),
       bind: vi.fn(async (_element: unknown, context: { organisationId: string }) => {
@@ -76,6 +78,7 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
     clearEstateVoiceLocal: vi.fn(async () => undefined),
     checkpointEstateVoiceDraft: vi.fn(async () => undefined),
     createCrmPropertiesUI: (options: Record<string, unknown>) => { crmPropertiesOptions = options; return crmProperties; },
+    bindBrochureStyleEditor: vi.fn(),
     createCrmPeopleUI: () => ({ reset: vi.fn(), bind: vi.fn(), page: () => '<h1>People</h1>' }),
   });
   return {

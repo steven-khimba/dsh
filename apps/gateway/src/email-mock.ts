@@ -1,3 +1,8 @@
+/**
+ * Sole owner of demo email: the fictional corpus below backs both the /mock
+ * routes (mounted by email.ts) and estateDemoMail for the workspace runtime
+ * (via runtime/email-demo-transport.mjs). No provider calls, no persistence.
+ */
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
@@ -74,6 +79,20 @@ const messages = examples.map(message => ({
   snippet: message.text.split('\n\n')[1] ?? '',
 }));
 const pageSize = 10;
+const demoUser = 'inbox@estate-demo.example.com';
+// The corpus is immutable: precompute response rows, parsed timestamps and
+// lowercase search text once instead of on every list/search request.
+const demoRows = messages.map(message => ({
+  row: {
+    inbox_id: demoUser, message_id: message.id, from: message.from,
+    to: [message.to], subject: message.subject, timestamp: message.date,
+    text: message.text, preview: message.snippet,
+    labels: ['received', ...(message.unread ? ['unread'] : [])],
+    size: new TextEncoder().encode(message.text).length, attachments: [] as never[],
+  },
+  at: Date.parse(message.date),
+  search: `${message.from}\n${message.subject}\n${message.text}`.toLocaleLowerCase('en'),
+}));
 
 /** AgentMail-compatible, fictional transport for the native dsh-email plugin.
  * Only the authenticated workspace runtime mounts this handler. It never calls
@@ -83,7 +102,7 @@ export function estateDemoMail(request: Request): Response {
   const reply = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
   if (request.method !== 'GET') return reply({ error: 'The estate agency demo is read-only. No email was sent or changed.' }, 405);
   const url = new URL(request.url);
-  const user = 'inbox@estate-demo.example.com';
+  const user = demoUser;
   const base = '/email-demo/v0/inboxes/';
   if (!url.pathname.startsWith(base)) return reply({ error: 'Demo mailbox not found.' }, 404);
   let path: string[];
@@ -91,13 +110,6 @@ export function estateDemoMail(request: Request): Response {
   catch { return reply({ error: 'Invalid demo mailbox path.' }, 400); }
   if (path[0] !== user) return reply({ error: 'Demo mailbox not found.' }, 404);
   if (path.length === 1) return reply({ inbox_id: user, display_name: 'Estate agency demo — fictional mail' });
-  const row = (message: typeof messages[number]) => ({
-    inbox_id: user, message_id: message.id, from: message.from,
-    to: [message.to], subject: message.subject, timestamp: message.date,
-    text: message.text, preview: message.snippet,
-    labels: ['received', ...(message.unread ? ['unread'] : [])],
-    size: new TextEncoder().encode(message.text).length, attachments: [],
-  });
   if (path[1] !== 'messages') return reply({ error: 'Demo mailbox operation not found.' }, 404);
   if (path.length === 2 || (path.length === 3 && path[2] === 'search')) {
     const cursor = url.searchParams.get('page_token');
@@ -108,16 +120,17 @@ export function estateDemoMail(request: Request): Response {
     if ([after, before].some(value => value !== null && !Number.isFinite(Date.parse(value)))) return reply({ error: 'Invalid demo date filter.' }, 400);
     const query = (url.searchParams.get('q') ?? '').toLocaleLowerCase('en');
     const labels = url.searchParams.getAll('labels');
-    const filtered = messages.map(row).filter(message => labels.every(label => message.labels.includes(label))
-      && (!after || Date.parse(message.timestamp) >= Date.parse(after))
-      && (!before || Date.parse(message.timestamp) <= Date.parse(before))
-      && (!query || `${message.from}\n${message.subject}\n${message.text}`.toLocaleLowerCase('en').includes(query)));
-    return reply({ inbox_id: user, messages: filtered.slice(offset, offset + count),
+    const afterAt = after ? Date.parse(after) : undefined, beforeAt = before ? Date.parse(before) : undefined;
+    const filtered = demoRows.filter(entry => labels.every(label => entry.row.labels.includes(label))
+      && (afterAt === undefined || entry.at >= afterAt)
+      && (beforeAt === undefined || entry.at <= beforeAt)
+      && (!query || entry.search.includes(query)));
+    return reply({ inbox_id: user, messages: filtered.slice(offset, offset + count).map(entry => entry.row),
       ...(offset + count < filtered.length ? { next_page_token: String(offset + count) } : {}) });
   }
   if (path.length === 3) {
-    const message = messages.find(message => message.id === path[2]);
-    return message ? reply(row(message)) : reply({ error: 'Demo email not found.' }, 404);
+    const entry = demoRows.find(candidate => candidate.row.message_id === path[2]);
+    return entry ? reply(entry.row) : reply({ error: 'Demo email not found.' }, 404);
   }
   return reply({ error: 'Demo mailbox operation not found.' }, 404);
 }

@@ -1,3 +1,5 @@
+/* Launcher shell only: opens the native dsh-email workbench in the workspace.
+   The inbox implementation is the bundled native client, not this file. */
 const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[character]);

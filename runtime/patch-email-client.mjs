@@ -47,6 +47,9 @@ export function transformEmailClient(source) {
  unread ? h('p', { className: 'office-email-filter-status', role: 'status' }, dt('只看未读', 'Unread only')) : null,
 `);
 
+  replace("list:h('div',null,\n h('form', { className: 'email-search'", "list:h('div',null,\n h(OfficeEmail.ListHeading, { folder, folders }),\n h('form', { className: 'email-search'");
+  between("    h('div', { className: 'email-envelope' },", "    h(MailContent,", "    h(OfficeEmail.Envelope, { detail, who, date }),\n");
+
   // Native rows retain their selection, read, star and batch actions.
   const rowStart = "rows.length ? rows.map(m=>h(W.Row,{key:String(m.uid)";
   const rowEnd = " : h(W.Empty,{icon:'mail',title:error && !result?";
@@ -65,7 +68,7 @@ export function transformEmailClient(source) {
 
   // Match the mailbox's single-pane tablet breakpoint while leaving other
   // workbench splits alone. The upstream bundle contains two UI factory copies.
-  result = result.replaceAll('ref.current.clientWidth > 760', "ref.current.clientWidth > (className === 'email-message-split' ? 900 : 760)");
+  result = result.replaceAll('ref.current.clientWidth > 760', "(className === 'email-message-split' ? getComputedStyle(ref.current.querySelector('.w-back')).display === 'none' : ref.current.clientWidth > 760)");
 
   new Script(result, { filename: 'dsh-email-office-client.js' });
   return marker + '\n' + result;

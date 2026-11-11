@@ -17,7 +17,7 @@ import { loginConfigured } from './oidc.js';
 import { email } from './email.js';
 import { connections } from './connections.js';
 import { membership, privateWorkspace, audit } from './db.js';
-import { boundedBody, hash, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
+import { boundedBody, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
 import { modelConfigured, modelConnection } from './model.js';
 import { officeLogo, officeLogoURL } from './office-logo.js';
 import { userTheme, themeWorkspace } from './theme.js';
@@ -199,7 +199,7 @@ app.post('/api/workspace/stop', async c => {
 app.post('/api/workspace/upload', async c => {
   const w = await privateWorkspace(c.env, c.get('principal'));
   const filename = safeFilename(decodeURIComponent(c.req.header('x-filename') ?? ''));
-  const bytes = await boundedBody(c.req.raw, Number(c.env.MAX_FILE_BYTES));
+  const bytes = await boundedBody(c.req.raw, integerLimit(c.env.MAX_FILE_BYTES, 52428800, 52428800));
   const stub = c.env.WORKSPACES.getByName(w.id); await stub.initialise(w.id);
   return c.json(await stub.putArtifact(filename, bytes, c.req.header('content-type') ?? 'application/octet-stream', 'source'));
 });
@@ -282,7 +282,7 @@ function workspaceOrigin(env: Env, id: string): string {
 
 const sharedAccountPaths = [
   '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath,
-  '/app.js', '/app.css', '/email.js', '/appearance.js', '/paper-tokens.css', '/paper.css', '/estate-agents.js', '/today.js', '/today.css',
+  '/app.js', '/app.css', '/ghost-icons.js', '/email.js', '/appearance.js', '/paper-tokens.css', '/paper.css', '/estate-agents.js', '/today.js', '/today.css',
   '/estate-draft-material.js', '/estate-form-drafts.js', '/estate-operation.js', '/estate-workflow.js', '/estate-workflow.css', '/estate-voice.js', '/estate-voice.css', '/estate-voice-storage.js', '/office-drafts.js', '/private-drafts.js',
   '/crm-panel.js',
   '/crm-connections.js',

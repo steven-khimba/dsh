@@ -47,6 +47,17 @@ semantic duplication inside an existing generic table. Reviewers must trace ever
 entity change to its owning service and inspect altered columns, APIs and payloads.
 Do not change an inventory or approval register merely to clear a failed build.
 
+Known enforcement blind spots, by design: the table-permission check executes
+`db/schema.sql` in SQLite and compares the tables it really creates with the
+scanner output, so the canonical schema cannot hide a declaration from the
+scanner. Everything else is pattern-matched source text: DDL assembled at
+runtime beyond the reviewed dynamic declarations, the one-off historical files
+in `db/operations/` (already applied; audited as text, not replayed), anything
+under `dist/` or `node_modules/`, and tables created by the external CRM
+service are invisible to the guards. Recorded approvals are prose: a reviewer
+must still verify that each quoted approval is a real user instruction for the
+exact table name and purpose.
+
 ## Legacy cutover
 
 The cutover imports exact legacy IDs into CRM without matching by address, retains

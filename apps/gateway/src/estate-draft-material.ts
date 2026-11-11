@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmPropertyGet } from './crm-property-store.js';
-import { boundedBody, now, safeFilename } from './security.js';
+import { boundedBody, integerLimit, now, safeFilename } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 const ttl = 30 * 86400;
@@ -61,7 +61,7 @@ export function registerEstateDraftMaterial(
     if (!mediaTypes.has(contentType) || (kind === 'photo' && !contentType.startsWith('image/'))) {
       throw new HTTPException(415, { message: 'Choose a JPEG or PNG photograph, PDF or Word document.' });
     }
-    const bytes = await boundedBody(c.req.raw, Math.min(Number(c.env.MAX_FILE_BYTES), 50 * 1024 * 1024));
+    const bytes = await boundedBody(c.req.raw, Math.min(integerLimit(c.env.MAX_FILE_BYTES, 52428800, 52428800), 50 * 1024 * 1024));
     if (!bytes.length) throw new HTTPException(400, { message: 'The file is empty.' });
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
     const lookup = () => c.env.DB.prepare(

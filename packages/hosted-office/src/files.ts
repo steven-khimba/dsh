@@ -4,7 +4,13 @@ import { resolve, dirname, relative, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { rpc, gateway } from './client.js';
 
-const maxBytes = () => Number(process.env.OFFICE_MAX_FILE_BYTES ?? 52428800);
+const maxBytes = () => {
+  const value = process.env.OFFICE_MAX_FILE_BYTES;
+  if (!value) return 52428800;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 52428800) throw new Error('Invalid OFFICE_MAX_FILE_BYTES deployment limit');
+  return parsed;
+};
 const workspaceRoot = () => process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace';
 const attachmentRoot = () => resolve(process.env.DSH_HOME ?? '/data/dsh', 'attachments');
 interface Artifact { id: string; filename: string; bytes: number; digest: string; kind: string; version: number; }

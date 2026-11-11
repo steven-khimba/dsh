@@ -44,13 +44,14 @@ export function safeFilename(name: string): string {
   if (!name || name.length > 180 || unsafe || name === '.' || name === '..') throw new HTTPException(400, { message: 'Invalid filename' });
   return name;
 }
-export function integerLimit(value: string, fallback: number, maximum: number): number {
+export function integerLimit(value: string | undefined, fallback: number, maximum: number): number {
   if (!value) return fallback;
   const n = Number(value);
   if (!Number.isSafeInteger(n) || n < 1 || n > maximum) throw new Error('Invalid deployment limit');
   return n;
 }
 export async function boundedBody(response: Response | Request, maximum: number): Promise<Uint8Array<ArrayBuffer>> {
+  if (!Number.isSafeInteger(maximum) || maximum < 1) throw new Error('Invalid deployment limit');
   if (Number(response.headers.get('content-length') ?? 0) > maximum) throw new HTTPException(413, { message: 'File or response is too large' });
   const reader = response.body?.getReader();
   if (!reader) return new Uint8Array();

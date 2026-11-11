@@ -123,6 +123,23 @@ describe('estate agency workspace',()=>{
     await expect((await app.fetch(accountRequest('/api/estate-agents/properties','GET',undefined,'bob'),env)).json()).resolves.toEqual({properties:[]});
   });
 
+  it('stops paging the CRM once 200 matching properties are collected',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now();
+    for(let index=0;index<250;index+=1)seedProperty(env,{id:`p${String(index).padStart(3,'0')}`,address:`${index} Paged Street`,created_at:ts+index,updated_at:ts+index});
+    const original=env.CRM!.fetch.bind(env.CRM);let listCalls=0;
+    env.CRM={fetch:async(request:Request)=>{
+      if(!new URL(request.url).pathname.endsWith('property.marketing.list'))return original(request);
+      listCalls+=1;const body=await request.clone().json() as any;
+      const all=[...propertyStore(env).values()].filter(row=>row.organisation_id==='org-a').sort((a,b)=>b.updated_at-a.updated_at||a.id.localeCompare(b.id));
+      const offset=Number(body.input.after??0),page=all.slice(offset,offset+100);
+      return Response.json({result:{properties:page,next:offset+100<all.length?String(offset+100):null}});
+    }} as unknown as Fetcher;
+    const listed=await app.fetch(accountRequest('/api/estate-agents/properties'),env);
+    expect(listed.status).toBe(200);
+    expect((await listed.json() as any).properties).toHaveLength(200);
+    expect(listCalls).toBe(2);
+  });
+
   it('combines category and listing filters and sends reclassified properties back for review',async()=>{
     const {env,db}=await environment();await enableDirect(db);
     const path='/api/estate-agents/properties';
@@ -258,6 +275,21 @@ describe('estate agency workspace',()=>{
     const facts={bedrooms:{value:3,status:'confirmed',sourceAssetId:'particulars-1',page:2,sourceText:'Three bedrooms'}};
     const confirmed=await app.fetch(accountRequest(`/api/estate-agents/properties/${property.id}/facts/confirm`,'POST',{revision:1,facts}),env);
     expect(confirmed.status).toBe(200);expect((await confirmed.json() as any).property).toMatchObject({facts,factsStatus:'confirmed',status:'facts_confirmed',revision:2});
+  });
+
+  it('preserves confirmed facts when a PATCH does not send facts',async()=>{
+    const {env,db}=await environment();await enableDirect(db);
+    const created=await app.fetch(accountRequest('/api/estate-agents/properties','POST',{address:'3 Main Street, Cork',marketingType:'sale'}),env);
+    const {property}=await created.json() as any;
+    const path=`/api/estate-agents/properties/${property.id}`;
+    const facts={bedrooms:{value:3,status:'confirmed',sourceAssetId:'particulars-1',page:2,sourceText:'Three bedrooms'}};
+    expect((await app.fetch(accountRequest(`${path}/facts/confirm`,'POST',{revision:1,facts}),env)).status).toBe(200);
+    const original=env.CRM!.fetch.bind(env.CRM);let sentChanges:Record<string,unknown>|undefined;
+    env.CRM={fetch:async(request:Request)=>{if(new URL(request.url).pathname.endsWith('property.marketing.update'))sentChanges=((await request.clone().json()) as any).input.changes;return original(request);}} as unknown as Fetcher;
+    const patched=await app.fetch(accountRequest(path,'PATCH',{revision:2}),env);
+    expect(patched.status).toBe(200);
+    expect(sentChanges).toBeDefined();expect(sentChanges).not.toHaveProperty('facts');
+    expect((await patched.json() as any).property).toMatchObject({facts,factsStatus:'confirmed',status:'facts_confirmed',revision:3});
   });
 
   it.each([{address:'9 Main Street, Cork'},{price:950000},{priceQualifier:'Guide price'},{bedrooms:3},{bathrooms:2}])('requires reconfirmation after editing %o',async change=>{

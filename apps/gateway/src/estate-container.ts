@@ -1,7 +1,7 @@
 import { Container } from '@cloudflare/containers';
 import { z } from 'zod';
 import type { Env } from './types.js';
-import { boundedBody, randomToken } from './security.js';
+import { boundedBody, integerLimit, randomToken } from './security.js';
 import { consumeModelRequest } from './db.js';
 import { modelConnection } from './model.js';
 import { estateVoiceBroker } from './estate-voice.js';
@@ -29,7 +29,7 @@ export class EstateContainer extends Container<Env> {
     const epoch = randomToken(); await this.ctx.storage.put('epoch', epoch);
     await this.setOutboundByHost('office.internal', 'estate', { jobId, epoch });
     await this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: { OFFICE_RUNTIME_MODE: 'estate', OFFICE_GATEWAY: 'http://office.internal' } } });
-    const response = await this.containerFetch('http://container/job', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(input as object), jobId }), signal: AbortSignal.timeout(Number(this.env.MAX_RUN_SECONDS || 900) * 1000) }, 8080);
+    const response = await this.containerFetch('http://container/job', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(input as object), jobId }), signal: AbortSignal.timeout(integerLimit(this.env.MAX_RUN_SECONDS, 900, 86400) * 1000) }, 8080);
     console.log(JSON.stringify({ event: 'estate_runtime_status', jobId, status: response.status }));
     if (!response.ok) {
       const detail = await response.json().catch(() => ({})) as { error?: string; retryable?: boolean };
@@ -47,7 +47,7 @@ export class EstateContainer extends Container<Env> {
     const epoch = randomToken(); await this.ctx.storage.put('epoch', epoch);
     await this.setOutboundByHost('office.internal', 'estate', { jobId, epoch });
     await this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: { OFFICE_RUNTIME_MODE: 'estate', OFFICE_GATEWAY: 'http://office.internal' } } });
-    const response = await this.containerFetch('http://container/job', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(input as object), jobId }), signal: AbortSignal.timeout(Number(this.env.MAX_RUN_SECONDS || 900) * 1000) }, 8080);
+    const response = await this.containerFetch('http://container/job', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(input as object), jobId }), signal: AbortSignal.timeout(integerLimit(this.env.MAX_RUN_SECONDS, 900, 86400) * 1000) }, 8080);
     console.log(JSON.stringify({ event: 'crm_estate_runtime_status', jobId, status: response.status }));
     if (!response.ok) {
       const detail = await response.json().catch(() => ({})) as { error?: string; retryable?: boolean };

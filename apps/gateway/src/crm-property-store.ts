@@ -96,8 +96,6 @@ export function crmPropertySuggest(env: Pick<Env, 'CRM'>, actor: CrmPropertyActo
   return operation<CrmPropertyRow>(env, actor, 'property.marketing.suggest', property, { idempotencyKey });
 }
 
-export const crmPropertyApplySuggestions = crmPropertySuggest;
-
 export function crmPropertyInvalidate(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
   input: { id: string; expectedRevision: number; reason: string; sourceAssetIds?: string[]; invalidateConfirmedFacts?: boolean } & MutationKey) {
   const { idempotencyKey, ...property } = input;

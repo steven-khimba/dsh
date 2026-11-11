@@ -21,8 +21,8 @@ import { estateReceipt, replayEstateReceipt, writeEstateReceipt } from './estate
 import { modelConfigured } from './model.js';
 import { registerEstateDraftMaterial } from './estate-draft-material.js';
 import { enrichVoiceSuggestions, registerEstateVoice, runEstateTranscription } from './estate-voice.js';
-import { estateWorkflow, estateWorkflowFilters, estateWorkflowMatches, estateWorkflowRows } from './estate-workflow.js';
-import { boundedBody, hash, now, safeFilename } from './security.js';
+import { estateWorkflow, estateWorkflowFilters, estateWorkflowMatches, estateWorkflowRows, type EstateWorkflowRow } from './estate-workflow.js';
+import { boundedBody, hash, integerLimit, now, safeFilename } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 type EstateEnv = Env;
@@ -91,7 +91,7 @@ const propertyInput = z.object({
   priceQualifier:z.string().trim().max(100).nullable().optional(), bedrooms:z.number().int().nonnegative().max(100).nullable().optional(),
   bathrooms:z.number().int().nonnegative().max(100).nullable().optional(), facts:factsValue.default({}),
 }).strict();
-const mutableProperty = propertyInput.partial().extend({ revision:z.number().int().positive(), status:z.literal('draft').optional() }).strict();
+const mutableProperty = propertyInput.partial().extend({ revision:z.number().int().positive(), status:z.literal('draft').optional(), facts:factsValue.optional() }).strict();
 function validateListingType(type:z.infer<typeof marketingType>,isAuction:boolean){
   if(isAuction&&type!=='sale')throw new HTTPException(400,{message:'Only properties for sale can be listed for auction.'});
 }
@@ -254,13 +254,18 @@ estateAgents.get('/properties', async c => {
   if (category && !estatePropertyCategory.safeParse(category).success) throw new HTTPException(400, { message: 'Invalid property category' });
   const workflowFilter = c.req.query('workflow');
   if (workflowFilter && !estateWorkflowFilters.has(workflowFilter)) throw new HTTPException(400, { message: 'Invalid workflow filter' });
-  const properties:PropertyRow[]=[];let after:string|undefined;
-  for(let page=0;page<20;page+=1){const result=await crmPropertyList(c.env,actor,{query:query||undefined,after,limit:100});properties.push(...result.properties);if(!result.next){after=undefined;break;}after=result.next;}
-  if(after)throw new HTTPException(503,{message:'The property collection is too large to load safely.'});
-  const matching=properties.filter(property=>(type==='auction'?property.is_auction===1:!type||property.marketing_type===type)
-    &&(!category||property.category===category)&&(!status||property.status===status));
-  const workflows=await estateWorkflowRows(c.env,org,matching);
-  const filtered=matching.filter(property=>estateWorkflowMatches(workflowFilter,workflows.get(property.id)!)).slice(0,200);
+  const filtered:PropertyRow[]=[],workflows=new Map<string,EstateWorkflowRow>();let after:string|undefined;
+  for(let page=0;page<20&&filtered.length<200;page+=1){
+    const result=await crmPropertyList(c.env,actor,{query:query||undefined,after,limit:100});
+    const matching=result.properties.filter(property=>(type==='auction'?property.is_auction===1:!type||property.marketing_type===type)
+      &&(!category||property.category===category)&&(!status||property.status===status));
+    const pageWorkflows=await estateWorkflowRows(c.env,org,matching);
+    for(const [id,row] of pageWorkflows)workflows.set(id,row);
+    for(const property of matching){if(filtered.length>=200)break;if(estateWorkflowMatches(workflowFilter,pageWorkflows.get(property.id)!))filtered.push(property);}
+    if(!result.next){after=undefined;break;}
+    after=result.next;
+  }
+  if(after&&filtered.length<200)throw new HTTPException(503,{message:'The property collection is too large to load safely.'});
   const ids=JSON.stringify(filtered.map(property=>property.id));
   const covers=filtered.length?await c.env.DB.prepare(`SELECT asset.id,asset.property_id FROM estate_assets asset WHERE asset.organisation_id=?
     AND property_id IN (SELECT value FROM json_each(?)) AND ${thumbnailSources}
@@ -367,7 +372,7 @@ async function upload(c:Context<AppBindings>,owner:'property'|'brand'){
   const kind=(c.req.header('x-asset-kind')??(owner==='brand'?'brand':'other')) as AssetKind;
   const valid:AssetKind[]=owner==='brand'?['brand','font','logo','guideline','example','other']:['photo','floor_plan','ber','particulars','other'];
   if(!valid.includes(kind))throw new HTTPException(400,{message:'Invalid asset kind'});
-  const bytes=await boundedBody(c.req.raw,Number(env.MAX_FILE_BYTES));
+  const bytes=await boundedBody(c.req.raw,integerLimit(env.MAX_FILE_BYTES,52428800,52428800));
   if(!bytes.length)throw new HTTPException(400,{message:'The file is empty'});
   const sha=await digest(bytes);
   const load=(id:string)=>env.DB.prepare('SELECT * FROM estate_assets WHERE id=? AND organisation_id=? AND deleted_at IS NULL AND delete_requested_at IS NULL').bind(id,org).first<AssetRow>();
@@ -958,7 +963,7 @@ export class EstateJob extends DurableObject<EstateEnv> {
       ||decoded.some(({file,bytes})=>!validGeneratedExport(file,bytes,segment))
       ||segment==='campaign'&&!campaignExportsMatchContent(contentFiles,expectedContent)
       ||segment==='brand'&&!brandExportsMatchSpecification(contentFiles,expectedContent))throw new Error('Permanent job failure: Generated output manifest is invalid.');
-    const staged:Array<{id:string;key:string;filename:string;kind:string;contentType:string;bytes:number;digest:string}>=[];try{for(const {file,bytes} of decoded){if(bytes.length>Number(this.env.MAX_FILE_BYTES))throw new Error('Permanent job failure: Generated file is too large.');const fileDigest=await digest(bytes),id=crypto.randomUUID(),key=`estate/${job.organisation_id}/${segment}/${job.target_id}/${job.id}/${id}-${fileDigest}-${encodeURIComponent(file.filename)}`;await this.env.FILES.put(key,bytes,{httpMetadata:{contentType:file.contentType}});staged.push({id,key,filename:file.filename,kind:file.kind,contentType:file.contentType,bytes:bytes.length,digest:fileDigest});}return staged;}catch(error){await this.cleanup(staged,job.organisation_id);throw error;}
+    const staged:Array<{id:string;key:string;filename:string;kind:string;contentType:string;bytes:number;digest:string}>=[];try{for(const {file,bytes} of decoded){if(bytes.length>integerLimit(this.env.MAX_FILE_BYTES,52428800,52428800))throw new Error('Permanent job failure: Generated file is too large.');const fileDigest=await digest(bytes),id=crypto.randomUUID(),key=`estate/${job.organisation_id}/${segment}/${job.target_id}/${job.id}/${id}-${fileDigest}-${encodeURIComponent(file.filename)}`;await this.env.FILES.put(key,bytes,{httpMetadata:{contentType:file.contentType}});staged.push({id,key,filename:file.filename,kind:file.kind,contentType:file.contentType,bytes:bytes.length,digest:fileDigest});}return staged;}catch(error){await this.cleanup(staged,job.organisation_id);throw error;}
   }
   private async cleanup(files:Array<{key:string;bytes?:number}>,organisationId?:string){
     await Promise.all(files.map(async file=>{try{await this.env.FILES.delete(file.key);}catch(error){if(organisationId&&file.bytes!==undefined){try{await this.env.DB.prepare('INSERT OR IGNORE INTO estate_storage_deletions(storage_key,organisation_id,bytes,created_at) VALUES(?,?,?,?)').bind(file.key,organisationId,file.bytes,now()).run();}catch(queueError){console.warn(JSON.stringify({event:'estate_storage_cleanup_queue_failed',organisationId,category:queueError instanceof Error?queueError.name:'Unknown'}));}}else console.warn(JSON.stringify({event:'estate_storage_cleanup_failed',category:error instanceof Error?error.name:'Unknown'}));}}));
@@ -996,7 +1001,7 @@ function base64ToBytes(value:string):Uint8Array{if(!/^[A-Za-z0-9+/]*={0,2}$/.tes
 
 /** Re-arm durable jobs after deploys or interrupted alarms. */
 export async function processEstateJobs(env:Env):Promise<void>{
-  const ts=now(),cutoff=ts-Math.max(120,Number(env.MAX_RUN_SECONDS||900)+60);
+  const ts=now(),cutoff=ts-Math.max(120,integerLimit(env.MAX_RUN_SECONDS,900,86400)+60);
   const pendingAssets=await env.DB.prepare('SELECT id,organisation_id,storage_key,delete_requested_at FROM estate_assets WHERE delete_requested_at IS NOT NULL AND deleted_at IS NULL ORDER BY delete_requested_at LIMIT 100').all<{id:string;organisation_id:string;storage_key:string;delete_requested_at:number}>();
   await Promise.all(pendingAssets.results.map(async asset=>{try{await env.FILES.delete(asset.storage_key);await env.DB.prepare('UPDATE estate_assets SET deleted_at=? WHERE id=? AND organisation_id=? AND delete_requested_at=? AND deleted_at IS NULL').bind(ts,asset.id,asset.organisation_id,asset.delete_requested_at).run();}catch{/* Retry on the next scheduled reconciliation. */}}));
   const orphaned=await env.DB.prepare('SELECT storage_key FROM estate_storage_deletions ORDER BY created_at LIMIT 100').all<{storage_key:string}>();

@@ -2,7 +2,7 @@ import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmPropertyGet, crmPropertyInvalidate } from './crm-property-store.js';
-import { boundedBody, now, safeFilename } from './security.js';
+import { boundedBody, integerLimit, now, safeFilename } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 export const voiceMaximumBytes = 50 * 1024 * 1024;
@@ -646,8 +646,7 @@ export async function estateVoiceBroker(request: Request, env: Env, jobId: strin
   if (!Number.isSafeInteger(length) || length <= 0 || length > voiceMaximumBytes || !request.body) {
     return Response.json({ error: 'The normalised recording exceeds the processing limit.' }, { status: 422 });
   }
-  const configuredMinutes = Number(env.ESTATE_VOICE_DAILY_MINUTES ?? 120);
-  const allowance = (Number.isSafeInteger(configuredMinutes) && configuredMinutes > 0 ? configuredMinutes : 120) * 60;
+  const allowance = integerLimit(env.ESTATE_VOICE_DAILY_MINUTES, 120, 86400) * 60;
   const day = Math.floor(Date.now() / 86400000), seconds = Math.ceil(duration);
   await env.DB.prepare(`INSERT OR IGNORE INTO estate_voice_quota(source_asset_id,organisation_id,utc_day,seconds)
     SELECT ?,?,?,? WHERE ?+(SELECT COALESCE(SUM(seconds),0) FROM estate_voice_quota WHERE organisation_id=? AND utc_day=?)<=?`)
