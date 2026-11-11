@@ -1,3 +1,5 @@
+import { setGhostIcon } from './ghost-icons.js';
+
 const bindings = new WeakMap();
 const assetPath = '/draft-material/assets';
 const maximumBytes = 50 * 1024 * 1024;
@@ -130,9 +132,11 @@ export function bindEstateDraftMaterial(root, { request, organisationId, getCont
         const actions = node('span');
         actions.className = 'estate-voice__actions';
         if (upload.type && upload.file.size && upload.file.size <= maximumBytes) {
-          actions.append(button('Retry upload', () => { void enqueue(() => uploadOne(upload)); }, busy || attaching));
+          const retry = button('Retry upload', () => { void enqueue(() => uploadOne(upload)); }, busy || attaching);
+          actions.append(setGhostIcon(retry, 'retry', `Retry ${upload.file.name} upload`));
         }
-        actions.append(button('Remove', () => { uploads.delete(upload.id); render(); }, busy || attaching));
+        const remove = button('Remove', () => { uploads.delete(upload.id); render(); }, busy || attaching);
+        actions.append(setGhostIcon(remove, 'remove', `Remove ${upload.file.name}`));
         item.append(actions);
       }
       items.push(item);

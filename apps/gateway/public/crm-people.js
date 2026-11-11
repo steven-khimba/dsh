@@ -1,3 +1,4 @@
+import { setGhostIcon } from './ghost-icons.js';
 import { createRelationshipEditor } from './crm-relationships.js';
 import { mountPeoplePrivacy } from './crm-people-privacy.js';
 import { createPeopleMergeEditor } from './crm-people-merge.js';
@@ -86,6 +87,7 @@ function repeater(parent, entries, singular, max, render) {
       add.disabled = false;
       (neighbour?.querySelector('input,select,textarea') ?? add).focus();
     }, 'text-button');
+    setGhostIcon(remove, 'remove', `Remove ${singular}`);
     row.append(remove);
     rows.append(row);
     add.disabled = readers.size >= max;
@@ -245,6 +247,7 @@ function partyPicker(parent, { initialIds = [], initialParties = [], search, exc
     placeholder: peopleOnly ? 'Search by name, email or telephone' : 'Search for a person, organisation or group',
   });
   const searchButton = button('Search', () => void runSearch());
+  setGhostIcon(searchButton, 'search', peopleOnly ? 'Search people' : 'Search parties');
   const results = element('div', 'crm-people__party-results');
   results.setAttribute('aria-live', 'polite');
   searchForm.append(searchButton, results);
@@ -255,10 +258,13 @@ function partyPicker(parent, { initialIds = [], initialParties = [], search, exc
       const item = element('li');
       const description = element('span');
       description.append(element('strong', '', partyName(party) || party.id), element('small', '', partyType(party)));
-      item.append(description, button('Remove', () => {
+      const remove = button('Remove', () => {
         selected.delete(party.id);
         renderSelected();
-      }, 'text-button'));
+        label.control.focus();
+      }, 'text-button');
+      setGhostIcon(remove, 'remove', `Remove ${partyName(party) || party.id}`);
+      item.append(description, remove);
       selectedList.append(item);
     }
   }
@@ -464,7 +470,10 @@ export function createCrmPeopleUI({ getOrganisationId, getCrmScope, canAccessPeo
     input.autocomplete = 'off';
     input.placeholder = kind === 'party_group' ? 'Group name' : 'Name, email, telephone or address';
     input.value = queries[kind];
-    controls.append(input, element('button', 'secondary', 'Search'));
+    const searchButton = element('button', 'secondary', 'Search');
+    searchButton.type = 'submit';
+    setGhostIcon(searchButton, 'search', `Search ${type.plural}`);
+    controls.append(input, searchButton);
     search.append(searchLabel, controls);
     const archived = kind === 'person' && showArchivedPeople;
     if (kind === 'person') {

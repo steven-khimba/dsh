@@ -1,3 +1,5 @@
+import { setGhostIcon } from './ghost-icons.js';
+
 const ROLES = {
   owner: 'Owner', landlord: 'Landlord', occupier: 'Occupier', tenant: 'Tenant', seller: 'Seller',
   purchaser: 'Purchaser', applicant: 'Applicant', guarantor: 'Guarantor', representative: 'Representative',
@@ -148,6 +150,7 @@ export function createRelationshipEditor({ operation, current = () => true, onSt
         identity.append(element('span', 'crm-relationship__meta', details.join(' · ')));
         const actions = element('div', 'crm-relationship__row-actions');
         const edit = element('button', 'text-button', 'Edit'); edit.type = 'button';
+        setGhostIcon(edit, 'edit', `Edit relationship with ${counterpart.name || 'untitled record'}`);
         const end = element('button', 'text-button', 'End'); end.type = 'button';
         edit.addEventListener('click', () => {
           const form = relationshipForm(relationship, async (data, key) => {

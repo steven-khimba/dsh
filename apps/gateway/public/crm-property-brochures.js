@@ -1,3 +1,5 @@
+import { setGhostIcon } from './ghost-icons.js';
+
 function element(tag, className, text) { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; }
 function humanise(value) { return String(value ?? '').replaceAll('_', ' ').replace(/\b\w/gu, character => character.toUpperCase()); }
 function dateTime(value) { const date = new Date(value); return Number.isFinite(date.valueOf()) ? new Intl.DateTimeFormat('en-IE', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Dublin' }).format(date) : String(value ?? ''); }
@@ -67,7 +69,7 @@ export function createPropertyBrochureWorkflow({ operation, createBrochure, getE
   function brochureCard(brochure, primary = false) {
     const card = element('article', 'crm-brochure'); const heading = element('div', 'crm-brochure__heading');
     const copy = element('div'); copy.append(element('h4', '', `Brochure · ${humanise(brochure.status)}`), element('small', '', `Brochure revision ${brochure.revision} · property ${brochure.propertyRevision} · instruction ${brochure.instructionRevision}`)); heading.append(copy);
-    if (['queued', 'rendering'].includes(brochure.status)) { const refresh = element('button', 'secondary', 'Check status'); refresh.type = 'button'; refresh.addEventListener('click', async () => { const expected = generation; refresh.disabled = true; try { const fresh = await operation('brochure.get', { id: brochure.id }, scope.organisationId); if (active(expected)) { brochures = brochures.map(item => item.id === fresh.id ? fresh : item); render(); } } catch (error) { if (active(expected)) setStatus(error.message, true); } }); heading.append(refresh); }
+    if (['queued', 'rendering'].includes(brochure.status)) { const refresh = element('button', 'secondary', 'Check status'); refresh.type = 'button'; setGhostIcon(refresh, 'refresh', 'Check brochure status'); refresh.addEventListener('click', async () => { const expected = generation; refresh.disabled = true; try { const fresh = await operation('brochure.get', { id: brochure.id }, scope.organisationId); if (active(expected)) { brochures = brochures.map(item => item.id === fresh.id ? fresh : item); render(); } } catch (error) { if (active(expected)) setStatus(error.message, true); } }); heading.append(refresh); }
     card.append(heading, element('p', 'crm-brochure__brand', brandSummary(brochure.brand))); const issues = issueList(brochure.issues); if (issues) card.append(issues);
     if (brochure.error) card.append(element('p', 'crm-panel__warning', brochure.error));
     const artifacts = availableBrochureArtifacts(brochure);
@@ -373,6 +375,7 @@ export function bindBrochureStyleEditor(panel, request, current) {
       logoPreview.alt = 'Current brochure logo';
       const remove = element('button', 'secondary', 'Remove logo');
       remove.type = 'button';
+      setGhostIcon(remove, 'remove', 'Remove brochure logo');
       let currentLogo = saved.style.logo;
       function updateLogo() {
         remove.hidden = logoPreview.hidden = !currentLogo;
@@ -386,14 +389,16 @@ export function bindBrochureStyleEditor(panel, request, current) {
         updateLogo();
       });
       const save = element('button', '', 'Save brochure style');
+      const logoRow = element('div', 'crm-brochure-style__logo');
+      logoRow.append(logoPreview, remove);
       const actions = element('div', 'crm-brochure-style__actions');
-      actions.append(save, remove);
+      actions.append(save);
       for (const [label, input] of [['Brand name', name], ['Brand colour', colour], ['Price panel colour', priceColour], ['Text colour', textColour], ['Replace logo', logo]]) {
         const field = element('label', '', label);
         field.append(input);
         fields.append(field);
       }
-      fields.append(logoPreview, actions);
+      fields.append(logoRow, actions);
       form.append(fields, feedback);
       content.replaceChildren(element('p', '', 'This style applies to every property brochure preview in this workspace.'), form);
       form.addEventListener('submit', async event => {

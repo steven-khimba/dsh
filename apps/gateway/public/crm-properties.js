@@ -1,3 +1,4 @@
+import { ghostIcon, setGhostIcon } from './ghost-icons.js';
 import { bindBrochureStyleEditor, createPropertyBrochureWorkflow } from './crm-property-brochures.js';
 import { mountCrmDemoCatalogue } from './crm-demo-catalogue.js';
 import { createListingEditor, listingPartLines, saleMethods, splitListingCopy } from './crm-property-editor.js';
@@ -305,7 +306,7 @@ export function createCrmPropertiesUI({
     const brochureStyle = getRole() === 'owner'
       ? '<details id="crm-workspace-brochure-style" class="panel crm-brochure-style"><summary>Brochure style</summary></details>' : '';
     const demoImport = canImportDemoCatalogue() ? '<div id="crm-demo-catalogue"></div>' : '';
-    return `<header class="page-heading crm-properties__heading"><div><h1>Properties</h1></div>${actions}</header><form id="crm-property-search" class="crm-properties__search" role="search"><label for="crm-property-query">Search properties</label><div><input id="crm-property-query" type="search" maxlength="200" autocomplete="off" placeholder="Find an address, town or reference…"><button class="secondary">Search</button></div></form>${brochureStyle}${demoImport}<p id="crm-property-status" class="crm-properties__status" role="status" aria-live="polite"></p><section id="crm-property-content" aria-live="polite"></section>`;
+    return `<header class="page-heading crm-properties__heading"><div><h1>Properties</h1></div>${actions}</header><form id="crm-property-search" class="crm-properties__search" role="search"><label for="crm-property-query">Search properties</label><div><input id="crm-property-query" type="search" maxlength="200" autocomplete="off" placeholder="Find an address, town or reference…"><button type="submit" class="icon-button" aria-label="Search properties">${ghostIcon('search')}</button></div></form>${brochureStyle}${demoImport}<p id="crm-property-status" class="crm-properties__status" role="status" aria-live="polite"></p><section id="crm-property-content" aria-live="polite"></section>`;
   }
   function current(version, organisationId, root) {
     return version === state.request && organisationId === getOrganisationId() && root === state.root && root.isConnected
@@ -791,7 +792,7 @@ export function createCrmPropertiesUI({
     }
     const list = element('div', 'crm-property-list');
     collection.properties.forEach(property => list.append(renderCrmCard(property)));
-    const navigation = element('div', 'crm-properties__pagination'); if (state.cursors.length) { const previous = element('button', 'secondary', 'Previous page'); previous.type = 'button'; previous.addEventListener('click', () => { state.after = state.cursors.pop(); void loadList(); }); navigation.append(previous); } if (collection.next) { const next = element('button', 'secondary', 'Next page'); next.type = 'button'; next.addEventListener('click', () => { state.cursors.push(state.after); state.after = collection.next; void loadList(); }); navigation.append(next); }
+    const navigation = element('div', 'crm-properties__pagination'); if (state.cursors.length) { const previous = element('button', 'secondary', 'Previous page'); previous.type = 'button'; setGhostIcon(previous, 'previous', 'Previous page'); previous.addEventListener('click', () => { state.after = state.cursors.pop(); void loadList(); }); navigation.append(previous); } if (collection.next) { const next = element('button', 'secondary', 'Next page'); next.type = 'button'; setGhostIcon(next, 'next', 'Next page'); next.addEventListener('click', () => { state.cursors.push(state.after); state.after = collection.next; void loadList(); }); navigation.append(next); }
     content.replaceChildren(list, navigation);
     status(`${collection.properties.length} propert${collection.properties.length === 1 ? 'y' : 'ies'} shown.`);
   }

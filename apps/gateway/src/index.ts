@@ -282,7 +282,7 @@ function workspaceOrigin(env: Env, id: string): string {
 
 const sharedAccountPaths = [
   '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath,
-  '/app.js', '/app.css', '/email.js', '/appearance.js', '/paper-tokens.css', '/paper.css', '/estate-agents.js', '/today.js', '/today.css',
+  '/app.js', '/app.css', '/ghost-icons.js', '/email.js', '/appearance.js', '/paper-tokens.css', '/paper.css', '/estate-agents.js', '/today.js', '/today.css',
   '/estate-draft-material.js', '/estate-form-drafts.js', '/estate-operation.js', '/estate-workflow.js', '/estate-workflow.css', '/estate-voice.js', '/estate-voice.css', '/estate-voice-storage.js', '/office-drafts.js', '/private-drafts.js',
   '/crm-panel.js',
   '/crm-connections.js',
