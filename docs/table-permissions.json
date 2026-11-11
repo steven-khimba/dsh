@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "baselineCommit": "871e6f72f44104eae01b097128064be456663f2e",
+  "scope": "Production SQL declarations in db, apps, packages, runtime and scripts.",
+  "limitations": [
+    "The scanner recognises literal CREATE TABLE statements and common JavaScript or Python interpolated targets; reviewers must inspect arbitrary SQL builders and ORM schema changes.",
+    "The register cannot authenticate prose by itself; reviewers must verify that userApproval quotes an actual explicit user instruction for the exact table name and purpose."
+  ],
+  "baselineTables": [
+    "audit_events", "connections", "crm_brochure_files", "crm_brochure_reservations",
+    "crm_brochure_source_assets", "crm_brochure_styles", "estate_assets",
+    "estate_assets_voice_new", "estate_brand_versions", "estate_campaign_approvals",
+    "estate_campaign_files", "estate_campaigns", "estate_draft_material", "estate_history",
+    "estate_jobs", "estate_jobs_voice_new", "estate_operation_receipts", "estate_properties",
+    "estate_property_messages", "estate_settings", "estate_storage_deletions", "estate_transcripts",
+    "estate_voice_chunks", "estate_voice_drafts", "estate_voice_migration_brand_jobs",
+    "estate_voice_migration_message_jobs", "estate_voice_notes", "estate_voice_quota",
+    "google_login_transfers", "invitations", "login_identities", "login_identities_google_only",
+    "memberships", "model_usage", "oauth_states", "office_artifacts", "office_drafts",
+    "office_events", "office_metadata_quota", "office_prompt_receipts", "office_records",
+    "office_sessions", "office_tombstones", "office_units", "organisation_logos",
+    "organisations", "sessions", "user_preferences", "users", "workspace_sessions",
+    "workspace_tickets", "workspaces"
+  ],
+  "baselineDynamicDeclarations": [],
+  "approvals": []
+}

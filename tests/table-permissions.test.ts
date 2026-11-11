@@ -1,0 +1,73 @@
+import { readFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { beforeAll, describe, expect, it } from 'vitest';
+import {
+  auditRepositoryTablePermissions,
+  auditTablePermissions,
+  extractTableDeclarations,
+  type TablePermissionRegister,
+} from '../scripts/table-permissions.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+let register: TablePermissionRegister;
+
+describe('explicit table permissions', () => {
+  beforeAll(async () => {
+    register = JSON.parse(await readFile(resolve(root, 'docs/table-permissions.json'), 'utf8')) as TablePermissionRegister;
+  });
+
+  it('matches the pre-rule repository baseline', async () => {
+    await expect(auditRepositoryTablePermissions(root, register)).resolves.toEqual([]);
+  });
+
+  it('rejects permanent, temporary, helper and Python-created tables without approval', () => {
+    const declarations = [
+      ...extractTableDeclarations('CREATE TABLE customer_notes (id TEXT);', 'db/add-notes.sql'),
+      ...extractTableDeclarations('CREATE TEMP TABLE migration_helper AS SELECT 1;', 'db/migrate.sql'),
+      ...extractTableDeclarations('sql.execute("CREATE TEMPORARY TABLE staging_rows (id TEXT)")', 'runtime/import.py'),
+    ];
+    expect(auditTablePermissions(declarations, register)).toEqual([
+      'New permanent table customer_notes in db/add-notes.sql has no explicit user approval.',
+      'New temporary table migration_helper in db/migrate.sql has no explicit user approval.',
+      'New temporary table staging_rows in runtime/import.py has no explicit user approval.',
+    ]);
+  });
+
+  it('does not allow a new name to be disguised as part of the pre-rule baseline', () => {
+    const changed = structuredClone(register);
+    changed.baselineTables.push('quietly_added');
+    expect(auditTablePermissions([], changed)).toContain(
+      'The verified pre-rule table baseline changed. New tables belong in explicit approvals, not the baseline.',
+    );
+  });
+
+  it('cannot be bypassed by adding an ownership classification', () => {
+    const classifiedElsewhere = { tables: { secret_property_copy: { role: 'service' } } };
+    expect(classifiedElsewhere.tables.secret_property_copy.role).toBe('service');
+    const declaration = extractTableDeclarations('CREATE TABLE secret_property_copy (id TEXT);', 'db/schema.sql');
+    expect(auditTablePermissions(declaration, register)).toContain(
+      'New permanent table secret_property_copy in db/schema.sql has no explicit user approval.',
+    );
+  });
+
+  it('accepts a literal table only when its exact name has a complete recorded user approval', () => {
+    const approved: TablePermissionRegister = structuredClone(register);
+    approved.approvals.push({
+      name: 'approved_audit_receipts',
+      purpose: 'Retain immutable audit receipts for seven years.',
+      approvedAt: '2026-11-11',
+      userApproval: 'I explicitly approve the approved_audit_receipts table for audit receipts.',
+    });
+    const declaration = extractTableDeclarations('CREATE TABLE approved_audit_receipts (id TEXT);', 'db/approved.sql');
+    expect(auditTablePermissions(declaration, approved)).toEqual([]);
+  });
+
+  it('rejects computed table targets unless the exact declaration already existed in the baseline', () => {
+    const target = '${' + 'tableName}';
+    const declaration = extractTableDeclarations(`db.exec(\`CREATE TABLE ${target} (id TEXT)\`);`, 'apps/new-store.ts');
+    expect(auditTablePermissions(declaration, register)).toEqual([
+      `New dynamic table declaration apps/new-store.ts|permanent|${target} is not permitted (found 1, baseline 0); use an explicitly approved literal table name.`,
+    ]);
+  });
+});

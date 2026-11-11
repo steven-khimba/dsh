@@ -12,6 +12,11 @@ owner. Extend the owner's API. Describe the owner and identifier in the change,
 including agency scope and any snapshot revision or child-record relationship.
 Changing the navigation does not establish shared data ownership.
 
+Any new table additionally requires explicit user approval under
+[`TABLE-APPROVALS.md`](TABLE-APPROVALS.md). Classifying it in the ownership inventory
+does not grant that approval. This applies to temporary migration helpers and to
+the CRM repository as well as the plugin.
+
 ## Existing exception
 
 The CRM integration and DSH `estate_properties` currently hold independent records.
