@@ -152,7 +152,26 @@ describe('default account entry', () => {
     expect(location.replace).not.toHaveBeenCalled();
     expect(element('#main').innerHTML).toContain('<h1>Today</h1>');
     expect(element('#main').innerHTML).toContain('href="#properties/new"');
-    expect(element('#primary-nav').innerHTML).toContain('href="#chats"');
+    expect(element('#primary-nav').innerHTML).not.toContain('href="#chats"');
+  });
+
+  it('redirects legacy Chats links to Today for guided agencies', async () => {
+    const { fetch, location, element } = await accountPage('/account#chats', {
+      estateAgents: { enabled: true }, agencyExperience: true,
+    });
+    expect(location.hash).toBe('#today');
+    expect(element('#main').innerHTML).toContain('<h1>Today</h1>');
+    expect(element('#primary-nav').innerHTML).not.toContain('href="#chats"');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
+  });
+
+  it('redirects legacy Chats links to Work for other accounts', async () => {
+    const { fetch, location, element } = await accountPage('/account#chats');
+    expect(location.hash).toBe('#work');
+    expect(element('#main').innerHTML).toContain('What would you like to get done?');
+    expect(element('#main').innerHTML).not.toContain('<h1>Chats</h1>');
+    expect(element('#primary-nav').innerHTML).not.toContain('href="#chats"');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace', '/connections']);
   });
 
   it('keeps one Properties destination for CRM-enabled guided agencies', async () => {

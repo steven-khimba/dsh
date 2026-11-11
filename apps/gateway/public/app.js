@@ -50,8 +50,9 @@ const route = (profile = me) => {
   const requested = requestedRoute(profile);
   if (!requested && profile?.crmScope && homeRoute(profile) === 'properties') return 'catalogue';
   if (requested === 'connections') return 'settings';
+  if (requested === 'chats') return profile?.agencyExperience ? 'today' : 'work';
   if (!profile?.agencyExperience && requested === 'today') return profile?.crmScope ? 'catalogue' : homeRoute(profile);
-  return profile?.agencyExperience && requested === 'work' ? 'chats' : requested ?? homeRoute(profile);
+  return profile?.agencyExperience && requested === 'work' ? 'today' : requested ?? homeRoute(profile);
 };
 const isEstateRoute = page => ['properties', 'legacy-properties', 'agency-brand'].includes(page);
 const shouldOpenWorkspace = (profile, url) => !profile.agencyExperience && !inOfficePanel && profile.organisationId && profile.modelConfigured
@@ -184,7 +185,6 @@ const navIcons = {
   today: 'M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1z M8 3v4m8-4v4 M4 10h16',
   work: 'M4 6h16v14H4z M9 6V3h6v3 M4 11h16',
   properties: 'm3 11 9-7 9 7 M5 10v10h14V10 M10 20v-6h4v6',
-  chats: 'M3 4h18v13H9l-5 4v-4H3z M7 9h10m-10 4h7',
   people: 'M15.5 10a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0z M4.5 21a7.5 7.5 0 0 1 15 0 M17.5 5.5a2.5 2.5 0 0 1 0 5',
   scheduled: 'M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4m8-4v4 M4 9h16 M8 13h3m-3 3.5h7',
   settings: 'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z',
@@ -240,13 +240,13 @@ function renderNav(page) {
     return;
   }
   const sections = me.agencyExperience
-    ? [['today', 'Today'], ['properties', 'Properties'], ['chats', 'Chats']]
+    ? [['today', 'Today'], ['properties', 'Properties']]
     : me.crmScope ? [['properties', 'Properties']]
     : me.estateAgents?.enabled ? [['properties', 'Properties']]
     : [['work', 'Work'], ['properties', 'Properties']];
   if (canAccessPeople()) sections.push(['people', 'People']);
   sections.push(['scheduled', 'Scheduled tasks'], ['settings', 'Settings']);
-  const primaryIds = new Set(me.agencyExperience ? ['today', 'properties', 'chats'] : sections.slice(0, 3).map(([id]) => id));
+  const primaryIds = new Set(me.agencyExperience ? ['today', 'properties'] : sections.slice(0, 3).map(([id]) => id));
   const navLink = ([id, label], overflow = false) => {
     const current = page === id || (page === 'catalogue' && id === 'properties') || (page === 'agency-brand' && id === (me.agencyExperience ? 'settings' : 'properties'))
       || (page === 'legacy-properties' && id === 'properties');
@@ -329,14 +329,6 @@ function workPage() {
     ${me.modelConfigured ? '' : '<p class="configuration-note">Your deployment administrator needs to configure the model connection before tasks can start.</p>'}<section class="starter-grid" aria-label="Popular tasks">${starters.map(([title,prompt]) => `<button class="starter" data-starter="${esc(prompt)}" ${me.modelConfigured ? '' : 'disabled'}><span>${title}</span><small>Open as a draft</small></button>`).join('')}</section>
     <div class="dashboard-grid"><section class="panel"><div class="panel-heading"><div><h2>Recent work</h2><p>Continue where you left off.</p></div></div>${conversations.length ? `<ul class="compact-list">${conversations.map(s => `<li><button class="resume-item" data-session-id="${esc(s.header.id)}" ${me.modelConfigured ? '' : 'disabled'}><span><strong>${esc(s.title ?? 'Untitled task')}</strong><small>${date(s.header.createdAt)}</small></span><span aria-hidden="true">Resume →</span></button></li>`).join('')}</ul>` : '<div class="empty"><strong>No tasks yet.</strong>Choose an option above to begin.</div>'}</section><section class="panel"><div class="panel-heading"><div><h2>Recent files</h2><p>Finished work ready to use.</p></div></div>${deliverables.length ? `<ul class="compact-list">${deliverables.map(file => fileRow(file,false)).join('')}</ul>` : '<div class="empty"><strong>No finished files yet.</strong>Your generated documents will appear here.</div>'}</section></div>`;
 }
-function chatsPage() {
-  const conversations = [...(workspace?.conversations ?? [])].sort((a,b) => new Date(b.header.createdAt).getTime() - new Date(a.header.createdAt).getTime());
-  return `<header class="page-heading"><div><h1>Chats</h1><p>Private to you</p></div><button type="button" data-open-workspace ${me.modelConfigured ? '' : 'disabled'}>New chat</button></header>
-    ${me.modelConfigured ? '' : '<p class="configuration-note">Your administrator needs to set up the model connection before you can open a chat.</p>'}
-    <section class="panel"><h2>Saved chats</h2>${conversations.length
-      ? `<ul class="compact-list">${conversations.map(session => `<li><button type="button" class="resume-item" data-session-id="${esc(session.header.id)}" ${me.modelConfigured ? '' : 'disabled'}><span><strong>${esc(session.title ?? 'Untitled chat')}</strong><small>${date(session.header.createdAt)}</small></span><span aria-hidden="true">Open chat →</span></button></li>`).join('')}</ul>`
-      : '<div class="empty"><strong>No chats yet.</strong>Start a chat to work on a document, spreadsheet or question.</div>'}</section>`;
-}
 function fileRow(file, allowDelete = true) { return `<li class="asset-row"><span class="file-icon" aria-hidden="true">${fileIcon(file.filename)}</span><span class="asset-copy"><strong>${esc(file.filename)}</strong><small>${size(file.bytes)} · ${date(file.created_at * 1000)}</small></span><span class="row-actions"><a href="/api/files/${encodeURIComponent(file.id)}" download>Download</a>${allowDelete ? `<button class="text-button danger-link" data-delete-file="${esc(file.id)}" data-filename="${esc(file.filename)}">Delete</button>` : ''}</span></li>`; }
 function filesPage() { const files = workspace?.artifacts ?? []; const deliverables = files.filter(generatedFile); const supporting = files.filter(f => !generatedFile(f)); const list = items => items.length ? `<ul class="asset-list">${items.map(file => fileRow(file)).join('')}</ul>` : '<div class="empty"><strong>Nothing here yet.</strong></div>'; return `<header class="page-heading"><div><p class="eyebrow">FILES</p><h1>Your files</h1><p>Finished work and uploaded sources, kept in your private workspace.</p></div><label class="upload-label button secondary">Upload file<input type="file" id="upload"></label></header><section class="panel"><div class="panel-heading"><div><h2>Finished work</h2><p>Documents, spreadsheets, presentations and PDFs.</p></div></div>${list(deliverables)}</section><details class="panel supporting" ${supporting.length ? '' : 'hidden'}><summary>Source and supporting files <span>${supporting.length}</span></summary>${list(supporting)}</details>`; }
 function scheduledPage() {
@@ -356,6 +348,11 @@ function settingsPage() { const org = currentOrg(); const histories = workspace?
 
 function render() {
   if (location.hash === '#connections') history.replaceState(null, '', '#settings');
+  if (location.hash === '#chats' || (me?.agencyExperience && location.hash === '#work')) {
+    const url = new URL(location.href);
+    url.hash = me?.agencyExperience ? 'today' : 'work';
+    history.replaceState(null, '', url);
+  }
   if (me?.crmScope && ['#catalogue', '#legacy-properties'].includes(location.hash)) history.replaceState(null, '', '#properties');
   const org = currentOrg();
   const page = route();
@@ -390,7 +387,7 @@ function render() {
     return;
   }
   main.innerHTML = org
-    ? ({today:()=>todayPage(org, me.modelConfigured, inOfficePanel),chats:chatsPage,work:workPage,files:filesPage,scheduled:scheduledPage,settings:settingsPage,properties:estate.page,catalogue:crmProperties.page,people:crmPeople.page,'legacy-properties':estate.page,'agency-brand':estate.page})[page]()
+    ? ({today:()=>todayPage(org, me.modelConfigured, inOfficePanel),work:workPage,files:filesPage,scheduled:scheduledPage,settings:settingsPage,properties:estate.page,catalogue:crmProperties.page,people:crmPeople.page,'legacy-properties':estate.page,'agency-brand':estate.page})[page]()
     : `<div class="intro"><p class="eyebrow">YOUR ACCOUNT</p><h1>Choose a workspace</h1><p>Select the organisation you want to work in.</p>${organisationSelector()}</div>`;
   renderedRoute = org ? page : undefined;
   main.setAttribute('aria-busy', 'false');
@@ -573,7 +570,7 @@ async function loadMembers() {
 async function refreshWorkPage() {
   const section = route();
   if (refreshingWorkspace || loadingAccount || activeActions || switchingOrganisation || document.visibilityState !== 'visible'
-    || !['work', 'chats'].includes(section) || renderedRoute !== section || !me?.authenticated || !me.organisationId || dialog.open) return;
+    || section !== 'work' || renderedRoute !== section || !me?.authenticated || !me.organisationId || dialog.open) return;
   refreshingWorkspace = true;
   const organisationId = me.organisationId;
   const version = accountLoadVersion;
@@ -656,7 +653,7 @@ async function load(retryOrganisationChange = true) {
     const legacyPanelCheck = inOfficePanel && !panelOrganisation;
     const legacyData = !['catalogue', 'people'].includes(section)
       && !nextMe.agencyExperience && (inOfficePanel || !isEstateRoute(section));
-    const needsWorkspace = legacyPanelCheck || legacyData || ['chats', 'files', 'settings'].includes(section);
+    const needsWorkspace = legacyPanelCheck || legacyData || ['files', 'settings'].includes(section);
     const needsConnections = legacyData || section === 'settings';
     const workspaceRequest = organisationId && needsWorkspace
       ? api('/api/workspace', { organisationId }).then(value => ({ value, failed: false })).catch(error => {

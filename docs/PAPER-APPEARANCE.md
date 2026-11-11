@@ -44,6 +44,13 @@ Files is no longer a navigation section; chat attachments and generated delivera
 downloads remain available. Old file URLs and saved native panel state remain
 compatible.
 
+Chats is also removed as a navigation section. Existing conversations remain in
+workspace history and Today's continued-work entries. Old Chats links lead to the
+appropriate home page; saved native panel state remains compatible.
+
+Property data ownership and the bounded legacy-store exception are documented in
+`DATA-OWNERSHIP.md` and enforced by the repository ownership check.
+
 ## Release
 
 Apply `db/operations/add-paper-appearance.sql` to an existing database before

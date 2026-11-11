@@ -1,7 +1,7 @@
 const sections = {
-  attention: { label: 'Agency work', scope: 'Shared with your agency', empty: 'You’re up to date.', next: 'Open properties', href: '#properties' },
-  work: { label: 'Private to you', scope: 'Recent chats and drafts', empty: 'Your recent chats and private drafts will appear here.', next: 'Open chats', href: '#chats' },
-  schedule: { label: 'Your scheduled work', scope: 'Private to you', empty: 'No tasks due in the next seven days.', next: 'Open scheduled tasks', href: '#scheduled' },
+  attention: { label: 'Agency work', scope: 'Shared with your agency', empty: 'You’re up to date.' },
+  work: { label: 'Private to you', scope: 'Recent chats and drafts', empty: 'Your recent chats and private drafts will appear here.' },
+  schedule: { label: 'Your scheduled work', scope: 'Private to you', empty: 'No tasks due in the next seven days.', href: '#scheduled' },
 };
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({

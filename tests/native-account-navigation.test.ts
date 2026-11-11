@@ -4,8 +4,9 @@ import { LEGACY_ACCOUNT_PANELS, resolveAccountNavigation } from '../packages/hos
 const allAccess = { catalogue: true, people: true };
 
 describe('native account navigation consolidation', () => {
-  it('keeps persisted Catalogue and Connections panel selections on canonical content', () => {
+  it('keeps persisted Chats, Catalogue and Connections panel selections on canonical content', () => {
     expect(LEGACY_ACCOUNT_PANELS).toEqual([
+      { id: 'office-chats', section: 'today', label: 'Today' },
       { id: 'estate-catalogue', section: 'properties', label: 'Properties' },
       { id: 'office-connections', section: 'settings', label: 'Settings' },
     ]);
@@ -25,6 +26,13 @@ describe('native account navigation consolidation', () => {
       panel: 'office-settings', section: 'settings', destination: '#settings',
     });
     expect(resolveAccountNavigation('files', '#files', allAccess)).toBeNull();
+  });
+
+  it('maps old Chats navigation onto Today while native session history remains authoritative', () => {
+    expect(resolveAccountNavigation('chats', '#chats', allAccess)).toEqual({
+      panel: 'office-today', section: 'today', destination: '#today',
+    });
+    expect(resolveAccountNavigation('toString', '#toString', allAccess)).toBeNull();
   });
 
   it('keeps property creation and capability-gated records reachable', () => {

@@ -1,18 +1,18 @@
 export interface AccountNavigationTarget {
-  panel: 'office-today' | 'office-chats' | 'estate-properties' | 'estate-people' | 'office-settings';
-  section: 'today' | 'chats' | 'properties' | 'people' | 'settings';
+  panel: 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings';
+  section: 'today' | 'properties' | 'people' | 'settings';
   destination: string;
 }
 
 /** Hidden main-panel aliases keep persisted native layout selections from opening a blank panel. */
 export const LEGACY_ACCOUNT_PANELS = [
+  { id: 'office-chats', section: 'today', label: 'Today' },
   { id: 'estate-catalogue', section: 'properties', label: 'Properties' },
   { id: 'office-connections', section: 'settings', label: 'Settings' },
 ] as const;
 
 const PANELS = {
   today: 'office-today',
-  chats: 'office-chats',
   properties: 'estate-properties',
   people: 'estate-people',
   settings: 'office-settings',
@@ -34,8 +34,9 @@ export function resolveAccountNavigation(
 
   const section = requested === 'catalogue' ? 'properties'
     : requested === 'connections' ? 'settings'
+      : requested === 'chats' ? 'today'
       : requested;
-  if (typeof section !== 'string' || !(section in PANELS)) return null;
+  if (typeof section !== 'string' || !Object.hasOwn(PANELS, section)) return null;
   const canonicalSection = section as keyof typeof PANELS;
 
   let canonicalDestination = `#${canonicalSection}`;

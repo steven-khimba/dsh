@@ -164,7 +164,6 @@ const STARTERS = [
 
 const ACCOUNT_PANELS = [
   { id: 'office-today', section: 'today', label: 'Today' },
-  { id: 'office-chats', section: 'chats', label: 'Chats' },
   // Retained for old saved panel state and direct links; it is not exposed in navigation.
   { id: 'office-files', section: 'files', label: 'Files' },
   { id: 'estate-properties', section: 'properties', label: 'Properties' },
@@ -274,7 +273,6 @@ moduleWindow.__ModuleLoader__.load({
     const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
     const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
     const TodayIcon = createIcon('M4 4h16v16H4z M8 8h8M8 12h8M8 16h4');
-    const ChatsIcon = createIcon('M3 4h18v13H9l-5 4v-4H3z M7 9h10M7 13h7');
     const ChevronIcon = createIcon('m9 6 6 6-6 6');
     const MoreIcon = createIcon('M5 12h.5m6.25 0h.5m6.25 0h.5');
 
@@ -642,7 +640,6 @@ moduleWindow.__ModuleLoader__.load({
         }
         const agencyNavigation = [
           { id: 'office-today', order: -100, label: 'Today', component: TodayIcon },
-          { id: 'office-chats', order: -84, label: 'Chats', component: ChatsIcon },
         ];
         ctx.slots.inject('sidebar.panellist', () => {
           let registered = false;
