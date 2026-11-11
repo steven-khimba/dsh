@@ -123,11 +123,18 @@ app.route('/api/drafts', drafts);
 app.route('/api/crm', crmAccountRoutes);
 app.route('/api/office-logo', officeLogo);
 app.post('/api/preferences/theme', async c => {
-  const { theme } = z.object({ theme: z.enum(['auto', 'google', 'microsoft', 'dsh']) }).strict().parse(await c.req.json());
+  const preference = z.object({
+    theme: z.enum(['auto', 'google', 'microsoft', 'dsh']).optional(),
+    appearance: z.enum(['system', 'light', 'dark']).optional(),
+  }).strict().refine(value => value.theme !== undefined || value.appearance !== undefined).parse(await c.req.json());
   const p = c.get('principal');
-  await c.env.DB.prepare(`INSERT INTO user_preferences(user_id,theme,updated_at) VALUES(?,?,?)
-    ON CONFLICT(user_id) DO UPDATE SET theme=excluded.theme,updated_at=excluded.updated_at`)
-    .bind(p.userId, theme, now()).run();
+  await c.env.DB.prepare(`INSERT INTO user_preferences(user_id,theme,appearance,updated_at) VALUES(?,?,?,?)
+    ON CONFLICT(user_id) DO UPDATE SET
+      theme=CASE WHEN ? THEN excluded.theme ELSE user_preferences.theme END,
+      appearance=CASE WHEN ? THEN excluded.appearance ELSE user_preferences.appearance END,
+      updated_at=excluded.updated_at`)
+    .bind(p.userId, preference.theme ?? 'auto', preference.appearance ?? 'system', now(),
+      preference.theme !== undefined ? 1 : 0, preference.appearance !== undefined ? 1 : 0).run();
   return c.json({ theme: await userTheme(c.env, p.userId) });
 });
 app.post('/api/organisation', async c => {
@@ -273,7 +280,7 @@ function workspaceOrigin(env: Env, id: string): string {
 
 const sharedAccountPaths = [
   '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath,
-  '/app.js', '/app.css', '/estate-agents.js', '/today.js', '/today.css',
+  '/app.js', '/app.css', '/appearance.js', '/paper-tokens.css', '/paper.css', '/estate-agents.js', '/today.js', '/today.css',
   '/estate-draft-material.js', '/estate-form-drafts.js', '/estate-operation.js', '/estate-workflow.js', '/estate-workflow.css', '/estate-voice.js', '/estate-voice.css', '/estate-voice-storage.js', '/office-drafts.js', '/private-drafts.js',
   '/crm-panel.js',
   '/crm-connections.js',
@@ -430,8 +437,8 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     }
     return new Response(null, { status: 405, headers: { ...headers, allow: 'POST, DELETE' } });
   }
-  if (url.pathname === '/office-theme.css' && ['GET', 'HEAD'].includes(request.method)) {
-    return env.ASSETS.fetch(new Request(`${env.APP_ORIGIN}/office-theme.css`, { method: request.method }));
+  if (['/office-theme.css', '/appearance.js', '/paper-tokens.css'].includes(url.pathname) && ['GET', 'HEAD'].includes(request.method)) {
+    return env.ASSETS.fetch(new Request(`${env.APP_ORIGIN}${url.pathname}`, { method: request.method }));
   }
   const headers = new Headers(request.headers); headers.delete('cookie'); headers.delete('authorization');
   for (const name of [...headers.keys()]) if (name.startsWith('x-office-') || name.startsWith('cf-access-')) headers.delete(name);
@@ -446,7 +453,8 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   if (request.method === 'GET' && ['/', '/index.html'].includes(url.pathname) && upstream.status === 200 && outgoing.get('content-type')?.includes('text/html')) {
     const theme = await userTheme(env, allowed.user_id);
     const guard = env.WORKSPACE_ROUTING === 'shared' ? '/office-storage-guard.js' : undefined;
-    return themeWorkspace(response, theme.effective, local ? '/workspace/office-theme.css' : '/office-theme.css', guard);
+    return themeWorkspace(response, theme.effective, theme.appearance,
+      local ? '/workspace/office-theme.css' : '/office-theme.css', guard);
   }
   return response;
 }

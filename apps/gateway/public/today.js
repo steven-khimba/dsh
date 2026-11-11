@@ -1,6 +1,6 @@
 const sections = {
-  attention: { label: 'Needs attention', scope: 'Shared with your agency', empty: 'You’re up to date.', next: 'Open properties', href: '#properties' },
-  work: { label: 'Continue your work', scope: 'Private to you', empty: 'Your recent chats and private drafts will appear here.', next: 'Open chats', href: '#chats' },
+  attention: { label: 'Agency work', scope: 'Shared with your agency', empty: 'You’re up to date.', next: 'Open properties', href: '#properties' },
+  work: { label: 'Private to you', scope: 'Recent chats and drafts', empty: 'Your recent chats and private drafts will appear here.', next: 'Open chats', href: '#chats' },
   schedule: { label: 'Your scheduled work', scope: 'Private to you', empty: 'No tasks due in the next seven days.', next: 'Open scheduled tasks', href: '#scheduled' },
 };
 
@@ -16,16 +16,26 @@ const dayTime = (value, timeZone) => {
   }
 };
 
+const rowIcons = {
+  property: 'm3 11 9-7 9 7 M5 10v10h14V10 M10 20v-6h4v6',
+  chat: 'M21 11.5a8.5 8.5 0 0 1-8.5 8.5H8l-5 2 1.5-5A8.5 8.5 0 1 1 21 11.5Z',
+  file: 'M5 3h9l5 5v13H5z M14 3v5h5 M8 13h8m-8 4h6',
+};
+const rowIcon = kind => `<svg class="today-row-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="${rowIcons[kind]}"/></svg>`;
+const chevron = '<svg class="today-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m9 5 7 7-7 7"/></svg>';
+
 export function todayPage(organisation, modelConfigured, inOfficePanel) {
   const add = inOfficePanel ? 'href="/account#properties/new" target="_top"' : 'href="#properties/new"';
-  return `<header class="today-heading"><div><p>${esc(organisation.name)}</p><h1>Today</h1></div><div class="today-actions">
-    <a class="button" ${add}>Add property</a><button type="button" class="secondary" data-open-workspace ${modelConfigured ? '' : 'disabled'}>New chat</button>
-  </div></header><div class="today-grid" id="today-overview">${Object.entries(sections).map(([id, section]) => `
-    <section class="today-section panel" aria-labelledby="today-${id}"><header class="today-section-header">
-      <div><h2 id="today-${id}">${section.label}</h2><p>${section.scope}</p></div>
-      <a href="${section.href}">${section.next}</a>
-    </header><div data-today-section="${id}" aria-busy="true"><p role="status">Loading…</p></div></section>
-  `).join('')}</div>`;
+  return `<header class="today-heading"><h1>Today</h1><p class="today-organisation">${esc(organisation.name)}</p></header>
+    <div class="today-grid" id="today-overview">${Object.entries(sections).map(([id, section]) => {
+      const action = id === 'attention' ? `<a class="today-text-action" ${add}>Add property</a>`
+        : id === 'work' ? `<button type="button" class="text-button" data-open-workspace ${modelConfigured ? '' : 'disabled'}>New chat</button>`
+          : `<a class="today-text-action" href="${section.href}">View tasks</a>`;
+      return `<section class="today-section" aria-labelledby="today-${id}"><header class="today-section-header">
+        <div><h2 id="today-${id}">${section.label}</h2><p class="today-scope">${section.scope}</p></div>${action}
+      </header><div data-today-section="${id}" aria-busy="true"><p role="status">Loading…</p></div>
+      </section>`;
+    }).join('')}</div>`;
 }
 
 function propertyHref(organisationId, item, inOfficePanel) {
@@ -84,15 +94,15 @@ function workWithDrafts(result, organisationId) {
 function sectionRows(section, items, { organisationId, modelConfigured, inOfficePanel }) {
   if (!items.length) return `<p class="today-empty">${sections[section].empty}</p>`;
   const rows = items.map(item => {
-    if (section === 'attention') return `<a class="today-row" ${propertyHref(organisationId, item, inOfficePanel)}><strong>${esc(item.address)}</strong><span>${esc(item.action)}</span></a>`;
+    if (section === 'attention') return `<a class="today-row today-row--property" ${propertyHref(organisationId, item, inOfficePanel)}>${rowIcon('property')}<span class="today-row-copy"><strong>${esc(item.address)}</strong><span class="today-row-action">${esc(item.action)}</span></span></a>`;
     if (section === 'work') {
       const draft = item.kind === 'draft' && draftHref(item.href, organisationId);
       if (item.kind === 'draft') return draft
         ? `<a class="today-row" href="${inOfficePanel ? '/account' : ''}${esc(draft)}"${inOfficePanel ? ' target="_top"' : ''}><strong>${esc(item.title)}</strong><span>Private draft · ${esc(dayTime(item.updatedAt))}</span></a>`
         : `<div class="today-row"><strong>${esc(item.title)}</strong><span>Private draft · ${esc(dayTime(item.updatedAt))}</span></div>`;
       const files = (Array.isArray(item.files) ? item.files : []).map(file =>
-        `<a href="/api/files/${encodeURIComponent(file.id)}" download>${esc(file.filename)}</a>`).join('');
-      return `<button class="text-button today-row" type="button" data-today-chat="${esc(item.id)}" ${modelConfigured ? '' : 'disabled'}><strong>${esc(item.title)}</strong><span>${item.hasDraft ? 'Private draft · ' : ''}${esc(dayTime(item.updatedAt))}</span></button>${files ? `<div class="today-files">${files}</div>` : ''}`;
+        `<a href="/api/files/${encodeURIComponent(file.id)}" download>${rowIcon('file')}<span>${esc(file.filename)}</span></a>`).join('');
+      return `<button class="text-button today-row" type="button" data-today-chat="${esc(item.id)}" ${modelConfigured ? '' : 'disabled'}>${rowIcon('chat')}<span class="today-row-copy"><strong>${esc(item.title)}</strong><span>${item.hasDraft ? 'Private draft · ' : ''}${esc(dayTime(item.updatedAt))}</span></span>${chevron}</button>${files ? `<div class="today-files">${files}</div>` : ''}`;
     }
     const delivery = item.lastDelivery;
     const next = dayTime(item.scheduledAt, item.timezone);

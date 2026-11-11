@@ -29,6 +29,7 @@ let loadingAccount = false;
 let renderedRoute;
 let focusNavigation = false;
 let workspaceLoadError = false;
+const appearance = window.officeAppearance;
 const inOfficePanel = location.pathname === '/office-panel' && window.parent !== window;
 const panelWorkspace = inOfficePanel ? new URL(location.href).searchParams.get('workspace') : null;
 const panelOrganisation = inOfficePanel ? new URL(location.href).searchParams.get('organisation') : null;
@@ -167,7 +168,8 @@ const today = createTodayController({
 void purgeExpiredLocalDrafts().catch(() => {});
 // Match the line icons in the hosted workspace navigation.
 const navIcons = {
-  today: 'M4 4h16v16H4z M8 8h8m-8 4h8m-8 4h4',
+  today: 'M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1z M8 3v4m8-4v4 M4 10h16',
+  work: 'M4 6h16v14H4z M9 6V3h6v3 M4 11h16',
   properties: 'm3 11 9-7 9 7 M5 10v10h14V10 M10 20v-6h4v6',
   chats: 'M3 4h18v13H9l-5 4v-4H3z M7 9h10m-10 4h7',
   files: 'M4 3h10l5 5v13H4z M14 3v5h5 M8 12h7m-7 4h7',
@@ -179,24 +181,42 @@ const navIcons = {
 };
 function syncNavToggle() {
   const visible = !inOfficePanel && me?.authenticated && me.organisationId;
-  navToggle.hidden = !(visible && !me.agencyExperience && compactNav.matches);
-  primaryNav.hidden = !visible || (!navToggle.hidden && navToggle.getAttribute('aria-expanded') !== 'true');
+  navToggle.hidden = true;
+  primaryNav.hidden = !visible;
+  if (visible) document.documentElement.dataset.paperNav = '';
+  else delete document.documentElement.dataset.paperNav;
 }
 navToggle.addEventListener('click', () => {
   navToggle.setAttribute('aria-expanded', String(navToggle.getAttribute('aria-expanded') !== 'true'));
   syncNavToggle();
 });
 compactNav.addEventListener('change', syncNavToggle);
+document.addEventListener('click', event => {
+  for (const menu of document.querySelectorAll('.account-menu[open], .mobile-more[open]')) {
+    if (!menu.contains(event.target)) menu.removeAttribute('open');
+  }
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  const menu = document.querySelector('.account-menu[open]');
+  if (menu) { menu.removeAttribute('open'); menu.querySelector('summary')?.focus(); }
+});
 primaryNav.addEventListener('click', event => {
   const link = event.target.closest('a');
   if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   if (link.hash !== location.hash) focusNavigation = true;
+  primaryNav.querySelector('.mobile-more')?.removeAttribute('open');
   if (!navToggle.hidden) {
     navToggle.setAttribute('aria-expanded', 'false');
     syncNavToggle();
   }
 });
 primaryNav.addEventListener('keydown', event => {
+  const more = primaryNav.querySelector('.mobile-more[open]');
+  if (event.key === 'Escape' && more) {
+    more.removeAttribute('open');
+    more.querySelector('summary')?.focus();
+  }
   if (event.key === 'Escape' && !navToggle.hidden && !primaryNav.hidden) {
     navToggle.setAttribute('aria-expanded', 'false');
     syncNavToggle();
@@ -217,13 +237,16 @@ function renderNav(page) {
   if (me.agencyExperience && me.crmScope) sections.push(['catalogue', 'Catalogue']);
   if (canAccessPeople()) sections.push(['people', 'People']);
   sections.push(['scheduled', 'Scheduled tasks'], ['connections', 'Connections'], ['settings', 'Settings']);
-  primaryNav.innerHTML = sections.map(([id, label]) => {
+  const primaryIds = new Set(me.agencyExperience ? ['today', 'properties', 'chats', 'files'] : sections.slice(0, 3).map(([id]) => id));
+  const navLink = ([id, label], overflow = false) => {
     const current = page === id || (page === 'agency-brand' && id === (me.agencyExperience ? 'settings' : 'properties'))
       || (page === 'legacy-properties' && id === (me.crmScope ? 'catalogue' : 'properties'));
-    const icon = me.agencyExperience && navIcons[id]
+    const icon = navIcons[id]
       ? `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${navIcons[id]}"/></svg>` : '';
-    return `<a href="#${id}" ${current ? 'aria-current="page"' : ''} title="${label}">${icon}<span class="nav-label">${label}</span></a>`;
-  }).join('');
+    return `<a href="#${id}" ${current ? 'aria-current="page"' : ''} title="${label}" class="${!overflow && !primaryIds.has(id) ? 'nav-extra' : 'nav-destination'}">${icon}<span class="nav-label">${label}</span></a>`;
+  };
+  const extra = sections.filter(([id]) => !primaryIds.has(id));
+  primaryNav.innerHTML = sections.map(section => navLink(section)).join('') + (extra.length ? `<details class="mobile-more"><summary aria-label="More navigation" ${extra.some(([id]) => id === page || (page === 'agency-brand' && id === 'settings') || (page === 'legacy-properties' && id === 'catalogue')) ? 'class="is-current"' : ''}><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg><span>More</span></summary><div class="nav-overflow">${extra.map(section => navLink(section, true)).join('')}</div></details>` : '');
 }
 function renderOfficeBranding() {
   const org = me?.authenticated && !invitation ? currentOrg() : null;
@@ -320,7 +343,7 @@ function voiceSettings() {
   const enabled = me.estateAgents?.voiceEnabled === true;
   return `<div class="setting-row agency-voice-setting"><div><h3>Voice notes</h3><p>${enabled ? 'Agents can record or upload notes and transcribe them with Deepgram.' : 'Enable recording and transcription for your agency.'}</p></div><button type="button" class="secondary" id="settings-voice-toggle">${enabled ? 'Disable voice notes' : 'Enable voice notes'}</button></div>`;
 }
-function settingsPage() { const org = currentOrg(); const histories = workspace?.conversations ?? []; const switcher = me.organisations.length > 1 ? `<section class="panel"><h2>Organisation</h2>${organisationSelector()}</section>` : ''; const history = workspaceLoadError ? '<section class="panel"><h2>Conversation history</h2><p>Saved conversations couldn’t be loaded.</p><button type="button" class="secondary" id="retry-workspace-history">Try again</button></section>' : histories.length ? `<section class="panel"><div class="panel-heading"><div><h2>Conversation history</h2><p>Delete an individual saved conversation.</p></div></div><ul class="member-list">${histories.map(s => `<li><span><strong>${esc(s.title ?? 'Untitled task')}</strong><small>${date(s.header.createdAt)}</small></span><button class="text-button danger-link" data-delete-conversation="${esc(s.header.id)}">Delete</button></li>`).join('')}</ul></section>` : ''; return `<header class="page-heading"><div><p class="eyebrow">SETTINGS</p><h1>Account and workspace settings</h1><p>Manage your organisation, team and saved data.</p></div></header>${switcher}${me.agencyExperience ? `<section class="panel"><div class="panel-heading"><div><h2>Agency settings</h2><p>Manage the brand used in your agency’s marketing packs.</p></div><div class="settings-brand-actions"><a class="button secondary" href="#agency-brand">Agency brand</a>${isAdmin() ? '<button type="button" class="secondary" id="settings-edit-office-logo" aria-haspopup="dialog">Edit office logo</button>' : ''}</div></div>${voiceSettings()}</section>` : ''}<section class="panel settings-panel"><h2>Appearance</h2><div class="setting-row appearance-summary"><div><strong>Warm editorial</strong><p>Ivory surfaces, forest-green accents and considered typography throughout your workspace.</p></div><span class="appearance-palette" aria-hidden="true"><i></i><i></i><i></i></span></div></section><section class="panel"><h2>Sign in on your phone</h2><p>Create a private, one-use link to open your account on another device without signing in again. The link is valid for up to five minutes. Your phone stays signed in until this session expires.</p><button class="secondary" id="create-mobile-link">Create mobile sign-in link</button><div id="mobile-link-result" aria-live="polite"></div></section><details class="panel supporting"><summary>Workspace troubleshooting</summary><p>Restart if your workspace is not reconnecting or has not picked up an update. Saved files and conversations stay available.</p><button class="secondary" id="restart-workspace">Restart workspace</button></details>${isAdmin() ? `<section class="panel"><div class="panel-heading"><div><h2>Your team</h2><p>Invite a colleague with a private link. Each person gets their own workspace.</p></div></div><form id="invite" class="member-form"><div><label for="invite-email">Email address</label><input type="email" id="invite-email" autocomplete="email" required placeholder="colleague@company.com"></div><div><label for="invite-role">Role</label><select id="invite-role"><option value="member">Member</option>${org.role === 'owner' ? '<option value="admin">Administrator</option>' : ''}</select></div><button class="secondary">Create invitation</button></form><div id="invite-result"></div><div id="members"></div></section>${connectorSetupGuide()}` : ''}${history}<section class="panel danger-zone"><div><h2>Delete saved work</h2><p>Permanently remove files and conversation history from this organisation’s workspace. Your account and connections remain.</p></div><button id="delete-workspace" class="danger">Delete workspace data</button></section>`; }
+function settingsPage() { const org = currentOrg(); const histories = workspace?.conversations ?? []; const switcher = me.organisations.length > 1 ? `<section class="panel"><h2>Organisation</h2>${organisationSelector()}</section>` : ''; const history = workspaceLoadError ? '<section class="panel"><h2>Conversation history</h2><p>Saved conversations couldn’t be loaded.</p><button type="button" class="secondary" id="retry-workspace-history">Try again</button></section>' : histories.length ? `<section class="panel"><div class="panel-heading"><div><h2>Conversation history</h2><p>Delete an individual saved conversation.</p></div></div><ul class="member-list">${histories.map(s => `<li><span><strong>${esc(s.title ?? 'Untitled task')}</strong><small>${date(s.header.createdAt)}</small></span><button class="text-button danger-link" data-delete-conversation="${esc(s.header.id)}">Delete</button></li>`).join('')}</ul></section>` : ''; return `<header class="page-heading"><div><p class="eyebrow">SETTINGS</p><h1>Account and workspace settings</h1><p>Manage your organisation, team and saved data.</p></div></header>${switcher}${me.agencyExperience ? `<section class="panel"><div class="panel-heading"><div><h2>Agency settings</h2><p>Manage the brand used in your agency’s marketing packs.</p></div><div class="settings-brand-actions"><a class="button secondary" href="#agency-brand">Agency brand</a>${isAdmin() ? '<button type="button" class="secondary" id="settings-edit-office-logo" aria-haspopup="dialog">Edit office logo</button>' : ''}</div></div>${voiceSettings()}</section>` : ''}<section class="panel settings-panel"><h2>Appearance</h2><div class="setting-row"><div><label for="appearance-mode">Colour scheme</label><p>Paper, in light or dark. System follows your device.</p></div><select id="appearance-mode" aria-describedby="appearance-status">${[['system','System'],['light','Light'],['dark','Dark']].map(([value,label]) => `<option value="${value}" ${(me.theme?.appearance ?? 'system') === value ? 'selected' : ''}>${label}</option>`).join('')}</select></div><p id="appearance-status" class="small" role="status"></p></section><section class="panel"><h2>Sign in on your phone</h2><p>Create a private, one-use link to open your account on another device without signing in again. The link is valid for up to five minutes. Your phone stays signed in until this session expires.</p><button class="secondary" id="create-mobile-link">Create mobile sign-in link</button><div id="mobile-link-result" aria-live="polite"></div></section><details class="panel supporting"><summary>Workspace troubleshooting</summary><p>Restart if your workspace is not reconnecting or has not picked up an update. Saved files and conversations stay available.</p><button class="secondary" id="restart-workspace">Restart workspace</button></details>${isAdmin() ? `<section class="panel"><div class="panel-heading"><div><h2>Your team</h2><p>Invite a colleague with a private link. Each person gets their own workspace.</p></div></div><form id="invite" class="member-form"><div><label for="invite-email">Email address</label><input type="email" id="invite-email" autocomplete="email" required placeholder="colleague@company.com"></div><div><label for="invite-role">Role</label><select id="invite-role"><option value="member">Member</option>${org.role === 'owner' ? '<option value="admin">Administrator</option>' : ''}</select></div><button class="secondary">Create invitation</button></form><div id="invite-result"></div><div id="members"></div></section>${connectorSetupGuide()}` : ''}${history}<section class="panel danger-zone"><div><h2>Delete saved work</h2><p>Permanently remove files and conversation history from this organisation’s workspace. Your account and connections remain.</p></div><button id="delete-workspace" class="danger">Delete workspace data</button></section>`; }
 
 function render() {
   const org = currentOrg();
@@ -338,7 +361,7 @@ function render() {
     document.documentElement.dataset.estatePage = '';
   } else delete document.documentElement.dataset.estatePage;
   renderOfficeBranding();
-  account.innerHTML = `<div class="account-identity">${me.agencyExperience && org ? `<a class="office-organisation" href="#settings">${esc(org.name)}</a>` : ''}<span class="email">${esc(me.user.email)}</span><button class="text-button" id="logout">Sign out</button></div>`;
+  account.innerHTML = `<details class="account-menu"><summary aria-label="Account menu" title="Account"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="9" r="3"/><path d="M5 19c1-5 13-5 14 0"/></svg></summary><div class="account-popover"><strong>${esc(org?.name ?? 'Your account')}</strong><span class="email">${esc(me.user.email)}</span><a href="#settings">Account settings</a><button class="text-button" id="logout">Sign out</button></div></details>`;
   renderNav(page);
   const linkedOrganisation = propertyLink()?.[1] ?? catalogueLink()?.[1] ?? peopleLink()?.[1];
   if (linkedOrganisation && (linkedOrganisation !== org?.id || (page === 'catalogue' && !me.crmScope)
@@ -361,6 +384,7 @@ function render() {
   if (focusNavigation) {
     focusNavigation = false;
     main.focus({ preventScroll: true });
+    window.scrollTo?.({ top: 0, behavior: 'instant' });
   }
   if (org && me.agencyExperience && ['today', 'scheduled'].includes(page)) today.bind(main, { organisationId: org.id, modelConfigured: me.modelConfigured, inOfficePanel });
   if (org && isEstateRoute(page)) estate.bind(main);
@@ -385,6 +409,24 @@ function bind() {
     ]);
     today.reset();
     navigate(result.url ?? '/');
+  });
+  const appearanceMode = document.querySelector('#appearance-mode');
+  if (appearanceMode) appearanceMode.addEventListener('change', async () => {
+    const previous = me.theme?.appearance ?? 'system';
+    const selected = appearanceMode.value;
+    const status = document.querySelector('#appearance-status');
+    appearanceMode.disabled = true;
+    status.textContent = 'Saving appearance…';
+    try {
+      const result = await post('/api/preferences/theme', { appearance: selected });
+      me.theme = result.theme;
+      appearance?.setPreference(result.theme.appearance);
+      notifyWorkspace('dsh-office:appearance-changed', result.theme.appearance);
+      status.textContent = 'Appearance saved.';
+    } catch (error) {
+      appearanceMode.value = previous;
+      status.textContent = error.message;
+    } finally { appearanceMode.disabled = false; }
   });
   const settingsLogo = document.querySelector('#settings-edit-office-logo');
   if (settingsLogo) settingsLogo.onclick = editOfficeLogo.onclick;
@@ -547,6 +589,7 @@ async function load(retryOrganisationChange = true) {
   loadingAccount = true;
   try {
     let nextMe = await api('/api/me');
+    if (version === accountLoadVersion && nextMe.authenticated) appearance?.setPreference(nextMe.theme?.appearance ?? 'system');
     if (version !== accountLoadVersion) return;
     const linkedOrganisation = propertyLink()?.[1] ?? catalogueLink()?.[1] ?? peopleLink()?.[1];
     const destinationOrganisation = linkedOrganisation

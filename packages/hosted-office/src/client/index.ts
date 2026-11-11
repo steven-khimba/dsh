@@ -27,11 +27,16 @@ interface OfficeContext {
     preference: string;
     effective: 'google' | 'microsoft' | 'dsh';
     default: string;
+    appearance: 'system' | 'light' | 'dark';
   };
 }
 
 interface ClientContext extends LaunchContext {
   effect(effect: () => void | (() => void), label?: string): void;
+  theme: {
+    getTheme(): { preference: string };
+    setTheme(preference: 'system' | 'light' | 'dark'): void;
+  };
   slots: {
     inject(name: string, effect: () => (() => void) | Iterable<() => void>): () => void;
     register(options: Record<string, unknown>, component: (props: Record<string, unknown>) => unknown): () => void;
@@ -60,15 +65,15 @@ interface ReactModule {
 
 const STYLE_ID = '@dsh-office/hosted-office/client';
 const OFFICE_CSS = `
-.dsh-office-mark{box-sizing:border-box;display:inline-grid;place-items:center;flex:none;border-radius:7px;background:var(--office-accent,var(--dsw-alias-state-business-primary));color:#fff;font:700 9px/1 var(--dsh-font-family-text,system-ui);letter-spacing:-.04em}
-.dsh-office-wordmark{color:var(--dsw-alias-label-primary);font:600 14px/20px var(--dsh-font-family-text,system-ui);white-space:nowrap}
+.dsh-office-mark{box-sizing:border-box;display:inline-grid;place-items:center;flex:none;border-radius:6px;background:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--accent-label,#fff);font:700 9px/1 var(--dsh-font-family-text,system-ui);letter-spacing:-.04em}
+.dsh-office-wordmark{color:var(--dsw-alias-label-primary);font:600 15px/20px var(--dsh-font-family-text,system-ui);letter-spacing:-.015em;white-space:nowrap}
 span:has(>[data-slot="conversation.hero.brand.mark"]){width:auto!important;height:auto!important;color:var(--dsw-alias-label-primary)!important;pointer-events:none}
 span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!important}
 .dsh-office-hero-brand{display:flex;align-items:center;gap:12px;white-space:nowrap}
 .dsh-office-hero-title{font:600 clamp(22px,3vw,30px)/1.2 var(--dsh-font-family-text,system-ui);letter-spacing:-.025em}
 [data-office-new-task]{font:500 14px/20px var(--dsh-font-family-text,system-ui)}
 .dsh-office-starters{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:4px auto 2px;max-width:720px}
-.dsh-office-starter{appearance:none;border:.5px solid var(--dsw-alias-border-l3);border-radius:999px;background:var(--dsw-alias-button-elevated-fill);color:var(--dsw-alias-label-secondary);cursor:pointer;padding:7px 12px;font:500 12px/18px var(--dsh-font-family-text,system-ui)}
+.dsh-office-starter{appearance:none;border:.5px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-button-elevated-fill);color:var(--dsw-alias-label-secondary);cursor:pointer;padding:7px 12px;font:500 12px/18px var(--dsh-font-family-text,system-ui)}
 .dsh-office-starter:hover{border-color:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--office-accent,var(--dsw-alias-state-business-primary));background:var(--office-tint,var(--dsw-alias-interactive-bg-hover))}
 .dsh-office-starter:focus-visible,.dsh-office-advanced summary:focus-visible{outline:2px solid var(--office-accent,var(--dsw-focus-ring-color));outline-offset:2px}
 .dsh-office-advanced{position:relative;color:var(--dsw-alias-label-tertiary);font:11px/16px var(--dsh-font-family-text,system-ui)}
@@ -180,13 +185,19 @@ function canAccessCatalogue(context: OfficeContext | null): boolean {
 function isOfficeTheme(value: unknown): value is OfficeContext['theme']['effective'] {
   return value === 'google' || value === 'microsoft' || value === 'dsh';
 }
+function isAppearance(value: unknown): value is OfficeContext['theme']['appearance'] {
+  return value === 'system' || value === 'light' || value === 'dark';
+}
 function draftIdentity(context: OfficeContext | null) {
   return context?.agencyExperience && context.userId && context.organisationId
     ? { userId: context.userId, organisationId: context.organisationId }
     : null;
 }
 
-const moduleWindow = window as unknown as Window & { __ModuleLoader__: ClientModuleLoader };
+const moduleWindow = window as unknown as Window & {
+  __ModuleLoader__: ClientModuleLoader;
+  officeAppearance?: { setPreference(preference: OfficeContext['theme']['appearance']): string };
+};
 
 moduleWindow.__ModuleLoader__.load({
   id: '@dsh-office/hosted-office',
@@ -217,6 +228,8 @@ moduleWindow.__ModuleLoader__.load({
     function publishContext(next: OfficeContext): void {
       officeContext = next;
       document.documentElement.dataset.officeTheme = next.theme.effective;
+      document.documentElement.dataset.appearancePreference = next.theme.appearance;
+      moduleWindow.officeAppearance?.setPreference(next.theme.appearance);
       for (const listener of contextListeners) listener();
     }
 
@@ -391,6 +404,10 @@ moduleWindow.__ModuleLoader__.load({
               window.dispatchEvent(new Event('dsh-office:refresh-context'));
               return;
             }
+            if (data?.type === 'dsh-office:appearance-changed' && isAppearance(data.value)) {
+              window.dispatchEvent(new Event('dsh-office:refresh-context'));
+              return;
+            }
             if (data?.type === 'dsh-office:section' || data?.type === 'dsh-office:destination') {
               if (data.value === 'scheduled') {
                 if (data.type === 'dsh-office:section') ctx.layout.selectPanel('schedules');
@@ -502,7 +519,7 @@ moduleWindow.__ModuleLoader__.load({
       inject: Array.from(new Set([
         ...(nativeSchedule.inject ?? []),
         ...(nativeDeliverables.inject ?? []),
-        'slots', 'layout', 'sessions', 'uiWorkspace', 'workspaces',
+        'slots', 'layout', 'sessions', 'theme', 'uiWorkspace', 'workspaces',
       ])),
       apply(ctx: ClientContext) {
         try {
@@ -515,6 +532,15 @@ moduleWindow.__ModuleLoader__.load({
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
         ctx.effect(() => installNativeDraftRecovery(ctx, () => draftIdentity(officeContext), contextStore.subscribe), 'hosted-office: private drafts');
+        ctx.effect(() => {
+          const sync = () => {
+            const appearance = contextStore.getSnapshot()?.theme.appearance;
+            if (appearance && ctx.theme.getTheme().preference !== appearance) ctx.theme.setTheme(appearance);
+          };
+          const unsubscribe = contextStore.subscribe(sync);
+          sync();
+          return unsubscribe;
+        }, 'hosted-office: Paper appearance');
         ctx.effect(() => {
           let removeCatalogueNavigation: (() => void) | undefined;
           const syncCatalogueNavigation = () => {
@@ -548,11 +574,13 @@ moduleWindow.__ModuleLoader__.load({
               });
               if (!response.ok) return;
               const value = await response.json() as Partial<OfficeContext>;
-              if (typeof value.accountURL !== 'string' || typeof value.workspaceId !== 'string' || !isOfficeTheme(value.theme?.effective)) return;
+              if (typeof value.accountURL !== 'string' || typeof value.workspaceId !== 'string' || !isOfficeTheme(value.theme?.effective)
+                || value.theme.appearance !== undefined && !isAppearance(value.theme.appearance)) return;
               if (officeContext && officeContext.workspaceId !== value.workspaceId) {
                 location.reload();
                 return;
               }
+              value.theme.appearance ??= 'system';
               publishContext(value as OfficeContext);
             } catch (error) {
               if (!(error instanceof DOMException && error.name === 'AbortError')) console.warn('[hosted-office] Could not refresh office context.');

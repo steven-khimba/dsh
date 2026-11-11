@@ -1,164 +1,159 @@
-/* Warm editorial workspace theme. Product copy and conversations remain sans serif. */
-html[data-office-theme] body,
-html[data-office-theme] body[data-ds-dark-theme] {
-  --office-accent: #224d42;
-  --office-accent-hover: #183c32;
-  --office-tint: #e3eadc;
-  --office-sidebar: #f7f5ef;
-  --office-text: #202722;
-  --office-muted: #667069;
-  --dsh-font-family-text: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --dsw-radius-xs: 5px;
-  --dsw-radius-sm: 7px;
-  --dsw-radius-md: 7px;
+/* Paper gives the native workspace the same quiet, system-led surface as the account app. */
+html[data-office-theme] body {
+  --office-accent: var(--accent);
+  --office-accent-hover: var(--accent-hover);
+  --office-tint: var(--accent-soft);
+  --office-sidebar: var(--canvas);
+  --office-text: var(--ink);
+  --office-muted: var(--muted);
+  --dsh-font-family-text: var(--paper-font);
+  --dsw-radius-xs: 4px;
+  --dsw-radius-sm: 6px;
+  --dsw-radius-md: 8px;
   --dsw-radius-lg: 10px;
-  --dsw-radius-xl: 10px;
-  --dsw-radius-panel: 10px;
-  --dsw-focus-ring-color: #4d756a;
-  --dsw-elevation-panel: 0 8px 28px #26382f17, 0 0 0 .5px #786f5c2b;
-  --dsw-alias-bg-base: #f7f6f2;
-  --dsw-alias-bg-layer-1: #fbfaf6;
-  --dsw-alias-bg-layer-2: #f7f5ef;
-  --dsw-alias-bg-layer-3: #f0eee7;
-  --dsw-alias-bg-overlay: #efede6;
+  --dsw-radius-xl: 12px;
+  --dsw-radius-panel: 12px;
+  --dsw-focus-ring-color: var(--focus);
+  --dsw-elevation-panel: 0 12px 36px #00000014, 0 0 0 .5px var(--line);
+  --dsw-alias-bg-base: var(--canvas);
+  --dsw-alias-bg-layer-1: var(--paper);
+  --dsw-alias-bg-layer-2: var(--soft);
+  --dsw-alias-bg-layer-3: var(--control-hover);
+  --dsw-alias-bg-overlay: var(--soft);
   --dsw-alias-bg-module-platform: var(--office-sidebar);
-  --dsw-alias-bg-multi-select: var(--office-tint);
-  --dsw-alias-bg-document-preview: #eeece5;
-  --dsw-alias-bg-skeleton: #25382f0a;
-  --dsw-alias-bg-mask-drop: #f7f6f2c7;
-  --dsw-alias-bg-mask-1: #223d3340;
-  --dsw-alias-markdown-inline-code: #ece9e0;
-  --dsw-alias-markdown-code-block: #f1efe8;
-  --dsw-alias-markdown-code-block-banner: #e7e4da;
-  --dsw-alias-markdown-code-segment-selected: #fbfaf6;
-  --dsw-alias-markdown-code-segment-unselected: #e7e4da;
-  --dsw-alias-markdown-citation: #dfe8d9;
-  --dsw-alias-markdown-placeholder: #ece9e0;
-  --dsw-alias-markdown-tag: #e3eadc;
-  --dsw-alias-border-l1: #e8e4da;
-  --dsw-alias-border-l2: #ded9cd;
-  --dsw-alias-border-l2-darkmode-thin: #ded9cd;
-  --dsw-alias-border-l3: #d5d0c4;
-  --dsw-alias-border-l4: #aaa69c;
-  --dsw-alias-label-primary: var(--office-text);
-  --dsw-alias-label-primary-dimmed: var(--office-text);
-  --dsw-alias-label-primary-bluish: var(--office-accent);
-  --dsw-alias-label-secondary: var(--office-muted);
-  --dsw-alias-label-tertiary: #7c847e;
-  --dsw-alias-label-caption: #7c847e;
-  --dsw-alias-label-dimmed: #a7aaa4;
-  --dsw-alias-label-document-preview: var(--office-muted);
-  --dsw-alias-label-primary-foreground: #fff;
-  --dsw-alias-label-primary-inverted: #fff;
-  --dsw-alias-brand-primary: var(--office-accent);
-  --dsw-alias-brand-text: var(--office-text);
-  --dsw-alias-brand-primary-invert: #fff;
-  --dsw-alias-menu-icon: var(--office-muted);
-  --dsw-alias-menu-group-header-fill: var(--office-sidebar);
-  --dsw-alias-brand-primary-new-colorprimary-new-color: var(--office-accent);
-  --dsw-alias-button-primary-fill: var(--office-accent);
-  --dsw-alias-button-primary-hover: var(--office-accent-hover);
-  --dsw-alias-button-primary-dimmed: #d9ddd8;
-  --dsw-alias-button-contrast-fill: var(--office-muted);
-  --dsw-alias-button-elevated-fill: #fbfaf6;
-  --dsw-alias-button-floating-fill: #fbfaf6;
-  --dsw-alias-button-floating-hover: var(--office-tint);
-  --dsw-alias-button-ghost-active-border: #9daf9f;
-  --dsw-alias-button-ghost-active-fill: var(--office-tint);
-  --dsw-alias-button-ghost-active-hover: #d9e3d1;
-  --dsw-alias-button-info-fill: var(--office-accent);
-  --dsw-alias-button-info-hover: var(--office-accent-hover);
-  --dsw-alias-link: var(--office-accent);
-  --dsw-alias-interactive-bg-hover: #224d420a;
-  --dsw-alias-interactive-bg-hover-danger: #a53b2c14;
-  --dsw-alias-interactive-bg-hover-solid: #eeece5;
-  --dsw-alias-interactive-bg-hover-accent: var(--office-tint);
-  --dsw-alias-interactive-bg-active: var(--office-tint);
-  --dsw-alias-state-business-primary: var(--office-accent);
-  --dsw-alias-state-business-tertiary: var(--office-tint);
-  --dsw-alias-state-done-primary: #6d4c8d;
-  --dsw-alias-state-error-primary: #a53b2c;
-  --dsw-alias-state-error-secondary: #c34b39;
-  --dsw-alias-state-idle-primary: #7c847e;
-  --dsw-alias-state-success-primary: #28633c;
-  --dsw-alias-state-success-secondary: #3d8557;
-  --dsw-alias-state-success-tertiary: #e8f3ea;
-  --dsw-alias-state-warn-label: #805415;
-  --dsw-alias-state-warn-primary: #a56815;
-  --dsw-alias-state-warn-secondary: #bd7d24;
-  --dsw-alias-state-warn-tertiary: #fff3d7;
-  --dsw-alias-scrollbar-bg-l1: #d5d0c4;
-  --dsw-alias-scrollbar-bg-l2: #aaa69c;
-  --dsw-alias-scrollbar-hover-l1: #aaa69c;
-  --dsw-alias-scrollbar-hover-l2: #7c847e;
-  --dsw-alias-toast-bg: #223d33;
-  --dsw-alias-toast-label: #fff;
-  --dsw-alias-tooltip-bg: #223d33;
-  --dsw-alias-tooltip-key-bg: #ffffff24;
-  --dsw-specific-sidebar-fill: var(--office-sidebar);
-  --dsw-specific-sidebar-nav-item-active: var(--office-tint);
-  --dsw-specific-sidebar-nav-item-active-accent: var(--office-tint);
-  --dsw-specific-bubble: var(--office-tint);
-  --dsw-specific-bubble-highlight: #d3dfca;
-  --dsw-specific-input-major: #fbfaf6;
-  --dsw-specific-login-input: #fbfaf6;
-  --dsw-specific-menu: #fbfaf6;
-  --dsw-specific-selector: var(--office-tint);
-  --dsw-specific-tip: #eeece5;
-  --dsw-menu-surface-fill: #fbfaf6;
-  color-scheme: light;
-  color: var(--office-text);
-  background: #f7f6f2;
+  --dsw-alias-bg-multi-select: var(--accent-soft);
+  --dsw-alias-bg-document-preview: var(--soft);
+  --dsw-alias-bg-skeleton: color-mix(in srgb, var(--ink) 7%, transparent);
+  --dsw-alias-bg-mask-drop: color-mix(in srgb, var(--canvas) 82%, transparent);
+  --dsw-alias-bg-mask-1: color-mix(in srgb, var(--ink) 25%, transparent);
+  --dsw-alias-markdown-inline-code: var(--soft);
+  --dsw-alias-markdown-code-block: var(--soft);
+  --dsw-alias-markdown-code-block-banner: var(--control-hover);
+  --dsw-alias-markdown-code-segment-selected: var(--paper);
+  --dsw-alias-markdown-code-segment-unselected: var(--control-hover);
+  --dsw-alias-markdown-citation: var(--accent-soft);
+  --dsw-alias-markdown-placeholder: var(--soft);
+  --dsw-alias-markdown-tag: var(--accent-soft);
+  --dsw-alias-border-l1: var(--line);
+  --dsw-alias-border-l2: color-mix(in srgb, var(--ink) 16%, var(--canvas));
+  --dsw-alias-border-l2-darkmode-thin: var(--line);
+  --dsw-alias-border-l3: color-mix(in srgb, var(--ink) 24%, var(--canvas));
+  --dsw-alias-border-l4: color-mix(in srgb, var(--ink) 42%, var(--canvas));
+  --dsw-alias-label-primary: var(--ink);
+  --dsw-alias-label-primary-dimmed: var(--ink);
+  --dsw-alias-label-primary-bluish: var(--accent);
+  --dsw-alias-label-secondary: var(--muted);
+  --dsw-alias-label-tertiary: color-mix(in srgb, var(--muted) 82%, var(--canvas));
+  --dsw-alias-label-caption: var(--muted);
+  --dsw-alias-label-dimmed: color-mix(in srgb, var(--muted) 60%, var(--canvas));
+  --dsw-alias-label-document-preview: var(--muted);
+  --dsw-alias-label-primary-foreground: var(--accent-label);
+  --dsw-alias-label-primary-inverted: var(--accent-label);
+  --dsw-alias-brand-primary: var(--accent);
+  --dsw-alias-brand-text: var(--ink);
+  --dsw-alias-brand-primary-invert: var(--accent-label);
+  --dsw-alias-menu-icon: var(--muted);
+  --dsw-alias-menu-group-header-fill: var(--canvas);
+  --dsw-alias-brand-primary-new-colorprimary-new-color: var(--accent);
+  --dsw-alias-button-primary-fill: var(--accent);
+  --dsw-alias-button-primary-hover: var(--accent-hover);
+  --dsw-alias-button-primary-dimmed: var(--line);
+  --dsw-alias-button-contrast-fill: var(--muted);
+  --dsw-alias-button-elevated-fill: var(--paper);
+  --dsw-alias-button-floating-fill: var(--paper);
+  --dsw-alias-button-floating-hover: var(--control-hover);
+  --dsw-alias-button-ghost-active-border: var(--accent);
+  --dsw-alias-button-ghost-active-fill: var(--accent-soft);
+  --dsw-alias-button-ghost-active-hover: var(--accent-soft);
+  --dsw-alias-button-info-fill: var(--accent);
+  --dsw-alias-button-info-hover: var(--accent-hover);
+  --dsw-alias-link: var(--accent);
+  --dsw-alias-interactive-bg-hover: var(--control-hover);
+  --dsw-alias-interactive-bg-hover-danger: var(--error-soft);
+  --dsw-alias-interactive-bg-hover-solid: var(--soft);
+  --dsw-alias-interactive-bg-hover-accent: var(--accent-soft);
+  --dsw-alias-interactive-bg-active: var(--accent-soft);
+  --dsw-alias-state-business-primary: var(--accent);
+  --dsw-alias-state-business-tertiary: var(--accent-soft);
+  --dsw-alias-state-done-primary: var(--accent);
+  --dsw-alias-state-error-primary: var(--error);
+  --dsw-alias-state-error-secondary: var(--error);
+  --dsw-alias-state-idle-primary: var(--muted);
+  --dsw-alias-state-success-primary: var(--success);
+  --dsw-alias-state-success-secondary: var(--success);
+  --dsw-alias-state-success-tertiary: var(--success-soft);
+  --dsw-alias-state-warn-label: var(--warning);
+  --dsw-alias-state-warn-primary: var(--warning);
+  --dsw-alias-state-warn-secondary: var(--warning);
+  --dsw-alias-state-warn-tertiary: var(--warning-soft);
+  --dsw-alias-scrollbar-bg-l1: var(--line);
+  --dsw-alias-scrollbar-bg-l2: color-mix(in srgb, var(--ink) 30%, var(--canvas));
+  --dsw-alias-scrollbar-hover-l1: color-mix(in srgb, var(--ink) 30%, var(--canvas));
+  --dsw-alias-scrollbar-hover-l2: var(--muted);
+  --dsw-alias-toast-bg: var(--ink);
+  --dsw-alias-toast-label: var(--canvas);
+  --dsw-alias-tooltip-bg: var(--ink);
+  --dsw-alias-tooltip-key-bg: color-mix(in srgb, var(--canvas) 16%, transparent);
+  --dsw-specific-sidebar-fill: var(--canvas);
+  --dsw-specific-sidebar-nav-item-active: var(--accent-soft);
+  --dsw-specific-sidebar-nav-item-active-accent: var(--accent-soft);
+  --dsw-specific-bubble: var(--soft);
+  --dsw-specific-bubble-highlight: var(--accent-soft);
+  --dsw-specific-input-major: var(--paper);
+  --dsw-specific-login-input: var(--paper);
+  --dsw-specific-menu: var(--paper);
+  --dsw-specific-selector: var(--accent-soft);
+  --dsw-specific-tip: var(--soft);
+  --dsw-menu-surface-fill: var(--paper);
+  color: var(--ink);
+  background: var(--canvas);
 }
 
+html[data-office-theme][data-appearance="light"] body { color-scheme: light; }
+html[data-office-theme][data-appearance="dark"] body { color-scheme: dark; }
+
 body .dsh-office-wordmark {
-  color: #223d33;
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 18px;
+  color: var(--ink);
+  font: 600 15px/20px var(--paper-font);
+  letter-spacing: -.015em;
+}
+
+body .dsh-office-mark {
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-label);
+}
+
+body .dsh-office-hero-title,
+body section[aria-label="Scheduled tasks"] h1 {
+  color: var(--ink);
+  font-family: var(--paper-font);
   font-weight: 600;
   letter-spacing: -.025em;
 }
 
-body .dsh-office-mark {
-  border-radius: 5px;
-  background: #224d42;
-}
-
-body .dsh-office-hero-title {
-  color: #223d33;
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: clamp(28px, 4vw, 42px);
-  font-weight: 600;
-  letter-spacing: -.035em;
-}
+body .dsh-office-hero-title { font-size: clamp(24px, 3vw, 32px); }
+body section[aria-label="Scheduled tasks"] h1 { font-size: clamp(28px, 3vw, 36px); line-height: 1.15; }
 
 body .dsh-office-starter {
-  border-color: #d5d0c4;
-  border-radius: 7px;
-  background: #fbfaf6;
-  color: #4f5b54;
+  border-color: var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--muted);
 }
 
 body .dsh-office-starter:hover {
-  border-color: #9daf9f;
-  background: #e3eadc;
-  color: #224d42;
+  border-color: var(--accent);
+  background: var(--control-hover);
+  color: var(--accent);
 }
 
-body section[aria-label="Scheduled tasks"] h1 {
-  color: #223d33;
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: clamp(28px, 3vw, 38px);
-  font-weight: 600;
-  letter-spacing: -.035em;
-  line-height: 1.15;
-}
-
-@media (max-width: 620px) {
-  body .dsh-office-hero-brand { max-width: calc(100vw - 96px); }
+@media (max-width: 700px) {
+  body .dsh-office-hero-brand { max-width: calc(100vw - 88px); }
   body .dsh-office-hero-title { font-size: 21px; }
   body .dsh-office-starters { width: calc(100% - 32px); }
-  body .dsh-office-starter, body section[aria-label="Scheduled tasks"] button { min-height: 44px; }
+  body .dsh-office-starter,
+  body section[aria-label="Scheduled tasks"] button { min-height: 44px; }
 }
 
 /* Detailed per-response usage is available when the office Advanced panel is open. */

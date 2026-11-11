@@ -77,6 +77,7 @@ CREATE TABLE google_login_transfers (
 CREATE TABLE user_preferences (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   theme TEXT NOT NULL DEFAULT 'auto' CHECK(theme IN ('auto','google','microsoft','dsh')),
+  appearance TEXT NOT NULL DEFAULT 'system' CHECK(appearance IN ('system','light','dark')),
   updated_at INTEGER NOT NULL
 );
 
