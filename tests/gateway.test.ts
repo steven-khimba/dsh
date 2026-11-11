@@ -56,7 +56,7 @@ describe('gateway authorisation', () => {
     expect(signedOut.headers.get('location')).toBe(`${env.APP_ORIGIN}/account`);
     expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/account`), env)).text()).toBe('account ui');
     expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/app.js`), env)).text()).toBe('account ui');
-    for (const path of ['/email.js', '/email.css']) {
+    for (const path of ['/email.js']) {
       expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}${path}`), env)).text()).toBe('account ui');
     }
     expect((await app.fetch(new Request(`${env.APP_ORIGIN}/api/email/mock/inbox`), env)).status).toBe(401);

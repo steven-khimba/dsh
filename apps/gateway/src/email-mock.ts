@@ -74,6 +74,54 @@ const messages = examples.map(message => ({
   snippet: message.text.split('\n\n')[1] ?? '',
 }));
 const pageSize = 10;
+
+/** AgentMail-compatible, fictional transport for the native dsh-email plugin.
+ * Only the authenticated workspace runtime mounts this handler. It never calls
+ * an email provider or persists mailbox state.
+ */
+export function estateDemoMail(request: Request): Response {
+  const reply = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
+  if (request.method !== 'GET') return reply({ error: 'The estate agency demo is read-only. No email was sent or changed.' }, 405);
+  const url = new URL(request.url);
+  const user = 'inbox@estate-demo.example.com';
+  const base = '/email-demo/v0/inboxes/';
+  if (!url.pathname.startsWith(base)) return reply({ error: 'Demo mailbox not found.' }, 404);
+  let path: string[];
+  try { path = url.pathname.slice(base.length).split('/').map(decodeURIComponent); }
+  catch { return reply({ error: 'Invalid demo mailbox path.' }, 400); }
+  if (path[0] !== user) return reply({ error: 'Demo mailbox not found.' }, 404);
+  if (path.length === 1) return reply({ inbox_id: user, display_name: 'Estate agency demo — fictional mail' });
+  const row = (message: typeof messages[number]) => ({
+    inbox_id: user, message_id: message.id, from: message.from,
+    to: [message.to], subject: message.subject, timestamp: message.date,
+    text: message.text, preview: message.snippet,
+    labels: ['received', ...(message.unread ? ['unread'] : [])],
+    size: new TextEncoder().encode(message.text).length, attachments: [],
+  });
+  if (path[1] !== 'messages') return reply({ error: 'Demo mailbox operation not found.' }, 404);
+  if (path.length === 2 || (path.length === 3 && path[2] === 'search')) {
+    const cursor = url.searchParams.get('page_token');
+    const limit = url.searchParams.get('limit') ?? '100';
+    if ((cursor !== null && !/^(0|[1-9][0-9]{0,3})$/.test(cursor)) || !/^[1-9][0-9]{0,2}$/.test(limit)) return reply({ error: 'Invalid demo pagination.' }, 400);
+    const offset = Number(cursor ?? 0), count = Math.min(Number(limit), 100);
+    const after = url.searchParams.get('after'), before = url.searchParams.get('before');
+    if ([after, before].some(value => value !== null && !Number.isFinite(Date.parse(value)))) return reply({ error: 'Invalid demo date filter.' }, 400);
+    const query = (url.searchParams.get('q') ?? '').toLocaleLowerCase('en');
+    const labels = url.searchParams.getAll('labels');
+    const filtered = messages.map(row).filter(message => labels.every(label => message.labels.includes(label))
+      && (!after || Date.parse(message.timestamp) >= Date.parse(after))
+      && (!before || Date.parse(message.timestamp) <= Date.parse(before))
+      && (!query || `${message.from}\n${message.subject}\n${message.text}`.toLocaleLowerCase('en').includes(query)));
+    return reply({ inbox_id: user, messages: filtered.slice(offset, offset + count),
+      ...(offset + count < filtered.length ? { next_page_token: String(offset + count) } : {}) });
+  }
+  if (path.length === 3) {
+    const message = messages.find(message => message.id === path[2]);
+    return message ? reply(row(message)) : reply({ error: 'Demo email not found.' }, 404);
+  }
+  return reply({ error: 'Demo mailbox operation not found.' }, 404);
+}
+
 export const mockEmail = new Hono<AppBindings>();
 // The parent email router supplies authentication and the organisation context.
 mockEmail.use('*', async (c, next) => { await membership(c.env, c.get('principal')); await next(); });

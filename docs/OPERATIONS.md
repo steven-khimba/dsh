@@ -55,11 +55,13 @@ To roll back the interface, remove the agency ID from `estateGuidedOrganisations
 
 ## Email demo inbox
 
-The Email account selector includes **Demo · Estate agency demo**. It opens automatically when no connected account has email read permission; connected Gmail or Outlook accounts remain the default when available. The demo is labelled as fictional and never substitutes for a failed live mailbox request.
+Email opens the native **dsh-email** workbench (`dsh-email@0.25.0`, panel `dsh-email.workbench`). The hosted integration uses the package's stock application assembly and browser client, with its supported fetch adapter supplying a fixed estate-agency demo account. The former custom inbox renderer is no longer used. Google/Microsoft connections remain managed separately; this demo does not authorise or connect a real mailbox.
+
+The container's authenticated gateway exposes an AgentMail-compatible read-only fixture under `/email-demo/v0/inboxes/inbox%40estate-demo.example.com`. It supports inbox listing, date/label filters, search and message reading. Other accounts and every mailbox mutation are rejected. The adapter must never forward demo credentials or messages to AgentMail or another external provider. Workspace epoch and membership checks apply before serving the data.
 
 Authenticated organisation members can use `GET /api/email/mock/inbox` and `GET /api/email/mock/messages/:id`. The inbox returns ten messages per page and an optional `nextCursor`; pass that value as `?cursor=...` for the next page. Responses include `mock: true` and otherwise use the live email response format. Message IDs come from the inbox response, for example `mock-viewing-request`.
 
-The twelve fixed examples cover viewings, offers, vendor feedback, conveyancing, lettings, maintenance, tenancy reviews, photography, BER appointments, valuations, surveys and key collection. All names, addresses and correspondence are fictional; sender addresses use `example.com`. Fixtures live in `apps/gateway/src/email-mock.ts`, do not call email providers or CRM, and create no persisted records. Reading or refreshing does not change them.
+The twelve fixed examples cover viewings, offers, vendor feedback, conveyancing, lettings, maintenance, tenancy reviews, photography, BER appointments, valuations, surveys and key collection. All names, addresses and correspondence are fictional; sender addresses use `example.com`. Both endpoint formats share the fixtures in `apps/gateway/src/email-mock.ts`, do not call email providers or CRM, and create no persisted mailbox records. Reading or refreshing does not change them. No database table is added for the integration.
 
 ## Secrets
 

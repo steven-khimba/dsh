@@ -9,6 +9,7 @@ import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normal
 import { nextScheduleWakeAt, todayScheduleItems } from './workspace-schedule.js';
 import { handleEstateRuntimeRequest } from './estate-runtime-bridge.js';
 import { handleCrmRuntimeRequest } from './crm-integration.js';
+import { estateDemoMail } from './email-mock.js';
 export { ContainerProxy };
 
 interface Artifact extends Record<string, SqlStorageValue> { id: string; filename: string; key: string; bytes: number; content_type: string; digest: string; status: string; kind: string; created_at: number; }
@@ -661,6 +662,12 @@ export class Workspace extends Container<Env> {
     if (!epoch || epoch !== await this.ctx.storage.get('epoch')) return new Response('Stale runtime', { status: 403 });
     const workspace = await this.record();
     const url = new URL(request.url); const path = url.pathname;
+    if (path.startsWith('/email-demo/')) {
+      if (!await this.runtimeAuthorised(epoch)) return new Response('Workspace access is unavailable', { status: 403 });
+      if (this.stopping) return new Response('Workspace is stopping', { status: 409 });
+      this.renewActivityTimeout();
+      return estateDemoMail(request);
+    }
     if (this.stopping && (path === '/run/start' || path.startsWith('/mcp/') || path.startsWith('/estate-agents/') || path.startsWith('/crm/v1/') || path.endsWith('/messages'))) return new Response('Workspace is stopping', { status: 409 });
     // Actual task activity keeps the runtime alive; account status polling does not.
     if (path === '/run/start' || path.startsWith('/mcp/') || path.startsWith('/estate-agents/') || path.startsWith('/crm/v1/') || path.endsWith('/messages')) this.renewActivityTimeout();

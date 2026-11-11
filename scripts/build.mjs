@@ -24,8 +24,9 @@ if (crmCompile.status !== 0) process.exit(crmCompile.status ?? 1);
 const clientEntry = 'packages/hosted-office/dist/client/index.js';
 const nativeSchedule = await readFile('node_modules/@deepseek-ai/dsh-client-ui-schedule/lib/client.js', 'utf8');
 const nativeDeliverables = await readFile('node_modules/@deepseek-ai/dsh-client-ui-deliverables/lib/client.js', 'utf8');
+const nativeEmail = await readFile('node_modules/dsh-email/lib/client.js', 'utf8');
 const officeClient = await readFile(clientEntry, 'utf8');
-await writeFile(clientEntry, `/*! @deepseek-ai/dsh-client-ui-schedule — MIT licensed native client factory */\n${nativeSchedule}\n/*! @deepseek-ai/dsh-client-ui-deliverables — MIT licensed native client factory */\n${nativeDeliverables}\n${officeClient}`);
+await writeFile(clientEntry, `/*! @deepseek-ai/dsh-client-ui-schedule — MIT licensed native client factory */\n${nativeSchedule}\n/*! @deepseek-ai/dsh-client-ui-deliverables — MIT licensed native client factory */\n${nativeDeliverables}\n/*! dsh-email — MIT licensed native client factory */\n${nativeEmail}\n${officeClient}`);
 for (const args of [['node_modules/wrangler/bin/wrangler.js', 'deploy', '--dry-run', '--containers-rollout', 'none', '--outdir', 'dist/worker', '--config', 'wrangler.jsonc']]) {
   const result = spawnSync(node, args, { stdio: 'inherit', env: { ...process.env, PATH: `${resolve('node_modules/node/bin')}:${process.env.PATH}` } });
   if (result.status) process.exit(result.status);

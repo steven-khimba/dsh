@@ -79,7 +79,7 @@ describe('restoring a workspace launch in the browser', () => {
     }
   });
 
-  it.each([['schedule', 'schedules'], ['properties', 'estate-properties']])('opens the %s panel without waiting for native stores', async (intent, panel) => {
+  it.each([['schedule', 'schedules'], ['properties', 'estate-properties'], ['email', 'dsh-email.workbench']])('opens the %s panel without waiting for native stores', async (intent, panel) => {
     const { ctx, fetch, receipts } = fixture();
     const launch = { intent: { intent }, receipt: 'panel-receipt' };
     fetch.mockResolvedValueOnce(Response.json(launch));

@@ -22,6 +22,16 @@ async function fixture(initialise = true) {
 }
 
 describe('workspace lifecycle races', () => {
+  it('serves fictional plugin mail only to the current authorised runtime', async () => {
+    const { workspace, db } = await fixture();
+    const request = () => new Request('http://office.internal/email-demo/v0/inboxes/inbox%40estate-demo.example.com/messages');
+    expect((await workspace.runtimeRequest(request(), 'stale')).status).toBe(403);
+    const response = await workspace.runtimeRequest(request(), 'current');
+    expect(response.status).toBe(200);
+    expect((await response.json() as any).messages).toHaveLength(12);
+    db.raw.exec("UPDATE memberships SET status='inactive' WHERE user_id='alice'");
+    await expect(workspace.runtimeRequest(request(), 'current')).rejects.toThrow();
+  });
   it('shows recently active chats and their saved presented files without starting the workspace', async () => {
     const { workspace, request } = await fixture();
     await request('/sessions', { header: { id: 'first', createdAt: 1000 } });

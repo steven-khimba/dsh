@@ -1,8 +1,37 @@
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
 import { accountRequest, environment } from './helpers.js';
+import { estateDemoMail } from '../apps/gateway/src/email-mock.js';
 
 type Inbox = { mock: boolean; messages: { id: string; subject: string; from: string; date: string; text?: string }[]; nextCursor?: string };
+
+describe('native email plugin demo transport', () => {
+  const base = 'http://office.internal/email-demo/v0/inboxes/inbox%40estate-demo.example.com';
+  const get = (suffix = '') => estateDemoMail(new Request(base + suffix));
+  it('supplies the plugin account, paginated messages, search, dates and message body', async () => {
+    expect(await get().json()).toMatchObject({ inbox_id: 'inbox@estate-demo.example.com' });
+    const first = await get('/messages?limit=10').json() as any;
+    expect(first.messages).toHaveLength(10);
+    expect(first.next_page_token).toBe('10');
+    const last = await get('/messages?limit=10&page_token=10').json() as any;
+    expect(last.messages).toHaveLength(2);
+    expect(last.next_page_token).toBeUndefined();
+    const message = await get('/messages/mock-viewing-request').json() as any;
+    expect(message).toMatchObject({ message_id: 'mock-viewing-request', labels: ['received', 'unread'], attachments: [] });
+    expect(message.text).toContain('Thursday after 5pm');
+    const search = await get('/messages/search?q=heating').json() as any;
+    expect(search.messages.map((m: any) => m.message_id)).toEqual(['mock-maintenance', 'mock-ber']);
+    const dated = await get('/messages?after=2026-11-11T10:00:00Z').json() as any;
+    expect(dated.messages).toHaveLength(2);
+    expect((await get('/messages?labels=sent').json() as any).messages).toEqual([]);
+  });
+  it('rejects unknown accounts, invalid filters and every mailbox mutation', async () => {
+    expect(estateDemoMail(new Request(base.replace('inbox%40', 'other%40'))).status).toBe(404);
+    expect(get('/messages/missing').status).toBe(404);
+    for (const suffix of ['/messages?limit=0', '/messages?page_token=oops', '/messages?after=oops']) expect(get(suffix).status).toBe(400);
+    for (const method of ['POST', 'PATCH', 'DELETE']) expect(estateDemoMail(new Request(base + '/messages/send', { method })).status).toBe(405);
+  });
+});
 
 describe('estate agency mock inbox', () => {
   it('lists, paginates and reads fictional mail without a provider connection or writes', async () => {

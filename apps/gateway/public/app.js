@@ -177,7 +177,10 @@ const today = createTodayController({
   isCurrent: organisationId => !switchingOrganisation && me?.authenticated && me.agencyExperience
     && me.organisationId === organisationId && ['today', 'scheduled'].includes(route()),
 });
-const email = createEmailController({ api, isCurrent: organisationId => !switchingOrganisation && me?.authenticated && me.organisationId === organisationId && route() === 'email' });
+const email = createEmailController({
+  launch: (options, organisationId) => post('/api/workspace/launch', options, organisationId), navigate,
+  isCurrent: organisationId => !switchingOrganisation && me?.authenticated && me.organisationId === organisationId && route() === 'email',
+});
 void purgeExpiredLocalDrafts().catch(() => {});
 // Match the line icons in the hosted workspace navigation.
 const navIcons = {

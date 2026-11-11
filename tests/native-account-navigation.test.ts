@@ -6,12 +6,13 @@ const allAccess = { catalogue: true, people: true };
 describe('native account navigation consolidation', () => {
   it('opens Email in its own panel without requiring CRM access', () => {
     expect(resolveAccountNavigation('email', '#email', { catalogue: false, people: false })).toEqual({
-      panel: 'office-email', section: 'email', destination: '#email',
+      panel: 'dsh-email.workbench', section: 'email', destination: '#email',
     });
   });
 
   it('keeps persisted Chats, Catalogue and Connections panel selections on canonical content', () => {
     expect(LEGACY_ACCOUNT_PANELS).toEqual([
+      { id: 'office-email', section: 'email', label: 'Email', redirect: 'dsh-email.workbench' },
       { id: 'office-chats', section: 'today', label: 'Today' },
       { id: 'estate-catalogue', section: 'properties', label: 'Properties' },
       { id: 'office-connections', section: 'settings', label: 'Settings' },

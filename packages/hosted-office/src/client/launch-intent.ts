@@ -1,6 +1,6 @@
 interface LaunchIntent {
   sessionId?: string;
-  intent?: 'new' | 'schedule' | 'properties';
+  intent?: 'new' | 'schedule' | 'properties' | 'email';
   prompt?: string;
 }
 
@@ -198,7 +198,7 @@ function selectWorkspace(workspaces: readonly LaunchWorkspace[], sessions: Recor
 }
 
 async function prepareLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signal: AbortSignal): Promise<void> {
-  if (intent.intent === 'schedule' || intent.intent === 'properties') return;
+  if (intent.intent === 'schedule' || intent.intent === 'properties' || intent.intent === 'email') return;
   await waitFor(ctx.sessions.list, state => state.phase === 'ready', signal);
   if (intent.sessionId) {
     if (!ctx.sessions.list.getSnapshot().byId[intent.sessionId]) await ctx.sessions.refresh();
@@ -211,8 +211,8 @@ async function prepareLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, sig
 }
 
 async function applyPreparedLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signal: AbortSignal): Promise<void> {
-  if (intent.intent === 'schedule' || intent.intent === 'properties') {
-    ctx.layout.selectPanel(intent.intent === 'schedule' ? 'schedules' : 'estate-properties');
+  if (intent.intent === 'schedule' || intent.intent === 'properties' || intent.intent === 'email') {
+    ctx.layout.selectPanel(intent.intent === 'schedule' ? 'schedules' : intent.intent === 'properties' ? 'estate-properties' : 'dsh-email.workbench');
     return;
   }
   if (intent.sessionId) {

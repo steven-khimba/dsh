@@ -1,18 +1,19 @@
 export interface AccountNavigationTarget {
-  panel: 'office-email' | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings';
+  panel: 'dsh-email.workbench' | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings';
   section: 'email' | 'today' | 'properties' | 'people' | 'settings';
   destination: string;
 }
 
 /** Hidden main-panel aliases keep persisted native layout selections from opening a blank panel. */
 export const LEGACY_ACCOUNT_PANELS = [
+  { id: 'office-email', section: 'email', label: 'Email', redirect: 'dsh-email.workbench' },
   { id: 'office-chats', section: 'today', label: 'Today' },
   { id: 'estate-catalogue', section: 'properties', label: 'Properties' },
   { id: 'office-connections', section: 'settings', label: 'Settings' },
 ] as const;
 
 const PANELS = {
-  email: 'office-email',
+  email: 'dsh-email.workbench',
   today: 'office-today',
   properties: 'estate-properties',
   people: 'estate-people',

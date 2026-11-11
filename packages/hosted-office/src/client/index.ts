@@ -163,7 +163,6 @@ const STARTERS = [
 ] as const;
 
 const ACCOUNT_PANELS = [
-  { id: 'office-email', section: 'email', label: 'Email' },
   { id: 'office-today', section: 'today', label: 'Today' },
   // Retained for old saved panel state and direct links; it is not exposed in navigation.
   { id: 'office-files', section: 'files', label: 'Files' },
@@ -207,6 +206,10 @@ moduleWindow.__ModuleLoader__.load({
       inject?: readonly string[];
     };
     const nativeDeliverables = require('@deepseek-ai/dsh-client-ui-deliverables') as unknown as {
+      apply(context: unknown): void;
+      inject?: readonly string[];
+    };
+    const nativeEmail = require('dsh-email') as unknown as {
       apply(context: unknown): void;
       inject?: readonly string[];
     };
@@ -273,7 +276,6 @@ moduleWindow.__ModuleLoader__.load({
     const ScheduleIcon = createIcon('M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4 M16 2.5v4 M4 9h16 M8 13h3 M8 16.5h7');
     const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
     const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
-    const EmailIcon = createIcon('M3 5h18v14H3z M3 6l9 7 9-7');
     const TodayIcon = createIcon('M4 4h16v16H4z M8 8h8M8 12h8M8 16h4');
     const ChevronIcon = createIcon('m9 6 6 6-6 6');
     const MoreIcon = createIcon('M5 12h.5m6.25 0h.5m6.25 0h.5');
@@ -436,6 +438,13 @@ moduleWindow.__ModuleLoader__.load({
       };
     }
 
+    function PanelRedirect(ctx: ClientContext, target: string, label: string): () => unknown {
+      return function OfficePanelRedirect(): unknown {
+        React.useEffect(() => { ctx.layout.selectPanel(target); }, []);
+        return h('div', { className: 'dsh-office-panel-message', role: 'status' }, `Opening ${label.toLowerCase()}…`);
+      };
+    }
+
     function installStyles(): () => void {
       const previous = document.getElementById(STYLE_ID);
       if (previous !== null) return () => undefined;
@@ -503,6 +512,7 @@ moduleWindow.__ModuleLoader__.load({
       inject: Array.from(new Set([
         ...(nativeSchedule.inject ?? []),
         ...(nativeDeliverables.inject ?? []),
+        ...(nativeEmail.inject ?? []),
         'slots', 'layout', 'sessions', 'theme', 'uiWorkspace', 'workspaces',
       ])),
       apply(ctx: ClientContext) {
@@ -512,6 +522,7 @@ moduleWindow.__ModuleLoader__.load({
           useDraftIdentity: () => draftIdentity(React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot)),
         });
         applyDeliverableUx(ctx, nativeDeliverables);
+        nativeEmail.apply(ctx);
         ctx.effect(installStyles, 'hosted-office: client styles');
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
@@ -614,7 +625,6 @@ moduleWindow.__ModuleLoader__.load({
         }, Advanced));
 
         const navigation = [
-          { id: 'office-email', order: -81, label: 'Email', component: EmailIcon },
           { id: 'schedules', order: -80, label: 'Scheduled tasks', component: ScheduleIcon },
           { id: 'office-settings', order: -60, label: 'Settings', component: SettingsIcon },
         ];
@@ -662,7 +672,10 @@ moduleWindow.__ModuleLoader__.load({
         });
 
         for (const panel of ACCOUNT_PANELS) {
-          ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: panel.id }, AccountPanel(ctx, panel.section, panel.label)));
+          const component = 'redirect' in panel
+            ? PanelRedirect(ctx, panel.redirect, panel.label)
+            : AccountPanel(ctx, panel.section, panel.label);
+          ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: panel.id }, component));
         }
         } catch (error) {
           console.error('[hosted-office] Client activation failed:', error);

@@ -14,6 +14,7 @@ import { renderAccountFooter } from './account-footer.js';
 import * as nativeDeliverables from '@deepseek-ai/dsh-client-ui-deliverables';
 import { SessionRecoveryGuard } from './session-recovery.js';
 import { runLeaseRetryDelay, shouldEndRunLease, shouldRetryRunLeaseCheckpoint } from './lifecycle.js';
+import { installHostedEmail } from './hosted-email.js';
 export const name = 'hosted-office';
 export const inject = ['storage'];
 const SHUTDOWN_TIMEOUT_MS = 50_000;
@@ -33,6 +34,7 @@ export async function apply(ctx: Context) {
   await hydrateFiles();
   installStorage(ctx);
   await ctx.plugin(ReadOnlySettingsController);
+  await installHostedEmail(ctx);
   // The native row is disabled so its client can be wrapped. Preserve its
   // authenticated server routes through a node-only plugin registration.
   await ctx.plugin({ name: 'office-deliverable-routes', inject: nativeDeliverables.inject, apply: nativeDeliverables.apply });

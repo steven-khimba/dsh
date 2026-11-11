@@ -178,7 +178,7 @@ app.get('/api/workspace', async c => {
 app.post('/api/workspace/launch', async c => {
   const input = z.object({
     sessionId: z.string().min(1).max(200).optional(),
-    intent: z.enum(['new', 'schedule', 'properties']).optional(),
+    intent: z.enum(['new', 'schedule', 'properties', 'email']).optional(),
     prompt: z.string().max(4000).optional(),
   }).strict().refine(value => !(value.sessionId && (value.intent || value.prompt)), 'Choose one launch destination')
     .refine(value => !value.prompt || value.intent === 'new', 'Drafts require a new task')
@@ -282,7 +282,7 @@ function workspaceOrigin(env: Env, id: string): string {
 
 const sharedAccountPaths = [
   '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath,
-  '/app.js', '/app.css', '/email.js', '/email.css', '/appearance.js', '/paper-tokens.css', '/paper.css', '/estate-agents.js', '/today.js', '/today.css',
+  '/app.js', '/app.css', '/email.js', '/appearance.js', '/paper-tokens.css', '/paper.css', '/estate-agents.js', '/today.js', '/today.css',
   '/estate-draft-material.js', '/estate-form-drafts.js', '/estate-operation.js', '/estate-workflow.js', '/estate-workflow.css', '/estate-voice.js', '/estate-voice.css', '/estate-voice-storage.js', '/office-drafts.js', '/private-drafts.js',
   '/crm-panel.js',
   '/crm-connections.js',
