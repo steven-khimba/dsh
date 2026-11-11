@@ -1,0 +1,86 @@
+.estate-voice {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.estate-voice h2,
+.estate-voice h3,
+.estate-voice p {
+  margin: 0;
+}
+
+.estate-voice audio {
+  display: block;
+  width: min(100%, 480px);
+}
+
+.estate-voice__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.estate-voice__actions :is(button, .button) {
+  min-height: 44px;
+}
+
+.estate-voice select {
+  max-width: 100%;
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.estate-voice__status {
+  min-height: 1.5em;
+}
+
+.estate-voice__error {
+  color: #a53b2c;
+}
+
+.estate-voice__note {
+  border-top: 1px solid var(--line, #e8e4da);
+  display: grid;
+  gap: 12px;
+  padding-block: 16px;
+}
+
+.estate-voice__segments {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.estate-voice__segment {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+
+.estate-voice__segment textarea {
+  min-height: 4.5em;
+  width: 100%;
+  font-size: 16px;
+}
+
+.estate-voice__seek {
+  min-height: 44px;
+  font-variant-numeric: tabular-nums;
+}
+
+.estate-voice[hidden],
+.estate-voice__actions [hidden],
+.estate-voice [hidden] {
+  display: none;
+}
+
+@media (max-width: 560px) {
+  .estate-voice__actions :is(button, .button) {
+    flex-grow: 1;
+  }
+}

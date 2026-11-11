@@ -221,6 +221,8 @@ def extract(manifest_path: Path, output_dir: Path) -> None:
             elif mime in {"image/png", "image/jpeg"}: result["extraction"] = inspect_image(path, preview_dir)
             elif mime == "image/svg+xml": result["extraction"] = inspect_svg(path)
             elif mime.startswith("font/"): result["extraction"] = inspect_font(path)
+            elif mime == "text/plain" and asset["kind"] == "transcript":
+                result["extraction"] = {"text": path.read_text(encoding="utf-8")}
             else: raise ValueError("Unsupported content type")
             result["status"] = "extracted"
         except Exception as error:

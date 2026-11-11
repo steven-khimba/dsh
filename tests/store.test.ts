@@ -7,6 +7,32 @@ describe('ordered durable sessions', () => {
     const events = [{ seq: 0, type: 'first' }, { seq: 1, type: 'second' }]; store.append('a', events); store.append('a', events);
     store = new WorkspaceStore(db.storage as any); expect(store.readEvents('a')).toEqual(events); expect(store.session('a')?.eventCount).toBe(2);
   });
+  it('durably claims prompt request ids and rejects conflicting reuse', () => {
+    const db = database(); let store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
+    const input = { sessionId: 'a', requestId: 'request-1', fingerprint: 'a'.repeat(64), owner: 'runtime-1' };
+    expect(store.claimPrompt(input)).toEqual({ state: 'claimed' });
+    expect(store.claimPrompt(input)).toEqual({ state: 'pending' });
+    expect(store.claimPrompt({ ...input, fingerprint: 'b'.repeat(64) })).toEqual({ state: 'conflict' });
+    store.completePrompt({ ...input, status: 200, response: '{"result":{"ok":true}}', contentType: 'application/json' });
+    store = new WorkspaceStore(db.storage as any);
+    expect(store.claimPrompt({ ...input, owner: 'runtime-2' })).toMatchObject({ state: 'complete', status: 200 });
+  });
+  it('recovers a claimed prompt after a runtime restart without duplicating persisted input', () => {
+    const db = database(); let store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
+    const input = { sessionId: 'a', requestId: 'request-1', fingerprint: 'a'.repeat(64), owner: 'runtime-1' };
+    store.claimPrompt(input);
+    store.append('a', [{ seq: 0, type: 'agent/inbox/spliced', data: { inserted: [{ source: { rpcId: 'request-1' } }] } }]);
+    store = new WorkspaceStore(db.storage as any);
+    expect(store.claimPrompt({ ...input, owner: 'runtime-2' })).toMatchObject({ state: 'complete', status: 200 });
+  });
+  it('reconciles a lost prompt response from durable input before allowing another submission', () => {
+    const store = new WorkspaceStore(database().storage as any); store.createSession({ header: { id: 'a' } });
+    const input = { sessionId: 'a', requestId: 'request-1', fingerprint: 'a'.repeat(64), owner: 'runtime-1' };
+    expect(store.claimPrompt(input)).toEqual({ state: 'claimed' });
+    store.append('a', [{ seq: 0, type: 'agent/inbox/spliced', data: { inserted: [{ source: { rpcId: 'request-1' } }] } }]);
+    expect(store.claimPrompt(input)).toMatchObject({ state: 'complete', status: 200 });
+    expect(store.readEvents('a')).toHaveLength(1);
+  });
   it('refuses gaps, changes to committed history and partial conflicting batches', () => {
     const db = database(); const store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } }); store.append('a', [{ seq: 0 }]);
     expect(() => store.append('a', [{ seq: 2 }])).toThrow('gap'); expect(() => store.append('a', [{ seq: 0, changed: true }])).toThrow('conflict');

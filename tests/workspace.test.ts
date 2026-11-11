@@ -22,6 +22,23 @@ async function fixture(initialise = true) {
 }
 
 describe('workspace lifecycle races', () => {
+  it('shows recently active chats and their saved presented files without starting the workspace', async () => {
+    const { workspace, request } = await fixture();
+    await request('/sessions', { header: { id: 'first', createdAt: 1000 } });
+    await request('/sessions', { header: { id: 'second', createdAt: 2000 } });
+    const file = await workspace.putArtifact('output/report.pdf', new TextEncoder().encode('report'), 'application/pdf', 'generated', 'current');
+    await request('/sessions/first/append', [
+      { seq: 0, time: 3000, type: 'session/title', data: { title: 'Prepare report' } },
+      { seq: 1, time: 4000, type: 'deliverables/presented', data: { files: [{ path: '/workspace/output/report.pdf' }] } },
+    ]);
+    const launch = vi.spyOn(workspace, 'launch');
+    expect(await workspace.todayWork()).toEqual([
+      { id: 'first', title: 'Prepare report', updatedAt: 4000, files: [{ id: file.id, filename: 'output/report.pdf' }] },
+      { id: 'second', title: 'Untitled chat', updatedAt: 2000, files: [] },
+    ]);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
   it('finds the earliest active native schedule occurrence', () => {
     expect(nextScheduleWakeAt({ tables: { tasks: {
       paused: { status: 'paused', record: { scheduledAt: '2026-01-01T00:00:00.000Z' } },

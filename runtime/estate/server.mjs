@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import sharp from 'sharp';
+import { transcribeVoice } from './voice.mjs';
 import { estateAssistantMessageSchema, estateCampaignContentSchema, estatePropertyCategory } from '@dsh-office/estate-agents/contracts';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -18,13 +19,13 @@ const filenameSchema = z.string().min(1).max(180).refine(value => [...value].eve
 }));
 const assetSchema = z.object({
   id: z.string().min(1).max(100), filename: filenameSchema,
-  kind: z.enum(['photo','floor_plan','ber','particulars','brand','font','logo','guideline','example','other']),
-  contentType: z.enum(['application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','image/png','image/jpeg','image/svg+xml','font/ttf','font/otf','font/woff','font/woff2']),
+  kind: z.enum(['photo','floor_plan','ber','particulars','brand','font','logo','guideline','example','other','transcript']),
+  contentType: z.enum(['application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','image/png','image/jpeg','image/svg+xml','font/ttf','font/otf','font/woff','font/woff2','text/plain']),
   dataBase64: z.string().min(1),
-}).strict();
+}).strict().refine(asset => (asset.kind === 'transcript') === (asset.contentType === 'text/plain'));
 const inputSchema = z.object({
   jobId: jobIdSchema,
-  type: z.enum(['brand-analysis','property-extraction','property-assistant','campaign-render']),
+  type: z.enum(['brand-analysis','property-extraction','property-assistant','campaign-render','property-transcription']),
   organisationId: z.string().min(1).max(100), payload: z.record(z.string(), z.unknown()), assets: z.array(assetSchema).max(100),
 }).strict();
 
@@ -218,7 +219,7 @@ function humanSpecification(spec){return [`# ${spec.agencyName} brand specificat
 function brandResult(spec){return{humanSpecification:humanSpecification(spec),specification:spec,observations:spec.evidence.filter(x=>x.status==='observed'),conflicts:spec.evidence.filter(x=>x.status==='conflict'),missingAssets:spec.warnings.map(message=>({message}))};}
 
 function sourceDocuments(extraction,characterBudget,maximumSources=100){
-  const candidates=extraction.assets.filter(item=>item.status==='extracted'&&item.kind!=='photo'&&['application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','image/png','image/jpeg'].includes(item.contentType));
+  const candidates=extraction.assets.filter(item=>item.status==='extracted'&&item.kind!=='photo'&&['application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','image/png','image/jpeg','text/plain'].includes(item.contentType));
   const records=candidates.slice(0,maximumSources).map(item=>({
     assetId:item.assetId,filename:item.filename,contentType:item.contentType,
     pageCount:item.extraction?.pages,pageTexts:item.extraction?.pageTexts,
@@ -440,7 +441,7 @@ async function renderCampaign(input,work,material,signal){const assetCheck=resol
 
 async function collectFiles(dir,signal){if(!dir)return{files:[],warnings:[]};const value=JSON.parse(await readFile(resolve(dir,'output-manifest.json'),'utf8')),files=[];let total=0;for(const raw of value.files){const item=z.object({path:z.string().regex(/^[A-Za-z0-9._-]+$/),filename:filenameSchema,kind:z.string().min(1).max(50),contentType:z.string().min(1).max(200)}).strict().parse(raw),bytes=await readFile(resolve(dir,item.path));total+=bytes.length;if(total>20*1024*1024)throw permanent('Generated files exceed the 20 MB processing limit',413);files.push({filename:item.filename,kind:item.kind,contentType:item.contentType,dataBase64:bytes.toString('base64')});}await runPython(['validate-outputs',dir],signal);return{files,warnings:Array.isArray(value.warnings)?value.warnings.map(String).slice(0,100):[]};}
 
-async function runJob(raw,signal){const input=inputSchema.parse(raw);const work=await mkdtemp(resolve(tmpdir(),'dsh-estate-'));try{const material=await materialise(input,work);let execution;if(input.type==='brand-analysis')execution=await analyseBrand(input,work,material,signal);else if(input.type==='property-extraction')execution=await extractProperty(input,work,material,signal);else if(input.type==='property-assistant')execution=await answerProperty(input,work,material,signal);else execution=await renderCampaign(input,work,material,signal);const output=await collectFiles(execution.outputDir,signal);if(input.type==='brand-analysis'&&output.warnings.length){execution.result.specification.warnings=[...new Set([...execution.result.specification.warnings,...output.warnings])].slice(0,100);execution.result.humanSpecification=humanSpecification(execution.result.specification);execution.result.missingAssets=[...execution.result.missingAssets,...output.warnings.map(message=>({message}))];}if(input.type==='campaign-render'&&output.warnings.length)execution.result.issues.push(...output.warnings.map(message=>({code:'render_warning',message:String(message).slice(0,1000),blocking:false})));return{result:execution.result,files:output.files};}finally{await rm(work,{recursive:true,force:true});}}
+async function runJob(raw,signal){const input=inputSchema.parse(raw);const work=await mkdtemp(resolve(tmpdir(),'dsh-estate-'));try{if(input.type==='property-transcription')return await transcribeVoice(work,signal);const material=await materialise(input,work);let execution;if(input.type==='brand-analysis')execution=await analyseBrand(input,work,material,signal);else if(input.type==='property-extraction')execution=await extractProperty(input,work,material,signal);else if(input.type==='property-assistant')execution=await answerProperty(input,work,material,signal);else execution=await renderCampaign(input,work,material,signal);const output=await collectFiles(execution.outputDir,signal);if(input.type==='brand-analysis'&&output.warnings.length){execution.result.specification.warnings=[...new Set([...execution.result.specification.warnings,...output.warnings])].slice(0,100);execution.result.humanSpecification=humanSpecification(execution.result.specification);execution.result.missingAssets=[...execution.result.missingAssets,...output.warnings.map(message=>({message}))];}if(input.type==='campaign-render'&&output.warnings.length)execution.result.issues.push(...output.warnings.map(message=>({code:'render_warning',message:String(message).slice(0,1000),blocking:false})));return{result:execution.result,files:output.files};}finally{await rm(work,{recursive:true,force:true});}}
 
 function send(response,status,value){response.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});response.end(JSON.stringify(value));}
 const server=createServer(async(request,response)=>{try{const url=new URL(request.url??'/','http://container');if(request.method==='GET'&&url.pathname==='/health'){send(response,200,{status:'ok',service:'estate-runtime'});return;}const cancel=/^\/v1\/jobs\/([A-Za-z0-9_-]{16,100})\/cancel$/.exec(url.pathname);if(request.method==='POST'&&cancel){active.get(cancel[1])?.abort();send(response,202,{ok:true});return;}if(request.method!=='POST'||url.pathname!=='/job'){send(response,404,{error:'Not found',retryable:false});return;}const raw=JSON.parse((await readBody(request)).toString('utf8')),id=jobIdSchema.parse(raw.jobId);if(active.has(id)){send(response,409,{error:'Job is already running',retryable:true});return;}const controller=new AbortController();active.set(id,controller);try{send(response,200,await runJob(raw,controller.signal));}finally{active.delete(id);}}catch(error){const status=error instanceof z.ZodError?400:Number.isInteger(error?.status)?error.status:500;if(status>=500)console.error(JSON.stringify({event:'estate_job_failed',category:error?.name??'Error'}));send(response,status,{error:status>=500?'The property job could not be completed. Retry it from the property history.':String(error?.message??'Invalid request').slice(0,300),retryable:!(error?.permanent||[400,413,422].includes(status))});}});

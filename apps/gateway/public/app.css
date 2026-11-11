@@ -552,3 +552,44 @@ footer { display: flex; justify-content: space-between; gap: 20px; padding-top: 
 @media (prefers-reduced-motion: reduce) {
   :root[data-estate-page] .estate-loading span { animation: none; }
 }
+
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 16px;
+  z-index: 1000;
+  padding: 12px 20px;
+  border-radius: 6px;
+  background: var(--office-green, #224d42);
+  color: white;
+  transform: translateY(-180%);
+}
+.skip-link:focus { transform: translateY(0); }
+
+@media (max-width: 620px) {
+  .estate-assets li:has(> .estate-asset-actions) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px 12px;
+  }
+  .estate-assets li:has(> .estate-asset-actions) strong {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .estate-asset-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .panel-heading:has(> .upload-label) {
+    flex-direction: column;
+    gap: 12px;
+  }
+  .panel-heading > .upload-label { align-self: flex-start; }
+  [data-agency-experience] :is(.row-actions a, .row-actions button, .member-list .text-button, .estate-back) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}

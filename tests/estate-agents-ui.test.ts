@@ -206,12 +206,16 @@ describe('Estate Agents background rendering', () => {
     vi.unstubAllGlobals();
   });
 
-  function accountUI(api: (path: string, options?: RequestInit) => unknown) {
+  function accountUI(api: (path: string, options?: RequestInit) => unknown, { guided = false, hash = '#properties', date = (value: string | number) => new Date(value).toISOString().slice(0, 10) } = {}) {
     vi.useFakeTimers();
-    vi.stubGlobal('location', new URL('https://office.example/#properties'));
+    const location = new URL(`https://office.example/${hash}`);
+    vi.stubGlobal('location', location);
+    vi.stubGlobal('window', { scrollY: 0, scrollTo() {} });
+    const changeLocation = (_state: unknown, _title: string, value: string) => { location.hash = value; };
+    vi.stubGlobal('history', { pushState: changeLocation, replaceState: changeLocation });
     vi.stubGlobal('document', { activeElement: null });
     const events = new Map<string, (event: unknown) => void>();
-    const filters = { query: '', type: '', category: '', status: '' };
+    const filters = { query: '', type: '', category: '', status: '', workflow: '' };
     const root = {
       html: '',
       control: null as null | { form: { id: string }; name: string; type: string; tagName: string; dataset: Record<string, string>; value: string; defaultValue: string },
@@ -229,6 +233,7 @@ describe('Estate Agents background rendering', () => {
         if (selector === '#estate-type') return { value: filters.type };
         if (selector === '#estate-category') return { value: filters.category };
         if (selector === '#estate-status') return { value: filters.status };
+        if (selector === '#estate-workflow-filter') return { value: filters.workflow };
         return null;
       },
       contains() { return true; },
@@ -238,19 +243,183 @@ describe('Estate Agents background rendering', () => {
     const ui = estateUi.createEstateAgentsUI({
       api,
       action: (_button: unknown, work: () => Promise<unknown>) => work(),
-      getMe: () => ({ organisationId: 'org' }),
+      getMe: () => ({ organisationId: 'org', agencyExperience: guided }),
       getOrganisation: () => ({ name: 'Agency' }),
       isAdmin: () => true,
       esc: (value: unknown) => String(value ?? ''),
-      message,
+      date, message,
     });
     ui.bind(root);
     const click = (name: string, dataset: Record<string, string> = {}) => {
       const button = { dataset, hasAttribute: (attribute: string) => attribute === name };
       events.get('click')?.({ target: { closest: () => button } });
     };
-    return { root, click, message, events, ui, setFilters: (next: Partial<typeof filters>) => Object.assign(filters, next) };
+    return { root, click, message, events, ui, location, setFilters: (next: Partial<typeof filters>) => Object.assign(filters, next) };
   }
+
+  it('shows a retryable workspace failure instead of an enable screen when status loading fails', async () => {
+    let failed = true;
+    const { root, click } = accountUI(path => {
+      if (path.endsWith('/status')) {
+        if (failed) throw new Error('Workspace status unavailable');
+        return { enabled: true };
+      }
+      if (path.endsWith('/brand')) return { versions: [] };
+      return { properties: [] };
+    }, { guided: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Property workspace could not be loaded');
+    expect(root.html).not.toContain('Enable for this agency');
+    failed = false;
+    click('data-estate-retry-workspace');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Add your first property');
+  });
+
+  it('shows a brand load failure with a retry instead of an empty brand editor', async () => {
+    let failed = true;
+    const { root, click } = accountUI(path => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) {
+        if (failed) throw new Error('Brand data unavailable');
+        return { versions: [] };
+      }
+      return { properties: [] };
+    }, { guided: true, hash: '#agency-brand' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Agency brand could not be loaded');
+    expect(root.html).not.toContain('id="estate-brand-upload"');
+    failed = false;
+    click('data-estate-retry-brand');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('<h1>Agency brand</h1>');
+    expect(root.html).toContain('id="estate-brand-upload"');
+  });
+
+  it('formats the property list, approval and activity timestamps from server seconds', async () => {
+    const seconds = Date.parse('2026-11-10T12:30:00Z') / 1000;
+    const property = { id: 'p1', address: '1 Main Street', revision: 1, updatedAt: seconds };
+    const { root, click } = accountUI(path => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      if (path.endsWith('/properties/p1')) return { property, history: [{ action: 'Property updated', createdAt: seconds }],
+        campaigns: [{ id: 'v1', version: 1, status: 'approved', approvedAt: seconds }] };
+      return { properties: [property] };
+    }, { guided: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Updated 2026-11-10');
+    click('', { estateProperty: 'p1', estateDestination: 'campaign' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Approved 2026-11-10');
+    click('', { estateTab: 'history' });
+    expect(root.html).toContain('2026-11-10');
+    expect(root.html).not.toContain('1970-');
+  });
+
+  it('opens the current tab when the destination changes during a property request', async () => {
+    let complete!: (value: unknown) => void;
+    const { root, location, ui } = accountUI(path => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      if (path.endsWith('/properties/p1')) return new Promise(resolve => { complete = resolve; });
+      return { properties: [] };
+    }, { guided: true, hash: '#properties/org/p1/details' });
+    await vi.advanceTimersByTimeAsync(0);
+    location.hash = '#properties/org/p1/history';
+    await ui.routeChanged();
+    complete({ property: { id: 'p1', address: '1 Main Street' }, history: [{ action: 'Address changed' }] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('data-estate-tab="history" aria-current="page"');
+    expect(root.html).toContain('Address changed');
+  });
+
+  it('provides a new preview action after generation was cancelled', async () => {
+    const property = { id: 'p1', address: '1 Main Street', revision: 1, factsStatus: 'confirmed',
+      workflow: { state: 'regenerate', step: 'marketing', stage: 'campaign', action: 'Create a new preview', blockers: [] },
+    };
+    const { root } = accountUI(path => {
+      if (path.endsWith('/status')) return { enabled: true, activeBrandId: 'brand-1' };
+      if (path.endsWith('/brand')) return { versions: [] };
+      if (path.endsWith('/properties/p1')) return { property, campaigns: [{
+        id: 'c1', revision: 1, version: 1, status: 'failed', propertyRevision: 1,
+      }] };
+      return { properties: [property] };
+    }, { guided: true, hash: '#properties/org/p1/campaign' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Preview generation ended');
+    expect(root.html).toContain('data-estate-regenerate >Create a new preview');
+    expect(root.html).not.toContain('data-estate-approve');
+  });
+
+  it('opens a guided marketing deep link with the brochure first and protected approval', async () => {
+    const property = { id: 'p1', address: '1 Main Street', revision: 1, factsStatus: 'confirmed',
+      workflow: { step: 'marketing', stage: 'campaign', action: 'Review marketing', blockers: [] },
+    };
+    const previewUrl = '/api/estate-agents/campaigns/c1/preview/brochure';
+    const { root } = accountUI(path => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      if (path.endsWith('/properties/p1')) return { property, campaigns: [{
+        id: 'c1', revision: 1, version: 1, status: 'ready', propertyRevision: 1, approvalEligible: true,
+        files: [{ kind: 'preview', filename: 'brochure-preview-page-1.png', previewUrl }],
+      }] };
+      return { properties: [property] };
+    }, { guided: true, hash: '#properties/org/p1/campaign' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Shared with your agency');
+    expect(root.html).toContain('aria-current="step">Review marketing');
+    expect(root.html).toContain(previewUrl);
+    expect(root.html.indexOf('Marketing preview')).toBeLessThan(root.html.indexOf('Edit text'));
+    expect(root.html).toContain('Approve marketing pack');
+    expect(root.html).not.toContain('download>Download');
+  });
+
+  it('shows conflicting source values and links transcript evidence to the original audio', async () => {
+    const transcriptSource = { sourceAssetId: 'voice-1', transcriptRevision: 2, start: 68.2, end: 72 };
+    const property = {
+      id: 'p1', address: '1 Main Street', revision: 1,
+      workflow: { step: 'details', stage: 'details', action: 'Resolve conflicting details', blockers: [] },
+      factConflicts: [{ field: 'floorArea', message: 'Sources disagree.' }],
+      factSuggestions: [
+        { field: 'floorArea', value: '80 m²', sourceAssetId: 'document-1', sourceText: 'Floor area 80 m²' },
+        { field: 'floorArea', value: '85 m²', sourceAssetId: 'transcript-1', voiceSource: transcriptSource, sourceText: 'The floor area is 85 square metres' },
+      ],
+    };
+    const { root } = accountUI(path => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      if (path.endsWith('/properties/p1')) return { property, assets: [{ id: 'voice-1', kind: 'voice_note', filename: 'Walkthrough.m4a' }] };
+      return { properties: [property] };
+    }, { guided: true, hash: '#properties/org/p1/details' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('Values from sources');
+    expect(root.html).toContain('80 m²');
+    expect(root.html).toContain('85 m²');
+    expect(root.html).toContain('Play source at 1:08');
+    expect(root.html).toContain('/properties/p1/voice-notes/voice-1/audio#t=68.2,72');
+  });
+
+  it('opens the simplified create form and preserves workflow filters when returning', async () => {
+    const api = vi.fn((path: string) => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      return { properties: [] };
+    });
+    const { root, click, events, setFilters } = accountUI(api, { guided: true, hash: '#properties/new' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.html).toContain('value="residential" selected');
+    expect(root.html).not.toContain('name="price"');
+    click('', { estateView: 'list' });
+    await vi.advanceTimersByTimeAsync(0);
+    setFilters({ workflow: 'review' });
+    events.get('change')?.({ target: { id: 'estate-workflow-filter', dataset: {}, hasAttribute: () => false } });
+    await vi.advanceTimersByTimeAsync(0);
+    click('data-estate-create');
+    click('', { estateView: 'list' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api).toHaveBeenLastCalledWith(expect.stringContaining('workflow=review'), undefined);
+    expect(root.html).toContain('value="review" selected');
+  });
 
   it('lets an administrator approve compatible logo settings in an Editorial A4 proposal', async () => {
     const print = { width: 210, height: 297, unit: 'mm', orientation: 'portrait', heroRatio: .48 };

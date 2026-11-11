@@ -109,7 +109,7 @@ describe('gateway authorisation', () => {
   it('routes an enabled agency on the shared host to the account app without launching Office', async () => {
     const { env, db, stub } = await environment();
     env.WORKSPACE_ROUTING = 'shared';
-    db.raw.prepare('INSERT INTO estate_settings VALUES(?,?,?,?,NULL)').run('org-a', 1, 1, 'alice');
+    db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by,active_brand_id) VALUES(?,?,?,?,NULL)').run('org-a', 1, 1, 'alice');
 
     const response = await app.fetch(accountRequest('/'), env);
     expect(response.status).toBe(303);

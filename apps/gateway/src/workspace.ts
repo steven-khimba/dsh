@@ -6,7 +6,7 @@ import { boundedBody, integerLimit, now, randomToken, hash, safeFilename } from 
 import { handleMcp } from './mcp.js';
 import { consumeModelRequest } from './db.js';
 import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, type ModelStreamDiagnostic } from './model.js';
-import { nextScheduleWakeAt } from './workspace-schedule.js';
+import { nextScheduleWakeAt, todayScheduleItems } from './workspace-schedule.js';
 import { handleEstateRuntimeRequest } from './estate-runtime-bridge.js';
 export { ContainerProxy };
 
@@ -201,6 +201,45 @@ export class Workspace extends Container<Env> {
   }
   hasSession(sessionId: string): boolean { return this.store.session(sessionId) !== null; }
   async status() { return { runtime: (await this.getState()).status, run: await this.ctx.storage.get('run') ?? null, artifacts: this.listArtifacts(), conversations: this.store.listSessions(), limits: { maxFileBytes: Number(this.env.MAX_FILE_BYTES), maxStorageBytes: Number(this.env.MAX_STORAGE_BYTES) } }; }
+  async todayWork() {
+    await this.record();
+    return this.ctx.storage.sql.exec<{ id: string; title: string | null; updatedAt: number; presented: string | null }>(`
+      WITH recent AS MATERIALIZED (
+        SELECT s.id, COALESCE((SELECT json_extract(e.event,'$.time') FROM office_events e
+          WHERE e.session_id=s.id ORDER BY e.seq DESC LIMIT 1),json_extract(s.header,'$.createdAt'),0) AS updatedAt
+        FROM office_sessions s ORDER BY updatedAt DESC,s.id LIMIT 5
+      )
+      SELECT recent.*,
+        (SELECT json_extract(e.event,'$.data.title') FROM office_events e
+          WHERE e.session_id=recent.id AND json_extract(e.event,'$.type')='session/title'
+          ORDER BY e.seq DESC LIMIT 1) AS title,
+        (SELECT json_extract(e.event,'$.data.files') FROM office_events e
+          WHERE e.session_id=recent.id AND json_extract(e.event,'$.type')='deliverables/presented'
+          ORDER BY e.seq DESC LIMIT 1) AS presented
+      FROM recent ORDER BY updatedAt DESC,id
+    `).toArray().map(({ id, title, updatedAt, presented }) => {
+      const paths = z.array(z.object({ path: z.string().startsWith('/workspace/') })).safeParse(presented ? JSON.parse(presented) : []);
+      const filenames = new Set(paths.success ? paths.data.map(file => file.path.slice('/workspace/'.length)) : []);
+      const files: { id: string; filename: string }[] = [];
+      for (const filename of filenames) {
+        const file = this.ctx.storage.sql.exec<{ id: string; filename: string }>(
+          "SELECT id,filename FROM office_artifacts WHERE filename=? AND status='ready' AND kind='generated' ORDER BY rowid DESC LIMIT 1",
+          filename,
+        ).toArray()[0];
+        if (file) files.push(file);
+        if (files.length === 3) break;
+      }
+      return { id, title: title || 'Untitled chat', updatedAt, files };
+    });
+  }
+  async todaySchedule() {
+    await this.record();
+    const tasks: Record<string, unknown> = Object.create(null);
+    for (const row of this.ctx.storage.sql.exec<{ record_key: string; value: string }>(
+      "SELECT record_key,value FROM office_records WHERE unit='schedule' AND table_name='tasks'",
+    ).toArray()) tasks[row.record_key] = JSON.parse(row.value);
+    return todayScheduleItems(tasks, Date.now());
+  }
   async stopWorkspace(force = false): Promise<void> {
     if (force) this.forceStopRequested = true;
     if (this.stopping) return this.stopping;
@@ -591,6 +630,7 @@ export class Workspace extends Container<Env> {
     await this.purgeDeleted();
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec('DELETE FROM office_events');
+      this.ctx.storage.sql.exec('DELETE FROM office_prompt_receipts');
       this.ctx.storage.sql.exec('DELETE FROM office_sessions');
       this.ctx.storage.sql.exec('DELETE FROM office_records');
       this.ctx.storage.sql.exec('DELETE FROM office_units');
@@ -660,6 +700,9 @@ export class Workspace extends Container<Env> {
     }
     if (path === '/sessions' && request.method === 'GET') return Response.json(this.store.listSessions());
     if (path === '/sessions' && request.method === 'POST') return Response.json(this.store.createSession(body));
+    if (path === '/prompt-receipts/claim' && request.method === 'POST') return Response.json(this.store.claimPrompt(body));
+    if (path === '/prompt-receipts/complete' && request.method === 'POST') return Response.json(this.store.completePrompt(body));
+    if (path === '/prompt-receipts/release' && request.method === 'POST') return Response.json(this.store.releasePrompt(body));
     const match = /^\/sessions\/([^/]+)(?:\/(events|append))?$/.exec(path);
     if (match) {
       const id = decodeURIComponent(match[1]!);

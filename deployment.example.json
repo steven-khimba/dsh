@@ -19,5 +19,7 @@
   "setupOnly": false,
   "workspaceRoutingEnabled": false,
   "preserveRemoteSecrets": false,
+  "estateGuidedOrganisations": [],
+  "estateVoiceDailyMinutes": 120,
   "estateMaxInstances": 3
 }

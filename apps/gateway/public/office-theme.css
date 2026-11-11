@@ -155,7 +155,10 @@ body section[aria-label="Scheduled tasks"] h1 {
 }
 
 @media (max-width: 620px) {
+  body .dsh-office-hero-brand { max-width: calc(100vw - 96px); }
   body .dsh-office-hero-title { font-size: 21px; }
+  body .dsh-office-starters { width: calc(100% - 32px); }
+  body .dsh-office-starter, body section[aria-label="Scheduled tasks"] button { min-height: 44px; }
 }
 
 /* Detailed per-response usage is available when the office Advanced panel is open. */

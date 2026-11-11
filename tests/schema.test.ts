@@ -13,18 +13,26 @@ const expectedTables = [
   'estate_campaign_approvals',
   'estate_campaign_files',
   'estate_campaigns',
+  'estate_draft_material',
   'estate_history',
   'estate_jobs',
+  'estate_operation_receipts',
   'estate_properties',
   'estate_property_messages',
   'estate_settings',
   'estate_storage_deletions',
+  'estate_transcripts',
+  'estate_voice_chunks',
+  'estate_voice_drafts',
+  'estate_voice_notes',
+  'estate_voice_quota',
   'google_login_transfers',
   'invitations',
   'login_identities',
   'memberships',
   'model_usage',
   'oauth_states',
+  'office_drafts',
   'organisation_logos',
   'organisations',
   'sessions',
@@ -41,12 +49,20 @@ const expectedIndexes = [
   'estate_assets_property',
   'estate_assets_provenance',
   'estate_brand_analysis_job_owner',
+  'estate_draft_material_expiry',
+  'estate_draft_material_owner',
   'estate_history_property',
   'estate_job_one_retry',
   'estate_jobs_status',
+  'estate_jobs_target_updated',
   'estate_one_active_brand',
+  'estate_operation_receipts_expiry',
   'estate_properties_org_updated',
+  'estate_voice_drafts_owner',
+  'estate_voice_notes_property',
+  'estate_voice_quota_day',
   'login_identity_user',
+  'office_drafts_expiry',
   'one_active_workspace',
   'sessions_expiry',
 ];
@@ -63,15 +79,23 @@ function columns(raw: ReturnType<typeof freshDatabase>, table: string) {
 
 describe('greenfield database schema', () => {
   it('creates the complete current schema without migration or data-rewrite statements', () => {
-    expect(schema).not.toMatch(/^\s*(?:ALTER|DROP|INSERT|UPDATE|DELETE)\b/im);
+    expect(schema.replace(/^CREATE TRIGGER\b[\s\S]*?^END;/gim, '')).not.toMatch(/^\s*(?:ALTER|DROP|INSERT|UPDATE|DELETE)\b/im);
     const raw = freshDatabase();
     expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row => row.name)).toEqual(expectedTables);
     expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row => row.name)).toEqual(expectedIndexes);
     expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='trigger' ORDER BY name").all().map(row => row.name)).toEqual([
       'estate_asset_storage_quota',
       'estate_campaign_storage_quota',
+      'estate_draft_material_cleanup',
       'estate_job_access_guard',
       'estate_job_asset_guard',
+      'estate_voice_draft_chunk_cleanup',
+      'estate_voice_note_source_deleted',
+      'office_drafts_brand_deleted',
+      'office_drafts_brand_role_removed',
+      'office_drafts_membership_revoked',
+      'office_drafts_property_deleted',
+      'office_drafts_workspace_deleted',
     ]);
     expect(raw.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
@@ -144,7 +168,7 @@ describe('greenfield database schema', () => {
 describe('greenfield database configuration', () => {
   it('blocks deployment when required columns or guards are missing', () => {
     const raw = freshDatabase();
-    raw.exec('DROP TRIGGER estate_job_asset_guard; ALTER TABLE estate_assets DROP COLUMN delete_requested_at;');
+    raw.exec('DROP TRIGGER estate_job_asset_guard; DROP TRIGGER estate_voice_note_source_deleted; ALTER TABLE estate_assets DROP COLUMN delete_requested_at;');
     expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all()))
       .toThrow(/missing trigger estate_job_asset_guard.*missing column estate_assets\.delete_requested_at/);
   });
