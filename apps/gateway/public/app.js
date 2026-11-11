@@ -4,6 +4,8 @@ import { createTodayController, todayPage } from './today.js';
 import { clearLocalDrafts, clearNativeComposerDrafts, purgeExpiredLocalDrafts } from './private-drafts.js';
 import { clearEstateVoiceLocal } from './estate-voice-storage.js';
 import { checkpointEstateVoiceDraft } from './estate-voice.js';
+import { createCrmPropertiesUI } from './crm-properties.js';
+import { createCrmPeopleUI } from './crm-people.js';
 const main = document.querySelector('#main');
 document.querySelector('.skip-link')?.addEventListener('click', event => {
   event.preventDefault();
@@ -11,8 +13,6 @@ document.querySelector('.skip-link')?.addEventListener('click', event => {
 });
 const account = document.querySelector('#account');
 const primaryNav = document.querySelector('#primary-nav');
-const navToggle = document.querySelector('#agency-nav-toggle');
-const compactNav = window.matchMedia('(max-width: 700px)');
 const notice = document.querySelector('#notice');
 const dialog = document.querySelector('#dialog');
 const officeLogoDialog = document.querySelector('#office-logo-dialog');
@@ -28,25 +28,34 @@ let loadingAccount = false;
 let renderedRoute;
 let focusNavigation = false;
 let workspaceLoadError = false;
+const appearance = window.officeAppearance;
 const inOfficePanel = location.pathname === '/office-panel' && window.parent !== window;
 const panelWorkspace = inOfficePanel ? new URL(location.href).searchParams.get('workspace') : null;
 const panelOrganisation = inOfficePanel ? new URL(location.href).searchParams.get('organisation') : null;
 if (inOfficePanel) document.documentElement.dataset.officePanel = '';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const size = n => n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`;
-const routes = ['today', 'chats', 'work', 'files', 'scheduled', 'email', 'connections', 'settings', 'properties', 'agency-brand', 'properties/new'];
+const routes = ['today', 'chats', 'work', 'files', 'scheduled', 'email', 'connections', 'settings', 'properties', 'catalogue', 'people', 'legacy-properties', 'agency-brand', 'properties/new'];
 const propertyLink = () => /^#properties\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})(?:\/(?:details|assets|campaign|history))?$/u.exec(location.hash);
-const requestedDestination = () => routes.includes(location.hash.slice(1)) || propertyLink() ? location.hash.slice(1) : undefined;
-const requestedRoute = () => propertyLink() || location.hash === '#properties/new' ? 'properties' : requestedDestination();
-const homeRoute = (profile = me) => profile?.agencyExperience ? 'today' : profile?.estateAgents?.enabled ? 'properties' : 'work';
+const legacyCatalogueLink = () => /^#properties\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$/u.exec(location.hash);
+const catalogueLink = () => /^#catalogue\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$/u.exec(location.hash);
+const peopleLink = () => /^#people\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$/u.exec(location.hash);
+const requestedDestination = () => routes.includes(location.hash.slice(1)) || propertyLink() || catalogueLink() || peopleLink() ? location.hash.slice(1) : undefined;
+const requestedRoute = (profile = me) => catalogueLink() || (profile?.crmScope && legacyCatalogueLink())
+  || (profile?.crmScope && ['#properties', '#legacy-properties'].includes(location.hash)) ? 'catalogue'
+  : peopleLink() ? 'people' : propertyLink() || location.hash === '#properties/new' ? 'properties' : requestedDestination();
+const homeRoute = (profile = me) => profile?.agencyExperience ? 'today' : profile?.crmScope ? 'properties' : profile?.estateAgents?.enabled ? 'properties' : 'work';
 const route = (profile = me) => {
-  const requested = requestedRoute();
-  if (!profile?.agencyExperience && requested === 'today') return homeRoute(profile);
-  return profile?.agencyExperience && requested === 'work' ? 'chats' : requested ?? homeRoute(profile);
+  const requested = requestedRoute(profile);
+  if (!requested && profile?.crmScope && homeRoute(profile) === 'properties') return 'catalogue';
+  if (requested === 'connections') return 'settings';
+  if (requested === 'chats') return profile?.agencyExperience ? 'today' : 'work';
+  if (!profile?.agencyExperience && requested === 'today') return profile?.crmScope ? 'catalogue' : homeRoute(profile);
+  return profile?.agencyExperience && requested === 'work' ? 'today' : requested ?? homeRoute(profile);
 };
-const isEstateRoute = page => page === 'properties' || page === 'agency-brand';
+const isEstateRoute = page => ['properties', 'legacy-properties', 'agency-brand'].includes(page);
 const shouldOpenWorkspace = (profile, url) => !profile.agencyExperience && !inOfficePanel && profile.organisationId && profile.modelConfigured
-  && (!url.hash || (url.hash === '#properties' && homeRoute(profile) === 'properties'))
+  && (!url.hash || (url.hash === '#properties' && !profile.crmScope && homeRoute(profile) === 'properties'))
   && !url.searchParams.has('connected') && !url.searchParams.has('workspaceRestart');
 const soleUnselectedOrganisation = profile => !profile.organisationId && profile.organisations?.length === 1
   ? profile.organisations[0].id
@@ -60,6 +69,10 @@ const signInMessages = new Map([
   ['retry', 'Google sign-in could not be completed. Try again in this browser.'],
 ]);
 const signInMessage = signInMessages.get(new URL(location.href).searchParams.get('signIn'));
+const entryParameters = new URL(location.href).searchParams;
+if (!location.hash && (entryParameters.has('connected') || entryParameters.get('workspaceRestart') === 'pending')) {
+  history.replaceState(null, '', `${location.pathname}${location.search}#settings`);
+}
 if (invitation) history.replaceState(null, '', accountPath());
 const currentOrg = () => me.organisations.find(o => o.id === me.organisationId);
 const accountIdentity = profile => profile?.user?.id ?? profile?.user?.email;
@@ -83,9 +96,9 @@ function navigate(url) {
   if (inOfficePanel) window.top.location.href = new URL(url, location.origin).href;
   else location.assign(url);
 }
-function notifyWorkspace(type, value) {
+function notifyWorkspace(type, value, details = {}) {
   // The parent verifies the account origin and the iframe source.
-  if (inOfficePanel) window.parent.postMessage({ type, value }, '*');
+  if (inOfficePanel) window.parent.postMessage({ type, value, ...details }, '*');
 }
 function clearParentDrafts() {
   if (!inOfficePanel || !me.agencyExperience) return Promise.resolve();
@@ -119,8 +132,9 @@ async function api(path, { organisationId = me?.organisationId, ...options } = {
       else if (location.pathname + location.search + location.hash === target) location.reload();
       else location.assign(target);
     }
-    throw Object.assign(new Error(body.error ?? `The request failed (${response.status}). Try again.`), {
-      code: body.code, status: response.status, current: body.current,
+    const detail = typeof body.error === 'string' ? body.error : body.error?.message;
+    throw Object.assign(new Error(detail ?? `The request failed (${response.status}). Try again.`), {
+      code: body.code ?? body.error?.code, status: response.status, current: body.current,
     });
   }
   if (scoped && organisationId && response.headers.get('x-office-organisation') !== organisationId) {
@@ -150,69 +164,70 @@ async function openWorkspace(button, options = {}, organisationId = me?.organisa
   });
 }
 const estate = createEstateAgentsUI({ api, post, action, message, confirmDialog, openWorkspace, esc, size, date, getMe: () => me, getOrganisation: currentOrg, isAdmin });
+const canAccessPeople = () => me?.crmPeopleEnabled === true || me?.crmScope === 'full';
+const crmProperties = createCrmPropertiesUI({
+  api, getOrganisationId: () => me?.organisationId, getCrmScope: () => me?.crmScope,
+  canAccessPeople, getRole: () => currentOrg()?.role,
+  canCreateProperty: () => me?.agencyExperience === true && me.estateAgents?.enabled === true,
+  confirmDialog,
+});
+const crmPeople = createCrmPeopleUI({ getOrganisationId: () => me?.organisationId, getCrmScope: () => me?.crmScope, canAccessPeople, getRole: () => currentOrg()?.role, confirmDialog });
 const today = createTodayController({
   api, openWorkspace,
   isCurrent: organisationId => !switchingOrganisation && me?.authenticated && me.agencyExperience
     && me.organisationId === organisationId && ['today', 'scheduled'].includes(route()),
 });
-const email = createEmailController({ api, isCurrent: organisationId => !switchingOrganisation && me?.authenticated && me.organisationId === organisationId && route() === 'email' });
+const email = createEmailController({
+  launch: (options, organisationId) => post('/api/workspace/launch', options, organisationId), navigate,
+  isCurrent: organisationId => !switchingOrganisation && me?.authenticated && me.organisationId === organisationId && route() === 'email',
+});
 void purgeExpiredLocalDrafts().catch(() => {});
 // Match the line icons in the hosted workspace navigation.
 const navIcons = {
-  today: 'M4 4h16v16H4z M8 8h8m-8 4h8m-8 4h4',
+  today: 'M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1z M8 3v4m8-4v4 M4 10h16',
+  work: 'M4 6h16v14H4z M9 6V3h6v3 M4 11h16',
   properties: 'm3 11 9-7 9 7 M5 10v10h14V10 M10 20v-6h4v6',
-  chats: 'M3 4h18v13H9l-5 4v-4H3z M7 9h10m-10 4h7',
-  files: 'M4 3h10l5 5v13H4z M14 3v5h5 M8 12h7m-7 4h7',
-  catalogue: 'M12 7c-2-2-5-3-9-2v14c4-1 7 0 9 2 2-2 5-3 9-2V5c-4-1-7 0-9 2v14',
   people: 'M15.5 10a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0z M4.5 21a7.5 7.5 0 0 1 15 0 M17.5 5.5a2.5 2.5 0 0 1 0 5',
-  scheduled: 'M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4m8-4v4 M4 9h16 M8 13h3m-3 3.5h7',
   email: 'M3 5h18v14H3z M3 6l9 7 9-7',
-  connections: 'M10 8l2-2a4 4 0 0 1 6 6l-2 2m-2 2-2 2a4 4 0 0 1-6-6l2-2m1 5 6-6',
+  scheduled: 'M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4m8-4v4 M4 9h16 M8 13h3m-3 3.5h7',
   settings: 'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z',
 };
-function syncNavToggle() {
-  const visible = !inOfficePanel && me?.authenticated && me.organisationId;
-  navToggle.hidden = !(visible && !me.agencyExperience && compactNav.matches);
-  primaryNav.hidden = !visible || (!navToggle.hidden && navToggle.getAttribute('aria-expanded') !== 'true');
-}
-navToggle.addEventListener('click', () => {
-  navToggle.setAttribute('aria-expanded', String(navToggle.getAttribute('aria-expanded') !== 'true'));
-  syncNavToggle();
+document.addEventListener('click', event => {
+  const menu = document.querySelector('.account-menu[open]');
+  if (menu && !menu.contains(event.target)) menu.removeAttribute('open');
 });
-compactNav.addEventListener('change', syncNavToggle);
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  const menu = document.querySelector('.account-menu[open]');
+  if (menu) { menu.removeAttribute('open'); menu.querySelector('summary')?.focus(); }
+});
 primaryNav.addEventListener('click', event => {
   const link = event.target.closest('a');
   if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   if (link.hash !== location.hash) focusNavigation = true;
-  if (!navToggle.hidden) {
-    navToggle.setAttribute('aria-expanded', 'false');
-    syncNavToggle();
-  }
-});
-primaryNav.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !navToggle.hidden && !primaryNav.hidden) {
-    navToggle.setAttribute('aria-expanded', 'false');
-    syncNavToggle();
-    navToggle.focus();
-  }
 });
 function renderNav(page) {
-  syncNavToggle();
-  if (inOfficePanel || !me?.authenticated || !me.organisationId) {
+  const visible = !inOfficePanel && !invitation && me?.authenticated && Boolean(me.organisationId);
+  primaryNav.hidden = !visible;
+  if (!visible) {
+    delete document.documentElement.dataset.paperNav;
     primaryNav.innerHTML = '';
     return;
   }
+  document.documentElement.dataset.paperNav = '';
   const sections = me.agencyExperience
-    ? [['today', 'Today'], ['properties', 'Properties'], ['chats', 'Chats'], ['files', 'Files']]
-    : me.estateAgents?.enabled
-    ? [['properties', 'Properties']]
-    : [['work', 'Work'], ['files', 'Files'], ['properties', 'Properties']];
-  sections.push(['email', 'Email'], ['scheduled', 'Scheduled tasks'], ['connections', 'Connections'], ['settings', 'Settings']);
+    ? [['today', 'Today'], ['properties', 'Properties']]
+    : me.crmScope ? [['properties', 'Properties']]
+    : me.estateAgents?.enabled ? [['properties', 'Properties']]
+    : [['work', 'Work'], ['properties', 'Properties']];
+  if (canAccessPeople()) sections.push(['people', 'People']);
+  sections.push(['email', 'Email'], ['scheduled', 'Scheduled tasks'], ['settings', 'Settings']);
   primaryNav.innerHTML = sections.map(([id, label]) => {
-    const current = page === id || (page === 'agency-brand' && id === (me.agencyExperience ? 'settings' : 'properties'));
-    const icon = me.agencyExperience && navIcons[id]
+    const current = page === id || (page === 'catalogue' && id === 'properties') || (page === 'agency-brand' && id === (me.agencyExperience ? 'settings' : 'properties'))
+      || (page === 'legacy-properties' && id === 'properties');
+    const icon = navIcons[id]
       ? `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${navIcons[id]}"/></svg>` : '';
-    return `<a href="#${id}" ${current ? 'aria-current="page"' : ''} title="${label}">${icon}<span class="nav-label">${label}</span></a>`;
+    return `<a href="#${id}"${current ? ' aria-current="page"' : ''}>${icon}<span class="nav-label">${label}</span></a>`;
   }).join('');
 }
 function renderOfficeBranding() {
@@ -285,38 +300,42 @@ function workPage() {
   const starters = [['Create a document','Draft a polished document. Ask me what it is for and who will read it before writing.'],['Analyse a spreadsheet','Help me analyse a spreadsheet. Ask me to add the file and what decision I need to make.'],['Research a topic','Research a topic using current web sources and give me a concise, cited briefing. Ask what I need to decide.'],['Summarise a file','Summarise a file for me. Ask me to add it and what level of detail I need.']];
   return `<section class="work-hero"><div><p class="eyebrow">${esc(currentOrg()?.name ?? 'YOUR WORKSPACE')}</p><h1>What would you like to get done?</h1><p>Create useful work from your files, connected sources and the web.</p>${statusCard()}</div><button class="primary-action" data-open-workspace data-intent="new" ${me.modelConfigured ? '' : 'disabled'}>New task <span aria-hidden="true">→</span></button></section>
     ${me.modelConfigured ? '' : '<p class="configuration-note">Your deployment administrator needs to configure the model connection before tasks can start.</p>'}<section class="starter-grid" aria-label="Popular tasks">${starters.map(([title,prompt]) => `<button class="starter" data-starter="${esc(prompt)}" ${me.modelConfigured ? '' : 'disabled'}><span>${title}</span><small>Open as a draft</small></button>`).join('')}</section>
-    <div class="dashboard-grid"><section class="panel"><div class="panel-heading"><div><h2>Recent work</h2><p>Continue where you left off.</p></div></div>${conversations.length ? `<ul class="compact-list">${conversations.map(s => `<li><button class="resume-item" data-session-id="${esc(s.header.id)}" ${me.modelConfigured ? '' : 'disabled'}><span><strong>${esc(s.title ?? 'Untitled task')}</strong><small>${date(s.header.createdAt)}</small></span><span aria-hidden="true">Resume →</span></button></li>`).join('')}</ul>` : '<div class="empty"><strong>No tasks yet.</strong>Choose an option above to begin.</div>'}</section><section class="panel"><div class="panel-heading"><div><h2>Recent files</h2><p>Finished work ready to use.</p></div><a href="#files">View all</a></div>${deliverables.length ? `<ul class="compact-list">${deliverables.map(file => fileRow(file,false)).join('')}</ul>` : '<div class="empty"><strong>No finished files yet.</strong>Your generated documents will appear here.</div>'}</section></div>`;
-}
-function chatsPage() {
-  const conversations = [...(workspace?.conversations ?? [])].sort((a,b) => new Date(b.header.createdAt).getTime() - new Date(a.header.createdAt).getTime());
-  return `<header class="page-heading"><div><h1>Chats</h1><p>Private to you</p></div><button type="button" data-open-workspace ${me.modelConfigured ? '' : 'disabled'}>New chat</button></header>
-    ${me.modelConfigured ? '' : '<p class="configuration-note">Your administrator needs to set up the model connection before you can open a chat.</p>'}
-    <section class="panel"><h2>Saved chats</h2>${conversations.length
-      ? `<ul class="compact-list">${conversations.map(session => `<li><button type="button" class="resume-item" data-session-id="${esc(session.header.id)}" ${me.modelConfigured ? '' : 'disabled'}><span><strong>${esc(session.title ?? 'Untitled chat')}</strong><small>${date(session.header.createdAt)}</small></span><span aria-hidden="true">Open chat →</span></button></li>`).join('')}</ul>`
-      : '<div class="empty"><strong>No chats yet.</strong>Start a chat to work on a document, spreadsheet or question.</div>'}</section>`;
+    <div class="dashboard-grid"><section class="panel"><div class="panel-heading"><div><h2>Recent work</h2><p>Continue where you left off.</p></div></div>${conversations.length ? `<ul class="compact-list">${conversations.map(s => `<li><button class="resume-item" data-session-id="${esc(s.header.id)}" ${me.modelConfigured ? '' : 'disabled'}><span><strong>${esc(s.title ?? 'Untitled task')}</strong><small>${date(s.header.createdAt)}</small></span><span aria-hidden="true">Resume →</span></button></li>`).join('')}</ul>` : '<div class="empty"><strong>No tasks yet.</strong>Choose an option above to begin.</div>'}</section><section class="panel"><div class="panel-heading"><div><h2>Recent files</h2><p>Finished work ready to use.</p></div></div>${deliverables.length ? `<ul class="compact-list">${deliverables.map(file => fileRow(file,false)).join('')}</ul>` : '<div class="empty"><strong>No finished files yet.</strong>Your generated documents will appear here.</div>'}</section></div>`;
 }
 function fileRow(file, allowDelete = true) { return `<li class="asset-row"><span class="file-icon" aria-hidden="true">${fileIcon(file.filename)}</span><span class="asset-copy"><strong>${esc(file.filename)}</strong><small>${size(file.bytes)} · ${date(file.created_at * 1000)}</small></span><span class="row-actions"><a href="/api/files/${encodeURIComponent(file.id)}" download>Download</a>${allowDelete ? `<button class="text-button danger-link" data-delete-file="${esc(file.id)}" data-filename="${esc(file.filename)}">Delete</button>` : ''}</span></li>`; }
 function filesPage() { const files = workspace?.artifacts ?? []; const deliverables = files.filter(generatedFile); const supporting = files.filter(f => !generatedFile(f)); const list = items => items.length ? `<ul class="asset-list">${items.map(file => fileRow(file)).join('')}</ul>` : '<div class="empty"><strong>Nothing here yet.</strong></div>'; return `<header class="page-heading"><div><p class="eyebrow">FILES</p><h1>Your files</h1><p>Finished work and uploaded sources, kept in your private workspace.</p></div><label class="upload-label button secondary">Upload file<input type="file" id="upload"></label></header><section class="panel"><div class="panel-heading"><div><h2>Finished work</h2><p>Documents, spreadsheets, presentations and PDFs.</p></div></div>${list(deliverables)}</section><details class="panel supporting" ${supporting.length ? '' : 'hidden'}><summary>Source and supporting files <span>${supporting.length}</span></summary>${list(supporting)}</details>`; }
 function scheduledPage() {
   if (me.agencyExperience) return `<header class="page-heading"><div><h1>Scheduled tasks</h1><p>Private to you</p></div><button data-open-workspace data-intent="schedule" ${me.modelConfigured ? '' : 'disabled'}>Manage scheduled tasks</button></header>
     <section class="panel"><h2>Upcoming and recent</h2><div data-today-section="schedule" aria-busy="true"><p role="status">Loading…</p></div></section>`;
-  return `<header class="page-heading"><div><p class="eyebrow">SCHEDULED TASKS</p><h1>Work that runs when you need it</h1><p>Create, review and pause one-off or recurring tasks in the workspace.</p></div><button data-open-workspace data-intent="schedule" ${me.modelConfigured ? '' : 'disabled'}>Manage scheduled tasks <span aria-hidden="true">→</span></button></header><section class="panel schedule-guide"><div><span class="step">1</span><h3>Describe the result</h3><p>Say what should be created or checked.</p></div><div><span class="step">2</span><h3>Choose when</h3><p>Set a date, time and repeat pattern.</p></div><div><span class="step">3</span><h3>Find it in your workspace</h3><p>The result appears in the linked task and Files.</p></div></section>`;
+  return `<header class="page-heading"><div><p class="eyebrow">SCHEDULED TASKS</p><h1>Work that runs when you need it</h1><p>Create, review and pause one-off or recurring tasks in the workspace.</p></div><button data-open-workspace data-intent="schedule" ${me.modelConfigured ? '' : 'disabled'}>Manage scheduled tasks <span aria-hidden="true">→</span></button></header><section class="panel schedule-guide"><div><span class="step">1</span><h3>Describe the result</h3><p>Say what should be created or checked.</p></div><div><span class="step">2</span><h3>Choose when</h3><p>Set a date, time and repeat pattern.</p></div><div><span class="step">3</span><h3>Find it in your workspace</h3><p>The result appears in the linked chat.</p></div></section>`;
 }
-function providerCard(provider,title,description) { const conn = connections.find(c => c.provider === provider); const active = conn?.status === 'connected'; const problem = conn?.status === 'needs_auth'; const configured = me.providers[provider]; const ownerHelp = isAdmin() ? 'An OAuth application and callback credentials must be configured by the deployment administrator.' : 'Your administrator has not enabled this connection yet.'; return `<article class="connection"><div class="connection-head"><div><h2>${title}</h2><p>${description}</p></div><span class="status ${active ? 'connected' : problem ? 'problem' : ''}">${active ? 'Connected' : problem ? 'Reconnect needed' : configured ? 'Available' : 'Not available'}</span></div>${active || problem ? `<p class="connection-account">${esc(conn.email)}</p>` : ''}<p class="scope">Read-only access. DSH cannot send mail or change connected files and calendars.</p><div class="actions">${configured ? `<button class="secondary" data-connect="${provider}">${active ? 'Manage access' : problem ? 'Reconnect' : 'Connect'}</button>` : '<a class="button secondary" href="#settings">Setup guidance</a>'}${active || problem ? `<button class="text-button" data-disconnect="${provider}">Disconnect</button>` : ''}</div>${configured ? '' : `<p class="availability-note">${ownerHelp}</p>`}</article>`; }
-function connectionsPage() { return `<header class="page-heading"><div><p class="eyebrow">CONNECTIONS</p><h1>Bring your sources together</h1><p>Choose which email, calendar and file sources DSH can read.</p></div></header><div class="connection-grid">${providerCard('google','Google Workspace','Gmail, Calendar, Drive, Docs, Sheets and Slides.')}${providerCard('microsoft','Microsoft 365','Outlook, Calendar, OneDrive and SharePoint.')}</div><section class="panel continue-card"><div><h2>Keep working without a connection</h2><p>Upload a file or use current web research at any time.</p></div><div class="actions"><a class="button secondary" href="#files">Upload a file</a><button data-starter="Research a topic using current web sources and give me a concise, cited briefing. Ask what I need to decide." ${me.modelConfigured ? '' : 'disabled'}>Start web research</button></div></section>`; }
-function connectorSetupGuide() { const origin = esc(location.origin); return `<section class="panel connector-setup"><div class="panel-heading"><div><h2>Connector setup</h2><p>Deployment administrators can use the steps below to enable either provider. Client secrets stay in deployment secrets and are never entered or displayed in this UI.</p></div></div><details><summary>Set up Google Workspace</summary><ol><li>Create a Google OAuth <strong>Web application</strong>, enable Gmail, Calendar, Drive, Docs, Sheets and Slides APIs, and configure the consent screen and beta users.</li><li>Add this exact authorised redirect URI: <code>${origin}/connections/google/callback</code></li><li>Set <code>googleClientId</code> in <code>deployment.production.json</code> and store the secret as <code>GOOGLE_CLIENT_SECRET</code> in the deployment secrets file or Cloudflare Worker secret.</li></ol></details><details><summary>Set up Microsoft 365</summary><ol><li>Register a confidential web application using delegated permissions. Use an organisations-only or specific-tenant authority.</li><li>Add this exact redirect URI: <code>${origin}/connections/microsoft/callback</code></li><li>Set <code>microsoftClientId</code> and <code>microsoftTenant</code> in <code>deployment.production.json</code>, and store the secret as <code>MICROSOFT_CLIENT_SECRET</code> in the deployment secrets file or Cloudflare Worker secret.</li></ol></details><p class="setup-finish">Redeploy after saving the provider settings, then return to <a href="#connections">Connections</a> to connect an account.</p></section>`; }
+function providerCard(provider,title,description) { const conn = connections.find(c => c.provider === provider); const active = conn?.status === 'connected'; const problem = conn?.status === 'needs_auth'; const configured = me.providers[provider]; const ownerHelp = isAdmin() ? 'An OAuth application and callback credentials must be configured by the deployment administrator.' : 'Your administrator has not enabled this connection yet.'; return `<article class="connection"><div class="connection-head"><div><h2>${title}</h2><p>${description}</p></div><span class="status ${active ? 'connected' : problem ? 'problem' : ''}">${active ? 'Connected' : problem ? 'Reconnect needed' : configured ? 'Available' : 'Not available'}</span></div>${active || problem ? `<p class="connection-account">${esc(conn.email)}</p>` : ''}<p class="scope">Estate CRM can request separate consent for confirmed changes to designated calendars.</p><div class="actions">${configured ? `<button class="secondary" data-connect="${provider}">${active ? 'Manage access' : problem ? 'Reconnect' : 'Connect'}</button>` : '<a class="button secondary" href="#settings">Setup guidance</a>'}${active || problem ? `<button class="text-button" data-disconnect="${provider}">Disconnect</button>` : ''}</div>${configured ? '' : `<p class="availability-note">${ownerHelp}</p>`}</article>`; }
+function connectionsSettingsSection() { return `<section id="settings-connections" class="panel settings-connections"><div class="panel-heading"><div><h2>Connections</h2><p>Choose which email, calendar and document sources DSH can use.</p></div></div><div class="connection-grid">${providerCard('google','Google Workspace','Gmail, Calendar, Drive, Docs, Sheets and Slides.')}${providerCard('microsoft','Microsoft 365','Outlook, Calendar, OneDrive and SharePoint.')}</div></section>`; }
+function connectorSetupGuide() { const origin = esc(location.origin); return `<section class="panel connector-setup"><div class="panel-heading"><div><h2>Connector setup</h2><p>Deployment administrators can use the steps below to enable either provider. Client secrets stay in deployment secrets and are never entered or displayed in this UI.</p></div></div><details><summary>Set up Google Workspace</summary><ol><li>Create a Google OAuth <strong>Web application</strong>, enable Gmail, Calendar, Drive, Docs, Sheets and Slides APIs, and configure the consent screen and beta users.</li><li>Add this exact authorised redirect URI: <code>${origin}/connections/google/callback</code></li><li>Set <code>googleClientId</code> in <code>deployment.production.json</code> and store the secret as <code>GOOGLE_CLIENT_SECRET</code> in the deployment secrets file or Cloudflare Worker secret.</li></ol></details><details><summary>Set up Microsoft 365</summary><ol><li>Register a confidential web application using delegated permissions. Use an organisations-only or specific-tenant authority.</li><li>Add this exact redirect URI: <code>${origin}/connections/microsoft/callback</code></li><li>Set <code>microsoftClientId</code> and <code>microsoftTenant</code> in <code>deployment.production.json</code>, and store the secret as <code>MICROSOFT_CLIENT_SECRET</code> in the deployment secrets file or Cloudflare Worker secret.</li></ol></details><p class="setup-finish">Redeploy after saving the provider settings, then return to <a href="#settings">Settings</a> to connect an account.</p></section>`; }
 function voiceSettings() {
   if (!isAdmin()) return '';
   const enabled = me.estateAgents?.voiceEnabled === true;
   return `<div class="setting-row agency-voice-setting"><div><h3>Voice notes</h3><p>${enabled ? 'Agents can record or upload notes and transcribe them with Deepgram.' : 'Enable recording and transcription for your agency.'}</p></div><button type="button" class="secondary" id="settings-voice-toggle">${enabled ? 'Disable voice notes' : 'Enable voice notes'}</button></div>`;
 }
-function settingsPage() { const org = currentOrg(); const histories = workspace?.conversations ?? []; const switcher = me.organisations.length > 1 ? `<section class="panel"><h2>Organisation</h2>${organisationSelector()}</section>` : ''; const history = workspaceLoadError ? '<section class="panel"><h2>Conversation history</h2><p>Saved conversations couldn’t be loaded.</p><button type="button" class="secondary" id="retry-workspace-history">Try again</button></section>' : histories.length ? `<section class="panel"><div class="panel-heading"><div><h2>Conversation history</h2><p>Delete an individual saved conversation.</p></div></div><ul class="member-list">${histories.map(s => `<li><span><strong>${esc(s.title ?? 'Untitled task')}</strong><small>${date(s.header.createdAt)}</small></span><button class="text-button danger-link" data-delete-conversation="${esc(s.header.id)}">Delete</button></li>`).join('')}</ul></section>` : ''; return `<header class="page-heading"><div><p class="eyebrow">SETTINGS</p><h1>Account and workspace settings</h1><p>Manage your organisation, team and saved data.</p></div></header>${switcher}${me.agencyExperience ? `<section class="panel"><div class="panel-heading"><div><h2>Agency settings</h2><p>Manage the brand used in your agency’s marketing packs.</p></div><div class="settings-brand-actions"><a class="button secondary" href="#agency-brand">Agency brand</a>${isAdmin() ? '<button type="button" class="secondary" id="settings-edit-office-logo" aria-haspopup="dialog">Edit office logo</button>' : ''}</div></div>${voiceSettings()}</section>` : ''}<section class="panel settings-panel"><h2>Appearance</h2><div class="setting-row appearance-summary"><div><strong>Warm editorial</strong><p>Ivory surfaces, forest-green accents and considered typography throughout your workspace.</p></div><span class="appearance-palette" aria-hidden="true"><i></i><i></i><i></i></span></div></section><section class="panel"><h2>Sign in on your phone</h2><p>Create a private, one-use link to open your account on another device without signing in again. The link is valid for up to five minutes. Your phone stays signed in until this session expires.</p><button class="secondary" id="create-mobile-link">Create mobile sign-in link</button><div id="mobile-link-result" aria-live="polite"></div></section><details class="panel supporting"><summary>Workspace troubleshooting</summary><p>Restart if your workspace is not reconnecting or has not picked up an update. Saved files and conversations stay available.</p><button class="secondary" id="restart-workspace">Restart workspace</button></details>${isAdmin() ? `<section class="panel"><div class="panel-heading"><div><h2>Your team</h2><p>Invite a colleague with a private link. Each person gets their own workspace.</p></div></div><form id="invite" class="member-form"><div><label for="invite-email">Email address</label><input type="email" id="invite-email" autocomplete="email" required placeholder="colleague@company.com"></div><div><label for="invite-role">Role</label><select id="invite-role"><option value="member">Member</option>${org.role === 'owner' ? '<option value="admin">Administrator</option>' : ''}</select></div><button class="secondary">Create invitation</button></form><div id="invite-result"></div><div id="members"></div></section>${connectorSetupGuide()}` : ''}${history}<section class="panel danger-zone"><div><h2>Delete saved work</h2><p>Permanently remove files and conversation history from this organisation’s workspace. Your account and connections remain.</p></div><button id="delete-workspace" class="danger">Delete workspace data</button></section>`; }
+function settingsPage() { const org = currentOrg(); const histories = workspace?.conversations ?? []; const switcher = me.organisations.length > 1 ? `<section class="panel"><h2>Organisation</h2>${organisationSelector()}</section>` : ''; const history = workspaceLoadError ? '<section class="panel"><h2>Conversation history</h2><p>Saved conversations couldn’t be loaded.</p><button type="button" class="secondary" id="retry-workspace-history">Try again</button></section>' : histories.length ? `<section class="panel"><div class="panel-heading"><div><h2>Conversation history</h2><p>Delete an individual saved conversation.</p></div></div><ul class="member-list">${histories.map(s => `<li><span><strong>${esc(s.title ?? 'Untitled task')}</strong><small>${date(s.header.createdAt)}</small></span><button class="text-button danger-link" data-delete-conversation="${esc(s.header.id)}">Delete</button></li>`).join('')}</ul></section>` : ''; return `<header class="page-heading"><div><p class="eyebrow">SETTINGS</p><h1>Account and workspace settings</h1><p>Manage your organisation, team and saved data.</p></div></header>${switcher}${me.agencyExperience ? `<section class="panel"><div class="panel-heading"><div><h2>Agency settings</h2><p>Manage the brand used in your agency’s marketing packs.</p></div><div class="settings-brand-actions"><a class="button secondary" href="#agency-brand">Agency brand</a>${isAdmin() ? '<button type="button" class="secondary" id="settings-edit-office-logo" aria-haspopup="dialog">Edit office logo</button>' : ''}</div></div>${voiceSettings()}</section>` : ''}<section class="panel settings-panel"><h2>Appearance</h2><div class="setting-row"><div><label for="appearance-mode">Colour scheme</label><p>Paper, in light or dark. System follows your device.</p></div><select id="appearance-mode" aria-describedby="appearance-status">${[['system','System'],['light','Light'],['dark','Dark']].map(([value,label]) => `<option value="${value}" ${(me.theme?.appearance ?? 'system') === value ? 'selected' : ''}>${label}</option>`).join('')}</select></div><p id="appearance-status" class="small" role="status"></p></section>${connectionsSettingsSection()}<section class="panel"><h2>Sign in on your phone</h2><p>Create a private, one-use link to open your account on another device without signing in again. The link is valid for up to five minutes. Your phone stays signed in until this session expires.</p><button class="secondary" id="create-mobile-link">Create mobile sign-in link</button><div id="mobile-link-result" aria-live="polite"></div></section><details class="panel supporting"><summary>Workspace troubleshooting</summary><p>Restart if your workspace is not reconnecting or has not picked up an update. Saved files and conversations stay available.</p><button class="secondary" id="restart-workspace">Restart workspace</button></details>${isAdmin() ? `<section class="panel"><div class="panel-heading"><div><h2>Your team</h2><p>Invite a colleague with a private link. Each person gets their own workspace.</p></div></div><form id="invite" class="member-form"><div><label for="invite-email">Email address</label><input type="email" id="invite-email" autocomplete="email" required placeholder="colleague@company.com"></div><div><label for="invite-role">Role</label><select id="invite-role"><option value="member">Member</option>${org.role === 'owner' ? '<option value="admin">Administrator</option>' : ''}</select></div><button class="secondary">Create invitation</button></form><div id="invite-result"></div><div id="members"></div></section>${connectorSetupGuide()}` : ''}${history}<section class="panel danger-zone"><div><h2>Delete saved work</h2><p>Permanently remove files and conversation history from this organisation’s workspace. Your account and connections remain.</p></div><button id="delete-workspace" class="danger">Delete workspace data</button></section>`; }
 
 function render() {
+  email.reset();
+  if (location.hash === '#connections') history.replaceState(null, '', '#settings');
+  if (location.hash === '#chats' || (me?.agencyExperience && location.hash === '#work')) {
+    const url = new URL(location.href);
+    url.hash = me?.agencyExperience ? 'today' : 'work';
+    history.replaceState(null, '', url);
+  }
+  if (me?.crmScope && ['#catalogue', '#legacy-properties'].includes(location.hash)) history.replaceState(null, '', '#properties');
   const org = currentOrg();
   const page = route();
-  email.reset();
+  if (page === 'catalogue' && !catalogueLink() && !legacyCatalogueLink() && location.hash !== '#properties') {
+    history.replaceState(null, '', '#properties');
+  }
   if (!org || !isEstateRoute(page)) estate.deactivate?.();
+  if (page !== 'catalogue' || !me?.crmScope) crmProperties.reset();
+  if (page !== 'people' || !canAccessPeople()) crmPeople.reset();
   document.documentElement.toggleAttribute?.('data-agency-experience', Boolean(org && me.agencyExperience));
   if (org && isEstateRoute(page)) {
     if (!requestedRoute()) {
@@ -327,19 +346,22 @@ function render() {
     document.documentElement.dataset.estatePage = '';
   } else delete document.documentElement.dataset.estatePage;
   renderOfficeBranding();
-  account.innerHTML = `<div class="account-identity">${me.agencyExperience && org ? `<a class="office-organisation" href="#settings">${esc(org.name)}</a>` : ''}<span class="email">${esc(me.user.email)}</span><button class="text-button" id="logout">Sign out</button></div>`;
+  account.innerHTML = `<details class="account-menu"><summary aria-label="Account menu" title="Account"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="9" r="3"/><path d="M5 19c1-5 13-5 14 0"/></svg></summary><div class="account-popover"><strong>${esc(org?.name ?? 'Your account')}</strong><span class="email">${esc(me.user.email)}</span><a href="#settings">Account settings</a><button class="text-button" id="logout">Sign out</button></div></details>`;
   renderNav(page);
-  const linkedOrganisation = propertyLink()?.[1];
-  if (linkedOrganisation && (linkedOrganisation !== org?.id || (!me.crmScope && !me.agencyExperience))) {
+  const linkedOrganisation = propertyLink()?.[1] ?? catalogueLink()?.[1] ?? peopleLink()?.[1];
+  if (linkedOrganisation && (linkedOrganisation !== org?.id || (page === 'catalogue' && !me.crmScope)
+    || (page === 'people' && !canAccessPeople()) || (page === 'properties' && !me.agencyExperience))) {
     estate.deactivate?.();
-    main.innerHTML = '<div class="intro"><h1>Property unavailable</h1><p>This property may have been removed, or your account may not have access.</p><a class="button secondary" href="#properties">Back to properties</a></div>';
+    const item = page === 'people' ? 'person' : 'property';
+    const back = page === 'people' ? homeRoute() : 'properties';
+    main.innerHTML = `<div class="intro"><h1>${item[0].toUpperCase()}${item.slice(1)} unavailable</h1><p>This ${item} may have been removed, or your account may not have access.</p><a class="button secondary" href="#${back}">Back to ${back}</a></div>`;
     renderedRoute = page;
     main.setAttribute('aria-busy', 'false');
     bind();
     return;
   }
   main.innerHTML = org
-    ? ({today:()=>todayPage(org, me.modelConfigured, inOfficePanel),chats:chatsPage,work:workPage,files:filesPage,scheduled:scheduledPage,email:emailPage,connections:connectionsPage,settings:settingsPage,properties:estate.page,'agency-brand':estate.page})[page]()
+    ? ({today:()=>todayPage(org, me.modelConfigured, inOfficePanel),work:workPage,files:filesPage,scheduled:scheduledPage,email:emailPage,settings:settingsPage,properties:estate.page,catalogue:crmProperties.page,people:crmPeople.page,'legacy-properties':estate.page,'agency-brand':estate.page})[page]()
     : `<div class="intro"><p class="eyebrow">YOUR ACCOUNT</p><h1>Choose a workspace</h1><p>Select the organisation you want to work in.</p>${organisationSelector()}</div>`;
   renderedRoute = org ? page : undefined;
   main.setAttribute('aria-busy', 'false');
@@ -347,10 +369,13 @@ function render() {
   if (focusNavigation) {
     focusNavigation = false;
     main.focus({ preventScroll: true });
+    window.scrollTo?.({ top: 0, behavior: 'instant' });
   }
   if (org && me.agencyExperience && ['today', 'scheduled'].includes(page)) today.bind(main, { organisationId: org.id, modelConfigured: me.modelConfigured, inOfficePanel });
   if (org && page === 'email') email.bind(main, { organisationId: org.id });
   if (org && isEstateRoute(page)) estate.bind(main);
+  if (org && page === 'catalogue' && me.crmScope) crmProperties.bind(main);
+  if (org && page === 'people' && canAccessPeople()) crmPeople.bind(main);
   if (page === 'settings' && isAdmin()) void loadMembers();
 }
 function organisationSelector() { return `<div class="organisation"><label for="organisation">Organisation</label><select id="organisation"><option value="">Choose an organisation</option>${me.organisations.map(o => `<option value="${esc(o.id)}" ${o.id === me.organisationId ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>`; }
@@ -371,6 +396,24 @@ function bind() {
     today.reset();
     email.reset();
     navigate(result.url ?? '/');
+  });
+  const appearanceMode = document.querySelector('#appearance-mode');
+  if (appearanceMode) appearanceMode.addEventListener('change', async () => {
+    const previous = me.theme?.appearance ?? 'system';
+    const selected = appearanceMode.value;
+    const status = document.querySelector('#appearance-status');
+    appearanceMode.disabled = true;
+    status.textContent = 'Saving appearance…';
+    try {
+      const result = await post('/api/preferences/theme', { appearance: selected });
+      me.theme = result.theme;
+      appearance?.setPreference(result.theme.appearance);
+      notifyWorkspace('dsh-office:appearance-changed', result.theme.appearance);
+      status.textContent = 'Appearance saved.';
+    } catch (error) {
+      appearanceMode.value = previous;
+      status.textContent = error.message;
+    } finally { appearanceMode.disabled = false; }
   });
   const settingsLogo = document.querySelector('#settings-edit-office-logo');
   if (settingsLogo) settingsLogo.onclick = editOfficeLogo.onclick;
@@ -437,7 +480,7 @@ function bind() {
   document.querySelector('#restart-workspace')?.addEventListener('click', e => action(e.currentTarget, async () => { if (!await confirmDialog('<h2>Restart workspace?</h2><p>Any active task will stop. Your saved files and conversations will be kept.</p>','Restart workspace')) return; await boundPost('/api/workspace/stop'); message('Opening your workspace…'); const result = await boundPost('/api/workspace/launch'); navigate(result.url); }));
   document.querySelector('#retry-workspace-history')?.addEventListener('click', () => { void load(); });
   document.querySelector('#stop')?.addEventListener('click', e => action(e.currentTarget, async () => { await boundPost('/api/workspace/stop'); await load(); message('Task stopped.'); }));
-  document.querySelectorAll('[data-connect]').forEach(button => { button.onclick = () => action(button, async () => { const provider = button.dataset.connect; const org = currentOrg(); const choices = [['mail','Email','Search and read messages and their contents.'],['calendar','Calendar','Read events and availability.'],['files','Files','Search, read and download documents.']]; if (provider === 'microsoft' && ['owner','admin'].includes(org.role)) choices.push(['sharepoint','SharePoint','Read sites and document libraries you can access.']); const accepted = await confirmDialog(`<h2>Connect ${provider === 'google' ? 'Google Workspace' : 'Microsoft 365'}</h2><p>Choose what DSH can read. Nothing will be sent or changed in this account.</p>${choices.map(([value,title,help]) => `<label class="choice"><input type="checkbox" name="capability" value="${value}" ${value === 'files' ? 'checked' : ''}><span><strong>${title}</strong><small>${help}</small></span></label>`).join('')}<p class="small">Existing permissions are retained when adding access. Disconnect first to remove permissions or change account.</p>`,'Continue to sign in'); if (!accepted) return; const capabilities = [...dialog.querySelectorAll('input:checked')].map(i => i.value); if (!capabilities.length) throw new Error('Choose at least one source.'); navigate((await boundPost(`/connections/${provider}/connect`,{capabilities})).url); }); });
+  document.querySelectorAll('[data-connect]').forEach(button => { button.onclick = () => action(button, async () => { const provider = button.dataset.connect; const org = currentOrg(); const choices = [['mail','Email','Search and read messages and their contents.'],['calendar','Calendar','Read events and availability.'],['calendar-write',provider === 'google' ? 'Google Calendar changes for Estate CRM' : 'Microsoft Calendar changes for Estate CRM','Allow confirmed CRM bookings, reschedules and cancellations. CRM asks you to confirm each change.'],['files','Files','Search, read and download documents.']]; if (provider === 'microsoft') choices.push(['calendar-shared-write','Shared Outlook calendar changes for Estate CRM','Allow confirmed CRM changes in Outlook calendars you can edit, including shared calendars.']); if (provider === 'microsoft' && ['owner','admin'].includes(org.role)) choices.push(['sharepoint','SharePoint','Read sites and document libraries you can access.']); const accepted = await confirmDialog(`<h2>Connect ${provider === 'google' ? 'Google Workspace' : 'Microsoft 365'}</h2><p>Choose what DSH can access. The optional Estate CRM calendar permission covers separately confirmed changes and may send invitations to the attendees shown in CRM.</p>${choices.map(([value,title,help]) => `<label class="choice"><input type="checkbox" name="capability" value="${value}" ${value === 'files' ? 'checked' : ''}><span><strong>${title}</strong><small>${help}</small></span></label>`).join('')}<p class="small">Existing permissions are retained when adding access. Disconnect first to remove permissions or change account.</p>`,'Continue to sign in'); if (!accepted) return; const capabilities = [...dialog.querySelectorAll('input:checked')].map(i => i.value); if (!capabilities.length) throw new Error('Choose at least one source.'); navigate((await boundPost(`/connections/${provider}/connect`,{capabilities})).url); }); });
   document.querySelectorAll('[data-disconnect]').forEach(button => { button.onclick = () => action(button, async () => { if (!await confirmDialog('<h2>Disconnect this account?</h2><p>DSH will lose access to these sources. Files already saved remain until you delete them.</p>','Disconnect')) return; const result = await boundPost(`/connections/${button.dataset.disconnect}/disconnect`); await load(); message(result.providerRevocation ?? 'Account disconnected.'); }); });
   document.querySelector('#upload')?.addEventListener('change', async e => {
     const input = e.currentTarget;
@@ -504,7 +547,7 @@ async function loadMembers() {
 async function refreshWorkPage() {
   const section = route();
   if (refreshingWorkspace || loadingAccount || activeActions || switchingOrganisation || document.visibilityState !== 'visible'
-    || !['work', 'chats'].includes(section) || renderedRoute !== section || !me?.authenticated || !me.organisationId || dialog.open) return;
+    || section !== 'work' || renderedRoute !== section || !me?.authenticated || !me.organisationId || dialog.open) return;
   refreshingWorkspace = true;
   const organisationId = me.organisationId;
   const version = accountLoadVersion;
@@ -534,8 +577,9 @@ async function load(retryOrganisationChange = true) {
   loadingAccount = true;
   try {
     let nextMe = await api('/api/me');
+    if (version === accountLoadVersion && nextMe.authenticated) appearance?.setPreference(nextMe.theme?.appearance ?? 'system');
     if (version !== accountLoadVersion) return;
-    const linkedOrganisation = propertyLink()?.[1];
+    const linkedOrganisation = propertyLink()?.[1] ?? catalogueLink()?.[1] ?? peopleLink()?.[1];
     const destinationOrganisation = linkedOrganisation
       ? nextMe.organisations?.find(org => org.id === linkedOrganisation)?.id
       : soleUnselectedOrganisation(nextMe);
@@ -548,10 +592,12 @@ async function load(retryOrganisationChange = true) {
     }
     if (!nextMe.authenticated || invitation) {
       estate.reset();
+      crmProperties.reset();
+      crmPeople.reset();
       me = nextMe;
       today.reset();
       email.reset();
-      syncNavToggle();
+      renderNav();
       renderOfficeBranding();
       renderedRoute = undefined;
       delete document.documentElement.dataset.estatePage;
@@ -583,9 +629,10 @@ async function load(retryOrganisationChange = true) {
     }
     const section = route(nextMe);
     const legacyPanelCheck = inOfficePanel && !panelOrganisation;
-    const legacyData = !nextMe.agencyExperience && section !== 'email' && (inOfficePanel || !isEstateRoute(section));
-    const needsWorkspace = legacyPanelCheck || legacyData || ['chats', 'files', 'settings'].includes(section);
-    const needsConnections = (legacyData && section !== 'settings') || section === 'connections';
+    const legacyData = !['catalogue', 'people', 'email'].includes(section)
+      && !nextMe.agencyExperience && (inOfficePanel || !isEstateRoute(section));
+    const needsWorkspace = legacyPanelCheck || legacyData || ['files', 'settings'].includes(section);
+    const needsConnections = legacyData || section === 'settings';
     const workspaceRequest = organisationId && needsWorkspace
       ? api('/api/workspace', { organisationId }).then(value => ({ value, failed: false })).catch(error => {
         if (section !== 'settings' || legacyPanelCheck || [401, 403].includes(error.status) || error.code === 'organisation_changed') throw error;
@@ -609,6 +656,8 @@ async function load(retryOrganisationChange = true) {
       estate.reset();
       today.reset();
       email.reset();
+      crmProperties.reset();
+      crmPeople.reset();
     }
     me = nextMe;
     workspaceLoadError = workspaceResult.failed;
@@ -639,6 +688,7 @@ async function refreshAccountOrganisation() {
     const current = await api('/api/me');
     if (version !== accountLoadVersion || switchingOrganisation || activeActions || dialog.open || officeLogoDialog.open) return;
     if (!current.authenticated || current.organisationId !== me.organisationId || accountIdentity(current) !== accountIdentity(me)
+      || current.crmScope !== me.crmScope || current.crmPeopleEnabled !== me.crmPeopleEnabled
       || homeRoute(current) !== homeRoute()
       || current.estateAgents?.voiceEnabled !== me.estateAgents?.voiceEnabled
       || (!inOfficePanel && soleUnselectedOrganisation(current))) await load();
@@ -654,22 +704,24 @@ async function refreshAccountOrganisation() {
     checkingOrganisation = false;
   }
 }
-const initialSection = route();
+const initialSection = requestedRoute() ?? route();
 addEventListener('hashchange', () => {
   const section = route();
-  if (section !== initialSection && section !== 'agency-brand' && !propertyLink() && location.hash !== '#properties/new') notifyWorkspace('dsh-office:section', section);
+  if (['properties', 'catalogue', 'people'].includes(section)) notifyWorkspace('dsh-office:destination', section, { destination: location.hash });
+  if (section !== (renderedRoute ?? initialSection) && !['agency-brand', 'legacy-properties'].includes(section) && !propertyLink() && !catalogueLink() && !peopleLink() && location.hash !== '#properties/new') notifyWorkspace('dsh-office:section', section, { destination: location.hash });
   if (!me) return;
   if (shouldOpenWorkspace(me, new URL(location.href)) && !activeActions && !dialog.open) {
     void load();
     return;
   }
-  const linkedOrganisation = propertyLink()?.[1];
+  const linkedOrganisation = propertyLink()?.[1] ?? catalogueLink()?.[1] ?? peopleLink()?.[1];
   if (!inOfficePanel && linkedOrganisation && linkedOrganisation !== me.organisationId
     && me.organisations?.some(org => org.id === linkedOrganisation)) {
     void load();
     return;
   }
   if (renderedRoute === 'properties' && section === 'properties' && estate.routeChanged) estate.routeChanged();
+  else if (renderedRoute && ['catalogue', 'people'].includes(section)) render();
   else if (me.agencyExperience && renderedRoute && (isEstateRoute(section) || section === 'today')) render();
   else if (!me.agencyExperience && renderedRoute && (workspace || isEstateRoute(section))) render();
   else void load();

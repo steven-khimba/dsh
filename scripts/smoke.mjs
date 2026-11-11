@@ -11,6 +11,8 @@ await mkdir(dataRoot, { recursive: true });
 await mkdir('.data/smoke', { recursive: true });
 await build({ entryPoints: ['apps/gateway/src/workspace-store.ts'], outfile: '.data/smoke/store.mjs', bundle: true, platform: 'node', format: 'esm' });
 const { WorkspaceStore } = await import('../.data/smoke/store.mjs');
+await build({ entryPoints: ['apps/gateway/src/email-mock.ts'], outfile: '.data/smoke/email-mock.mjs', bundle: true, platform: 'node', format: 'esm' });
+const { estateDemoMail } = await import('../.data/smoke/email-mock.mjs');
 const db = new DatabaseSync(resolve(dataRoot,'state.sqlite'));
 const storage = { sql: { exec(query, ...bindings) { const s = db.prepare(query); return { toArray: () => s.columns().length ? s.all(...bindings) : (s.run(...bindings), []) }; } },
   transactionSync(callback) { db.exec('BEGIN'); try { const result = callback(); db.exec('COMMIT'); return result; } catch (e) { db.exec('ROLLBACK'); throw e; } } };
@@ -72,6 +74,11 @@ const fixture = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost'); const chunks = []; for await (const chunk of req) chunks.push(chunk); const bytes = Buffer.concat(chunks);
     const body = bytes.length && req.headers['content-type']?.startsWith('application/json') ? JSON.parse(bytes) : undefined;
     let result;
+    if (url.pathname.startsWith('/email-demo/')) {
+      const response = estateDemoMail(new Request(`http://office.internal${req.url}`, { method: req.method }));
+      res.writeHead(response.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(await response.text()); return;
+    }
     if (url.pathname === '/files' && req.method === 'GET') result = [...files.values()].reverse().map(({ body: _body, ...r }) => r);
     else if (url.pathname === '/files' && req.method === 'POST') { const id = crypto.randomUUID(); const filename = decodeURIComponent(req.headers['x-filename']); const digest = createHash('sha256').update(bytes).digest('hex'); result = { id, filename, bytes: bytes.length, digest, kind: req.headers['x-file-kind'], version: ++fileVersion }; files.set(id, { ...result, body: bytes }); }
     else if (url.pathname.startsWith('/files/') && req.method === 'DELETE') {

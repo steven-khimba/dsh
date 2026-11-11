@@ -1,14 +1,70 @@
 import { describe, expect, it } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
-import { accountRequest, environment } from './helpers.js';
+import { accountRequest as baseAccountRequest, environment } from './helpers.js';
 
 const properties = '/api/estate-agents/properties';
 type Property = { id: string; revision: number; workflow: { state: string } };
 const property = async (response: Response) => (await response.json() as { property: Property }).property;
+function accountRequest(path:string,method='GET',body?:unknown,user='alice'){
+  const request=baseAccountRequest(path,method,body,user);
+  const canonicalMutation=(method==='POST'&&path===properties)
+    ||(method==='PATCH'&&path.startsWith(`${properties}/`))
+    ||(method==='POST'&&path.startsWith(`${properties}/`)&&path.endsWith('/facts/confirm'));
+  if(canonicalMutation)request.headers.set('x-idempotency-key',crypto.randomUUID());
+  return request;
+}
+
+type CrmProperty = {
+  id:string; organisation_id:string; category:null; marketing_type:'sale'|'letting'; is_auction:number;
+  address:string; price:null; price_qualifier:null; bedrooms:null; bathrooms:null; status:'draft';
+  facts_json:string; fact_suggestions_json:string; fact_suggestions_job_id:null; facts_status:'unconfirmed';
+  revision:number; created_at:number; updated_at:number;
+};
+
+function attachPropertyCrm(env: Awaited<ReturnType<typeof environment>>['env']) {
+  const rows = new Map<string, CrmProperty>();
+  const receipts = new Map<string, { fingerprint:string; row:CrmProperty }>();
+  env.CRM = { fetch: async (request: Request) => {
+    const operation = new URL(request.url).pathname.split('/').at(-1)!;
+    const organisationId = request.headers.get('x-crm-agency-id')!;
+    const body = await request.json() as { input:Record<string,unknown>; idempotencyKey?:string };
+    const reply = (result:unknown, status=200) => Response.json(status<400?{ result }:{ error:result }, { status });
+    if (operation === 'property.marketing.list') {
+      const query = String(body.input.query??'').toLowerCase();
+      return reply({ properties:[...rows.values()].filter(row=>row.organisation_id===organisationId&&row.address.toLowerCase().includes(query)), next:null });
+    }
+    if (operation === 'property.marketing.get') {
+      const row = rows.get(String(body.input.id));
+      return row?.organisation_id===organisationId?reply(row):reply({ message:'Property not found' },404);
+    }
+    if (operation === 'property.marketing.create') {
+      const fingerprint=JSON.stringify(body.input),key=`${organisationId}:${operation}:${body.idempotencyKey}`;
+      const prior=receipts.get(key);
+      if(prior)return prior.fingerprint===fingerprint?reply(prior.row):reply({message:'This idempotency key belongs to another operation'},409);
+      const ts=Date.now(),input=body.input,id=crypto.randomUUID();
+      const row:CrmProperty={id,organisation_id:organisationId,category:null,marketing_type:input.marketingType as 'sale'|'letting',is_auction:Number(input.isAuction??false),address:String(input.address),price:null,price_qualifier:null,bedrooms:null,bathrooms:null,status:'draft',facts_json:JSON.stringify(input.facts??{}),fact_suggestions_json:'[]',fact_suggestions_job_id:null,facts_status:'unconfirmed',revision:1,created_at:ts,updated_at:ts};
+      rows.set(id,row);receipts.set(key,{fingerprint,row});return reply(row);
+    }
+    if (operation === 'property.marketing.update') {
+      const fingerprint=JSON.stringify(body.input),key=`${organisationId}:${operation}:${body.idempotencyKey}`;
+      const prior=receipts.get(key);
+      if(prior)return prior.fingerprint===fingerprint?reply(prior.row):reply({message:'This idempotency key belongs to another operation'},409);
+      const row=rows.get(String(body.input.id));
+      if(!row||row.organisation_id!==organisationId)return reply({message:'Property not found'},404);
+      if(row.revision!==body.input.expectedRevision)return reply({message:'Property revision changed'},409);
+      const changes=body.input.changes as {address?:string};
+      const updated={...row,...(changes.address?{address:changes.address}:{}),revision:row.revision+1,updated_at:Date.now()};
+      rows.set(row.id,updated);receipts.set(key,{fingerprint,row:updated});return reply(updated);
+    }
+    return reply({message:'Unsupported operation'},404);
+  } } as Fetcher;
+  return rows;
+}
 
 describe('guided agency workflow', () => {
   it('uses the same next step on Today, property lists and property details', async () => {
     const { env, db } = await environment();
+    attachPropertyCrm(env);
     db.raw.prepare("INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES('org-a',1,1,'alice'),('org-b',1,1,'bob')").run();
     env.ESTATE_GUIDED_ORGANISATIONS = 'org-a';
     const create = await app.fetch(accountRequest(properties, 'POST', { address: 'New property', marketingType: 'sale' }), env);
@@ -24,6 +80,7 @@ describe('guided agency workflow', () => {
 
   it('replays concurrent creates and acknowledged edits without duplicating shared writes', async () => {
     const { env, db } = await environment();
+    const crmProperties=attachPropertyCrm(env);
     db.raw.prepare("INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES('org-a',1,1,'alice')").run();
     const send = (path: string, method: string, input: unknown, key: string) => {
       const request = accountRequest(path, method, input);
@@ -46,11 +103,12 @@ describe('guided agency workflow', () => {
     expect((await property(await update())).revision).toBe(2);
     const invalid = await send(`${properties}/${created.id}`, 'PATCH', { revision: 1, address: 'Stale edit' }, crypto.randomUUID());
     expect(invalid.status).toBe(409);
-    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_properties').get()).toEqual({ count: 1 });
-    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_operation_receipts').get()).toEqual({ count: 2 });
+    expect(crmProperties.size).toBe(1);
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_operation_receipts').get()).toEqual({ count: 0 });
   });
   it('keeps staged files private and attaches them once to an explicitly selected property', async () => {
     const { env, db } = await environment();
+    attachPropertyCrm(env);
     db.raw.prepare("INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES('org-a',1,1,'alice'),('org-b',1,1,'bob')").run();
     env.FILES = { put: async () => null, delete: async () => {} } as unknown as R2Bucket;
     const materials = '/api/estate-agents/draft-material/assets';

@@ -14,6 +14,7 @@
     "@deepseek-ai/libreoffice-kit": "0.1.5",
     "@dsh-office/estate-agents": "0.1.0",
     "@dsh-office/hosted-office": "0.1.0",
+    "dsh-email": "0.25.0",
     "http-proxy": "1.18.1",
     "sharp": "0.35.5",
     "yaml": "2.8.1"

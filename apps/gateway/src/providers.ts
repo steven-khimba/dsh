@@ -1,6 +1,6 @@
 import type { Env, Provider } from './types.js';
 
-export type Capability = 'mail' | 'calendar' | 'files' | 'sharepoint';
+export type Capability = 'mail' | 'calendar' | 'calendar-write' | 'calendar-shared-write' | 'files' | 'sharepoint';
 export function providerConfig(env: Env, provider: Provider) {
   if (provider === 'google') return {
     clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET,
@@ -10,8 +10,9 @@ export function providerConfig(env: Env, provider: Provider) {
     scopes: {
       mail: ['https://www.googleapis.com/auth/gmail.readonly'],
       calendar: ['https://www.googleapis.com/auth/calendar.events.readonly'],
+      'calendar-write': ['https://www.googleapis.com/auth/calendar.events'],
       files: ['https://www.googleapis.com/auth/drive.readonly', 'https://www.googleapis.com/auth/documents.readonly', 'https://www.googleapis.com/auth/spreadsheets.readonly', 'https://www.googleapis.com/auth/presentations.readonly'],
-      sharepoint: [],
+      sharepoint: [], 'calendar-shared-write': [],
     },
   };
   const tenant = env.MICROSOFT_TENANT || 'organizations';
@@ -22,8 +23,8 @@ export function providerConfig(env: Env, provider: Provider) {
     token: `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`, revoke: null,
     identityScopes: ['openid', 'email', 'profile', 'offline_access', 'https://graph.microsoft.com/User.Read'],
     scopes: {
-      mail: ['https://graph.microsoft.com/Mail.Read'], calendar: ['https://graph.microsoft.com/Calendars.Read'],
-      files: ['https://graph.microsoft.com/Files.Read'], sharepoint: ['https://graph.microsoft.com/Sites.Read.All'],
+      mail: ['https://graph.microsoft.com/Mail.Read'], calendar: ['https://graph.microsoft.com/Calendars.Read'], 'calendar-write': ['https://graph.microsoft.com/Calendars.ReadWrite'],
+      files: ['https://graph.microsoft.com/Files.Read'], sharepoint: ['https://graph.microsoft.com/Sites.Read.All'], 'calendar-shared-write': ['https://graph.microsoft.com/Calendars.ReadWrite.Shared'],
     },
   };
 }

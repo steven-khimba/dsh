@@ -9,7 +9,8 @@
   "workspaces": [
     "packages/hosted-office",
     "runtime",
-    "packages/estate-agents"
+    "packages/estate-agents",
+    "packages/crm-tools"
   ],
   "scripts": {
     "dev": "node scripts/run.mjs wrangler dev --config wrangler.jsonc",
@@ -17,9 +18,11 @@
     "lint": "npm run lint:js && npm run lint:python",
     "lint:js": "eslint --config eslint.config.mjs . --max-warnings 0",
     "lint:python": "python3 -m ruff check --config ruff.toml --ignore-noqa .",
-    "typecheck": "tsc --noEmit && tsc -p packages/hosted-office/tsconfig.json --noEmit && tsc -p packages/estate-agents/tsconfig.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p packages/hosted-office/tsconfig.json --noEmit && tsc -p packages/estate-agents/tsconfig.json --noEmit && tsc -p packages/crm-tools/tsconfig.json --noEmit",
     "test": "node scripts/run.mjs vitest run",
-    "check": "npm run lint && npm run typecheck && npm test && npm run build",
+    "check:ownership": "node scripts/property-ownership.mjs",
+    "check:tables": "node scripts/table-permissions.mjs",
+    "check": "npm run check:tables && npm run check:ownership && npm run lint && npm run typecheck && npm test && npm run build",
     "deploy:staging": "node scripts/deploy.mjs staging",
     "preflight": "node scripts/preflight.mjs",
     "bootstrap": "node scripts/bootstrap.mjs",
@@ -33,6 +36,8 @@
   "dependencies": {
     "@cloudflare/containers": "0.3.7",
     "ajv": "8.17.1",
+    "pdf-lib": "1.17.1",
+    "@pdf-lib/fontkit": "1.1.1",
     "hono": "4.10.4",
     "jose": "6.1.0",
     "zod": "4.1.12"

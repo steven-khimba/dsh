@@ -1,6 +1,7 @@
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
+import { crmPropertyGet, crmPropertyInvalidate } from './crm-property-store.js';
 import { boundedBody, now, safeFilename } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
@@ -75,9 +76,10 @@ function uploadMetadata(c: Context<AppBindings>) {
   return { filename, contentType: voiceUploadType(filename, c.req.header('content-type')) };
 }
 
-async function checkedProperty(env: Env, org: string, propertyId: string) {
-  if (!await env.DB.prepare("SELECT id FROM estate_properties WHERE id=? AND organisation_id=? AND status<>'archived'")
-    .bind(propertyId, org).first()) throw new HTTPException(404, { message: 'Property not found.' });
+async function checkedProperty(env: Env, org: string, userId: string, propertyId: string) {
+  const property = await crmPropertyGet(env, { organisationId: org, userId }, propertyId);
+  if (property.status === 'archived') throw new HTTPException(404, { message: 'Property not found.' });
+  return property;
 }
 
 export async function estateVoiceEnabled(env: Env, org: string): Promise<boolean> {
@@ -169,9 +171,8 @@ export async function purgeEstateVoiceDrafts(env: Env) {
     SELECT d.id FROM estate_voice_drafts d LEFT JOIN memberships m
     ON m.organisation_id=d.organisation_id AND m.user_id=d.user_id
     JOIN organisations o ON o.id=d.organisation_id
-    LEFT JOIN estate_properties p ON p.id=d.property_id
     WHERE d.deleted_at IS NOT NULL OR d.updated_at<=? OR m.status IS NULL OR m.status<>'active'
-    OR o.deleted_at IS NOT NULL OR p.status='archived'
+    OR o.deleted_at IS NOT NULL
     ORDER BY d.updated_at LIMIT 20) RETURNING id,organisation_id`)
     .bind(now(), now() - draftLifetime).all<{ id: string; organisation_id: string }>();
   for (const draft of expired.results) await disposeDraft(env, draft.organisation_id, draft.id);
@@ -184,7 +185,7 @@ async function writeChunk(c: Context<AppBindings>, org: string, userId: string) 
   const index = z.coerce.number().int().min(0).max(maximumChunks - 1).parse(c.req.param('index'));
   const { filename, contentType } = uploadMetadata(c);
   const propertyId = z.uuid().optional().parse(c.req.header('x-voice-property-id')) ?? null;
-  if (propertyId) await checkedProperty(c.env, org, propertyId);
+  if (propertyId) await checkedProperty(c.env, org, userId, propertyId);
   const expectedCountHeader = c.req.header('x-voice-expected-chunks');
   const expectedChunks = expectedCountHeader === undefined ? null : z.coerce.number().int().min(1).max(maximumChunks).parse(expectedCountHeader);
   if (expectedChunks !== null && index >= expectedChunks) throw new HTTPException(400, { message: 'Recording chunk is out of range.' });
@@ -201,7 +202,7 @@ async function writeChunk(c: Context<AppBindings>, org: string, userId: string) 
   if (!draft || draft.filename !== filename || draft.content_type !== contentType || (propertyId !== null && draft.property_id !== propertyId) || draft.expected_chunks !== expectedChunks) {
     throw new HTTPException(409, { message: 'This recording draft no longer matches. Open its saved copy and try again.' });
   }
-  if (!propertyId && draft.property_id) await checkedProperty(c.env, org, draft.property_id);
+  if (!propertyId && draft.property_id) await checkedProperty(c.env, org, userId, draft.property_id);
   const existing = await c.env.DB.prepare('SELECT digest FROM estate_voice_chunks WHERE draft_id=? AND chunk_index=?')
     .bind(id, index).first<{ digest: string }>();
   if (existing) {
@@ -251,7 +252,7 @@ async function jobReply(c: Context<AppBindings>, deps: VoiceRoutes, org: string,
 
 async function attachVoice(c: Context<AppBindings>, deps: VoiceRoutes, org: string, userId: string, propertyId: string) {
   await requireVoiceIntake(c.env, org);
-  await checkedProperty(c.env, org, propertyId);
+  const property = await checkedProperty(c.env, org, userId, propertyId);
   const fromDraft = c.req.header('content-type')?.split(';')[0]?.trim() === 'application/json';
   let draftId: string | null = null, filename: string, contentType: string, bytes: Uint8Array<ArrayBuffer>;
   let operationKey: string, fingerprint: string, chunkCount = 0;
@@ -306,22 +307,21 @@ async function attachVoice(c: Context<AppBindings>, deps: VoiceRoutes, org: stri
   let retained = false;
   try {
     const draftGuard = draftId
-      ? 'AND EXISTS(SELECT 1 FROM estate_voice_drafts d WHERE d.id=? AND d.organisation_id=p.organisation_id AND d.user_id=m.user_id AND d.deleted_at IS NULL AND d.updated_at>? AND (SELECT COUNT(*) FROM estate_voice_chunks WHERE draft_id=d.id)=?)'
+      ? 'AND EXISTS(SELECT 1 FROM estate_voice_drafts d WHERE d.id=? AND d.organisation_id=m.organisation_id AND d.user_id=m.user_id AND d.deleted_at IS NULL AND d.updated_at>? AND (SELECT COUNT(*) FROM estate_voice_chunks WHERE draft_id=d.id)=?)'
       : '';
     const result = await c.env.DB.batch([
       c.env.DB.prepare(`INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at)
-        SELECT ?,p.organisation_id,p.id,'voice_note',?,?,?,?,?,m.user_id,? FROM estate_properties p
-        JOIN memberships m ON m.organisation_id=p.organisation_id
-        JOIN estate_settings s ON s.organisation_id=p.organisation_id
-        JOIN organisations o ON o.id=p.organisation_id
-        WHERE p.id=? AND p.organisation_id=? AND p.status<>'archived' AND m.user_id=? AND m.status='active'
+        SELECT ?,m.organisation_id,?,'voice_note',?,?,?,?,?,m.user_id,? FROM memberships m
+        JOIN estate_settings s ON s.organisation_id=m.organisation_id
+        JOIN organisations o ON o.id=m.organisation_id
+        WHERE m.organisation_id=? AND m.user_id=? AND m.status='active'
         AND s.enabled=1 AND s.voice_enabled=1 AND o.deleted_at IS NULL ${draftGuard}`)
-        .bind(id, filename, contentType, key, bytes.length, digest, ts, propertyId, org, userId, ...(draftId ? [draftId, ts - draftLifetime, chunkCount] : [])),
+        .bind(id, propertyId, filename, contentType, key, bytes.length, digest, ts, org, userId, ...(draftId ? [draftId, ts - draftLifetime, chunkCount] : [])),
       c.env.DB.prepare(`INSERT INTO estate_voice_notes(asset_id,organisation_id,property_id,user_id,operation_key,fingerprint,draft_id)
         SELECT id,organisation_id,property_id,created_by,?,?,? FROM estate_assets WHERE id=?`).bind(operationKey, fingerprint, draftId, id),
       c.env.DB.prepare(`INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at)
         SELECT ?,organisation_id,created_by,'property_transcription',property_id,'queued',?,?,? FROM estate_assets WHERE id=?`)
-        .bind(jobId, JSON.stringify({ assetIds: [id], sourceAssetId: id }), ts, ts, id),
+        .bind(jobId, JSON.stringify({ assetIds: [id], sourceAssetId: id, propertyRevision: property.revision }), ts, ts, id),
       ...(draftId ? [c.env.DB.prepare('UPDATE estate_voice_drafts SET deleted_at=? WHERE id=? AND EXISTS(SELECT 1 FROM estate_voice_notes WHERE asset_id=?)').bind(ts, draftId, id)] : []),
     ]);
     retained = result[0]?.meta.changes === 1;
@@ -384,6 +384,7 @@ async function stageTranscript(env: Env, org: string, propertyId: string, revisi
 
 async function correctTranscript(c: Context<AppBindings>, org: string, propertyId: string, assetId: string, userId: string) {
   await noteById(c.env, org, propertyId, assetId);
+  const property = await checkedProperty(c.env, org, userId, propertyId);
   const current = await latestTranscript(c.env, org, propertyId, assetId);
   if (!current) throw new HTTPException(404, { message: 'The transcript is not ready.' });
   const input = z.object({
@@ -405,6 +406,20 @@ async function correctTranscript(c: Context<AppBindings>, org: string, propertyI
   const segments = segmentsSchema.parse(existing.map(segment => ({ ...segment, text: changes.get(segment.id) ?? segment.text })));
   if (segments.every((segment, index) => segment.text === existing[index]?.text)) return c.json({ transcript: transcriptView(current) });
   const revision = current.revision + 1, ts = now();
+  const supersededSources = (await c.env.DB.prepare(`SELECT document_asset_id FROM estate_transcripts
+    WHERE source_asset_id=? AND revision<=? ORDER BY revision`).bind(assetId, input.revision)
+    .all<{ document_asset_id: string }>()).results.map(row => row.document_asset_id);
+  // CRM is invalidated before new evidence is persisted so stale proposals are never served.
+  // A local failure can conservatively remove proposals early; CRM treats a retry with no
+  // remaining matching source IDs as a revision-preserving no-op and confirmed facts stay intact.
+  await crmPropertyInvalidate(c.env, { organisationId: org, userId }, {
+    id: propertyId,
+    expectedRevision: property.revision,
+    reason: `voice-transcript-corrected:${assetId}:${revision}`,
+    sourceAssetIds: supersededSources,
+    invalidateConfirmedFacts: false,
+    idempotencyKey: `voice-transcript:${assetId}:${revision}:${property.revision}`,
+  });
   const staged = await stageTranscript(c.env, org, propertyId, revision, segments);
   let retained = false;
   try {
@@ -420,16 +435,6 @@ async function correctTranscript(c: Context<AppBindings>, org: string, propertyI
       c.env.DB.prepare(`INSERT INTO estate_transcripts(id,organisation_id,property_id,source_asset_id,document_asset_id,revision,segments_json,created_by,created_at)
         SELECT ?,organisation_id,property_id,?,id,?,?,created_by,created_at FROM estate_assets WHERE id=?`)
         .bind(staged.id, assetId, revision, JSON.stringify(segments), staged.documentId),
-      c.env.DB.prepare(`UPDATE estate_properties SET
-        fact_suggestions_json=COALESCE((SELECT json_group_array(json(s.value)) FROM json_each(fact_suggestions_json) s
-          WHERE COALESCE(json_extract(s.value,'$.sourceAssetId'),'') NOT IN
-            (SELECT document_asset_id FROM estate_transcripts WHERE source_asset_id=? AND revision<?)), '[]'),
-        fact_suggestions_job_id=NULL,
-        facts_status=CASE WHEN facts_status='conflicted' THEN 'unconfirmed' ELSE facts_status END
-        WHERE id=? AND organisation_id=? AND EXISTS(SELECT 1 FROM estate_transcripts WHERE id=?)
-          AND EXISTS(SELECT 1 FROM json_each(fact_suggestions_json) s JOIN estate_transcripts t
-            ON t.document_asset_id=json_extract(s.value,'$.sourceAssetId') WHERE t.source_asset_id=? AND t.revision<?)`)
-        .bind(assetId, revision, propertyId, org, staged.id, assetId, revision),
     ]);
     retained = result[1]?.meta.changes === 1;
     if (!retained) throw new HTTPException(409, { message: 'The transcript or your access changed. Refresh and try again.' });
@@ -457,6 +462,7 @@ export function registerEstateVoice(app: Hono<AppBindings>, deps: VoiceRoutes) {
   app.get('/voice-drafts', async c => {
     const principal = c.get('principal'), org = await deps.enabled(c.env, principal);
     const propertyId = z.uuid().optional().parse(c.req.query('propertyId')) ?? null;
+    if (propertyId) await checkedProperty(c.env, org, principal.userId, propertyId);
     const drafts = await c.env.DB.prepare(`SELECT id,property_id,filename,content_type,updated_at,expected_chunks FROM estate_voice_drafts
       WHERE organisation_id=? AND user_id=? AND property_id IS ? AND deleted_at IS NULL AND updated_at>?
       ORDER BY updated_at DESC LIMIT 25`).bind(org, principal.userId, propertyId, now() - draftLifetime).all<VoiceDraft>();
@@ -466,18 +472,19 @@ export function registerEstateVoice(app: Hono<AppBindings>, deps: VoiceRoutes) {
     const principal = c.get('principal'), org = await deps.enabled(c.env, principal);
     const draft = await privateDraft(c.env, org, principal.userId, c.req.param('draftId'));
     if (!draft) throw new HTTPException(404, { message: 'Recording draft not found.' });
+    if (draft.property_id) await checkedProperty(c.env, org, principal.userId, draft.property_id);
     return c.json({ draft: await draftView(c.env, draft) });
   });
   app.post('/voice-drafts/:draftId/bind', async c => {
     const principal = c.get('principal'), org = await deps.enabled(c.env, principal);
     const id = z.uuid().parse(c.req.param('draftId'));
     const { propertyId } = z.object({ propertyId: z.uuid() }).strict().parse(await c.req.json());
+    await checkedProperty(c.env, org, principal.userId, propertyId);
     const draft = await c.env.DB.prepare(`UPDATE estate_voice_drafts SET property_id=?,updated_at=?
       WHERE id=? AND organisation_id=? AND user_id=? AND deleted_at IS NULL AND updated_at>?
       AND (property_id IS NULL OR property_id=?)
-      AND EXISTS(SELECT 1 FROM estate_properties WHERE id=? AND organisation_id=? AND status<>'archived')
       RETURNING id,property_id,filename,content_type,updated_at,expected_chunks`)
-      .bind(propertyId, now(), id, org, principal.userId, now() - draftLifetime, propertyId, propertyId, org).first<VoiceDraft>();
+      .bind(propertyId, now(), id, org, principal.userId, now() - draftLifetime, propertyId).first<VoiceDraft>();
     if (!draft) throw new HTTPException(404, { message: 'The recording draft or property is no longer available.' });
     return c.json({ draft: await draftView(c.env, draft) });
   });
@@ -490,6 +497,7 @@ export function registerEstateVoice(app: Hono<AppBindings>, deps: VoiceRoutes) {
     const draft = await privateDraft(c.env, org, principal.userId, c.req.param('draftId'));
     const index = z.coerce.number().int().min(0).max(maximumChunks - 1).parse(c.req.param('index'));
     if (!draft) throw new HTTPException(404, { message: 'Recording draft not found.' });
+    if (draft.property_id) await checkedProperty(c.env, org, principal.userId, draft.property_id);
     const chunk = await c.env.DB.prepare('SELECT storage_key,bytes FROM estate_voice_chunks WHERE draft_id=? AND chunk_index=?')
       .bind(draft.id, index).first<VoiceChunk>();
     if (!chunk) throw new HTTPException(404, { message: 'Recording chunk not found.' });
@@ -510,7 +518,8 @@ export function registerEstateVoice(app: Hono<AppBindings>, deps: VoiceRoutes) {
     return attachVoice(c, deps, org, principal.userId, c.req.param('id'));
   });
   app.get('/properties/:id/voice-notes', async c => {
-    const org = await deps.enabled(c.env, c.get('principal')), propertyId = c.req.param('id');
+    const principal = c.get('principal'), org = await deps.enabled(c.env, principal), propertyId = c.req.param('id');
+    await checkedProperty(c.env, org, principal.userId, propertyId);
     const assets = await c.env.DB.prepare(`SELECT a.*,v.operation_key,v.fingerprint,v.draft_id,
       j.id AS job_id,j.status AS job_status,j.error AS job_error,j.created_at AS job_created_at,
       t.id AS transcript_id,t.revision AS transcript_revision,t.document_asset_id
@@ -536,12 +545,14 @@ export function registerEstateVoice(app: Hono<AppBindings>, deps: VoiceRoutes) {
     })) });
   });
   app.get('/properties/:id/voice-notes/:assetId', async c => {
-    const org = await deps.enabled(c.env, c.get('principal')), propertyId = c.req.param('id'), assetId = c.req.param('assetId');
+    const principal = c.get('principal'), org = await deps.enabled(c.env, principal), propertyId = c.req.param('id'), assetId = c.req.param('assetId');
+    await checkedProperty(c.env, org, principal.userId, propertyId);
     const [asset, job, transcript] = await Promise.all([noteById(c.env, org, propertyId, assetId), latestJob(c.env, org, propertyId, assetId), latestTranscript(c.env, org, propertyId, assetId)]);
     return c.json({ asset: assetView(asset), job, transcript: transcript ? transcriptView(transcript) : null });
   });
   app.get('/properties/:id/voice-notes/:assetId/audio', async c => {
-    const org = await deps.enabled(c.env, c.get('principal'));
+    const principal = c.get('principal'), org = await deps.enabled(c.env, principal);
+    await checkedProperty(c.env, org, principal.userId, c.req.param('id'));
     return audioResponse(c, await noteById(c.env, org, c.req.param('id'), c.req.param('assetId')));
   });
   app.patch('/properties/:id/voice-notes/:assetId/transcript', async c => {
@@ -549,7 +560,8 @@ export function registerEstateVoice(app: Hono<AppBindings>, deps: VoiceRoutes) {
     return correctTranscript(c, org, c.req.param('id'), c.req.param('assetId'), principal.userId);
   });
   app.post('/properties/:id/voice-notes/:assetId/extract', async c => {
-    const org = await deps.enabled(c.env, c.get('principal')), propertyId = c.req.param('id'), assetId = c.req.param('assetId');
+    const principal = c.get('principal'), org = await deps.enabled(c.env, principal), propertyId = c.req.param('id'), assetId = c.req.param('assetId');
+    await checkedProperty(c.env, org, principal.userId, propertyId);
     const input = z.object({ revision: z.number().int().positive(), transcriptRevision: z.number().int().positive().optional(), idempotencyKey: z.uuid() }).strict().parse(await c.req.json());
     await noteById(c.env, org, propertyId, assetId);
     const transcript = await latestTranscript(c.env, org, propertyId, assetId);
@@ -562,16 +574,23 @@ export function registerEstateVoice(app: Hono<AppBindings>, deps: VoiceRoutes) {
 }
 
 async function activeVoiceSource(env: Env, jobId: string) {
-  return env.DB.prepare(`SELECT a.*,v.provider_json,j.attempts FROM estate_jobs j
+  const source = await env.DB.prepare(`SELECT a.*,v.provider_json,j.attempts,j.actor_user_id FROM estate_jobs j
     JOIN estate_voice_notes v ON v.asset_id=json_extract(j.snapshot_json,'$.sourceAssetId')
       AND v.organisation_id=j.organisation_id AND v.property_id=j.target_id
     JOIN estate_assets a ON a.id=v.asset_id AND a.kind='voice_note' AND a.deleted_at IS NULL AND a.delete_requested_at IS NULL
-    JOIN estate_properties p ON p.id=v.property_id AND p.organisation_id=v.organisation_id AND p.status<>'archived'
     JOIN memberships m ON m.organisation_id=j.organisation_id AND m.user_id=j.actor_user_id AND m.status='active'
     JOIN estate_settings s ON s.organisation_id=j.organisation_id AND s.enabled=1
     JOIN organisations o ON o.id=j.organisation_id AND o.deleted_at IS NULL
     WHERE j.id=? AND j.type='property_transcription' AND j.status='running'`)
-    .bind(jobId).first<VoiceAsset & { organisation_id: string; provider_json: string | null; attempts: number }>();
+    .bind(jobId).first<VoiceAsset & { organisation_id: string; provider_json: string | null; attempts: number; actor_user_id: string }>();
+  if (!source) return null;
+  try {
+    await checkedProperty(env, source.organisation_id, source.actor_user_id, source.property_id);
+    return source;
+  } catch (error) {
+    if (error instanceof HTTPException && [403, 404].includes(error.status)) return null;
+    throw error;
+  }
 }
 
 const providerWordSchema = z.object({
@@ -673,6 +692,7 @@ export async function runEstateTranscription(env: Env, job: VoiceJob) {
       type: 'property-transcription', organisationId: job.organisation_id, payload: {}, assets: [],
     }));
   const { result: { segments } } = z.object({ result: transcriptResultSchema }).parse(raw);
+  if (!await activeVoiceSource(env, job.id)) throw new Error('Permanent job failure: The recording or CRM property is no longer available.');
   const staged = await stageTranscript(env, job.organisation_id, job.target_id, 1, segments);
   const ts = now();
   let retained = false;
@@ -684,7 +704,6 @@ export async function runEstateTranscription(env: Env, job: VoiceJob) {
         JOIN estate_settings s ON s.organisation_id=j.organisation_id AND s.enabled=1
         JOIN organisations o ON o.id=j.organisation_id AND o.deleted_at IS NULL
         JOIN estate_assets a ON a.id=? AND a.organisation_id=j.organisation_id AND a.property_id=j.target_id AND a.deleted_at IS NULL AND a.delete_requested_at IS NULL
-        JOIN estate_properties p ON p.id=j.target_id AND p.organisation_id=j.organisation_id AND p.status<>'archived'
         WHERE j.id=? AND j.status='running' AND j.attempts=?
         AND NOT EXISTS(SELECT 1 FROM estate_transcripts WHERE source_asset_id=a.id)`)
         .bind(staged.documentId, staged.filename, staged.key, staged.bytes, staged.digest, ts, source.id, job.id, job.attempts),

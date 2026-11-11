@@ -55,11 +55,13 @@ To roll back the interface, remove the agency ID from `estateGuidedOrganisations
 
 ## Email demo inbox
 
-The Email account selector includes **Demo · Estate agency demo**. It opens automatically when no connected account has email read permission; connected Gmail or Outlook accounts remain the default when available. The demo is labelled as fictional and never substitutes for a failed live mailbox request.
+Email opens the native **dsh-email** workbench (`dsh-email@0.25.0`, panel `dsh-email.workbench`). The hosted integration uses the package's stock application assembly and browser client, with its supported fetch adapter supplying a fixed estate-agency demo account. The former custom inbox renderer is no longer used. Google/Microsoft connections remain managed separately; this demo does not authorise or connect a real mailbox.
+
+The container's authenticated gateway exposes an AgentMail-compatible read-only fixture under `/email-demo/v0/inboxes/inbox%40estate-demo.example.com`. It supports inbox listing, date/label filters, search and message reading. Other accounts and every mailbox mutation are rejected. The adapter must never forward demo credentials or messages to AgentMail or another external provider. Workspace epoch and membership checks apply before serving the data.
 
 Authenticated organisation members can use `GET /api/email/mock/inbox` and `GET /api/email/mock/messages/:id`. The inbox returns ten messages per page and an optional `nextCursor`; pass that value as `?cursor=...` for the next page. Responses include `mock: true` and otherwise use the live email response format. Message IDs come from the inbox response, for example `mock-viewing-request`.
 
-The twelve fixed examples cover viewings, offers, vendor feedback, conveyancing, lettings, maintenance, tenancy reviews, photography, BER appointments, valuations, surveys and key collection. All names, addresses and correspondence are fictional; sender addresses use `example.com`. Fixtures live in `apps/gateway/src/email-mock.ts`, do not call email providers or CRM, and create no persisted records. Reading or refreshing does not change them.
+The twelve fixed examples cover viewings, offers, vendor feedback, conveyancing, lettings, maintenance, tenancy reviews, photography, BER appointments, valuations, surveys and key collection. All names, addresses and correspondence are fictional; sender addresses use `example.com`. Both endpoint formats share the fixtures in `apps/gateway/src/email-mock.ts`, do not call email providers or CRM, and create no persisted mailbox records. Reading or refreshing does not change them. No database table is added for the integration.
 
 ## Secrets
 
@@ -174,6 +176,20 @@ npm run deploy:staging
 ```
 
 Use separate settings, secrets, OAuth apps and storage for production. Run `node scripts/deploy.mjs production` only after staging acceptance. `npm run build` checks Worker bundling without publishing. Deployment requires Docker and an authenticated Cloudflare CLI with Workers, Containers, D1 and R2 permissions.
+
+`npm run check` starts with `check:tables` and `check:ownership`. Every new table name
+requires explicit user approval recorded in [TABLE-APPROVALS.md](TABLE-APPROVALS.md).
+New or relocated storage declarations
+and changes to the legacy property write surface require review against
+[`DATA-OWNERSHIP.md`](DATA-OWNERSHIP.md). Do not regenerate the ownership inventory
+merely to pass deployment; document the authority and migration impact first.
+
+CRM is the only property and people authority. Existing plugin installations must complete
+the [verified CRM property cutover](CRM-PROPERTY-CUTOVER.md) before this release: preserve
+the original agency access flags, import exact frozen property IDs, retain all linked
+materials and history, then remove the retired `estate_properties` table. Deployment
+preflight rejects that table even if the rest of the schema is compatible. Historical
+property migrations above describe predecessor releases; do not apply them after cutover.
 
 If Docker stalls while obtaining a **public** base image and a `docker-credential-desktop get` process is stuck, repair/unlock Docker's credential helper or use a task-specific empty Docker configuration for the public pull. Do not overwrite the user's global Docker configuration. Cloudflare image publishing still requires the intended account credentials.
 

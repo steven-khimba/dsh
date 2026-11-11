@@ -1,0 +1,40 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+// @ts-expect-error The container preparation script is a native JavaScript module.
+import { patchClientLayout } from '../runtime/patch-client-layout.mjs';
+
+describe('native workspace mobile navigation', () => {
+  it('uses an overlay drawer on phones without changing the desktop rail', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-layout-patch-'));
+    const path = join(directory, 'client.js');
+    await writeFile(path, `function useLayout(viewport, foldedLandscape, layoutInfo) {
+\t\t\tconst narrow = viewport < 680;
+\t\t\tconst windowsTitlebar = document.documentElement.hasAttribute("data-windows-titlebar");
+\t\t\tconst drawer = viewport < 768 && !windowsTitlebar;
+\t\t\tconst centeredSidebar = foldedLandscape && viewport >= 768;
+\t\t\tconst sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0;
+\t\t\tconst drawerOpen = drawer && !sidebarCollapsed;
+\t\t\tconst sidebarPreference = sidebarCollapsed ? 0 : layoutInfo.sidebar === 0 ? 280 : layoutInfo.sidebar;
+\t\t\tconst darwin = document.documentElement.dataset.platform === "darwin";
+\t\t\tconst collapsedWidth = drawer || darwin || windowsTitlebar ? 0 : 56;
+\t\t\treturn { drawer, drawerOpen, sidebarPreference, collapsedWidth, centeredSidebar };
+    }
+`);
+    try {
+      await patchClientLayout(path);
+      await patchClientLayout(path);
+      execFileSync(process.execPath, ['--check', path], { cwd: process.cwd() });
+      const bundle = await readFile(path, 'utf8');
+      expect(bundle).toContain('const drawerBreakpoint = viewport < 768 && !windowsTitlebar;');
+      expect(bundle).toContain('const drawer = drawerBreakpoint;');
+      expect(bundle).toContain('const collapsedWidth = drawer || darwin || windowsTitlebar ? 0 : 56;');
+      expect(bundle.match(/const darwin = document\.documentElement\.dataset\.platform === "darwin";/gu)).toHaveLength(1);
+      expect(bundle).not.toContain('const drawer = drawerBreakpoint && (darwin || !sidebarCollapsed);');
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  });
+});

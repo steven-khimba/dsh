@@ -10,7 +10,6 @@ const source = readFileSync(new URL('../apps/gateway/public/app.js', import.meta
 
 async function accountPage(path = '/account', overrides: Record<string, unknown> = {}, failLaunch = false, failures: {
   workspace?: number;
-  compactNav?: boolean;
   upload?: () => Promise<Response>;
 } = {}) {
   const me = {
@@ -34,6 +33,8 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
   const poll = vi.fn<(callback: () => void, interval: number) => void>();
   const listeners = new Map<string, () => void>();
   const estate = { reset: vi.fn(), bind: vi.fn(), page: () => '<h1>Properties</h1>' };
+  const crmProperties = { reset: vi.fn(), bind: vi.fn(), page: () => '' };
+  let crmPropertiesOptions: Record<string, unknown> | undefined;
   const fetch = vi.fn(async (path: string, options: RequestInit = {}) => {
     if (path === '/api/me') return Response.json(me);
     if (path === '/api/organisation') {
@@ -53,7 +54,7 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
   });
   await runInNewContext(`(async () => { ${source}\n })()`, {
     URL, Headers, location, fetch,
-    window: { matchMedia: () => ({ matches: failures.compactNav === true, addEventListener: vi.fn() }) },
+    window: {},
     history: { replaceState: (_state: unknown, _title: string, url: string) => { location.href = new URL(url, location.href).href; } },
     document: { querySelector: element, querySelectorAll: () => [], documentElement: element('html'), addEventListener: vi.fn(), visibilityState: 'visible' },
     addEventListener: (event: string, callback: () => void) => listeners.set(event, callback),
@@ -61,33 +62,42 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
     createEstateAgentsUI: () => estate,
     createTodayController: () => ({ reset: vi.fn(), bind: vi.fn(), refresh: vi.fn() }),
     todayPage,
-    createEmailController: () => ({ reset: vi.fn(), bind: vi.fn() }),
-    emailPage: () => '<h1>Inbox</h1>',
+    createEmailController: ({ launch, navigate }: { launch: (options: unknown, organisationId: string) => Promise<{ url: string }>; navigate: (url: string) => void }) => ({
+      reset: vi.fn(),
+      bind: vi.fn(async (_element: unknown, context: { organisationId: string }) => {
+        const result = await launch({ intent: 'email' }, context.organisationId);
+        navigate(result.url);
+      }),
+    }),
+    emailPage: () => '<h1>Opening Email…</h1><section id="email-launch"></section>',
     clearLocalDrafts: vi.fn(async () => undefined),
     clearNativeComposerDrafts: vi.fn(),
     purgeExpiredLocalDrafts: vi.fn(async () => undefined),
     clearEstateVoiceLocal: vi.fn(async () => undefined),
     checkpointEstateVoiceDraft: vi.fn(async () => undefined),
+    createCrmPropertiesUI: (options: Record<string, unknown>) => { crmPropertiesOptions = options; return crmProperties; },
+    createCrmPeopleUI: () => ({ reset: vi.fn(), bind: vi.fn(), page: () => '<h1>People</h1>' }),
   });
   return {
-    fetch, location, element, estate, profile: me, focus: () => listeners.get('focus')?.(), poll: () => poll.mock.calls[0]![0](),
+    fetch, location, element, estate, crmProperties, crmPropertiesOptions, profile: me, focus: () => listeners.get('focus')?.(), poll: () => poll.mock.calls[0]![0](),
     navigate(hash: string) { location.hash = hash; listeners.get('hashchange')?.(); },
   };
 }
 
 describe('default account entry', () => {
-  it('opens Email directly without starting a workspace', async () => {
+  it('opens Email in the native workspace workbench', async () => {
     const page = await accountPage('/account#email');
     expect(page.element('#primary-nav').innerHTML).toContain('href="#email" aria-current="page"');
-    expect(page.element('#main').innerHTML).toContain('<h1>Inbox</h1>');
-    expect(page.fetch.mock.calls.map(([path]) => path)).not.toContain('/api/workspace');
-    expect(page.location.replace).not.toHaveBeenCalled();
+    expect(page.element('#main').innerHTML).toContain('<h1>Opening Email…</h1>');
+    await vi.waitFor(() => expect(page.location.assign).toHaveBeenCalledWith('https://agency.example.com/__office/enter?ticket=private'));
+    expect(page.fetch.mock.calls.find(([path]) => path === '/api/workspace/launch')?.[1]?.body).toBe('{"intent":"email"}');
   });
 
   it('keeps Email in the agency navigation', async () => {
     const page = await accountPage('/account#email', { agencyExperience: true, estateAgents: { enabled: true } });
     expect(page.element('#primary-nav').innerHTML).toContain('href="#email" aria-current="page"');
-    expect(page.element('#main').innerHTML).toContain('<h1>Inbox</h1>');
+    expect(page.element('#main').innerHTML).toContain('<h1>Opening Email…</h1>');
+    await vi.waitFor(() => expect(page.location.assign).toHaveBeenCalledWith('https://agency.example.com/__office/enter?ticket=private'));
   });
 
   it('replaces private page state when a different account signs into the same agency', async () => {
@@ -121,7 +131,7 @@ describe('default account entry', () => {
     expect(html).toContain('id="restart-workspace"');
     expect(html).toContain('id="retry-workspace-history"');
     expect(html).not.toContain('We couldn’t load your account');
-    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace']);
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace', '/connections']);
   });
 
   it('blocks organisation switching during a file upload and allows retrying the same file after failure', async () => {
@@ -146,15 +156,17 @@ describe('default account entry', () => {
     expect(input.value).toBe('');
   });
 
-  it('keeps the guided navigation visible on phones and marks the current page', async () => {
+  it('renders each guided navigation destination once and marks the current page', async () => {
     const page = await accountPage('/account#today', {
-      agencyExperience: true, estateAgents: { enabled: true },
-    }, false, { compactNav: true });
-    expect(page.element('#agency-nav-toggle').hidden).toBe(true);
+      agencyExperience: true, estateAgents: { enabled: true }, crmPeopleEnabled: true,
+    });
     const nav = page.element('#primary-nav');
     expect(nav.hidden).toBe(false);
+    expect(Array.from(nav.innerHTML.matchAll(/href="#([^"]+)"/g), (match: RegExpMatchArray) => match[1]))
+      .toEqual(['today', 'properties', 'people', 'email', 'scheduled', 'settings']);
     expect(nav.innerHTML).toContain('href="#today" aria-current="page"');
-    expect(nav.innerHTML).toContain('<span class="nav-label">Properties</span>');
+    expect(nav.innerHTML).not.toContain('<details');
+    expect(page.element('#account').innerHTML).toContain('<a href="#settings">Account settings</a>');
   });
 
   it('opens Today without loading or launching the private workspace for a pilot agency', async () => {
@@ -165,7 +177,49 @@ describe('default account entry', () => {
     expect(location.replace).not.toHaveBeenCalled();
     expect(element('#main').innerHTML).toContain('<h1>Today</h1>');
     expect(element('#main').innerHTML).toContain('href="#properties/new"');
-    expect(element('#primary-nav').innerHTML).toContain('href="#chats"');
+    expect(element('#primary-nav').innerHTML).not.toContain('href="#chats"');
+  });
+
+  it('redirects legacy Chats links to Today for guided agencies', async () => {
+    const { fetch, location, element } = await accountPage('/account#chats', {
+      estateAgents: { enabled: true }, agencyExperience: true,
+    });
+    expect(location.hash).toBe('#today');
+    expect(element('#main').innerHTML).toContain('<h1>Today</h1>');
+    expect(element('#primary-nav').innerHTML).not.toContain('href="#chats"');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
+  });
+
+  it('redirects legacy Chats links to Work for other accounts', async () => {
+    const { fetch, location, element } = await accountPage('/account#chats');
+    expect(location.hash).toBe('#work');
+    expect(element('#main').innerHTML).toContain('What would you like to get done?');
+    expect(element('#main').innerHTML).not.toContain('<h1>Chats</h1>');
+    expect(element('#primary-nav').innerHTML).not.toContain('href="#chats"');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace', '/connections']);
+  });
+
+  it('keeps one Properties destination for CRM-enabled guided agencies', async () => {
+    const { fetch, element, location, crmPropertiesOptions } = await accountPage('/account', {
+      estateAgents: { enabled: true }, agencyExperience: true, crmScope: 'catalogue_demo', crmPeopleEnabled: true,
+    });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
+    expect(location.replace).not.toHaveBeenCalled();
+    expect(element('#main').innerHTML).toContain('<h1>Today</h1>');
+    expect(element('#primary-nav').innerHTML).toContain('href="#properties"');
+    expect(element('#primary-nav').innerHTML).not.toContain('href="#catalogue"');
+    expect(element('#primary-nav').innerHTML).toContain('href="#people"');
+    expect(crmPropertiesOptions).not.toHaveProperty('getEstateProperties');
+  });
+
+  it('normalises a non-guided CRM Today link to the unified Properties collection', async () => {
+    const { fetch, location, estate, crmProperties } = await accountPage('/account#today', {
+      crmScope: 'catalogue_demo', modelConfigured: false,
+    });
+    expect(location.hash).toBe('#properties');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
+    expect(crmProperties.bind).toHaveBeenCalledOnce();
+    expect(estate.bind).not.toHaveBeenCalled();
   });
 
   it('moves the pilot logo editor into agency settings with voice management for administrators', async () => {
@@ -230,7 +284,7 @@ describe('default account entry', () => {
     expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/me', '/api/workspace', '/connections']);
   });
 
-  it.each(['/account#settings', '/account#files', '/account#work', '/account#properties', '/account?connected=google', '/account?workspaceRestart=pending'])(
+  it.each(['/account#settings', '/account#files', '/account#work', '/account#properties', '/account#legacy-properties', '/account?connected=google', '/account?workspaceRestart=pending'])(
     'keeps intentional account visits accessible at %s', async path => {
       const { fetch, location } = await accountPage(path);
       expect(fetch.mock.calls.some(([path]) => path === '/api/workspace/launch')).toBe(false);
@@ -282,6 +336,28 @@ describe('default account entry', () => {
   it.each(['files', 'settings'])('carries the %s destination into sign-in', async destination => {
     const { element } = await accountPage(`/account#${destination}`, { authenticated: false });
     expect(element('#main').innerHTML).toContain(`href="/auth/login?provider=google&amp;returnTo=${destination}"`);
+  });
+
+  it('preserves a linked person for signed-out visitors', async () => {
+    const { element, fetch } = await accountPage('/account#people/org-a/person-1', { authenticated: false });
+    expect(element('#main').innerHTML).toContain('returnTo=people%2Forg-a%2Fperson-1');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
+  });
+
+  it('hides People navigation and contact records from catalogue-only users', async () => {
+    const { element } = await accountPage('/account#people/org-a/person-1', { crmScope: 'catalogue_demo' });
+    expect(element('#main').innerHTML).toContain('Person unavailable');
+    expect(element('#primary-nav').innerHTML).not.toContain('href="#people"');
+  });
+
+  it.each([
+    { crmScope: 'full' },
+    { crmScope: 'catalogue_demo', crmPeopleEnabled: true },
+  ])('opens a linked person and shows People navigation with %o', async access => {
+    const { element, fetch } = await accountPage('/account#people/org-a/person-1', access);
+    expect(element('#main').innerHTML).toContain('<h1>People</h1>');
+    expect(element('#primary-nav').innerHTML).toContain('href="#people"');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
   });
 
   it('preserves a linked property for signed-out visitors', async () => {
@@ -341,6 +417,52 @@ describe('default account entry', () => {
     expect(html).toContain('Create mobile sign-in link');
     expect(html).not.toContain('Link Google sign-in');
     expect(html).not.toContain('Auth0');
+  });
+
+  it('keeps provider connections inside Settings and out of the primary navigation', async () => {
+    const { fetch, element } = await accountPage('/account#settings', {
+      agencyExperience: true,
+      estateAgents: { enabled: true },
+      providers: { google: true, microsoft: true },
+    });
+    const html = element('#main').innerHTML;
+    expect(html).toContain('<h2>Connections</h2>');
+    expect(html).toContain('Google Workspace');
+    expect(html).toContain('Microsoft 365');
+    const nav = element('#primary-nav').innerHTML;
+    expect(nav).not.toContain('href="#connections"');
+    expect(nav).not.toContain('href="#files"');
+    expect(nav).not.toContain('href="#catalogue"');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace', '/connections']);
+  });
+
+  it('renders legacy Connections links as Settings', async () => {
+    const { element } = await accountPage('/account#connections', {
+      providers: { google: true, microsoft: false },
+    });
+    expect(element('#main').innerHTML).toContain('Account and workspace settings');
+    expect(element('#main').innerHTML).toContain('<h2>Connections</h2>');
+    expect(element('#main').innerHTML).not.toContain('Bring your sources together');
+  });
+
+  it('lands successful connector callbacks in Settings with provider cards loaded', async () => {
+    const { fetch, location, element } = await accountPage('/account?connected=google', {
+      providers: { google: true, microsoft: true },
+    });
+    expect(location.hash).toBe('#settings');
+    expect(location.search).toBe('?connected=google');
+    expect(element('#main').innerHTML).toContain('<h2>Connections</h2>');
+    expect(element('#main').innerHTML).toContain('Google Workspace');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/workspace', '/connections']);
+  });
+
+  it('preserves an explicit callback destination', async () => {
+    const { fetch, location, element } = await accountPage('/account?connected=google#today', {
+      agencyExperience: true, estateAgents: { enabled: true },
+    });
+    expect(location.hash).toBe('#today');
+    expect(element('#main').innerHTML).toContain('<h1>Today</h1>');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
   });
 
   it('polls when the Work dashboard is rendered', async () => {

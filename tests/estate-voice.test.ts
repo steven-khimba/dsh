@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
+import type { CrmPropertyRow } from '../apps/gateway/src/crm-property-store.js';
 import { EstateJob } from '../apps/gateway/src/estate-agents.js';
 import { enrichVoiceSuggestions, estateVoiceBroker, normaliseVoiceTranscript } from '../apps/gateway/src/estate-voice.js';
 import { now } from '../apps/gateway/src/security.js';
@@ -18,7 +19,40 @@ async function voiceFixture() {
   const ts = now();
   db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by,voice_enabled) VALUES(?,1,?,?,1)').run('org-a', ts, 'alice');
   db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by,voice_enabled) VALUES(?,1,?,?,1)').run('org-b', ts, 'bob');
-  db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES(?,'org-a','sale','Voice property','alice',?,'alice',?)").run(propertyId, ts, ts);
+  const propertyState: CrmPropertyRow = {
+    id: propertyId, organisation_id: 'org-a', category: 'residential', marketing_type: 'sale', is_auction: 0,
+    address: 'Voice property', price: null, price_qualifier: null, bedrooms: null, bathrooms: null,
+    status: 'draft', facts_json: '{}', fact_suggestions_json: '[]', fact_suggestions_job_id: null,
+    facts_status: 'unconfirmed', revision: 1, created_at: ts, updated_at: ts,
+  };
+  const crmFetch = vi.fn(async (request: Request) => {
+    const organisationId = request.headers.get('x-crm-agency-id');
+    const userId = request.headers.get('x-crm-user-id');
+    const operation = new URL(request.url).pathname.split('/').at(-1);
+    const envelope = await request.json() as { input: { id: string; expectedRevision?: number; sourceAssetIds?: string[]; invalidateConfirmedFacts?: boolean } };
+    if (organisationId !== 'org-a' || userId !== 'alice' || envelope.input.id !== propertyId) {
+      return Response.json({ error: { code: 'not_found', message: 'Property not found.' } }, { status: 404 });
+    }
+    if (operation === 'property.marketing.get') return Response.json({ result: propertyState });
+    if (operation === 'property.marketing.invalidate') {
+      if (envelope.input.expectedRevision !== propertyState.revision) {
+        return Response.json({ error: { code: 'conflict', message: 'The property changed after it was read.' } }, { status: 409 });
+      }
+      const sourceIds = new Set(envelope.input.sourceAssetIds ?? []);
+      const suggestions = JSON.parse(propertyState.fact_suggestions_json) as { sourceAssetId?: string; sourceAssetIds?: string[] }[];
+      const removesSuggestion = suggestions.some(suggestion => (suggestion.sourceAssetId && sourceIds.has(suggestion.sourceAssetId))
+        || suggestion.sourceAssetIds?.some(sourceId => sourceIds.has(sourceId)));
+      if (envelope.input.invalidateConfirmedFacts === false && !removesSuggestion) return Response.json({ result: propertyState });
+      propertyState.revision += 1;
+      propertyState.updated_at += 1;
+      propertyState.fact_suggestions_json = '[]';
+      propertyState.fact_suggestions_job_id = null;
+      if (envelope.input.invalidateConfirmedFacts !== false) propertyState.facts_status = 'unconfirmed';
+      return Response.json({ result: propertyState });
+    }
+    return Response.json({ error: { code: 'not_found', message: 'Operation not found.' } }, { status: 404 });
+  });
+  env.CRM = { fetch: crmFetch } as unknown as Fetcher;
   env.DEEPGRAM_API_KEY = 'fixture-deepgram-secret';
   const objects = new Map<string, Uint8Array>();
   const get = vi.fn(async (key: string, options?: { range?: { offset: number; length: number } }) => {
@@ -37,7 +71,7 @@ async function voiceFixture() {
   env.ESTATE_JOBS = { getByName: () => ({ enqueue }) } as unknown as typeof env.ESTATE_JOBS;
   const runtime = { run: vi.fn().mockResolvedValue({ result: transcript }), cancel: vi.fn() };
   env.ESTATE_CONTAINERS = { getByName: () => runtime } as unknown as typeof env.ESTATE_CONTAINERS;
-  return { ...fixture, runtime, enqueue, objects };
+  return { ...fixture, runtime, enqueue, objects, propertyState, crmFetch };
 }
 
 describe('estate voice notes', () => {
@@ -82,7 +116,7 @@ describe('estate voice notes', () => {
   });
 
   it('publishes durable, timestamped evidence and keeps corrections revisioned', async () => {
-    const { env, db, runtime } = await voiceFixture();
+    const { env, db, runtime, propertyState, crmFetch } = await voiceFixture();
     const request = accountRequest(`${property}/voice-notes`, 'POST');
     request.headers.set('content-type', 'audio/wav');
     request.headers.set('x-filename', 'walkthrough.wav');
@@ -101,17 +135,24 @@ describe('estate voice notes', () => {
       sourceAssetId: data.transcript.documentAssetId, sourceText: 'property has two bedrooms',
     }]);
     expect(enriched[0]).toMatchObject({ voiceSource: { sourceAssetId: body.asset.id, start: 0.12, end: 2, transcriptRevision: 1 } });
-    db.raw.prepare('UPDATE estate_properties SET fact_suggestions_json=?,facts_status=\'confirmed\',facts_json=? WHERE id=?')
-      .run(JSON.stringify(enriched), JSON.stringify({ bedrooms: { value: 2, status: 'confirmed' } }), propertyId);
+    propertyState.fact_suggestions_json = JSON.stringify(enriched);
+    propertyState.facts_status = 'confirmed';
+    propertyState.facts_json = JSON.stringify({ bedrooms: { value: 2, status: 'confirmed' } });
     const correction = { revision: 1, segments: [{ id: '1', text: 'The property has three bedrooms.' }] };
+    const batch = vi.spyOn(env.DB, 'batch').mockRejectedValueOnce(new Error('Synthetic local transcript failure'));
+    expect((await app.fetch(accountRequest(`${note}/transcript`, 'PATCH', correction), env)).status).toBe(500);
+    expect(propertyState).toMatchObject({ facts_status: 'confirmed', fact_suggestions_json: '[]', revision: 2 });
+    expect(db.raw.prepare('SELECT revision FROM estate_transcripts ORDER BY revision').all()).toEqual([{ revision: 1 }]);
     const corrected = await app.fetch(accountRequest(`${note}/transcript`, 'PATCH', correction), env);
     expect(corrected.status).toBe(200);
     expect(await corrected.json()).toMatchObject({ transcript: { revision: 2, segments: [{ start: 0.12, end: 2, text: correction.segments[0]!.text }] } });
     expect((await app.fetch(accountRequest(`${note}/transcript`, 'PATCH', correction), env)).status).toBe(200);
     expect((await app.fetch(accountRequest(`${note}/extract`, 'POST', { revision: 1, transcriptRevision: 1, idempotencyKey: crypto.randomUUID() }), env)).status).toBe(409);
-    expect(db.raw.prepare('SELECT facts_status,fact_suggestions_json,facts_json FROM estate_properties WHERE id=?').get(propertyId)).toMatchObject({
-      facts_status: 'confirmed', fact_suggestions_json: '[]', facts_json: '{"bedrooms":{"value":2,"status":"confirmed"}}',
-    });
+    expect(propertyState).toMatchObject({ facts_status: 'confirmed', fact_suggestions_json: '[]',
+      facts_json: '{"bedrooms":{"value":2,"status":"confirmed"}}', revision: 2 });
+    expect(batch).toHaveBeenCalledTimes(2);
+    batch.mockRestore();
+    expect(crmFetch).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST' }));
     expect(db.raw.prepare('SELECT revision FROM estate_transcripts ORDER BY revision').all()).toEqual([{ revision: 1 }, { revision: 2 }]);
     const deletion = await app.fetch(accountRequest(`${property}/assets/${body.asset.id}`, 'DELETE'), env);
     expect(deletion.status).toBe(200);
@@ -119,7 +160,7 @@ describe('estate voice notes', () => {
     expect(db.raw.prepare('SELECT segments_json FROM estate_transcripts ORDER BY revision').all())
       .toEqual([{ segments_json: '[]' }, { segments_json: '[]' }]);
     expect(db.raw.prepare("SELECT COUNT(*) AS count FROM estate_assets WHERE kind='transcript' AND delete_requested_at IS NOT NULL").get()?.count).toBe(2);
-    expect(db.raw.prepare('SELECT facts_status FROM estate_properties WHERE id=?').get(propertyId)?.facts_status).toBe('confirmed');
+    expect(propertyState.facts_status).toBe('confirmed');
   });
 
   it('reserves transcription time once and reuses a successful provider result', async () => {

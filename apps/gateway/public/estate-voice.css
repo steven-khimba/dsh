@@ -38,11 +38,11 @@
 }
 
 .estate-voice__error {
-  color: #a53b2c;
+  color: var(--error);
 }
 
 .estate-voice__note {
-  border-top: 1px solid var(--line, #e8e4da);
+  border-top: 1px solid var(--line);
   display: grid;
   gap: 12px;
   padding-block: 16px;

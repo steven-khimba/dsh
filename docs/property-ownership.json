@@ -1,0 +1,88 @@
+{
+  "version": 2,
+  "status": "crm-only-property-authority",
+  "decision": "CRM is the sole mutable authority for property and People records. DSH owns only agency configuration, evidence, workflow references and revision-bound derived outputs. The estate_properties master is retired.",
+  "scope": "Production storage declarations, retired-master references in runtime code, and exact historical SQL migration statements.",
+  "limitations": [
+    "The CRM checks are source-wiring tripwires, not proof of runtime authority, access control or data consistency.",
+    "The SQL scanner intentionally covers direct statements and JavaScript or Python template placeholders; SQL assembled through arbitrary concatenation or helper APIs still requires review."
+  ],
+  "tables": {
+    "office_sessions": {"role": "service", "sources": ["apps/gateway/src/workspace-store.ts"]},
+    "office_events": {"role": "snapshot", "sources": ["apps/gateway/src/workspace-store.ts"]},
+    "office_prompt_receipts": {"role": "snapshot", "sources": ["apps/gateway/src/workspace-store.ts"]},
+    "office_units": {"role": "service", "sources": ["apps/gateway/src/workspace-store.ts"]},
+    "office_records": {"role": "service", "sources": ["apps/gateway/src/workspace-store.ts"]},
+    "office_tombstones": {"role": "snapshot", "sources": ["apps/gateway/src/workspace-store.ts"]},
+    "office_metadata_quota": {"role": "service", "sources": ["apps/gateway/src/workspace-store.ts"]},
+    "office_artifacts": {"role": "service", "sources": ["apps/gateway/src/workspace.ts"]},
+    "estate_draft_material": {"role": "child", "sources": ["db/operations/add-estate-draft-material.sql", "db/schema.sql"]},
+    "estate_operation_receipts": {"role": "snapshot", "sources": ["db/operations/add-estate-operation-receipts.sql", "db/schema.sql"]},
+    "estate_assets_voice_new": {"role": "child", "sources": ["db/operations/add-estate-voice.sql"]},
+    "estate_jobs_voice_new": {"role": "service", "sources": ["db/operations/add-estate-voice.sql"]},
+    "estate_voice_migration_brand_jobs": {"role": "service", "sources": ["db/operations/add-estate-voice.sql"]},
+    "estate_voice_migration_message_jobs": {"role": "service", "sources": ["db/operations/add-estate-voice.sql"]},
+    "estate_voice_drafts": {"role": "child", "sources": ["db/operations/add-estate-voice.sql", "db/schema.sql"]},
+    "estate_voice_chunks": {"role": "child", "sources": ["db/operations/add-estate-voice.sql", "db/schema.sql"]},
+    "estate_voice_notes": {"role": "child", "sources": ["db/operations/add-estate-voice.sql", "db/schema.sql"]},
+    "estate_transcripts": {"role": "child", "sources": ["db/operations/add-estate-voice.sql", "db/schema.sql"]},
+    "estate_voice_quota": {"role": "service", "sources": ["db/operations/add-estate-voice.sql", "db/schema.sql"]},
+    "office_drafts": {"role": "service", "sources": ["db/operations/add-office-drafts.sql", "db/schema.sql"]},
+    "organisation_logos": {"role": "service", "sources": ["db/operations/add-organisation-logos.sql", "db/schema.sql"]},
+    "login_identities_google_only": {"role": "service", "sources": ["db/operations/finish-google-only-login.sql"]},
+    "google_login_transfers": {"role": "service", "sources": ["db/operations/prepare-google-login-transfer.sql", "db/schema.sql"]},
+    "organisations": {"role": "service", "sources": ["db/schema.sql"]},
+    "users": {"role": "service", "sources": ["db/schema.sql"]},
+    "memberships": {"role": "service", "sources": ["db/schema.sql"]},
+    "invitations": {"role": "service", "sources": ["db/schema.sql"]},
+    "sessions": {"role": "service", "sources": ["db/schema.sql"]},
+    "oauth_states": {"role": "service", "sources": ["db/schema.sql"]},
+    "login_identities": {"role": "service", "sources": ["db/schema.sql"]},
+    "user_preferences": {"role": "service", "sources": ["db/schema.sql"]},
+    "workspaces": {"role": "service", "sources": ["db/schema.sql"]},
+    "workspace_tickets": {"role": "service", "sources": ["db/schema.sql"]},
+    "workspace_sessions": {"role": "service", "sources": ["db/schema.sql"]},
+    "connections": {"role": "service", "sources": ["db/schema.sql"]},
+    "model_usage": {"role": "snapshot", "sources": ["db/schema.sql"]},
+    "audit_events": {"role": "snapshot", "sources": ["db/schema.sql"]},
+    "estate_settings": {"role": "service", "sources": ["db/schema.sql"]},
+    "estate_brand_versions": {"role": "snapshot", "sources": ["db/schema.sql"]},
+    "estate_assets": {"role": "child", "sources": ["db/schema.sql"]},
+    "estate_campaigns": {"role": "child", "sources": ["db/schema.sql"]},
+    "estate_campaign_files": {"role": "child", "sources": ["db/schema.sql"]},
+    "estate_storage_deletions": {"role": "snapshot", "sources": ["db/schema.sql"]},
+    "estate_campaign_approvals": {"role": "child", "sources": ["db/schema.sql"]},
+    "estate_jobs": {"role": "service", "sources": ["db/schema.sql"]},
+    "estate_property_messages": {"role": "child", "sources": ["db/schema.sql"]},
+    "estate_history": {"role": "snapshot", "sources": ["db/schema.sql"]},
+    "crm_brochure_reservations": {"role": "child", "sources": ["db/schema.sql"]},
+    "crm_brochure_source_assets": {"role": "child", "sources": ["db/schema.sql"]},
+    "crm_brochure_files": {"role": "child", "sources": ["db/schema.sql"]},
+    "crm_brochure_styles": {"role": "service", "sources": ["db/schema.sql"]}
+  },
+  "crmAuthority": {
+    "kind": "remote-authority-wiring",
+    "gatewaySource": "apps/gateway/src/crm-integration.ts",
+    "clientSource": "apps/gateway/public/crm-properties.js",
+    "remoteOperationPrefix": "/crm/v1/operations/${name}",
+    "humanMutationOperations": [
+      "property.catalogue.edit",
+      "property.catalogue.assist",
+      "property.catalogue.photos.save"
+    ],
+    "readOperations": [
+      "property.catalogue.list",
+      "property.catalogue.get"
+    ]
+  },
+  "retiredMaster": {
+    "table": "estate_properties",
+    "historicalWriters": [
+      {
+        "source": "db/operations/add-estate-voice.sql",
+        "operation": "UPDATE",
+        "hash": "d11dd8ad91f731a557189352f9966e8d876c78a4f93f2893283f9afc1b700f40"
+      }
+    ]
+  }
+}

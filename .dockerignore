@@ -6,6 +6,9 @@ node_modules
 .data
 .taste-skill
 test-results
+.playwright-cli
+.venv
+output
 coverage
 .secrets.*.json
 deployment.*.json

@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
+import { crmPropertyGet } from './crm-property-store.js';
 import { boundedBody, now } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
@@ -10,6 +11,9 @@ const idSchema = z.string().regex(/^[a-zA-Z0-9_.:-]{1,200}$/u);
 const kindSchema = z.enum([
   'property-create', 'property-details', 'property-facts', 'property-assistant',
   'marketing', 'brand', 'transcript', 'schedule', 'chat',
+]);
+const propertyDraftKinds = new Set<z.infer<typeof kindSchema>>([
+  'property-details', 'property-facts', 'property-assistant', 'marketing', 'transcript',
 ]);
 const baseRevisionSchema = z.union([z.string().max(200), z.number().int().nonnegative(), z.null()]);
 const privateRevisionSchema = z.uuid().nullable();
@@ -35,8 +39,9 @@ type DraftRow = {
 const privateHeaders = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: privateHeaders });
 
-// Both reads and writes enforce current membership and resource access in the same
-// statement that touches a draft. A role change cannot race a preceding check.
+// D1 statements enforce current membership and local brand access. Property drafts
+// are additionally authorised against the canonical CRM record before they are
+// returned or written; CRM failures fail closed rather than consulting a local copy.
 const accessible = `EXISTS (
   SELECT 1 FROM memberships m JOIN organisations o ON o.id=m.organisation_id
   WHERE m.organisation_id=d.organisation_id AND m.user_id=d.user_id AND m.status='active' AND o.deleted_at IS NULL
@@ -48,9 +53,7 @@ const accessible = `EXISTS (
         (d.kind='brand' AND m.role IN ('owner','admin') AND EXISTS (
           SELECT 1 FROM estate_brand_versions b WHERE b.id=d.resource_id AND b.organisation_id=d.organisation_id
         )) OR
-        (d.kind IN ('property-details','property-facts','property-assistant','marketing','transcript') AND EXISTS (
-          SELECT 1 FROM estate_properties p WHERE p.id=d.resource_id AND p.organisation_id=d.organisation_id
-        ))
+        (d.kind IN ('property-details','property-facts','property-assistant','marketing','transcript') AND d.resource_id IS NOT NULL)
       )
     )
   )
@@ -68,7 +71,11 @@ export async function listPrivateDrafts(env: Env, identity: DraftIdentity, limit
       AND (d.kind<>'chat' OR COALESCE(length(trim(json_extract(d.data_json,'$.text'))),0)>0)
     ORDER BY updated_at DESC,id LIMIT ?`)
     .bind(identity.organisationId, identity.userId, now() - ttlSeconds, limit).all<Omit<DraftRow, 'data_json'>>();
-  return result.results.map(metadata);
+  const visible = await Promise.all(result.results.map(async row =>
+    propertyDraftKinds.has(row.kind) && row.resource_id
+      ? await propertyAvailable(env, identity, row.resource_id) ? row : undefined
+      : row));
+  return visible.filter(row => row !== undefined).map(metadata);
 }
 
 export async function purgeExpiredDrafts(env: Env): Promise<void> {
@@ -81,8 +88,21 @@ export async function deletePrivateResourceDrafts(env: Env, identity: DraftIdent
 }
 
 async function getDraft(env: Env, identity: DraftIdentity, id: string) {
-  return env.DB.prepare(`SELECT * FROM office_drafts d WHERE organisation_id=? AND user_id=? AND id=? AND updated_at>? AND ${accessible}`)
+  const row = await env.DB.prepare(`SELECT * FROM office_drafts d WHERE organisation_id=? AND user_id=? AND id=? AND updated_at>? AND ${accessible}`)
     .bind(identity.organisationId, identity.userId, id, now() - ttlSeconds).first<DraftRow>();
+  if (!row || !propertyDraftKinds.has(row.kind) || !row.resource_id) return row;
+  return await propertyAvailable(env, identity, row.resource_id) ? row : null;
+}
+
+async function propertyAvailable(env: Env, identity: DraftIdentity, propertyId: string): Promise<boolean> {
+  if (!identity.organisationId) return false;
+  try {
+    const property = await crmPropertyGet(env, { organisationId: identity.organisationId, userId: identity.userId }, propertyId);
+    return property.status !== 'archived';
+  } catch (error) {
+    if (error instanceof HTTPException && [403, 404].includes(error.status)) return false;
+    throw error;
+  }
 }
 
 async function inputBody(request: Request): Promise<unknown> {
@@ -121,6 +141,9 @@ async function handle(request: Request, env: Env, identity: DraftIdentity, id?: 
   const data = JSON.stringify(input.data);
   const base = JSON.stringify(input.baseRevision);
   const resource = input.resourceId ?? null;
+  if (propertyDraftKinds.has(input.kind) && (!resource || !await propertyAvailable(env, identity, resource))) {
+    return json({ error: 'Property not found' }, 404);
+  }
   const time = now();
   const prior = await getDraft(env, identity, draftId);
   const replay = (row: DraftRow) => row.revision === input.writeId && row.data_json === data

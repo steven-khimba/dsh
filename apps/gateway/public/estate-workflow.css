@@ -2,16 +2,16 @@
 .estate-guided-header h1, .estate-guided-property h1 { margin: 0; }
 .estate-guided-property .estate-property-heading { margin: 10px 0 20px; }
 .estate-sharing-label { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; }
-.estate-workflow { margin-bottom: 22px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+.estate-workflow { margin-bottom: 22px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
 .estate-workflow ol { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
 .estate-workflow li { padding: 8px 5px; border-top: 2px solid var(--line); color: var(--muted); font-size: 14px; }
 .estate-workflow li[aria-current="step"] { border-color: var(--ink); color: var(--ink); font-weight: 650; }
-.estate-workflow li[data-complete] { border-color: #4d756a; }
+.estate-workflow li[data-complete] { border-color: var(--success); }
 .estate-workflow__next { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 10px; }
 .estate-workflow__next p { margin: 0; }
 .estate-guided-property :is(button, .button, select) { min-height: 44px; }
 .estate-guided-property :is(input:not([type="checkbox"]), textarea, select) { font-size: 16px; }
-.estate-guided-property :is(a, button, summary, select, input, textarea):focus-visible { outline: 2px solid #4d756a; outline-offset: 3px; }
+.estate-guided-property :is(a, button, summary, select, input, textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .estate-guided-property .estate-tabs { flex-wrap: wrap; overflow: visible; }
 .estate-guided-property .estate-detail-grid { grid-template-columns: minmax(0, 1fr); }
 .estate-guided-property .estate-detail-grid > details, .estate-marketing-panel { min-width: 0; }
