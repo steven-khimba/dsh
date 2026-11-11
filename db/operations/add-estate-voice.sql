@@ -43,8 +43,20 @@ CREATE TABLE estate_jobs_voice_new (
   UNIQUE (organisation_id, type, idempotency_key)
 );
 
-INSERT INTO estate_jobs_voice_new SELECT * FROM estate_jobs;
-INSERT INTO estate_assets_voice_new SELECT * FROM estate_assets;
+INSERT INTO estate_jobs_voice_new (
+  id,organisation_id,actor_user_id,workspace_id,type,target_id,status,attempts,idempotency_key,
+  snapshot_json,result_json,error,created_at,started_at,finished_at,updated_at,retry_of
+)
+SELECT id,organisation_id,actor_user_id,workspace_id,type,target_id,status,attempts,idempotency_key,
+  snapshot_json,result_json,error,created_at,started_at,finished_at,updated_at,retry_of
+FROM estate_jobs;
+INSERT INTO estate_assets_voice_new (
+  id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,
+  digest,created_by,created_at,delete_requested_at,deleted_at,is_generated,generated_by_job_id
+)
+SELECT id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,
+  digest,created_by,created_at,delete_requested_at,deleted_at,is_generated,generated_by_job_id
+FROM estate_assets;
 CREATE TABLE estate_voice_migration_brand_jobs AS SELECT id,analysis_job_id FROM estate_brand_versions WHERE analysis_job_id IS NOT NULL;
 CREATE TABLE estate_voice_migration_message_jobs AS SELECT id,job_id FROM estate_property_messages WHERE job_id IS NOT NULL;
 UPDATE estate_brand_versions SET analysis_job_id=NULL WHERE analysis_job_id IS NOT NULL;

@@ -254,7 +254,7 @@ export function createEstateAgentsUI(host) {
   };
   const boundRoots = new WeakSet();
   const guided = () => getMe()?.agencyExperience === true;
-  const active = () => ['properties', 'agency-brand'].includes(location.hash.slice(1)) || Boolean(parseEstateLocation(location.hash));
+  const active = () => ['properties', 'legacy-properties', 'agency-brand'].includes(location.hash.slice(1)) || Boolean(parseEstateLocation(location.hash));
   const orgId = () => getMe()?.organisationId;
   const date = value => formatDate(typeof value === 'number' ? value * 1000 : value);
   const identity = () => ({ organisationId: orgId(), userId: getMe()?.user?.id ?? getMe()?.userId });

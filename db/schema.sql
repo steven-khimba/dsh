@@ -518,3 +518,35 @@ BEGIN
   SELECT OLD.storage_key,OLD.organisation_id,OLD.bytes,unixepoch()
   WHERE EXISTS(SELECT 1 FROM organisations WHERE id=OLD.organisation_id);
 END;
+
+
+-- Standalone CRM consumer integration.
+CREATE TABLE IF NOT EXISTS crm_brochure_reservations (
+  agency_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  idempotency_key TEXT NOT NULL, request_digest TEXT NOT NULL, job_id TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL CHECK(status IN ('queued','running','retry','succeeded','blocked','failed')), attempts INTEGER NOT NULL DEFAULT 0,
+  snapshot_json TEXT NOT NULL CHECK(json_valid(snapshot_json)), brand_json TEXT NOT NULL CHECK(json_valid(brand_json)),
+  issues_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(issues_json)), error TEXT,
+  actor_user_id TEXT NOT NULL REFERENCES users(id), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY(agency_id,idempotency_key), UNIQUE(agency_id,job_id)
+);
+CREATE INDEX IF NOT EXISTS crm_brochure_reservations_job ON crm_brochure_reservations(agency_id,job_id);
+CREATE INDEX IF NOT EXISTS crm_brochure_reservations_due ON crm_brochure_reservations(status,updated_at);
+CREATE TABLE IF NOT EXISTS crm_brochure_source_assets (
+  id TEXT PRIMARY KEY, agency_id TEXT NOT NULL, job_id TEXT NOT NULL, filename TEXT NOT NULL, kind TEXT NOT NULL,
+  content_type TEXT NOT NULL, storage_key TEXT NOT NULL UNIQUE, bytes INTEGER NOT NULL, digest TEXT NOT NULL, created_at INTEGER NOT NULL,
+  FOREIGN KEY(agency_id,job_id) REFERENCES crm_brochure_reservations(agency_id,job_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS crm_brochure_source_job ON crm_brochure_source_assets(agency_id,job_id);
+CREATE TABLE IF NOT EXISTS crm_brochure_files (
+  id TEXT PRIMARY KEY, agency_id TEXT NOT NULL, job_id TEXT NOT NULL, kind TEXT NOT NULL, filename TEXT NOT NULL,
+  content_type TEXT NOT NULL, storage_key TEXT NOT NULL UNIQUE, bytes INTEGER NOT NULL, digest TEXT NOT NULL, created_at INTEGER NOT NULL,
+  UNIQUE(job_id,filename), FOREIGN KEY(agency_id,job_id) REFERENCES crm_brochure_reservations(agency_id,job_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS crm_brochure_files_job ON crm_brochure_files(agency_id,job_id);
+
+CREATE TABLE IF NOT EXISTS crm_brochure_styles (
+  agency_id TEXT PRIMARY KEY REFERENCES organisations(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL CHECK(revision > 0),
+  style_json TEXT NOT NULL CHECK(json_valid(style_json))
+);

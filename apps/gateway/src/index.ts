@@ -3,6 +3,9 @@ import { purgeEstateDraftMaterial } from './estate-draft-material.js';
 import { estateVoiceEnabled, purgeEstateVoiceDrafts } from './estate-voice.js';
 import { estateTodayAttention } from './estate-workflow.js';
 import { estateAgents, processEstateJobs } from './estate-agents.js';
+import { crmAccountRoutes, getCrmAccess } from './crm-integration.js';
+import { forwardWebsiteIntake, websiteIntakePath } from './crm-website-intake.js';
+export { CrmEstateBridge, CrmOfficeBridge } from './crm-integration.js';
 export { EstateJob } from './estate-agents.js';
 export { EstateContainer } from './estate-container.js';
 import { Hono } from 'hono';
@@ -46,6 +49,9 @@ app.use('*', async (c, next) => {
   }
   const workspace = /^w-([a-f0-9]{32})\./.exec(url.hostname);
   if (workspace && url.hostname === `w-${workspace[1]}.${c.env.WORKSPACE_DOMAIN}`) return c.env.SETUP_ONLY === 'true' ? c.json({ error: 'Workspace setup is in progress' }, 503) : workspaceRequest(c.req.raw, c.env, workspace[1]!);
+  if (url.origin === c.env.LEGACY_APP_ORIGIN && url.pathname === websiteIntakePath && c.req.method === 'POST') {
+    return forwardWebsiteIntake(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM);
+  }
   if (url.origin !== c.env.APP_ORIGIN) return c.json({ error: 'Unknown host' }, 404);
   if (c.env.WORKSPACE_ROUTING === 'shared' && c.env.SETUP_ONLY !== 'true' && isSharedWorkspacePath(url.pathname)) {
     return workspaceRequest(c.req.raw, c.env);
@@ -55,7 +61,7 @@ app.use('*', async (c, next) => {
   const publicIllustration = url.pathname === estateWelcomeImage && [200, 304].includes(c.res.status);
   c.header('Cache-Control', publicIllustration ? 'public, max-age=86400' : 'no-store');
   const ancestor = c.get('officePanelAncestor') ?? "'none'";
-  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
+  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
 });
 app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.1', setupRequired: c.env.SETUP_ONLY === 'true' }));
@@ -65,6 +71,7 @@ app.use('*', async (c, next) => {
   if (/^\/(?:api|auth|connections|workspace|office-panel)(?:\/|$)/.test(c.req.path)) return c.json({ error: 'Account setup is in progress. Sign-in is not available yet.' }, 503);
   return next();
 });
+app.all(websiteIntakePath, c => forwardWebsiteIntake(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 app.route('/auth', auth);
 app.route('/connections', connections);
 app.get('/api/me', async c => {
@@ -87,7 +94,7 @@ app.get('/api/me', async c => {
     agencyExperience,
     officeLogoURL: selected?.logo_version ? officeLogoURL(selected.id, selected.logo_version) : null,
     providers: { google: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET), microsoft: Boolean(c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET) },
-    modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId), accountURL, ...login });
+    modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId), accountURL, ...login, ...await getCrmAccess(c.env, p) });
 });
 app.get('/office-panel', async c => {
   const p = await readPrincipal(c.env, getCookie(c, sessionCookie(c.env)));
@@ -113,6 +120,7 @@ app.use('/api/*', (c, next) => {
 });
 app.route('/api/estate-agents', estateAgents);
 app.route('/api/drafts', drafts);
+app.route('/api/crm', crmAccountRoutes);
 app.route('/api/office-logo', officeLogo);
 app.post('/api/preferences/theme', async c => {
   const { theme } = z.object({ theme: z.enum(['auto', 'google', 'microsoft', 'dsh']) }).strict().parse(await c.req.json());
@@ -264,9 +272,25 @@ function workspaceOrigin(env: Env, id: string): string {
 }
 
 const sharedAccountPaths = [
-  '/health', '/auth', '/connections', '/office-panel', '/account',
+  '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath,
   '/app.js', '/app.css', '/estate-agents.js', '/today.js', '/today.css',
   '/estate-draft-material.js', '/estate-form-drafts.js', '/estate-operation.js', '/estate-workflow.js', '/estate-workflow.css', '/estate-voice.js', '/estate-voice.css', '/estate-voice-storage.js', '/office-drafts.js', '/private-drafts.js',
+  '/crm-panel.js',
+  '/crm-connections.js',
+  '/crm-properties.js',
+  '/crm-people.js',
+  '/crm-people-activity.js',
+  '/crm-people-privacy.js',
+  '/crm-people-merge.js',
+  '/crm-relationships.js',
+  '/crm-property-editor.js',
+  '/crm-demo-catalogue.js',
+  '/crm-property-brochures.js',
+  '/crm-ledger-controls.js',
+  '/crm-ledger-statements.js',
+  '/crm-compliance.js',
+  '/crm-evidence.js',
+  '/api/crm',
   estateWelcomeImage, '/mobile-login', '/mobile-login.html', '/mobile-login.js',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents', '/api/workspace',
   '/api/today', '/api/drafts', '/api/files', '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo',
@@ -353,16 +377,17 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     return workspaceDraftRequest(request, env, { userId: allowed.user_id, organisationId: allowed.organisation_id });
   }
   if (url.pathname === '/office-context' && request.method === 'GET') {
-    const [estate, profile, theme] = await Promise.all([
+    const [estate, profile, theme, crmAccess] = await Promise.all([
       env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?').bind(allowed.organisation_id).first<{ enabled: number }>(),
       env.DB.prepare('SELECT name FROM users WHERE id=?').bind(allowed.user_id).first<{ name: string }>(),
       userTheme(env, allowed.user_id),
+      getCrmAccess(env, { userId: allowed.user_id, organisationId: allowed.organisation_id }),
     ]);
     const webEnabled = modelConnection(env)?.provider === 'openrouter';
     const accountURL = env.WORKSPACE_ROUTING === 'shared' ? `${env.APP_ORIGIN}/account` : env.APP_ORIGIN;
     const agencyExperience = estate?.enabled === 1 && agencyExperienceEnabled(env, allowed.organisation_id);
     const voiceEnabled = agencyExperience && await estateVoiceEnabled(env, allowed.organisation_id);
-    return Response.json({ accountURL, workspaceId, userId: allowed.user_id, organisationId: allowed.organisation_id, agencyExperience, accountName: profile?.name, theme, estateAgents: { enabled: estate?.enabled === 1, voiceEnabled }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
+    return Response.json({ accountURL, workspaceId, userId: allowed.user_id, organisationId: allowed.organisation_id, agencyExperience, accountName: profile?.name, theme, ...crmAccess, estateAgents: { enabled: estate?.enabled === 1, voiceEnabled }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
   }
   if (url.pathname === '/office-storage-guard.js' && request.method === 'GET' && env.WORKSPACE_ROUTING === 'shared') {
     const identity = JSON.stringify(workspaceId);

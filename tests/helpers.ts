@@ -16,7 +16,7 @@ export function database() {
       } };
   }
   let batches: Promise<unknown> = Promise.resolve();
-  const d1 = { prepare, batch: (statements: any[]) => { const result=batches.then(async()=>{raw.exec('BEGIN'); try { const result = []; for (const s of statements) result.push(await s.run()); raw.exec('COMMIT'); return result; } catch (e) { raw.exec('ROLLBACK'); throw e; }});batches=result.catch(()=>{});return result; } };
+  const d1 = { prepare, withSession: () => ({ prepare }), batch: (statements: any[]) => { const result=batches.then(async()=>{raw.exec('BEGIN'); try { const result = []; for (const s of statements) result.push(await s.run()); raw.exec('COMMIT'); return result; } catch (e) { raw.exec('ROLLBACK'); throw e; }});batches=result.catch(()=>{});return result; } };
   return { raw, storage, d1 };
 }
 export async function environment() {

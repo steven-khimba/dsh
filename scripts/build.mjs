@@ -19,6 +19,8 @@ await build({
 const estateCompile = spawnSync(node, ['node_modules/typescript/bin/tsc', '-p', 'packages/estate-agents/tsconfig.json'], { stdio: 'inherit' });
 if (estateCompile.status) process.exit(estateCompile.status);
 await build({ entryPoints: ['packages/estate-agents/src/client.ts'], outfile: 'packages/estate-agents/dist/client.js', bundle: true, platform: 'browser', format: 'iife', target: 'es2023' });
+const crmCompile = spawnSync(node, ['node_modules/typescript/bin/tsc', '-p', 'packages/crm-tools/tsconfig.json'], { stdio: 'inherit' });
+if (crmCompile.status !== 0) process.exit(crmCompile.status ?? 1);
 const clientEntry = 'packages/hosted-office/dist/client/index.js';
 const nativeSchedule = await readFile('node_modules/@deepseek-ai/dsh-client-ui-schedule/lib/client.js', 'utf8');
 const nativeDeliverables = await readFile('node_modules/@deepseek-ai/dsh-client-ui-deliverables/lib/client.js', 'utf8');
