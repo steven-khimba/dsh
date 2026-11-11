@@ -53,6 +53,12 @@ export function extractTableDeclarations(source, sourcePath = '<memory>') {
     if (dynamic) declarations.push({ dynamicTarget: normaliseTarget(dynamic[1]), source: sourcePath, temporary: Boolean(match[1]) });
     else declarations.push({ dynamicTarget: '<unresolved>', source: sourcePath, temporary: Boolean(match[1]) });
   }
+  const ormPattern = /\b(?:createTable|create_table|Table)\s*\(\s*(?:"([A-Za-z_][A-Za-z0-9_]*)"|'([A-Za-z_][A-Za-z0-9_]*)'|`([A-Za-z_][A-Za-z0-9_]*)`|(\$\{[^}]+\}|[A-Za-z_][A-Za-z0-9_.]*))/gu;
+  for (const match of source.matchAll(ormPattern)) {
+    const name = match.slice(1, 4).find(Boolean);
+    if (name) declarations.push({ name: normaliseName(name), source: sourcePath, temporary: false });
+    else declarations.push({ dynamicTarget: `ORM:${normaliseTarget(match[4])}`, source: sourcePath, temporary: false });
+  }
   return declarations;
 }
 

@@ -29,6 +29,18 @@ const propertyListPath = ({ type, category, preparationStatus, query, workflow }
   `/properties?type=${safeId(type)}&status=${safeId(preparationStatus)}&q=${safeId(query)}${category ? `&category=${safeId(category)}` : ''}${workflow ? `&workflow=${safeId(workflow)}` : ''}`;
 
 const safeId = value => encodeURIComponent(String(value ?? ''));
+export function estateCanonicalPropertyHash(organisationId, propertyId) {
+  const hash = `#properties/${organisationId}/${propertyId}`;
+  return /^#properties\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(hash)
+    ? hash : '#properties';
+}
+export function estatePropertyMutationOptions(method, data, idempotencyKey) {
+  return {
+    method,
+    headers: { 'content-type': 'application/json', 'x-idempotency-key': idempotencyKey },
+    body: JSON.stringify(data),
+  };
+}
 const asArray = value => Array.isArray(value) ? value : [];
 const sameIds = (left, right) => left.length === right.length && left.every(id => right.includes(id));
 const EDITABLE_BRAND_STATUSES = new Set(['draft', 'active']);
@@ -349,8 +361,7 @@ export function createEstateAgentsUI(host) {
   async function request(path, options) { return api(`/api/estate-agents${path}`, options); }
   async function send(path, data = {}) { return post(`/api/estate-agents${path}`, data); }
 
-  function operation(name, content, work) {
-    if (!guided()) return work(crypto.randomUUID());
+  function retryableOperation(name, content, work) {
     const owner = identity();
     const context = propertyContext();
     return estateOperation(owner, name, content, key => {
@@ -362,12 +373,14 @@ export function createEstateAgentsUI(host) {
     });
   }
 
+  function operation(name, content, work) {
+    if (!guided()) return work(crypto.randomUUID());
+    return retryableOperation(name, content, work);
+  }
+
   function saveProperty(path, method, data) {
-    if (!guided() && method === 'POST') return send(path, data);
-    const perform = key => request(path, { method, headers: {
-      'content-type': 'application/json', ...(guided() ? { 'x-idempotency-key': key } : {}),
-    }, body: JSON.stringify(data) });
-    return operation(`${method}:${path}`, data, perform);
+    const perform = key => request(path, estatePropertyMutationOptions(method, data, key));
+    return retryableOperation(`${method}:${path}`, data, perform);
   }
 
   function draftDescriptor(formId) {
@@ -907,6 +920,10 @@ export function createEstateAgentsUI(host) {
 
   function propertyLocation(id, tab) {
     return `#properties/${safeId(orgId())}/${safeId(id)}/${tab}`;
+  }
+
+  function crmPropertyLocation(id) {
+    return estateCanonicalPropertyHash(orgId(), id);
   }
 
   async function routeChanged() {
@@ -1555,11 +1572,12 @@ export function createEstateAgentsUI(host) {
             catch { attachmentErrors.push('Your recording is still private. Recover it under Voice notes in Photos & documents.'); }
           }
           if (!propertyContextCurrent(context)) return;
-          const createdContext = beginPropertyContext(result.property.id); state.properties.unshift(result.property); state.property = { property: result.property, assets: [], campaigns: [], history: [] }; state.campaignSelection = { propertyId: result.property.id, campaignId: null, assetIds: [], dirty: false }; state.assistant = { open: false, messages: [], job: null, threadId: null }; state.view = guided() ? 'property:assets' : 'property:details';
-          setEstateLocation(propertyLocation(result.property.id, guided() ? 'assets' : 'details'), true);
-          rerender();
+          const createdContext = beginPropertyContext(result.property.id); state.properties.unshift(result.property); state.property = { property: result.property, assets: [], campaigns: [], history: [] }; state.campaignSelection = { propertyId: result.property.id, campaignId: null, assetIds: [], dirty: false }; state.assistant = { open: false, messages: [], job: null, threadId: null };
           try { await recoverAttachedDocuments(createdContext, attached); } catch { /* The created record remains usable while its full detail is retried later. */ }
-          if (propertyContextCurrent(createdContext)) message(attachmentErrors.length ? `Property created. ${attachmentErrors.join(' ')}` : 'Property created. Check the property details when ready.', Boolean(attachmentErrors.length));
+          if (propertyContextCurrent(createdContext)) {
+            message(attachmentErrors.length ? `Property created. ${attachmentErrors.join(' ')}` : 'Property created. Check the property details when ready.', Boolean(attachmentErrors.length));
+            location.hash = crmPropertyLocation(result.property.id);
+          }
         } else if (form.id === 'estate-details-form') {
           const property = propertyPayload(); const context = propertyContext(); const outcome = await propertyOperation(context, () => saveProperty(`/properties/${safeId(property.id)}`, 'PATCH', { revision: property.revision, ...formObject(form) }));
           if (!outcome.current) return;

@@ -1,4 +1,4 @@
-export type TableRole = 'service' | 'child' | 'snapshot' | 'grandfathered-master';
+export type TableRole = 'service' | 'child' | 'snapshot';
 
 export interface TableDeclaration {
   name: string;
@@ -22,11 +22,12 @@ export interface PropertyInventory {
   tables: TableDeclaration[];
   writers: LegacyWriter[];
   dynamicWriters: DynamicWriter[];
+  retiredReferences: string[];
 }
 
 export interface OwnershipPolicy {
   tables: Record<string, { role: TableRole; sources: string[] }>;
-  legacyMaster: { table: string; writers: LegacyWriter[] };
+  retiredMaster: { table: string; historicalWriters: LegacyWriter[] };
   crmAuthority: {
     gatewaySource: string;
     clientSource: string;

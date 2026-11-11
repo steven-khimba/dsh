@@ -7,7 +7,7 @@ const SOURCE_ROOTS = ['db', 'apps', 'packages', 'runtime', 'scripts'];
 const SOURCE_EXTENSIONS = new Set(['.sql', '.ts', '.js', '.mjs', '.mts', '.py']);
 const IGNORED_DIRECTORIES = new Set(['node_modules', '.git', '.data', 'dist', 'coverage']);
 const MASTER_FIELDS = ['price', 'status', 'revision', 'bedrooms', 'marketing_type'];
-const TABLE_ROLES = new Set(['service', 'child', 'snapshot', 'grandfathered-master']);
+const TABLE_ROLES = new Set(['service', 'child', 'snapshot']);
 
 function normaliseSql(value) {
   return value.replace(/\/\*[\s\S]*?\*\//gu, ' ').replace(/--[^\n]*/gu, ' ').replace(/\s+/gu, ' ').trim();
@@ -114,14 +114,18 @@ export async function buildPropertyInventory(root) {
   const tables = [];
   const writers = [];
   const dynamicWriters = [];
+  const retiredReferences = [];
   for (const file of await sourceFiles(root)) {
     const sourcePath = relative(root, file).replaceAll('\\', '/');
     const content = await readFile(file, 'utf8');
     tables.push(...extractTables(content, sourcePath));
     writers.push(...extractLegacyWriters(content, sourcePath));
     dynamicWriters.push(...extractDynamicWriters(content, sourcePath));
+    if (/^(?:apps|packages|runtime)\//u.test(sourcePath) && /\bestate_properties\b/u.test(content)) {
+      retiredReferences.push(sourcePath);
+    }
   }
-  return { tables, writers, dynamicWriters };
+  return { tables, writers, dynamicWriters, retiredReferences };
 }
 
 function writerKey(writer) {
@@ -136,6 +140,9 @@ function counts(values) {
 
 export function auditOwnershipInventory(inventory, policy) {
   const errors = [];
+  for (const source of inventory.retiredReferences ?? []) {
+    errors.push(`Retired property master ${policy.retiredMaster.table} referenced by runtime source ${source}.`);
+  }
   const discovered = new Map();
   for (const table of inventory.tables) {
     const prior = discovered.get(table.name) ?? { name: table.name, sources: new Set(), masterLike: false, propertyRelated: false };
@@ -145,6 +152,9 @@ export function auditOwnershipInventory(inventory, policy) {
     discovered.set(table.name, prior);
   }
   for (const table of discovered.values()) {
+    if (table.name === policy.retiredMaster.table) {
+      errors.push(`Retired property master ${table.name} must not be recreated.`);
+    }
     const classification = policy.tables[table.name];
     if (!classification) {
       errors.push(`Unclassified production table ${table.name} (${[...table.sources].join(', ')}).`);
@@ -158,12 +168,10 @@ export function auditOwnershipInventory(inventory, policy) {
     for (const source of expectedSources) {
       if (!table.sources.has(source)) errors.push(`Reviewed declaration source for ${table.name} changed or disappeared: ${source}.`);
     }
-    if (table.masterLike && classification.role !== 'grandfathered-master') {
+    if (table.masterLike) {
       errors.push(`Master-like property table ${table.name} cannot be classified as ${classification.role}.`);
     }
-    if (classification.role === 'grandfathered-master' && table.name !== policy.legacyMaster.table) {
-      errors.push(`Only ${policy.legacyMaster.table} is grandfathered as a local property master; found ${table.name}.`);
-    }
+
   }
   for (const name of Object.keys(policy.tables)) {
     if (!discovered.has(name)) errors.push(`Reviewed production table ${name} is missing from schema sources.`);
@@ -172,15 +180,15 @@ export function auditOwnershipInventory(inventory, policy) {
     errors.push(`Dynamic SQL table writer is not permitted: ${writer.source}|${writer.operation}.`);
   }
 
-  const expectedWriters = counts(policy.legacyMaster.writers.map(writerKey));
+  const expectedWriters = counts(policy.retiredMaster.historicalWriters.map(writerKey));
   const actualWriters = counts(inventory.writers.map(writerKey));
   for (const [writer, count] of actualWriters) {
     const expected = expectedWriters.get(writer) ?? 0;
-    if (count > expected) errors.push(`Unexpected ${policy.legacyMaster.table} writer occurrence ${writer} (found ${count}, reviewed ${expected}).`);
+    if (count > expected) errors.push(`Unexpected ${policy.retiredMaster.table} writer occurrence ${writer} (found ${count}, reviewed ${expected}).`);
   }
   for (const [writer, count] of expectedWriters) {
     const actual = actualWriters.get(writer) ?? 0;
-    if (actual < count) errors.push(`Reviewed ${policy.legacyMaster.table} writer changed or disappeared: ${writer} (found ${actual}, reviewed ${count}).`);
+    if (actual < count) errors.push(`Reviewed ${policy.retiredMaster.table} writer changed or disappeared: ${writer} (found ${actual}, reviewed ${count}).`);
   }
   return errors;
 }

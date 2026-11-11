@@ -21,7 +21,6 @@ const expectedTables = [
   'estate_history',
   'estate_jobs',
   'estate_operation_receipts',
-  'estate_properties',
   'estate_property_messages',
   'estate_settings',
   'estate_storage_deletions',
@@ -65,7 +64,6 @@ const expectedIndexes = [
   'estate_jobs_target_updated',
   'estate_one_active_brand',
   'estate_operation_receipts_expiry',
-  'estate_properties_org_updated',
   'estate_voice_drafts_owner',
   'estate_voice_notes_property',
   'estate_voice_quota_day',
@@ -102,10 +100,14 @@ describe('greenfield database schema', () => {
       'office_drafts_brand_deleted',
       'office_drafts_brand_role_removed',
       'office_drafts_membership_revoked',
-      'office_drafts_property_deleted',
       'office_drafts_workspace_deleted',
     ]);
     expect(raw.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='estate_properties'").all()).toEqual([]);
+    const retiredReferences = expectedTables.flatMap(table => raw.prepare(`PRAGMA foreign_key_list(${table})`).all()
+      .filter(row => row.table === 'estate_properties')
+      .map(row => ({ table, column: row.from })));
+    expect(retiredReferences).toEqual([]);
   });
 
   it('contains every column introduced by the former migration history and no retired identity columns', () => {
@@ -116,7 +118,6 @@ describe('greenfield database schema', () => {
     expect(columns(raw, 'invitations')).toContain('redemption_id');
     expect(columns(raw, 'workspace_tickets')).toContain('launch_intent');
     expect(columns(raw, 'workspace_sessions')).toContain('launch_intent');
-    expect(columns(raw, 'estate_properties')).toContain('fact_suggestions_job_id');
     expect(columns(raw, 'estate_jobs')).toContain('retry_of');
     expect(columns(raw, 'estate_brand_versions')).toContain('analysis_job_id');
     expect(columns(raw, 'estate_assets')).toEqual(expect.arrayContaining(['delete_requested_at', 'is_generated', 'generated_by_job_id']));
@@ -124,18 +125,25 @@ describe('greenfield database schema', () => {
     expect(raw.prepare("SELECT name FROM sqlite_master WHERE name IN ('webhook_receipts','workos_id','workos_session_id')").all()).toEqual([]);
   });
 
-  it('upgrades existing property records without assigning a category or changing confirmed facts', () => {
-    const raw = freshDatabase();
+  it('preserves historical property records when applying the retired category migration', () => {
+    const raw = database().raw;
     raw.exec(`
-      ALTER TABLE estate_properties DROP COLUMN is_auction;
-      ALTER TABLE estate_properties DROP COLUMN category;
-      INSERT INTO users VALUES('agent','agent@example.com','Agent',1);
-      INSERT INTO organisations(id,name,created_at) VALUES('agency','Agency',1);
+      CREATE TABLE estate_properties(
+        id TEXT PRIMARY KEY,
+        organisation_id TEXT NOT NULL,
+        marketing_type TEXT NOT NULL,
+        address TEXT NOT NULL,
+        facts_status TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
       INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,revision,created_by,created_at,updated_by,updated_at)
       VALUES('existing','agency','letting','1 Main Street','confirmed',4,'agent',1,'agent',2);
     `);
     raw.exec(readFileSync('db/operations/add-estate-property-categories.sql', 'utf8'));
-    assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all());
     expect(raw.prepare("SELECT category,is_auction,marketing_type,facts_status,revision FROM estate_properties WHERE id='existing'").get()).toEqual({
       category: null, is_auction: 0, marketing_type: 'letting', facts_status: 'confirmed', revision: 4,
     });
@@ -185,6 +193,17 @@ describe('greenfield database configuration', () => {
     const raw = freshDatabase();
     raw.exec('CREATE TABLE deployment_metadata (id TEXT PRIMARY KEY);');
     expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all())).not.toThrow();
+  });
+
+  it('rejects an otherwise compatible database while the retired property master remains', () => {
+    const raw = freshDatabase();
+    const actual = raw.prepare(schemaMetadataQuery).all().concat({
+      kind: 'table', table_name: 'estate_properties', name: 'estate_properties',
+      declared_type: null, required: null, primary_key: null, default_value: null,
+      definition: 'CREATE TABLE estate_properties (id TEXT PRIMARY KEY)',
+    });
+    expect(() => assertDatabaseSchema(schema, actual))
+      .toThrow('retired estate_properties table remains; complete the verified CRM cutover first');
   });
 
   it('rejects a stale definition of a required database guard', () => {

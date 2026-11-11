@@ -25,11 +25,12 @@ Before adding persistence, an entity API, or a top-level navigation section, rea
 `docs/DATA-OWNERSHIP.md` and trace the existing entity from its UI to its owning
 service. Extend that owner instead of creating a second editable master.
 
-- CRM is the intended authority for property identity and confirmed property facts.
+- CRM is the sole authority for property identity, property facts and People records.
   DSH marketing owns materials, campaigns, approvals and generated outputs.
-- The existing `estate_properties` store is explicitly recorded legacy debt, not
-  a precedent for new property storage. Do not add another master or broaden its
-  write surface. Do not claim the stores are consolidated after a navigation edit.
+- The `estate_properties` master is retired. Do not recreate it, introduce another
+  master or retain a runtime read/write fallback. CRM outages must fail closed.
+  Local materials and campaigns carry CRM IDs and source revisions; their content
+  and approval are derived artefacts, never canonical property facts.
 - New persistence must be classified in the ownership contract. Do not refresh
   the contract merely to make a failing check pass: explain the owner, identity,
   relationships and migration impact in the change, and add relevant tests.

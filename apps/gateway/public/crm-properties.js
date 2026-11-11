@@ -41,29 +41,17 @@ export function brochurePhotoSettingsReadiness({ dirty, saving }) {
   return { allowed: true };
 }
 
-const ESTATE_TABS = new Set(['details', 'assets', 'campaign', 'history']);
-
-export function estatePropertyHref(organisationId, property) {
-  const requested = property?.workflow?.stage;
-  const tab = ESTATE_TABS.has(requested) ? requested
-    : ['approved', 'campaign_ready'].includes(property?.status) ? 'campaign' : 'details';
-  const hash = `#properties/${organisationId}/${property?.id}/${tab}`;
-  return /^#properties\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/(?:details|assets|campaign|history)$/u.test(hash)
+export function propertyMarketingHref(organisationId, propertyId) {
+  const hash = `#properties/${organisationId}/${propertyId}/assets`;
+  return /^#properties\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/assets$/u.test(hash)
     ? `/account${hash}` : '#properties';
 }
 
-/** Keep the two stores distinct while presenting their records in one collection. */
-export function unifiedPropertyCollection({ crm, estate, crmError, estateError }) {
-  const entries = [
-    ...(Array.isArray(estate?.properties) ? estate.properties.map(property => ({ source: 'marketing', property })) : []),
-    ...(Array.isArray(crm?.properties) ? crm.properties.map(property => ({ source: 'crm', property })) : []),
-  ];
-  const unavailable = [crmError ? 'CRM records' : null, estateError ? 'marketing records' : null].filter(Boolean);
-  return { entries, next: crm?.next, unavailable };
-}
-
-export function loadEstatePropertyPage(getEstateProperties, query, organisationId, after) {
-  return after ? Promise.resolve({ properties: [] }) : Promise.resolve().then(() => getEstateProperties(query, organisationId));
+export function crmPropertyCollection(result) {
+  return {
+    properties: Array.isArray(result?.properties) ? result.properties : [],
+    next: result?.next,
+  };
 }
 
 function enablePhotoDragging(list, move) {
@@ -301,7 +289,6 @@ export function createCrmPropertiesUI({
   getCrmScope = () => null,
   canAccessPeople = () => getCrmScope() === 'full',
   getRole = () => null,
-  getEstateProperties = async () => ({ properties: [] }),
   canCreateProperty = () => false,
   fetchImpl = fetch,
 }) {
@@ -667,6 +654,12 @@ export function createCrmPropertiesUI({
       brochures.scrollIntoView({ block: 'start' });
     });
     price.append(brochureButton);
+    if (canCreateProperty()) {
+      const marketing = element('a', 'button secondary', 'Materials and marketing');
+      marketing.href = propertyMarketingHref(organisationId, property.id);
+      if (location.pathname === '/office-panel') marketing.target = '_top';
+      price.append(marketing);
+    }
     const people = canAccessPeople() ? element('div') : null;
     if (people) {
       people.id = 'crm-property-people';
@@ -767,65 +760,32 @@ export function createCrmPropertiesUI({
     copy.append(footer); link.append(photo, copy);
     return link;
   }
-  function renderEstateCard(property) {
-    const link = element('a', 'crm-property-card crm-property-card--marketing');
-    link.href = estatePropertyHref(state.organisationId, property);
-    if (location.pathname === '/office-panel') link.target = '_top';
-    const photo = element('span', 'crm-property-photo');
-    const fallback = element('span', 'crm-property-photo__fallback', 'Photography to follow');
-    fallback.setAttribute('aria-hidden', 'true'); photo.append(fallback);
-    if (typeof property.coverPhotoUrl === 'string' && property.coverPhotoUrl.startsWith('/api/estate-agents/properties/')) {
-      const image = element('img'); image.alt = ''; image.loading = 'lazy'; image.decoding = 'async';
-      image.addEventListener('error', () => image.remove(), { once: true }); image.src = property.coverPhotoUrl; photo.append(image);
-    }
-    const stage = property.workflow?.action || (property.status === 'approved' ? 'Marketing approved' : 'Continue preparation');
-    photo.append(element('span', 'crm-property-card__badge', stage));
-    const copy = element('span', 'crm-property-card__copy');
-    copy.append(element('span', 'crm-property-card__type', label(property.category || property.marketingType || 'Property')),
-      element('strong', 'crm-property-card__title', property.address || 'Untitled property'));
-    const facts = element('span', 'crm-property-card__facts');
-    roomFacts(property).forEach(fact => facts.append(element('span', 'crm-property-fact', fact)));
-    if (facts.childElementCount) copy.append(facts);
-    const footer = element('span', 'crm-property-card__footer');
-    const price = element('span', 'crm-property-card__price');
-    const priceText = property.price == null ? 'Price not added' : `${property.priceQualifier ? `${property.priceQualifier} ` : ''}€${Number(property.price).toLocaleString('en-IE')}`;
-    price.append(element('span', 'crm-property-price-label', 'Price'), element('span', '', priceText));
-    const action = element('span', 'crm-property-card__action', stage);
-    const arrow = element('span', 'crm-property-card__arrow', '→');
-    arrow.setAttribute('aria-hidden', 'true'); action.append(arrow);
-    footer.append(price, action); copy.append(footer); link.append(photo, copy);
-    return link;
-  }
   function renderList(result) {
     const content = state.root.querySelector('#crm-property-content');
-    const collection = unifiedPropertyCollection(result);
-    if (!collection.entries.length) {
-      const unavailable = collection.unavailable.length ? ` ${collection.unavailable.join(' and ')} could not be loaded.` : '';
-      empty(state.query ? `No properties match this search.${unavailable}` : `No properties are available yet.${unavailable}`);
-      status(collection.unavailable.length ? 'Properties could not be fully loaded.' : 'No properties found.', collection.unavailable.length > 0);
+    const collection = crmPropertyCollection(result);
+    if (!collection.properties.length) {
+      empty(state.query ? 'No properties match this search.' : 'No properties are available yet.');
+      status('No properties found.');
       return;
     }
     const list = element('div', 'crm-property-list');
-    collection.entries.forEach(entry => list.append(entry.source === 'marketing' ? renderEstateCard(entry.property) : renderCrmCard(entry.property)));
+    collection.properties.forEach(property => list.append(renderCrmCard(property)));
     const navigation = element('div', 'crm-properties__pagination'); if (state.cursors.length) { const previous = element('button', 'secondary', 'Previous page'); previous.type = 'button'; previous.addEventListener('click', () => { state.after = state.cursors.pop(); void loadList(); }); navigation.append(previous); } if (collection.next) { const next = element('button', 'secondary', 'Next page'); next.type = 'button'; next.addEventListener('click', () => { state.cursors.push(state.after); state.after = collection.next; void loadList(); }); navigation.append(next); }
     content.replaceChildren(list, navigation);
-    const partial = collection.unavailable.length ? ` ${collection.unavailable.join(' and ')} unavailable.` : '';
-    status(`${collection.entries.length} propert${collection.entries.length === 1 ? 'y' : 'ies'} shown.${partial}`, collection.unavailable.length > 0);
+    status(`${collection.properties.length} propert${collection.properties.length === 1 ? 'y' : 'ies'} shown.`);
   }
   async function loadList() {
     const root = state.root, organisationId = state.organisationId, version = ++state.request; state.propertyId = null; state.photoSettingsDirty = false; state.photoSettingsSaving = false; state.listingEditOpen = false; brochureWorkflow.reset(); relationshipEditor.reset(); state.root.querySelector('#crm-property-search').hidden = false; state.root.querySelector('.crm-properties__heading').hidden = false; status('Loading properties…');
     const input = { limit: PAGE_SIZE, ...(state.query ? { query: state.query } : {}), ...(state.after ? { after: state.after } : {}) };
-    const [crm, estate] = await Promise.allSettled([
-      operation('property.catalogue.list', input, organisationId),
-      loadEstatePropertyPage(getEstateProperties, state.query, organisationId, state.after),
-    ]);
-    if (!current(version, organisationId, root)) return;
-    renderList({
-      crm: crm.status === 'fulfilled' ? crm.value : undefined,
-      estate: estate.status === 'fulfilled' ? estate.value : undefined,
-      crmError: crm.status === 'rejected' ? crm.reason : undefined,
-      estateError: estate.status === 'rejected' ? estate.reason : undefined,
-    });
+    try {
+      const result = await operation('property.catalogue.list', input, organisationId);
+      if (!current(version, organisationId, root)) return;
+      renderList(result);
+    } catch (error) {
+      if (!current(version, organisationId, root)) return;
+      empty(error.message || 'Properties could not be loaded.');
+      status('Properties could not be loaded.', true);
+    }
   }
   function bind(root) {
     clearTimeout(state.timer); state.request += 1; brochureWorkflow.reset(); relationshipEditor.reset();

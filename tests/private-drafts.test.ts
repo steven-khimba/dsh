@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import app from '../apps/gateway/src/index.js';
+import type { CrmPropertyRow } from '../apps/gateway/src/crm-property-store.js';
 import { purgeExpiredDrafts } from '../apps/gateway/src/drafts.js';
 import { now } from '../apps/gateway/src/security.js';
 import { accountRequest, environment } from './helpers.js';
@@ -10,6 +11,41 @@ const draft = (data: string, revision: string | null = null, writeId = crypto.ra
 });
 
 describe('private draft revisions', () => {
+  it('authorises property drafts through CRM and fails closed when the canonical property disappears', async () => {
+    const { env, db } = await environment();
+    const propertyId = '01944444-0040-7444-8444-004444444445';
+    const timestamp = now();
+    db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,1,?,?)')
+      .run('org-a', timestamp, 'alice');
+    const property: CrmPropertyRow = {
+      id: propertyId, organisation_id: 'org-a', category: 'residential', marketing_type: 'sale', is_auction: 0,
+      address: 'CRM property', price: null, price_qualifier: null, bedrooms: null, bathrooms: null,
+      status: 'draft', facts_json: '{}', fact_suggestions_json: '[]', fact_suggestions_job_id: null,
+      facts_status: 'unconfirmed', revision: 1, created_at: timestamp, updated_at: timestamp,
+    };
+    let state: 'available' | 'missing' | 'unavailable' = 'available';
+    const fetch = vi.fn(async (request: Request) => {
+      expect(request.headers.get('x-crm-agency-id')).toBe('org-a');
+      expect(request.headers.get('x-crm-user-id')).toBe('alice');
+      if (state === 'unavailable') throw new Error('CRM unavailable');
+      return state === 'available' ? Response.json({ result: property })
+        : Response.json({ error: { code: 'not_found', message: 'Property not found.' } }, { status: 404 });
+    });
+    env.CRM = { fetch } as unknown as Fetcher;
+    const propertyPath = `/api/drafts/property-details:${propertyId}`;
+    const input = {
+      kind: 'property-details', resourceId: propertyId, baseRevision: 1, revision: null,
+      writeId: crypto.randomUUID(), data: { address: 'Working copy' },
+    };
+    expect((await app.fetch(accountRequest(propertyPath, 'PUT', input), env)).status).toBe(200);
+    state = 'missing';
+    expect((await app.fetch(accountRequest(propertyPath), env)).status).toBe(404);
+    expect(await (await app.fetch(accountRequest('/api/drafts'), env)).json()).toEqual({ drafts: [] });
+    state = 'unavailable';
+    expect((await app.fetch(accountRequest(propertyPath), env)).status).toBe(503);
+    expect(fetch).toHaveBeenCalled();
+  });
+
   it('recovers a lost response without overwriting another device and deletes only the committed revision', async () => {
     const { env } = await environment();
     const first = draft('Initial text');

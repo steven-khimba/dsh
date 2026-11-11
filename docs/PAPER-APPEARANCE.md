@@ -33,11 +33,10 @@ the account. Desktop pages retain a labelled sidebar. Embedded
 account pages use the workspace navigation; on phones the native workspace opens
 its sidebar as a drawer and reserves no narrow rail beside the content.
 
-Properties combines accessible CRM listings and guided-agency preparation records
-in one searchable collection. Each record opens its existing details and marketing
-workflow. The stores retain their own IDs; matching addresses are not silently
-merged. Preparation records appear on the first results page, with CRM pagination
-continuing after it. Old Catalogue links still resolve to Properties.
+Properties lists CRM records from one source. Creation, editing and marketing use
+the same CRM identity; materials and marketing open from the CRM property detail.
+Legacy property IDs are preserved by the cutover, and matching addresses are not
+silently merged. Old Catalogue links still resolve to Properties.
 
 Connections appears within Settings, including provider connect/disconnect actions.
 Files is no longer a navigation section; chat attachments and generated deliverable
@@ -48,8 +47,8 @@ Chats is also removed as a navigation section. Existing conversations remain in
 workspace history and Today's continued-work entries. Old Chats links lead to the
 appropriate home page; saved native panel state remains compatible.
 
-Property data ownership and the bounded legacy-store exception are documented in
-`DATA-OWNERSHIP.md` and enforced by the repository ownership check.
+CRM-only property ownership is documented in `DATA-OWNERSHIP.md` and enforced by
+the repository checks. New tables require explicit user approval.
 
 ## Release
 

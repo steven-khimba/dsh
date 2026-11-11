@@ -2,13 +2,33 @@ import { describe,expect,it,vi } from 'vitest';
 import { handleEstateRuntimeRequest } from '../apps/gateway/src/estate-runtime-bridge.js';
 import { now } from '../apps/gateway/src/security.js';
 import type { WorkspaceRecord } from '../apps/gateway/src/types.js';
-import { environment } from './helpers.js';
+import { environment as baseEnvironment } from './helpers.js';
 
 const workspace:WorkspaceRecord={id:'a'.repeat(32),organisation_id:'org-a',user_id:'alice',deleted_at:null};
 const call=(env:any,path:string,method='GET',body?:unknown)=>handleEstateRuntimeRequest(new Request(`http://office.internal${path}`,{method,headers:{'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}),env,workspace);
 const enable=(db:any)=>db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,1,?,?)').run('org-a',now(),'alice');
-const property=(db:any,id='p1',factsStatus='unconfirmed')=>db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_json,facts_status,revision,created_by,created_at,updated_by,updated_at) VALUES(?,'org-a','sale','1 Main Street','{\"bedrooms\":{\"value\":3}}',?,2,'alice',?,'alice',?)").run(id,factsStatus,now(),now());
 const brand=(db:any)=>db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(now());
+
+type PropertyRow={id:string;organisation_id:string;category:string|null;marketing_type:'sale'|'letting';is_auction:number;address:string;price:number|null;price_qualifier:string|null;bedrooms:number|null;bathrooms:number|null;status:string;facts_json:string;fact_suggestions_json:string;fact_suggestions_job_id:string|null;facts_status:string;revision:number;created_at:number;updated_at:number};
+const stores=new WeakMap<object,Map<string,PropertyRow>>();
+function property(env:object,id='p1',factsStatus='unconfirmed',changes:Partial<PropertyRow>={}){
+  const row:PropertyRow={id,organisation_id:'org-a',category:null,marketing_type:'sale',is_auction:0,address:'1 Main Street',price:null,price_qualifier:null,bedrooms:null,bathrooms:null,status:factsStatus==='confirmed'?'facts_confirmed':'draft',facts_json:'{"bedrooms":{"value":3}}',fact_suggestions_json:'[]',fact_suggestions_job_id:null,facts_status:factsStatus,revision:2,created_at:now(),updated_at:now(),...changes};
+  stores.get(env)!.set(id,row);return row;
+}
+function attachCrm(env:object){
+  const rows=new Map<string,PropertyRow>();stores.set(env,rows);
+  (env as {CRM?:Fetcher}).CRM={fetch:async(request:Request)=>{
+    const operation=new URL(request.url).pathname.split('/').at(-1),organisationId=request.headers.get('x-crm-agency-id');
+    const {input}=await request.json() as {input:{id?:string;query?:string}};
+    if(operation==='property.marketing.list')return Response.json({result:{properties:[...rows.values()].filter(row=>row.organisation_id===organisationId),next:null}});
+    if(operation==='property.marketing.get'){
+      const row=input.id?rows.get(input.id):undefined;
+      return row?.organisation_id===organisationId?Response.json({result:row}):Response.json({error:{message:'Property not found'}},{status:404});
+    }
+    return Response.json({error:{message:'Unsupported CRM operation'}},{status:404});
+  }} as Fetcher;
+}
+async function environment(){const result=await baseEnvironment();attachCrm(result.env);return result;}
 
 describe('estate agents private-workspace bridge',()=>{
   it('returns an actionable Properties link when the plugin is disabled',async()=>{
@@ -18,9 +38,8 @@ describe('estate agents private-workspace bridge',()=>{
   });
 
   it('lists only safe metadata and reveals facts only for the selected authorised property',async()=>{
-    const {env,db}=await environment();enable(db);property(db);
-    db.raw.prepare("UPDATE estate_properties SET category='farm',is_auction=1 WHERE id='p1'").run();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_json,created_by,created_at,updated_by,updated_at) VALUES('other','org-b','letting','Other agency','{\"secret\":true}','bob',?,'bob',?)").run(now(),now());
+    const {env,db}=await environment();enable(db);property(env,'p1','unconfirmed',{category:'farm',is_auction:1});
+    property(env,'other','unconfirmed',{organisation_id:'org-b',marketing_type:'letting',address:'Other agency',facts_json:'{"secret":true}'});
     const list=await call(env,'/estate-agents/properties?category=farm&type=auction'),listed=await list.json() as any;
     expect(listed.properties).toHaveLength(1);expect(listed.properties[0]).toMatchObject({id:'p1',address:'1 Main Street',category:'farm',isAuction:true});expect(listed.properties[0]).not.toHaveProperty('facts');
     expect((await (await call(env,'/estate-agents/properties?category=commercial')).json() as any).properties).toEqual([]);
@@ -30,24 +49,24 @@ describe('estate agents private-workspace bridge',()=>{
   });
 
   it('accepts native tool identifiers containing underscores',async()=>{
-    const {env,db}=await environment();enable(db);property(db,'property_123');
+    const {env,db}=await environment();enable(db);property(env,'property_123');
     const response=await call(env,'/estate-agents/properties/property_123');
     expect(response.status).toBe(200);
     expect((await response.json() as any).property.id).toBe('property_123');
   });
 
   it('reports the active-brand and confirmed-facts gates without changing either',async()=>{
-    const {env,db}=await environment();enable(db);property(db);
+    const {env,db}=await environment();enable(db);const row=property(env);
     const blocked=await (await call(env,'/estate-agents/properties/p1/readiness')).json() as any;
     expect(blocked.readiness).toMatchObject({ready:false,activeBrandId:null,factsConfirmed:false});expect(blocked.readiness.blockers).toHaveLength(2);
-    brand(db);db.raw.prepare("UPDATE estate_properties SET facts_status='confirmed',status='facts_confirmed' WHERE id='p1'").run();
+    brand(db);row.facts_status='confirmed';row.status='facts_confirmed';
     const ready=await (await call(env,'/estate-agents/properties/p1/readiness')).json() as any;
     expect(ready.readiness).toMatchObject({ready:true,activeBrandId:'b1',factsConfirmed:true,blockers:[]});
     expect(db.raw.prepare("SELECT status FROM estate_brand_versions WHERE id='b1'").get()).toEqual({status:'active'});
   });
 
   it('directs campaign creation to the property page and exposes no approval or activation operation',async()=>{
-    const {env,db}=await environment();enable(db);property(db,'p1','confirmed');brand(db);
+    const {env,db}=await environment();enable(db);property(env,'p1','confirmed');brand(db);
     const enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
     const response=await call(env,'/estate-agents/properties/p1/campaigns','POST',{revision:2,idempotencyKey:'brochure-request-1'});
     expect(response.status).toBe(403);
@@ -59,7 +78,7 @@ describe('estate agents private-workspace bridge',()=>{
   });
 
   it('reports the combined property and brand budget for the existing property',async()=>{
-    const {env,db}=await environment();enable(db);property(db,'p1','confirmed');brand(db);
+    const {env,db}=await environment();enable(db);property(env,'p1','confirmed');brand(db);
     const selected=crypto.randomUUID(),omitted=crypto.randomUUID(),brandAsset=crypto.randomUUID(),mib=1024*1024;
     const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a',?,?,?,'asset.jpg','image/jpeg',?,?,'fixture','alice',?)");
     insert.run(selected,'p1',null,'photo',selected,11*mib,now());
@@ -74,7 +93,7 @@ describe('estate agents private-workspace bridge',()=>{
   });
 
   it('returns campaign previews after a job succeeds and withholds final downloads before approval',async()=>{
-    const {env,db}=await environment();enable(db);property(db,'p1','confirmed');brand(db);const ts=now();
+    const {env,db}=await environment();enable(db);property(env,'p1','confirmed');brand(db);const ts=now();
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,2,'ready','{\"headline\":\"Home\"}','alice',?,'alice',?)").run(ts,ts);
     db.raw.prepare("INSERT INTO estate_campaign_files VALUES('preview','org-a','c1','preview','brochure-preview.pdf','application/pdf','preview-key',10,'digest',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaign_files VALUES('final','org-a','c1','brochure','brochure.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document','final-key',10,'digest2',?)").run(ts);

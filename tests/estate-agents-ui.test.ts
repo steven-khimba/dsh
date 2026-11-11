@@ -1,10 +1,45 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error The account UI is shipped as a browser-native JavaScript module.
 import * as estateUi from '../apps/gateway/public/estate-agents.js';
+// @ts-expect-error The account UI is shipped as a browser-native JavaScript module.
+import { estateOperation } from '../apps/gateway/public/estate-operation.js';
 
-const { editableBrandVersion, estateAcknowledgedAssistantMessage, estateAssistantMessages, estateBrandJob, estateCampaignApprovalState, estateCampaignAssetSummary, estateCampaignJobTarget, estateCampaignPhotos, estateFactEvidence, estateJobRefreshTargets, estatePollDelay, estatePropertyContextMatches, estatePropertyJobs, estatePropertyListRequestMatches, estatePropertyOperation, estateUploadFailureMessage, estateUploadFiles, reconcileEstatePhotoOrder } = estateUi;
+const { editableBrandVersion, estateAcknowledgedAssistantMessage, estateAssistantMessages, estateBrandJob, estateCampaignApprovalState, estateCampaignAssetSummary, estateCampaignJobTarget, estateCampaignPhotos, estateCanonicalPropertyHash, estateFactEvidence, estateJobRefreshTargets, estatePollDelay, estatePropertyContextMatches, estatePropertyJobs, estatePropertyListRequestMatches, estatePropertyOperation, estateUploadFailureMessage, estateUploadFiles, reconcileEstatePhotoOrder } = estateUi;
 
 describe('Estate Agents account UI state helpers', () => {
+  it('reuses an idempotency key after a lost response and rotates it after success', async () => {
+    const keys: string[] = [];
+    const receipts = new Map<string, { property: { id: string } }>();
+    let creates = 0;
+    let loseResponse = true;
+    const identity = { organisationId: 'org-a', userId: 'member-a' };
+    const content = { address: '1 Main Street', marketingType: 'sale' };
+    const create = (key: string) => {
+      keys.push(key);
+      let result = receipts.get(key);
+      if (!result) {
+        creates += 1;
+        result = { property: { id: `property-${creates}` } };
+        receipts.set(key, result);
+      }
+      if (loseResponse) { loseResponse = false; throw new Error('Response lost'); }
+      return result;
+    };
+    await expect(estateOperation(identity, 'POST:/properties', content, create)).rejects.toThrow('Response lost');
+    await expect(estateOperation(identity, 'POST:/properties', content, create))
+      .resolves.toEqual({ property: { id: 'property-1' } });
+    await expect(estateOperation(identity, 'POST:/properties', content, create))
+      .resolves.toEqual({ property: { id: 'property-2' } });
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[1]);
+    expect(creates).toBe(2);
+  });
+
+  it('returns a newly created property to its canonical CRM record', () => {
+    expect(estateCanonicalPropertyHash('org-a', 'property-1')).toBe('#properties/org-a/property-1');
+    expect(estateCanonicalPropertyHash('org-a', '../settings')).toBe('#properties');
+  });
+
   it('edits only the brand version selected in the rendered form', () => {
     const versions = [
       { id: 'new-draft', status: 'draft', specification: { agencyName: 'New' } },
@@ -242,6 +277,7 @@ describe('Estate Agents background rendering', () => {
     const message = vi.fn();
     const ui = estateUi.createEstateAgentsUI({
       api,
+      post: (path: string, data: unknown) => api(path, { method: 'POST', body: JSON.stringify(data) }),
       action: (_button: unknown, work: () => Promise<unknown>) => work(),
       getMe: () => ({ organisationId: 'org', agencyExperience: guided }),
       getOrganisation: () => ({ name: 'Agency' }),
@@ -419,6 +455,36 @@ describe('Estate Agents background rendering', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(api).toHaveBeenLastCalledWith(expect.stringContaining('workflow=review'), undefined);
     expect(root.html).toContain('value="review" selected');
+  });
+
+  it('opens the canonical CRM record after creating a property', async () => {
+    vi.stubGlobal('FormData', class {
+      *[Symbol.iterator]() {
+        yield ['address', '1 Main Street'];
+        yield ['listingType', 'sale'];
+        yield ['category', 'residential'];
+      }
+    });
+    let createOptions: RequestInit | undefined;
+    const api = vi.fn((path: string, options?: RequestInit) => {
+      if (path.endsWith('/status')) return { enabled: true };
+      if (path.endsWith('/brand')) return { versions: [] };
+      if (path.endsWith('/properties') && options?.method === 'POST') {
+        createOptions = options;
+        return { property: { id: 'crm-property-1', address: '1 Main Street', revision: 1 } };
+      }
+      return { properties: [] };
+    });
+    const { click, events, location } = accountUI(api);
+    await vi.advanceTimersByTimeAsync(0);
+    click('data-estate-create');
+    events.get('submit')?.({
+      target: { id: 'estate-create-form', querySelector: () => null },
+      submitter: {},
+      preventDefault() {},
+    });
+    await vi.waitFor(() => expect(location.hash).toBe('#properties/org/crm-property-1'));
+    expect(new Headers(createOptions?.headers).get('x-idempotency-key')).toBeTruthy();
   });
 
   it('lets an administrator approve compatible logo settings in an Editorial A4 proposal', async () => {

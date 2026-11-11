@@ -161,7 +161,7 @@ app.get('/api/today', async c => {
   if (!enabled) throw new HTTPException(404, { message: 'Today is unavailable for this agency' });
   const section = z.enum(['attention', 'work', 'schedule']).parse(c.req.query('section'));
   const updatedAt = new Date().toISOString();
-  if (section === 'attention') return c.json({ section, updatedAt, items: await estateTodayAttention(c.env, organisationId) });
+  if (section === 'attention') return c.json({ section, updatedAt, items: await estateTodayAttention(c.env, organisationId, principal.userId) });
   const workspace = await privateWorkspace(c.env, principal);
   const stub = c.env.WORKSPACES.getByName(workspace.id);
   await stub.initialise(workspace.id);

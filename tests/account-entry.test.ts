@@ -35,6 +35,7 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
   const listeners = new Map<string, () => void>();
   const estate = { reset: vi.fn(), bind: vi.fn(), page: () => '<h1>Properties</h1>' };
   const crmProperties = { reset: vi.fn(), bind: vi.fn(), page: () => '' };
+  let crmPropertiesOptions: Record<string, unknown> | undefined;
   const fetch = vi.fn(async (path: string, options: RequestInit = {}) => {
     if (path === '/api/me') return Response.json(me);
     if (path === '/api/organisation') {
@@ -67,11 +68,11 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
     purgeExpiredLocalDrafts: vi.fn(async () => undefined),
     clearEstateVoiceLocal: vi.fn(async () => undefined),
     checkpointEstateVoiceDraft: vi.fn(async () => undefined),
-    createCrmPropertiesUI: () => crmProperties,
+    createCrmPropertiesUI: (options: Record<string, unknown>) => { crmPropertiesOptions = options; return crmProperties; },
     createCrmPeopleUI: () => ({ reset: vi.fn(), bind: vi.fn(), page: () => '<h1>People</h1>' }),
   });
   return {
-    fetch, location, element, estate, crmProperties, profile: me, focus: () => listeners.get('focus')?.(), poll: () => poll.mock.calls[0]![0](),
+    fetch, location, element, estate, crmProperties, crmPropertiesOptions, profile: me, focus: () => listeners.get('focus')?.(), poll: () => poll.mock.calls[0]![0](),
     navigate(hash: string) { location.hash = hash; listeners.get('hashchange')?.(); },
   };
 }
@@ -175,7 +176,7 @@ describe('default account entry', () => {
   });
 
   it('keeps one Properties destination for CRM-enabled guided agencies', async () => {
-    const { fetch, element, location } = await accountPage('/account', {
+    const { fetch, element, location, crmPropertiesOptions } = await accountPage('/account', {
       estateAgents: { enabled: true }, agencyExperience: true, crmScope: 'catalogue_demo', crmPeopleEnabled: true,
     });
     expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/me']);
@@ -184,6 +185,7 @@ describe('default account entry', () => {
     expect(element('#primary-nav').innerHTML).toContain('href="#properties"');
     expect(element('#primary-nav').innerHTML).not.toContain('href="#catalogue"');
     expect(element('#primary-nav').innerHTML).toContain('href="#people"');
+    expect(crmPropertiesOptions).not.toHaveProperty('getEstateProperties');
   });
 
   it('normalises a non-guided CRM Today link to the unified Properties collection', async () => {

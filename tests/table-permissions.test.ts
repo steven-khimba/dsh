@@ -26,11 +26,13 @@ describe('explicit table permissions', () => {
       ...extractTableDeclarations('CREATE TABLE customer_notes (id TEXT);', 'db/add-notes.sql'),
       ...extractTableDeclarations('CREATE TEMP TABLE migration_helper AS SELECT 1;', 'db/migrate.sql'),
       ...extractTableDeclarations('sql.execute("CREATE TEMPORARY TABLE staging_rows (id TEXT)")', 'runtime/import.py'),
+      ...extractTableDeclarations("schema.createTable('orm_events', definition)", 'apps/orm.ts'),
     ];
     expect(auditTablePermissions(declarations, register)).toEqual([
       'New permanent table customer_notes in db/add-notes.sql has no explicit user approval.',
       'New temporary table migration_helper in db/migrate.sql has no explicit user approval.',
       'New temporary table staging_rows in runtime/import.py has no explicit user approval.',
+      'New permanent table orm_events in apps/orm.ts has no explicit user approval.',
     ]);
   });
 

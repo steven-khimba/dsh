@@ -169,9 +169,6 @@ const crmProperties = createCrmPropertiesUI({
   api, getOrganisationId: () => me?.organisationId, getCrmScope: () => me?.crmScope,
   canAccessPeople, getRole: () => currentOrg()?.role,
   canCreateProperty: () => me?.agencyExperience === true && me.estateAgents?.enabled === true,
-  getEstateProperties: (query, organisationId) => me?.agencyExperience && me.estateAgents?.enabled
-    ? api(`/api/estate-agents/properties?q=${encodeURIComponent(query)}`, { organisationId })
-    : Promise.resolve({ properties: [] }),
 });
 const crmPeople = createCrmPeopleUI({ getOrganisationId: () => me?.organisationId, getCrmScope: () => me?.crmScope, canAccessPeople, getRole: () => currentOrg()?.role });
 const today = createTodayController({

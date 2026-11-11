@@ -167,10 +167,19 @@ npm run deploy:staging
 
 Use separate settings, secrets, OAuth apps and storage for production. Run `node scripts/deploy.mjs production` only after staging acceptance. `npm run build` checks Worker bundling without publishing. Deployment requires Docker and an authenticated Cloudflare CLI with Workers, Containers, D1 and R2 permissions.
 
-`npm run check` starts with `check:ownership`. New or relocated storage declarations
+`npm run check` starts with `check:tables` and `check:ownership`. Every new table name
+requires explicit user approval recorded in [TABLE-APPROVALS.md](TABLE-APPROVALS.md).
+New or relocated storage declarations
 and changes to the legacy property write surface require review against
 [`DATA-OWNERSHIP.md`](DATA-OWNERSHIP.md). Do not regenerate the ownership inventory
 merely to pass deployment; document the authority and migration impact first.
+
+CRM is the only property and people authority. Existing plugin installations must complete
+the [verified CRM property cutover](CRM-PROPERTY-CUTOVER.md) before this release: preserve
+the original agency access flags, import exact frozen property IDs, retain all linked
+materials and history, then remove the retired `estate_properties` table. Deployment
+preflight rejects that table even if the rest of the schema is compatible. Historical
+property migrations above describe predecessor releases; do not apply them after cutover.
 
 If Docker stalls while obtaining a **public** base image and a `docker-credential-desktop get` process is stuck, repair/unlock Docker's credential helper or use a task-specific empty Docker configuration for the public pull. Do not overwrite the user's global Docker configuration. Cloudflare image publishing still requires the intended account credentials.
 

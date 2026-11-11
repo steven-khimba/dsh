@@ -130,6 +130,13 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(await schema.json()).toEqual({ path: '/crm/v1/openapi.json', human: null, agency: 'org-a', user: 'alice' });
     const proposal = await app.fetch(accountRequest('/api/crm/operations/proposal.list', 'POST', { input: {} }), env);
     expect(await proposal.json()).toEqual({ path: '/crm/v1/operations/proposal.list', human: '1', agency: 'org-a', user: 'alice' });
+    const callsBeforePropertyGuard = fetch.mock.calls.length;
+    for (const operation of ['property.marketing.list', 'property.marketing.suggest', 'property.marketing.import']) {
+      const blocked = await app.fetch(accountRequest(`/api/crm/operations/${operation}`, 'POST', { input: {} }), env);
+      expect(blocked.status).toBe(403);
+      expect(await blocked.json()).toEqual({ error: 'Use the property workflow for this operation.' });
+    }
+    expect(fetch).toHaveBeenCalledTimes(callsBeforePropertyGuard);
     for (const operation of ['demo.catalogue.import', 'property.catalogue.edit', 'property.catalogue.assist', 'monitoring.status', 'retention_hold.list', 'ledger.reconciliation.create', 'recovery.integration.status', 'recovery.integration.retry', 'recovery.integration.acknowledge_conflict', 'recovery.pitr.restore.propose', 'recovery.pitr.restore.confirm', 'recovery.pitr.undo.propose', 'recovery.pitr.undo.confirm', 'recovery.pitr.takeover.propose', 'recovery.pitr.takeover.confirm', 'recovery.pitr.status']) {
       const response = await app.fetch(accountRequest(`/api/crm/operations/${operation}`, 'POST', { input: {} }), env);
       expect((await response.json() as { human: string }).human).toBe('1');
@@ -416,7 +423,7 @@ describe('standalone CRM DSH consumer boundary', () => {
       expect(payload.brochurePhotoOrder.map(id => assets.find(asset => asset.id === id)?.filename)).toEqual(['second.jpg', 'first.jpg']);
     }
     expect(db.raw.prepare('SELECT brand_json FROM crm_brochure_reservations').get()).toEqual({ brand_json: JSON.stringify(brand) });
-    expect(db.raw.prepare('SELECT count(*) AS total FROM estate_properties').get()).toEqual({ total: 0 });
+    expect(db.raw.prepare("SELECT count(*) AS total FROM sqlite_master WHERE type='table' AND name='estate_properties'").get()).toEqual({ total: 0 });
     expect(db.raw.prepare('SELECT count(*) AS total FROM estate_campaigns').get()).toEqual({ total: 0 });
     expect(db.raw.prepare('SELECT count(*) AS total FROM estate_jobs').get()).toEqual({ total: 0 });
     const replay = await bridge.fetch(new Request('https://dsh.internal/crm/brochures/render', { method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' }, body: JSON.stringify(input) }));

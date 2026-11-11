@@ -106,6 +106,9 @@ export function assertDatabaseSchema(schema, actual) {
   const key = ({ kind, table_name, name }) => `${kind}:${table_name}:${name}`;
   const present = new Map(metadata.parse(actual).map(row => [key(row), row]));
   const problems = [];
+  if ([...present.values()].some(row => row.kind === 'table' && row.name === 'estate_properties')) {
+    problems.push('retired estate_properties table remains; complete the verified CRM cutover first');
+  }
   for (const row of required) {
     const found = present.get(key(row));
     const label = `${row.kind} ${row.kind === 'column' ? `${row.table_name}.` : ''}${row.name}`;

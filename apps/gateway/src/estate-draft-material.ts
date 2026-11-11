@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
+import { crmPropertyGet } from './crm-property-store.js';
 import { boundedBody, now, safeFilename } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
@@ -116,6 +117,8 @@ export function registerEstateDraftMaterial(
   app.post('/properties/:id/draft-material', async c => {
     const user = c.get('principal'), org = await enabled(c.env, user);
     const propertyId = c.req.param('id');
+    const property = await crmPropertyGet(c.env, { organisationId: org, userId: user.userId }, propertyId);
+    if (property.status === 'archived') throw new HTTPException(404, { message: 'Property not found.' });
     const { assetIds } = z.object({ assetIds: z.array(z.uuid()).min(1).max(maximumFiles)
       .refine(ids => new Set(ids).size === ids.length) }).strict().parse(await c.req.json());
     const ids = JSON.stringify(assetIds), timestamp = now();
@@ -126,11 +129,10 @@ export function registerEstateDraftMaterial(
         FROM estate_draft_material d WHERE d.organisation_id=? AND d.user_id=? AND d.property_id IS NULL
           AND d.id IN (SELECT value FROM json_each(?))
           AND EXISTS (
-            SELECT 1 FROM estate_properties p JOIN memberships m ON m.organisation_id=p.organisation_id
-            JOIN estate_settings e ON e.organisation_id=p.organisation_id
-            JOIN organisations o ON o.id=p.organisation_id
-            WHERE p.id=? AND p.organisation_id=d.organisation_id AND p.status<>'archived'
-              AND m.user_id=d.user_id AND m.status='active' AND e.enabled=1 AND o.deleted_at IS NULL
+            SELECT 1 FROM memberships m JOIN estate_settings e ON e.organisation_id=m.organisation_id
+            JOIN organisations o ON o.id=m.organisation_id
+            WHERE m.organisation_id=d.organisation_id AND m.user_id=d.user_id AND m.status='active'
+              AND e.enabled=1 AND o.deleted_at IS NULL
           ) AND (
             SELECT COUNT(*) FROM estate_draft_material candidate
             WHERE candidate.organisation_id=d.organisation_id AND candidate.user_id=d.user_id
@@ -138,7 +140,7 @@ export function registerEstateDraftMaterial(
               AND (candidate.property_id=? OR (candidate.property_id IS NULL
                 AND candidate.delete_requested_at IS NULL AND candidate.created_at>?))
           )=?
-      `).bind(propertyId, timestamp, org, user.userId, ids, propertyId, ids, propertyId, timestamp - ttl, assetIds.length),
+      `).bind(propertyId, timestamp, org, user.userId, ids, ids, propertyId, timestamp - ttl, assetIds.length),
       c.env.DB.prepare(`
         UPDATE estate_draft_material SET property_id=?
         WHERE organisation_id=? AND user_id=? AND property_id IS NULL AND id IN (SELECT value FROM json_each(?))

@@ -1,54 +1,26 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 // @ts-expect-error The account UI is shipped as a browser-native JavaScript module.
-import { estatePropertyHref, loadEstatePropertyPage, unifiedPropertyCollection } from '../apps/gateway/public/crm-properties.js';
+import { crmPropertyCollection, propertyMarketingHref } from '../apps/gateway/public/crm-properties.js';
 
-describe('unified Properties collection', () => {
-  it('keeps CRM and marketing records distinct even when their store-local ids match', () => {
+describe('CRM Properties collection', () => {
+  it('uses only canonical CRM records and pagination', () => {
     const crmProperty = { id: 'property-1', title: 'CRM listing' };
-    const marketingProperty = { id: 'property-1', address: 'Marketing workspace' };
-    expect(unifiedPropertyCollection({
-      crm: { properties: [crmProperty], next: 'next-page' },
-      estate: { properties: [marketingProperty] },
-    })).toEqual({
-      entries: [
-        { source: 'marketing', property: marketingProperty },
-        { source: 'crm', property: crmProperty },
-      ],
+    expect(crmPropertyCollection({
+      properties: [crmProperty],
       next: 'next-page',
-      unavailable: [],
-    });
+      marketingProperties: [{ id: 'legacy-property' }],
+    })).toEqual({ properties: [crmProperty], next: 'next-page' });
   });
 
-  it('keeps the available store visible when the other property store fails', () => {
-    const crmProperty = { id: 'crm-1' };
-    expect(unifiedPropertyCollection({
-      crm: { properties: [crmProperty] },
-      estateError: new Error('Marketing unavailable'),
-    })).toEqual({
-      entries: [{ source: 'crm', property: crmProperty }],
-      next: undefined,
-      unavailable: ['marketing records'],
-    });
+  it('normalises a missing CRM result to an empty collection', () => {
+    expect(crmPropertyCollection(undefined)).toEqual({ properties: [], next: undefined });
+    expect(crmPropertyCollection({ properties: 'invalid' })).toEqual({ properties: [], next: undefined });
   });
 
-  it('searches marketing records on the first CRM page and does not repeat them on later pages', async () => {
-    const getEstateProperties = vi.fn(async (query: string, organisationId: string) => ({
-      properties: [{ id: `${organisationId}:${query}` }],
-    }));
-    await expect(loadEstatePropertyPage(getEstateProperties, 'Sallins', 'org-a', undefined))
-      .resolves.toEqual({ properties: [{ id: 'org-a:Sallins' }] });
-    await expect(loadEstatePropertyPage(getEstateProperties, 'Sallins', 'org-a', 'crm-cursor'))
-      .resolves.toEqual({ properties: [] });
-    expect(getEstateProperties).toHaveBeenCalledTimes(1);
-    expect(getEstateProperties).toHaveBeenCalledWith('Sallins', 'org-a');
-  });
-
-  it('links marketing records to their preparation stage and rejects unsafe ids', () => {
-    expect(estatePropertyHref('org-a', { id: 'estate-1', workflow: { stage: 'assets' } }))
-      .toBe('/account#properties/org-a/estate-1/assets');
-    expect(estatePropertyHref('org-a', { id: 'estate-2', status: 'approved' }))
-      .toBe('/account#properties/org-a/estate-2/campaign');
-    expect(estatePropertyHref('org-a', { id: '../settings', workflow: { stage: 'details' } }))
-      .toBe('#properties');
+  it('links the CRM record to its same-id materials workflow and rejects unsafe ids', () => {
+    expect(propertyMarketingHref('org-a', 'property-1'))
+      .toBe('/account#properties/org-a/property-1/assets');
+    expect(propertyMarketingHref('org-a', '../settings')).toBe('#properties');
+    expect(propertyMarketingHref('../other-org', 'property-1')).toBe('#properties');
   });
 });

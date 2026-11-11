@@ -1,8 +1,58 @@
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
 import { EstateJob, estateCampaignInputBudget, processEstateJobs } from '../apps/gateway/src/estate-agents.js';
-import { accountRequest, environment } from './helpers.js';
+import { accountRequest as baseAccountRequest, environment as baseEnvironment } from './helpers.js';
 import { now } from '../apps/gateway/src/security.js';
+
+type CanonicalProperty = {
+  id:string; organisation_id:string; category:string|null; marketing_type:'sale'|'letting'; is_auction:number;
+  address:string; price:number|null; price_qualifier:string|null; bedrooms:number|null; bathrooms:number|null;
+  status:string; facts_json:string; fact_suggestions_json:string; fact_suggestions_job_id:string|null;
+  facts_status:string; revision:number; created_at:number; updated_at:number;
+};
+type PropertySeed = Partial<CanonicalProperty> & Pick<CanonicalProperty,'id'|'address'>;
+const crmStores=new WeakMap<object,Map<string,CanonicalProperty>>();
+
+function propertyStore(env:object){const store=crmStores.get(env);if(!store)throw new Error('CRM fixture is not attached');return store;}
+function seedProperty(env:object,seed:PropertySeed){
+  const ts=now(),row:CanonicalProperty={id:seed.id,organisation_id:seed.organisation_id??'org-a',category:seed.category??null,marketing_type:seed.marketing_type??'sale',is_auction:seed.is_auction??0,address:seed.address,price:seed.price??null,price_qualifier:seed.price_qualifier??null,bedrooms:seed.bedrooms??null,bathrooms:seed.bathrooms??null,status:seed.status??'draft',facts_json:seed.facts_json??'{}',fact_suggestions_json:seed.fact_suggestions_json??'[]',fact_suggestions_job_id:seed.fact_suggestions_job_id??null,facts_status:seed.facts_status??'unconfirmed',revision:seed.revision??1,created_at:seed.created_at??ts,updated_at:seed.updated_at??ts};
+  propertyStore(env).set(row.id,row);return row;
+}
+function mutateProperty(env:object,id:string,changes:Partial<CanonicalProperty>){const store=propertyStore(env),row=store.get(id);if(!row)throw new Error(`Missing CRM property ${id}`);const updated={...row,...changes};store.set(id,updated);return updated;}
+
+function attachPropertyCrm(env:object){
+  const rows=new Map<string,CanonicalProperty>(),receipts=new Map<string,{fingerprint:string;row:CanonicalProperty}>();crmStores.set(env,rows);
+  (env as {CRM?:Fetcher}).CRM={fetch:async(request:Request)=>{
+    const operation=new URL(request.url).pathname.split('/').at(-1)!,organisationId=request.headers.get('x-crm-agency-id')!;
+    const body=await request.json() as {input:Record<string,unknown>;idempotencyKey?:string};
+    const reply=(value:unknown,status=200)=>Response.json(status<400?{result:value}:{error:value},{status});
+    const owned=(id:unknown)=>{const row=rows.get(String(id));return row?.organisation_id===organisationId?row:undefined;};
+    if(operation==='property.marketing.list'){const query=String(body.input.query??'').toLowerCase(),properties=[...rows.values()].filter(row=>row.organisation_id===organisationId&&row.address.toLowerCase().includes(query)).sort((a,b)=>b.updated_at-a.updated_at||a.id.localeCompare(b.id));return reply({properties,next:null});}
+    if(operation==='property.marketing.get'){const row=owned(body.input.id);return row?reply(row):reply({message:'Property not found'},404);}
+    const key=`${organisationId}:${operation}:${body.idempotencyKey}`,fingerprint=JSON.stringify(body.input),prior=receipts.get(key);
+    if(prior)return prior.fingerprint===fingerprint?reply(prior.row):reply({message:'This idempotency key belongs to another operation'},409);
+    if(operation==='property.marketing.create'){
+      const input=body.input,ts=now(),row=seedProperty(env,{id:crypto.randomUUID(),organisation_id:organisationId,address:String(input.address),category:(input.category??null) as string|null,marketing_type:input.marketingType as 'sale'|'letting',is_auction:Number(input.isAuction??false),price:(input.price??null) as number|null,price_qualifier:(input.priceQualifier??null) as string|null,bedrooms:(input.bedrooms??null) as number|null,bathrooms:(input.bathrooms??null) as number|null,facts_json:JSON.stringify(input.facts??{}),created_at:ts,updated_at:ts});receipts.set(key,{fingerprint,row});return reply(row);
+    }
+    const row=owned(body.input.id);if(!row)return reply({message:'Property not found'},404);
+    if(row.revision!==body.input.expectedRevision)return reply({message:'Property revision changed'},409);
+    if(operation==='property.marketing.update'){
+      const changes=body.input.changes as Record<string,unknown>,material=['address','category','marketingType','isAuction','price','priceQualifier','bedrooms','bathrooms','facts'].some(field=>field in changes),updated=mutateProperty(env,row.id,{address:(changes.address??row.address) as string,category:changes.category===undefined?row.category:changes.category as string|null,marketing_type:(changes.marketingType??row.marketing_type) as 'sale'|'letting',is_auction:changes.isAuction===undefined?row.is_auction:Number(changes.isAuction),price:changes.price===undefined?row.price:changes.price as number|null,price_qualifier:changes.priceQualifier===undefined?row.price_qualifier:changes.priceQualifier as string|null,bedrooms:changes.bedrooms===undefined?row.bedrooms:changes.bedrooms as number|null,bathrooms:changes.bathrooms===undefined?row.bathrooms:changes.bathrooms as number|null,facts_json:changes.facts===undefined?row.facts_json:JSON.stringify(changes.facts),status:(changes.status??(material?'draft':row.status)) as string,facts_status:material?'unconfirmed':row.facts_status,revision:row.revision+1,updated_at:now()});receipts.set(key,{fingerprint,row:updated});return reply(updated);
+    }
+    if(operation==='property.marketing.confirm'){const updated=mutateProperty(env,row.id,{facts_json:JSON.stringify(body.input.facts??{}),facts_status:'confirmed',status:'facts_confirmed',revision:row.revision+1,updated_at:now()});receipts.set(key,{fingerprint,row:updated});return reply(updated);}
+    if(operation==='property.marketing.suggest'){const updated=mutateProperty(env,row.id,{fact_suggestions_json:JSON.stringify(body.input.suggestions??[]),fact_suggestions_job_id:String(body.input.jobId),facts_status:body.input.conflicted?'conflicted':row.facts_status,updated_at:now()});receipts.set(key,{fingerprint,row:updated});return reply(updated);}
+    return reply({message:'Unsupported CRM operation'},404);
+  }} as Fetcher;
+}
+async function environment(){const result=await baseEnvironment();attachPropertyCrm(result.env);return result;}
+function accountRequest(path:string,method='GET',body?:unknown,user='alice'){
+  const request=baseAccountRequest(path,method,body,user);
+  const canonicalMutation=(method==='POST'&&path==='/api/estate-agents/properties')
+    ||(method==='PATCH'&&/^\/api\/estate-agents\/properties\/[^/]+$/u.test(path))
+    ||(method==='POST'&&/^\/api\/estate-agents\/properties\/[^/]+\/facts\/confirm$/u.test(path));
+  if(canonicalMutation)request.headers.set('x-idempotency-key',crypto.randomUUID());
+  return request;
+}
 
 async function enableDirect(db:{raw:any},org='org-a',user='alice') {
   db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,1,?,?)').run(org,now(),user);
@@ -36,10 +86,33 @@ describe('estate agency workspace',()=>{
     expect(created.status).toBe(201);const {property}=await created.json() as any;
     expect(property).toMatchObject({address:'1 Main Street, Dublin',marketingType:'sale',revision:1,factsStatus:'unconfirmed'});
     const detail=await app.fetch(accountRequest(`/api/estate-agents/properties/${property.id}`),env),detailBody=await detail.json() as any;
-    expect(detailBody.history[0]).toMatchObject({action:'property.created',targetId:property.id,actorUserId:'alice'});expect(detailBody.history[0].createdAt).toEqual(expect.any(Number));expect(detailBody.history[0]).not.toHaveProperty('target_id');expect(detailBody.history[0]).not.toHaveProperty('created_at');
+    expect(detailBody.history[0]).toMatchObject({action:'property.created',targetId:property.id,actorUserId:'alice',metadata:{crmRevision:1}});expect(detailBody.history[0].createdAt).toEqual(expect.any(Number));expect(detailBody.history[0]).not.toHaveProperty('target_id');expect(detailBody.history[0]).not.toHaveProperty('created_at');
     const updated=await app.fetch(accountRequest(`/api/estate-agents/properties/${property.id}`,'PATCH',{revision:1,address:'1 Main Street, Dublin 2'}),env);
     expect(updated.status).toBe(200);expect((await updated.json() as any).property.revision).toBe(2);
     expect((await app.fetch(accountRequest(`/api/estate-agents/properties/${property.id}`,'PATCH',{revision:1,address:'stale'}),env)).status).toBe(409);
+  });
+
+  it('requires a caller idempotency key before any canonical CRM mutation',async()=>{
+    const {env,db}=await environment();await enableDirect(db);
+    const original=env.CRM!.fetch.bind(env.CRM),fetch=vi.fn((request:Request)=>original(request));
+    env.CRM={fetch} as unknown as Fetcher;
+    const create=await app.fetch(baseAccountRequest('/api/estate-agents/properties','POST',{address:'Missing key',marketingType:'sale'}),env);
+    expect(create.status).toBe(400);expect(fetch).not.toHaveBeenCalled();
+    seedProperty(env,{id:'p1',address:'Existing property'});
+    const update=await app.fetch(baseAccountRequest('/api/estate-agents/properties/p1','PATCH',{revision:1,address:'Changed'}),env);
+    const confirm=await app.fetch(baseAccountRequest('/api/estate-agents/properties/p1/facts/confirm','POST',{revision:1,facts:{}}),env);
+    expect([update.status,confirm.status]).toEqual([400,400]);expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('replays a response-lost create with the same caller key without duplicating the CRM property',async()=>{
+    const {env,db}=await environment();await enableDirect(db);
+    const key=crypto.randomUUID(),body={address:'Retry-safe property',marketingType:'sale'};
+    const send=()=>{const request=baseAccountRequest('/api/estate-agents/properties','POST',body);request.headers.set('x-idempotency-key',key);return app.fetch(request,env);};
+    const first=await send(),firstProperty=(await first.json() as any).property;
+    const replay=await send(),replayedProperty=(await replay.json() as any).property;
+    expect([first.status,replay.status]).toEqual([201,201]);expect(replayedProperty.id).toBe(firstProperty.id);
+    expect(propertyStore(env).size).toBe(1);
+    expect(db.raw.prepare("SELECT COUNT(*) AS count FROM estate_history WHERE action='property.created'").get()).toEqual({count:1});
   });
 
   it('isolates one agency property collection from another',async()=>{
@@ -82,7 +155,7 @@ describe('estate agency workspace',()=>{
   it('lists the earliest eligible thumbnail without crossing agency boundaries',async()=>{
     const {env,db}=await environment();await enableDirect(db);await enableDirect(db,'org-b','bob');const ts=now();
     env.ESTATE_IMAGES={ input:vi.fn() } as unknown as ImagesBinding;
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Photographed home','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Photographed home',created_at:ts,updated_at:ts});
     const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at,delete_requested_at,deleted_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
     insert.run('other-agency','org-b','p1','photo','foreign.jpg','image/jpeg','foreign-key',1,'digest','bob',ts-50,null,null);
     insert.run('document','org-a','p1','particulars','details.pdf','application/pdf','document-key',1,'digest','alice',ts-40,null,null);
@@ -106,7 +179,7 @@ describe('estate agency workspace',()=>{
     await enableDirect(db);
     await enableDirect(db, 'org-b', 'bob');
     const ts = now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Photo home','alice',?,'alice',?)").run(ts, ts);
+    seedProperty(env,{id:'p1',address:'Photo home',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES('a1','org-a','p1','photo','cover.jpg','image/jpeg','original-key',8,'digest','alice',?)").run(ts);
     const source = new Response('original').body!;
     const get = vi.fn().mockResolvedValue({ body: source, size: 8 });
@@ -159,6 +232,25 @@ describe('estate agency workspace',()=>{
     expect(put).toHaveBeenCalledTimes(2);
   });
 
+  it('checks the current non-archived CRM property before property-file access or mutation',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now();
+    seedProperty(env,{id:'p1',address:'Archived property',status:'archived',created_at:ts,updated_at:ts});
+    db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES('a1','org-a','p1','photo','photo.jpg','image/jpeg','asset-key',8,'digest','alice',?)").run(ts);
+    const get=vi.fn(),put=vi.fn(),del=vi.fn();env.FILES={get,put,delete:del} as unknown as R2Bucket;
+    env.ESTATE_IMAGES={input:vi.fn()} as unknown as ImagesBinding;
+    const base='/api/estate-agents/properties/p1/assets/a1';
+    expect((await app.fetch(accountRequest(`${base}/thumbnail`),env)).status).toBe(409);
+    expect((await app.fetch(accountRequest(base),env)).status).toBe(409);
+    expect((await app.fetch(accountRequest(base,'DELETE'),env)).status).toBe(409);
+    const uploadRequest=baseAccountRequest('/api/estate-agents/properties/p1/assets','POST');
+    const headers=new Headers(uploadRequest.headers);headers.set('content-type','application/pdf');headers.set('x-filename','details.pdf');headers.set('x-asset-kind','particulars');headers.set('x-idempotency-key',crypto.randomUUID());
+    expect((await app.fetch(new Request(uploadRequest.url,{method:'POST',headers,body:'%PDF-1.7 fixture'}),env)).status).toBe(409);
+    expect((await app.fetch(accountRequest('/api/estate-agents/properties/p1/assistant','POST',{message:'Read this',idempotencyKey:'archived-assistant'}),env)).status).toBe(409);
+    expect(get).not.toHaveBeenCalled();expect(put).not.toHaveBeenCalled();expect(del).not.toHaveBeenCalled();
+    env.CRM=undefined;
+    expect((await app.fetch(accountRequest(base),env)).status).toBe(503);expect(get).not.toHaveBeenCalled();
+  });
+
   it('records confirmed facts with their source provenance',async()=>{
     const {env,db}=await environment();await enableDirect(db);
     const created=await app.fetch(accountRequest('/api/estate-agents/properties','POST',{address:'2 Main Street, Cork',marketingType:'sale',facts:{}},'alice'),env);
@@ -183,7 +275,7 @@ describe('estate agency workspace',()=>{
 
   it('rehydrates scoped active jobs and only the latest failed attempt',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    const insertProperty=db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES(?, 'org-a','sale',?,'alice',?,'alice',?)");insertProperty.run('p1','Visible jobs',ts,ts);insertProperty.run('p2','Other property',ts,ts);
+    seedProperty(env,{id:'p1',address:'Visible jobs',created_at:ts,updated_at:ts});seedProperty(env,{id:'p2',address:'Other property',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'draft','alice',?)").run(ts);
     const insertCampaign=db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,'b1',1,1,'generating','alice',?,'alice',?)");insertCampaign.run('c1','org-a','p1',ts,ts);insertCampaign.run('c2','org-a','p2',ts,ts);
     const insertJob=db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,attempts,snapshot_json,result_json,error,created_at,started_at,finished_at,updated_at) VALUES(?, 'org-a','alice',?,?,?,?,?,?,?, ?,?,?,?)");
@@ -207,7 +299,7 @@ describe('estate agency workspace',()=>{
 
   it('lets agency members download source assets without exposing them to another agency',async()=>{
     const {env,db}=await environment();await enableDirect(db);await enableDirect(db,'org-b','bob');const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Source document home','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Source document home',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at,deleted_at,is_generated) VALUES('a1','org-a','p1',NULL,'particulars','details.pdf','application/pdf','source-key',3,'digest','alice',?,NULL,0)").run(ts);
     (env as any).FILES={get:vi.fn(async()=>({body:new Blob(['pdf']).stream()}))};
     const details=await app.fetch(accountRequest('/api/estate-agents/properties/p1'),env),asset=(await details.json() as any).assets[0];
@@ -218,7 +310,7 @@ describe('estate agency workspace',()=>{
 
   it('keeps a pending deletion metered and retries it during maintenance',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Source document home','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Source document home',created_at:ts,updated_at:ts});
     const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','p1','particulars','details.pdf','application/pdf',?,?,'digest','alice',?)");
     insert.run('a1','source-key',3,ts);
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('old-extraction','org-a','alice','property_extraction','p1','failed',?,?,?)").run(JSON.stringify({assetIds:['a1']}),ts,ts);
@@ -241,7 +333,7 @@ describe('estate agency workspace',()=>{
 
   it('does not tombstone an asset that a concurrently submitted job snapshots',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Deletion race','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Deletion race',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES('a1','org-a','p1','particulars','details.pdf','application/pdf','source-key',3,'digest','alice',?)").run(ts);
     let signalReached!:()=>void,release!:()=>void;
     const reached=new Promise<void>(resolve=>{signalReached=resolve;}),paused=new Promise<void>(resolve=>{release=resolve;}),prepare=env.DB.prepare.bind(env.DB);
@@ -262,7 +354,7 @@ describe('estate agency workspace',()=>{
 
   it('keeps repeated deletion idempotent when another request wins the tombstone race',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),deleteObject=vi.fn();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Deletion race','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Deletion race',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES('a1','org-a','p1','particulars','details.pdf','application/pdf','source-key',3,'digest','alice',?)").run(ts);
     (env as unknown as {FILES:{delete:typeof deleteObject}}).FILES.delete=deleteObject;
     const prepare=env.DB.prepare.bind(env.DB);let raced=false;
@@ -280,7 +372,7 @@ describe('estate agency workspace',()=>{
 
   it('rejects property assets as brand-analysis sources',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),assetId=crypto.randomUUID();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Not a brand source','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Not a brand source',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','p1','particulars','details.pdf','application/pdf','property-source',3,'digest','alice',?)").run(assetId,ts);
     const response=await app.fetch(accountRequest('/api/estate-agents/brand/analyse','POST',{assetIds:[assetId],idempotencyKey:'wrong-owner'}),env);
     expect(response.status).toBe(400);
@@ -289,7 +381,7 @@ describe('estate agency workspace',()=>{
 
   it('chunks maximum campaign input inventories below the D1 bind limit',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),sourceIds=Array.from({length:100},(_,index)=>`brand-${index}`);
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Large brand inventory','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Large brand inventory',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,created_by,created_at) VALUES('b1','org-a',1,'active',?,'alice',?)").run(JSON.stringify(sourceIds),ts);
     const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','b1','logo',?,'image/png',?,1,'digest','alice',?)");
     sourceIds.forEach((id,index)=>insert.run(id,`logo-${index}.png`,`brand-key-${index}`,ts));
@@ -301,7 +393,7 @@ describe('estate agency workspace',()=>{
 
   it('disables the feature without deleting agency data',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Preserved','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Preserved',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('brand-pending','org-a',1,'analysing','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('brand-active','org-a',2,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('campaign-pending','org-a','p1','brand-active',1,1,'generating','alice',?,'alice',?)").run(ts,ts);
@@ -309,7 +401,7 @@ describe('estate agency workspace',()=>{
     const cancel=vi.fn().mockRejectedValue(new Error('container already stopped'));(env as any).ESTATE_CONTAINERS={getByName:vi.fn(()=>({cancel}))};
     const disabled=await app.fetch(accountRequest('/api/estate-agents/disable','POST',{}),env);
     expect(disabled.status).toBe(200);expect(await disabled.json()).toEqual({enabled:false,preserved:true});
-    expect(db.raw.prepare("SELECT address FROM estate_properties WHERE id='p1'").get()).toEqual({address:'Preserved'});
+    expect(propertyStore(env).get('p1')?.address).toBe('Preserved');
     expect(db.raw.prepare("SELECT status FROM estate_brand_versions WHERE id='brand-pending'").get()).toEqual({status:'failed'});expect(db.raw.prepare("SELECT status FROM estate_campaigns WHERE id='campaign-pending'").get()).toEqual({status:'failed'});
     expect(db.raw.prepare("SELECT id,status FROM estate_jobs ORDER BY id").all()).toEqual([{id:'brand-job',status:'cancelled'},{id:'campaign-job',status:'cancelled'}]);expect(cancel).toHaveBeenCalledTimes(2);
   });
@@ -317,7 +409,7 @@ describe('estate agency workspace',()=>{
   it('rolls back a campaign if Estate was disabled after its inputs were read',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn();
     (env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Racy home','confirmed','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Racy home',facts_status:'confirmed',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     let signalReached!:()=>void,release!:()=>void;
     const reached=new Promise<void>(resolve=>{signalReached=resolve;}),paused=new Promise<void>(resolve=>{release=resolve;}),prepare=env.DB.prepare.bind(env.DB);
@@ -342,7 +434,7 @@ describe('estate agency workspace',()=>{
 
   it('commits job and campaign cancellation before a failing container RPC',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Cancelled campaign','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Cancelled campaign',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'generating','alice',?,'alice',?)").run(ts,ts);
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('job-cancel','org-a','alice','campaign_render','c1','queued','{}',?,?)").run(ts,ts);
@@ -362,7 +454,7 @@ describe('estate agency workspace',()=>{
 
   it('fails exhausted interrupted jobs and their transitional targets together',async()=>{
     const {env,db}=await environment();await enableDirect(db);const old=now()-2000,ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Interrupted home','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Interrupted home',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('brand-running','org-a',1,'analysing','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('brand-active','org-a',2,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('campaign-running','org-a','p1','brand-active',1,1,'generating','alice',?,'alice',?)").run(ts,ts);
@@ -377,7 +469,7 @@ describe('estate agency workspace',()=>{
 
   it('returns one winning job for concurrent assistant, extraction and generation requests',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,revision,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Concurrent home','confirmed',1,'alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Concurrent home',facts_status:'confirmed',revision:1,created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at,deleted_at,is_generated) VALUES('a1','org-a','p1',NULL,'particulars','details.pdf','application/pdf','asset-key',100,'digest','alice',?,NULL,0)").run(ts);
     const pair=async(path:string,body:unknown)=>Promise.all([app.fetch(accountRequest(path,'POST',body),env),app.fetch(accountRequest(path,'POST',body),env)]);
@@ -390,7 +482,7 @@ describe('estate agency workspace',()=>{
 
   it('rejects account inputs that the isolated runtime cannot render',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Contract home','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Contract home',created_at:ts,updated_at:ts});
     const assistant=await app.fetch(accountRequest('/api/estate-agents/properties/p1/assistant','POST',{message:'x'.repeat(4001),idempotencyKey:'assistant-too-long'}),env);
     expect(assistant.status).toBe(400);
     const campaign=await app.fetch(accountRequest('/api/estate-agents/campaigns/missing','PATCH',{revision:1,content:{headline:'',description:'Description',features:[],socialCaptions:['Caption'],approvalEmail:'Email'},idempotencyKey:'invalid-copy'}),env);
@@ -400,7 +492,7 @@ describe('estate agency workspace',()=>{
 
   it('completes a durable property assistant job and persists its scoped reply',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Assistant home','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Assistant home',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('job-a','org-a','alice','property_assistant','p1','queued',?,?,?)").run(JSON.stringify({property:{revision:1},assetIds:[]}),ts,ts);
     const values=new Map<string,unknown>(),storage={get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>{values.set(k,v);},setAlarm:vi.fn()};
     const cancel=vi.fn(),run=vi.fn(async()=>({result:{answer:'The confirmed property details are ready for review.'},files:[]}));
@@ -412,19 +504,19 @@ describe('estate agency workspace',()=>{
 
   it('does not report extraction success when a user edit wins the revision race',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,revision,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Original address',1,'alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Original address',revision:1,created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('extract-job','org-a','alice','property_extraction','p1','queued',?, ?,?)").run(JSON.stringify({property:{revision:1},assetIds:[]}),ts,ts);
     const values=new Map<string,unknown>(),storage={get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>{values.set(k,v);},setAlarm:vi.fn()};
     const result={suggestions:[{field:'bedrooms',value:3,sourceAssetId:'source',page:1,sourceText:'Three bedrooms',confidence:.9}],conflicts:[]};
-    (env as any).ESTATE_CONTAINERS={getByName:vi.fn(()=>({run:async()=>{db.raw.prepare("UPDATE estate_properties SET address='Edited address',revision=revision+1 WHERE id='p1'").run();return{result,files:[]};},cancel:vi.fn()}))};
+    (env as any).ESTATE_CONTAINERS={getByName:vi.fn(()=>({run:async()=>{const row=propertyStore(env).get('p1')!;mutateProperty(env,'p1',{address:'Edited address',revision:row.revision+1});return{result,files:[]};},cancel:vi.fn()}))};
     const job=new EstateJob({storage} as any,env as any);await job.enqueue('extract-job');await job.alarm();
     expect(db.raw.prepare("SELECT status FROM estate_jobs WHERE id='extract-job'").get()).toEqual({status:'failed'});
-    expect(db.raw.prepare("SELECT revision,address,fact_suggestions_json,fact_suggestions_job_id FROM estate_properties WHERE id='p1'").get()).toEqual({revision:2,address:'Edited address',fact_suggestions_json:'[]',fact_suggestions_job_id:null});
+    expect(propertyStore(env).get('p1')).toMatchObject({revision:2,address:'Edited address',fact_suggestions_json:'[]',fact_suggestions_job_id:null});
   });
 
   it('persists a scan evidence notice without treating it as a factual conflict',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Scan evidence home','confirmed','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Scan evidence home',facts_status:'confirmed',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('extract-scan','org-a','alice','property_extraction','p1','queued',?,?,?)").run(JSON.stringify({property:{revision:1},assetIds:[]}),ts,ts);
     const values=new Map<string,unknown>(),storage={get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>{values.set(k,v);},setAlarm:vi.fn()};
     const notice={field:'source_evidence',message:'This scan has no machine-readable text.',sourceAssetIds:['scan']};
@@ -436,11 +528,11 @@ describe('estate agency workspace',()=>{
 
   it('withholds an assistant reply when its property revision changes during the job',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Original address','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Original address',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('stale-reply','org-a','alice','property_assistant','p1','queued',?,?,?)").run(JSON.stringify({property:{revision:1},assetIds:[]}),ts,ts);
     const values=new Map<string,unknown>(),storage={get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>{values.set(k,v);},setAlarm:vi.fn()};
     (env as any).ESTATE_CONTAINERS={getByName:vi.fn(()=>({run:async()=>{
-      db.raw.prepare("UPDATE estate_properties SET address='New address',revision=revision+1 WHERE id='p1'").run();
+      const row=propertyStore(env).get('p1')!;mutateProperty(env,'p1',{address:'New address',revision:row.revision+1});
       return{result:{answer:'This reply uses the old address.'},files:[]};
     },cancel:vi.fn()}))};
     const job=new EstateJob({storage} as any,env);await job.enqueue('stale-reply');await job.alarm();
@@ -512,7 +604,7 @@ describe('estate agency workspace',()=>{
 
   it('does not publish a completed job after its agency access is revoked',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Revoked home','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Revoked home',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('job-a','org-a','alice','property_assistant','p1','queued','{\"assetIds\":[]}',?,?)").run(ts,ts);
     const values=new Map<string,unknown>(),storage={get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>{values.set(k,v);},setAlarm:vi.fn()};
     (env as any).ESTATE_CONTAINERS={getByName:vi.fn(()=>({run:async()=>{db.raw.exec("UPDATE memberships SET status='inactive' WHERE user_id='alice'");return{result:{answer:'Must not publish'},files:[]};},cancel:vi.fn()}))};
@@ -522,7 +614,7 @@ describe('estate agency workspace',()=>{
 
   it('cleans staged R2 files when access is revoked during publication',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,revision,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Racy home','confirmed',1,'alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Racy home',facts_status:'confirmed',revision:1,created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'generating','alice',?,'alice',?)").run(ts,ts);
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('job-a','org-a','alice','campaign_render','c1','queued',? ,?,?)").run(JSON.stringify({property:{id:'p1',revision:1},brand:{id:'b1'},assetIds:[]}),ts,ts);
@@ -540,7 +632,7 @@ describe('estate agency workspace',()=>{
 
   it('rejects an invalid export before writing any campaign files',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),put=vi.fn();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Invalid export home','confirmed','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Invalid export home',facts_status:'confirmed',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'generating','alice',?,'alice',?)").run(ts,ts);
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('job-a','org-a','alice','campaign_render','c1','queued',?,?,?)").run(JSON.stringify({property:{id:'p1',revision:1},brand:{id:'b1'},assetIds:[]}),ts,ts);
@@ -558,14 +650,14 @@ describe('estate agency workspace',()=>{
 
   it.each(['property','brand'])('discards a render if its %s changes before publication',async changed=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Stale render home','confirmed','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Stale render home',facts_status:'confirmed',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'generating','alice',?,'alice',?)").run(ts,ts);
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('job-a','org-a','alice','campaign_render','c1','queued',?,?,?)").run(JSON.stringify({property:{id:'p1',revision:1},brand:{id:'b1'},assetIds:[]}),ts,ts);
     const values=new Map<string,unknown>(),storage={get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>{values.set(k,v);},setAlarm:vi.fn()};
     (env as any).FILES={put:vi.fn(),delete:vi.fn()};
     (env as any).ESTATE_CONTAINERS={getByName:vi.fn(()=>({run:async()=>{
-      if(changed==='property')db.raw.prepare("UPDATE estate_properties SET revision=revision+1 WHERE id='p1'").run();
+      if(changed==='property'){const row=propertyStore(env).get('p1')!;mutateProperty(env,'p1',{revision:row.revision+1});}
       else db.raw.prepare("UPDATE estate_brand_versions SET status='superseded' WHERE id='b1'").run();
       return {result:{content:{headline:'Home',description:'Description',features:[],socialCaptions:['Caption'],approvalEmail:'Email'},issues:[]},files:[{filename:'brochure-preview.png',kind:'preview',contentType:'image/png',dataBase64:onePixelPng}]};
     },cancel:vi.fn()}))};
@@ -577,7 +669,7 @@ describe('estate agency workspace',()=>{
 
   it('rejects an incomplete campaign snapshot without reading mutable inputs',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,revision,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Immutable snapshot home','confirmed',1,'alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Immutable snapshot home',facts_status:'confirmed',revision:1,created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'generating','alice',?,'alice',?)").run(ts,ts);
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('job-a','org-a','alice','campaign_render','c1','queued','{\"assetIds\":[]}',?,?)").run(ts,ts);
@@ -589,7 +681,7 @@ describe('estate agency workspace',()=>{
 
   it('renders campaigns with immutable property and approved brand asset snapshots',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn(),spec=brandSpec();(spec.logos as any).primaryAssetId='brand-logo-old';
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,revision,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Branded home','confirmed',1,'alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Branded home',facts_status:'confirmed',revision:1,created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,specification_json,created_by,created_at) VALUES('b1','org-a',1,'active',?,?,'alice',?)").run(JSON.stringify(['brand-logo-old']),JSON.stringify(spec),ts);
     const insert=db.raw.prepare('INSERT INTO estate_assets(id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at,deleted_at,is_generated) VALUES(?,?,?,?,?,?,?,?,3,?,?,?,NULL,0)');
     insert.run('property-photo','org-a','p1',null,'photo','home.png','image/png','property-photo-key','photo-digest','alice',ts);
@@ -611,7 +703,7 @@ describe('estate agency workspace',()=>{
   it('queues a smaller asset selection and preserves it when editing the campaign',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn();
     (env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Large photo set','confirmed','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Large photo set',facts_status:'confirmed',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     const photo=crypto.randomUUID(),unselected=crypto.randomUUID();
     const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','p1','photo',?,'image/png',?,?,'digest','alice',?)");
@@ -636,7 +728,7 @@ describe('estate agency workspace',()=>{
     expect(JSON.parse((jobSnapshot.get(revised.job.id) as any).snapshot_json)).toMatchObject({assetIds:[photo],photoOrder:[photo],crops:{[photo]:'top'}});
 
     db.raw.prepare("UPDATE estate_campaigns SET status='ready' WHERE id=?").run(revised.campaign.id);
-    db.raw.prepare("UPDATE estate_properties SET revision=revision+1 WHERE id='p1'").run();
+    {const row=propertyStore(env).get('p1')!;mutateProperty(env,'p1',{revision:row.revision+1});}
     const details=await app.fetch(accountRequest('/api/estate-agents/properties/p1'),env);
     expect((await details.json() as any).campaigns[0]).toMatchObject({stale:true,approvalEligible:false});
     const regenerated=await app.fetch(accountRequest(`/api/estate-agents/campaigns/${revised.campaign.id}`,'PATCH',{revision:revised.campaign.revision,useActiveBrand:true}),env);
@@ -650,7 +742,7 @@ describe('estate agency workspace',()=>{
   it('retains generated copy as an editable draft when layout issues block a complete export',async()=>{
     for(const runtimeIssues of [[{code:'text_overflow',message:'The approved print layout cannot fit this description.',blocking:true}],[]]){
       const {env,db}=await environment();await enableDirect(db);const ts=now();
-      db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,status,facts_status,revision,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Overflow home','facts_confirmed','confirmed',1,'alice',?,'alice',?)").run(ts,ts);
+      seedProperty(env,{id:'p1',address:'Overflow home',status:'facts_confirmed',facts_status:'confirmed',revision:1,created_at:ts,updated_at:ts});
       db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
       db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'generating','alice',?,'alice',?)").run(ts,ts);
       db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,attempts,snapshot_json,created_at,updated_at) VALUES('job-a','org-a','alice','campaign_render','c1','retry',2,?, ?,?)").run(JSON.stringify({property:{id:'p1',revision:1},brand:{id:'b1'},assetIds:[]}),ts,ts);
@@ -661,13 +753,13 @@ describe('estate agency workspace',()=>{
       const campaign=db.raw.prepare("SELECT status,content_json,issues_json FROM estate_campaigns WHERE id='c1'").get() as any,issues=JSON.parse(campaign.issues_json);
       expect(campaign.status).toBe('draft');expect(JSON.parse(campaign.content_json)).toEqual(content);expect(issues.some((issue:any)=>issue.blocking)).toBe(true);
       expect(cancel).toHaveBeenCalledOnce();
-      expect(db.raw.prepare("SELECT status FROM estate_properties WHERE id='p1'").get()).toEqual({status:'facts_confirmed'});expect(db.raw.prepare("SELECT status FROM estate_jobs WHERE id='job-a'").get()).toEqual({status:'succeeded'});
+      expect(propertyStore(env).get('p1')?.status).toBe('facts_confirmed');expect(db.raw.prepare("SELECT status FROM estate_jobs WHERE id='job-a'").get()).toEqual({status:'succeeded'});
     }
   });
 
   it('explicitly rerenders retained draft copy with the current active brand without changing history',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn(),oldContent={headline:'Retained copy',description:'Copy from the failed old-brand layout.',features:['Feature'],socialCaptions:['Caption'],approvalEmail:'Email'},revisedContent={...oldContent,description:'Edited copy for the newly approved brand.'},newSpec=brandSpec();(newSpec.logos as any).primaryAssetId='new-logo';
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,status,facts_status,revision,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Rebranded home','facts_confirmed','confirmed',2,'alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Rebranded home',status:'facts_confirmed',facts_status:'confirmed',revision:2,created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,created_by,created_at) VALUES('b-old','org-a',1,'superseded','[\"old-logo\"]','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,specification_json,created_by,created_at) VALUES('b-new','org-a',2,'active','[\"new-logo\"]',?,'alice',?)").run(JSON.stringify(newSpec),ts);
     const insert=db.raw.prepare('INSERT INTO estate_assets(id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at,deleted_at,is_generated) VALUES(?,?,NULL,?,?,?,?,?,3,?,?,?,NULL,0)');
@@ -685,7 +777,7 @@ describe('estate agency workspace',()=>{
 
   it('creates a new rendered campaign version when approved copy is edited',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,status,facts_status,revision,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Versioned home','approved','confirmed',3,'alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Versioned home',status:'approved',facts_status:'confirmed',revision:3,created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,created_by,created_at) VALUES('b1','org-a',1,'active','[\"edit-logo\"]','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at,deleted_at,is_generated) VALUES('edit-logo','org-a',NULL,'b1','logo','edit-logo.png','image/png','edit-logo-key',3,'digest','alice',?,NULL,0)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,created_by,created_at,updated_by,updated_at,approved_by,approved_at) VALUES('c1','org-a','p1','b1',1,3,'approved',?,'alice',?,'alice',?,'alice',?)").run(JSON.stringify({headline:'Original',description:'Description',features:[],socialCaptions:['Original'],approvalEmail:'Email'}),ts,ts,ts);
@@ -735,7 +827,7 @@ describe('estate agency workspace',()=>{
 
   it('approves only a current, complete rendered campaign and records the immutable snapshot',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,status,facts_status,revision,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Approval home','campaign_ready','confirmed',3,'alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Approval home',status:'campaign_ready',facts_status:'confirmed',revision:3,created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,3,'ready','{}','alice',?,'alice',?)").run(ts,ts);
     const insert=db.raw.prepare('INSERT INTO estate_campaign_files VALUES(?,?,?,?,?,?,?,?,?,?)');
@@ -750,9 +842,26 @@ describe('estate agency workspace',()=>{
     expect(db.raw.prepare("SELECT campaign_revision,property_revision,brand_version_id,approved_by FROM estate_campaign_approvals WHERE campaign_id='c1'").get()).toEqual({campaign_revision:1,property_revision:3,brand_version_id:'b1',approved_by:'alice'});
   });
 
+  it('reports a stale artefact review when CRM changes between its precheck and local approval commit',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now();
+    seedProperty(env,{id:'p1',address:'Approval race',status:'facts_confirmed',facts_status:'confirmed',revision:3,created_at:ts,updated_at:ts});
+    db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
+    db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,3,'ready','{}','alice',?,'alice',?)").run(ts,ts);
+    for(const [index,[filename,kind,contentType]] of campaignExports.entries())db.raw.prepare('INSERT INTO estate_campaign_files VALUES(?,?,?,?,?,?,?,?,?,?)').run(`f${index}`,'org-a','c1',kind,filename,contentType,`key${index}`,256,'digest',ts);
+    const crm=env.CRM!,original=crm.fetch.bind(crm);let gets=0;
+    env.CRM={fetch:async(request:Request)=>{const response=await original(request);if(new URL(request.url).pathname.endsWith('/property.marketing.get')&&++gets===1)mutateProperty(env,'p1',{revision:4,updated_at:ts+1});return response;}} as Fetcher;
+    const response=await app.fetch(accountRequest('/api/estate-agents/campaigns/c1/approve','POST',{revision:1}),env);
+    expect(response.status).toBe(409);
+    expect(db.raw.prepare("SELECT status,revision FROM estate_campaigns WHERE id='c1'").get()).toEqual({status:'approved',revision:2});
+    expect(db.raw.prepare("SELECT COUNT(*) AS count FROM estate_campaign_approvals WHERE campaign_id='c1'").get()).toEqual({count:1});
+    expect(db.raw.prepare("SELECT action,json_extract(metadata_json,'$.authority') AS authority FROM estate_history WHERE target_id='c1'").get()).toEqual({action:'campaign.approved',authority:'artefact-review'});
+    const get=vi.fn();env.FILES={get} as unknown as R2Bucket;
+    expect((await app.fetch(accountRequest('/api/estate-agents/campaigns/c1/download/f0'),env)).status).toBe(409);expect(get).not.toHaveBeenCalled();
+  });
+
   it('does not approve a campaign when the atomic approval batch fails',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,status,facts_status,revision,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Atomic approval','campaign_ready','confirmed',3,'alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Atomic approval',status:'campaign_ready',facts_status:'confirmed',revision:3,created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,3,'ready','{}','alice',?,'alice',?)").run(ts,ts);
     for(const [index,[filename,kind,contentType]] of campaignExports.entries())db.raw.prepare('INSERT INTO estate_campaign_files VALUES(?,?,?,?,?,?,?,?,?,?)').run(`f${index}`,'org-a','c1',kind,filename,contentType,`key${index}`,256,'digest',ts);
@@ -764,12 +873,12 @@ describe('estate agency workspace',()=>{
 
   it('gives a failed job one retry successor without reopening an approved target',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Retry home','confirmed','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Retry home',facts_status:'confirmed',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'failed','alice',?,'alice',?)").run(ts,ts);
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,finished_at,updated_at) VALUES('failed-job','org-a','alice','campaign_render','c1','failed','{}',?,?,?)").run(ts,ts,ts);
     const retry=()=>app.fetch(accountRequest('/api/estate-agents/jobs/failed-job/retry','POST',{}),env);
-    db.raw.prepare("UPDATE estate_properties SET revision=2 WHERE id='p1'").run();
+    mutateProperty(env,'p1',{revision:2});
     expect((await retry()).status).toBe(409);
     expect(enqueue).not.toHaveBeenCalled();
     db.raw.prepare("UPDATE estate_campaigns SET property_revision=2 WHERE id='c1'").run();
@@ -793,7 +902,7 @@ describe('estate agency workspace',()=>{
 
   it('serves review previews while withholding original exports until approval',async()=>{
     const {env,db}=await environment();await enableDirect(db);await enableDirect(db,'org-b','bob');const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Preview home','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Preview home',facts_status:'confirmed',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'ready','alice',?,'alice',?)").run(ts,ts);
     db.raw.prepare("INSERT INTO estate_campaign_files VALUES('preview','org-a','c1','preview','brochure-preview.png','image/png','preview-key',3,'d1',?)").run(ts);
@@ -807,9 +916,25 @@ describe('estate agency workspace',()=>{
     expect((await app.fetch(accountRequest('/api/estate-agents/campaigns/c1/download/original'),env)).status).toBe(404);
   });
 
+  it('rejects approval, preview and download after the CRM property revision changes',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),get=vi.fn();
+    seedProperty(env,{id:'p1',address:'Changed after render',facts_status:'confirmed',revision:1,created_at:ts,updated_at:ts});
+    db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
+    db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'ready','alice',?,'alice',?)").run(ts,ts);
+    db.raw.prepare("INSERT INTO estate_campaign_files VALUES('preview','org-a','c1','preview','preview.png','image/png','preview-key',3,'digest',?)").run(ts);
+    db.raw.prepare("INSERT INTO estate_campaign_files VALUES('download','org-a','c1','brochure','brochure.pdf','application/pdf','download-key',3,'digest',?)").run(ts);
+    mutateProperty(env,'p1',{revision:2,updated_at:ts+1});
+    (env as unknown as {FILES:{get:typeof get}}).FILES={get};
+    expect((await app.fetch(accountRequest('/api/estate-agents/campaigns/c1/approve','POST',{revision:1}),env)).status).toBe(409);
+    expect((await app.fetch(accountRequest('/api/estate-agents/campaigns/c1/preview/preview'),env)).status).toBe(409);
+    db.raw.prepare("UPDATE estate_campaigns SET status='approved' WHERE id='c1'").run();
+    expect((await app.fetch(accountRequest('/api/estate-agents/campaigns/c1/download/download'),env)).status).toBe(409);
+    expect(get).not.toHaveBeenCalled();
+  });
+
   it('searches literal LIKE metacharacters and escape characters',async()=>{
-    const {env,db}=await environment();await enableDirect(db);const ts=now(),insert=db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES(?,'org-a','sale',?,'alice',?,'alice',?)");
-    insert.run('percent','100% Main Street',ts,ts);insert.run('underscore','A_B Road',ts,ts);insert.run('slash','12\\34 Lane',ts,ts);insert.run('other','100A Main Street',ts,ts);
+    const {env,db}=await environment();await enableDirect(db);const ts=now();
+    seedProperty(env,{id:'percent',address:'100% Main Street',created_at:ts,updated_at:ts});seedProperty(env,{id:'underscore',address:'A_B Road',created_at:ts,updated_at:ts});seedProperty(env,{id:'slash',address:'12\\34 Lane',created_at:ts,updated_at:ts});seedProperty(env,{id:'other',address:'100A Main Street',created_at:ts,updated_at:ts});
     const search=async(value:string)=>(await (await app.fetch(accountRequest(`/api/estate-agents/properties?q=${encodeURIComponent(value)}`),env)).json() as any).properties.map((property:any)=>property.id);
     await expect(search('100%')).resolves.toEqual(['percent']);
     await expect(search('A_B')).resolves.toEqual(['underscore']);
@@ -818,7 +943,7 @@ describe('estate agency workspace',()=>{
 
   it('paginates campaign versions and keeps direct detail available for old campaigns',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Version history','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Version history',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     const campaign=db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES(?,'org-a','p1','b1',?,1,'ready','alice',?,'alice',?)"),file=db.raw.prepare("INSERT INTO estate_campaign_files VALUES(?,'org-a',?,'preview',?,'image/png',?,3,'digest',?)");
     for(let version=1;version<=23;version++){campaign.run(`c${version}`,version,ts+version,ts+version);file.run(`f${version}`,`c${version}`,`preview-${version}.png`,`key-${version}`,ts+version);}
@@ -832,7 +957,7 @@ describe('estate agency workspace',()=>{
 
   it('bounds automatic assistant sources before accepting the question and reports omissions',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),mib=1024*1024,enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Assistant budget','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Assistant budget',created_at:ts,updated_at:ts});
     const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','p1','particulars',?,'application/pdf',?,?, 'digest','alice',?)");
     insert.run('newest','newest.pdf','newest-key',12*mib,ts+2);insert.run('middle','middle.pdf','middle-key',12*mib,ts+1);insert.run('oldest','oldest.pdf','oldest-key',5*mib,ts);
     const response=await app.fetch(accountRequest('/api/estate-agents/properties/p1/assistant','POST',{message:'Summarise the available documents',idempotencyKey:'assistant-budgeted'}),env),body=await response.json() as any;
@@ -842,7 +967,7 @@ describe('estate agency workspace',()=>{
 
   it('rejects an explicitly oversized assistant selection before persisting the question',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),mib=1024*1024,a=crypto.randomUUID(),b=crypto.randomUUID();
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Assistant budget','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Assistant budget',created_at:ts,updated_at:ts});
     const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','p1','particulars',?,'application/pdf',?,?, 'digest','alice',?)");insert.run(a,'a.pdf','a-key',11*mib,ts);insert.run(b,'b.pdf','b-key',11*mib,ts);
     const response=await app.fetch(accountRequest('/api/estate-agents/properties/p1/assistant','POST',{message:'Read both',assetIds:[a,b],idempotencyKey:'assistant-too-large'}),env);
     expect(response.status).toBe(413);expect(db.raw.prepare('SELECT COUNT(*) count FROM estate_property_messages').get()).toEqual({count:0});expect(db.raw.prepare('SELECT COUNT(*) count FROM estate_jobs').get()).toEqual({count:0});
@@ -850,7 +975,7 @@ describe('estate agency workspace',()=>{
 
   it('allocates distinct campaign and brand versions inside concurrent transactions',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),source=crypto.randomUUID(),enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Concurrent versions','confirmed','alice',?,'alice',?)").run(ts,ts);
+    seedProperty(env,{id:'p1',address:'Concurrent versions',facts_status:'confirmed',created_at:ts,updated_at:ts});
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('active','org-a',1,'active','alice',?)").run(ts);
     const campaigns=await Promise.all(['campaign-version-a','campaign-version-b'].map(idempotencyKey=>Promise.resolve(app.fetch(accountRequest('/api/estate-agents/properties/p1/campaigns','POST',{revision:1,idempotencyKey}),env))));
     expect(campaigns.map(response=>response.status)).toEqual([202,202]);expect(db.raw.prepare("SELECT version FROM estate_campaigns WHERE property_id='p1' ORDER BY version").all()).toEqual([{version:1},{version:2}]);
@@ -862,7 +987,7 @@ describe('estate agency workspace',()=>{
 
   it('rejects invalid campaign photograph layout before queuing a render',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),photo=crypto.randomUUID(),unknown=crypto.randomUUID(),enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
-    db.raw.prepare("INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,created_by,created_at,updated_by,updated_at) VALUES('p1','org-a','sale','Photo validation','confirmed','alice',?,'alice',?)").run(ts,ts);db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','p1','photo','photo.jpg','image/jpeg','photo-key',3,'digest','alice',?)").run(photo,ts);db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,asset_ids,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'draft',?,'alice',?,'alice',?)").run(JSON.stringify([photo]),ts,ts);
+    seedProperty(env,{id:'p1',address:'Photo validation',facts_status:'confirmed',created_at:ts,updated_at:ts});db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','p1','photo','photo.jpg','image/jpeg','photo-key',3,'digest','alice',?)").run(photo,ts);db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,asset_ids,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'draft',?,'alice',?,'alice',?)").run(JSON.stringify([photo]),ts,ts);
     const path='/api/estate-agents/campaigns/c1',base={revision:1,assetIds:[photo]};
     expect((await app.fetch(accountRequest(path,'PATCH',{...base,photoOrder:[photo,photo],idempotencyKey:'duplicate-photo-order'}),env)).status).toBe(400);
     expect((await app.fetch(accountRequest(path,'PATCH',{...base,crops:{[photo]:{x:.8,width:.5}},idempotencyKey:'invalid-photo-crop'}),env)).status).toBe(400);

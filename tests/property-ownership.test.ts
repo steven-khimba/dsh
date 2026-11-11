@@ -33,6 +33,19 @@ describe('property persistence ownership guard', () => {
     await expect(auditPropertyOwnership(root, policy)).resolves.toEqual([]);
   });
 
+  it('rejects any runtime dependency on the retired master, including reads', () => {
+    expect(auditOwnershipInventory({ ...inventory, retiredReferences: ['apps/gateway/src/regression.ts'] }, policy))
+      .toContain('Retired property master estate_properties referenced by runtime source apps/gateway/src/regression.ts.');
+  });
+
+  it('rejects recreating the retired master even if it is classified as ordinary storage', () => {
+    const source = 'db/reintroduce.sql';
+    const tables = extractTables('CREATE TABLE estate_properties (id TEXT);', source);
+    expect(auditOwnershipInventory({ ...inventory, tables: [...inventory.tables, ...tables] },
+      policyWithTable('estate_properties', 'service', source)))
+      .toContain('Retired property master estate_properties must not be recreated.');
+  });
+
   it('rejects every new unclassified production table, even without a property-like name', () => {
     const tables = extractTables('CREATE TABLE feature_flags (id TEXT PRIMARY KEY);', 'db/new-feature.sql');
     const errors = auditOwnershipInventory({ ...inventory, tables: [...inventory.tables, ...tables] }, policy);

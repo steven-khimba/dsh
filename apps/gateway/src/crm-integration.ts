@@ -207,6 +207,7 @@ crmAccountRoutes.post('/operations/:operation', async c => {
   const current = actor(c.get('principal'), true);
   const name = c.req.param('operation');
   if (!/^[A-Za-z][A-Za-z0-9._]{1,127}$/u.test(name)) return c.notFound();
+  if (name.startsWith('property.marketing.')) return accountResponse(json({ error: 'Use the property workflow for this operation.' }, 403), current.agencyId);
   if (name === 'brochure.create') return accountResponse(json({ error: 'Open the property in Properties to create its brochure.' }, 403), current.agencyId);
   // The CRM checks current membership and release scope against its primary directory.
   const human = ['property.catalogue.edit', 'property.catalogue.assist', 'property.catalogue.photos.save'].includes(name) || dshHumanConfirmationOperations.has(name);
