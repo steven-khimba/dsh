@@ -10,7 +10,6 @@ const source = readFileSync(new URL('../apps/gateway/public/app.js', import.meta
 
 async function accountPage(path = '/account', overrides: Record<string, unknown> = {}, failLaunch = false, failures: {
   workspace?: number;
-  compactNav?: boolean;
   upload?: () => Promise<Response>;
 } = {}) {
   const me = {
@@ -55,7 +54,7 @@ async function accountPage(path = '/account', overrides: Record<string, unknown>
   });
   await runInNewContext(`(async () => { ${source}\n })()`, {
     URL, Headers, location, fetch,
-    window: { matchMedia: () => ({ matches: failures.compactNav === true, addEventListener: vi.fn() }) },
+    window: {},
     history: { replaceState: (_state: unknown, _title: string, url: string) => { location.href = new URL(url, location.href).href; } },
     document: { querySelector: element, querySelectorAll: () => [], documentElement: element('html'), addEventListener: vi.fn(), visibilityState: 'visible' },
     addEventListener: (event: string, callback: () => void) => listeners.set(event, callback),
@@ -150,15 +149,17 @@ describe('default account entry', () => {
     expect(input.value).toBe('');
   });
 
-  it('keeps the guided navigation visible on phones and marks the current page', async () => {
+  it('renders each guided navigation destination once and marks the current page', async () => {
     const page = await accountPage('/account#today', {
-      agencyExperience: true, estateAgents: { enabled: true },
-    }, false, { compactNav: true });
-    expect(page.element('#agency-nav-toggle').hidden).toBe(true);
+      agencyExperience: true, estateAgents: { enabled: true }, crmPeopleEnabled: true,
+    });
     const nav = page.element('#primary-nav');
     expect(nav.hidden).toBe(false);
+    expect(Array.from(nav.innerHTML.matchAll(/href="#([^"]+)"/g), (match: RegExpMatchArray) => match[1]))
+      .toEqual(['today', 'properties', 'people', 'email', 'scheduled', 'settings']);
     expect(nav.innerHTML).toContain('href="#today" aria-current="page"');
-    expect(nav.innerHTML).toContain('<span class="nav-label">Properties</span>');
+    expect(nav.innerHTML).not.toContain('<details');
+    expect(page.element('#account').innerHTML).toContain('<a href="#settings">Account settings</a>');
   });
 
   it('opens Today without loading or launching the private workspace for a pilot agency', async () => {

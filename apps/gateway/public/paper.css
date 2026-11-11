@@ -20,14 +20,13 @@ body { color: var(--ink); font-family: var(--paper-font); }
 :root dialog { max-height: calc(100dvh - 48px); }
 .account-menu { position: relative; }
 .account-menu summary { display: grid; place-items: center; width: 44px; height: 44px; cursor: pointer; color: var(--muted); list-style: none; border-radius: 50%; }
-.account-menu summary::-webkit-details-marker, .mobile-more summary::-webkit-details-marker { display: none; }
+.account-menu summary::-webkit-details-marker { display: none; }
 .account-menu summary svg { width: 28px; height: 28px; }
 .account-menu summary:hover { background: var(--control-hover); }
 .account-popover { position: absolute; right: 0; top: 48px; z-index: 90; display: grid; min-width: 240px; max-width: calc(100vw - 40px); padding: 16px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px #00000014; }
 .account-popover strong { font-size: 15px; overflow-wrap: anywhere; }
 #account .account-popover .email { display: block; margin: 4px 0 12px; max-width: 250px; }
 .account-popover a, :root .account-popover button { display: flex; justify-content: flex-start; align-items: center; min-height: 44px; padding: 8px 0; color: var(--accent); background: transparent; border: 0; font-size: 15px; text-decoration: none; }
-.mobile-more { display: none; }
 :root[data-paper-nav] body { display: grid; grid-template-columns: 208px minmax(0, 1fr); grid-template-rows: 76px 1fr auto; grid-template-areas: 'header header' 'nav content' 'nav footer'; min-height: 100dvh; }
 :root[data-paper-nav] .masthead { grid-area: header; width: 100%; max-width: none; padding-inline: 32px; }
 :root[data-paper-nav] main { grid-area: content; width: 100%; min-width: 0; max-width: 1280px; margin: 0 auto; }
@@ -51,15 +50,10 @@ body { color: var(--ink); font-family: var(--paper-font); }
   :root main { padding-top: 24px; min-height: calc(100svh - 180px); }
   :root[data-paper-nav] .primary-nav { position: fixed; z-index: 60; top: auto; right: 0; bottom: 0; left: 0; display: flex; flex-direction: row; align-items: stretch; justify-content: space-around; gap: 0; width: 100%; max-width: none; height: auto; padding: 6px max(6px, env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(6px, env(safe-area-inset-left, 0px)); border: 0; border-top: 1px solid var(--line); overflow: visible; background: var(--canvas); }
   :root[data-paper-nav] .primary-nav[hidden] { display: none; }
-  :root[data-paper-nav] .primary-nav > a, :root[data-paper-nav] .mobile-more > summary { display: flex; align-items: center; justify-content: center; flex-direction: column; flex: 1 1 0; gap: 4px; min-height: 58px; padding: 6px 2px; border-radius: 0; font-size: 11px; font-weight: 400; line-height: 1.2; text-decoration: none; color: var(--muted); }
-  :root[data-paper-nav] .primary-nav > a[aria-current=page], :root[data-paper-nav] .mobile-more > summary.is-current { background: transparent; color: var(--accent); }
-  :root[data-paper-nav] .primary-nav > a.nav-extra { display: none; }
-  :root[data-paper-nav] .primary-nav .nav-label { position: static; width: auto; height: auto; clip-path: none; overflow: visible; white-space: normal; }
+  :root[data-paper-nav] .primary-nav > a { justify-content: flex-start; flex-direction: column; flex: 1 1 0; gap: 4px; min-width: 0; min-height: 58px; padding: 8px 2px 4px; border-radius: 0; font-size: 11px; font-weight: 400; line-height: 1.2; text-align: center; }
+  :root[data-paper-nav] .primary-nav > a[aria-current=page] { background: transparent; }
+  :root[data-paper-nav] .primary-nav > a[href="#settings"] { display: none; }
   .primary-nav svg { width: 23px; height: 23px; flex-basis: 23px; }
-  .mobile-more { display: block; flex: 1 1 0; }
-  .mobile-more summary { list-style: none; cursor: pointer; }
-  .nav-overflow { position: absolute; right: 12px; bottom: calc(100% + 8px); width: min(280px, calc(100vw - 24px)); padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); box-shadow: 0 8px 32px #00000014; max-height: 65dvh; overflow: auto; }
-  :root[data-paper-nav] .nav-overflow a { display: flex; flex-direction: row; justify-content: flex-start; min-height: 48px; padding: 12px; font-size: 15px; }
   :root #notice { bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
   :root[data-office-panel] #notice { bottom: 20px; }
   :root[data-office-panel] .masthead { height: 48px; padding-inline: 24px; }

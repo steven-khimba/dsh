@@ -13,8 +13,6 @@ document.querySelector('.skip-link')?.addEventListener('click', event => {
 });
 const account = document.querySelector('#account');
 const primaryNav = document.querySelector('#primary-nav');
-const navToggle = document.querySelector('#agency-nav-toggle');
-const compactNav = window.matchMedia('(max-width: 700px)');
 const notice = document.querySelector('#notice');
 const dialog = document.querySelector('#dialog');
 const officeLogoDialog = document.querySelector('#office-logo-dialog');
@@ -189,22 +187,9 @@ const navIcons = {
   scheduled: 'M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4m8-4v4 M4 9h16 M8 13h3m-3 3.5h7',
   settings: 'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z',
 };
-function syncNavToggle() {
-  const visible = !inOfficePanel && me?.authenticated && me.organisationId;
-  navToggle.hidden = true;
-  primaryNav.hidden = !visible;
-  if (visible) document.documentElement.dataset.paperNav = '';
-  else delete document.documentElement.dataset.paperNav;
-}
-navToggle.addEventListener('click', () => {
-  navToggle.setAttribute('aria-expanded', String(navToggle.getAttribute('aria-expanded') !== 'true'));
-  syncNavToggle();
-});
-compactNav.addEventListener('change', syncNavToggle);
 document.addEventListener('click', event => {
-  for (const menu of document.querySelectorAll('.account-menu[open], .mobile-more[open]')) {
-    if (!menu.contains(event.target)) menu.removeAttribute('open');
-  }
+  const menu = document.querySelector('.account-menu[open]');
+  if (menu && !menu.contains(event.target)) menu.removeAttribute('open');
 });
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
@@ -215,30 +200,16 @@ primaryNav.addEventListener('click', event => {
   const link = event.target.closest('a');
   if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   if (link.hash !== location.hash) focusNavigation = true;
-  primaryNav.querySelector('.mobile-more')?.removeAttribute('open');
-  if (!navToggle.hidden) {
-    navToggle.setAttribute('aria-expanded', 'false');
-    syncNavToggle();
-  }
-});
-primaryNav.addEventListener('keydown', event => {
-  const more = primaryNav.querySelector('.mobile-more[open]');
-  if (event.key === 'Escape' && more) {
-    more.removeAttribute('open');
-    more.querySelector('summary')?.focus();
-  }
-  if (event.key === 'Escape' && !navToggle.hidden && !primaryNav.hidden) {
-    navToggle.setAttribute('aria-expanded', 'false');
-    syncNavToggle();
-    navToggle.focus();
-  }
 });
 function renderNav(page) {
-  syncNavToggle();
-  if (inOfficePanel || !me?.authenticated || !me.organisationId) {
+  const visible = !inOfficePanel && !invitation && me?.authenticated && Boolean(me.organisationId);
+  primaryNav.hidden = !visible;
+  if (!visible) {
+    delete document.documentElement.dataset.paperNav;
     primaryNav.innerHTML = '';
     return;
   }
+  document.documentElement.dataset.paperNav = '';
   const sections = me.agencyExperience
     ? [['today', 'Today'], ['properties', 'Properties']]
     : me.crmScope ? [['properties', 'Properties']]
@@ -246,16 +217,13 @@ function renderNav(page) {
     : [['work', 'Work'], ['properties', 'Properties']];
   if (canAccessPeople()) sections.push(['people', 'People']);
   sections.push(['email', 'Email'], ['scheduled', 'Scheduled tasks'], ['settings', 'Settings']);
-  const primaryIds = new Set(me.agencyExperience ? ['today', 'properties', 'email'] : sections.slice(0, 3).map(([id]) => id));
-  const navLink = ([id, label], overflow = false) => {
+  primaryNav.innerHTML = sections.map(([id, label]) => {
     const current = page === id || (page === 'catalogue' && id === 'properties') || (page === 'agency-brand' && id === (me.agencyExperience ? 'settings' : 'properties'))
       || (page === 'legacy-properties' && id === 'properties');
     const icon = navIcons[id]
       ? `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${navIcons[id]}"/></svg>` : '';
-    return `<a href="#${id}" ${current ? 'aria-current="page"' : ''} title="${label}" class="${!overflow && !primaryIds.has(id) ? 'nav-extra' : 'nav-destination'}">${icon}<span class="nav-label">${label}</span></a>`;
-  };
-  const extra = sections.filter(([id]) => !primaryIds.has(id));
-  primaryNav.innerHTML = sections.map(section => navLink(section)).join('') + (extra.length ? `<details class="mobile-more"><summary aria-label="More navigation" ${extra.some(([id]) => id === page || (page === 'agency-brand' && id === 'settings') || (page === 'legacy-properties' && id === 'properties')) ? 'class="is-current"' : ''}><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg><span>More</span></summary><div class="nav-overflow">${extra.map(section => navLink(section, true)).join('')}</div></details>` : '');
+    return `<a href="#${id}"${current ? ' aria-current="page"' : ''}>${icon}<span class="nav-label">${label}</span></a>`;
+  }).join('');
 }
 function renderOfficeBranding() {
   const org = me?.authenticated && !invitation ? currentOrg() : null;
@@ -624,7 +592,7 @@ async function load(retryOrganisationChange = true) {
       me = nextMe;
       today.reset();
       email.reset();
-      syncNavToggle();
+      renderNav();
       renderOfficeBranding();
       renderedRoute = undefined;
       delete document.documentElement.dataset.estatePage;
