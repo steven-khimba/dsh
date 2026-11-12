@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from 'react';
 import type { EmailAccount, EmailFolder, EmailMailboxPage, EmailMessage, EmailMoveResult, EmailTrashPreview, EmailUid } from '../../adapters/email-client.js';
 import { ConfirmDialog } from '../../shared/Dialog.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
@@ -69,7 +69,7 @@ export function MailboxView(props: { readonly controller: EmailController; reado
     return () => { abort.abort(); };
   }, [account, folder, props.controller, selected]);
 
-  const search = (event: FormEvent) => { event.preventDefault(); invalidateSelection(); setLoading(true); setOffset(0); setQuery(queryInput.trim()); setUnreadOnly(false); };
+  const search = (event: SubmitEvent<HTMLFormElement>) => { event.preventDefault(); invalidateSelection(); setLoading(true); setOffset(0); setQuery(queryInput.trim()); setUnreadOnly(false); };
   const run = async (operation: () => Promise<void>) => {
     if (actionRef.current) return;
     actionRef.current = true; setActionBusy(true); setError('');

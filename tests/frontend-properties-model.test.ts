@@ -112,7 +112,7 @@ describe("frontend property model", () => {
         ...first,
         editor: { instruction: null },
       } as unknown as CatalogueProperty),
-    ).toEqual({ baseRevision: "7:0" });
+    ).toEqual({ baseRevision: "p:7", legacyBaseRevision: "7:0" });
     const longest = propertyEditorDraftScope({
       ...first,
       revision: Number.MAX_SAFE_INTEGER,

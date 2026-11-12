@@ -34,7 +34,28 @@ describe('frontend private draft IndexedDB integration', () => {
     try {
       const page = await browser.newPage();
       await page.goto(`http://127.0.0.1:${address.port}`);
+      await page.evaluate(() => new Promise<void>((resolvePromise, reject) => {
+        const open = indexedDB.open('dsh-office-private-drafts-v1', 1);
+        open.onupgradeneeded = () => { open.result.createObjectStore('obsolete'); };
+        open.onerror = () => { reject(open.error ?? new Error('IndexedDB setup failed.')); };
+        open.onsuccess = () => { open.result.close(); resolvePromise(); };
+      }));
       await page.addScriptTag({ content: source });
+      const incompatible = await page.evaluate(async () => {
+        const drafts = (window as unknown as DraftWindow).PrivateDrafts;
+        try {
+          await drafts.purgeExpiredLocalDrafts();
+          return 'opened';
+        } catch (error) {
+          return error instanceof Error ? error.message : 'unknown';
+        }
+      });
+      expect(incompatible).toBe("Private draft storage is incompatible. Clear this site's stored data and try again.");
+      await page.evaluate(() => new Promise<void>((resolvePromise, reject) => {
+        const deletion = indexedDB.deleteDatabase('dsh-office-private-drafts-v1');
+        deletion.onerror = () => { reject(deletion.error ?? new Error('IndexedDB cleanup failed.')); };
+        deletion.onsuccess = () => { resolvePromise(); };
+      }));
       await page.evaluate(async () => {
         const drafts = (window as unknown as DraftWindow).PrivateDrafts;
         sessionStorage.setItem('dsh-office-private-drafts-v1', 'replica-old');

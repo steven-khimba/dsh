@@ -8,6 +8,12 @@ import { patchPresentedResults } from '../runtime/patch-presented-results.mjs';
 import { transformScheduleViewClient } from '../runtime/patch-schedule-view.mjs';
 import { buildFrontend } from './build-frontend.mjs';
 
+export function assertSuccessfulCompile(result, target) {
+  if (result.error) throw new Error(`${target} compiler failed to start.`, { cause: result.error });
+  if (result.signal) throw new Error(`${target} compiler was terminated by ${result.signal}.`);
+  if (result.status !== 0) throw new Error(`${target} compiler exited with status ${String(result.status ?? 'unknown')}.`);
+}
+
 /**
  * Single producer for every workspace package's dist/ output. The dist/
  * directories are git-ignored build artefacts: the gateway and the tests
@@ -20,8 +26,9 @@ export async function buildPackages() {
   await patchPresentedResults();
   await buildFrontend();
   const node = resolve('node_modules/node/bin/node');
-  const compile = spawnSync(node, ['node_modules/typescript/bin/tsc', '-p', 'packages/hosted-office/tsconfig.json'], { stdio: 'inherit', env: { ...process.env, PATH: `${resolve('node_modules/node/bin')}:${process.env.PATH}` } });
-  if (compile.status) process.exit(compile.status);
+  const tsc = resolve('node_modules/@typescript/native/bin/tsc');
+  const compile = spawnSync(node, [tsc, '-p', 'packages/hosted-office/tsconfig.json'], { stdio: 'inherit', env: { ...process.env, PATH: `${resolve('node_modules/node/bin')}:${process.env.PATH}` } });
+  assertSuccessfulCompile(compile, 'Hosted office');
   await build({
     entryPoints: ['packages/hosted-office/src/client/index.ts'],
     outfile: 'packages/hosted-office/dist/client/index.js',
@@ -30,11 +37,11 @@ export async function buildPackages() {
     format: 'iife',
     target: 'es2023',
   });
-  const estateCompile = spawnSync(node, ['node_modules/typescript/bin/tsc', '-p', 'packages/estate-agents/tsconfig.json'], { stdio: 'inherit' });
-  if (estateCompile.status) process.exit(estateCompile.status);
+  const estateCompile = spawnSync(node, [tsc, '-p', 'packages/estate-agents/tsconfig.json'], { stdio: 'inherit' });
+  assertSuccessfulCompile(estateCompile, 'Estate agents');
   await build({ entryPoints: ['packages/estate-agents/src/client.ts'], outfile: 'packages/estate-agents/dist/client.js', bundle: true, platform: 'browser', format: 'iife', target: 'es2023' });
-  const crmCompile = spawnSync(node, ['node_modules/typescript/bin/tsc', '-p', 'packages/crm-tools/tsconfig.json'], { stdio: 'inherit' });
-  if (crmCompile.status !== 0) process.exit(crmCompile.status ?? 1);
+  const crmCompile = spawnSync(node, [tsc, '-p', 'packages/crm-tools/tsconfig.json'], { stdio: 'inherit' });
+  assertSuccessfulCompile(crmCompile, 'CRM tools');
   const clientEntry = 'packages/hosted-office/dist/client/index.js';
   const nativeSchedule = transformScheduleViewClient(await readFile('node_modules/@deepseek-ai/dsh-client-ui-schedule/lib/client.js', 'utf8'));
   const nativeDeliverables = await readFile('node_modules/@deepseek-ai/dsh-client-ui-deliverables/lib/client.js', 'utf8');

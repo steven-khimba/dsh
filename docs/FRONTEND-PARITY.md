@@ -32,20 +32,15 @@ Canonical account destinations remain `#today`, `#properties`, `#people`,
 - `#properties/new` where creation is authorised;
 - `#people/:organisation/:record`.
 
-Keep these compatibility behaviours:
+This release is a clean install. Retired URL aliases, historical property tab
+names and hidden saved-layout panel identities are not registered. Current
+destinations use only the canonical routes above. The retained native schedule
+and Email surfaces keep their current `schedules` and `dsh-email.workbench`
+identities; those are active controllers, not compatibility aliases.
 
-- `#connections` resolves to Settings.
-- Agency `#chats` and `#work` resolve to Today; other `#chats` resolves to Work.
-- CRM `#catalogue` and `#legacy-properties` resolve to the single Properties
-  section.
-- Earlier property tab names `details`, `assets`, `campaign` and `history`, and
-  saved catalogue record links, continue to reach the corresponding record.
-- Saved workspace panel identities remain stable, including `schedules` and
-  `dsh-email.workbench`.
-
-Files and Chats are not restored as agency top-level navigation. Existing file
-downloads, attachments, deliverables and saved compatibility destinations remain
-available through their current contexts.
+Files and Chats are not agency top-level navigation. Current file downloads,
+attachments, deliverables and conversation history remain available through
+their owned contexts.
 
 ## Explicit exclusions
 

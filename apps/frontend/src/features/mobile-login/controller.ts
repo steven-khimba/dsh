@@ -1,7 +1,7 @@
 import { MobileLoginRequestError, type MobileLoginClient } from '../../adapters/mobile-login-client.js';
 
 export interface MobileLoginElement {
-  hidden: boolean;
+  hidden: boolean | string;
   disabled?: boolean;
   textContent: string | null;
   setAttribute(name: string, value: string): void;

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type SubmitEvent } from "react";
 import type {
   CatalogueProperty,
   PropertyClient,
@@ -52,7 +52,7 @@ export function InstructionComposer({
         setFeedback(errorMessage(error));
       });
   }, [client, open, property.id]);
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
     const serviceType = formText(values, "serviceType");

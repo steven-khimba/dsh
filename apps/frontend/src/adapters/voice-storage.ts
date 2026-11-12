@@ -88,6 +88,28 @@ function asError(error: unknown, message: string): Error {
   return error instanceof Error ? error : new Error(message, { cause: error });
 }
 
+const incompatibleDatabase = 'Local recording recovery is incompatible. Clear this site\'s stored data and try again.';
+
+function hasKeyPath(value: string | string[] | null, expected: readonly string[]): boolean {
+  return Array.isArray(value) && value.length === expected.length
+    && value.every((part, index) => part === expected[index]);
+}
+
+function hasCurrentSchema(database: IDBDatabase): boolean {
+  if (database.objectStoreNames.length !== 2
+    || !database.objectStoreNames.contains(draftStore)
+    || !database.objectStoreNames.contains(chunkStore)) return false;
+  const tx = database.transaction([draftStore, chunkStore], 'readonly');
+  const drafts = tx.objectStore(draftStore);
+  const chunks = tx.objectStore(chunkStore);
+  return !drafts.autoIncrement && hasKeyPath(drafts.keyPath, ['scope', 'id'])
+    && drafts.indexNames.length === 1 && drafts.indexNames.contains('scope')
+    && drafts.index('scope').keyPath === 'scope' && !drafts.index('scope').unique
+    && !chunks.autoIncrement && hasKeyPath(chunks.keyPath, ['scope', 'id', 'index'])
+    && chunks.indexNames.length === 1 && chunks.indexNames.contains('draft')
+    && hasKeyPath(chunks.index('draft').keyPath, ['scope', 'id']) && !chunks.index('draft').unique;
+}
+
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolvePromise, reject) => {
     const candidate: unknown = Reflect.get(globalThis, 'indexedDB');
@@ -98,12 +120,32 @@ function openDatabase(): Promise<IDBDatabase> {
     }
     const factory = candidate as IDBFactory;
     const request = factory.open(databaseName, 1);
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = (event) => {
+      if (event.oldVersion !== 0) {
+        request.transaction?.abort();
+        reject(new Error(incompatibleDatabase));
+        return;
+      }
       request.result.createObjectStore(draftStore, { keyPath: ['scope', 'id'] }).createIndex('scope', 'scope');
       request.result.createObjectStore(chunkStore, { keyPath: ['scope', 'id', 'index'] }).createIndex('draft', ['scope', 'id']);
     };
-    request.onsuccess = () => { resolvePromise(request.result); };
-    request.onerror = () => { reject(request.error ?? new Error('The recording recovery database could not be opened.')); };
+    request.onsuccess = () => {
+      try {
+        if (!hasCurrentSchema(request.result)) {
+          request.result.close();
+          reject(new Error(incompatibleDatabase));
+          return;
+        }
+        resolvePromise(request.result);
+      } catch (error) {
+        request.result.close();
+        reject(asError(error, incompatibleDatabase));
+      }
+    };
+    request.onerror = () => {
+      reject(request.error?.name === 'VersionError' ? new Error(incompatibleDatabase)
+        : request.error ?? new Error('The recording recovery database could not be opened.'));
+    };
     request.onblocked = () => { reject(new Error('Close other workspace tabs to recover the recording.')); };
   });
 }

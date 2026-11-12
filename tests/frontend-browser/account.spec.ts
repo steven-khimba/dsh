@@ -232,23 +232,96 @@ test('Work refreshes once when visible and suspends refresh during a mutation', 
   await expect.poll(() => workspaceReads).toBe(duringMutation + 1);
 });
 
-test('Work suspends visible refresh while a destructive confirmation is open', async ({ page }) => {
-  let workspaceReads = 0;
-  await page.route('**/api/me', route => route.fulfill({ json: profile({ agencyExperience: false, modelConfigured: true }) }));
-  await page.route('**/api/workspace', async route => {
-    workspaceReads += 1;
-    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: {
-      runtime: 'stopped', run: null, conversations: [], artifacts: [{ id: 'file-1', filename: 'report.pdf', bytes: 2000, kind: 'generated', created_at: 1_800_000_000 }],
-    } });
+test('All files keeps complete work, source upload and confirmed deletion reachable from legacy links', async ({ page }) => {
+  let files = [
+    ...Array.from({ length: 5 }, (_, index) => ({ id: `deliverable-${String(index + 1)}`, filename: `Deliverable ${String(index + 1)}.pdf`, bytes: 2048, kind: 'generated', version: index + 1, created_at: 1_794_484_800 + index })),
+    { id: 'source-1', filename: 'source-data.json', bytes: 512, kind: 'source', version: 6, created_at: 1_794_484_900 },
+    { id: 'attachment-1', filename: '__attachments__/private-chat.txt', bytes: 128, kind: 'attachment', version: 8, created_at: 1_794_484_950 },
+  ];
+  const deleted: string[] = [];
+  await page.route('**/api/me', route => route.fulfill({ json: profile({ agencyExperience: true, modelConfigured: true, crmScope: 'full' }) }));
+  await page.route('**/api/workspace', route => route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: {
+    runtime: 'stopped', run: null, conversations: [], artifacts: files,
+  } }));
+  await page.route('**/api/workspace/upload', async route => {
+    const body = route.request().postDataBuffer() ?? Buffer.alloc(0);
+    const filename = decodeURIComponent(route.request().headers()['x-filename'] ?? '');
+    files = [...files, { id: 'uploaded-source', filename, bytes: body.byteLength, kind: 'source', version: 7, created_at: 1_794_485_000 }];
+    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: files.at(-1) });
   });
+  await page.route('**/api/files/*', async route => {
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
+    expect(route.request().headers()['x-file-version']).toBe('6');
+    deleted.push(id); files = files.filter(file => file.id !== id);
+    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { ok: true } });
+  });
+
   await page.goto('/account-proof#files');
-  await expect(page.getByText('report.pdf', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Delete' }).click();
-  await expect(page.getByRole('alertdialog', { name: 'Delete report.pdf?' })).toBeVisible();
-  const baseline = workspaceReads;
-  await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
-  await page.waitForTimeout(100);
-  expect(workspaceReads).toBe(baseline);
-  await page.getByRole('button', { name: 'Cancel' }).click();
-  await expect.poll(() => workspaceReads).toBe(baseline + 1);
+  await expect(page).toHaveURL(/#\/work\/files$/u);
+  await expect(page.getByRole('heading', { name: 'All files' })).toBeVisible();
+  await expect(page.getByText('Deliverable 5.pdf', { exact: true })).toBeVisible();
+  await expect(page.getByText('source-data.json', { exact: true })).toBeVisible();
+  await expect(page.getByText('__attachments__/private-chat.txt', { exact: true })).toHaveCount(0);
+
+  const upload = page.locator('input[type="file"]');
+  await upload.focus();
+  expect(await page.locator('label.button').evaluate(element => getComputedStyle(element).outlineStyle)).toBe('solid');
+  await upload.setInputFiles({ name: 'supporting notes.txt', mimeType: 'text/plain', buffer: Buffer.from('supporting material') });
+  await expect(page.getByText('supporting notes.txt', { exact: true })).toBeVisible();
+
+  const sourceRow = page.getByRole('listitem').filter({ hasText: 'source-data.json' });
+  await sourceRow.getByRole('button', { name: 'Delete' }).click();
+  const confirmation = page.getByRole('alertdialog', { name: 'Delete source-data.json?' });
+  await expect(confirmation).toBeVisible();
+  expect(deleted).toEqual([]);
+  await confirmation.getByRole('button', { name: 'Delete file' }).click();
+  await expect(page.getByText('source-data.json', { exact: true })).toHaveCount(0);
+  expect(deleted).toEqual(['source-1']);
+
+  await page.evaluate(() => { location.hash = '#properties/proof-org/property-1/details'; });
+  await expect(page).toHaveURL(/#\/properties\/proof-org\/property-1\/overview$/u);
+  await page.evaluate(() => { location.hash = '#connections'; });
+  await expect(page).toHaveURL(/#\/settings$/u);
+  await page.evaluate(() => { location.hash = '#chats'; });
+  await expect(page).toHaveURL(/#\/today$/u);
+});
+
+test('standalone Email waits for an explicit launch so Back does not reopen it', async ({ page }) => {
+  let launches = 0;
+  await page.route('**/api/me', route => route.fulfill({ json: profile({ modelConfigured: true }) }));
+  await page.route('**/api/workspace/launch', async route => {
+    launches += 1;
+    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { url: '/workspace-proof' } });
+  });
+  await page.goto('/account-proof#email');
+  await expect(page.getByRole('button', { name: 'Open email' })).toBeVisible();
+  expect(launches).toBe(0);
+
+  await page.getByRole('button', { name: 'Open email' }).click();
+  await expect(page).toHaveURL(/\/workspace-proof$/u);
+  expect(launches).toBe(1);
+  await page.goBack();
+  await expect(page.getByRole('button', { name: 'Open email' })).toBeVisible();
+  expect(launches).toBe(1);
+});
+
+test('embedded Email still hands off automatically through the account bridge', async ({ page }) => {
+  let launches = 0;
+  await page.route('**/api/me', route => route.fulfill({ json: profile({ modelConfigured: true }) }));
+  await page.route('**/api/workspace/launch', route => {
+    launches += 1;
+    return route.fulfill({ json: { url: '/workspace-proof' } });
+  });
+  await page.goto('/');
+  await page.evaluate(() => {
+    const state = window as unknown as { emailMessages: unknown[] };
+    state.emailMessages = [];
+    addEventListener('message', event => { state.emailMessages.push(event.data); });
+    const frame = document.createElement('iframe');
+    frame.src = '/office-panel#email';
+    document.body.append(frame);
+  });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { emailMessages: Array<{ type?: string; value?: string }> }).emailMessages
+    .some(message => message.type === 'dsh-office:section' && message.value === 'email'))).toBe(true);
+  expect(launches).toBe(0);
 });

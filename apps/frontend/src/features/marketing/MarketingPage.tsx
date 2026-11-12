@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type SubmitEvent } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
 import type { OfficeClient } from '../../adapters/office-client.js';
 import { createDraftController, type DraftIdentity, type DraftStatus, type RemoteDraft } from '../../adapters/private-drafts.js';
@@ -35,7 +35,7 @@ function FactEditor({ detail, busy, onConfirm }: { readonly detail: PropertyMark
   const [failure, setFailure] = useState<string>();
   const conflicts = new Set(detail.property.factConflicts.map(item => item.field).filter((field): field is string => Boolean(field)));
   const setValue = (key: string, value: unknown) => { setValues(current => ({ ...current, [key]: value })); setReviewed(current => { const next = new Set(current); next.delete(key); return next; }); };
-  const submit = async (event: FormEvent) => { event.preventDefault(); setFailure(undefined); try { await onConfirm(confirmedFacts(rows, values, reviewed)); } catch (error) { setFailure(message(error)); } };
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => { event.preventDefault(); setFailure(undefined); try { await onConfirm(confirmedFacts(rows, values, reviewed)); } catch (error) { setFailure(message(error)); } };
   const fact = (row: FactRow) => <div className={`mk-fact${conflicts.has(row.key) || row.conflict ? ' mk-fact--conflict' : ''}`} key={row.key}>
     <label className="mk-check"><input type="checkbox" checked={reviewed.has(row.key)} disabled={!factValuePresent(values[row.key]) || busy} onChange={event => { setReviewed(current => { const next = new Set(current); if (event.target.checked) next.add(row.key); else next.delete(row.key); return next; }); }}/><span>Reviewed</span></label>
     <label className="mk-field"><span>{row.label}{row.required ? ' · Required' : ''}</span>{row.inputType === 'boolean' ? <select value={booleanFactInputValue(values[row.key])} disabled={busy} onChange={event => { setValue(row.key, event.target.value === '' ? '' : event.target.value === 'true'); }}><option value="">Not specified</option><option value="true">Yes</option><option value="false">No</option></select> : <input type={row.inputType} value={displayValue(values[row.key])} disabled={busy} onChange={event => { setValue(row.key, event.target.value); }}/>}</label>
@@ -156,7 +156,7 @@ function CampaignDownloads({ campaign }: { readonly campaign: EstateCampaign }) 
 }
 
 export function MarketingPage(props: FeatureProps) {
-  const propertyId = marketingPropertyId(props.hash), requestedTab = marketingPropertyTab(props.hash), client = useMemo(() => createMarketingClient(props.client), [props.client]), [detail, setDetail] = useState<PropertyMarketingDetail>(), [activeBrandId, setActiveBrandId] = useState<string | null>(), [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>(), [tabState, setTabState] = useState<{ readonly hash: string; readonly tab: MarketingTab }>(() => ({ hash: props.hash, tab: requestedTab })), generation = useRef(0), loadAbort = useRef<AbortController>();
+  const propertyId = marketingPropertyId(props.hash), requestedTab = marketingPropertyTab(props.hash), client = useMemo(() => createMarketingClient(props.client), [props.client]), [detail, setDetail] = useState<PropertyMarketingDetail>(), [activeBrandId, setActiveBrandId] = useState<string | null>(), [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>(), [tabState, setTabState] = useState<{ readonly hash: string; readonly tab: MarketingTab }>(() => ({ hash: props.hash, tab: requestedTab })), generation = useRef(0), loadAbort = useRef<AbortController | undefined>(undefined);
   if (tabState.hash !== props.hash) setTabState({ hash: props.hash, tab: requestedTab });
   const tab = tabState.hash === props.hash ? tabState.tab : requestedTab;
   const invalidateLoad = () => { generation.current += 1; loadAbort.current?.abort(); loadAbort.current = undefined; };

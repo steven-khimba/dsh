@@ -1,4 +1,4 @@
-FROM node:24.13.0-bookworm-slim
+FROM node:24.22.3-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv ffmpeg ca-certificates fonts-liberation fonts-dejavu-core libnss3 libxinerama1 libxrandr2 libxrender1 libsm6 libice6 libdbus-1-3 libx11-6 libxcb1 libcups2 libfontconfig1 libfreetype6 libharfbuzz-subset0 libpango-1.0-0 libpangoft2-1.0-0 git && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/office
 COPY package.json package-lock.json ./

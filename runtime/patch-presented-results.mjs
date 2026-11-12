@@ -20,27 +20,44 @@ export async function patchPresentedResults(
 \t\t\t\t\t\t\t\topenFile(file.path);
 \t\t\t\t\t\t\t},
 \t\t\t\t\t\t\tcontextMenuProps: file.exact === true ? void 0 : getTriggerProps({`;
+  const compactPreviewBefore = 'onPreview:()=>{openFile(file.path)},contextMenuProps:getTriggerProps({';
+  const compactPreviewAfter = `onPreview:()=>{if(file.exact===true){window.open(\`/property-results/event/\${encodeURIComponent(sessionId)}/\${file.seq}/\${file.index}/preview\`,\`_blank\`,\`noopener,noreferrer\`);return}openFile(file.path)},contextMenuProps:file.exact===true?void 0:getTriggerProps({`;
   if (client.includes(previewBefore)) client = client.replace(previewBefore, previewAfter);
-  else if (!client.includes(previewAfter)) throw new Error('Deliverables client changed. Review the immutable presentation preview patch.');
+  else if (client.includes(compactPreviewBefore)) client = client.replace(compactPreviewBefore, compactPreviewAfter);
+  else if (!client.includes(previewAfter) && !client.includes(compactPreviewAfter)) throw new Error('Deliverables client changed. Review the immutable presentation preview patch.');
 
   const availableBefore = 'available: host !== null && host !== "error" && host.available,';
   const availableAfter = 'available: file.exact !== true && host !== null && host !== "error" && host.available,';
+  const compactAvailableBefore = 'available:host!==null&&host!==`error`&&host.available,';
+  const compactAvailableAfter = 'available:file.exact!==true&&host!==null&&host!==`error`&&host.available,';
   if (client.includes(availableBefore)) client = client.replace(availableBefore, availableAfter);
-  else if (!client.includes(availableAfter)) throw new Error('Deliverables client changed. Review the immutable native-action patch.');
+  else if (client.includes(compactAvailableBefore)) client = client.replace(compactAvailableBefore, compactAvailableAfter);
+  else if (!client.includes(availableAfter) && !client.includes(compactAvailableAfter)) throw new Error('Deliverables client changed. Review the immutable native-action patch.');
 
   const mentionBefore = '...presented.map((file) => file.path)';
   const mentionAfter = '...presented.filter((file) => file.exact !== true).map((file) => file.path)';
+  const compactMentionBefore = '...presented.map(file=>file.path)';
+  const compactMentionAfter = '...presented.filter(file=>file.exact!==true).map(file=>file.path)';
   if (client.includes(mentionBefore)) client = client.replace(mentionBefore, mentionAfter);
-  else if (!client.includes(mentionAfter)) throw new Error('Deliverables client changed. Review the mutable file-mention fence.');
+  else if (client.includes(compactMentionBefore)) client = client.replace(compactMentionBefore, compactMentionAfter);
+  else if (!client.includes(mentionAfter) && !client.includes(compactMentionAfter)) throw new Error('Deliverables client changed. Review the mutable file-mention fence.');
 
   const unavailableBefore = 'host !== null && host !== "error" && !host.available && (0, react_jsx_runtime.jsx)("span", {';
   const exactAvailabilityGuard = 'presented.some((file) => file.exact !== true)';
   const unavailableAfter = `${exactAvailabilityGuard} && ${unavailableBefore}`;
+  const compactUnavailableBefore = 'host!==null&&host!==`error`&&!host.available&&(0,react_jsx_runtime.jsx)(`span`,{';
+  const compactExactAvailabilityGuard = 'presented.some(file=>file.exact!==true)';
+  const compactUnavailableAfter = `${compactExactAvailabilityGuard}&&${compactUnavailableBefore}`;
   while (client.includes(`${exactAvailabilityGuard} && ${exactAvailabilityGuard} && `)) {
     client = client.replace(`${exactAvailabilityGuard} && ${exactAvailabilityGuard} && `, `${exactAvailabilityGuard} && `);
   }
+  while (client.includes(`${compactExactAvailabilityGuard}&&${compactExactAvailabilityGuard}&&`)) {
+    client = client.replace(`${compactExactAvailabilityGuard}&&${compactExactAvailabilityGuard}&&`, `${compactExactAvailabilityGuard}&&`);
+  }
   if (client.includes(unavailableAfter)) { /* already patched */ }
   else if (client.includes(unavailableBefore)) client = client.replace(unavailableBefore, unavailableAfter);
+  else if (client.includes(compactUnavailableAfter)) { /* already patched */ }
+  else if (client.includes(compactUnavailableBefore)) client = client.replace(compactUnavailableBefore, compactUnavailableAfter);
   else throw new Error('Deliverables client changed. Review the exact-preview availability status patch.');
   new Script(client, { filename: String(clientPath) });
   if (client !== originalClient) await writeFile(clientPath, client);

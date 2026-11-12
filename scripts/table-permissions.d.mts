@@ -16,6 +16,7 @@ export interface TablePermissionRegister {
   version: number;
   baselineCommit: string;
   baselineTables: string[];
+  retiredTables: string[];
   baselineDynamicDeclarations: string[];
   approvals: TableApproval[];
 }

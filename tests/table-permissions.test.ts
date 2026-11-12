@@ -41,7 +41,30 @@ describe('explicit table permissions', () => {
     const changed = structuredClone(register);
     changed.baselineTables.push('quietly_added');
     expect(auditTablePermissions([], changed)).toContain(
-      'The verified pre-rule table baseline changed. New tables belong in explicit approvals, not the baseline.',
+      'The verified table guard register changed. New tables belong in explicit approvals, and retired tables must remain denied.',
+    );
+  });
+
+  it('does not allow a retired-table denial to be removed from the register', () => {
+    const changed = structuredClone(register);
+    changed.retiredTables = changed.retiredTables.filter(name => name !== 'estate_properties');
+    expect(auditTablePermissions([], changed)).toContain(
+      'The verified table guard register changed. New tables belong in explicit approvals, and retired tables must remain denied.',
+    );
+  });
+
+  it('does not allow a retired table to return through an approval or baseline edit', () => {
+    const declaration = extractTableDeclarations('CREATE TABLE estate_properties (id TEXT);', 'db/schema.sql');
+    const changed = structuredClone(register);
+    changed.baselineTables.push('estate_properties');
+    changed.approvals.push({
+      name: 'estate_properties',
+      purpose: 'Attempt to restore the retired property master.',
+      approvedAt: '2026-11-12',
+      userApproval: 'This synthetic test entry must never permit the retired table.',
+    });
+    expect(auditTablePermissions(declaration, changed)).toContain(
+      'Retired table estate_properties in db/schema.sql must not be recreated.',
     );
   });
 

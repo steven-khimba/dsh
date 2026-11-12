@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type SubmitEvent } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
 import { ConfirmDialog as SharedConfirmDialog, Dialog } from '../../shared/Dialog.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
@@ -171,7 +171,7 @@ function ConnectorSetup() {
 
 function InviteForm({ owner, busy, onSubmit }: { readonly owner: boolean; readonly busy: boolean; readonly onSubmit: (email: string, role: 'admin' | 'member') => Promise<void> }) {
   const [email, setEmail] = useState(''); const [role, setRole] = useState<'admin' | 'member'>('member');
-  const submit = (event: FormEvent) => { event.preventDefault(); consume(onSubmit(email, role)); };
+  const submit = (event: SubmitEvent<HTMLFormElement>) => { event.preventDefault(); consume(onSubmit(email, role)); };
   return <form className="settings-invite" onSubmit={submit}><label>Email address<input type="email" autoComplete="email" required value={email} onChange={event => { setEmail(event.target.value); }} placeholder="colleague@company.com" /></label><label>Role<select value={role} onChange={event => { setRole(event.target.value as 'admin' | 'member'); }}><option value="member">Member</option>{owner ? <option value="admin">Administrator</option> : null}</select></label><button className="settings-button quiet" disabled={busy}>Create invitation</button></form>;
 }
 

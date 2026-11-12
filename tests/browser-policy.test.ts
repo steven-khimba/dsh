@@ -22,6 +22,9 @@ describe('browser product policy', () => {
     expect(browserRemoteAllowed('session/prompt')).toBe(true);
     expect(browserRemoteAllowed('session/follow')).toBe(true);
     expect(browserRemoteAllowed('schedule/edit')).toBe(true);
+    expect(browserRemoteAllowed('officeKit/generation')).toBe(true);
+    expect(browserRemoteAllowed('officeKit/render')).toBe(true);
+    expect(browserRemoteAllowed('officeToPdf/render')).toBe(false);
     expect(browserRemoteAllowed('$events')).toBe(true);
     for (const endpoint of [
       'messageFeedback/delete', 'messageFeedback/list', 'messageFeedback/put',

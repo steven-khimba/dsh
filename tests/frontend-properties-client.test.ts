@@ -306,15 +306,15 @@ describe("frontend property client", () => {
     );
   });
 
-  it("retains the established draft resource only for property-wide edits", async () => {
+  it("uses the property resource for property-wide drafts", async () => {
     const { request, officeClient } = office({
-      draft: { data: {}, baseRevision: "7:0", revision: "draft-1" },
+      draft: { data: {}, baseRevision: "p:7", revision: "draft-1" },
     });
     const controller = createPropertyClient(officeClient).draft({
       userId: "user-1",
       organisationId: "org-1",
       propertyId: "property-1",
-      baseRevision: "7:0",
+      baseRevision: "p:7",
       onStatus: vi.fn(),
     });
     await controller.restore();

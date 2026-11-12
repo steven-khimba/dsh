@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
   CatalogueProperty,
   JsonRecord,
@@ -126,9 +126,10 @@ export function PropertyEditor({
   const initial = useMemo(() => editorValues(property), [property]);
   const draftScope = propertyEditorDraftScope(property);
   const baseRevision = draftScope.baseRevision;
+  const legacyBaseRevision = draftScope.legacyBaseRevision;
   const [draftMessage, setDraftMessage] = useState("");
   const [conflict, setConflict] = useState<RemoteDraft | null>();
-  const controllerRef = useRef<DraftController>();
+  const controllerRef = useRef<DraftController | undefined>(undefined);
   const [values, setValues] = useState(initial);
   const [draftReady, setDraftReady] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -136,7 +137,7 @@ export function PropertyEditor({
   const [aiFeedback, setAiFeedback] = useState("");
   const [suggestion, setSuggestion] = useState<string>();
   const [issues, setIssues] = useState<readonly string[]>([]);
-  const pending = useRef<{ signature: string; key: string }>();
+  const pending = useRef<{ signature: string; key: string } | undefined>(undefined);
   useEffect(() => {
     let active = true;
     const controller = client.draft({
@@ -167,11 +168,19 @@ export function PropertyEditor({
       .restore()
       .then((snapshot) => {
         if (!active) return;
+        const currentRevision = snapshot?.baseRevision === baseRevision;
+        const compatibleLegacyRevision =
+          legacyBaseRevision !== undefined &&
+          snapshot?.baseRevision === legacyBaseRevision;
         const restored =
-          snapshot?.baseRevision === baseRevision
+          currentRevision || compatibleLegacyRevision
             ? draftEditorValues(snapshot.data)
             : undefined;
-        if (restored) setValues(restored);
+        if (restored) {
+          if (compatibleLegacyRevision)
+            controller.change(snapshot.data, baseRevision);
+          setValues(restored);
+        }
         setDraftReady(true);
       })
       .catch(() => {
@@ -187,6 +196,7 @@ export function PropertyEditor({
     baseRevision,
     client,
     draftScope.instructionId,
+    legacyBaseRevision,
     organisationId,
     property.id,
     userId,
@@ -263,7 +273,7 @@ export function PropertyEditor({
       setAiFeedback(errorMessage(error));
     }
   };
-  const submit = async (event: FormEvent) => {
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const editor = property.editor;
     if (!editor) return;
@@ -396,8 +406,11 @@ export function PropertyEditor({
         });
       }}
     >
-      <fieldset disabled={saving}>
+      <fieldset disabled={saving || !draftReady} aria-busy={!draftReady}>
         <legend>Edit property</legend>
+        {!draftReady ? (
+          <Status message="Loading your private draft…" />
+        ) : null}
         {draftMessage ? (
           <Status message={draftMessage} error={Boolean(conflict)} />
         ) : null}

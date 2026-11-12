@@ -130,6 +130,7 @@ let dbPromise: Promise<IDBDatabase> | undefined;
 let replica: string | undefined;
 const activeControllers = new Set<ActiveController>();
 let invalidations: BroadcastChannel | undefined;
+const incompatibleDatabase = 'Private draft storage is incompatible. Clear this site\'s stored data and try again.';
 
 function invalidationChannel(): BroadcastChannel | undefined {
   if (invalidations !== undefined || typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return invalidations;
@@ -160,9 +161,32 @@ function database(): Promise<IDBDatabase> {
   if (dbPromise !== undefined) return dbPromise;
   dbPromise = new Promise<IDBDatabase>((resolvePromise, reject) => {
     const request = indexedDB.open(databaseName, 1);
-    request.onupgradeneeded = () => { request.result.createObjectStore('drafts'); };
-    request.onsuccess = () => { resolvePromise(request.result); };
-    request.onerror = () => { reject(request.error ?? new Error('Private draft storage failed to open.')); };
+    request.onupgradeneeded = (event) => {
+      if (event.oldVersion !== 0) {
+        request.transaction?.abort();
+        reject(new Error(incompatibleDatabase));
+        return;
+      }
+      request.result.createObjectStore('drafts');
+    };
+    request.onsuccess = () => {
+      const current = request.result.objectStoreNames.length === 1
+        && request.result.objectStoreNames.contains('drafts');
+      if (current) {
+        const store = request.result.transaction('drafts', 'readonly').objectStore('drafts');
+        if (store.keyPath === null && !store.autoIncrement && store.indexNames.length === 0) {
+          resolvePromise(request.result);
+          return;
+        }
+      }
+      request.result.close();
+      reject(new Error(incompatibleDatabase));
+    };
+    request.onerror = () => {
+      reject(request.error?.name === 'VersionError'
+        ? new Error(incompatibleDatabase)
+        : request.error ?? new Error('Private draft storage failed to open.'));
+    };
     request.onblocked = () => { reject(new Error('Private draft storage is blocked.')); };
   }).catch((error: unknown) => {
     dbPromise = undefined;
@@ -296,7 +320,8 @@ export async function purgeExpiredLocalDrafts(): Promise<void> {
       transaction.oncomplete = () => { resolvePromise(); };
       transaction.onabort = () => { reject(transaction.error ?? new Error('Private draft expiry cleanup was aborted.')); };
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message === incompatibleDatabase) throw error;
     // Recovery is optional when browser storage is blocked.
   }
 }

@@ -31,6 +31,15 @@ explicitly approved CRM records, and survive deletion of the private conversatio
 Publication records exact source bytes and identity and does not make private
 runtime storage available to other agency members.
 
+The private trace archive is a derived, immutable copy of new runtime activity.
+It carries the organisation, workspace and session identities of its source, but
+it does not make the conversation shared or create another editable conversation
+master. Final provider requests may include revision-bound CRM context that was
+actually supplied to the model; those historical request bytes are evidence of
+the run, not current CRM facts. The individual workspace owner remains the data
+owner. Session and workspace deletion must remove the corresponding trace archive
+before deletion is reported complete.
+
 CRM's property-marketing commands operate on existing canonical crm_records.
 Recognised facts update the typed record; additional facts retain provenance in
 its material claims. Review/proposal metadata uses the existing CRM metadata
@@ -55,9 +64,9 @@ Any new table requires explicit user approval under
 and tables in the CRM repository. Ownership classification is not approval.
 
 The repository check first checks the explicit table-permission register, then the
-ownership inventory. The ownership guard forbids recreating estate_properties
-or referencing it from runtime source. The one recorded historical SQL migration
-is retained for release history, not as a supported current write path.
+ownership inventory. The ownership guard forbids recreating `estate_properties`,
+writing it, or referencing it from runtime source. Removed migration-only table
+names are denied explicitly and cannot be restored through an approval entry.
 
 These checks are release safeguards, not proof against arbitrary computed SQL or
 semantic duplication inside an existing generic table. Reviewers must trace every
@@ -68,23 +77,15 @@ Known enforcement blind spots, by design: the table-permission check executes
 `db/schema.sql` in SQLite and compares the tables it really creates with the
 scanner output, so the canonical schema cannot hide a declaration from the
 scanner. Everything else is pattern-matched source text: DDL assembled at
-runtime beyond the reviewed dynamic declarations, the one-off historical files
-in `db/operations/` (already applied; audited as text, not replayed), anything
-under `dist/` or `node_modules/`, and tables created by the external CRM
+runtime beyond the reviewed dynamic declarations, anything under `dist/` or
+`node_modules/`, and tables created by the external CRM
 service are invisible to the guards. Recorded approvals are prose: a reviewer
 must still verify that each quoted approval is a real user instruction for the
 exact table name and purpose.
 
-## Legacy cutover
-
-The cutover imports exact legacy IDs into CRM without matching by address, retains
-source digests, timestamps and revisions, and preserves materials and history.
-Conflicting IDs halt migration. Existing disabled agency access remains disabled.
-The existing child tables are rebuilt under the same names with external CRM
-references; the local master and its canonical-state triggers are removed.
-
-Follow CRM-PROPERTY-CUTOVER.md for the frozen export, reconciliation receipt,
-atomic schema rebuild, rollback and signed-in acceptance. Source changes alone
-are not evidence that production data has been migrated.
+`db/schema.sql` is the only DSH D1 database schema source. Fresh installs do not
+run a cutover sequence. Existing D1 databases must match that schema before
+deployment. Private workspace Durable Object storage retains supported historical
+data through additive, idempotent upgrades; it must not require conversation deletion.
 
 Private trace archives belong to the individual organisation-scoped runtime. R2 archives are derived historical snapshots, retained until session/workspace deletion. Archive cursors and request outbox use existing Durable Object key-value storage; no tables are introduced.

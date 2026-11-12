@@ -5,28 +5,28 @@ import { Script } from 'node:vm';
 // recurrence validation, but publishes only its Cordis `apply` entry point.
 // Expose the presentation pieces already used by TaskManagerPage so Office can
 // replace that one page without forking any schedule behaviour.
-const upstreamHash = 'e4eb24442e7bdb7e7ff07dc1232739cd09f3ef8343f8f197e2c34b929084d911';
-const marker = '/* DSH Office schedule presentation facade v1 */';
-const exportAnchor = '\t\texports.apply = apply;\n\t\texports.inject = inject;';
+const upstreamHash = 'b8dda300c8f835d825c8cbc23e56d66ffb4167d9c072f30468897611a9f34379';
+const marker = '/* DSH Office schedule presentation facade v2 rc.2 */';
+const exportAnchor = 'exports.apply=apply;exports.inject=inject;';
 const facade = [
-  '\t\texports.__officeScheduleView = Object.freeze({',
-  '\t\t\tTaskDetail,',
-  '\t\t\tuseTaskDetail,',
-  '\t\t\ttaskName,',
-  '\t\t\ttaskNextRunAt,',
-  '\t\t\ttaskSessionId,',
-  '\t\t\tformatScheduleFrequency,',
-  '\t\t\tnextRunParts,',
-  '\t\t\tzoneLabel,',
-  '\t\t\tuseRelativeClock',
-  '\t\t});',
+  'exports.__officeScheduleView=Object.freeze({',
+  'TaskDetail,',
+  'useTaskDetail,',
+  'taskName,',
+  'taskNextRunAt,',
+  'taskSessionId,',
+  'formatScheduleFrequency,',
+  'nextRunParts,',
+  'zoneLabel,',
+  'useRelativeClock',
+  '});',
   exportAnchor,
-].join('\n');
+].join('');
 
 export function transformScheduleViewClient(source) {
   if (source.startsWith(marker)) return source;
   if (createHash('sha256').update(source).digest('hex') !== upstreamHash) {
-    throw new Error('Harness schedule client changed from pinned 0.2.2-rc.1. Review the Office schedule facade before building.');
+    throw new Error('Harness schedule client changed from pinned 0.2.2-rc.2. Review the Office schedule facade before building.');
   }
   if (source.split(exportAnchor).length !== 2) {
     throw new Error('Harness schedule export anchor must occur exactly once.');

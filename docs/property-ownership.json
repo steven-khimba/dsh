@@ -2,7 +2,7 @@
   "version": 2,
   "status": "crm-only-property-authority",
   "decision": "CRM is the sole mutable authority for property and People records. DSH owns only agency configuration, evidence, workflow references and revision-bound derived outputs. The estate_properties master is retired.",
-  "scope": "Production storage declarations, retired-master references in runtime code, and exact historical SQL migration statements.",
+  "scope": "Current production storage declarations, retired-master references and CRM authority wiring.",
   "limitations": [
     "The CRM checks are source-wiring tripwires, not proof of runtime authority, access control or data consistency.",
     "The SQL scanner intentionally covers direct statements and JavaScript or Python template placeholders; SQL assembled through arbitrary concatenation or helper APIs still requires review."
@@ -16,21 +16,15 @@
     "office_tombstones": {"role": "snapshot", "sources": ["apps/gateway/src/workspace-store.ts"]},
     "office_metadata_quota": {"role": "service", "sources": ["apps/gateway/src/workspace-store.ts"]},
     "office_artifacts": {"role": "service", "sources": ["apps/gateway/src/workspace.ts"]},
-    "estate_draft_material": {"role": "child", "sources": ["db/operations/add-estate-draft-material.sql", "db/schema.sql"]},
-    "estate_operation_receipts": {"role": "snapshot", "sources": ["db/operations/add-estate-operation-receipts.sql", "db/schema.sql"]},
-    "estate_assets_voice_new": {"role": "child", "sources": ["db/operations/add-estate-voice.sql"]},
-    "estate_jobs_voice_new": {"role": "service", "sources": ["db/operations/add-estate-voice.sql"]},
-    "estate_voice_migration_brand_jobs": {"role": "service", "sources": ["db/operations/add-estate-voice.sql"]},
-    "estate_voice_migration_message_jobs": {"role": "service", "sources": ["db/operations/add-estate-voice.sql"]},
-    "estate_voice_drafts": {"role": "child", "sources": ["db/operations/add-estate-voice.sql", "db/schema.sql"]},
-    "estate_voice_chunks": {"role": "child", "sources": ["db/operations/add-estate-voice.sql", "db/schema.sql"]},
-    "estate_voice_notes": {"role": "child", "sources": ["db/operations/add-estate-voice.sql", "db/schema.sql"]},
-    "estate_transcripts": {"role": "child", "sources": ["db/operations/add-estate-voice.sql", "db/schema.sql"]},
-    "estate_voice_quota": {"role": "service", "sources": ["db/operations/add-estate-voice.sql", "db/schema.sql"]},
-    "office_drafts": {"role": "service", "sources": ["db/operations/add-office-drafts.sql", "db/schema.sql"]},
-    "organisation_logos": {"role": "service", "sources": ["db/operations/add-organisation-logos.sql", "db/schema.sql"]},
-    "login_identities_google_only": {"role": "service", "sources": ["db/operations/finish-google-only-login.sql"]},
-    "google_login_transfers": {"role": "service", "sources": ["db/operations/prepare-google-login-transfer.sql", "db/schema.sql"]},
+    "estate_draft_material": {"role": "child", "sources": ["db/schema.sql"]},
+    "estate_operation_receipts": {"role": "snapshot", "sources": ["db/schema.sql"]},
+    "estate_voice_drafts": {"role": "child", "sources": ["db/schema.sql"]},
+    "estate_voice_chunks": {"role": "child", "sources": ["db/schema.sql"]},
+    "estate_voice_notes": {"role": "child", "sources": ["db/schema.sql"]},
+    "estate_transcripts": {"role": "child", "sources": ["db/schema.sql"]},
+    "estate_voice_quota": {"role": "service", "sources": ["db/schema.sql"]},
+    "office_drafts": {"role": "service", "sources": ["db/schema.sql"]},
+    "organisation_logos": {"role": "service", "sources": ["db/schema.sql"]},
     "organisations": {"role": "service", "sources": ["db/schema.sql"]},
     "users": {"role": "service", "sources": ["db/schema.sql"]},
     "memberships": {"role": "service", "sources": ["db/schema.sql"]},
@@ -75,14 +69,5 @@
       "property.catalogue.get"
     ]
   },
-  "retiredMaster": {
-    "table": "estate_properties",
-    "historicalWriters": [
-      {
-        "source": "db/operations/add-estate-voice.sql",
-        "operation": "UPDATE",
-        "hash": "d11dd8ad91f731a557189352f9966e8d876c78a4f93f2893283f9afc1b700f40"
-      }
-    ]
-  }
+  "retiredMaster": { "table": "estate_properties" }
 }

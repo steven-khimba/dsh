@@ -100,9 +100,8 @@ export async function resultsAfterPresentation(
   for (const delay of PRESENTATION_RETRY_DELAYS_MS) {
     if (delay > 0) await wait(delay, signal);
     const results = await load(signal);
-    // Event sequence is immutable per Session. Legacy path-only checkpoints
-    // are also valid reconciliation rows, even though their origin remains
-    // explicitly unverified.
+    // Event sequence is immutable per Session. An undefined sequence is the
+    // clean initial load before a presentation event has been observed.
     if (eventSeq === undefined || results.some(result => result.presentedEventSeq >= eventSeq)) return results;
   }
   throw new Error('The newly presented file is still being pinned. Reopen the property chat to try again.');

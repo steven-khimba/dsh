@@ -15,9 +15,10 @@ const flowCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__Host-'
 const loginPurpose = 'login:google';
 const invitationToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const mobileToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-const accountRecordPage = /^(?:properties|catalogue|people)\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})(?:\/(?:details|assets|campaign|history))?$/u;
+const accountIdentifier = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
+const accountRecordPage = new RegExp(`^(?:properties/(${accountIdentifier})/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity)|/instructions/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity))?)?|people/(${accountIdentifier})/${accountIdentifier})$`, 'u');
 const accountPage = z.union([
-  z.enum(['today', 'chats', 'properties/new', 'work', 'files', 'scheduled', 'email', 'connections', 'settings', 'properties', 'catalogue', 'legacy-properties', 'people', 'agency-brand']),
+  z.enum(['today', 'properties/new', 'work', 'scheduled', 'email', 'settings', 'properties', 'people', 'agency-brand']),
   z.string().regex(accountRecordPage),
 ]);
 interface LoginState {
@@ -108,34 +109,10 @@ export const organisationContext: MiddlewareHandler<AppBindings> = async (c, nex
   if (organisationId) c.header('X-Office-Organisation', organisationId);
 };
 
-async function claimGoogleTransfer(env: Env, identity: LoginIdentity): Promise<{ user_id: string } | null> {
-  // Only operator-approved Gmail accounts can transfer. Their verified Google
-  // subject becomes the credential for every subsequent sign-in.
-  if (!identity.email.endsWith('@gmail.com')) return null;
-  const time = now();
-  const [claimed] = await env.DB.batch<{ user_id: string }>([
-    env.DB.prepare(`INSERT INTO login_identities(provider,issuer,subject,user_id,created_at)
-      SELECT 'google',?,?,t.user_id,? FROM google_login_transfers t JOIN users u ON u.id=t.user_id AND u.email=t.email
-      WHERE t.email=? AND t.expires_at>?
-        AND EXISTS(SELECT 1 FROM memberships m JOIN organisations o ON o.id=m.organisation_id
-          WHERE m.user_id=t.user_id AND m.status='active' AND o.deleted_at IS NULL)
-        AND NOT EXISTS(SELECT 1 FROM login_identities l WHERE l.user_id=t.user_id AND l.provider='google')
-      ON CONFLICT(provider,issuer,subject) DO NOTHING RETURNING user_id`)
-      .bind(identity.issuer, identity.subject, time, identity.email, time),
-    env.DB.prepare(`DELETE FROM google_login_transfers WHERE email=? AND EXISTS(
-      SELECT 1 FROM login_identities l WHERE l.provider='google' AND l.issuer=? AND l.subject=? AND l.user_id=google_login_transfers.user_id)`)
-      .bind(identity.email, identity.issuer, identity.subject),
-  ]);
-  if (claimed?.results[0]) return claimed.results[0];
-  return env.DB.prepare("SELECT user_id FROM login_identities WHERE provider='google' AND issuer=? AND subject=?")
-    .bind(identity.issuer, identity.subject).first<{ user_id: string }>();
-}
-
-// An invitation grants organisation membership. Existing sign-ins use the
-// verified provider subject, with a separate one-time path for approved transfers.
+// Invitations grant membership; sign-ins require the verified provider subject.
 async function enrol(env: Env, identity: LoginIdentity, inviteHash: string | null): Promise<string> {
   const known = await env.DB.prepare('SELECT user_id FROM login_identities WHERE provider=? AND issuer=? AND subject=?')
-    .bind(identity.provider, identity.issuer, identity.subject).first<{ user_id: string }>() ?? await claimGoogleTransfer(env, identity);
+    .bind(identity.provider, identity.issuer, identity.subject).first<{ user_id: string }>();
   if (!inviteHash) {
     if (!known) throw new HTTPException(403, { message: 'Open your private invitation to join this workspace, or use the account you joined with.' });
     return known.user_id;
@@ -308,7 +285,8 @@ auth.get('/callback/google', async c => {
       WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`)
       .bind(userId).all<{ organisation_id: string; estate_enabled: number | null }>();
     if (!organisations.results.length) throw new HTTPException(403, { message: 'An active organisation invitation is required.' });
-    const linkedOrganisation = returnTo ? accountRecordPage.exec(returnTo)?.[1] : undefined;
+    const linkedRecord = returnTo ? accountRecordPage.exec(returnTo) : null;
+    const linkedOrganisation = linkedRecord?.[1] ?? linkedRecord?.[2];
     const organisation = linkedOrganisation
       ? organisations.results.find(org => org.organisation_id === linkedOrganisation)
       : organisations.results.length === 1 ? organisations.results[0] : undefined;

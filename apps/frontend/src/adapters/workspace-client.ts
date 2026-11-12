@@ -5,6 +5,7 @@ export interface WorkspaceFile {
   readonly filename: string;
   readonly bytes: number;
   readonly kind: string;
+  readonly version: number;
   readonly createdAt: number;
 }
 export interface WorkspaceConversation { readonly id: string; readonly title: string; readonly createdAt: number }
@@ -34,15 +35,23 @@ export function createWorkspaceClient(client: OfficeClient) {
       const files = data['artifacts'].map(value => {
         const item = record(value);
         if (typeof item['id'] !== 'string' || typeof item['filename'] !== 'string' || typeof item['bytes'] !== 'number'
-          || typeof item['kind'] !== 'string' || typeof item['created_at'] !== 'number') throw new Error('A saved file could not be read.');
-        return { id: item['id'], filename: item['filename'], bytes: item['bytes'], kind: item['kind'], createdAt: item['created_at'] * 1000 };
+          || typeof item['kind'] !== 'string' || !Number.isSafeInteger(item['version']) || Number(item['version']) <= 0
+          || typeof item['created_at'] !== 'number') throw new Error('A saved file could not be read.');
+        return { id: item['id'], filename: item['filename'], bytes: item['bytes'], kind: item['kind'], version: Number(item['version']), createdAt: item['created_at'] * 1000 };
       });
-      return { runtime: typeof data['runtime'] === 'string' ? data['runtime'] : 'stopped', running: Boolean(data['run']), conversations, files };
+      const currentFiles = [...files.filter(file => file.kind !== 'attachment').reduce((byFilename, file) => {
+        const current = byFilename.get(file.filename);
+        if (!current || current.version < file.version) byFilename.set(file.filename, file);
+        return byFilename;
+      }, new Map<string, WorkspaceFile>()).values()].sort((left, right) => right.version - left.version);
+      return { runtime: typeof data['runtime'] === 'string' ? data['runtime'] : 'stopped', running: Boolean(data['run']), conversations, files: currentFiles };
     },
     async upload(file: File): Promise<void> {
       await client.request('/api/workspace/upload', { method: 'POST', headers: { 'content-type': file.type || 'application/octet-stream', 'x-filename': encodeURIComponent(file.name) }, body: file });
     },
-    async removeFile(id: string): Promise<void> { await client.request(`/api/files/${encodeURIComponent(id)}`, { method: 'DELETE' }); },
+    async removeFile(file: Pick<WorkspaceFile, 'id' | 'version'>): Promise<void> {
+      await client.request(`/api/files/${encodeURIComponent(file.id)}`, { method: 'DELETE', headers: { 'x-file-version': String(file.version) } });
+    },
     async stop(): Promise<void> { await client.request('/api/workspace/stop', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); },
   };
 }

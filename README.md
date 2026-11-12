@@ -6,10 +6,10 @@ The repository targets fresh installations. See [the operations guide](docs/OPER
 
 ## What is included
 
-- Pinned DeepSeek Harness `0.2.2-rc.1`, native web UI and a curated office preset.
+- Pinned DeepSeek Harness `0.2.2-rc.2`, native web UI and a curated office preset.
 - Word, Excel and PowerPoint skills; PDF workflow; bundled Python libraries; LibreOffice conversion, recalculation and page rendering.
 - Google OpenID Connect login with PKCE, verified ID tokens, opaque HTTP-only sessions and invitation-only membership.
-- Accepting an invitation provisions a private workspace for that user in the organisation. After sign-in and any organisation selection, the private workspace opens. Agencies with Estate Agents enabled start on Properties inside the workspace. Account settings and Downloads are available from the profile row at the bottom of the workspace sidebar and via direct links such as `/#settings` and `/#files`. Startup failures offer retry and account settings.
+- Accepting an invitation provisions a private workspace for that user in the organisation. After sign-in and any organisation selection, the private workspace opens. Agencies with Estate Agents enabled start on Properties inside the workspace. Account settings are available from the profile row at the bottom of the workspace sidebar and via `/#settings`; generated downloads remain in Work. Startup failures offer retry and account settings.
 - Separate read-only Google Workspace and Microsoft 365 connectors expose office tools to the model. Microsoft account sign-in is marked **Coming soon**.
 - Selectable direct DeepSeek or OpenRouter model proxy; upstream API keys remain in the Worker.
 - OpenRouter-hosted web search and page fetch, bounded per model request and requiring no separate search or fetch credentials. The workspace Container remains network locked.
@@ -51,7 +51,7 @@ Node 24.9+ is required. The project pins a local Node 24.13 binary; the runner s
 
 Run `npm run db:local` once per fresh local D1 database.
 
-`npm run lint` runs ESLint and the pinned Ruff version. Lint failures block `npm run check`, CI and deployment. ESLint also fails on warnings. TypeScript checks include unhandled promises, async callbacks in synchronous APIs, incomplete switches, deprecated APIs and explicit `any` in production. JavaScript uses browser or Node globals according to where it runs. Ruff checks Python imports, common bugs, security issues, async code and timezone handling against the runtime's Python 3.11 target.
+`npm run lint` runs ESLint and the pinned Ruff version. Lint failures block `npm run check`, CI and deployment. ESLint also fails on warnings. TypeScript checks include unhandled promises, async callbacks in synchronous APIs, incomplete switches, deprecated APIs and explicit `any` in production; gateway and package code also checks unsafe calls and returns. Runtime JavaScript has type-aware promise checks. JavaScript uses browser or Node globals according to where it runs. Ruff checks Python imports, common bugs, security issues, async code and timezone handling against the runtime's Python 3.11 target.
 
 ESLint rejects inline configuration and the Ruff check ignores source-level suppressions. Keep any necessary exceptions in the relevant root lint configuration, scoped to the affected files and rules, with a reason. The explicit `any` exception is limited to test files.
 

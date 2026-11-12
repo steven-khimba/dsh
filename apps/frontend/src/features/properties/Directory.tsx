@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type SubmitEvent } from "react";
 import type {
   CataloguePage,
   CatalogueProperty,
@@ -214,7 +214,7 @@ export function Directory({
       active = false;
     };
   }, [client, archivedOnly, refresh]);
-  const submit = (event: FormEvent) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     load(undefined, []);
   };

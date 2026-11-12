@@ -4,19 +4,18 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@deepseek-ai/dsh": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-base": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-mcp-client": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-office-to-pdf": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-skill-office": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-tool-workspace-dependencies": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-web-app": "0.2.2-rc.1",
-    "@deepseek-ai/libreoffice-kit": "0.1.5",
+    "@deepseek-ai/dsh": "0.2.2-rc.2",
+    "@deepseek-ai/dsh-base": "0.2.2-rc.2",
+    "@deepseek-ai/dsh-mcp-client": "0.2.2-rc.2",
+    "@deepseek-ai/dsh-office-kit": "0.2.2-rc.2",
+    "@deepseek-ai/dsh-skill-office": "0.2.2-rc.2",
+    "@deepseek-ai/dsh-tool-workspace-dependencies": "0.2.2-rc.2",
+    "@deepseek-ai/dsh-web-app": "0.2.2-rc.2",
+    "@deepseek-ai/libreoffice-kit": "0.2.3",
     "@dsh-office/estate-agents": "0.1.0",
     "@dsh-office/hosted-office": "0.1.0",
-    "dsh-email": "0.25.0",
     "http-proxy": "1.18.1",
     "sharp": "0.35.5",
-    "yaml": "2.8.1"
+    "yaml": "2.9.1"
   }
 }

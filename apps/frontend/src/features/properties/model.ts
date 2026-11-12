@@ -188,12 +188,16 @@ export function propertyEditVersion(property: CatalogueProperty): JsonRecord {
 export function propertyEditorDraftScope(property: CatalogueProperty): {
   readonly instructionId?: string;
   readonly baseRevision: string;
+  readonly legacyBaseRevision?: string;
 } {
   const instruction = property.editor?.instruction;
   if (!instruction) {
-    // Keep the established property-only scope so existing unambiguous drafts
-    // remain recoverable. Instruction editors never read this legacy scope.
-    return { baseRevision: `${String(property.revision)}:0` };
+    return {
+      baseRevision: `p:${property.revision.toString(36)}`,
+      // The property-only editor previously used this revision format. Expose
+      // only the equivalent current revision so stale drafts stay rejected.
+      legacyBaseRevision: `${String(property.revision)}:0`,
+    };
   }
   return {
     instructionId: instruction.id,

@@ -15,7 +15,7 @@ export const BROWSER_REMOTE_ENDPOINTS = Object.freeze([
   'goals/clear', 'goals/edit', 'goals/get', 'goals/pause', 'goals/resume',
   'job/follow', 'job/kill', 'job/list',
   'messageFeedback/delete', 'messageFeedback/list', 'messageFeedback/put',
-  'officeToPdf/generation', 'officeToPdf/render',
+  'officeKit/generation', 'officeKit/render',
   'permissionPresets/catalog', 'remoteAccess/follow',
   'schedule/catalog', 'schedule/create', 'schedule/deleteInactive',
   'schedule/deliveryLimits', 'schedule/edit', 'schedule/history', 'schedule/run',

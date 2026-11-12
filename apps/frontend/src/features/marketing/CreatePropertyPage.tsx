@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type SubmitEvent } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
 import { canCreateProperty } from '../../contracts/capabilities.js';
 import { createDraftController, type DraftStatus, type RemoteDraft } from '../../adapters/private-drafts.js';
@@ -65,7 +65,7 @@ function DraftVoice({ client, scope, drafts, setDrafts, disabled }: { readonly c
 function AuthorisedCreatePropertyPage(props: FeatureProps) {
   const client = useMemo(() => createMarketingClient(props.client), [props.client]), organisationId = props.profile.organisationId;
   const [values, setValues] = useState<CreateValues>(initialValues), [assets, setAssets] = useState<readonly MarketingAsset[]>([]), [voiceDrafts, setVoiceDrafts] = useState<readonly VoiceDraft[]>([]), [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>(), [createdId, setCreatedId] = useState<string>(), [draftStatus, setDraftStatus] = useState<DraftStatus>({ state: 'empty' });
-  const createOperation = useRef<PendingCreateOperation>();
+  const createOperation = useRef<PendingCreateOperation | undefined>(undefined);
   const draft = useMemo(() => organisationId ? createDraftController({ request: (path, options) => props.client.request(path, { ...(options.method ? { method: options.method } : {}), ...(options.headers ? { headers: options.headers } : {}), ...(options.body ? { body: options.body } : {}) }), identity: { userId: props.profile.user.id, organisationId }, id: 'property-create', kind: 'property-create', onStatus: setDraftStatus }) : undefined, [organisationId, props.client, props.profile.user.id]);
   useEffect(() => { if (!draft) return; queueMicrotask(() => { draft.restore().then(snapshot => { if (snapshot) { setValues(restoredValues(snapshot.data)); createOperation.current = restoredOperation(snapshot.data); } }).catch((error: unknown) => { setFailure(errorText(error)); }); }); return () => { draft.dispose(); }; }, [draft]);
   useEffect(() => { queueMicrotask(() => { client.draftMaterials().then(setAssets).catch((error: unknown) => { setFailure(errorText(error)); }); }); }, [client]);
@@ -78,7 +78,7 @@ function AuthorisedCreatePropertyPage(props: FeatureProps) {
     setDraftStatus({ state: 'editing' });
   };
   const propertyRoute = (id: string) => `#properties/${encodeURIComponent(organisationId ?? '')}/${encodeURIComponent(id)}/overview`;
-  const submit = async (event: FormEvent) => {
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!organisationId || !draft || draftStatus.state === 'conflict') return;
     setBusy(true); setFailure(undefined);

@@ -12,7 +12,7 @@ Before activation, configure the production Google login client and one model pr
 
 Example layout: `office.example.com` for accounts and `w-<workspace-id>.workspaces.example.com` for each private workspace. The Worker has no `workers.dev` route. Provision a proxied wildcard DNS record for the workspace domain. A proxied `A` record whose content is the documentation-only address `192.0.2.1` can act as the DNS placeholder because the matching Worker route handles requests before an origin is used; do not expose it as DNS-only. Cloudflare provisions a managed certificate for the workspace base Custom Domain without requiring the paid Advanced Certificate Manager add-on, but do not infer wildcard coverage from successful base-host HTTPS. Inspect the issued certificate and verify that its SANs explicitly cover `*.workspaces.example.com`, then verify the setup-only `503` response on an actual `w-...` hostname before release.
 
-For the Reagent cutover, set `appOrigin` to `https://reagent.khimba.ai`, `legacyAppOrigin` to `https://dsh.khimba.ai`, and `workspaceRouting` to `subdomain`. Old invitation links redirect to Reagent with the invitation token preserved. Google sign-in on Reagent opens the existing private workspaces on `dsh-workspaces.khimba.ai` after the reviewed identity migration.
+For a clean installation, set `appOrigin` to `https://reagent.khimba.ai` and `workspaceRouting` to `subdomain`. The account is served only at its configured origin. Existing Google subjects remain valid; new users require invitations. Private workspaces use `dsh-workspaces.khimba.ai`.
 
 Do not configure R2 public access, a public bucket domain or a blanket container egress rule. The Worker supplies file downloads after checking membership; only the named `office.internal` outbound handler is permitted from the Container. No API keys, OAuth secrets or refresh tokens are passed to the runtime.
 
@@ -39,13 +39,11 @@ Use `production` for a fresh production database. The command targets the databa
 
 `scripts/deploy.mjs` generates `.wrangler.staging.json` and checks the target D1 schema against `db/schema.sql` before uploading the Worker and Linux/amd64 images. The schema check reads metadata only. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
 
-For an existing database without property categories, apply [add-estate-property-categories.sql](../db/operations/add-estate-property-categories.sql) once before deploying the updated Properties workspace. Existing listings keep their sale or letting status and have no category until one is selected. A fresh database already includes these columns.
 
-Apply [add-organisation-logos.sql](../db/operations/add-organisation-logos.sql) before deploying office logo uploads to an existing database. The gateway uses the existing `ESTATE_IMAGES` binding to resize and validate uploads.
 
 ## Guided agency workspace pilot
 
-For an existing database, apply [the voice migration](../db/operations/add-estate-voice.sql), [the private draft migration](../db/operations/add-office-drafts.sql), [the operation receipt migration](../db/operations/add-estate-operation-receipts.sql), then [the draft material migration](../db/operations/add-estate-draft-material.sql) before deploying the compatible Worker and estate container. Apply each operation as an atomic batch and run schema preflight against the target. Fresh databases receive these changes through `db/schema.sql`.
+Clean installations use `db/schema.sql` directly. Historical upgrade scripts are removed. Discard incompatible state before releasing the matching Worker; do not apply an older schema over current records.
 
 List the pilot agency IDs in `estateGuidedOrganisations` in the deployment settings. The list defaults to empty. For voice intake, provision the `DEEPGRAM_API_KEY` Worker secret and enable voice intake for the pilot agency in its estate settings. The setting defaults to disabled. `estateVoiceDailyMinutes` controls the per-agency daily source-audio allowance and defaults to 120.
 
@@ -122,7 +120,7 @@ Before release, create both a near-term one-off task and a recurrence from the U
 
 Use a dedicated Google Auth Platform web client in the production Khimba project. Register the exact callback `https://reagent.khimba.ai/auth/callback/google`. Set the public client ID as `googleLoginClientId` and store its secret as `GOOGLE_LOGIN_CLIENT_SECRET`. Sign-in requests `openid email profile` and uses PKCE, a browser-bound one-use state and nonce. Google Workspace data access uses separate connector credentials.
 
-When upgrading a deployment with legacy identities, apply [prepare-google-login-transfer.sql](../db/operations/prepare-google-login-transfer.sql) first. Record a time-limited transfer for each approved Gmail account using its existing user ID and exact email. The first verified Google sign-in claims that transfer and binds the existing user to the Google subject. After deploying the Google sign-in release, verify that every active legacy user has a Google identity or a valid transfer, then apply [finish-google-only-login.sql](../db/operations/finish-google-only-login.sql).
+Sign-in uses existing verified Google subjects or a new invitation. Legacy identity transfers are no longer supported.
 
 Google Workspace and Microsoft 365 connectors use separate consent flows. The landing page marks Microsoft sign-in as **Coming soon**.
 
@@ -184,12 +182,9 @@ and changes to the legacy property write surface require review against
 [`DATA-OWNERSHIP.md`](DATA-OWNERSHIP.md). Do not regenerate the ownership inventory
 merely to pass deployment; document the authority and migration impact first.
 
-CRM is the only property and people authority. Existing plugin installations must complete
-the [verified CRM property cutover](CRM-PROPERTY-CUTOVER.md) before this release: preserve
-the original agency access flags, import exact frozen property IDs, retain all linked
-materials and history, then remove the retired `estate_properties` table. Deployment
-preflight rejects that table even if the rest of the schema is compatible. Historical
-property migrations above describe predecessor releases; do not apply them after cutover.
+CRM is the only property and People authority. Clean installations use its current
+records directly. The retired local property master must be absent; schema
+preflight rejects it. Historical data import and cutover tooling are removed.
 
 If Docker stalls while obtaining a **public** base image and a `docker-credential-desktop get` process is stuck, repair/unlock Docker's credential helper or use a task-specific empty Docker configuration for the public pull. Do not overwrite the user's global Docker configuration. Cloudflare image publishing still requires the intended account credentials.
 

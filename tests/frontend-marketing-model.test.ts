@@ -28,17 +28,18 @@ describe('frontend marketing model', () => {
     expect(marketingPropertyId('#properties/agency-1/%E0%A4%A/marketing')).toBeUndefined();
   });
 
-  it('maps legacy and canonical saved property stages onto the exposed marketing panels', () => {
+  it('maps canonical property stages onto the exposed marketing panels', () => {
     expect(marketingPropertyTab('#properties/agency-1/property-1')).toBe('sources');
-    expect(marketingPropertyTab('#properties/agency-1/property-1/assets')).toBe('sources');
     expect(marketingPropertyTab('#properties/agency-1/property-1/documents')).toBe('sources');
-    expect(marketingPropertyTab('#properties/agency-1/property-1/details')).toBe('facts');
     expect(marketingPropertyTab('#properties/agency-1/property-1/overview')).toBe('facts');
-    for (const stage of ['campaign', 'marketing', 'history', 'activity']) expect(marketingPropertyTab(`#properties/agency-1/property-1/${stage}`)).toBe('campaign');
+    for (const stage of ['marketing', 'activity']) expect(marketingPropertyTab(`#properties/agency-1/property-1/${stage}`)).toBe('campaign');
     expect(marketingPropertyTab('#properties/agency-1/property-1/instructions/instruction-1/documents')).toBe('sources');
     expect(marketingPropertyTab('#properties/agency-1/property-1/instructions/instruction-1/overview')).toBe('facts');
     expect(marketingPropertyTab('#properties/agency-1/property-1/instructions/instruction-1/marketing')).toBe('campaign');
     expect(marketingPropertyTab('#properties/agency-1/property-1/instructions/instruction-1/activity')).toBe('campaign');
+    for (const stage of ['details', 'assets', 'campaign', 'history']) {
+      expect(marketingPropertyId(`#properties/agency-1/property-1/${stage}`)).toBeUndefined();
+    }
   });
 
   it('normalises boolean fact controls without treating display labels as option values', () => {

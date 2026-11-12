@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { continuedWork } from '../apps/frontend/src/features/today/TodayPage.js';
+import { attentionDestination, continuedWork } from '../apps/frontend/src/features/today/TodayPage.js';
 import { propertyDetailsDraftId, propertyDraftInstruction } from '../apps/frontend/src/contracts/property-drafts.js';
 
 describe('Today private draft destinations', () => {
+  it('uses canonical property tabs for shared agency work', () => {
+    expect(attentionDestination('agency-1', 'property-1', 'details')).toBe('#properties/agency-1/property-1/overview');
+    expect(attentionDestination('agency-1', 'property-1', 'assets')).toBe('#properties/agency-1/property-1/documents');
+    expect(attentionDestination('agency-1', 'property-1', 'campaign')).toBe('#properties/agency-1/property-1/marketing');
+  });
+
   it('resumes each instruction draft in its own editor while retaining property-wide recovery', () => {
     const drafts = [
       propertyDetailsDraftId('property-1', 'instruction-1'),
@@ -13,7 +19,7 @@ describe('Today private draft destinations', () => {
     expect(work.map(item => item.href)).toEqual([
       '#properties/agency-1/property-1/instructions/instruction-1/overview',
       '#properties/agency-1/property-1/instructions/instruction-2/overview',
-      '#properties/agency-1/property-1/details',
+      '#properties/agency-1/property-1/overview',
     ]);
   });
 

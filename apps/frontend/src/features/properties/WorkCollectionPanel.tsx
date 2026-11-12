@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type SubmitEvent } from "react";
 import type {
   PropertyClient,
   PropertyInstruction,
@@ -36,7 +36,7 @@ function TaskEditor({
   readonly onSaved: () => void;
 }) {
   const [feedback, setFeedback] = useState("");
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
     const due = formText(values, "dueAt");

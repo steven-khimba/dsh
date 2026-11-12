@@ -67,7 +67,7 @@ describe('Reagent Google sign-in',()=>{
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);
   });
-  it.each([['email', '/#email'], ['settings', '/#settings'], ['https://external.example/', ''], ['//external.example/', ''], ['properties/org-a/../../example', '']])(
+  it.each([['email', '/#email'], ['settings', '/#settings'], ['https://external.example/', ''], ['//external.example/', ''], ['properties/org-a/../../example', ''], ...['files', 'chats', 'connections', 'catalogue', 'legacy-properties', 'properties/org-a/one/details'].map(value => [value, ''])])(
     'limits the post-sign-in destination for %s to an account route', async (returnTo, suffix) => {
       const f = await fixture();
       const flow = await f.start(await f.invite(), returnTo);
@@ -77,13 +77,12 @@ describe('Reagent Google sign-in',()=>{
       expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);
     },
   );
-  it.each(['properties', 'people'])('continues to a shared %s record after Google sign-in and selects its workspace', async section => {
+  it.each(['properties/org-b/record:one', 'people/org-b/record:one', 'properties/org-b/record:one/instructions/instruction-one/work'])('continues to a shared %s record after Google sign-in and selects its workspace', async destination => {
     const f = await fixture();
     await f.finish(await f.start(await f.invite()));
     const user = f.db.raw.prepare("SELECT id FROM users WHERE email='new@example.com'").get()?.id;
     if (typeof user !== 'string') throw new Error('Expected the signed-in test account');
     f.db.raw.prepare("INSERT INTO memberships VALUES('org-b',?,'member','active')").run(user);
-    const destination = `${section}/org-b/record:one`;
     const { response } = await f.finish(await f.start(undefined, destination));
     expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}/account#${destination}`);
     const session = response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
@@ -130,34 +129,6 @@ describe('Reagent Google sign-in',()=>{
   it('refuses public signup and never links an existing account by its email alone',async()=>{
     const f=await fixture();expect((await f.finish(await f.start(),{email:'alice@example.com'})).response.status).toBe(403);
     expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM users').get()?.n).toBe(2);
-  });
-  it('transfers an approved Gmail account once and opens its original workspace', async () => {
-    const f = await fixture();
-    const email = 'alice@gmail.com';
-    const workspace = 'a'.repeat(32);
-    f.db.raw.prepare("UPDATE users SET email=? WHERE id='alice'").run(email);
-    f.db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)').run(workspace, 'org-a', 'alice', now());
-    expect((await f.finish(await f.start(), { email })).response.status).toBe(403);
-
-    f.db.raw.prepare('INSERT INTO google_login_transfers VALUES(?,?,?)').run('alice', email, now() + 600);
-    const { response } = await f.finish(await f.start(), { email });
-    expect(response.status).toBe(302);
-    expect(f.db.raw.prepare('SELECT user_id,subject FROM login_identities').all()).toEqual([{ user_id: 'alice', subject: 'new-subject' }]);
-    expect(f.db.raw.prepare('SELECT user_id FROM google_login_transfers').all()).toEqual([]);
-    const session = response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
-    expect((await app.fetch(accountRequest('/api/workspace/launch', 'POST', {}, session), f.env)).status).toBe(200);
-    expect(f.env.WORKSPACES.getByName).toHaveBeenLastCalledWith(workspace);
-    expect((await f.finish(await f.start(), { email, sub: 'different-subject' })).response.status).toBe(403);
-    expect((await f.finish(await f.start(), { email })).response.status).toBe(302);
-  });
-  it.each(['expired', 'revoked'])('keeps an %s transfer from granting sign-in', async condition => {
-    const f = await fixture();
-    const email = 'alice@gmail.com';
-    f.db.raw.prepare("UPDATE users SET email=? WHERE id='alice'").run(email);
-    f.db.raw.prepare('INSERT INTO google_login_transfers VALUES(?,?,?)').run('alice', email, now() + (condition === 'expired' ? -1 : 600));
-    if (condition === 'revoked') f.db.raw.prepare("UPDATE memberships SET status='inactive' WHERE user_id='alice'").run();
-    expect((await f.finish(await f.start(), { email })).response.status).toBe(403);
-    expect(f.db.raw.prepare('SELECT user_id FROM login_identities').all()).toEqual([]);
   });
   it('keeps Microsoft as a stub and removes the legacy sign-in endpoints', async () => {
     const f = await fixture();

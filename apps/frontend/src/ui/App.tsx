@@ -24,7 +24,7 @@ const CreatePropertyPage = lazy(async () => ({ default: (await import('../featur
 type Host = ReturnType<typeof accountHost>;
 const plainClick = (event: MouseEvent<HTMLAnchorElement>) => !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
 
-function NativeDestination({ intent, ...props }: FeatureProps & { readonly intent: 'email' | 'schedule' }) {
+function NativeDestination({ intent, automatic, ...props }: FeatureProps & { readonly intent: 'email' | 'schedule'; readonly automatic?: boolean }) {
   const { onLaunch } = props;
   const [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>();
   const launching = useRef(false);
@@ -36,7 +36,7 @@ function NativeDestination({ intent, ...props }: FeatureProps & { readonly inten
     onLaunch({ intent }).catch((error: unknown) => { setFailure(errorMessage(error)); }).finally(() => { launching.current = false; setBusy(false); });
   }, [intent, onLaunch]);
   useEffect(() => {
-    if (intent !== 'email' || !props.profile.modelConfigured || automaticLaunch.current) return;
+    if (!automatic || intent !== 'email' || !props.profile.modelConfigured || automaticLaunch.current) return;
     let active = true;
     queueMicrotask(() => {
       if (!active || automaticLaunch.current) return;
@@ -44,10 +44,12 @@ function NativeDestination({ intent, ...props }: FeatureProps & { readonly inten
       open();
     });
     return () => { active = false; };
-  }, [intent, open, props.profile.modelConfigured]);
+  }, [automatic, intent, open, props.profile.modelConfigured]);
   return <><header className="page-heading"><h1>{intent === 'email' ? 'Email' : 'Scheduled tasks'}</h1><p>Private to you</p>
     {intent === 'email' ? failure ? <button type="button" disabled={busy} onClick={open}>Try again</button>
-      : <p role="status">{props.profile.modelConfigured ? 'Opening email…' : 'Configure your workspace in Settings to open email.'}</p>
+      : !props.profile.modelConfigured ? <p role="status">Configure your workspace in Settings to open email.</p>
+        : automatic ? <p role="status">Opening email…</p>
+          : <button type="button" disabled={busy} onClick={open}>{busy ? 'Opening…' : 'Open email'}</button>
       : <button type="button" disabled={busy || !props.profile.modelConfigured} onClick={open}>{busy ? 'Opening…' : 'Manage scheduled tasks'}</button>}
   </header>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}
     {intent === 'schedule' && props.profile.agencyExperience ? <ScheduleSummary {...props} /> : null}</>;
@@ -64,7 +66,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
   const client = useOfficeClient(profile.organisationId ?? undefined, unauthorized);
   const access = { agencyExperience: profile.agencyExperience === true, peopleEnabled: profile.crmPeopleEnabled === true || profile.crmScope === 'full', ...(profile.crmScope === undefined ? {} : { crmScope: profile.crmScope }), estateEnabled: profile.estateAgents?.enabled === true };
   const route = resolveAccountLocation(`#${location.pathname.replace(/^\//u, '')}`, access);
-  const previousSection = useRef<AccountSection>();
+  const previousSection = useRef<AccountSection | undefined>(undefined);
   useEffect(() => {
     if (route.redirected) { Promise.resolve(navigate(route.hash.replace(/^#/u, '/'), { replace: true })).catch((error: unknown) => { setFailure(errorMessage(error)); }); return; }
     host.navigateSection(route.section, route.hash, previousSection.current !== undefined && previousSection.current !== route.section);
@@ -96,8 +98,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
       {profile.organisations.length ? <ul className="work-list">{profile.organisations.map(item => <li key={item.id}><button type="button" onClick={() => { selectOrganisation(item.id); }}>{item.name}</button></li>)}</ul> : <p>Open the invitation from your organisation to join its workspace.</p>}</>;
     switch (route.section) {
       case 'today': return <TodayPage {...props} />;
-      case 'work': return <WorkPage {...props} />;
-      case 'files': return <WorkPage {...props} filesOnly />;
+      case 'work': return <WorkPage {...props} filesOnly={route.hash === '#work/files'} />;
       case 'settings': return <SettingsPage {...props} onSignOut={signOut} signingOut={signingOut} />;
       case 'people': return <PeoplePage {...props} />;
       case 'agency-brand': return <AgencyBrandPage {...props} />;
@@ -108,7 +109,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
           : route.hash === '#properties'
             ? <GuidedPropertiesPage {...props} />
             : <MarketingPage {...props} />;
-      case 'email': return <NativeDestination key="email" {...props} intent="email" />;
+      case 'email': return <NativeDestination key="email" {...props} intent="email" automatic={host.embedded} />;
       case 'scheduled': return <NativeDestination key="schedule" {...props} intent="schedule" />;
     }
   };
@@ -133,9 +134,9 @@ export function App() {
   const routeLocation = useLocation();
   const requestedOrganisation = destinationOrganisation(routeLocation.pathname);
   const requestVersion = useRef(0);
-  const profileRead = useRef<AbortController>();
-  const organisationSelection = useRef<Promise<unknown>>();
-  const lastUserId = useRef<string>();
+  const profileRead = useRef<AbortController | undefined>(undefined);
+  const organisationSelection = useRef<Promise<unknown> | undefined>(undefined);
+  const lastUserId = useRef<string | undefined>(undefined);
   const readProfile = useCallback(async () => {
     const version = ++requestVersion.current;
     profileRead.current?.abort();

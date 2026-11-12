@@ -4,7 +4,6 @@ import { assertDatabaseSchema, schemaMetadataQuery } from '../scripts/database-s
 import { database } from './helpers.js';
 
 const schema = readFileSync('db/schema.sql', 'utf8');
-const finishGoogleLogin = readFileSync('db/operations/finish-google-only-login.sql', 'utf8');
 const expectedTables = [
   'audit_events',
   'connections',
@@ -29,7 +28,6 @@ const expectedTables = [
   'estate_voice_drafts',
   'estate_voice_notes',
   'estate_voice_quota',
-  'google_login_transfers',
   'invitations',
   'login_identities',
   'memberships',
@@ -110,11 +108,12 @@ describe('greenfield database schema', () => {
     expect(retiredReferences).toEqual([]);
   });
 
-  it('contains every column introduced by the former migration history and no retired identity columns', () => {
+  it('contains the complete current columns and no retired identity columns', () => {
     const raw = freshDatabase();
     expect(columns(raw, 'organisations')).toEqual(['id', 'name', 'daily_model_requests', 'created_at', 'deleted_at']);
     expect(columns(raw, 'memberships')).toEqual(['organisation_id', 'user_id', 'role', 'status']);
     expect(columns(raw, 'sessions')).toEqual(['token_hash', 'user_id', 'organisation_id', 'expires_at', 'created_at']);
+    expect(columns(raw, 'user_preferences')).toEqual(['user_id', 'appearance', 'updated_at']);
     expect(columns(raw, 'invitations')).toContain('redemption_id');
     expect(columns(raw, 'workspace_tickets')).toContain('launch_intent');
     expect(columns(raw, 'workspace_sessions')).toContain('launch_intent');
@@ -123,31 +122,6 @@ describe('greenfield database schema', () => {
     expect(columns(raw, 'estate_assets')).toEqual(expect.arrayContaining(['delete_requested_at', 'is_generated', 'generated_by_job_id']));
     expect(columns(raw, 'estate_campaigns')).toContain('asset_ids');
     expect(raw.prepare("SELECT name FROM sqlite_master WHERE name IN ('webhook_receipts','workos_id','workos_session_id')").all()).toEqual([]);
-  });
-
-  it('preserves historical property records when applying the retired category migration', () => {
-    const raw = database().raw;
-    raw.exec(`
-      CREATE TABLE estate_properties(
-        id TEXT PRIMARY KEY,
-        organisation_id TEXT NOT NULL,
-        marketing_type TEXT NOT NULL,
-        address TEXT NOT NULL,
-        facts_status TEXT NOT NULL,
-        revision INTEGER NOT NULL,
-        created_by TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        updated_by TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-      INSERT INTO estate_properties(id,organisation_id,marketing_type,address,facts_status,revision,created_by,created_at,updated_by,updated_at)
-      VALUES('existing','agency','letting','1 Main Street','confirmed',4,'agent',1,'agent',2);
-    `);
-    raw.exec(readFileSync('db/operations/add-estate-property-categories.sql', 'utf8'));
-    expect(raw.prepare("SELECT category,is_auction,marketing_type,facts_status,revision FROM estate_properties WHERE id='existing'").get()).toEqual({
-      category: null, is_auction: 0, marketing_type: 'letting', facts_status: 'confirmed', revision: 4,
-    });
-    expect(() => raw.exec("UPDATE estate_properties SET is_auction=1 WHERE id='existing'")).toThrow(/CHECK constraint failed/);
   });
 
   it('keeps sign-in identities distinct from Google and Microsoft office connectors', () => {
@@ -161,24 +135,6 @@ describe('greenfield database schema', () => {
     expect(() => raw.exec("INSERT INTO connections VALUES('auth0-connection','org','person','auth0','subject','person@example.com','scope','connected',1,1,1)")).toThrow();
   });
 
-  it('removes legacy credentials while preserving existing Google identities and approved transfers', () => {
-    const legacy = schema.replace("CHECK(provider = 'google')", "CHECK(provider IN ('auth0','google'))");
-    const { raw, storage } = database();
-    raw.exec(legacy);
-    raw.exec("INSERT INTO users VALUES('person','person@example.com','Person',1),('owner','owner@gmail.com','Owner',1)");
-    raw.exec("INSERT INTO login_identities VALUES('auth0','https://tenant.auth0.com/','auth0|person','person',1)");
-    raw.exec("INSERT INTO login_identities VALUES('google','https://accounts.google.com','google-person','person',2)");
-    raw.exec("INSERT INTO google_login_transfers VALUES('owner','owner@gmail.com',100)");
-    raw.exec("INSERT INTO oauth_states VALUES('legacy','login:auth0',NULL,'sealed',100),('current','login:google',NULL,'sealed',100)");
-
-    storage.transactionSync(() => raw.exec(finishGoogleLogin));
-
-    expect(raw.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-    expect(() => raw.exec("INSERT INTO login_identities VALUES('auth0','issuer','subject','person',3)")).toThrow();
-    expect(raw.prepare('SELECT provider,subject FROM login_identities').all()).toEqual([{ provider: 'google', subject: 'google-person' }]);
-    expect(raw.prepare('SELECT state_hash FROM oauth_states').all()).toEqual([{ state_hash: 'current' }]);
-    expect(raw.prepare('SELECT user_id FROM google_login_transfers').all()).toEqual([{ user_id: 'owner' }]);
-  });
 });
 
 describe('greenfield database configuration', () => {
@@ -203,7 +159,7 @@ describe('greenfield database configuration', () => {
       definition: 'CREATE TABLE estate_properties (id TEXT PRIMARY KEY)',
     });
     expect(() => assertDatabaseSchema(schema, actual))
-      .toThrow('retired estate_properties table remains; complete the verified CRM cutover first');
+      .toThrow('retired estate_properties table remains; delete the incompatible database state before deployment');
   });
 
   it('rejects a stale definition of a required database guard', () => {
@@ -220,7 +176,7 @@ describe('greenfield database configuration', () => {
       .toThrow('different definition for table connections');
   });
 
-  it('accepts equivalent table definitions after additive migrations change stored column order and quoting', () => {
+  it('accepts semantically equivalent current table definitions with different column order and quoting', () => {
     const raw = freshDatabase();
     const actual = raw.prepare(schemaMetadataQuery).all().map(row => {
       if (row.kind !== 'table' || row.name !== 'connections' || typeof row.definition !== 'string') return row;
@@ -255,6 +211,5 @@ describe('greenfield database configuration', () => {
     expect(scripts['db:local']).toContain('--file db/schema.sql');
     expect(scripts['db:remote']).toBe('node scripts/bootstrap.mjs --init-database');
     expect(readFileSync('scripts/deploy.mjs', 'utf8')).not.toMatch(/d1['"],['"]migrations|d1\s+migrations/);
-    expect(finishGoogleLogin).not.toMatch(/^\s*(?:BEGIN|COMMIT)\b/im);
   });
 });

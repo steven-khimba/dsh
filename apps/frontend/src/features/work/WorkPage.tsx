@@ -48,13 +48,13 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
       .catch((error: unknown) => { setFailure(errorMessage(error)); }).finally(() => { setBusy(false); });
   };
   const files = workspace?.files ?? [];
-  const renderFiles = (items: readonly WorkspaceFile[], allowDelete: boolean) => items.length ? <ul className="work-list">{items.map(file => <li key={file.id}>
+  const renderFiles = (items: readonly WorkspaceFile[], allowDelete = false) => items.length ? <ul className="work-list">{items.map(file => <li key={file.id}>
     <strong>{file.filename}</strong><span>{Math.max(1, Math.round(file.bytes / 1024))} KB · {new Date(file.createdAt).toLocaleDateString('en-IE')}</span>
     <div className="actions"><a href={`/api/files/${encodeURIComponent(file.id)}`} download>Download {file.filename}</a>{allowDelete ? <button type="button" className="text-button danger-text" disabled={busy} onClick={() => { setRemove(file); }}>Delete</button> : null}</div>
   </li>)}</ul> : <p className="muted">Nothing here yet.</p>;
   return <>
-    <header className="page-heading"><h1>{props.filesOnly ? 'Your files' : 'What would you like to get done?'}</h1><p>{props.filesOnly ? 'Finished work and uploaded sources, kept in your private workspace.' : 'Create useful work from your files, connected sources and the web.'}</p>
-      {props.filesOnly ? <label className="button secondary">Upload file<input type="file" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) action(() => service.upload(file)); event.target.value = ''; }} /></label>
+    <header className="page-heading"><h1>{props.filesOnly ? 'All files' : 'What would you like to get done?'}</h1><p>{props.filesOnly ? 'Finished work and source files in your private workspace.' : 'Create useful work from your files, connected sources and the web.'}</p>
+      {props.filesOnly ? <div className="actions"><button type="button" className="secondary" onClick={() => { props.onNavigate(props.profile.agencyExperience ? '#today' : '#work'); }}>Back to {props.profile.agencyExperience ? 'Today' : 'Work'}</button><label className="button secondary">Upload file<input className="visually-hidden" type="file" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) action(() => service.upload(file)); event.target.value = ''; }} /></label></div>
         : <button type="button" disabled={!props.profile.modelConfigured || busy} onClick={() => { action(() => props.onLaunch({ intent: 'new' })); }}>New task</button>}
     </header>
     {failure ? <p role="alert" className="error-panel">{failure} <button type="button" className="text-button" onClick={() => { setRevision(value => value + 1); }}>Try again</button></p> : null}
@@ -64,9 +64,9 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
       <section className="panel"><h2>Start with a task</h2><div className="starter-grid">{starters.map(([label, prompt]) => <button key={label} type="button" className="secondary" disabled={!props.profile.modelConfigured || busy} onClick={() => { action(() => props.onLaunch({ intent: 'new', prompt })); }}>{label}</button>)}</div></section>
       <section className="panel"><h2>Recent conversations</h2>{workspace?.conversations.length ? <ul className="work-list">{[...workspace.conversations].sort((a, b) => b.createdAt - a.createdAt).slice(0, 5).map(chat => <li key={chat.id}><button type="button" className="text-button row-button" disabled={!props.profile.modelConfigured || busy} onClick={() => { action(() => props.onLaunch({ sessionId: chat.id })); }}><strong>{chat.title}</strong><span>{new Date(chat.createdAt).toLocaleDateString('en-IE')}</span></button></li>)}</ul> : <p className="muted">Your recent conversations will appear here.</p>}</section>
     </> : null}
-    <section className="panel"><h2>Finished work</h2>{renderFiles(files.filter(isDeliverable).slice(0, props.filesOnly ? undefined : 4), props.filesOnly ?? false)}</section>
-    {props.filesOnly && files.some(file => !isDeliverable(file)) ? <details className="panel"><summary>Source and supporting files</summary>{renderFiles(files.filter(file => !isDeliverable(file)), true)}</details> : null}
-    <ConfirmDialog open={remove !== undefined} title={`Delete ${remove?.filename ?? 'file'}?`} confirmLabel="Delete file" destructive busy={busy} onClose={() => { setRemove(undefined); }} onConfirm={() => { if (remove) action(() => service.removeFile(remove.id)); }}>
+    <section className="panel"><div className="section-heading"><h2>Finished work</h2>{!props.filesOnly ? <button type="button" className="text-button" onClick={() => { props.onNavigate('#work/files'); }}>View all files</button> : null}</div>{renderFiles(files.filter(isDeliverable).slice(0, props.filesOnly ? undefined : 4), props.filesOnly)}</section>
+    {props.filesOnly ? <section className="panel"><h2>Source and supporting files</h2>{renderFiles(files.filter(file => !isDeliverable(file)), true)}</section> : null}
+    <ConfirmDialog open={remove !== undefined} title={`Delete ${remove?.filename ?? 'file'}?`} confirmLabel="Delete file" destructive busy={busy} onClose={() => { setRemove(undefined); }} onConfirm={() => { if (remove) action(() => service.removeFile(remove)); }}>
       <p>This permanently removes the saved file and its earlier versions. Any active task will stop.</p>
     </ConfirmDialog>
   </>;

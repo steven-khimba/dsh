@@ -45,4 +45,22 @@ describe('native workspace mobile navigation', () => {
       await rm(directory, { recursive: true });
     }
   });
+
+  it('patches the compact rc.2 client bundle form', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-layout-patch-compact-'));
+    const path = join(directory, 'client.js');
+    await writeFile(path, 'function frame(viewport,foldedLandscape,layoutInfo,narrow,windowsTitlebar,props){const drawer=viewport<768&&!windowsTitlebar;const centeredSidebar=foldedLandscape&&viewport>=768;const sidebarCollapsed=narrow?!layoutInfo.narrowExpanded:layoutInfo.sidebar===0;const drawerOpen=drawer&&!sidebarCollapsed;const darwin=document.documentElement.dataset.platform===`darwin`;const collapsedWidth=drawer||darwin||windowsTitlebar?0:56;return {className:AppFrame_module_css_default.centerCol,inert:props.inert?``:void 0,drawer,drawerOpen,centeredSidebar,collapsedWidth}}');
+    try {
+      await patchClientLayout(path);
+      await patchClientLayout(path);
+      execFileSync(process.execPath, ['--check', path]);
+      const bundle = await readFile(path, 'utf8');
+      expect(bundle).toContain('const drawerBreakpoint=viewport<768&&!windowsTitlebar;');
+      expect(bundle).toContain('const drawer=drawerBreakpoint;');
+      expect(bundle.match(/const darwin=document\.documentElement\.dataset\.platform===`darwin`;/gu)).toHaveLength(1);
+      expect(bundle).toContain('"data-center-col":true');
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  });
 });

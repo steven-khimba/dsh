@@ -7,7 +7,7 @@ export interface TableDeclaration {
   propertyRelated: boolean;
 }
 
-export interface LegacyWriter {
+export interface RetiredMasterWriter {
   source: string;
   operation: string;
   hash: string;
@@ -20,14 +20,14 @@ export interface DynamicWriter {
 
 export interface PropertyInventory {
   tables: TableDeclaration[];
-  writers: LegacyWriter[];
+  writers: RetiredMasterWriter[];
   dynamicWriters: DynamicWriter[];
   retiredReferences: string[];
 }
 
 export interface OwnershipPolicy {
   tables: Record<string, { role: TableRole; sources: string[] }>;
-  retiredMaster: { table: string; historicalWriters: LegacyWriter[] };
+  retiredMaster: { table: string };
   crmAuthority: {
     gatewaySource: string;
     clientSource: string;
@@ -38,7 +38,7 @@ export interface OwnershipPolicy {
 }
 
 export function extractTables(source: string, sourcePath?: string): TableDeclaration[];
-export function extractLegacyWriters(source: string, sourcePath?: string): LegacyWriter[];
+export function extractRetiredMasterWriters(source: string, sourcePath?: string): RetiredMasterWriter[];
 export function extractDynamicWriters(source: string, sourcePath?: string): DynamicWriter[];
 export function buildPropertyInventory(root: string): Promise<PropertyInventory>;
 export function auditOwnershipInventory(inventory: PropertyInventory, policy: OwnershipPolicy): string[];

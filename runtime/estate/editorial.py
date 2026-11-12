@@ -30,11 +30,13 @@ class EditorialBrochure:
     def file(self, path: Path, mime_type: str) -> str:
         return self.asset(path.read_bytes(), mime_type)
 
-    def fetch(self, url: str) -> dict[str, Any]:
+    def fetch(self, url: str) -> Any:
+        from weasyprint.urls import URLFetcherResponse
+
         if url not in self.assets:
             raise ValueError("Brochure resources must be supplied by the renderer")
         data, mime_type = self.assets[url]
-        return {"string": data, "mime_type": mime_type}
+        return URLFetcherResponse(url, body=data, headers={"Content-Type": mime_type})
 
     @staticmethod
     def _template():

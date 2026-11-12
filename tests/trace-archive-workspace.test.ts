@@ -5,6 +5,7 @@ import { createWorkspaceFixture } from './workspace-fixture.js';
 class MemoryR2 {
   readonly objects = new Map<string, Uint8Array>();
   failPuts = false;
+  failDeletes = false;
   readonly put = vi.fn(async (key: string, value: string | ArrayBuffer | ArrayBufferView | ReadableStream<Uint8Array>) => {
     if (this.failPuts) throw new Error('R2 unavailable');
     const bytes = typeof value === 'string'
@@ -27,6 +28,7 @@ class MemoryR2 {
     truncated: false,
   }));
   readonly delete = vi.fn(async (keys: string | string[]) => {
+    if (this.failDeletes) throw new Error('R2 delete unavailable');
     for (const key of Array.isArray(keys) ? keys : [keys]) this.objects.delete(key);
   });
 }
@@ -56,12 +58,14 @@ async function exportedLines(response: Response) {
   return gunzipSync(compressed).toString('utf8').trim().split('\n').map(line => JSON.parse(line));
 }
 
-async function modelFixture() {
+async function modelFixture(provider: 'deepseek' | 'openrouter' = 'openrouter') {
   const fixture = await createWorkspaceFixture();
   const r2 = enableTraceStorage(fixture);
-  fixture.env.MODEL_PROVIDER = 'openrouter';
-  fixture.env.OPENROUTER_API_KEY = 'openrouter-secret';
-  fixture.env.OPENROUTER_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+  if (provider === 'openrouter') {
+    fixture.env.MODEL_PROVIDER = 'openrouter';
+    fixture.env.OPENROUTER_API_KEY = 'openrouter-secret';
+    fixture.env.OPENROUTER_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+  }
   const pending: Promise<unknown>[] = [];
   (fixture.workspace as any).ctx.waitUntil = (promise: Promise<unknown>) => { pending.push(promise); };
   const sessionId = 'model-trace-chat';
@@ -155,6 +159,33 @@ describe('workspace trace archive', () => {
     expect(fixture.values.has('trace:v1:tombstone:deleted-chat')).toBe(true);
   });
 
+  it('preserves local history when archive deletion fails and removes it after retry', async () => {
+    const fixture = await createWorkspaceFixture();
+    const r2 = enableTraceStorage(fixture);
+    const { workspace } = fixture;
+    await runtimeRequest(workspace, '/sessions', { header: { id: 'retry-delete-chat', createdAt: 1000 } });
+    await runtimeRequest(workspace, '/sessions/retry-delete-chat/append', [
+      { seq: 0, time: 2000, type: 'session/title', data: { title: 'Keep until archive purge succeeds' } },
+    ]);
+    await workspace.drainTraceArchive();
+    r2.failDeletes = true;
+
+    await expect(workspace.deleteHistory('retry-delete-chat')).rejects.toThrow('R2 delete unavailable');
+    expect((await workspace.status()).conversations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ header: expect.objectContaining({ id: 'retry-delete-chat' }) }),
+    ]));
+    expect(fixture.values.get('trace:v1:tombstone:retry-delete-chat')).toEqual(expect.objectContaining({ deletedAt: expect.any(Number) }));
+
+    r2.failDeletes = false;
+    await workspace.deleteHistory('retry-delete-chat');
+
+    expect((await workspace.status()).conversations).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ header: expect.objectContaining({ id: 'retry-delete-chat' }) }),
+    ]));
+    expect(r2.objects.size).toBe(0);
+    expect(fixture.values.get('trace:v1:tombstone:retry-delete-chat')).toEqual(expect.objectContaining({ purgedAt: expect.any(Number) }));
+  });
+
   it('archives the final provider request with correlation and a terminal record', async () => {
     const fixture = await modelFixture();
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -187,6 +218,21 @@ describe('workspace trace archive', () => {
     expect(terminal).toMatchObject({ requestId: request.requestId, status: 'completed' });
     expect(JSON.stringify(lines)).not.toContain('openrouter-secret');
     expect(provider).toHaveBeenCalledOnce();
+  });
+
+  it('archives a direct DeepSeek message_stop as completed', async () => {
+    const fixture = await modelFixture('deepseek');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const events = 'event: message_stop\ndata: {"type":"message_stop"}\n\n';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(events, { headers: { 'content-type': 'text/event-stream' } })));
+
+    const response = await fixture.request();
+    expect(await response.text()).toBe(events);
+    await Promise.all(fixture.pending);
+
+    const lines = await exportedLines(await fixture.workspace.traceDownload(fixture.sessionId));
+    expect(lines.find(line => line.kind === 'model_request')).toMatchObject({ provider: 'deepseek', model: 'deepseek-flash' });
+    expect(lines.find(line => line.kind === 'model_request_terminal')).toMatchObject({ status: 'completed' });
   });
 
   it('continues the provider request while an R2 failure leaves a durable retry', async () => {

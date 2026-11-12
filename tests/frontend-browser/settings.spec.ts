@@ -16,7 +16,7 @@ function profile(role: OrganisationRole, overrides: Profile = {}): Profile {
     crmPeopleEnabled: true,
     providers: { google: true, microsoft: false },
     estateAgents: { enabled: true, voiceEnabled: false },
-    theme: { preference: 'dsh', effective: 'dsh', default: 'system', appearance: 'system' },
+    theme: { appearance: 'system' },
     ...overrides,
   };
 }
@@ -154,7 +154,7 @@ test('provider connection submits only the consent choices selected by the user'
 test('appearance is persisted only after the server accepts the preference', async ({ page }) => {
   let appearance: 'system' | 'dark' = 'system';
   await routeSettings(page, () => profile('member', {
-    theme: { preference: 'dsh', effective: 'dsh', default: 'system', appearance },
+    theme: { appearance },
   }));
   await page.route('**/api/preferences/theme', async route => {
     expect(route.request().headers()['x-office-organisation']).toBeUndefined();

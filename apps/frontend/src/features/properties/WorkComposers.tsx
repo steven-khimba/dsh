@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type SubmitEvent } from "react";
 import type {
   CatalogueProperty,
   PropertyClient,
@@ -22,7 +22,7 @@ export function Composer({
   readonly onSaved: () => void;
 }) {
   const [feedback, setFeedback] = useState("");
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
@@ -145,7 +145,7 @@ export function OfferComposer({
     readonly name: string;
   }>();
   const [feedback, setFeedback] = useState("");
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = event.currentTarget;
     if (!party) {
@@ -307,7 +307,7 @@ export function LettingComposer({
   readonly onSaved: () => void;
 }) {
   const [feedback, setFeedback] = useState("");
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);

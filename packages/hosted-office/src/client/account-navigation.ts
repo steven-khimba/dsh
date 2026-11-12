@@ -4,12 +4,13 @@ export interface AccountNavigationTarget {
   destination: string;
 }
 
-/** Hidden main-panel aliases keep persisted native layout selections from opening a blank panel. */
+/** Hidden redirects keep old saved panel selections from opening a blank panel. */
 export const LEGACY_ACCOUNT_PANELS = [
+  { id: 'office-files', section: 'today', label: 'Files', redirect: 'office-today', destination: '#work/files' },
   { id: 'office-email', section: 'email', label: 'Email', redirect: 'dsh-email.workbench' },
-  { id: 'office-chats', section: 'today', label: 'Today' },
-  { id: 'estate-catalogue', section: 'properties', label: 'Properties' },
-  { id: 'office-connections', section: 'settings', label: 'Settings' },
+  { id: 'office-chats', section: 'today', label: 'Today', redirect: 'office-today', destination: '#today' },
+  { id: 'estate-catalogue', section: 'properties', label: 'Properties', redirect: 'estate-properties', destination: '#properties' },
+  { id: 'office-connections', section: 'settings', label: 'Settings', redirect: 'office-settings', destination: '#settings' },
 ] as const;
 
 const PANELS = {
@@ -23,10 +24,19 @@ const PANELS = {
 const identifier = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
 const entityPattern = new RegExp(`^${identifier}$`, 'u');
 const propertyDestination = new RegExp(
-  `^#properties/${identifier}/${identifier}(?:/(?:details|assets|campaign|history|overview|work|documents|marketing|activity)|/instructions/${identifier}(?:/(?:overview|work|documents|marketing|activity))?)?$`,
+  `^#properties/${identifier}/${identifier}(?:/(?:overview|work|documents|marketing|activity)|/instructions/${identifier}(?:/(?:overview|work|documents|marketing|activity))?)?$`,
   'u',
 );
 const peopleDestination = new RegExp(`^#people/${identifier}/${identifier}$`, 'u');
+const propertyAliases: Readonly<Record<string, string>> = { details: 'overview', assets: 'documents', campaign: 'marketing', history: 'activity' };
+
+function canonicalPropertyDestination(destination: string): string | undefined {
+  const candidate = destination.replace(/^#(?:catalogue|legacy-properties)(?=\/|$)/u, '#properties');
+  const tail = candidate.split('/').at(-1);
+  const alias = tail ? propertyAliases[tail] : undefined;
+  const canonical = alias ? candidate.replace(/[^/]+$/u, alias) : candidate;
+  return canonical === '#properties' || canonical === '#properties/new' || propertyDestination.test(canonical) ? canonical : undefined;
+}
 
 export interface PropertyBridgeRequest {
   propertyId: string;
@@ -62,29 +72,28 @@ export function propertyAccountDestination(organisationId: string, propertyId: s
     : `${root}/overview`;
 }
 
-/** Resolve legacy account destinations onto the consolidated workspace navigation. */
+/** Resolve a current account destination onto its single owned workspace panel. */
 export function resolveAccountNavigation(
   requested: unknown,
   destination: unknown,
-  access: { catalogue: boolean; people: boolean },
+  access: { properties: boolean; people: boolean },
 ): AccountNavigationTarget | null {
-  if (requested === 'files') return null;
-  if (requested === 'catalogue' && !access.catalogue) return null;
+  if ((requested === 'properties' || requested === 'catalogue' || requested === 'legacy-properties') && !access.properties) return null;
   if (requested === 'people' && !access.people) return null;
 
-  const section = requested === 'catalogue' ? 'properties'
-    : requested === 'connections' ? 'settings'
-      : requested === 'chats' ? 'today'
-      : requested;
+  const section = requested === 'work' || requested === 'files' || requested === 'chats' ? 'today'
+    : requested === 'catalogue' || requested === 'legacy-properties' ? 'properties'
+      : requested === 'connections' ? 'settings'
+        : requested;
   if (typeof section !== 'string' || !Object.hasOwn(PANELS, section)) return null;
   const canonicalSection = section as keyof typeof PANELS;
 
-  let canonicalDestination = `#${canonicalSection}`;
+  let canonicalDestination = requested === 'files' ? '#work/files'
+    : requested === 'work' && destination === '#work/files' ? '#work/files'
+      : requested === 'work' ? '#work'
+        : `#${canonicalSection}`;
   if (canonicalSection === 'properties' && typeof destination === 'string') {
-    const candidate = destination.replace(/^#catalogue(?=\/|$)/u, '#properties');
-    if (candidate === '#properties' || candidate === '#properties/new' || propertyDestination.test(candidate)) {
-      canonicalDestination = candidate;
-    }
+    canonicalDestination = canonicalPropertyDestination(destination) ?? '#properties';
   } else if (canonicalSection === 'people' && typeof destination === 'string'
     && (destination === '#people' || peopleDestination.test(destination))) {
     canonicalDestination = destination;

@@ -134,17 +134,4 @@ describe('mounted property-result refresh', () => {
     dispose();
   });
 
-  it('loads an existing legacy checkpoint while preserving its unverified provenance', async () => {
-    const legacy = {
-      referenceId: '11111111-1111-4111-8111-111111111111',
-      filename: 'legacy.pdf', contentType: 'application/pdf', bytes: 12,
-      digest: 'a'.repeat(64), artifactVersion: 1, propertyId: null, instructionId: null,
-      attributed: false, presentationVerified: false, presentedEventSeq: 9, createdAt: 1,
-    } satisfies PropertyResultReference;
-    const load = vi.fn().mockResolvedValueOnce([legacy]);
-    await expect(resultsAfterPresentation(
-      load, 9, new AbortController().signal, async () => undefined,
-    )).resolves.toEqual([legacy]);
-    expect(load).toHaveBeenCalledTimes(1);
-  });
 });

@@ -38,8 +38,13 @@ const factValue = (property: MarketingProperty, key: string): unknown => {
 };
 const displayFact = (value: unknown): string => typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 const estateDate = (epochSeconds: number): Date => new Date(epochSeconds * 1000);
-const propertyDestination = (property: MarketingProperty): 'details' | 'assets' | 'campaign' => property.workflow?.stage
-  ?? (property.status === 'approved' || property.status === 'campaign_ready' ? 'campaign' : 'details');
+const propertyDestination = (property: MarketingProperty): 'overview' | 'documents' | 'marketing' => {
+  const stage = property.workflow?.stage
+    ?? (property.status === 'approved' || property.status === 'campaign_ready' ? 'campaign' : 'details');
+  if (stage === 'assets') return 'documents';
+  if (stage === 'campaign') return 'marketing';
+  return 'overview';
+};
 const propertyHash = (organisationId: string, property: MarketingProperty): string => `#properties/${organisationId}/${property.id}/${propertyDestination(property)}`;
 
 function PropertyCard({ property, organisationId, onNavigate }: {
@@ -77,7 +82,7 @@ export function GuidedPropertiesPage(props: FeatureProps) {
   const [result, setResult] = useState<{ readonly key: string; readonly page?: GuidedPropertyPage; readonly failure?: string }>();
   const [retry, setRetry] = useState(0);
   const [enabling, setEnabling] = useState(false), [setupFailure, setSetupFailure] = useState<string>();
-  const generation = useRef(0), activeRequest = useRef<AbortController>();
+  const generation = useRef(0), activeRequest = useRef<AbortController | undefined>(undefined);
   const requestKey = `${query}\n${type}\n${category}\n${workflow}\n${after ?? ''}\n${String(retry)}`;
   const currentResult = result?.key === requestKey ? result : undefined;
   const page = currentResult?.page, failure = currentResult?.failure, pending = currentResult === undefined;

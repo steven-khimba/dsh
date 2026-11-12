@@ -572,7 +572,7 @@ describe('workspace model gateway', () => {
     let captured: { url: string | URL | Request; init: RequestInit } | undefined;
     const fetch = vi.fn(async (url: string | URL | Request, init: RequestInit = {}) => {
       captured = { url, init };
-      return new Response('event: message_stop\ndata: {}\n\n', { headers: { 'content-type': 'text/event-stream' } });
+      return new Response('event: message_stop\ndata: {"type":"message_stop"}\n\n', { headers: { 'content-type': 'text/event-stream' } });
     });
     vi.stubGlobal('fetch', fetch);
     const { info, warnings } = captureModelLogs();
@@ -588,9 +588,55 @@ describe('workspace model gateway', () => {
     expect(headers.get('authorization')).toBeNull();
     expect(JSON.parse(String(init.body))).toMatchObject({ model: 'deepseek-flash', thinking: { type: 'enabled' } });
     expect(JSON.parse(String(init.body)).thinking).not.toHaveProperty('budget_tokens');
-    const terminal = info.mock.calls.map(([entry]) => JSON.parse(String(entry))).find(entry => entry.event === 'model_request_transport_finished');
-    expect(terminal).toMatchObject({ status: 200, completionVerified: false, effective: { provider: 'deepseek' } });
+    const terminal = info.mock.calls.map(([entry]) => JSON.parse(String(entry))).find(entry => entry.event === 'model_request_completed');
+    expect(terminal).toMatchObject({ effective: { provider: 'deepseek' } });
+    expect(info.mock.calls.map(([entry]) => String(entry))).not.toEqual(expect.arrayContaining([expect.stringContaining('model_request_transport_finished')]));
+    expect(warnings).not.toHaveBeenCalled();
+  });
+
+  it('records a direct DeepSeek stream without message_stop as incomplete', async () => {
+    const { request } = await workspaceFixture();
+    const events = 'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}\n\n';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(events, { headers: { 'content-type': 'text/event-stream' } })));
+    const { info, warnings } = captureModelLogs();
+
+    const response = await request({
+      model: 'deepseek-flash', max_tokens: 8192, stream: true,
+      messages: [{ role: 'user', content: 'Hello' }],
+    });
+
+    expect(await response.text()).toBe(events);
+    const terminal = warnings.mock.calls.map(([entry]) => JSON.parse(String(entry))).find(entry => entry.event === 'model_request_incomplete');
+    expect(terminal).toMatchObject({ hostedToolsStarted: 0, effective: { provider: 'deepseek' } });
     expect(info.mock.calls.map(([entry]) => String(entry))).not.toEqual(expect.arrayContaining([expect.stringContaining('model_request_completed')]));
+  });
+
+  it.each([
+    ['LF followed by CRLF', ['event: message_stop\ndata: {}\n\r', '\n']],
+    ['CRLF followed by CR', ['event: message_stop\r\ndata: {}\r\n', '\r']],
+    ['ordinary CRLF frames with split line endings', [
+      'event: message_start\r', '\ndata: {}\r\n\r', '\nevent: message_stop\r', '\ndata: {}\r', '\n\r', '\n',
+    ]],
+  ])('recognises a direct DeepSeek message_stop using %s across chunks', async (_label, chunks) => {
+    const { request } = await workspaceFixture();
+    const encoder = new TextEncoder();
+    const events = chunks.join('');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+        controller.close();
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } })));
+    const { info, warnings } = captureModelLogs();
+
+    const response = await request({
+      model: 'deepseek-flash', max_tokens: 8192, stream: true,
+      messages: [{ role: 'user', content: 'Hello' }],
+    });
+
+    expect(await response.text()).toBe(events);
+    expect(info.mock.calls.map(([entry]) => JSON.parse(String(entry))))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ event: 'model_request_completed' })]));
     expect(warnings).not.toHaveBeenCalled();
   });
 });

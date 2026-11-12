@@ -6,7 +6,7 @@ import {
   resolveAccountNavigation,
 } from '../packages/hosted-office/src/client/account-navigation.js';
 
-const allAccess = { catalogue: true, people: true };
+const allAccess = { properties: true, people: true };
 
 describe('native account navigation consolidation', () => {
   it('accepts only replay-resistant property link requests without a session identity', () => {
@@ -27,47 +27,41 @@ describe('native account navigation consolidation', () => {
   });
 
   it('opens Email in its own panel without requiring CRM access', () => {
-    expect(resolveAccountNavigation('email', '#email', { catalogue: false, people: false })).toEqual({
+    expect(resolveAccountNavigation('email', '#email', { properties: false, people: false })).toEqual({
       panel: 'dsh-email.workbench', section: 'email', destination: '#email',
     });
   });
 
-  it('keeps persisted Chats, Catalogue and Connections panel selections on canonical content', () => {
-    expect(LEGACY_ACCOUNT_PANELS).toEqual([
-      { id: 'office-email', section: 'email', label: 'Email', redirect: 'dsh-email.workbench' },
-      { id: 'office-chats', section: 'today', label: 'Today' },
-      { id: 'estate-catalogue', section: 'properties', label: 'Properties' },
-      { id: 'office-connections', section: 'settings', label: 'Settings' },
+  it('keeps old panel selections as hidden redirects', () => {
+    expect(LEGACY_ACCOUNT_PANELS.map(panel => panel.id)).toEqual([
+      'office-files', 'office-email', 'office-chats', 'estate-catalogue', 'office-connections',
     ]);
-  });
-
-  it('maps catalogue links onto the single Properties panel', () => {
     expect(resolveAccountNavigation('catalogue', '#catalogue', allAccess)).toEqual({
       panel: 'estate-properties', section: 'properties', destination: '#properties',
     });
-    expect(resolveAccountNavigation('catalogue', '#catalogue/org-1/property-1', allAccess)).toEqual({
-      panel: 'estate-properties', section: 'properties', destination: '#properties/org-1/property-1',
-    });
-  });
-
-  it('maps Connections onto Settings and removes Files as a destination', () => {
     expect(resolveAccountNavigation('connections', '#connections', allAccess)).toEqual({
       panel: 'office-settings', section: 'settings', destination: '#settings',
     });
-    expect(resolveAccountNavigation('files', '#files', allAccess)).toBeNull();
-  });
-
-  it('maps old Chats navigation onto Today while native session history remains authoritative', () => {
+    expect(resolveAccountNavigation('files', '#files', allAccess)).toEqual({
+      panel: 'office-today', section: 'today', destination: '#work/files',
+    });
     expect(resolveAccountNavigation('chats', '#chats', allAccess)).toEqual({
       panel: 'office-today', section: 'today', destination: '#today',
     });
     expect(resolveAccountNavigation('toString', '#toString', allAccess)).toBeNull();
   });
 
+  it('keeps the canonical Work route on the general account panel', () => {
+    expect(resolveAccountNavigation('work', '#work', { properties: false, people: false })).toEqual({
+      panel: 'office-today', section: 'today', destination: '#work',
+    });
+    expect(resolveAccountNavigation('work', '#work/files', { properties: false, people: false })).toEqual({
+      panel: 'office-today', section: 'today', destination: '#work/files',
+    });
+  });
+
   it('keeps property creation and capability-gated records reachable', () => {
     expect(resolveAccountNavigation('properties', '#properties/new', allAccess)?.destination).toBe('#properties/new');
-    expect(resolveAccountNavigation('properties', '#properties/org/property/assets', allAccess)?.destination)
-      .toBe('#properties/org/property/assets');
     for (const section of ['overview', 'work', 'documents', 'marketing', 'activity']) {
       expect(resolveAccountNavigation('properties', `#properties/org/property/${section}`, allAccess)?.destination)
         .toBe(`#properties/org/property/${section}`);
@@ -78,7 +72,11 @@ describe('native account navigation consolidation', () => {
       .toBe('#properties');
     expect(resolveAccountNavigation('properties', '#properties/org/property/instructions/instruction-1/unknown', allAccess)?.destination)
       .toBe('#properties');
-    expect(resolveAccountNavigation('catalogue', '#catalogue/org/property', { ...allAccess, catalogue: false })).toBeNull();
+    expect(resolveAccountNavigation('properties', '#properties/org/property', { ...allAccess, properties: false })).toBeNull();
     expect(resolveAccountNavigation('people', '#people/org/person', { ...allAccess, people: false })).toBeNull();
+    for (const section of ['details', 'assets', 'campaign', 'history']) {
+      expect(resolveAccountNavigation('properties', `#properties/org/property/${section}`, allAccess)?.destination)
+        .toBe(`#properties/org/property/${({ details: 'overview', assets: 'documents', campaign: 'marketing', history: 'activity' } as const)[section as 'details' | 'assets' | 'campaign' | 'history']}`);
+    }
   });
 });

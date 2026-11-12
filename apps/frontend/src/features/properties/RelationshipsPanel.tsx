@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type SubmitEvent } from "react";
 import type {
   CatalogueProperty,
   PropertyClient,
@@ -24,7 +24,7 @@ function RelationshipEditor({
 }) {
   const [feedback, setFeedback] = useState("");
   const data = item.relationship.data;
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
     const role = formText(values, "role");
@@ -202,7 +202,7 @@ export function RelationshipsPanel({
       setFailure(errorMessage(error));
     }
   };
-  const link = async (event: FormEvent<HTMLFormElement>) => {
+  const link = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selectedCandidate) return;
     const values = new FormData(event.currentTarget);

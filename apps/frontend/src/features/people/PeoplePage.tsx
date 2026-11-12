@@ -73,7 +73,7 @@ function Summary({ detail, organisationId, badges }: { readonly detail: PartyDet
 }
 
 function RecordView({ props, client, detail, onEdit, onReload }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly onEdit: () => void; readonly onReload: () => Promise<void> }) {
-  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [badges, setBadges] = useState<readonly string[]>([]); const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const archiveKey = useRef<string>(); const management = canManagePeople(props.profile);
+  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [badges, setBadges] = useState<readonly string[]>([]); const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile);
   useEffect(() => { if (record.kind !== 'person') return; const controller = new AbortController(); client.roleBadges(record.id, localDateToday(), controller.signal).then(setBadges).catch(() => undefined); return () => { controller.abort(); }; }, [client, record.id, record.kind, record.revision]);
   const archive = async () => {
     if (record.kind !== 'person' || detail.archiveBlockedReason !== null || !window.confirm('Archive this person? The record moves to the archive and its history stays in CRM.')) return;
@@ -94,7 +94,7 @@ function RecordView({ props, client, detail, onEdit, onReload }: { readonly prop
 
 export function PeoplePage(props: FeatureProps) {
   const client = useMemo(() => createPeopleClient(props.client), [props.client]); const route = parsePeopleRoute(props.hash);
-  const [kind, setKind] = useState<PartyKind>('person'); const [archivedOnly, setArchivedOnly] = useState(false); const [detail, setDetail] = useState<PartyDetail>(); const [editing, setEditing] = useState<{ readonly kind: PartyKind; readonly detail?: PartyDetail }>(); const [failure, setFailure] = useState<string>(); const pending = useRef<{ readonly signature: string; readonly key: string }>();
+  const [kind, setKind] = useState<PartyKind>('person'); const [archivedOnly, setArchivedOnly] = useState(false); const [detail, setDetail] = useState<PartyDetail>(); const [editing, setEditing] = useState<{ readonly kind: PartyKind; readonly detail?: PartyDetail }>(); const [failure, setFailure] = useState<string>(); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined);
   const organisationId = props.profile.organisationId;
   useEffect(() => {
     const currentRoute = parsePeopleRoute(props.hash);

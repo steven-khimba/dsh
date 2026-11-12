@@ -74,7 +74,9 @@ type ReceiptStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
 export function createLaunchReceiptStore(storage?: ReceiptStorage | readonly ReceiptStorage[], clock = Date.now): LaunchReceiptStore {
   let memory: AppliedLaunchReceipt[] = [];
-  const storages = storage === undefined ? [] : Array.isArray(storage) ? storage : [storage as ReceiptStorage];
+  const storages: readonly ReceiptStorage[] = storage === undefined
+    ? []
+    : Array.isArray(storage) ? storage as readonly ReceiptStorage[] : [storage as ReceiptStorage];
 
   const normalize = (value: unknown): AppliedLaunchReceipt[] => {
     if (!Array.isArray(value)) return [];

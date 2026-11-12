@@ -31,12 +31,14 @@ h1 { max-width:720px; margin:0; font-size:clamp(2rem,5vw,4rem); line-height:1.02
 .work-list span,.panel>p { color:var(--muted); font-size:.875rem; line-height:1.45 }
 .button { min-height:44px; display:inline-flex; align-items:center; justify-content:center; padding:0 18px; border-radius:6px; background:var(--blue); color:#fff; text-decoration:none; font-weight:650 }
 .button:hover { translate:0 -1px }.button:active { translate:0 1px }
+.button:focus-within { outline:3px solid color-mix(in srgb,var(--blue) 75%,white); outline-offset:2px }
 .centred { min-height:100vh; display:grid; align-content:center; justify-items:start; gap:18px }
 :focus-visible { outline:3px solid color-mix(in srgb,var(--blue) 75%,white); outline-offset:2px }
 .section-heading,.dialog-heading { display:flex; align-items:start; justify-content:space-between; gap:16px; margin-bottom:18px }
 .section-heading h2 { margin:0; font-size:1rem }.section-heading p { margin:5px 0 0 }
 .actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:12px }
 .muted { color:var(--muted); font-size:.875rem; line-height:1.5 }
+.visually-hidden { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0 }
 button,input,select,textarea { font:inherit }
 button { cursor:pointer; min-height:44px; border:1px solid transparent; border-radius:6px; padding:9px 16px; background:var(--blue); color:var(--surface) }
 button:disabled { cursor:default; opacity:.55 }

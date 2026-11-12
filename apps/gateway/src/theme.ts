@@ -1,47 +1,23 @@
 import type { Env } from './types.js';
 
-export type OfficeTheme = 'google' | 'microsoft' | 'dsh';
-export type ThemePreference = OfficeTheme | 'auto';
 export type AppearancePreference = 'system' | 'light' | 'dark';
 
-// Exact domains only: a company's custom email domain does not identify its provider.
-const googleDomains = new Set(['gmail.com', 'googlemail.com']);
-const microsoftDomains = new Set([
-  'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'microsoft.com',
-  'outlook.ie', 'outlook.co.uk', 'hotmail.co.uk', 'hotmail.fr', 'hotmail.de',
-  'hotmail.it', 'hotmail.es', 'live.co.uk', 'live.ie', 'live.fr', 'live.de',
-]);
-
-export function defaultTheme(email: string): OfficeTheme {
-  const parts = email.trim().toLowerCase().split('@');
-  if (parts.length !== 2 || !parts[0]) return 'dsh';
-  if (googleDomains.has(parts[1]!)) return 'google';
-  if (microsoftDomains.has(parts[1]!)) return 'microsoft';
-  return 'dsh';
-}
-
 export async function userTheme(env: Env, userId: string) {
-  const row = await env.DB.prepare(`SELECT u.email,p.theme,p.appearance FROM users u
-    LEFT JOIN user_preferences p ON p.user_id=u.id WHERE u.id=?`)
-    .bind(userId).first<{ email: string; theme: ThemePreference | null; appearance: AppearancePreference | null }>();
-  const automatic = defaultTheme(row?.email ?? '');
-  const preference = row?.theme ?? 'auto';
+  const row = await env.DB.prepare('SELECT appearance FROM user_preferences WHERE user_id=?')
+    .bind(userId).first<{ appearance: AppearancePreference | null }>();
   return {
-    preference,
-    effective: preference === 'auto' ? automatic : preference,
-    default: automatic,
     appearance: row?.appearance ?? 'system',
   };
 }
 
 /** Theme only the native HTML shell; CSS overrides are isolated to this attribute. */
-export function themeWorkspace(response: Response, theme: OfficeTheme, appearance: AppearancePreference,
+export function themeWorkspace(response: Response, appearance: AppearancePreference,
   stylesheetPath = '/office-theme.css', storageGuardPath?: string): Response {
   response.headers.delete('content-length');
   const assetRoot = stylesheetPath.slice(0, -'office-theme.css'.length);
   return new HTMLRewriter()
     .on('html', { element(element) {
-      element.setAttribute('data-office-theme', theme);
+      element.setAttribute('data-office-theme', 'dsh');
       element.setAttribute('data-appearance-preference', appearance);
     } })
     .on('head', { element(element) {

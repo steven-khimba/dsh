@@ -107,7 +107,7 @@ export function assertDatabaseSchema(schema, actual) {
   const present = new Map(metadata.parse(actual).map(row => [key(row), row]));
   const problems = [];
   if ([...present.values()].some(row => row.kind === 'table' && row.name === 'estate_properties')) {
-    problems.push('retired estate_properties table remains; complete the verified CRM cutover first');
+    problems.push('retired estate_properties table remains; delete the incompatible database state before deployment');
   }
   for (const row of required) {
     const found = present.get(key(row));

@@ -989,18 +989,6 @@ describe('estate agency workspace',()=>{
     expect((await app.fetch(accountRequest(path,'PATCH',edit,'charlie'),env)).status).toBe(409);
   });
 
-  it('replays compatible legacy brand edits by actor, source and semantic specification',async()=>{
-    const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn(),specification=brandSpec();
-    db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?),('b2','org-a',2,'analysing','alice',?)").run(ts,ts);
-    const legacySnapshot={versionId:'b2',sourceBrandId:'b1',assetIds:[],providedSpecification:specification,previewOnly:true};
-    db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES('legacy-brand-edit','org-a','alice','brand_analysis','b2','queued','brand-edit-legacy',?,?,?)").run(JSON.stringify(legacySnapshot),ts,ts);
-    (env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
-    const path='/api/estate-agents/brand/b1',edit={revision:99,humanSpecification:'Legacy snapshots did not retain this field',specification:Object.fromEntries(Object.entries(specification).reverse()),idempotencyKey:'brand-edit-legacy'};
-    const replay=await app.fetch(accountRequest(path,'PATCH',edit),env),body=await replay.json() as any;
-    expect(replay.status).toBe(202);expect(body).toMatchObject({version:{id:'b2'},job:{id:'legacy-brand-edit',status:'queued'}});expect(enqueue).not.toHaveBeenCalled();
-    expect((await app.fetch(accountRequest(path,'PATCH',{...edit,specification:{...specification,agencyName:'Changed legacy request'}}),env)).status).toBe(409);
-  });
-
   it('returns one winning brand-preview job for concurrent specification edits',async()=>{const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);const edit={revision:1,humanSpecification:'Approved design rules',specification:brandSpec(),idempotencyKey:'brand-edit-concurrent'},responses=await Promise.all([app.fetch(accountRequest('/api/estate-agents/brand/b1','PATCH',edit),env),app.fetch(accountRequest('/api/estate-agents/brand/b1','PATCH',edit),env)]);expect(responses.map(response=>response.status)).not.toContain(500);const bodies=await Promise.all(responses.map(response=>response.json() as Promise<any>));expect(bodies[0].job.id).toBe(bodies[1].job.id);expect(db.raw.prepare("SELECT COUNT(*) AS count FROM estate_brand_versions WHERE organisation_id='org-a'").get()).toEqual({count:2});const snapshot=JSON.parse((db.raw.prepare('SELECT snapshot_json FROM estate_jobs WHERE id=?').get(bodies[0].job.id) as any).snapshot_json);expect(snapshot.editFingerprint).toEqual(expect.any(String));expect(enqueue).toHaveBeenCalledOnce();});
 
   it('queues only the brand edit that wins a concurrent draft revision',async()=>{

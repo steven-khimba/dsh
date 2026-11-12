@@ -1,9 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { nextScheduleWakeAt } from '../apps/gateway/src/workspace-schedule.js';
 import { hash } from '../apps/gateway/src/security.js';
-import { database, type environment } from './helpers.js';
+import { database, environment } from './helpers.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
 import { WorkspaceStore } from '../apps/gateway/src/workspace-store.js';
+import { Workspace } from '../apps/gateway/src/workspace.js';
 
 async function fixture(initialise = true) {
   const f = await createWorkspaceFixture({ initialise });
@@ -20,19 +21,11 @@ async function createBrowserGrant(db: Awaited<ReturnType<typeof environment>>['d
   return { sessionHash, workspaceGrantHash };
 }
 
-// Models a presentation written by a pre-atomic runtime. New runtime writers
-// must use /result-refs/present and cannot append this event generically.
-function seedLegacyPresented(workspace: unknown, sessionId: string, event: Record<string, unknown>) {
-  const sql = (workspace as any).ctx.storage.sql;
-  sql.exec('INSERT INTO office_events VALUES(?,?,?)', sessionId, event.seq, JSON.stringify(event));
-  sql.exec('UPDATE office_sessions SET next_seq=? WHERE id=?', Number(event.seq) + 1, sessionId);
-}
-
 describe('workspace lifecycle races', () => {
-  it('upgrades a populated pre-binding session store without losing conversation data', () => {
+  it('upgrades a populated historical session store additively and idempotently', () => {
     const sql = database();
     sql.raw.exec(`CREATE TABLE office_sessions (id TEXT PRIMARY KEY,header TEXT NOT NULL,inherited INTEGER NOT NULL,next_seq INTEGER NOT NULL DEFAULT 0);
-      INSERT INTO office_sessions VALUES('legacy','{"id":"legacy","createdAt":1000}',0,0);`);
+      INSERT INTO office_sessions VALUES('old','{"id":"old","createdAt":1000}',0,0);`);
 
     const store = new WorkspaceStore(sql.storage as any);
     const columns = sql.raw.prepare('PRAGMA table_info(office_sessions)').all().map(row => row.name);
@@ -41,11 +34,32 @@ describe('workspace lifecycle races', () => {
       'property_id', 'instruction_id', 'bound_property_revision', 'bound_instruction_revision', 'bound_at',
       'bound_event_seq', 'binding_receipt', 'binding_mode', 'result_refs_json',
     ]));
-    expect(store.session('legacy')).toMatchObject({ header: { id: 'legacy' }, eventCount: 0 });
-    expect(store.sessionBinding('legacy')).toBeNull();
-    expect(sql.raw.prepare('SELECT result_refs_json FROM office_sessions WHERE id=?').get('legacy')).toEqual({ result_refs_json: '[]' });
-    // A second construction proves the additive migration is idempotent.
-    expect(new WorkspaceStore(sql.storage as any).session('legacy')).not.toBeNull();
+    expect(store.session('old')).toMatchObject({ header: { id: 'old' }, eventCount: 0 });
+    expect(store.sessionBinding('old')).toBeNull();
+    expect(sql.raw.prepare('SELECT result_refs_json FROM office_sessions WHERE id=?').get('old'))
+      .toEqual({ result_refs_json: '[]' });
+    expect(new WorkspaceStore(sql.storage as any).session('old')).not.toBeNull();
+  });
+
+  it('upgrades a populated historical artifact store without losing its rows', async () => {
+    const fixture = await environment();
+    const sql = database();
+    sql.raw.exec(`CREATE TABLE office_artifacts (
+      id TEXT PRIMARY KEY,filename TEXT NOT NULL,key TEXT NOT NULL,bytes INTEGER NOT NULL,
+      content_type TEXT NOT NULL,digest TEXT NOT NULL,status TEXT NOT NULL,kind TEXT NOT NULL,created_at INTEGER NOT NULL
+    );
+    INSERT INTO office_artifacts VALUES('artifact-1','legacy.txt','legacy-key',6,'text/plain','${'a'.repeat(64)}','ready','generated',123);`);
+
+    const context = { storage: sql.storage, container: { running: false } } as any;
+    expect(() => new Workspace(context, fixture.env)).not.toThrow();
+    expect(sql.raw.prepare('PRAGMA table_info(office_artifacts)').all().map(row => row.name))
+      .toContain('created_at_ms');
+    expect(sql.raw.prepare('SELECT id,filename,created_at,created_at_ms FROM office_artifacts').all()).toEqual([
+      { id: 'artifact-1', filename: 'legacy.txt', created_at: 123, created_at_ms: 123000 },
+    ]);
+    expect(() => new Workspace(context, fixture.env)).not.toThrow();
+    expect(sql.raw.prepare('SELECT created_at_ms FROM office_artifacts WHERE id=?').get('artifact-1'))
+      .toEqual({ created_at_ms: 123000 });
   });
 
   it('binds a fresh conversation immutably and retries the same launch receipt idempotently', async () => {
@@ -329,6 +343,60 @@ describe('workspace lifecycle races', () => {
       }),
     ]);
   });
+  it('keeps legacy unverified references untrusted while allowing a later exact presentation', async () => {
+    const { workspace, request } = await fixture();
+    const sessionId = 'legacy-result-chat';
+    await request('/sessions', { header: { id: sessionId, createdAt: 1000 } });
+    const artifact = await workspace.putArtifact(
+      'legacy.txt', new TextEncoder().encode('legacy bytes'), 'text/plain', 'generated', 'current',
+    );
+    const legacyReference = {
+      referenceId: crypto.randomUUID(), artifactId: artifact.id, filename: artifact.filename,
+      contentType: 'text/plain', bytes: artifact.bytes, digest: artifact.digest, artifactVersion: artifact.version,
+      propertyId: null, instructionId: null, attributed: false, presentationVerified: false,
+      presentedEventSeq: 41, createdAt: 1000,
+    };
+    (workspace as any).ctx.storage.sql.exec(
+      'UPDATE office_sessions SET result_refs_json=? WHERE id=?', JSON.stringify([legacyReference]), sessionId,
+    );
+
+    const { artifactId: _artifactId, ...publicLegacyReference } = legacyReference;
+    expect(await workspace.propertyResults(sessionId)).toEqual([publicLegacyReference]);
+    expect((await workspace.propertyResultAtEvent(sessionId, 41, 0)).status).toBe(404);
+
+    await request('/run/start', { sessionId });
+    const event = {
+      seq: 0, time: 2000, type: 'deliverables/presented',
+      data: { turn: 1, callId: 'exact-after-legacy', files: [{ path: '/workspace/legacy.txt', exact: true }] },
+    };
+    const exactArtifact = [{
+      artifactId: artifact.id, filename: artifact.filename, contentType: 'text/plain',
+      bytes: artifact.bytes, digest: artifact.digest, artifactVersion: artifact.version,
+    }];
+    expect((await request('/result-refs/present', { sessionId, event, artifacts: exactArtifact })).status).toBe(200);
+    expect((await workspace.propertyResults(sessionId)).map(reference => reference.presentationVerified)).toEqual([true, false]);
+    expect((await workspace.propertyResultAtEvent(sessionId, 41, 0)).status).toBe(404);
+  });
+  it('backfills and lists a populated historical artifact after reopening the workspace', async () => {
+    const { workspace } = await fixture();
+    const artifact = await workspace.putArtifact(
+      'old-timestamp.txt', new TextEncoder().encode('old timestamp'), 'text/plain', 'generated', 'current',
+    );
+    const context = (workspace as any).ctx;
+    const stored = context.storage.sql.exec(
+      'SELECT created_at FROM office_artifacts WHERE id=?', artifact.id,
+    ).toArray()[0] as { created_at: number };
+    context.storage.sql.exec(
+      'UPDATE office_artifacts SET created_at_ms=NULL WHERE id=?', artifact.id,
+    );
+    const reopened = new Workspace({ storage: context.storage, container: { running: false } } as any, (workspace as any).env);
+
+    await expect(reopened.propertyFiles()).resolves.toEqual([
+      expect.objectContaining({
+        artifactId: artifact.id, filename: artifact.filename, createdAt: stored.created_at * 1000,
+      }),
+    ]);
+  });
   it('keeps old MIME-pinned bytes while presenting an exact typed copy of a generic sync', async () => {
     const { workspace, request } = await fixture();
     const objects = new Map<string, Uint8Array>();
@@ -418,64 +486,6 @@ describe('workspace lifecycle races', () => {
     ]);
     expect(state('scope-child')).toMatchObject({ next_seq: 1, events: 1 });
   });
-  it('pins post-event bytes but leaves path-only presentation provenance unverified', async () => {
-    const { workspace, request, row } = await fixture();
-    const objects = new Map<string, Uint8Array>();
-    (workspace as any).env.FILES = {
-      put: vi.fn(async (key: string, bytes: Uint8Array) => { objects.set(key, bytes.slice()); }),
-      get: vi.fn(async (key: string) => {
-        const bytes = objects.get(key);
-        return bytes ? { body: new Blob([bytes]).stream() } : null;
-      }),
-      delete: vi.fn(async (key: string) => { objects.delete(key); }),
-    };
-    await request('/sessions', { header: { id: 'result-chat', createdAt: 1000 } });
-    await workspace.bindPropertySession({
-      sessionId: 'result-chat', propertyId: 'property-1', instructionId: 'instruction-1',
-      propertyRevision: 2, instructionRevision: 4, receipt: 'result-binding-receipt', bindingMode: 'launch',
-    });
-    const original = await workspace.putArtifact('output/report.pdf', new TextEncoder().encode('exact result'), 'application/pdf', 'generated', 'current');
-    await request('/run/start', { sessionId: 'result-chat' });
-    const forgedReceipt = await request('/result-refs/reserve', {
-      sessionId: 'result-chat', callId: 'present-result', files: [{
-        path: '/workspace/output/report.pdf', filename: 'output/report.pdf', artifactId: original.id,
-        bytes: original.bytes, digest: original.digest, artifactVersion: original.version,
-      }],
-    });
-    expect(forgedReceipt.status).toBe(403);
-    seedLegacyPresented(workspace, 'result-chat', {
-      seq: 0, time: 3000, type: 'deliverables/presented', data: { callId: 'present-result', files: [{ path: '/workspace/output/report.pdf' }] },
-    });
-
-    const first = await request('/result-refs/checkpoint', { sessionId: 'result-chat', eventSeq: 0 });
-    expect(first.status).toBe(200);
-    const reference = (await workspace.propertyResults('result-chat'))[0]!;
-    expect(reference).toMatchObject({
-      digest: original.digest, bytes: 12, artifactVersion: original.version,
-      propertyId: null, instructionId: null, attributed: false, presentedEventSeq: 0,
-    });
-    expect(reference).not.toHaveProperty('artifactId');
-    await request('/result-refs/checkpoint', { sessionId: 'result-chat', eventSeq: 0 });
-    expect(await workspace.propertyResults('result-chat')).toHaveLength(1);
-    expect(await workspace.propertyFiles()).toEqual([
-      expect.objectContaining({
-        artifactId: original.id, filename: 'output/report.pdf', digest: original.digest,
-        bytes: 12, artifactVersion: original.version,
-      }),
-    ]);
-    const selectedFile = await workspace.propertyFile(original.id, original.version, original.digest, 12);
-    expect(selectedFile.status).toBe(200);
-    expect(await selectedFile.text()).toBe('exact result');
-    expect((await workspace.propertyFile(original.id, original.version + 1, original.digest, 12)).status).toBe(404);
-
-    await workspace.putArtifact('output/report.pdf', new TextEncoder().encode('replacement'), 'application/pdf', 'generated', 'current');
-    const response = await workspace.propertyResult('result-chat', reference.referenceId);
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe('exact result');
-    expect(response.headers.get('x-office-result-digest')).toBe(original.digest);
-    expect(response.headers.get('x-office-result-property')).toBeNull();
-    expect(row.id).toMatch(/^[a-f0-9]{32}$/u);
-  });
 
   it('fails exact result and file reads if their stored version changes while object bytes are loading', async () => {
     const { workspace, request } = await fixture();
@@ -504,11 +514,18 @@ describe('workspace lifecycle races', () => {
     const artifact = await workspace.putArtifact(
       'moving.pdf', new TextEncoder().encode('moving exact bytes'), 'application/pdf', 'generated', 'current',
     );
-    seedLegacyPresented(workspace, 'moving-result', {
-      seq: 0, time: 2000, type: 'deliverables/presented',
-      data: { callId: 'moving-present', files: [{ path: '/workspace/moving.pdf' }] },
+    await request('/run/start', { sessionId: 'moving-result' });
+    await request('/result-refs/present', {
+      sessionId: 'moving-result',
+      event: {
+        seq: 0, time: 2000, type: 'deliverables/presented',
+        data: { turn: 1, callId: 'moving-present', files: [{ path: '/workspace/moving.pdf', exact: true }] },
+      },
+      artifacts: [{
+        artifactId: artifact.id, filename: artifact.filename, contentType: 'application/pdf',
+        bytes: artifact.bytes, digest: artifact.digest, artifactVersion: artifact.version,
+      }],
     });
-    await request('/result-refs/checkpoint', { sessionId: 'moving-result', eventSeq: 0 });
     const reference = (await workspace.propertyResults('moving-result'))[0]!;
     await workspace.putArtifact('sentinel.txt', new TextEncoder().encode('sentinel'), 'text/plain', 'generated', 'current');
 
@@ -542,80 +559,6 @@ describe('workspace lifecycle races', () => {
     expect((await fileRead).status).toBe(409);
   });
 
-  it('keeps a pre-link presented result private and unattributed after manual binding', async () => {
-    const { workspace, request } = await fixture();
-    await request('/sessions', { header: { id: 'legacy-result-chat', createdAt: 1000 } });
-    await workspace.putArtifact('legacy.txt', new TextEncoder().encode('legacy'), 'text/plain', 'generated', 'current');
-    seedLegacyPresented(workspace, 'legacy-result-chat', {
-      seq: 0, time: 2000, type: 'deliverables/presented', data: { callId: 'present-legacy', files: [{ path: '/workspace/legacy.txt' }] },
-    });
-    await request('/result-refs/checkpoint', { sessionId: 'legacy-result-chat', eventSeq: 0 });
-    await workspace.bindPropertySession({
-      sessionId: 'legacy-result-chat', propertyId: 'property-1', propertyRevision: 3,
-      receipt: 'manual-result-binding', bindingMode: 'manual',
-    });
-
-    await request('/result-refs/checkpoint', { sessionId: 'legacy-result-chat', eventSeq: 0 });
-    expect(await workspace.propertyResults('legacy-result-chat')).toEqual([
-      expect.objectContaining({ propertyId: null, instructionId: null, attributed: false, presentedEventSeq: 0 }),
-    ]);
-  });
-  it('keeps delegated path-only result checkpoints unverified regardless of timestamps', async () => {
-    const { workspace, request } = await fixture();
-    await request('/sessions', { header: { id: 'result-root', createdAt: 1000, delegationDepth: 0 } });
-    await request('/sessions', { header: {
-      id: 'result-child', createdAt: 1100, origin: 'subagent', parentSession: 'result-root', delegationDepth: 1,
-    } });
-    const binding = await workspace.bindPropertySession({
-      sessionId: 'result-root', propertyId: 'property-1', instructionId: 'instruction-1',
-      propertyRevision: 2, instructionRevision: 3, receipt: 'delegated-result-binding', bindingMode: 'launch',
-    });
-    await workspace.putArtifact('delegated.pdf', new TextEncoder().encode('delegated result'), 'application/pdf', 'generated', 'current');
-    seedLegacyPresented(workspace, 'result-child', {
-      seq: 0, time: binding.boundAt, type: 'deliverables/presented', data: { callId: 'present-delegated', files: [{ path: '/workspace/delegated.pdf' }] },
-    });
-    await request('/result-refs/checkpoint', { sessionId: 'result-child', eventSeq: 0 });
-    expect(await workspace.propertyResults('result-child')).toEqual([
-      expect.objectContaining({
-        propertyId: null, instructionId: null, attributed: false, presentedEventSeq: 0,
-      }),
-    ]);
-
-    await request('/sessions', { header: { id: 'legacy-root', createdAt: 1000, delegationDepth: 0 } });
-    await request('/sessions', { header: {
-      id: 'legacy-child', createdAt: 1100, origin: 'subagent', parentSession: 'legacy-root', delegationDepth: 1,
-    } });
-    await workspace.putArtifact('legacy-delegated.pdf', new TextEncoder().encode('old result'), 'application/pdf', 'generated', 'current');
-    const legacyBinding = await workspace.bindPropertySession({
-      sessionId: 'legacy-root', propertyId: 'property-1', propertyRevision: 2,
-      receipt: 'legacy-delegated-binding', bindingMode: 'manual',
-    });
-    // Make the boundary deterministic even when reservation and binding occur
-    // in the same millisecond, then forge a future runtime event timestamp.
-    (workspace as any).ctx.storage.sql.exec(
-      'UPDATE office_artifacts SET created_at_ms=? WHERE filename=?', legacyBinding.boundAt - 1, 'legacy-delegated.pdf',
-    );
-    seedLegacyPresented(workspace, 'legacy-child', {
-      seq: 0, time: legacyBinding.boundAt + 86_400_000,
-      type: 'deliverables/presented', data: { callId: 'present-legacy-delegated', files: [{ path: '/workspace/legacy-delegated.pdf' }] },
-    });
-    await request('/result-refs/checkpoint', { sessionId: 'legacy-child', eventSeq: 0 });
-    expect(await workspace.propertyResults('legacy-child')).toEqual([
-      expect.objectContaining({ propertyId: null, instructionId: null, attributed: false, presentedEventSeq: 0 }),
-    ]);
-
-    await workspace.putArtifact('new-delegated.pdf', new TextEncoder().encode('new result'), 'application/pdf', 'generated', 'current');
-    (workspace as any).ctx.storage.sql.exec(
-      'UPDATE office_artifacts SET created_at_ms=? WHERE filename=?', legacyBinding.boundAt, 'new-delegated.pdf',
-    );
-    seedLegacyPresented(workspace, 'legacy-child', {
-      seq: 1, time: 0, type: 'deliverables/presented', data: { callId: 'present-new-delegated', files: [{ path: '/workspace/new-delegated.pdf' }] },
-    });
-    await request('/result-refs/checkpoint', { sessionId: 'legacy-child', eventSeq: 1 });
-    expect(await workspace.propertyResults('legacy-child')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ propertyId: null, instructionId: null, attributed: false, presentedEventSeq: 1 }),
-    ]));
-  });
   it('serves fictional plugin mail only to the current authorised runtime', async () => {
     const { workspace, db } = await fixture();
     const request = () => new Request('http://office.internal/email-demo/v0/inboxes/inbox%40estate-demo.example.com/messages');
@@ -634,9 +577,17 @@ describe('workspace lifecycle races', () => {
     await request('/sessions/first/append', [
       { seq: 0, time: 3000, type: 'session/title', data: { title: 'Prepare report' } },
     ]);
-    seedLegacyPresented(workspace, 'first', {
-      seq: 1, time: 4000, type: 'deliverables/presented',
-      data: { callId: 'present-today', files: [{ path: '/workspace/output/report.pdf' }] },
+    await request('/run/start', { sessionId: 'first' });
+    await request('/result-refs/present', {
+      sessionId: 'first',
+      event: {
+        seq: 1, time: 4000, type: 'deliverables/presented',
+        data: { turn: 1, callId: 'present-today', files: [{ path: '/workspace/output/report.pdf', exact: true }] },
+      },
+      artifacts: [{
+        artifactId: file.id, filename: file.filename, contentType: 'application/pdf',
+        bytes: file.bytes, digest: file.digest, artifactVersion: file.version,
+      }],
     });
     const launch = vi.spyOn(workspace, 'launch');
     expect(await workspace.todayWork()).toEqual([
@@ -1107,14 +1058,41 @@ describe('workspace lifecycle races', () => {
     const flush = vi.fn().mockResolvedValue(new Response('Save incomplete', { status: 503 }));
     Object.assign(workspace, { checkpointRuntime: flush, destroy: vi.fn().mockResolvedValue(undefined) });
 
-    await expect(workspace.deleteArtifact(artifact.id)).rejects.toMatchObject({ name: 'WorkspaceSaveIncompleteError' });
+    await expect(workspace.deleteArtifact(artifact.id, artifact.version)).rejects.toMatchObject({ name: 'WorkspaceSaveIncompleteError' });
     expect(workspace.listArtifacts()).toHaveLength(1);
     expect(files.delete).not.toHaveBeenCalled();
 
     flush.mockResolvedValue(new Response('{"ok":true}'));
-    await workspace.deleteArtifact(artifact.id);
+    await expect(workspace.deleteArtifact(artifact.id, artifact.version)).resolves.toBe(true);
     expect(workspace.listArtifacts()).toEqual([]);
     expect(files.delete).toHaveBeenCalledTimes(1);
+  });
+  it('does not delete a newer same-name file through a stale account snapshot', async () => {
+    const { workspace, files } = await fixture();
+    const first = await workspace.putArtifact('report.txt', new TextEncoder().encode('first'), 'text/plain', 'generated', 'current');
+    await workspace.putArtifact('report.txt', new TextEncoder().encode('second'), 'text/plain', 'generated', 'current');
+
+    await expect(workspace.deleteArtifact(first.id, first.version)).resolves.toBe(false);
+    expect(workspace.listArtifacts()).toHaveLength(2);
+    expect(files.delete).not.toHaveBeenCalled();
+
+    const restored = await workspace.putArtifact('report.txt', new TextEncoder().encode('first'), 'text/plain', 'generated', 'current');
+    expect(restored.id).not.toBe(first.id);
+    expect(restored.version).toBeGreaterThan(first.version);
+    await expect(workspace.deleteArtifact(first.id, first.version)).resolves.toBe(false);
+    expect(workspace.listArtifacts()).toHaveLength(3);
+    expect(files.delete).not.toHaveBeenCalled();
+
+    await expect(workspace.deleteArtifact(restored.id, restored.version)).resolves.toBe(true);
+    expect(workspace.listArtifacts()).toEqual([]);
+  });
+  it('does not delete conversation attachments through the account file API', async () => {
+    const { workspace, files } = await fixture();
+    const attachment = await workspace.putArtifact('__attachments__/chat.txt', new TextEncoder().encode('private chat file'), 'text/plain', 'attachment');
+
+    await expect(workspace.deleteArtifact(attachment.id, attachment.version)).resolves.toBe(false);
+    expect(workspace.listArtifacts()).toContainEqual(expect.objectContaining({ id: attachment.id, kind: 'attachment' }));
+    expect(files.delete).not.toHaveBeenCalled();
   });
   it('deletes a workspace that has never been initialised', async () => {
     const { workspace, values, row, db } = await fixture(false);
@@ -1257,7 +1235,7 @@ describe('workspace lifecycle races', () => {
     const { workspace, files } = await fixture();
     const bytes = new TextEncoder().encode('private report');
     const file = await workspace.putArtifact('report.txt', bytes, 'text/plain', 'generated', 'current');
-    await workspace.deleteArtifact(file.id);
+    await workspace.deleteArtifact(file.id, file.version);
     await expect(workspace.putArtifact('report.txt', bytes, 'text/plain', 'generated', 'current')).rejects.toThrow('Stale runtime');
     expect(workspace.listArtifacts()).toEqual([]);
     expect(files.delete).toHaveBeenCalledTimes(1);

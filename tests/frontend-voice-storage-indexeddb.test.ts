@@ -32,7 +32,28 @@ describe('frontend voice storage IndexedDB integration', () => {
     try {
       const page = await browser.newPage();
       await page.goto(`http://127.0.0.1:${address.port}`);
+      await page.evaluate(() => new Promise<void>((resolvePromise, reject) => {
+        const open = indexedDB.open('dsh-estate-voice', 1);
+        open.onupgradeneeded = () => { open.result.createObjectStore('obsolete'); };
+        open.onerror = () => { reject(open.error ?? new Error('IndexedDB setup failed.')); };
+        open.onsuccess = () => { open.result.close(); resolvePromise(); };
+      }));
       await page.addScriptTag({ content: source });
+      const incompatible = await page.evaluate(async () => {
+        const storage = (window as unknown as VoiceWindow).VoiceStorage;
+        try {
+          await storage.readVoiceRecording(storage.voiceStorageScope('org-a', 'alice'));
+          return 'opened';
+        } catch (error) {
+          return error instanceof Error ? error.message : 'unknown';
+        }
+      });
+      expect(incompatible).toBe("Local recording recovery is incompatible. Clear this site's stored data and try again.");
+      await page.evaluate(() => new Promise<void>((resolvePromise, reject) => {
+        const deletion = indexedDB.deleteDatabase('dsh-estate-voice');
+        deletion.onerror = () => { reject(deletion.error ?? new Error('IndexedDB cleanup failed.')); };
+        deletion.onsuccess = () => { resolvePromise(); };
+      }));
       const recovery = await page.evaluate(async () => {
         const storage = (window as unknown as VoiceWindow).VoiceStorage;
         const unbound = storage.voiceStorageScope('org-a', 'alice', null);

@@ -29,7 +29,7 @@ describe('hosted read-only settings', () => {
     const patch = parse(await readFile(join(profile, 'cordis.patch.yml'), 'utf8')) as Array<{ id?: string; disabled?: boolean }>;
     const disabled = new Set(patch.filter(row => row.disabled).map(row => row.id));
     expect(disabled.has('ui-settings')).toBe(false);
-    for (const id of ['settings', 'settings-controller', 'config-editor', 'ui-settings-general', 'ui-settings-models', 'ui-settings-plugins']) {
+    for (const id of ['settings', 'settings-controller', 'config-editor', 'ui-settings-general', 'ui-settings-models', 'ui-settings-plugins', 'ui-settings-account', 'ui-account-notifications']) {
       expect(disabled.has(id)).toBe(true);
     }
   });

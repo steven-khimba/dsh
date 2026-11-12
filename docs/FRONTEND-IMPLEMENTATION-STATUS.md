@@ -1,217 +1,105 @@
 # Frontend rewrite implementation status
 
-This is a local implementation checkpoint, not a staging release receipt.
-The gateway now serves the generated account frontend from `dist/frontend`;
-no deployment to the requested staging hostname has been made.
+The rewritten account frontend is deployed in production. On 12 November 2026,
+the live account page served its generated `/office-assets/` bundle; a later
+production release recorded rewrite commit `c893621` as its base. The evidence
+below also covers subsequent local changes, which were not all included in that
+release. Signed-in staging acceptance and rollback rehearsal remain outstanding.
 
-## Implemented locally
+## Current implementation
 
-- The account, agency, People, Properties, marketing, Settings, Email and
-  schedule presentations are implemented in the owned TypeScript frontend.
-  Native Harness chat and the shared native schedule controller are retained.
-- The former gateway account renderers, native Email presentation patch and
-  schedule DOM overlay have been removed. The CRM integration's former UI
-  installer fails closed and no longer installs the retired renderers.
-- The build separates published account assets from the internal workspace
-  factory and metadata, and checks for retired sources, missing assets and a
-  second React runtime. Strict TypeScript, lint and boundary checks apply.
-- Local Chromium and WebKit tests cover account identity and navigation,
-  property isolation, private drafts and the named frame bridge. A real local
-  Harness browser fixture has exercised Email, schedules and native chat.
-- A browser-operation policy has been implemented and tested against the local
-  runtime, including unary and multiplexed calls, events and hidden Email
-  actions. Staging images explicitly enable it, and the final assembled
-  workspace proof passes against the reviewed operation inventory. A local
-  proof is not signed-in staging acceptance.
+The owned TypeScript/React frontend covers account navigation, Today/Work,
+Properties, People, marketing, Settings and Email. Native Harness chat and the
+single native schedule controller remain. Plain CSS and existing esbuild are
+used; account and workspace bundles share no duplicate React runtime.
 
-The CRM remains the canonical owner of property and People data. The rewrite
-adds no database tables; the existing private draft and voice stores retain their
-names and ownership.
+Retired account renderers, Email/schedule presentation patches, the generic
+Staff review/admin panel, the CRM UI installer and its tombstone wrapper are
+removed. Only canonical account links and current native panel IDs remain.
+Old URLs, saved-layout redirect panels, provider skins, identity transfers,
+path-only result checkpoints and legacy draft/job replay fallbacks are removed.
+Account file upload/deletion endpoints belonging to the retired Files-only UI
+are removed; generated-file downloads and native chat attachments remain.
 
-## Verification and remaining work
+`db/schema.sql` is the sole installation schema. Historical SQL operations,
+cutover tools/runbooks and additive Durable Object schema upgrades are removed.
+Fresh stores initialise the current schema; incompatible existing stores fail
+closed with reset guidance. Browser IndexedDB creation handlers, current initial
+result loads and the current campaign brochure layout remain live functionality.
+Ownership/table guards still reject retired masters and helper tables.
 
-The latest complete repository check passed, including 89 files and 798 unit
-tests, lint, TypeScript, the Worker dry-run and build audit. All 72 account
-browser tests passed in Chromium and WebKit, including the combined Settings,
-creation gates, guided directory, identity and route regressions. The expanded
-policy-enabled workspace proof passed native session reorder across reload,
-schedule CRUD/run/history, feedback, chat attachments/export, and retained Email
-workflows. Signed-in staging acceptance remains pending.
+CRM remains the sole owner of property and People records. No new tables were
+introduced by this cleanup.
 
-The requested staging host is `reagent.staging.khimba.ai`. An ignored local
-configuration identifies the existing staging D1 database, EU R2 bucket and
-CRM service. Both staging OAuth callbacks are registered on the existing
-Google clients, and the model key is configured on the staging Worker. The
-user approved secondary Google secrets; configuration is still in progress.
-Deployment, signed-in acceptance, security proof and rollback rehearsal remain
-required. Production deployment is outside this release.
-See [FRONTEND-PARITY.md](FRONTEND-PARITY.md) for the acceptance contract.
+## Production data discarded under user authorisation
 
-## Credential activation hold
+On 12 November 2026 the user instructed: "erase whatever is incompatible and
+then you can remove any migration or backwards compatibility code".
 
-During creation of a secondary Google sign-in secret, Google's accessibility
-label exposed its value in an automation transcript. Treat that secondary as
-compromised and do not use it. No Google secret was uploaded to staging. The
-existing production secret remains active. Google's console currently blocks
-both disable and delete of the secondary with contradictory enabled-state
-messages, including after saving and reloading the client. Revocation is still
-required before creating its replacement or activating staging sign-in.
+The production database initially matched the existing canonical schema and had
+no retired `estate_properties` master. Targeted cleanup then:
 
-The requested callbacks are registered and the staging model key is configured.
-This credential hold does not qualify the rewrite as complete or replace the
-remaining staging acceptance and rollback gates.
+- Deleted two completed legacy brand-edit snapshots without current fingerprints,
+  after checking they had no brand-version, generated-asset, retry or message
+  references. Verification found zero remaining old snapshots.
+- Audited the sole active private workspace: all 22 ready artifacts lacked the
+  exact timestamps required by the current presentation contract.
+- Reset that workspace through its existing deployed `deleteWorkspace` method,
+  discarding 10 conversations and 22 artifacts, then revoked its browser sessions
+  and tickets and deleted its associated chat draft.
+- Verified zero active workspaces and zero foreign-key violations afterwards.
+  One compatible property-assistant draft and shared CRM/marketing data remain.
 
-### Current staging rollback baseline
+The protected temporary operations Worker was stopped and its local source,
+configuration and token deleted. Evidence is retained in ignored local files:
+`.data/production-workspace-compatibility-audit.json`,
+`.data/production-incompatible-workspace-reset.json`, and
+`.data/production-workspace-after-cleanup.json`. D1 cleanup/verification outputs
+are in `/tmp/dsh-production-legacy-job-cleanup.json` and
+`/tmp/dsh-production-cleanup-verification.json`.
 
-Before any frontend deployment, read-only Cloudflare inventory was saved locally
-in `.data/staging-pre-rewrite-versions.json` and
-`.data/staging-pre-rewrite-deployments.json`. The selected current deployment is
-recorded in `.data/staging-rollback-baseline.json`. Refresh that inventory at
-actual deployment time; adding a Worker secret also creates a new version, so
-an earlier version-list entry alone is insufficient rollback evidence. The
-baseline has not yet been exercised as a rollback.
+## Validation
 
-## Parity audit follow-up
+The complete repository check passed 806 tests in 91 files, ownership/table
+checks, strict lint, all TypeScript projects, Worker dry-run and distribution
+checks. Chromium/WebKit account checks passed 70 tests; real local CRM browser
+qualification passed three journeys. Local CRM uses synthetic authentication,
+disposable agencies and blocked outbound traffic, so it does not prove deployed
+provider authentication.
 
-A read-only audit identified two concrete gaps requiring implementation before
-acceptance: the guided-estate (non-CRM-home) Properties directory, and the
-original capability gate/directory action for property creation. Those fixes
-are implemented and have focused role-matrix and Chromium/WebKit coverage.
-The directory additionally covers empty cursor continuation pages and real
-epoch-second timestamps. The follow-up Astra review found no substantive
-defect in that directory/capability scope and independently passed its
-Chromium/WebKit and capability/adapter checks. The audit also confirmed that the older production screen
-audit is not visual or signed-in acceptance evidence for this replacement.
+The assembled native-workspace proof passed Email, attachments, schedules, native
+chat and session reorder. Its verifier, policy and bundle hashes match the built
+sources. Email delivery uses the read-only demo transport: the send attempt was
+rejected and is not evidence of external delivery. Scoped Astra reviews found no
+remaining substantive issue; the last account-endpoint removal has focused
+regression coverage. The complete check passed again after those removals.
 
-Outstanding acceptance must still cover all recorded profile/role gates,
-provider and destructive Settings flows, CRM and People mutations/conflicts,
-guided marketing/voice/brand workflows, and narrow-screen operation of every
-surface. Fixture results should be reported individually; they must not be
-used to mark the entire parity table accepted.
+The earlier orphan schedule probe included a manual restart-delivery check that
+was not replaced by the remaining automated coverage. Do not claim otherwise.
 
-### Latest campaign review checkpoint
+## Subsequent cleanup release work
 
-The scoped follow-up Astra review found no remaining substantive defect in
-campaign reconciliation and asynchronous load/adoption handling. The reviewer
-independently passed all 24 marketing client/model/browser tests, including
-new-ID and same-ID remote changes, explicit rebase choices, and a deferred
-pre-save read that must not overwrite an adopted campaign or stop job polling.
-This closes that local review slice, not signed-in staging acceptance.
+At this cleanup checkpoint, the deployed Worker still read
+`user_preferences.theme` and the empty `google_login_transfers` table. The
+subsequent cleanup source no longer uses either. Their physical D1 removal must
+occur with the matching Worker release, under maintenance, so the previous Worker
+cannot serve incompatible requests. The cleanup's schema validator rejects the old
+preferences table definition. No recurring migration or compatibility code is
+retained for this cutover.
 
-### Staging policy image configuration
+Do not resume the old workspace runtime between cleanup and cutover: it can
+create old-format state again. Re-audit under maintenance immediately before
+release. Old browser-origin storage cannot be remotely erased by a server reset;
+incompatible stores require the site's stored data to be cleared on that browser.
 
-The staging deployment configuration now sets the Docker build argument
-`DSH_ENABLE_BROWSER_PRODUCT_POLICY=1` through Wrangler's `image_vars`. Docker
-passes it explicitly into `runtime/prepare.mjs`; host environment variables alone
-would not configure that image build. A deployment configuration regression test
-proves both staging container images enable the policy and production image
-defaults remain unchanged pending promotion. This is not deployment evidence.
+The exposed Google secondary secret ending Qyg1 still needs revocation while
+preserving the original production secret ending Lg2k. Google has blocked the
+available disable/delete controls; no Google secret was uploaded to staging.
+Both staging callbacks are registered and the staging model key is configured.
+Host disk space and Docker recovered, and an earlier image passed offline policy
+checks. That image predates the clean-install changes: rebuild a matching release
+image. Deployment of those cleanup changes, signed-in staging acceptance and
+rollback remain outstanding.
 
-### Responsive Settings evidence
-
-The owner Settings fixture now passes 320/390 px geometry checks in Chromium
-and WebKit. The checks caught and fixed exact-callback wrapping and WebKit's
-23 px native select rendering; Settings selects now measure at least 44 px.
-The parent visually inspected the 320 px provider dialog and the updated
-390 px owner page. A stable local capture is saved at
-`output/frontend-acceptance/settings/settings-owner-390-webkit.png`.
-This is fixture-based visual evidence, not real-provider staging acceptance.
-
-### Local staging-image preflight
-
-After disk-space and Docker recovery, the final-source Linux/amd64 image was
-exported as `dsh-frontend-staging-qa:20261112-qualified` with staging policy
-build argument enabled. Image manifest:
-`sha256:804bfe904898aaa9eff92869f8b5fd869696d6a6b9a9376526ade3ceb7d68afc`.
-Manifest list/image ID:
-`sha256:1c0b57d85c559c930c7e802bbc8e0b9ef1ea7aa209eb525b802eedc68928ab0f`.
-
-The offline (`--network none`) check passed both dispatch policy markers and
-the patcher's idempotent integrity checks. A separate offline provenance check
-confirmed the image's workspace bundle matches the successful assembled-workspace
-receipt exactly. `.data/frontend-image-receipt.json` records this evidence.
-The earlier disk-related image-check hold is resolved.
-
-The build client hung after export completed and was terminated deliberately
-(exit 130); this is not a successful CLI exit claim. The exported image remained
-available and both container checks exited zero. This is local image evidence,
-not deployment, signed-in acceptance or rollback rehearsal. Google credential
-activation remains on hold.
-
-Guided Properties also passes 320/390 px geometry checks on both engines. The
-parent inspected `output/playwright/guided-properties-webkit-320.png`; corrected
-selects, cards and pagination fit within the viewport. Full-page capture contains
-the fixed-navigation stitching artefact, not a runtime overflow claim.
-
-### Latest assembled workspace receipt
-
-`.data/frontend-workspace-receipt.json` records the successful local
-policy-enabled run with verifier, policy and built-client SHA-256 hashes. It
-proves browser-local session reorder survives reload. Email copy, future
-scheduling, cancellation and immediate send attempt used the actual installed
-backend: its intentionally read-only demo transport returned 405 and the draft
-became `uncertain`. The receipt records `sendAttempted:true`,
-`sendSucceeded:false`, `demoReadOnly:true`; it does not claim external delivery.
-No policy denials, page errors or unexpected failed responses were observed.
-The temporary runtime patches were restored and checked. The attachment proof
-also passed actual file-input upload, exact binary bytes, preview download,
-removal and persistence of the empty attachment list.
-
-### Property and organisation contract follow-up
-
-The Properties adapter now consumes the owning CRM's projected instruction
-prices and `updatedAt` work DTO, hydrates selected instruction details through
-the existing read operation, and validates ownership and revision before merging.
-Form submit handlers capture DOM elements before awaiting mutations. Letting
-frequencies, offer channel limits and allowed-next status controls match CRM.
-The combined browser suite passed 70 checks after these corrections and the
-immutable organisation-transport fix. Deadline inputs now display local time,
-preserve unchanged instants (including seconds and the repeated autumn hour),
-and reject nonexistent spring-transition times before mutation. A scoped Astra
-review found no substantive defect in that correction.
-
-The opt-in `npm run test:frontend:crm` qualification passed three browser journeys
-against disposable real CRM workers and the actual DSH gateway, with outbound
-network blocked. It covers instruction price projections, work transitions,
-offer creation/amendment, letting start and cross-agency denial. CRM scheduling
-and scheduled cancellation require confirmed calendar proposals; the viewing
-status control now offers only valid direct transitions.
-
-The final scoped Astra source review found no substantive defect in this
-qualification or the viewing boundary. Its limits remain explicit: synthetic
-authentication/memberships, a forced full-release decision, mocked provider and
-workspace infrastructure, Chromium only, and cross-agency read checks rather
-than a complete write-authorisation matrix. It does not qualify deployed login
-or an external calendar provider.
-
-### Legacy Staff review scope decision
-
-A late baseline trace found a generic Staff review/admin panel reachable through
-the old explicit Work URL for non-agency full-CRM accounts. It was omitted from
-the agreed parity inventory. On 12 November 2026 the user explicitly chose
-"Retire the legacy panel; keep the agreed agency UI". The panel is intentionally
-retired; its omission is not an outstanding parity gap. The normal agency
-Properties workflow remains in scope.
-
-
-### Dead-code and configuration cleanup
-
-The follow-up reachability audit removed unused feature-barrel re-exports,
-`parseManualPropertyLinkRequest`, `LoadingState`, `RelationshipTargetKind`, and
-the uncalled gateway `crmPropertyImport` convenience wrapper with its sole
-self-test. CRM's owning import operation is unaffected. The unconsumed
-`DAILY_MODEL_REQUEST_LIMIT` setting/type/fixture was removed; actual model limits
-continue to come from `organisations.daily_model_requests`.
-
-Five ignored generated release/production Wrangler configurations still pointing
-at the retired public directory were removed. The current staging configuration
-was regenerated from source. Explicit plugin-denial configuration, saved-layout
-compatibility and shared/public contract types retain real consumers and remain.
-
-The orphan `scripts/verify-scheduling.mjs` was removed. Current automated schedule
-checks remain, but that script also contained an unreferenced manual
-restart-delivery probe; its deletion is not evidence that restart-delivery
-coverage has been replaced. The scoped Astra cleanup review found no missed
-runtime consumer or regression. The complete repository check passed 798 tests,
-lint, types, build and distribution checks. The final workspace bundle hash is
-unchanged and still matches the successful assembled-workspace receipt.
+Refresh the existing staging rollback inventory at actual deployment time;
+`.data/staging-rollback-baseline.json` is an earlier unexercised baseline.

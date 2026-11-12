@@ -22,13 +22,13 @@ describe('office launch destinations', () => {
       agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL
     )`);
     db.raw.prepare("INSERT INTO crm_agencies VALUES('org-a',1,'catalogue_demo',NULL,NULL)").run();
-    db.raw.prepare("INSERT INTO user_preferences VALUES('alice','microsoft','dark',?)").run(Date.now());
+    db.raw.prepare("INSERT INTO user_preferences VALUES('alice','dark',?)").run(Date.now());
     const { origin, cookie } = await enter(env, { intent: 'new' });
 
     const response = await app.fetch(new Request(`${origin}/office-context`, { headers: { cookie } }), env);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      theme: { preference: 'microsoft', effective: 'microsoft', appearance: 'dark' },
+      theme: { appearance: 'dark' },
       crmScope: 'catalogue_demo', crmPeopleEnabled: false,
     });
   });
@@ -193,7 +193,7 @@ describe('office launch destinations', () => {
     expect((await app.fetch(new Request(`${origin}/office-launch-intent`, { method: 'POST', headers: { cookie, origin: 'https://evil.test' } }), env)).status).toBe(403);
     const context = await app.fetch(new Request(`${origin}/office-context`, { headers: { cookie } }), env);
     expect(context.headers.get('cache-control')).toContain('no-store');
-    expect(await context.json()).toMatchObject({ accountURL: env.APP_ORIGIN, theme: { effective: 'dsh' } });
+    expect(await context.json()).toMatchObject({ accountURL: env.APP_ORIGIN, theme: { appearance: 'system' } });
     expect(await (await app.fetch(new Request(`${origin}/office-launch-intent`, { method: 'POST', headers: { cookie, origin } }), env)).json()).toMatchObject({ intent: { intent: 'schedule' } });
   });
 });

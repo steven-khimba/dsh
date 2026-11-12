@@ -8,7 +8,7 @@ const SOURCE_ROOTS = ['db', 'apps', 'packages', 'runtime', 'scripts'];
 const SOURCE_EXTENSIONS = new Set(['.sql', '.ts', '.js', '.mjs', '.mts', '.py']);
 const IGNORED_DIRECTORIES = new Set(['node_modules', '.git', '.data', 'dist', 'coverage', '__pycache__']);
 const IGNORED_FILES = new Set(['scripts/table-permissions.mjs']);
-const EXPECTED_BASELINE_FINGERPRINT = '88a1c006d0759d501632fbc894f7f3a56ad2674c4c9f3cd5706468076cf241c1';
+const EXPECTED_REGISTER_FINGERPRINT = '1279aea1f93d6d3e4220080e452ea7b5a216386c4a85adce013446e5f4987c89';
 
 function normaliseName(value) {
   return value.normalize('NFKC').toLocaleLowerCase('en-US');
@@ -66,10 +66,11 @@ function dynamicKey(declaration) {
   return `${declaration.source}|${declaration.temporary ? 'temporary' : 'permanent'}|${declaration.dynamicTarget}`;
 }
 
-function baselineFingerprint(register) {
+function registerFingerprint(register) {
   const tables = [...register.baselineTables].map(normaliseName).sort();
   const dynamic = [...(register.baselineDynamicDeclarations ?? [])].sort();
-  return createHash('sha256').update(`${tables.join('\n')}\n--dynamic--\n${dynamic.join('\n')}`).digest('hex');
+  const retired = [...(register.retiredTables ?? [])].map(normaliseName).sort();
+  return createHash('sha256').update(`${tables.join('\n')}\n--dynamic--\n${dynamic.join('\n')}\n--retired--\n${retired.join('\n')}`).digest('hex');
 }
 
 function validApproval(approval) {
@@ -81,10 +82,11 @@ function validApproval(approval) {
 
 export function auditTablePermissions(declarations, register) {
   const errors = [];
-  if (baselineFingerprint(register) !== EXPECTED_BASELINE_FINGERPRINT) {
-    errors.push('The verified pre-rule table baseline changed. New tables belong in explicit approvals, not the baseline.');
+  if (registerFingerprint(register) !== EXPECTED_REGISTER_FINGERPRINT) {
+    errors.push('The verified table guard register changed. New tables belong in explicit approvals, and retired tables must remain denied.');
   }
   const baseline = new Set(register.baselineTables.map(normaliseName));
+  const retired = new Set((register.retiredTables ?? []).map(normaliseName));
   const approvals = new Map();
   for (const approval of register.approvals ?? []) {
     if (!validApproval(approval)) {
@@ -97,7 +99,9 @@ export function auditTablePermissions(declarations, register) {
   }
   for (const declaration of declarations) {
     if ('name' in declaration) {
-      if (!baseline.has(declaration.name) && !approvals.has(declaration.name)) {
+      if (retired.has(declaration.name)) {
+        errors.push(`Retired table ${declaration.name} in ${declaration.source} must not be recreated.`);
+      } else if (!baseline.has(declaration.name) && !approvals.has(declaration.name)) {
         errors.push(`New ${declaration.temporary ? 'temporary' : 'permanent'} table ${declaration.name} in ${declaration.source} has no explicit user approval.`);
       }
     }
@@ -142,6 +146,7 @@ export async function auditCanonicalSchema(sql, register) {
   }
   const errors = [];
   const permitted = new Set(register.baselineTables.map(normaliseName));
+  const retired = new Set((register.retiredTables ?? []).map(normaliseName));
   for (const approval of register.approvals ?? []) if (validApproval(approval)) permitted.add(normaliseName(approval.name));
   const extracted = new Set();
   for (const declaration of extractTableDeclarations(sql, 'db/schema.sql')) {
@@ -149,6 +154,7 @@ export async function auditCanonicalSchema(sql, register) {
     else errors.push(`Canonical schema db/schema.sql contains a table declaration the permission scanner cannot resolve (${declaration.dynamicTarget}); use a literal table name.`);
   }
   for (const name of executed) {
+    if (retired.has(name)) errors.push(`Retired table ${name} in db/schema.sql must not be recreated.`);
     if (!extracted.has(name)) {
       errors.push(`Canonical schema creates table ${name} that the permission scanner does not see; fix the declaration formatting or the scanner.`);
       if (!permitted.has(name)) errors.push(`New permanent table ${name} in db/schema.sql has no explicit user approval.`);

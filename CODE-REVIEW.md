@@ -394,8 +394,8 @@ highest-risk step of the merge itself.
    (modularity lens), and synthesis did not re-run them on the dirty post-merge tree.
 2. **Merged CRM surface not deep-inspected:** bodies of `apps/gateway/src/crm-integration.ts`
    (701 lines), `apps/gateway/src/crm-draft-pdf.ts`, `crm-brochure-*.ts`,
-   `packages/crm-tools/src/*`, and the merged-side tests (`tests/crm-integration.test.ts`,
-   `tests/crm-property-store.test.ts`, `tests/crm-property-cutover.test.ts` beyond the
+   `packages/crm-tools/src/*`, and the merged-side tests (`tests/crm-integration.test.ts` and
+   `tests/crm-property-store.test.ts` beyond the
    `estate-agents.test.ts` fixture) were not opened by any lens, while all governance
    conclusions now depend on them (critic's largest completeness risk). Performance lens
    `complete=false` for exactly this reason: "the newly appeared CRM modules were not

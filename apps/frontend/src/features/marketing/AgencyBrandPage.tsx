@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type SubmitEvent } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
 import { createMarketingClient, createMarketingOperationId, safeMarketingUrl, type BrandAssetKind, type BrandDetail, type BrandVersion, type EstateJob } from '../../adapters/marketing-client.js';
 import { ConfirmDialog } from '../../shared/Dialog.js';
@@ -28,7 +28,7 @@ function BrandJob({ job, retry }: { readonly job: EstateJob | undefined; readonl
 
 function VersionReview({ version, active, administrator, busy, onSave, onActivate }: { readonly version: BrandVersion; readonly active: boolean; readonly administrator: boolean; readonly busy: boolean; readonly onSave: (human: string, specification: Readonly<Record<string, unknown>>) => Promise<void>; readonly onActivate: () => void }) {
   const [human, setHuman] = useState(version.humanSpecification), [schema, setSchema] = useState(() => JSON.stringify(version.specification, null, 2)), [failure, setFailure] = useState<string>();
-  const save = async (event: FormEvent) => { event.preventDefault(); setFailure(undefined); try { const parsed: unknown = JSON.parse(schema); if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('The structured specification must be a JSON object.'); await onSave(human, parsed as Record<string, unknown>); } catch (error) { setFailure(errorMessage(error)); } };
+  const save = async (event: SubmitEvent<HTMLFormElement>) => { event.preventDefault(); setFailure(undefined); try { const parsed: unknown = JSON.parse(schema); if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('The structured specification must be a JSON object.'); await onSave(human, parsed as Record<string, unknown>); } catch (error) { setFailure(errorMessage(error)); } };
   return <section className="mk-panel"><div className="mk-panel-heading"><div><h2>Brand specification v{version.version}</h2><p>Review the source-backed rules and every sample before activation.</p></div><span className={`mk-badge mk-badge--${active ? 'good' : 'neutral'}`}>{active ? 'active' : version.status}</span></div>
     {version.observations.length ? <div className="mk-callout"><strong>Observations</strong><ul>{version.observations.map((item, index) => <li key={String(index)}>{itemText(item)}</li>)}</ul></div> : null}
     {version.conflicts.length ? <div className="mk-callout mk-callout--warning"><strong>Needs review</strong><ul>{version.conflicts.map((item, index) => <li key={String(index)}>{itemText(item)}</li>)}</ul></div> : null}
@@ -42,7 +42,7 @@ function VersionReview({ version, active, administrator, busy, onSave, onActivat
 
 export function AgencyBrandPage(props: FeatureProps) {
   const client = useMemo(() => createMarketingClient(props.client), [props.client]), [detail, setDetail] = useState<BrandDetail>(), [selectedAssets, setSelectedAssets] = useState<ReadonlySet<string>>(new Set()), [selectedVersion, setSelectedVersion] = useState<string>(), [kind, setKind] = useState<BrandAssetKind>('other'), [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>(), [confirmActivation, setConfirmActivation] = useState<BrandVersion>();
-  const generation = useRef(0), loadAbort = useRef<AbortController>();
+  const generation = useRef(0), loadAbort = useRef<AbortController | undefined>(undefined);
   const organisation = props.profile.organisations.find(item => item.id === props.profile.organisationId), administrator = organisation?.role === 'owner' || organisation?.role === 'admin';
   const load = useCallback(async () => {
     loadAbort.current?.abort();

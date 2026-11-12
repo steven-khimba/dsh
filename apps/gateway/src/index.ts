@@ -89,18 +89,8 @@ app.onError((error, c) => {
 app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
   if (c.env.ENVIRONMENT !== 'local' && url.protocol !== 'https:') return c.redirect(`https://${url.host}${url.pathname}${url.search}`, 308);
-  if (url.origin === c.env.LEGACY_APP_ORIGIN && ['GET', 'HEAD'].includes(c.req.method)) {
-    const target = new URL(c.env.APP_ORIGIN);
-    target.pathname = url.pathname;
-    target.search = url.search;
-    c.header('Cache-Control', 'no-store');
-    return c.redirect(target.toString(), 302);
-  }
   const workspace = /^w-([a-f0-9]{32})\./.exec(url.hostname);
   if (workspace && url.hostname === `w-${workspace[1]}.${c.env.WORKSPACE_DOMAIN}`) return c.env.SETUP_ONLY === 'true' ? c.json({ error: 'Workspace setup is in progress' }, 503) : workspaceRequest(c.req.raw, c.env, workspace[1]!);
-  if (url.origin === c.env.LEGACY_APP_ORIGIN && url.pathname === websiteIntakePath && c.req.method === 'POST') {
-    return forwardWebsiteIntake(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM);
-  }
   if (url.origin !== c.env.APP_ORIGIN) return c.json({ error: 'Unknown host' }, 404);
   if (c.env.WORKSPACE_ROUTING === 'shared' && c.env.SETUP_ONLY !== 'true' && isSharedWorkspacePath(url.pathname)) {
     return workspaceRequest(c.req.raw, c.env);
@@ -113,7 +103,7 @@ app.use('*', async (c, next) => {
   c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
 });
-app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.1', setupRequired: c.env.SETUP_ONLY === 'true' }));
+app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.2', setupRequired: c.env.SETUP_ONLY === 'true' }));
 app.use('*', async (c, next) => {
   if (c.env.SETUP_ONLY !== 'true') return next();
   if (c.req.path === '/api/me') return c.json({ authenticated: false, loginConfigured: false, setupRequired: true, environment: c.env.ENVIRONMENT });
@@ -175,18 +165,13 @@ app.route('/api/property-results', propertyResults);
 app.route('/api/property-files', propertyFiles);
 app.route('/api/office-logo', officeLogo);
 app.post('/api/preferences/theme', async c => {
-  const preference = z.object({
-    theme: z.enum(['auto', 'google', 'microsoft', 'dsh']).optional(),
-    appearance: z.enum(['system', 'light', 'dark']).optional(),
-  }).strict().refine(value => value.theme !== undefined || value.appearance !== undefined).parse(await c.req.json());
+  const preference = z.object({ appearance: z.enum(['system', 'light', 'dark']) }).strict().parse(await c.req.json());
   const p = c.get('principal');
-  await c.env.DB.prepare(`INSERT INTO user_preferences(user_id,theme,appearance,updated_at) VALUES(?,?,?,?)
+  await c.env.DB.prepare(`INSERT INTO user_preferences(user_id,appearance,updated_at) VALUES(?,?,?)
     ON CONFLICT(user_id) DO UPDATE SET
-      theme=CASE WHEN ? THEN excluded.theme ELSE user_preferences.theme END,
-      appearance=CASE WHEN ? THEN excluded.appearance ELSE user_preferences.appearance END,
+      appearance=excluded.appearance,
       updated_at=excluded.updated_at`)
-    .bind(p.userId, preference.theme ?? 'auto', preference.appearance ?? 'system', now(),
-      preference.theme !== undefined ? 1 : 0, preference.appearance !== undefined ? 1 : 0).run();
+    .bind(p.userId, preference.appearance, now()).run();
   return c.json({ theme: await userTheme(c.env, p.userId) });
 });
 app.post('/api/organisation', async c => {
@@ -271,7 +256,18 @@ app.get('/api/files/:id', async c => {
 });
 app.delete('/api/files/:id', async c => {
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
-  await c.env.WORKSPACES.getByName(w.id).deleteArtifact(c.req.param('id')); await audit(c.env, 'file.deleted', 'success', p, c.req.param('id')); return c.json({ ok: true });
+  const version = z.coerce.number().int().positive().parse(c.req.header('x-file-version'));
+  const deleted = await c.env.WORKSPACES.getByName(w.id).deleteArtifact(c.req.param('id'), version);
+  if (!deleted) throw new HTTPException(409, { message: 'This file changed before it could be deleted. Refresh All files and try again.' });
+  await audit(c.env, 'file.deleted', 'success', p, c.req.param('id')); return c.json({ ok: true });
+});
+app.get('/api/conversations/:id/archive', async c => {
+  const w = await privateWorkspace(c.env, c.get('principal'));
+  return c.env.WORKSPACES.getByName(w.id).traceDownload(c.req.param('id'));
+});
+app.get('/api/conversations/:id/archive/status', async c => {
+  const w = await privateWorkspace(c.env, c.get('principal'));
+  return c.env.WORKSPACES.getByName(w.id).traceStatus(c.req.param('id'));
 });
 app.get('/api/conversations/:id/archive', async c => {
   const w = await privateWorkspace(c.env, c.get('principal'));
@@ -364,7 +360,7 @@ const sharedAccountPaths = [
 ];
 
 const sharedAccountWorkspacePaths = new Set([
-  '/api/workspace', '/api/workspace/launch', '/api/workspace/stop', '/api/workspace/upload',
+  '/api/workspace', '/api/workspace/launch', '/api/workspace/stop',
 ]);
 
 function isSharedWorkspacePath(pathname: string): boolean {
@@ -603,7 +599,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   if (request.method === 'GET' && ['/', '/index.html'].includes(url.pathname) && upstream.status === 200 && outgoing.get('content-type')?.includes('text/html')) {
     const theme = await userTheme(env, allowed.user_id);
     const guard = env.WORKSPACE_ROUTING === 'shared' ? '/office-storage-guard.js' : undefined;
-    return themeWorkspace(response, theme.effective, theme.appearance,
+    return themeWorkspace(response, theme.appearance,
       local ? '/workspace/office-theme.css' : '/office-theme.css', guard);
   }
   return response;

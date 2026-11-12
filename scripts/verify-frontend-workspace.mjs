@@ -264,7 +264,7 @@ try {
       organisationId: 'frontend-proof-org',
       agencyExperience: false,
       capabilities: { webSearch: false, webFetch: false },
-      theme: { preference: 'dsh', effective: 'dsh', default: 'dsh', appearance: 'light' },
+      theme: { appearance: 'light' },
     }),
   }));
   let launchDelivered = false;
@@ -313,7 +313,7 @@ try {
     });
     assert.equal(draft.state, 'draft');
     await page.getByRole('button', { name: 'Drafts', exact: true }).click();
-    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await page.getByRole('button', { name: 'Refresh drafts', exact: true }).click();
     const draftRow = page.getByRole('button', { name: draft.subject, exact: false });
     await draftRow.waitFor({ state: 'visible' });
     await draftRow.click();
@@ -347,7 +347,7 @@ try {
     await attachmentReview.getByRole('button', { name: 'Cancel review', exact: true }).click();
     await attachmentReview.waitFor({ state: 'hidden' });
 
-    await draftEditor.getByRole('button', { name: 'Remove', exact: true }).click();
+    await draftEditor.getByRole('button', { name: 'Remove attachment frontend-proof.txt', exact: true }).click();
     await draftEditor.getByRole('button', { name: 'Save draft', exact: true }).click();
     await waitFor('removed Email draft attachment', async () => {
       const value = await emailAction(page, 'drafts', { action: 'get', id: draft.id });

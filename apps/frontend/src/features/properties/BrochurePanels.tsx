@@ -51,7 +51,7 @@ export function BrochurePanel({
   const pendingCreate = useRef<{
     readonly signature: string;
     readonly key: string;
-  }>();
+  } | undefined>(undefined);
   useEffect(() => {
     let active = true;
     client

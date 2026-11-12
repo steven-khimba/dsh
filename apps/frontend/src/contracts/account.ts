@@ -27,9 +27,6 @@ export interface AuthenticatedOfficeProfile extends OfficeProfileBase {
   readonly providers?: { readonly google: boolean; readonly microsoft: boolean };
   readonly estateAgents?: { readonly enabled: boolean; readonly voiceEnabled?: boolean };
   readonly theme?: {
-    readonly preference: string;
-    readonly effective: 'google' | 'microsoft' | 'dsh';
-    readonly default: string;
     readonly appearance: 'system' | 'light' | 'dark';
   };
 }
@@ -107,9 +104,7 @@ export function isOfficeProfile(value: unknown): value is OfficeProfile {
   }
   if (candidate['theme'] !== undefined) {
     const theme = record(candidate['theme']);
-    if (!theme || typeof theme['preference'] !== 'string' || typeof theme['default'] !== 'string'
-      || !['google', 'microsoft', 'dsh'].includes(String(theme['effective']))
-      || !['system', 'light', 'dark'].includes(String(theme['appearance']))) return false;
+    if (!theme || !['system', 'light', 'dark'].includes(String(theme['appearance']))) return false;
   }
   return organisations.every(organisation => {
     const item = record(organisation);

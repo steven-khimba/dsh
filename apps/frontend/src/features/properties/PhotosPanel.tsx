@@ -33,7 +33,7 @@ export function PhotosPanel({
   const pendingSave = useRef<{
     readonly signature: string;
     readonly key: string;
-  }>();
+  } | undefined>(undefined);
   const active = photos.filter((photo) => !photo.archived);
   const archived = photos.filter((photo) => photo.archived);
   const update = (url: string, changes: Partial<EditablePhoto>) => {

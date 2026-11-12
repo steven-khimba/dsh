@@ -8,7 +8,7 @@ describe('hosted account footer', () => {
     const rendered = renderAccountFooter(INDEX, 'https://dsh.khimba.ai/account');
 
     expect(rendered).toContain('<noscript><footer id="dsh-office-footer">');
-    expect(rendered).toContain('href="https://dsh.khimba.ai/account#files"');
+    expect(rendered).toContain('href="https://dsh.khimba.ai/account#work"');
     expect(rendered).not.toContain('<style');
   });
 

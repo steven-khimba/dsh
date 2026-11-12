@@ -52,10 +52,8 @@ the repository checks. New tables require explicit user approval.
 
 ## Release
 
-Apply `db/operations/add-paper-appearance.sql` to an existing database before
-deploying this release. It only adds `user_preferences.appearance`, constrained to
-`system`, `light` or `dark`, with `system` as the default. Earlier releases safely
-ignore the additional column.
+The appearance setting is part of the canonical `db/schema.sql` fresh-install
+schema. There is no upgrade script for older databases.
 
 Deploy the gateway assets and the rebuilt Workspace container together: native
 theme synchronisation and the mobile drawer change are part of the hosted client.

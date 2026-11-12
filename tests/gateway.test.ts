@@ -41,19 +41,12 @@ describe('gateway authorisation', () => {
     expect(response.status).toBe(308);
     expect(response.headers.get('location')).toBe('https://office.example.com/auth/callback?code=provider-code&state=opaque-state');
   });
-  it('serves the landing page on the new account host and redirects old links', async () => {
+  it('serves the account on its configured host and rejects other hosts', async () => {
     const { env } = await environment();
-    env.LEGACY_APP_ORIGIN = 'https://old.example.com';
     expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/`), env)).text()).toBe('account ui');
-
-    const oldInvitation = await app.fetch(new Request(`${env.LEGACY_APP_ORIGIN}/?invite=invitation-token`), env);
-    expect(oldInvitation.status).toBe(302);
-    expect(oldInvitation.headers.get('location')).toBe(`${env.APP_ORIGIN}/?invite=invitation-token`);
-    expect(oldInvitation.headers.get('cache-control')).toBe('no-store');
-
-    const nested = await app.fetch(new Request(`${env.LEGACY_APP_ORIGIN}//external.example.com`, { method: 'HEAD' }), env);
-    expect(nested.headers.get('location')).toBe(`${env.APP_ORIGIN}//external.example.com`);
-    expect((await app.fetch(new Request(`${env.LEGACY_APP_ORIGIN}/auth/logout`, { method: 'POST' }), env)).status).toBe(404);
+    for (const method of ['GET', 'HEAD', 'POST']) {
+      expect((await app.fetch(new Request('https://old.example.com/', { method }), env)).status).toBe(404);
+    }
   });
   it('keeps setup-only publication closed even when credentials and a valid session exist', async () => {
     const { env, stub } = await environment(); env.SETUP_ONLY = 'true';
@@ -63,6 +56,30 @@ describe('gateway authorisation', () => {
     expect(stub.fetch).not.toHaveBeenCalled(); expect(stub.launch).not.toHaveBeenCalled();
     expect((await app.fetch(new Request(`${env.APP_ORIGIN}/`),env)).status).toBe(200);
     expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/health`),env)).json()).toMatchObject({ status:'ok',setupRequired:true });
+  });
+  it('keeps file mutations scoped to the signed-in private workspace', async () => {
+    const { env, stub } = await environment();
+    const upload = accountRequest('/api/workspace/upload', 'POST', undefined);
+    upload.headers.set('content-type', 'text/plain');
+    upload.headers.set('x-filename', encodeURIComponent('source notes.txt'));
+    const request = new Request(upload, { body: 'private source' });
+    expect(await (await app.fetch(request, env)).json()).toMatchObject({ id: 'artifact', filename: 'source notes.txt' });
+    expect(stub.initialise).toHaveBeenCalledWith(expect.any(String));
+    expect(stub.putArtifact).toHaveBeenCalledWith('source notes.txt', new TextEncoder().encode('private source'), 'text/plain', 'source');
+
+    const deletion = accountRequest('/api/files/old-file', 'DELETE');
+    deletion.headers.set('x-file-version', '7');
+    expect((await app.fetch(deletion, env)).status).toBe(200);
+    expect(stub.deleteArtifact).toHaveBeenCalledWith('old-file', 7);
+  });
+  it('returns a conflict when a file changes before confirmed deletion', async () => {
+    const { env, stub } = await environment();
+    stub.deleteArtifact.mockResolvedValueOnce(false);
+    const deletion = accountRequest('/api/files/stale-file', 'DELETE');
+    deletion.headers.set('x-file-version', '3');
+    const response = await app.fetch(deletion, env);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('changed') });
   });
   it('serves a configured-off sign-in state without exposing secrets', async () => {
     const { env } = await environment(); env.GOOGLE_LOGIN_CLIENT_SECRET=''; const response = await app.fetch(new Request(`${env.APP_ORIGIN}/api/me`),env);

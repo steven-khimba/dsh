@@ -9,11 +9,12 @@ export interface DeploymentSettings {
   modelProvider: 'deepseek' | 'openrouter';
   deepseekModel: string;
   openrouterModel: string;
+  traceBucketName: string;
+  traceBucketJurisdiction: 'eu' | 'fedramp';
   googleClientId: string;
   googleLoginClientId: string;
   microsoftClientId: string;
   appOrigin: string;
-  legacyAppOrigin?: string;
   [key: string]: unknown;
 }
 
@@ -23,7 +24,7 @@ export function configuration(environment?: string): Promise<{
   path: string;
 }>;
 export function command(args: string[], options?: Record<string, unknown>): unknown;
-export function workerRoutes(originHostname: string, settings: Pick<DeploymentSettings, 'setupOnly' | 'workspaceRoutingEnabled' | 'workspaceRouting' | 'legacyAppOrigin'> & { workspaceDomain: string; zoneName: string }): Array<Record<string, unknown>>;
+export function workerRoutes(originHostname: string, settings: Pick<DeploymentSettings, 'setupOnly' | 'workspaceRoutingEnabled' | 'workspaceRouting'> & { workspaceDomain: string; zoneName: string }): Array<Record<string, unknown>>;
 export function requiredSecretNames(settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId'>): string[];
 export function parseRemoteSecretNames(output: string): Set<string>;
 export function remoteSecretNames(path: string): Set<string>;

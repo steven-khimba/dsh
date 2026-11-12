@@ -31,16 +31,16 @@ export function booleanFactInputValue(value: unknown): '' | 'true' | 'false' {
 }
 
 export function marketingPropertyId(hash: string): string | undefined {
-  const match = /^#properties\/([^/]+)\/([^/]+)(?:\/(?:overview|work|documents|marketing|activity|details|assets|campaign|history))?(?:\/.*)?$/u.exec(hash);
+  const match = /^#properties\/([^/]+)\/([^/]+)(?:(?:\/(?:overview|work|documents|marketing|activity))|(?:\/instructions\/[^/]+(?:\/(?:overview|work|documents|marketing|activity))?))?$/u.exec(hash);
   if (!match?.[2]) return undefined;
   try { return decodeURIComponent(match[2]); } catch { return undefined; }
 }
 
 export type MarketingTab = 'sources' | 'facts' | 'campaign';
 export function marketingPropertyTab(hash: string): MarketingTab {
-  const stage = /^#properties\/[^/]+\/[^/]+(?:\/instructions\/[^/]+)?(?:\/(overview|work|documents|marketing|activity|details|assets|campaign|history))?(?:\/.*)?$/u.exec(hash)?.[1];
-  if (stage === 'details' || stage === 'overview') return 'facts';
-  if (stage === 'campaign' || stage === 'marketing' || stage === 'history' || stage === 'activity') return 'campaign';
+  const stage = /^#properties\/[^/]+\/[^/]+(?:\/instructions\/[^/]+)?(?:\/(overview|work|documents|marketing|activity))?$/u.exec(hash)?.[1];
+  if (stage === 'overview') return 'facts';
+  if (stage === 'marketing' || stage === 'activity') return 'campaign';
   return 'sources';
 }
 

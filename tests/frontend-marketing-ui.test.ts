@@ -147,7 +147,7 @@ beforeAll(async () => {
           mount(mode) {
             activeMode = mode;
             const root = createRoot(document.getElementById('root'));
-            root.render(mode === 'brand-job' ? <AgencyBrandPage {...props}/> : mode === 'guided-campaign' ? <GuidedJourney/> : mode === 'marketing-booleans' ? <MarketingPage {...props} hash="#properties/org-1/property-1/details"/> : mode.startsWith('marketing') ? <MarketingPage {...props}/> : <CreatePropertyPage {...props} hash="#properties/new"/>);
+            root.render(mode === 'brand-job' ? <AgencyBrandPage {...props}/> : mode === 'guided-campaign' ? <GuidedJourney/> : mode === 'marketing-booleans' ? <MarketingPage {...props} hash="#properties/org-1/property-1/overview"/> : mode.startsWith('marketing') ? <MarketingPage {...props}/> : <CreatePropertyPage {...props} hash="#properties/new"/>);
           },
         };
       `,
@@ -192,9 +192,9 @@ describe('frontend marketing browser interactions', () => {
       await expect.poll(() => campaignTab.getAttribute('aria-current')).toBe('page');
       await expect.poll(() => page.getByLabel('Headline').inputValue()).toBe('A fine home');
 
-      await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/assets'); });
+      await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/documents'); });
       await expect.poll(() => sources.getAttribute('aria-current')).toBe('page');
-      await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/details'); });
+      await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/overview'); });
       await expect.poll(() => facts.getAttribute('aria-current')).toBe('page');
       await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/marketing'); });
       await expect.poll(() => campaignTab.getAttribute('aria-current')).toBe('page');

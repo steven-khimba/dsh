@@ -302,16 +302,16 @@ describe('Pinned schedule presentation facade patch', () => {
     const source = await readFile('node_modules/@deepseek-ai/dsh-client-ui-schedule/lib/client.js', 'utf8');
     const transformed = transformScheduleViewClient(source);
 
-    expect(transformed).toContain('exports.__officeScheduleView = Object.freeze({');
+    expect(transformed).toContain('exports.__officeScheduleView=Object.freeze({');
     expect(transformed).toContain('TaskDetail,');
     expect(transformed).toContain('useTaskDetail,');
-    expect(transformed).toContain('exports.apply = apply;');
+    expect(transformed).toContain('exports.apply=apply;');
     expect(transformScheduleViewClient(transformed)).toBe(transformed);
   });
 
   it('fails closed when the pinned native bundle drifts', async () => {
     const source = await readFile('node_modules/@deepseek-ai/dsh-client-ui-schedule/lib/client.js', 'utf8');
-    expect(() => transformScheduleViewClient(source.replace('exports.inject = inject;', 'exports.inject = changed;')))
-      .toThrow('Harness schedule client changed from pinned 0.2.2-rc.1');
+    expect(() => transformScheduleViewClient(source.replace('exports.inject=inject;', 'exports.inject=changed;')))
+      .toThrow('Harness schedule client changed from pinned 0.2.2-rc.2');
   });
 });

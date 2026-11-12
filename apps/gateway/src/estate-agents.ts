@@ -59,7 +59,7 @@ interface BrandSpecification {
   ber:{placement:string;minimumWidthMm:number;background:string};
   evidence:Array<{status:unknown;assetId:unknown;rule:unknown;detail:unknown}>; warnings:unknown[];
 }
-interface BrandAnalysisSnapshot { assetIds?:string[]; sourceBrandId?:string; providedSpecification?:unknown; editFingerprint?:string }
+interface BrandAnalysisSnapshot { assetIds?:string[]; sourceBrandId?:string; editFingerprint?:string }
 interface ExtractionSnapshot { property?:{revision?:number} }
 interface CampaignSnapshot { property?:{id?:unknown;revision?:unknown}; brand?:{id?:unknown;revision?:unknown} }
 interface EstateRuntimeInput { type:'brand-analysis'|'property-extraction'|'property-assistant'|'campaign-render'; organisationId:string; payload:unknown; assets:Array<{id:string;filename:string;kind:string;contentType:string;dataBase64:string}> }
@@ -127,7 +127,6 @@ function canonicalJson(value:unknown):unknown{
   if(value!==null&&typeof value==='object')return Object.fromEntries(Object.entries(value as JsonObject).sort(([left],[right])=>left<right?-1:left>right?1:0).map(([key,item])=>[key,canonicalJson(item)]));
   return value;
 }
-function sameJson(left:unknown,right:unknown):boolean{return JSON.stringify(canonicalJson(left))===JSON.stringify(canonicalJson(right));}
 function readableBrandSpecification(specification:BrandSpecification):string{
   const inline=(value:unknown)=>String(value??'').replace(/\s+/g,' ').trim(),asset=(value:unknown)=>inline(value)||'not supplied',lines=[`# ${inline(specification.agencyName)} brand specification`,'',`Schema version: ${specification.schemaVersion}`,`Confidence: ${specification.confidence}`,'','## Colours',...Object.entries(specification.colours).map(([name,value])=>`- ${name}: ${inline(value)}`),'','## Typography',`- Heading: ${inline(specification.typography.heading.family)}; weight ${specification.typography.heading.weight}; fallbacks ${specification.typography.heading.fallbacks.map(inline).join(', ')}`,`- Body: ${inline(specification.typography.body.family)}; weight ${specification.typography.body.weight}; fallbacks ${specification.typography.body.fallbacks.map(inline).join(', ')}`,'','## Logos',`- Primary asset: ${asset(specification.logos.primaryAssetId)}`,`- Dark-background asset: ${asset(specification.logos.darkAssetId)}`,`- Placement: ${specification.logos.placement}`,`- Minimum width: ${specification.logos.minimumWidthPx}px`,`- Clear-space ratio: ${specification.logos.clearSpaceRatio}`,'','## Spacing and grid',`- Base spacing unit: ${specification.spacing.unitPx}px`,`- Page margins (top, right, bottom, left): ${specification.spacing.pageMarginsMm.join(', ')}mm`,`- Grid: ${specification.spacing.gridColumns} columns; ${specification.spacing.gutterMm}mm gutter`,'','## Layouts'];
   const labels:Record<string,string>={brochure:'Brochure',windowCard:'Window card',socialSquare:'Social square',socialPortrait:'Social portrait'};for(const [channel,set] of Object.entries(specification.layouts)) {lines.push('',`### ${channel[0]!.toUpperCase()}${channel.slice(1)}`);for(const [name,layout] of Object.entries(set))lines.push(`- ${labels[name]??name}: ${layout.width} × ${layout.height}${layout.unit}; ${layout.orientation}; hero ratio ${layout.heroRatio}${layout.template ? `; template ${layout.template}` : '; template standard'}`);}
@@ -335,6 +334,7 @@ async function uploadSignature(request: Request): Promise<Uint8Array> {
     while (offset < signature.length) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (!(value instanceof Uint8Array)) throw new TypeError('Upload body did not contain bytes');
       const chunk = value.subarray(0, signature.length - offset);
       signature.set(chunk, offset);
       offset += chunk.length;
@@ -461,7 +461,8 @@ estateAgents.post('/properties/:id/facts/confirm',async c=>{
 });
 
 async function upload(c:Context<AppBindings>,owner:'property'|'brand'){
-  const p=c.get('principal'),env=c.env,org=await enabled(env,p),propertyId=owner==='property'?c.req.param('id'):null;
+  const p=c.get('principal'),env=c.env,org=await enabled(env,p),propertyId=owner==='property'?(c.req.param('id')??null):null;
+  if(owner==='property'&&!propertyId)throw new HTTPException(400,{message:'Property ID is required'});
   if(propertyId)await currentProperty(env,propertyActor(p,org),propertyId);
   const filename=safeFilename(decodeURIComponent(c.req.header('x-filename')??''));
   const contentType=(c.req.header('content-type')??'application/octet-stream').split(';')[0]!.trim().toLowerCase();
@@ -701,15 +702,12 @@ estateAgents.patch('/brand/:id',async c=>{
   const accepts=(prior:JobRow)=>{
     const snapshot=json<BrandAnalysisSnapshot>(prior.snapshot_json,{});
     if(prior.actor_user_id!==p.userId||snapshot.sourceBrandId!==sourceBrandId)return false;
-    if(snapshot.editFingerprint!==undefined)return snapshot.editFingerprint===editFingerprint;
-    // Legacy edit snapshots did not retain the submitted revision or human specification.
-    // Their provided specification is the strongest durable replay identity available.
-    return snapshot.providedSpecification!==undefined&&sameJson(snapshot.providedSpecification,input.specification);
+    return snapshot.editFingerprint===editFingerprint;
   };
   const targetOptions={env:c.env,organisationId:org,type:'brand_analysis' as const,key:input.idempotencyKey,loadTarget:brandVersionLoader(c.env,org),accept:(job:JobRow)=>accepts(job),conflictMessage:'This idempotency key belongs to another brand revision'};
   const existing=await existingJobTarget(targetOptions);
   if(existing)return c.json({version:brandView(existing.target),job:jobResult(existing.job)},jobResultStatus(existing.job));
-  const current=await c.env.DB.prepare('SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=?').bind(sourceBrandId,org).first<BrandVersionRow>();if(!current||current.revision!==input.revision)throw new HTTPException(409,{message:'This brand proposal changed. Refresh and try again.'});let versionId=current.id;const jobId=crypto.randomUUID(),ts=now(),assets=json<string[]>(current.source_asset_ids,[]),snapshot={versionId,sourceBrandId,assetIds:assets,providedSpecification:input.specification,editFingerprint,previewOnly:true},statements:D1PreparedStatement[]=[],verifyJobWritten=['draft','failed'].includes(current.status);
+  const current=await c.env.DB.prepare('SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=?').bind(sourceBrandId,org).first<BrandVersionRow>();if(!current||current.revision!==input.revision)throw new HTTPException(409,{message:'This brand proposal changed. Refresh and try again.'});let versionId=current.id;const jobId=crypto.randomUUID(),ts=now(),assets=json<string[]>(current.source_asset_ids,[]),snapshot={versionId,sourceBrandId,assetIds:assets,editFingerprint,previewOnly:true},statements:D1PreparedStatement[]=[],verifyJobWritten=['draft','failed'].includes(current.status);
   if(verifyJobWritten){
     statements.push(c.env.DB.prepare(`INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at)
       SELECT ?,?,?, 'brand_analysis',target.id,'queued',?,?,?,? FROM estate_brand_versions target

@@ -40,7 +40,7 @@ native.stdout.on('data', chunk => {
       cookie = exchange.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
       if (!cookie || ![302, 303].includes(exchange.status)) throw new Error('Native authentication exchange failed');
       console.log('Harness runtime ready'); resolveReady(true);
-    })().catch(error => { failure = error.message; resolveReady(false); });
+    })().catch(error => { failure = error instanceof Error ? error.message : String(error); resolveReady(false); });
     else if (process.env.NODE_ENV !== 'production') console.log(line.replace(/([?&]token=)[^\s&]+/g, '$1[redacted]'));
   }
 });
@@ -90,7 +90,7 @@ function quiesceNative() {
   })();
   return quiesceRequest;
 }
-const server = createServer(async (req, res) => {
+async function handleRequest(req, res) {
   if (req.url === '/__bridge/ready') { await ready; res.writeHead(cookie ? 200 : 503); res.end(cookie ? 'ready' : failure); return; }
   if (req.url === '/__bridge/stop' && req.method === 'POST') {
     const result = await quiesceNative();
@@ -139,6 +139,13 @@ const server = createServer(async (req, res) => {
     return;
   }
   proxy.web(req, res);
+}
+const server = createServer((req, res) => {
+  handleRequest(req, res).catch(error => {
+    failure = error instanceof Error ? error.message : String(error);
+    if (!res.headersSent) { res.writeHead(500); res.end('Workspace request failed'); }
+    else res.destroy(error instanceof Error ? error : undefined);
+  });
 });
 server.on('upgrade', (req, socket, head) => { if (!cookie || quiescing || req.url?.startsWith('/__')) { socket.destroy(); return; } prepare(req); proxy.ws(req, socket, head); });
 server.listen(port, process.env.OFFICE_BRIDGE_HOST ?? '0.0.0.0');
@@ -149,4 +156,5 @@ async function stop() {
   if (!saved.ok) { closing = false; return; }
   native.kill('SIGTERM'); server.close(); setTimeout(() => process.exit(0), 2000).unref();
 }
-process.on('SIGTERM', stop); process.on('SIGINT', stop);
+process.on('SIGTERM', () => { stop().catch(error => { console.error(error); process.exit(1); }); });
+process.on('SIGINT', () => { stop().catch(error => { console.error(error); process.exit(1); }); });

@@ -49,7 +49,7 @@ export async function environment() {
     status: vi.fn(async () => ({ artifacts: [], conversations: [], runtime: 'stopped' })), launch: vi.fn(),
     fetch: vi.fn(async (_request: Request) => new Response('native ui')), artifact: vi.fn(async () => new Response('private file')),
     putArtifact: vi.fn(async (filename: string) => ({ id: 'artifact', filename })), stopWorkspace: vi.fn(), revokeBrowserSessions: vi.fn(),
-    deleteHistory: vi.fn(), deleteWorkspace: vi.fn(), deleteArtifact: vi.fn(), resumeWorkspaceDeletion: vi.fn(async () => false), purgeDeleted: vi.fn(),
+    deleteHistory: vi.fn(), deleteWorkspace: vi.fn(), deleteArtifact: vi.fn(async () => true), resumeWorkspaceDeletion: vi.fn(async () => false), purgeDeleted: vi.fn(),
   };
   const grants = { access: vi.fn(async () => 'test-provider-token'), save: vi.fn(), disconnect: vi.fn() };
   const env = { ENVIRONMENT: 'test', APP_ORIGIN: 'https://office.example.com', WORKSPACE_DOMAIN: 'workspaces.example.com', DB: db.d1, WORKSPACES: { getByName: vi.fn(() => stub) }, GRANTS: { getByName: vi.fn(() => grants) },

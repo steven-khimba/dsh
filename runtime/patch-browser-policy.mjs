@@ -56,7 +56,7 @@ function replaceOnce(source, before, after, label) {
 export function patchGatewaySource(source) {
   if (acceptMatchingPatch(source, 'gateway', 'dsh-api-gateway')) return source;
   if (digest(source) !== EXPECTED.gateway) {
-    throw new Error('dsh-api-gateway changed from pinned 0.2.2-rc.1; review the browser product policy before building.');
+    throw new Error('dsh-api-gateway changed from pinned 0.2.2-rc.2; review the browser product policy before building.');
   }
   let next = replaceOnce(source, 'import WebSocket, { WebSocketServer } from "ws";\n',
     `import WebSocket, { WebSocketServer } from "ws";\n${MARKER}\n${POLICY_SOURCE}\n`, 'api-gateway policy prelude');
@@ -80,7 +80,7 @@ export function patchGatewaySource(source) {
 export function patchConnectionSource(source) {
   if (acceptMatchingPatch(source, 'connection', 'dsh-client-connection')) return source;
   if (digest(source) !== EXPECTED.connection) {
-    throw new Error('dsh-client-connection changed from pinned 0.2.2-rc.1; review the browser product policy before building.');
+    throw new Error('dsh-client-connection changed from pinned 0.2.2-rc.2; review the browser product policy before building.');
   }
   let next = replaceOnce(source, 'import { createScope } from "@deepseek-ai/dsh-scope";\n',
     `import { createScope } from "@deepseek-ai/dsh-scope";\n${MARKER}\n${POLICY_SOURCE}\n`, 'client-connection policy prelude');

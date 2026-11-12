@@ -1,10 +1,10 @@
 # Frontend architecture
 
-This document is the contract for the DSH-owned frontend rewrite. It describes
-the implemented source boundary, not evidence of a staging release. The exposed
-behaviour recorded in the parity contract remains the acceptance baseline until
-feature parity checks and signed-in staging acceptance in
-[`FRONTEND-PARITY.md`](FRONTEND-PARITY.md) pass.
+This document is the contract for the DSH-owned frontend. The rewritten account
+frontend is deployed in production; this source contract is not evidence of a
+staging release or acceptance. The exposed behaviour recorded in the parity
+contract remains the acceptance baseline until feature parity checks and signed-in
+staging acceptance in [`FRONTEND-PARITY.md`](FRONTEND-PARITY.md) pass.
 
 ## Runtime boundary
 
@@ -88,7 +88,7 @@ origin. It is not a generic RPC transport.
 Preserve the established navigation rules: one Properties section,
 Connections inside Settings, and conversations through Today and workspace
 history. Retain the canonical property, instruction and People deep links and
-the compatibility aliases listed in the parity contract.
+reject retired aliases rather than registering duplicate panels or routes.
 
 ### Schedules
 
@@ -140,8 +140,7 @@ Production deployment is outside this rewrite's completion boundary.
 ## Retired producers
 
 The CRM integration installer now installs service/runtime integration only. Its
-former UI installer fails closed and its copied account renderers have been
-deleted. DSH's property adapter still calls the same canonical CRM read and
+former UI installer and its copied account renderers have been deleted. DSH's property adapter still calls the same canonical CRM read and
 mutation operations; moving the ownership guard's client source to that adapter
 changes no entity owner, identity, relationship, schema or persistence.
 

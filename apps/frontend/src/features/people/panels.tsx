@@ -41,7 +41,7 @@ export function RelationshipsPanel({ client, record, organisationId, onNavigate,
   const [items, setItems] = useState<readonly RelationshipItem[]>([]); const [cursor, setCursor] = useState<string>();
   const [loading, setLoading] = useState(true); const [failure, setFailure] = useState<string>(); const [editing, setEditing] = useState<RelationshipItem>();
   const [adding, setAdding] = useState(false); const [targetKind, setTargetKind] = useState<'party' | 'property'>('property'); const [query, setQuery] = useState(''); const [candidates, setCandidates] = useState<readonly (PartyRecord | LinkedRecord)[]>([]); const [selected, setSelected] = useState<PartyRecord | LinkedRecord>();
-  const pending = useRef<{ readonly signature: string; readonly key: string }>();
+  const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined);
   const load = async (after?: string) => {
     setLoading(true); setFailure(undefined);
     try { const page = await client.listRelationships(record.kind, record.id, after); setItems(current => after ? [...current, ...page.records] : page.records); setCursor(page.nextCursor); }
@@ -88,7 +88,7 @@ export function RelationshipsPanel({ client, record, organisationId, onNavigate,
 
 export function ActivityPanel({ client, record }: { readonly client: PeopleClient; readonly record: PartyRecord }) {
   const [activities, setActivities] = useState<readonly ActivityItem[]>([]); const [cursor, setCursor] = useState<string>(); const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false); const [failure, setFailure] = useState<string>(); const pending = useRef<{ readonly signature: string; readonly key: string }>();
+  const [busy, setBusy] = useState(false); const [failure, setFailure] = useState<string>(); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined);
   const load = async (after?: string) => { setBusy(true); try { const page = await client.listActivity(record, after); setActivities(current => after ? [...current, ...page.activities] : page.activities); setCursor(page.next); } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };
   useEffect(() => {
     if (record.archivedAt) return;
@@ -105,7 +105,7 @@ export function ActivityPanel({ client, record }: { readonly client: PeopleClien
 
 export function MergePanel({ client, survivor, onMerged }: { readonly client: PeopleClient; readonly survivor: PartyRecord; readonly onMerged: (record: PartyRecord) => Promise<void> }) {
   const [open, setOpen] = useState(false); const [query, setQuery] = useState(''); const [results, setResults] = useState<readonly PartyRecord[]>([]); const [duplicate, setDuplicate] = useState<PartyRecord>(); const [proposal, setProposal] = useState<MergeProposal>(); const [approved, setApproved] = useState(false); const [busy, setBusy] = useState(false); const [failure, setFailure] = useState<string>();
-  const proposeKey = useRef<string>(); const confirmKey = useRef<string>();
+  const proposeKey = useRef<string | undefined>(undefined); const confirmKey = useRef<string | undefined>(undefined);
   const search = async () => { const term = query.trim(); if (!term) return; setBusy(true); setFailure(undefined); try { setResults((await client.searchPeople(term, 20)).filter(item => item.id !== survivor.id && !item.archivedAt)); } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };
   const propose = async (record: PartyRecord) => { setDuplicate(record); setBusy(true); setFailure(undefined); proposeKey.current = crypto.randomUUID(); try { setProposal(await client.proposeMerge(survivor, record, proposeKey.current)); } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };
   const confirm = async () => { if (!proposal || !approved) return; setBusy(true); confirmKey.current ??= crypto.randomUUID(); try { const result = await client.confirmMerge(proposal.proposalId, confirmKey.current); await onMerged(result.survivor); } catch (error) { setFailure(errorMessage(error)); setBusy(false); } };
@@ -123,7 +123,7 @@ export function PrivacyPanel({ client, record, onRedacted }: { readonly client: 
   const [operation, setOperation] = useState('export'); const [reason, setReason] = useState('');
   const [review, setReview] = useState<{ readonly proposalId: string; readonly input: { readonly operation: string; readonly subjectKind: PartyRecord['kind']; readonly subjectId: string; readonly reason: string } }>();
   const [receipt, setReceipt] = useState<PrivacyReceipt>(); const [busy, setBusy] = useState(false); const [confirming, setConfirming] = useState(false); const [failure, setFailure] = useState<string>();
-  const proposePending = useRef<{ readonly signature: string; readonly key: string }>(); const confirmKey = useRef<string>(); const generation = useRef(0);
+  const proposePending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined); const confirmKey = useRef<string | undefined>(undefined); const generation = useRef(0);
   const clearReview = () => { generation.current += 1; setReview(undefined); setReceipt(undefined); confirmKey.current = undefined; };
   const propose = async () => {
     const input = { operation, subjectKind: record.kind, subjectId: record.id, reason: reason.trim() }; if (!input.reason) return;

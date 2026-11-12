@@ -761,8 +761,8 @@ def campaign_brochure(path: Path, payload: dict[str, Any], manifest: dict[str, A
     draw_pdf_ber(pdf,ber,left,bottom,usable_width,ber_height,spec,fonts)
     draw_pdf_footer(pdf,width,spec,payload,fonts,warnings)
 
-    # CRM gallery selections can be larger than the legacy brochure strip. Keep
-    # legacy output unchanged when no explicit brochure gallery order is supplied.
+    # Explicit CRM gallery selections can extend the campaign photo strip.
+    # Append gallery pages only when the request supplies a gallery order.
     if payload.get("brochurePhotoOrder") is not None:
         columns=min(3,max(1,int(spec["spacing"]["gridColumns"])//4))
         rows=2

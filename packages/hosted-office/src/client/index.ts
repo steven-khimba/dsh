@@ -57,9 +57,6 @@ interface OfficeContext {
   crmPeopleEnabled?: boolean;
   capabilities?: { webSearch: boolean; webFetch: boolean };
   theme: {
-    preference: string;
-    effective: 'google' | 'microsoft' | 'dsh';
-    default: string;
     appearance: 'system' | 'light' | 'dark';
   };
 }
@@ -272,8 +269,6 @@ const STARTERS = [
 
 const ACCOUNT_PANELS = [
   { id: 'office-today', section: 'today', label: 'Today' },
-  // Retained for old saved panel state and direct links; it is not exposed in navigation.
-  { id: 'office-files', section: 'files', label: 'Files' },
   { id: 'estate-properties', section: 'properties', label: 'Properties' },
   { id: 'estate-people', section: 'people', label: 'People' },
   { id: 'office-settings', section: 'settings', label: 'Settings' },
@@ -297,9 +292,6 @@ function canAccessPeople(context: OfficeContext | null): boolean {
   return context?.crmPeopleEnabled === true || context?.crmScope === 'full';
 }
 
-function isOfficeTheme(value: unknown): value is OfficeContext['theme']['effective'] {
-  return value === 'google' || value === 'microsoft' || value === 'dsh';
-}
 function isAppearance(value: unknown): value is OfficeContext['theme']['appearance'] {
   return value === 'system' || value === 'light' || value === 'dark';
 }
@@ -350,7 +342,7 @@ moduleWindow.__ModuleLoader__.load({
 
     function publishContext(next: OfficeContext): void {
       officeContext = next;
-      document.documentElement.dataset.officeTheme = next.theme.effective;
+      document.documentElement.dataset.officeTheme = 'dsh';
       if (moduleWindow.officeAppearance) moduleWindow.officeAppearance.setPreference(next.theme.appearance);
       else document.documentElement.dataset.appearancePreference = next.theme.appearance;
       for (const listener of contextListeners) listener();
@@ -548,7 +540,7 @@ moduleWindow.__ModuleLoader__.load({
               }
               const current = contextStore.getSnapshot();
               const target = resolveAccountNavigation(data.value, data.destination, {
-                catalogue: current?.crmScope != null,
+                properties: current?.crmScope != null || current?.estateAgents?.enabled === true,
                 people: canAccessPeople(current),
               });
               if (target) {
@@ -1348,9 +1340,12 @@ moduleWindow.__ModuleLoader__.load({
       };
     }
 
-    function PanelRedirect(ctx: ClientContext, target: string, label: string): () => unknown {
+    function PanelRedirect(ctx: ClientContext, target: string, section: string, label: string, destination?: string): () => unknown {
       return function OfficePanelRedirect(): unknown {
-        React.useEffect(() => { ctx.layout.selectPanel(target); }, []);
+        React.useEffect(() => {
+          if (destination) panelDestinations.set(section, destination);
+          ctx.layout.selectPanel(target);
+        }, []);
         return h('div', { className: 'dsh-office-panel-message', role: 'status' }, `Opening ${label.toLowerCase()}…`);
       };
     }
@@ -1464,13 +1459,12 @@ moduleWindow.__ModuleLoader__.load({
               });
               if (!response.ok) return;
               const value = await response.json() as Partial<OfficeContext>;
-              if (typeof value.accountURL !== 'string' || typeof value.workspaceId !== 'string' || !isOfficeTheme(value.theme?.effective)
-                || value.theme.appearance !== undefined && !isAppearance(value.theme.appearance)) return;
+              if (typeof value.accountURL !== 'string' || typeof value.workspaceId !== 'string'
+                || !isAppearance(value.theme?.appearance)) return;
               if (officeContext && officeContext.workspaceId !== value.workspaceId) {
                 location.reload();
                 return;
               }
-              value.theme.appearance ??= 'system';
               publishContext(value as OfficeContext);
             } catch (error) {
               if (!(error instanceof DOMException && error.name === 'AbortError')) console.warn('[hosted-office] Could not refresh office context.');
@@ -1629,7 +1623,7 @@ moduleWindow.__ModuleLoader__.load({
 
         for (const panel of ACCOUNT_PANELS) {
           const component = 'redirect' in panel
-            ? PanelRedirect(ctx, panel.redirect, panel.label)
+            ? PanelRedirect(ctx, panel.redirect, panel.section, panel.label, 'destination' in panel ? panel.destination : undefined)
             : AccountPanel(ctx, panel.section, panel.label);
           ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: panel.id }, component));
         }

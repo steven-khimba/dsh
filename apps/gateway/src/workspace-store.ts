@@ -51,7 +51,7 @@ function launchBindingBoundary(db: SqlDatabase, sessionId: string, inherited: nu
   ).toArray();
   if (rows.length !== 3) return null;
   try {
-    return launchBootstrapHistory.safeParse(rows.map(row => JSON.parse(row.event))).success ? 3 : null;
+    return launchBootstrapHistory.safeParse(rows.map(row => JSON.parse(row.event) as unknown)).success ? 3 : null;
   } catch {
     return null;
   }
@@ -81,22 +81,19 @@ const propertyResultReference = z.object({
   propertyId: propertyIdentifier.nullable(),
   instructionId: propertyIdentifier.nullable(),
   attributed: z.boolean(),
+  // References written before atomic presentation are retained for read-only
+  // access, but remain explicitly unverified. Missing legacy flags also
+  // default to false; only the atomic writer below may create a trusted value.
   presentationVerified: z.boolean().default(false),
   presentedEventSeq: z.number().int().nonnegative(),
   createdAt: z.number().int().nonnegative(),
 }).strict();
 
-export type PropertyResultReference = z.infer<typeof propertyResultReference>;
-
-const presentedEvent = z.looseObject({
-  seq: z.number().int().nonnegative(),
-  time: z.number().int().nonnegative(),
-  type: z.literal('deliverables/presented'),
-  data: z.looseObject({
-    callId: identifier,
-    files: z.array(z.looseObject({ path: z.string().min(1).max(4096) })).min(1).max(50),
-  }),
+const exactPropertyResultReference = propertyResultReference.extend({
+  presentationVerified: z.literal(true),
 });
+
+export type PropertyResultReference = z.infer<typeof propertyResultReference>;
 
 const exactPresentedArtifact = z.object({
   artifactId: z.uuid(),
@@ -124,14 +121,6 @@ const exactPresentedEvent = z.object({
 
 export type ExactPresentedArtifact = z.infer<typeof exactPresentedArtifact>;
 
-function presentedFilename(path: string): string {
-  const filename = path.startsWith('/workspace/') ? path.slice('/workspace/'.length) : path;
-  if (!filename || filename.startsWith('/') || filename.split('/').some(part => !part || part === '.' || part === '..')) {
-    throw new Error('Presented result path is outside the private workspace');
-  }
-  return filename;
-}
-
 /** The same ordered SQL store is exercised by tests and the Durable Object. */
 export class WorkspaceStore {
   constructor(private db: SqlDatabase) {
@@ -141,14 +130,20 @@ export class WorkspaceStore {
       binding_receipt TEXT,binding_mode TEXT CHECK(binding_mode IN ('launch','manual')),
       result_refs_json TEXT NOT NULL DEFAULT '[]'
     )`);
-    // Durable Object SQLite schemas predate formal migrations. The existing-table
-    // declaration does not add missing columns, so upgrade each
-    // populated workspace additively and idempotently before serving a request.
+    // Existing Durable Object databases predate formal migrations. CREATE IF
+    // NOT EXISTS does not add columns, so upgrade the known historical shape
+    // in place while still rejecting a table missing its original identity and
+    // ordering contract.
     const columns = new Set(this.db.sql.exec<{ name: string }>('PRAGMA table_info(office_sessions)').toArray().map(row => row.name));
+    const baseColumns = ['id', 'header', 'inherited', 'next_seq'];
+    if (baseColumns.some(column => !columns.has(column))) {
+      throw new Error('Workspace storage is incompatible. Delete and recreate this workspace.');
+    }
     const additions: ReadonlyArray<readonly [string, string]> = [
-      ['property_id', 'TEXT'], ['instruction_id', 'TEXT'], ['bound_property_revision', 'INTEGER'], ['bound_instruction_revision', 'INTEGER'], ['bound_at', 'INTEGER'],
-      ['bound_event_seq', 'INTEGER'], ['binding_receipt', 'TEXT'],
-      ['binding_mode', "TEXT CHECK(binding_mode IN ('launch','manual'))"], ['result_refs_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['property_id', 'TEXT'], ['instruction_id', 'TEXT'], ['bound_property_revision', 'INTEGER'],
+      ['bound_instruction_revision', 'INTEGER'], ['bound_at', 'INTEGER'], ['bound_event_seq', 'INTEGER'],
+      ['binding_receipt', 'TEXT'], ['binding_mode', "TEXT CHECK(binding_mode IN ('launch','manual'))"],
+      ['result_refs_json', "TEXT NOT NULL DEFAULT '[]'"],
     ];
     for (const [name, declaration] of additions) {
       if (!columns.has(name)) this.db.sql.exec(`ALTER TABLE office_sessions ADD COLUMN ${name} ${declaration}`);
@@ -336,51 +331,6 @@ export class WorkspaceStore {
     const reference = z.uuid().parse(referenceId);
     return this.propertyResults(id).find(result => result.referenceId === reference) ?? null;
   }
-  checkpointPropertyResults(id: string, eventSequence: number): PropertyResultReference[] {
-    const sessionId = identifier.parse(id);
-    const eventSeq = z.number().int().nonnegative().parse(eventSequence);
-    return this.db.transactionSync(() => {
-      const eventRow = this.db.sql.exec<{ event: string }>(
-        'SELECT event FROM office_events WHERE session_id=? AND seq=?', sessionId, eventSeq,
-      ).toArray()[0];
-      if (!eventRow) throw new Error('Presented result event is not durable');
-      const delivery = presentedEvent.parse(JSON.parse(eventRow.event));
-      if (delivery.seq !== eventSeq) throw new Error('Presented result sequence does not match its durable event');
-
-      const previous = this.propertyResults(sessionId);
-      // A lost checkpoint response must never reinterpret the same event
-      // against a later same-named file.
-      if (previous.some(result => result.presentedEventSeq === eventSeq)) return previous;
-      const filenames = delivery.data.files.map(file => presentedFilename(file.path));
-      const additions: PropertyResultReference[] = [];
-      for (const filename of filenames) {
-        const artifact = this.db.sql.exec<{
-          id: string; filename: string; content_type: string; bytes: number; digest: string; version: number;
-        }>(`SELECT id,filename,content_type,bytes,digest,rowid AS version FROM office_artifacts
-          WHERE filename=? AND status='ready' AND kind='generated' ORDER BY rowid DESC LIMIT 1`, filename).toArray()[0];
-        if (!artifact) throw new Error(`Presented result is not durably stored: ${filename}`);
-        // The native event carries only a path and the model-controlled runtime
-        // shares its Office gateway authority with the host plugin. Exact bytes
-        // can be pinned here, but their presentation/property origin cannot be
-        // authenticated inside this trust boundary.
-        additions.push(propertyResultReference.parse({
-          referenceId: crypto.randomUUID(), artifactId: artifact.id, filename: artifact.filename,
-          contentType: artifact.content_type, bytes: artifact.bytes, digest: artifact.digest,
-          artifactVersion: artifact.version, propertyId: null,
-          instructionId: null, attributed: false,
-          presentedEventSeq: eventSeq, createdAt: delivery.time,
-        }));
-      }
-      const next = [...previous, ...additions];
-      if (next.length > 50) throw new Error('This conversation has reached its private result reference limit');
-      const oldJson = JSON.stringify(previous);
-      const nextJson = JSON.stringify(next);
-      if (new TextEncoder().encode(nextJson).length > 64 * 1024) throw new Error('Private result metadata is too large');
-      this.reserveMetadata(new TextEncoder().encode(nextJson).length - new TextEncoder().encode(oldJson).length);
-      this.db.sql.exec('UPDATE office_sessions SET result_refs_json=? WHERE id=?', nextJson, sessionId);
-      return next;
-    });
-  }
   presentPropertyResults(activeSessionId: string, claimedSessionId: string, eventInput: unknown, artifactInput: unknown): PropertyResultReference[] {
     const eventValue = exactPresentedEvent.parse(eventInput);
     const artifacts = z.array(exactPresentedArtifact).length(eventValue.data.files.length).parse(artifactInput);
@@ -431,7 +381,7 @@ export class WorkspaceStore {
           AND status='ready' AND kind='generated'`,
         artifact.artifactId, artifact.filename, artifact.contentType, artifact.bytes, artifact.digest, artifact.artifactVersion).toArray();
         if (exact.length !== 1) throw new Error(`Presented result is not durably stored: ${artifact.filename}`);
-        return propertyResultReference.parse({
+        return exactPropertyResultReference.parse({
           referenceId: crypto.randomUUID(), artifactId: artifact.artifactId, filename: artifact.filename,
           contentType: artifact.contentType, bytes: artifact.bytes, digest: artifact.digest,
           artifactVersion: artifact.artifactVersion, propertyId: binding?.propertyId ?? null,
@@ -451,7 +401,7 @@ export class WorkspaceStore {
   readEvents(id: string, offset = 0, length = 1000) {
     if (!this.session(id)) throw new Error('Session not found');
     z.number().int().nonnegative().parse(offset); z.number().int().min(1).max(1000).parse(length);
-    return this.db.sql.exec<{ event: string }>('SELECT event FROM office_events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?', id, offset, length).toArray().map(r => JSON.parse(r.event));
+    return this.db.sql.exec<{ event: string }>('SELECT event FROM office_events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?', id, offset, length).toArray().map(r => JSON.parse(r.event) as unknown);
   }
   append(id: string, input: unknown) {
     const events = z.array(event).max(1000).parse(input);

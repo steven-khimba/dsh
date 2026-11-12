@@ -20,7 +20,7 @@ export function boundProxy<T extends object>(target: T, options: BoundProxyOptio
         return options.overrides[key];
       }
       const value = Reflect.get(object, key, object) as unknown;
-      return typeof value === 'function' ? value.bind(object) : value;
+      return typeof value === 'function' ? value.bind(object) as unknown : value;
     },
   });
 }

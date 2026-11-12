@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
-import type { TodayResponse, TodaySectionId, TodayWorkItem } from '../../contracts/account.js';
+import type { TodayAttentionItem, TodayResponse, TodaySectionId, TodayWorkItem } from '../../contracts/account.js';
 import { isTodayResponse } from '../../contracts/account.js';
 import { propertyDraftInstruction } from '../../contracts/property-drafts.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
@@ -29,6 +29,11 @@ interface ContinuedWork {
   readonly files?: TodayWorkItem['files'];
 }
 
+export function attentionDestination(organisationId: string, propertyId: string, stage: TodayAttentionItem['stage']): string {
+  const tab = { details: 'overview', assets: 'documents', campaign: 'marketing' }[stage];
+  return `#properties/${organisationId}/${propertyId}/${tab}`;
+}
+
 /** Combine private draft summaries with their chats without revealing draft contents. */
 export function continuedWork(response: TodayResponse, organisationId: string): readonly ContinuedWork[] {
   const chats = new Map<string, ContinuedWork>();
@@ -36,7 +41,7 @@ export function continuedWork(response: TodayResponse, organisationId: string): 
     if ('updatedAt' in item) chats.set(item.id, item);
   }
   const drafts: ContinuedWork[] = [];
-  const propertyTabs: Readonly<Record<string, string>> = { 'property-details': 'details', 'property-facts': 'details', marketing: 'campaign', transcript: 'assets' };
+  const propertyTabs: Readonly<Record<string, string>> = { 'property-details': 'overview', 'property-facts': 'overview', marketing: 'marketing', transcript: 'documents' };
   for (const draft of response.drafts ?? []) {
     const updatedAt = draft.updatedAt * 1000;
     if (draft.kind === 'chat' && draft.resourceId) {
@@ -108,7 +113,7 @@ function Section({ id, ...props }: FeatureProps & { readonly id: TodaySectionId 
         : <button type="button" className="text-button row-button" disabled={!profile.modelConfigured || launching} onClick={() => { launch({ sessionId: item.id }); }}><strong>{item.title}</strong><span>{item.hasDraft ? 'Private draft · ' : ''}{displayTime(item.updatedAt)}</span></button>}
       {item.files?.length ? <div className="file-links">{item.files.map(file => <a key={file.id} href={`/api/files/${encodeURIComponent(file.id)}`} download>{file.filename}</a>)}</div> : null}
     </li>) : snapshot?.items.map(item => <li key={'propertyId' in item ? item.propertyId : item.id}>
-      {'propertyId' in item ? <a href={`#properties/${profile.organisationId ?? ''}/${item.propertyId}/${item.stage}`} onClick={event => { event.preventDefault(); onNavigate(`#properties/${profile.organisationId ?? ''}/${item.propertyId}/${item.stage}`); }}><strong>{item.address}</strong><span>{item.action}</span></a>
+      {'propertyId' in item ? <a href={attentionDestination(profile.organisationId ?? '', item.propertyId, item.stage)} onClick={event => { event.preventDefault(); onNavigate(attentionDestination(profile.organisationId ?? '', item.propertyId, item.stage)); }}><strong>{item.address}</strong><span>{item.action}</span></a>
         : 'timezone' in item ? <><strong>{item.title}</strong><span>{item.running ? 'Delivery in progress' : item.scheduledAt && Date.parse(item.scheduledAt) < Date.parse(snapshot.updatedAt) ? 'Waiting to deliver' : item.scheduledAt ? `Next: ${displayTime(item.scheduledAt, item.timezone)} (${item.timezone})` : 'Delivered to chat'}</span>
           {item.lastDelivery && item.scheduledAt ? <span>Last delivered {displayTime(item.lastDelivery.deliveredAt, item.timezone)}</span> : null}
           {item.lastDelivery?.targetSessionId ? <button type="button" className="text-button" disabled={!profile.modelConfigured || launching} onClick={() => { if (item.lastDelivery?.targetSessionId) launch({ sessionId: item.lastDelivery.targetSessionId }); }}>Open chat</button> : null}</> : null}

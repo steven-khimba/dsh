@@ -19,7 +19,6 @@ export interface Env {
   SETUP_ONLY?: string;
   WORKSPACE_ROUTING?: 'shared' | 'subdomain';
   APP_ORIGIN: string; WORKSPACE_DOMAIN: string;
-  LEGACY_APP_ORIGIN?: string;
   TOKEN_ENCRYPTION_KEYS: string;
   GOOGLE_LOGIN_CLIENT_ID?: string; GOOGLE_LOGIN_CLIENT_SECRET?: string;
   GOOGLE_CLIENT_ID: string; GOOGLE_CLIENT_SECRET: string;

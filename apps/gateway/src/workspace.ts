@@ -26,6 +26,96 @@ export class WorkspaceSaveIncompleteError extends Error {
 }
 class WorkspaceUnavailableError extends Error {}
 class WorkspaceAccessRevokedError extends Error {}
+
+const MAX_ANTHROPIC_SSE_FRAME_CHARS = 4 * 1024 * 1024;
+
+/** Observe a native Anthropic-compatible stream without changing provider bytes. */
+function observeAnthropicSse(source: ReadableStream<Uint8Array>, onDiagnostic: (diagnostic: Readonly<ModelStreamDiagnostic>) => void): ReadableStream<Uint8Array> {
+  const decoder = new TextDecoder();
+  let buffered = '';
+  let stopped = false;
+  let inspectable = true;
+  let scanOffset = 0;
+  let previousLineEndStart: number | undefined;
+  let previousLineEndEnd: number | undefined;
+  const emit = (diagnostic: Readonly<ModelStreamDiagnostic>) => {
+    try { onDiagnostic(diagnostic); } catch { /* diagnostics cannot break model output */ }
+  };
+  const inspect = (frame: string) => {
+    const lines = frame.split(/\r\n|\n|\r/u);
+    const data: string[] = [];
+    let eventName: string | undefined;
+    for (const line of lines) {
+      if (line === 'data') data.push('');
+      else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /u, ''));
+      else if (line.startsWith('event:')) eventName = line.slice(6).trim();
+    }
+    if (!data.length) return;
+    let payload: unknown;
+    try { payload = JSON.parse(data.join('\n')); } catch { return; }
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return;
+    if (!stopped && (eventName === 'message_stop' || (payload as Record<string, unknown>).type === 'message_stop')) {
+      stopped = true;
+      emit({ type: 'stream_completed' });
+    }
+  };
+  const drain = (final = false) => {
+    while (true) {
+      let boundaryStart: number | undefined;
+      let boundaryEnd: number | undefined;
+      while (scanOffset < buffered.length) {
+        const character = buffered[scanOffset];
+        if (character !== '\r' && character !== '\n') {
+          previousLineEndStart = undefined;
+          previousLineEndEnd = undefined;
+          scanOffset += 1;
+          continue;
+        }
+        if (character === '\r' && scanOffset + 1 === buffered.length && !final) break;
+        const lineEndStart = scanOffset;
+        const lineEndEnd = character === '\r' && buffered[scanOffset + 1] === '\n' ? scanOffset + 2 : scanOffset + 1;
+        if (previousLineEndEnd === lineEndStart) {
+          boundaryStart = previousLineEndStart;
+          boundaryEnd = lineEndEnd;
+          break;
+        }
+        previousLineEndStart = lineEndStart;
+        previousLineEndEnd = lineEndEnd;
+        scanOffset = lineEndEnd;
+      }
+      if (boundaryStart === undefined || boundaryEnd === undefined) break;
+      inspect(buffered.slice(0, boundaryStart));
+      buffered = buffered.slice(boundaryEnd);
+      scanOffset = 0;
+      previousLineEndStart = undefined;
+      previousLineEndEnd = undefined;
+    }
+    if (buffered.length > MAX_ANTHROPIC_SSE_FRAME_CHARS) {
+      buffered = '';
+      inspectable = false;
+      scanOffset = 0;
+      previousLineEndStart = undefined;
+      previousLineEndEnd = undefined;
+    }
+  };
+  return source.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      controller.enqueue(chunk);
+      if (!inspectable) return;
+      buffered += decoder.decode(chunk, { stream: true });
+      drain();
+    },
+    flush() {
+      if (inspectable) {
+        buffered += decoder.decode();
+        drain(true);
+        if (buffered) inspect(buffered);
+      }
+      if (!stopped) emit({ type: 'stream_incomplete', hostedToolsStarted: 0 });
+    },
+  }));
+}
+
 export class Workspace extends Container<Env> {
   defaultPort = 8080;
   sleepAfter = '5m';
@@ -52,7 +142,15 @@ export class Workspace extends Container<Env> {
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS office_artifacts (id TEXT PRIMARY KEY,filename TEXT NOT NULL,key TEXT NOT NULL,bytes INTEGER NOT NULL,
       content_type TEXT NOT NULL,digest TEXT NOT NULL,status TEXT NOT NULL,kind TEXT NOT NULL,created_at INTEGER NOT NULL,created_at_ms INTEGER)`);
     const artifactColumns = new Set(ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(office_artifacts)').toArray().map(row => row.name));
+    const baseArtifactColumns = ['id', 'filename', 'key', 'bytes', 'content_type', 'digest', 'status', 'kind', 'created_at'];
+    if (baseArtifactColumns.some(column => !artifactColumns.has(column))) {
+      throw new Error('Workspace artifact storage is incompatible. Delete and recreate this workspace.');
+    }
     if (!artifactColumns.has('created_at_ms')) ctx.storage.sql.exec('ALTER TABLE office_artifacts ADD COLUMN created_at_ms INTEGER');
+    // Historical rows only recorded epoch seconds. Preserve that known
+    // precision deterministically and also finish any interrupted prior
+    // upgrade where the column exists but its backfill did not complete.
+    ctx.storage.sql.exec('UPDATE office_artifacts SET created_at_ms=created_at*1000 WHERE created_at_ms IS NULL');
   }
   private traceArchive?: TraceArchive;
   private traceArchiveOpening?: Promise<TraceArchive>;
@@ -382,15 +480,20 @@ export class Workspace extends Container<Env> {
     await this.record();
     return this.ctx.storage.sql.exec<ArtifactHead>(
       "SELECT *,rowid AS version FROM office_artifacts WHERE status='ready' AND kind='generated' ORDER BY rowid DESC",
-    ).toArray().map(artifact => ({
-      artifactId: artifact.id,
-      filename: artifact.filename,
-      contentType: artifact.content_type,
-      bytes: artifact.bytes,
-      digest: artifact.digest,
-      artifactVersion: artifact.version,
-      createdAt: artifact.created_at_ms ?? artifact.created_at * 1000,
-    }));
+    ).toArray().map(artifact => {
+      if (artifact.created_at_ms === null) {
+        throw new Error('Workspace artifact data is incompatible. Delete and recreate this workspace.');
+      }
+      return {
+        artifactId: artifact.id,
+        filename: artifact.filename,
+        contentType: artifact.content_type,
+        bytes: artifact.bytes,
+        digest: artifact.digest,
+        artifactVersion: artifact.version,
+        createdAt: artifact.created_at_ms,
+      };
+    });
   }
   async propertyFile(artifactId: string, artifactVersion: number, digest: string, bytes: number): Promise<Response> {
     await this.record();
@@ -802,20 +905,25 @@ export class Workspace extends Container<Env> {
     if (!object) return new Response('File could not be restored', { status: 503 });
     return privateFileResponse(object.body, row, 'attachment');
   }
-  async deleteArtifact(id: string) {
+  async deleteArtifact(id: string, version: number): Promise<boolean> {
     await this.record();
-    const row = this.ctx.storage.sql.exec<Artifact>('SELECT * FROM office_artifacts WHERE id=?', id).toArray()[0];
-    if (!row) return;
+    const row = this.ctx.storage.sql.exec<ArtifactHead>('SELECT *,rowid AS version FROM office_artifacts WHERE id=? AND status=?', id, 'ready').toArray()[0];
+    if (!row || row.kind === 'attachment' || row.version !== version) return false;
+    const beforeStop = this.currentArtifact(row.filename);
+    if (!beforeStop || beforeStop.id !== id || beforeStop.version !== version) return false;
     await this.stopWorkspace();
+    const current = this.currentArtifact(row.filename);
+    if (!current || current.kind === 'attachment' || current.id !== id || current.version !== version) return false;
     this.ctx.storage.sql.exec('UPDATE office_artifacts SET status=? WHERE filename=?', 'deleted', row.filename);
     await this.purgeDeleted();
+    return true;
   }
   async deleteHistory(id: string) {
     await this.record(); await this.stopWorkspace();
     const archive = await this.traces();
     await this.scheduleTraceDrain();
-    try { await archive.deleteSession(id); }
-    finally { this.store.deleteSession(id); }
+    await archive.deleteSession(id);
+    this.store.deleteSession(id);
     for(const row of this.ctx.storage.sql.exec<Artifact>("SELECT * FROM office_artifacts WHERE kind='attachment' AND status='ready'").toArray()) {
       if(!this.ctx.storage.sql.exec('SELECT seq FROM office_events WHERE instr(event,?)>0 LIMIT 1',`sha256:${row.digest}`).toArray().length)this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='deleted' WHERE id=?",row.id);
     }
@@ -965,12 +1073,6 @@ export class Workspace extends Container<Env> {
       });
       return Response.json({ ok: true });
     }
-    if (path === '/result-refs/checkpoint' && request.method === 'POST') {
-      const input = z.object({
-        sessionId: z.string().min(1).max(256), eventSeq: z.number().int().nonnegative(),
-      }).strict().parse(body);
-      return Response.json({ results: this.store.checkpointPropertyResults(input.sessionId, input.eventSeq) });
-    }
     if (path === '/result-refs/present' && request.method === 'POST') {
       const input = z.object({
         sessionId: z.string().min(1).max(256),
@@ -1116,10 +1218,16 @@ export class Workspace extends Container<Env> {
         logTerminal(upstream.ok ? 'model_request_incomplete' : 'model_request_provider_failed', { status: upstream.status, reason: 'empty_body' });
         return new Response(null, { status: upstream.status });
       }
-      const shouldNormalise = connection.provider === 'openrouter' && upstream.ok && upstream.headers.get('content-type')?.toLowerCase().includes('text/event-stream');
-      const reader = (shouldNormalise ? normaliseOpenRouterSse(upstream.body, onDiagnostic) : upstream.body).getReader();
+      const isEventStream = upstream.ok && upstream.headers.get('content-type')?.toLowerCase().includes('text/event-stream');
+      const shouldNormalise = connection.provider === 'openrouter' && isEventStream;
+      const inspectedBody = shouldNormalise
+        ? normaliseOpenRouterSse(upstream.body, onDiagnostic)
+        : isEventStream
+          ? observeAnthropicSse(upstream.body, onDiagnostic)
+          : upstream.body;
+      const reader = inspectedBody.getReader();
       const stream = new ReadableStream({
-        pull: async c => { try { const r = await reader.read(); if (r.done) { this.inflight.delete(controller); if (!shouldNormalise) logTerminal(upstream.ok ? 'model_request_transport_finished' : 'model_request_provider_failed', { status: upstream.status, completionVerified: false }); c.close(); } else c.enqueue(r.value); } catch (e) { this.inflight.delete(controller); logTerminal('model_request_stream_failed', { category: e instanceof Error ? e.name : 'Unknown' }); c.error(e); } },
+        pull: async c => { try { const r = await reader.read(); if (r.done) { this.inflight.delete(controller); if (!terminalLogged) logTerminal(upstream.ok ? 'model_request_transport_finished' : 'model_request_provider_failed', { status: upstream.status, completionVerified: false }); c.close(); } else c.enqueue(r.value); } catch (e) { this.inflight.delete(controller); logTerminal('model_request_stream_failed', { category: e instanceof Error ? e.name : 'Unknown' }); c.error(e); } },
         cancel: async () => { controller.abort(); this.inflight.delete(controller); logTerminal('model_request_cancelled'); await reader.cancel(); },
       });
       return new Response(stream, { status: upstream.status, headers: {

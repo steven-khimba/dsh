@@ -68,15 +68,8 @@ CREATE TABLE login_identities (
 );
 CREATE INDEX login_identity_user ON login_identities(user_id);
 
-CREATE TABLE google_login_transfers (
-  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  email TEXT NOT NULL UNIQUE CHECK(email LIKE '%@gmail.com'),
-  expires_at INTEGER NOT NULL
-);
-
 CREATE TABLE user_preferences (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  theme TEXT NOT NULL DEFAULT 'auto' CHECK(theme IN ('auto','google','microsoft','dsh')),
   appearance TEXT NOT NULL DEFAULT 'system' CHECK(appearance IN ('system','light','dark')),
   updated_at INTEGER NOT NULL
 );

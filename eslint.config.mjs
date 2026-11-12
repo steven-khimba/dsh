@@ -59,6 +59,23 @@ export default defineConfig(
     languageOptions: { globals: globals.nodeBuiltin },
   },
   {
+    files: ['runtime/**/*.{js,mjs}'],
+    plugins: { '@typescript-eslint': tseslint.plugin },
+    languageOptions: {
+      parser: tseslint.parser,
+      parserOptions: {
+        projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      '@typescript-eslint/await-thenable': 'error',
+      '@typescript-eslint/no-floating-promises': ['error', { ignoreVoid: false, checkThenables: true }],
+      '@typescript-eslint/no-misused-promises': 'error',
+      '@typescript-eslint/return-await': ['error', 'in-try-catch'],
+    },
+  },
+  {
     files: ['**/*.{ts,tsx,mts,cts}'],
     extends: [tseslint.configs.recommended],
     languageOptions: {
@@ -100,6 +117,13 @@ export default defineConfig(
       '@typescript-eslint/ban-ts-comment': ['error', {
         'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true, 'ts-check': false,
       }],
+    },
+  },
+  {
+    files: ['apps/gateway/src/**/*.ts', 'packages/*/src/**/*.ts'],
+    rules: {
+      '@typescript-eslint/no-unsafe-call': 'error',
+      '@typescript-eslint/no-unsafe-return': 'error',
     },
   },
   {

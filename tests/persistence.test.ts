@@ -13,6 +13,23 @@ it('retains an unacknowledged batch and retries the exact same sequence',async()
   const requests:string[]=[];let attempts=0;vi.stubGlobal('fetch',vi.fn(async(_url:unknown,init:RequestInit)=>{requests.push(String(init.body));if(++attempts===1)throw new Error('lost acknowledgement');return Response.json({ok:true});}));
   const handle=new RemoteHandle(stored,'write',()=>{});await expect(handle.append([event])).rejects.toThrow('lost acknowledgement');await handle.flush();expect(requests[0]).toBe(requests[1]);await handle.close();
 });
+it('preserves an rc.2 session batch as one remote append',async()=>{
+  const requests:string[]=[];
+  vi.stubGlobal('fetch',vi.fn(async(_url:unknown,init:RequestInit)=>{requests.push(String(init.body));return Response.json({ok:true});}));
+  const ctx=new Context();
+  const persistence=new RemotePersistence(ctx);
+  const handle=new RemoteHandle(stored,'write',()=>{});
+  (persistence as any).writers.set(handle.id,handle);
+  const session:{id:typeof handle.id;seq:number;currentBatchPublication:SessionEvent}={id:handle.id,seq:2,currentBatchPublication:event};
+  ctx.emit('session/event',session as any,event);
+  await Promise.resolve();
+  expect(requests).toEqual([]);
+  session.currentBatchPublication=suffix;
+  ctx.emit('session/event',session as any,suffix);
+  await persistence.flush();
+  expect(requests).toHaveLength(1);
+  expect(JSON.parse(requests[0]!)).toEqual([event,suffix]);
+});
 it('rejects writes through read handles and operations after close',async()=>{
   const handle=new RemoteHandle(stored,'read',()=>{});await expect(handle.append([event])).rejects.toThrow();await handle.close();await expect(handle.read()).rejects.toThrow();
 });

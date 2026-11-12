@@ -7,7 +7,7 @@ import {
   auditPropertyOwnership,
   buildPropertyInventory,
   extractDynamicWriters,
-  extractLegacyWriters,
+  extractRetiredMasterWriters,
   extractTables,
   type OwnershipPolicy,
   type PropertyInventory,
@@ -90,30 +90,28 @@ describe('property persistence ownership guard', () => {
   it('freezes declaration sources for already reviewed table names', () => {
     const duplicate = extractTables(
       'CREATE TABLE estate_assets (id TEXT, property_id TEXT);',
-      'db/operations/second-estate-assets.sql',
+      'db/second-estate-assets.sql',
     );
     const errors = auditOwnershipInventory({ ...inventory, tables: [...inventory.tables, ...duplicate] }, policy);
-    expect(errors).toContain('Unreviewed declaration source for estate_assets: db/operations/second-estate-assets.sql.');
+    expect(errors).toContain('Unreviewed declaration source for estate_assets: db/second-estate-assets.sql.');
   });
 
-  it('rejects an additional identical legacy writer occurrence in the same reviewed file', () => {
-    const duplicate = inventory.writers[0];
-    expect(duplicate).toBeDefined();
-    const errors = auditOwnershipInventory(
-      { ...inventory, writers: [...inventory.writers, duplicate!] },
-      policy,
-    );
-    expect(errors.some(error => error.includes('Unexpected estate_properties writer occurrence'))).toBe(true);
-    expect(errors.some(error => error.includes('(found 2, reviewed 1)'))).toBe(true);
+  it('rejects every write to the retired property master', () => {
+    const writer = extractRetiredMasterWriters(
+      "UPDATE estate_properties SET status = 'draft';",
+      'apps/gateway/src/regression.ts',
+    )[0]!;
+    expect(auditOwnershipInventory({ ...inventory, writers: [writer] }, policy))
+      .toContain(`Retired property master estate_properties cannot be written: ${writer.source}|${writer.operation}|${writer.hash}.`);
   });
 
-  it('recognises quoted and conflict-mode legacy writes', () => {
-    const writers = extractLegacyWriters(`
+  it('recognises quoted and conflict-mode writes to the retired property master', () => {
+    const writers = extractRetiredMasterWriters(`
       INSERT OR REPLACE INTO "estate_properties" (id) VALUES ('one');
       REPLACE INTO [estate_properties] (id) VALUES ('two');
       UPDATE OR FAIL \`estate_properties\` SET status = 'draft';
       DELETE FROM "estate_properties" WHERE id = 'three';
-    `, 'db/operations/legacy-writes.sql');
+    `, 'apps/gateway/src/retired-master-writes.ts');
     expect(writers.map(writer => writer.operation)).toEqual([
       'INSERT OR REPLACE INTO',
       'REPLACE INTO',

@@ -283,12 +283,11 @@ two encodings. The runner now tests each representation explicitly; this was a
 qualification assertion correction, not a product or stored-document repair.
 
 The 11 staging-only tables approved in [TABLE-APPROVALS.md](TABLE-APPROVALS.md)
-were reconciled without helper tables. The import preserved 2,716 existing rows
+were reconciled without helper tables. The historical import preserved 2,716 existing rows
 across 33 retained tables. Final checks found zero foreign-key violations, zero
 CRM migration-ledger rows and no retired `estate_properties` table, with all 11
-approved names present. See
-[STAGING-SCHEMA-RECONCILIATION.md](STAGING-SCHEMA-RECONCILIATION.md) for the
-guarded migration record.
+approved names present. The operational migration tooling has since been removed
+in favour of the canonical fresh-install schema.
 
 Evidence limits are deliberate: the model was deterministic and synthetic;
 the final hosted native/account visual split was not browser-verified; the

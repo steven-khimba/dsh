@@ -16,7 +16,11 @@ export class RemotePersistence extends SessionPersistence {
       const writer = this.writers.get(session.id);
       if (writer) {
         writer.enqueue(event);
-        if (!this.atomicPresentations.has(session.id)) {
+        // rc.2 publishes a batch only after committing every member. Wait for
+        // the final publication so the remote append preserves that batch and
+        // does not allocate one redundant flush chain per event.
+        const batchComplete = session.currentBatchPublication === undefined || event.seq === session.seq - 1;
+        if (batchComplete && !this.atomicPresentations.has(session.id)) {
           void writer.flush().catch(() => ctx.logger.warn('Office session write pending; the next checkpoint will retry.'));
         }
       }
@@ -50,7 +54,7 @@ export class RemotePersistence extends SessionPersistence {
     const writers = [...this.writers].filter(([id]) => !this.atomicPresentations.has(id)).map(([, handle]) => handle);
     const results = await Promise.allSettled(writers.map(handle => handle.flush(options)));
     const failures = results.filter(result => result.status === 'rejected');
-    if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Office durability checkpoint failed');
+    if (failures.length) throw new AggregateError(failures.map(result => result.reason as unknown), 'Office durability checkpoint failed');
   }
   async stat(id: SessionId, options?: { signal?: AbortSignal }) { const s = await rpc<Stored | null>(`/sessions/${encodeURIComponent(id)}`, undefined, options?.signal); return s ? snapshot(s) : undefined; }
   async list(options?: { signal?: AbortSignal }) { return (await rpc<Stored[]>('/sessions', undefined, options?.signal)).map(snapshot); }

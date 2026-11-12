@@ -8,6 +8,8 @@
   "databaseName": "dsh-office-staging",
   "bucketName": "dsh-office-staging",
   "bucketJurisdiction": "default",
+  "traceBucketName": "",
+  "traceBucketJurisdiction": "eu",
   "googleLoginClientId": "",
   "googleClientId": "",
   "microsoftClientId": "",

@@ -17,13 +17,17 @@ it('builds staging images with browser enforcement without changing production i
       cloudflareAccountId: 'a'.repeat(32), zoneName: 'fixture.test',
       appOrigin: 'https://office.fixture.test', workspaceDomain: 'workspaces.fixture.test',
       databaseId: '11111111-1111-4111-8111-111111111111', databaseName: 'office-fixture', bucketName: 'office-fixture',
+      traceBucketName: 'office-fixture-traces', traceBucketJurisdiction: 'eu',
       googleLoginClientId: 'fixture-login',
     };
     for (const environment of ['staging', 'production']) writeFileSync(join(directory, `deployment.${environment}.json`), JSON.stringify({ ...publicSettings, environment }));
     const moduleUrl = new URL('../scripts/config.mjs', import.meta.url).href;
-    const script = `process.chdir(${JSON.stringify(directory)}); const {configuration}=await import(${JSON.stringify(moduleUrl)}); for(const environment of ['staging','production']) {const {config}=await configuration(environment); console.log(JSON.stringify({environment,values:config.containers.map(container=>container.image_vars?.DSH_ENABLE_BROWSER_PRODUCT_POLICY??null)}));}`;
-    const results = execFileSync(resolve('node_modules/node/bin/node'), ['--input-type=module', '-e', script], { encoding: 'utf8' }).trim().split('\n').map(line => JSON.parse(line) as { environment: string; values: (string | null)[] });
-    expect(results).toEqual([{ environment: 'staging', values: ['1', '1'] }, { environment: 'production', values: [null, null] }]);
+    const script = `process.chdir(${JSON.stringify(directory)}); const {configuration}=await import(${JSON.stringify(moduleUrl)}); for(const environment of ['staging','production']) {const {config}=await configuration(environment); console.log(JSON.stringify({environment,values:config.containers.map(container=>container.image_vars?.DSH_ENABLE_BROWSER_PRODUCT_POLICY??null),trace:config.r2_buckets.find(bucket=>bucket.binding==='TRACE_ARCHIVE')}));}`;
+    const results = execFileSync(resolve('node_modules/node/bin/node'), ['--input-type=module', '-e', script], { encoding: 'utf8' }).trim().split('\n').map(line => JSON.parse(line) as { environment: string; values: (string | null)[]; trace: { binding: string; bucket_name: string; jurisdiction: string } });
+    expect(results).toEqual([
+      { environment: 'staging', values: ['1', '1'], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' } },
+      { environment: 'production', values: [null, null], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' } },
+    ]);
     expect(readFileSync('runtime/Dockerfile', 'utf8')).toMatch(/RUN DSH_ENABLE_BROWSER_PRODUCT_POLICY=\$\{DSH_ENABLE_BROWSER_PRODUCT_POLICY\} node runtime\/prepare\.mjs/u);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
@@ -117,12 +121,10 @@ describe('deployment workspace routing', () => {
   const settings = { workspaceDomain: 'dsh-workspaces.khimba.ai', zoneName: 'khimba.ai' };
   const workspaceDomain = { pattern: 'dsh-workspaces.khimba.ai', custom_domain: true };
   const wildcard = { pattern: '*.dsh-workspaces.khimba.ai/*', zone_name: 'khimba.ai' };
-
   it('uses only the application hostname for shared workspace routing', () => {
     expect(workerRoutes('agency.khimba.ai', { ...settings, setupOnly: false, workspaceRoutingEnabled: true, workspaceRouting: 'shared' }))
       .toEqual([{ pattern: 'agency.khimba.ai', custom_domain: true }]);
   });
-
   it('keeps the setup-only default limited to the account domain', () => {
     expect(workerRoutes('dsh.khimba.ai', { ...settings, setupOnly: true, workspaceRoutingEnabled: false }))
       .toEqual([{ pattern: 'dsh.khimba.ai', custom_domain: true }]);
@@ -140,10 +142,7 @@ describe('deployment workspace routing', () => {
     }
   });
 
-  it('keeps the old account host attached for redirects', () => {
-    expect(workerRoutes('reagent.khimba.ai', { ...settings, setupOnly: false, workspaceRoutingEnabled: true, legacyAppOrigin: 'https://dsh.khimba.ai' }))
-      .toEqual([{ pattern: 'reagent.khimba.ai', custom_domain: true }, { pattern: 'dsh.khimba.ai', custom_domain: true }, workspaceDomain, wildcard]);
-  });
+
 });
 
 describe('deployment identity configuration', () => {

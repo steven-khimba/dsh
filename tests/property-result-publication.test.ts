@@ -184,7 +184,7 @@ describe('property result publication', () => {
     await expect(handlePropertyResultRequest(verifiedRequest('instruction-2'), env, workspace)).rejects.toMatchObject({ status: 409 });
     expect(requests).toHaveLength(3);
 
-    (env.CRM.fetch as ReturnType<typeof vi.fn>).mockImplementation(async (request: Request) => {
+    (env.CRM.fetch as ReturnType<typeof vi.fn>).mockImplementation((request: Request) => {
       if (request.url.endsWith('/property.work.get')) return Response.json({ result: {
         property: { id: 'property-1', revision: 2 }, selectedInstruction: { id: 'instruction-2', revision: 1 },
       } });

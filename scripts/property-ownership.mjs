@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { collectRepositorySourceFiles, countOccurrences, isDirectExecution } from './guard-filesystem.mjs';
+import { collectRepositorySourceFiles, isDirectExecution } from './guard-filesystem.mjs';
 
 const SOURCE_ROOTS = ['db', 'apps', 'packages', 'runtime', 'scripts'];
 const SOURCE_EXTENSIONS = new Set(['.sql', '.ts', '.tsx', '.js', '.mjs', '.mts', '.py']);
@@ -80,7 +80,7 @@ function quotedStatement(source, start) {
   return source.slice(start);
 }
 
-export function extractLegacyWriters(source, sourcePath = '<memory>') {
+export function extractRetiredMasterWriters(source, sourcePath = '<memory>') {
   const writers = [];
   const conflict = String.raw`(?:\s+OR\s+(?:REPLACE|IGNORE|ABORT|FAIL|ROLLBACK))?`;
   const operation = String.raw`(?:INSERT${conflict}\s+INTO|REPLACE\s+INTO|UPDATE${conflict}|DELETE\s+FROM)`;
@@ -111,17 +111,13 @@ export async function buildPropertyInventory(root) {
     const sourcePath = relative(root, file).replaceAll('\\', '/');
     const content = await readFile(file, 'utf8');
     tables.push(...extractTables(content, sourcePath));
-    writers.push(...extractLegacyWriters(content, sourcePath));
+    writers.push(...extractRetiredMasterWriters(content, sourcePath));
     dynamicWriters.push(...extractDynamicWriters(content, sourcePath));
     if (/^(?:apps|packages|runtime)\//u.test(sourcePath) && /\bestate_properties\b/u.test(content)) {
       retiredReferences.push(sourcePath);
     }
   }
   return { tables, writers, dynamicWriters, retiredReferences };
-}
-
-function writerKey(writer) {
-  return `${writer.source}|${writer.operation}|${writer.hash}`;
 }
 
 export function auditOwnershipInventory(inventory, policy) {
@@ -166,15 +162,8 @@ export function auditOwnershipInventory(inventory, policy) {
     errors.push(`Dynamic SQL table writer is not permitted: ${writer.source}|${writer.operation}.`);
   }
 
-  const expectedWriters = countOccurrences(policy.retiredMaster.historicalWriters.map(writerKey));
-  const actualWriters = countOccurrences(inventory.writers.map(writerKey));
-  for (const [writer, count] of actualWriters) {
-    const expected = expectedWriters.get(writer) ?? 0;
-    if (count > expected) errors.push(`Unexpected ${policy.retiredMaster.table} writer occurrence ${writer} (found ${count}, reviewed ${expected}).`);
-  }
-  for (const [writer, count] of expectedWriters) {
-    const actual = actualWriters.get(writer) ?? 0;
-    if (actual < count) errors.push(`Reviewed ${policy.retiredMaster.table} writer changed or disappeared: ${writer} (found ${actual}, reviewed ${count}).`);
+  for (const writer of inventory.writers) {
+    errors.push(`Retired property master ${policy.retiredMaster.table} cannot be written: ${writer.source}|${writer.operation}|${writer.hash}.`);
   }
   return errors;
 }

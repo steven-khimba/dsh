@@ -28,7 +28,7 @@ describe('frontend settings gates', () => {
       authenticated: true, user: { id: 'user-1', email: 'owner@example.com' }, organisationId: 'org-1',
       organisations: [{ id: 'org-1', name: 'Estate Office', role: 'owner' }], agencyExperience: true, crmScope: 'full',
       providers: { google: true, microsoft: true }, estateAgents: { enabled: true, voiceEnabled: true }, officeLogoURL: '/api/logo',
-      theme: { preference: 'dsh', effective: 'dsh', default: 'dsh', appearance: 'system' },
+      theme: { appearance: 'system' },
     };
     const props = { client, hash: '#settings', onNavigate: vi.fn(), onLaunch: vi.fn(async () => undefined), onProfileChange: vi.fn(async () => undefined), onLinkChat: vi.fn(async () => undefined) };
     const owner = renderToStaticMarkup(createElement(SettingsPage, { ...props, profile: base }));

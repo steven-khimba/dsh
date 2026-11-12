@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type SubmitEvent } from "react";
 import type {
   JsonRecord,
   PropertyClient,
@@ -370,7 +370,7 @@ export function TransactionActions({
       };
   const choices = paths[current] ?? [];
   if (!choices.length) return null;
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
     const stage = formText(values, "stage");

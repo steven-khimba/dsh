@@ -331,7 +331,8 @@ function openRouterToolHistory(messages: unknown[]): unknown[] {
     const record = message as Record<string, unknown>;
     if (record.role !== 'system' || !Array.isArray(record.content)) return message;
     let changed = false;
-    const content = record.content.map((block) => {
+    const blocks: unknown[] = record.content;
+    const content = blocks.map((block) => {
       if (typeof block !== 'object' || block === null || Array.isArray(block)) return block;
       const value = block as Record<string, unknown>;
       if (value.type !== 'tool_addition' && value.type !== 'tool_removal') return block;

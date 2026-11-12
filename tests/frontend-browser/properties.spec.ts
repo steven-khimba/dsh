@@ -103,6 +103,36 @@ function instructionRecord(
   };
 }
 
+function propertyDraftData(
+  value: ReturnType<typeof property>,
+  title: string,
+) {
+  return {
+    values: {
+      title,
+      internalReference: value.editor.internalReference,
+      subtype: value.subtype,
+      bedrooms: String(value.bedrooms),
+      bathrooms: String(value.bathrooms),
+      addressLines: value.editor.address.lines.join("\n"),
+      localityOrTownland: "",
+      townOrCity: value.editor.address.townOrCity,
+      countyOrRegion: value.editor.address.countyOrRegion,
+      postalCode: "",
+      countryCode: value.editor.address.countryCode,
+      buildingArea: String(value.buildingAreaSquareMetres),
+      landArea: "",
+      saleMethod: value.editor.saleMethod,
+      priceDisplay: value.priceDisplay,
+      status: value.status,
+      marketingType: value.marketingType,
+      amount: "",
+      qualifier: "",
+      description: `${title} recovered description`,
+    },
+  };
+}
+
 async function fulfilOperation(route: Route, result: unknown): Promise<void> {
   await route.fulfill({
     headers: { "x-office-organisation": "proof-org" },
@@ -452,6 +482,292 @@ test("property navigation cannot carry A editor state into B", async ({
     page.getByRole("heading", { name: "Property B saved" }),
   ).toBeVisible();
   expect(bDraftBodies.join("\n")).not.toContain("A unsaved secret");
+});
+
+test("property editor recovers and migrates legacy local and remote drafts", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const remoteProperty = property(
+    "property-legacy-remote",
+    "Remote legacy property",
+    7,
+  );
+  const localProperty = property(
+    "property-legacy-local",
+    "Local legacy property",
+    7,
+  );
+  const properties = new Map([
+    [remoteProperty.id, remoteProperty],
+    [localProperty.id, localProperty],
+  ]);
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    const body = route.request().postDataJSON() as {
+      input?: Record<string, unknown>;
+    };
+    if (operation === "property.work.get") {
+      const selected = properties.get(String(body.input?.["propertyId"]));
+      if (!selected) throw new Error("Unexpected property draft test request.");
+      await fulfilOperation(route, {
+        property: selected,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      });
+      return;
+    }
+    if (operation === "relationship.listFor") {
+      await fulfilOperation(route, { records: [], nextCursor: null });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+
+  const remoteDraftId = `property-details:${remoteProperty.id}`;
+  const localDraftId = `property-details:${localProperty.id}`;
+  const legacyRemote = {
+    data: propertyDraftData(remoteProperty, "Recovered remote title"),
+    baseRevision: "7:0",
+    revision: "legacy-remote-revision",
+  };
+  const migrated = new Map<
+    string,
+    {
+      readonly data: Record<string, unknown>;
+      readonly baseRevision: string | number | null;
+      readonly revision: string;
+    }
+  >();
+  await page.route("**/api/drafts/*", async (route) => {
+    const id = decodeURIComponent(
+      new URL(route.request().url()).pathname.slice("/api/drafts/".length),
+    );
+    if (route.request().method() === "PUT") {
+      const body = route.request().postDataJSON() as {
+        data: Record<string, unknown>;
+        baseRevision: string | number | null;
+        writeId: string;
+      };
+      const saved = {
+        data: body.data,
+        baseRevision: body.baseRevision,
+        revision: body.writeId,
+      };
+      migrated.set(id, saved);
+      await route.fulfill({
+        headers: { "x-office-organisation": "proof-org" },
+        json: { draft: saved },
+      });
+      return;
+    }
+    const saved = migrated.get(id) ??
+      (id === remoteDraftId ? legacyRemote : undefined);
+    await route.fulfill({
+      status: saved ? 200 : 404,
+      headers: { "x-office-organisation": "proof-org" },
+      json: saved ? { draft: saved } : { error: "not_found" },
+    });
+  });
+
+  await page.goto(
+    `/account-proof#properties/proof-org/${remoteProperty.id}/overview`,
+  );
+  await expect(
+    page.getByRole("heading", { name: remoteProperty.title }),
+  ).toBeVisible();
+  await page.evaluate(() => {
+    sessionStorage.setItem(
+      "dsh-office-private-drafts-v1",
+      "legacy-test-replica",
+    );
+  });
+  await page.getByRole("button", { name: "Edit property" }).click();
+  await expect(page.getByLabel("Listing title")).toHaveValue(
+    "Recovered remote title",
+  );
+  await expect.poll(() => migrated.get(remoteDraftId)?.baseRevision).toBe("p:7");
+
+  await page.evaluate((hash) => {
+    location.hash = hash;
+  }, `#properties/proof-org/${localProperty.id}/overview`);
+  await expect(
+    page.getByRole("heading", { name: localProperty.title }),
+  ).toBeVisible();
+  await page.evaluate(
+    async ({ draftId, data }) => {
+      await new Promise<void>((resolvePromise, reject) => {
+        const open = indexedDB.open("dsh-office-private-drafts-v1", 1);
+        open.onupgradeneeded = () => {
+          open.result.createObjectStore("drafts");
+        };
+        open.onerror = () => {
+          reject(open.error ?? new Error("IndexedDB setup failed."));
+        };
+        open.onsuccess = () => {
+          const transaction = open.result.transaction("drafts", "readwrite");
+          transaction.objectStore("drafts").put(
+            {
+              entry: {
+                data,
+                baseRevision: "7:0",
+                writeId: "legacy-local-write",
+                dirty: true,
+              },
+              pending: null,
+              pendingRemoval: null,
+              revision: null,
+              savedAt: Date.now(),
+            },
+            ["proof-user", "proof-org", draftId, "legacy-test-replica"],
+          );
+          transaction.oncomplete = () => {
+            open.result.close();
+            resolvePromise();
+          };
+          transaction.onabort = () => {
+            reject(
+              transaction.error ?? new Error("IndexedDB setup failed."),
+            );
+          };
+        };
+      });
+    },
+    {
+      draftId: localDraftId,
+      data: propertyDraftData(localProperty, "Recovered local title"),
+    },
+  );
+  await page.getByRole("button", { name: "Edit property" }).click();
+  await expect(page.getByLabel("Listing title")).toHaveValue(
+    "Recovered local title",
+  );
+  await expect.poll(() => migrated.get(localDraftId)?.baseRevision).toBe("p:7");
+});
+
+test("property editor stays read-only until delayed draft recovery completes", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const original = property("property-delayed-draft", "Delayed draft property", 5);
+  let current = original;
+  let mutationCount = 0;
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    const body = route.request().postDataJSON() as {
+      input?: Record<string, unknown>;
+    };
+    if (operation === "property.work.get") {
+      await fulfilOperation(route, {
+        property: current,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      });
+      return;
+    }
+    if (operation === "relationship.listFor") {
+      await fulfilOperation(route, { records: [], nextCursor: null });
+      return;
+    }
+    if (operation === "property.catalogue.edit") {
+      mutationCount += 1;
+      expect(body.input?.["changes"]).toMatchObject({
+        title: "Saved after draft recovery",
+      });
+      current = {
+        ...original,
+        revision: original.revision + 1,
+        title: "Saved after draft recovery",
+      };
+      await fulfilOperation(route, { property: current });
+      return;
+    }
+    if (operation === "property.catalogue.get") {
+      await fulfilOperation(route, { property: current });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+
+  let delayedDraftRoute: Route | undefined;
+  let resolveDraftRequest: () => void = () => undefined;
+  const draftRequested = new Promise<void>((resolvePromise) => {
+    resolveDraftRequest = resolvePromise;
+  });
+  await page.route("**/api/drafts/*", async (route) => {
+    if (route.request().method() === "GET" && delayedDraftRoute === undefined) {
+      delayedDraftRoute = route;
+      resolveDraftRequest();
+      return;
+    }
+    if (route.request().method() === "DELETE") {
+      await route.fulfill({
+        status: 204,
+        headers: { "x-office-organisation": "proof-org" },
+      });
+      return;
+    }
+    const body = route.request().postDataJSON() as {
+      data: Record<string, unknown>;
+      baseRevision: string | number | null;
+      writeId: string;
+    };
+    await route.fulfill({
+      headers: { "x-office-organisation": "proof-org" },
+      json: {
+        draft: {
+          data: body.data,
+          baseRevision: body.baseRevision,
+          revision: body.writeId,
+        },
+      },
+    });
+  });
+
+  await page.goto(
+    `/account-proof#properties/proof-org/${original.id}/overview`,
+  );
+  await expect(page.getByRole("heading", { name: original.title })).toBeVisible();
+  await page.getByRole("button", { name: "Edit property" }).click();
+  await draftRequested;
+
+  const title = page.getByLabel("Listing title");
+  const save = page.getByRole("button", { name: "Save changes" });
+  await expect(page.getByText("Loading your private draft…")).toBeVisible();
+  await expect(title).toBeDisabled();
+  await expect(save).toBeDisabled();
+
+  await delayedDraftRoute?.fulfill({
+    headers: { "x-office-organisation": "proof-org" },
+    json: {
+      draft: {
+        data: propertyDraftData(original, "Recovered after delay"),
+        baseRevision: "p:5",
+        revision: "delayed-draft-revision",
+      },
+    },
+  });
+
+  await expect(title).toHaveValue("Recovered after delay");
+  await expect(title).toBeEnabled();
+  await expect(save).toBeEnabled();
+  await expect(page.getByText("Loading your private draft…")).toHaveCount(0);
+  await title.fill("Saved after draft recovery");
+  await save.click();
+  await expect(
+    page.getByRole("heading", { name: "Saved after draft recovery" }),
+  ).toBeVisible();
+  expect(mutationCount).toBe(1);
 });
 
 test("archived property detail never mounts mutable marketing sources", async ({
