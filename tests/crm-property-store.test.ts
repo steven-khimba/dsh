@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { HTTPException } from 'hono/http-exception';
 import {
-  crmPropertyConfirm, crmPropertyCreate, crmPropertyGet, crmPropertyImport, crmPropertyInvalidate,
+  crmPropertyConfirm, crmPropertyCreate, crmPropertyGet, crmPropertyInvalidate,
   crmPropertyList, crmPropertySuggest, crmPropertyUpdate,
 } from '../apps/gateway/src/crm-property-store.js';
 
@@ -26,24 +26,28 @@ async function sent(fetch: ReturnType<typeof vi.fn>) {
 describe('CRM property authority adapter', () => {
   it('binds every read to an explicit agency and user identity', async () => {
     const fixture = env({ properties: [row], next: null });
-    await expect(crmPropertyList(fixture.env, actor, { query: 'Main', limit: 20 })).resolves.toEqual({ properties: [row], next: null });
+    const input = { query: 'Main', limit: 200, after: 'property-0', type: 'auction', category: 'farm', status: 'facts_confirmed' } as const;
+    await expect(crmPropertyList(fixture.env, actor, input)).resolves.toEqual({ properties: [row], next: null });
     const { request, body } = await sent(fixture.fetch);
     expect(new URL(request.url).pathname).toBe('/crm/v1/operations/property.marketing.list');
     expect(request.headers.get('x-crm-agency-id')).toBe('agency-1');
     expect(request.headers.get('x-crm-user-id')).toBe('user-1');
     expect(request.headers.get('x-crm-human-confirmation')).toBeNull();
-    expect(body).toEqual({ input: { query: 'Main', limit: 20 } });
+    expect(body).toEqual({ input });
   });
 
   it('uses human confirmation and idempotency for canonical user mutations', async () => {
     const fixture = env();
     await crmPropertyCreate(fixture.env, actor, {
-      address: '1 Main Street', marketingType: 'sale', price: 475_000, idempotencyKey: 'create-property-1',
+      address: '1 Main Street', category: 'new_homes', marketingType: 'sale', price: 475_000,
+      facts: { bedrooms: 3 }, idempotencyKey: 'create-property-1',
     });
     let request = fixture.fetch.mock.calls[0]![0] as Request;
+    expect(new URL(request.url).pathname).toBe('/crm/v1/operations/property.marketing.create');
     expect(request.headers.get('x-crm-human-confirmation')).toBe('1');
     expect(await request.json()).toEqual({
-      input: { address: '1 Main Street', marketingType: 'sale', price: 475_000 }, idempotencyKey: 'create-property-1',
+      input: { address: '1 Main Street', category: 'new_homes', marketingType: 'sale', price: 475_000, facts: { bedrooms: 3 } },
+      idempotencyKey: 'create-property-1',
     });
 
     fixture.fetch.mockClear();
@@ -83,20 +87,6 @@ describe('CRM property authority adapter', () => {
     expect(await request.json()).toEqual({ input: {
       id: 'property-1', expectedRevision: 1, reason: 'Source corrected', sourceAssetIds: ['asset-1'], invalidateConfirmedFacts: false,
     }, idempotencyKey: 'invalidate-property-1' });
-  });
-
-  it('uses the exact legacy ID for an administrator import and passes no caller-selected organisation in input', async () => {
-    const fixture = env();
-    await crmPropertyImport(fixture.env, actor, {
-      address: 'Legacy House', marketingType: 'sale', legacyId: 'legacy-property-1', sourceDigest: 'a'.repeat(64),
-      legacyRevision: 4, legacyStatus: 'approved', factsStatus: 'confirmed', createdAt: 1, updatedAt: 2,
-      idempotencyKey: 'import-property-1',
-    });
-    const { request, body } = await sent(fixture.fetch);
-    expect(request.headers.get('x-crm-human-confirmation')).toBe('1');
-    expect(new URL(request.url).pathname).toContain('property.marketing.import');
-    expect(body).not.toHaveProperty('input.organisationId');
-    expect(body).toHaveProperty('input.legacyId', 'legacy-property-1');
   });
 
   it('maps CRM conflicts safely and fails closed when the binding is absent or unavailable', async () => {

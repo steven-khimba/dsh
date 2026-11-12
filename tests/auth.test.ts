@@ -45,7 +45,13 @@ async function fixture() {
     const request=new Request(callback,{headers:{cookie:options.cookie??flow.cookie}});
     return {response:await app.fetch(request,f.env),request,token};
   }
-  return {...f,fetch,posts,invite,start,finish};
+  async function redeemAlice(setupMembership: () => void) {
+    f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)').run('google','https://accounts.google.com','alice-subject','alice',now());
+    setupMembership();
+    const invitation=await invite('alice@example.com','member');
+    return finish(await start(invitation),{sub:'alice-subject',email:'alice@example.com'});
+  }
+  return {...f,fetch,posts,invite,start,finish,redeemAlice};
 }
 
 describe('Reagent Google sign-in',()=>{
@@ -235,11 +241,9 @@ describe('Reagent Google sign-in',()=>{
   });
   it('does not change an active membership role when an existing user redeems another invitation',async()=>{
     const f=await fixture();
-    f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)').run('google','https://accounts.google.com','alice-subject','alice',now());
-    f.db.raw.prepare("UPDATE memberships SET role='admin' WHERE organisation_id='org-a' AND user_id='alice'").run();
-    const invitation=await f.invite('alice@example.com','member');
-
-    const {response}=await f.finish(await f.start(invitation),{sub:'alice-subject',email:'alice@example.com'});
+    const {response}=await f.redeemAlice(() => {
+      f.db.raw.prepare("UPDATE memberships SET role='admin' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    });
 
     expect(response.status).toBe(302);
     expect(f.db.raw.prepare("SELECT role,status FROM memberships WHERE organisation_id='org-a' AND user_id='alice'").get())
@@ -247,13 +251,11 @@ describe('Reagent Google sign-in',()=>{
   });
   it('reactivates an inactive membership with the invited role and its original workspace',async()=>{
     const f=await fixture();
-    f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)').run('google','https://accounts.google.com','alice-subject','alice',now());
-    f.db.raw.prepare("UPDATE memberships SET role='admin',status='inactive' WHERE organisation_id='org-a' AND user_id='alice'").run();
     const workspaceId = 'a'.repeat(32);
-    f.db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)').run(workspaceId, 'org-a', 'alice', 1);
-    const invitation=await f.invite('alice@example.com','member');
-
-    const {response}=await f.finish(await f.start(invitation),{sub:'alice-subject',email:'alice@example.com'});
+    const {response}=await f.redeemAlice(() => {
+      f.db.raw.prepare("UPDATE memberships SET role='admin',status='inactive' WHERE organisation_id='org-a' AND user_id='alice'").run();
+      f.db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)').run(workspaceId, 'org-a', 'alice', 1);
+    });
 
     expect(response.status).toBe(302);
     expect(f.db.raw.prepare("SELECT role,status FROM memberships WHERE organisation_id='org-a' AND user_id='alice'").get())

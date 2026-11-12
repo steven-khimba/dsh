@@ -1,9 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import { LEGACY_ACCOUNT_PANELS, resolveAccountNavigation } from '../packages/hosted-office/src/client/account-navigation.js';
+import {
+  LEGACY_ACCOUNT_PANELS,
+  parsePropertyBridgeRequest,
+  propertyAccountDestination,
+  resolveAccountNavigation,
+} from '../packages/hosted-office/src/client/account-navigation.js';
 
 const allAccess = { catalogue: true, people: true };
 
 describe('native account navigation consolidation', () => {
+  it('accepts only replay-resistant property link requests without a session identity', () => {
+    const requestId = 'aab9af0d-a615-4cf8-a19c-a6014ce6cc41';
+    expect(parsePropertyBridgeRequest({ propertyId: 'property-1', instructionId: 'instruction-1', requestId }, []))
+      .toEqual({ propertyId: 'property-1', instructionId: 'instruction-1', requestId });
+    expect(parsePropertyBridgeRequest({ propertyId: 'property-1', requestId }, [requestId])).toBeNull();
+    expect(parsePropertyBridgeRequest({ propertyId: 'property-1' }, [])).toBeNull();
+    expect(parsePropertyBridgeRequest({ propertyId: 'property-1', requestId, sessionId: 'untrusted-session' }, [])).toBeNull();
+    expect(parsePropertyBridgeRequest({ propertyId: '../property', requestId }, [])).toBeNull();
+  });
+
+  it('builds canonical property-wide and instruction companion destinations', () => {
+    expect(propertyAccountDestination('org-1', 'property-1')).toBe('#properties/org-1/property-1/overview');
+    expect(propertyAccountDestination('org-1', 'property-1', 'instruction-1'))
+      .toBe('#properties/org-1/property-1/instructions/instruction-1/overview');
+    expect(() => propertyAccountDestination('org-1', '../property')).toThrow('Invalid property account destination');
+  });
+
   it('opens Email in its own panel without requiring CRM access', () => {
     expect(resolveAccountNavigation('email', '#email', { catalogue: false, people: false })).toEqual({
       panel: 'dsh-email.workbench', section: 'email', destination: '#email',
@@ -46,6 +68,16 @@ describe('native account navigation consolidation', () => {
     expect(resolveAccountNavigation('properties', '#properties/new', allAccess)?.destination).toBe('#properties/new');
     expect(resolveAccountNavigation('properties', '#properties/org/property/assets', allAccess)?.destination)
       .toBe('#properties/org/property/assets');
+    for (const section of ['overview', 'work', 'documents', 'marketing', 'activity']) {
+      expect(resolveAccountNavigation('properties', `#properties/org/property/${section}`, allAccess)?.destination)
+        .toBe(`#properties/org/property/${section}`);
+    }
+    expect(resolveAccountNavigation('properties', '#properties/org/property/instructions/instruction-1/work', allAccess)?.destination)
+      .toBe('#properties/org/property/instructions/instruction-1/work');
+    expect(resolveAccountNavigation('properties', '#properties/org/property/unknown', allAccess)?.destination)
+      .toBe('#properties');
+    expect(resolveAccountNavigation('properties', '#properties/org/property/instructions/instruction-1/unknown', allAccess)?.destination)
+      .toBe('#properties');
     expect(resolveAccountNavigation('catalogue', '#catalogue/org/property', { ...allAccess, catalogue: false })).toBeNull();
     expect(resolveAccountNavigation('people', '#people/org/person', { ...allAccess, people: false })).toBeNull();
   });

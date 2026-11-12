@@ -33,10 +33,13 @@ describe('ordered durable sessions', () => {
     expect(store.claimPrompt(input)).toMatchObject({ state: 'complete', status: 200 });
     expect(store.readEvents('a')).toHaveLength(1);
   });
-  it('refuses gaps, changes to committed history and partial conflicting batches', () => {
+  it('refuses gaps and changed history while accepting an identical committed prefix plus a new suffix', () => {
     const db = database(); const store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } }); store.append('a', [{ seq: 0 }]);
     expect(() => store.append('a', [{ seq: 2 }])).toThrow('gap'); expect(() => store.append('a', [{ seq: 0, changed: true }])).toThrow('conflict');
-    expect(() => store.append('a', [{ seq: 0 }, { seq: 1 }])).toThrow('conflict'); expect(store.session('a')?.eventCount).toBe(1);
+    store.append('a', [{ seq: 0 }, { seq: 1 }]);
+    expect(store.readEvents('a')).toEqual([{ seq: 0 }, { seq: 1 }]);
+    expect(() => store.append('a', [{ seq: 1, changed: true }, { seq: 2 }])).toThrow('conflict');
+    expect(store.session('a')?.eventCount).toBe(2);
   });
   it('rolls back a whole batch when a later event exceeds the size limit', () => {
     const db = database(); const store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
@@ -49,6 +52,32 @@ describe('ordered durable sessions', () => {
   it('keeps independent workspace stores isolated', () => {
     const a = new WorkspaceStore(database().storage as any); const b = new WorkspaceStore(database().storage as any);
     a.createSession({ header: { id: 'private' } }); expect(b.listSessions()).toEqual([]);
+  });
+  it('lists complete session snapshots and latest titles in one database query', () => {
+    const db = database();
+    let executions = 0;
+    const storage = {
+      ...db.storage,
+      sql: { exec: (query: string, ...bindings: any[]) => { executions += 1; return db.storage.sql.exec(query, ...bindings); } },
+    };
+    const store = new WorkspaceStore(storage as any);
+    store.createSession({ header: { id: 'b', createdAt: 20 }, inheritedEventCount: 2 });
+    store.createSession({ header: { id: 'a', createdAt: 10 } });
+    store.createSession({ header: { id: 'c', createdAt: 30 } });
+    store.append('a', [
+      { seq: 0, type: 'session/title', data: { title: 'Earlier title' } },
+      { seq: 1, type: 'session/title', data: { title: 42 } },
+    ]);
+    store.append('b', [{ seq: 0, type: 'message' }]);
+    store.append('c', [{ seq: 0, type: 'session/title', data: { title: 'Current title' } }]);
+
+    executions = 0;
+    expect(store.listSessions()).toEqual([
+      { header: { id: 'a', createdAt: 10 }, inheritedEventCount: 0, eventCount: 2, revision: '2', title: 'Untitled conversation' },
+      { header: { id: 'b', createdAt: 20 }, inheritedEventCount: 2, eventCount: 1, revision: '1', title: 'Untitled conversation' },
+      { header: { id: 'c', createdAt: 30 }, inheritedEventCount: 0, eventCount: 1, revision: '1', title: 'Current title' },
+    ]);
+    expect(executions).toBe(1);
   });
   it('removes deleted conversation references while preserving the workspace and other conversations', () => {
     const store = new WorkspaceStore(database().storage as any);

@@ -1,8 +1,14 @@
-import { it, expect, vi } from 'vitest';
-import { RemoteHandle } from '../packages/hosted-office/src/persistence.js';
+import { Context } from '@deepseek-ai/cordis';
+import { it, expect, vi, afterEach } from 'vitest';
+import { RemoteHandle, RemotePersistence } from '../packages/hosted-office/src/persistence.js';
 import { SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session';
 const event: SessionEvent = { type:'turn/start',seq:SessionSeq(0),time:1000,data:{turn:1} };
 const stored={header:{id:SessionId('durability-test'),version:4 as const,createdAt:1000,isSeeded:false},inheritedEventCount:0,eventCount:0,revision:'0'};
+const presented = { type:'deliverables/presented',seq:SessionSeq(0),time:1001,data:{
+  turn:1,callId:'present-call',files:[{path:'/workspace/result.txt',exact:true}],
+} } as unknown as SessionEvent;
+const suffix = { type:'session/title',seq:SessionSeq(1),time:1002,data:{title:'Saved result'} } as unknown as SessionEvent;
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 it('retains an unacknowledged batch and retries the exact same sequence',async()=>{
   const requests:string[]=[];let attempts=0;vi.stubGlobal('fetch',vi.fn(async(_url:unknown,init:RequestInit)=>{requests.push(String(init.body));if(++attempts===1)throw new Error('lost acknowledgement');return Response.json({ok:true});}));
   const handle=new RemoteHandle(stored,'write',()=>{});await expect(handle.append([event])).rejects.toThrow('lost acknowledgement');await handle.flush();expect(requests[0]).toBe(requests[1]);await handle.close();
@@ -12,4 +18,88 @@ it('rejects writes through read handles and operations after close',async()=>{
 });
 it('returns validated saved events when reopening',async()=>{
   vi.stubGlobal('fetch',vi.fn(async()=>Response.json([event])));const handle=new RemoteHandle({...stored,eventCount:1},'read',()=>{});expect((await handle.read()).events).toEqual([event]);await handle.close();
+});
+it('retries a lost atomic acknowledgement and persists only the ordered suffix generically',async()=>{
+  const requests:Array<{url:string;body:string}>=[];let presentAttempts=0;
+  vi.stubGlobal('fetch',vi.fn(async(input:URL|RequestInfo,init?:RequestInit)=>{
+    const url=String(input);requests.push({url,body:String(init?.body)});
+    if(url.endsWith('/result-refs/present')&&++presentAttempts===1)throw new Error('lost response');
+    return Response.json({ok:true});
+  }));
+  const handle=new RemoteHandle(stored,'write',()=>{});
+  handle.enqueue(presented);handle.enqueue(suffix);
+  await handle.commitAtomicPresentation(presented,[{artifactId:'artifact'}]);
+  await handle.flush();
+  expect(requests.map(request=>new URL(request.url).pathname)).toEqual([
+    '/result-refs/present','/result-refs/present','/sessions/durability-test/append',
+  ]);
+  expect(requests[0]!.body).toBe(requests[1]!.body);
+  expect(JSON.parse(requests[2]!.body)).toEqual([suffix]);
+  expect((handle as any).pending).toEqual([]);
+});
+it('keeps global flush behind the atomic presentation barrier',async()=>{
+  const requests:string[]=[];
+  vi.stubGlobal('fetch',vi.fn(async(input:URL|RequestInfo)=>{requests.push(new URL(String(input)).pathname);return Response.json({ok:true});}));
+  const persistence=new RemotePersistence(new Context());
+  const handle=new RemoteHandle(stored,'write',()=>{});
+  (persistence as any).writers.set(handle.id,handle);
+  const reservation=persistence.prepareAtomicPresentation(handle.id);
+  handle.enqueue(presented);
+  await persistence.flush();
+  expect(requests).toEqual([]);
+  await reservation.commit(presented,[{artifactId:'artifact'}]);
+  handle.enqueue(suffix);
+  await persistence.flush();
+  expect(requests).toEqual(['/result-refs/present','/sessions/durability-test/append']);
+  expect((handle as any).pending).toEqual([]);
+});
+it('releases an unused presentation barrier when append throws before enqueue',async()=>{
+  const requests:string[]=[];
+  vi.stubGlobal('fetch',vi.fn(async(input:URL|RequestInfo)=>{requests.push(new URL(String(input)).pathname);return Response.json({ok:true});}));
+  const persistence=new RemotePersistence(new Context());
+  const handle=new RemoteHandle(stored,'write',()=>{});
+  (persistence as any).writers.set(handle.id,handle);
+  persistence.prepareAtomicPresentation(handle.id).abandon();
+  expect(handle.failed).toBe(false);
+  handle.enqueue(event);
+  await persistence.flush();
+  expect(requests).toEqual(['/sessions/durability-test/append']);
+});
+it('fails closed when append enqueues its presentation and then throws',async()=>{
+  const persistence=new RemotePersistence(new Context());
+  const handle=new RemoteHandle(stored,'write',()=>{});
+  (persistence as any).writers.set(handle.id,handle);
+  const reservation=persistence.prepareAtomicPresentation(handle.id);
+  handle.enqueue(presented);
+  reservation.abandon();
+  expect(handle.failed).toBe(true);
+  expect(handle.pendingCount).toBe(0);
+  expect(()=>handle.enqueue(suffix)).toThrow(/closed handle/u);
+});
+it('fails closed after the final atomic commit failure and discards the poisoned suffix',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>{throw new Error('storage unavailable');}));
+  const handle=new RemoteHandle(stored,'write',()=>{});
+  handle.enqueue(presented);handle.enqueue(suffix);
+  await expect(handle.commitAtomicPresentation(presented,[{artifactId:'artifact'}])).rejects.toThrow('storage unavailable');
+  handle.failAtomicPresentation(presented);
+  expect((handle as any).pending).toEqual([]);
+  expect(handle.failed).toBe(true);
+  expect(()=>handle.enqueue(suffix)).toThrow(/closed handle/u);
+  await expect(handle.flush()).rejects.toThrow(/closed handle/u);
+});
+it('requests runtime termination when the atomic presentation cannot become durable',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>{throw new Error('storage unavailable');}));
+  const kill=vi.spyOn(process,'kill').mockReturnValue(true);
+  const previous=process.env.NODE_ENV;process.env.NODE_ENV='production';
+  try{
+    const persistence=new RemotePersistence(new Context());
+    const handle=new RemoteHandle(stored,'write',()=>{});
+    (persistence as any).writers.set(handle.id,handle);
+    handle.enqueue(presented);handle.enqueue(suffix);
+    await expect(persistence.prepareAtomicPresentation(handle.id).commit(presented,[{artifactId:'artifact'}])).rejects.toThrow('storage unavailable');
+    await new Promise<void>(resolve=>{setTimeout(resolve,0);});
+    expect(kill).toHaveBeenCalledWith(process.pid,'SIGTERM');
+    expect((handle as any).pending).toEqual([]);
+    expect(handle.failed).toBe(true);
+  }finally{if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;}
 });

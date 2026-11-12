@@ -183,6 +183,22 @@ function applyImplicitly(db: DatabaseSync, sql: string) {
 }
 
 describe('CRM property cutover generator', () => {
+  it('extracts quoted schema statements without treating their punctuation as syntax', () => {
+    const schema = `
+CREATE TABLE quoted_values (
+  id TEXT CHECK(id IN (')', '(')),
+  note TEXT DEFAULT 'it''s ); still quoted',
+  [closing)column] TEXT
+);
+CREATE UNIQUE INDEX quoted_values_note ON quoted_values(note) WHERE note <> 'semi;colon';
+CREATE TABLE following_table (id TEXT PRIMARY KEY);
+`;
+    expect(extractCreateObject(schema, 'TABLE', 'quoted_values')).toContain("note TEXT DEFAULT 'it''s ); still quoted'");
+    expect(extractCreateObject(schema, 'TABLE', 'quoted_values')).not.toContain('following_table');
+    expect(extractCreateObject(schema, 'INDEX', 'quoted_values_note'))
+      .toBe("CREATE UNIQUE INDEX quoted_values_note ON quoted_values(note) WHERE note <> 'semi;colon';");
+  });
+
   it('rebuilds only approved existing tables and preserves every retained row and R2 key exactly', () => {
     const snapshot = syntheticSnapshot();
     const db = sourceDatabase(snapshot);

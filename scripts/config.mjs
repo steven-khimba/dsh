@@ -50,6 +50,8 @@ export async function configuration(environment = 'staging') {
   config.d1_databases[0] = {...config.d1_databases[0],database_id:settings.databaseId,database_name:settings.databaseName}; config.r2_buckets[0].bucket_name=settings.bucketName;
   if(settings.bucketJurisdiction!=='default')config.r2_buckets[0].jurisdiction=settings.bucketJurisdiction;
   config.containers[0].max_instances=settings.maxInstances;
+  // Qualify the actual enforcement image on staging before production promotion.
+  if(environment==='staging')for(const container of config.containers)container.image_vars={...container.image_vars,DSH_ENABLE_BROWSER_PRODUCT_POLICY:'1'};
   const estateContainer=config.containers.find(container=>container.class_name==='EstateContainer');
   if(estateContainer)estateContainer.max_instances=settings.estateMaxInstances;
   config.secrets={required:requiredSecretNames(settings)};

@@ -3,6 +3,7 @@ import { mkdir, open, readdir, lstat, readFile, rename, realpath, rm } from 'nod
 import { resolve, dirname, relative, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { rpc, gateway } from './client.js';
+import { contentTypeForFilename } from './file-content-type.js';
 
 const maxBytes = () => {
   const value = process.env.OFFICE_MAX_FILE_BYTES;
@@ -99,7 +100,7 @@ async function persistFileWithSignal(path: string, filename: string, kind: 'gene
   signal?.throwIfAborted();
   const stat = await lstat(path); if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes()) throw new Error('File cannot be saved: invalid file or size limit exceeded');
   const response = await fetch(new URL('/files', gateway()), {
-    method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-filename': encodeURIComponent(filename), 'x-file-kind': kind },
+    method: 'POST', headers: { 'content-type': contentTypeForFilename(filename), 'x-filename': encodeURIComponent(filename), 'x-file-kind': kind },
     body: createReadStream(path, { flags: "r" }) as unknown as BodyInit,
     duplex: 'half', signal: AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
   } as RequestInit & { duplex: 'half' });

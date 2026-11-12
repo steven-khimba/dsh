@@ -1,0 +1,57 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createSettingsClient } from '../apps/frontend/src/adapters/settings-client.js';
+import type { OfficeClient } from '../apps/frontend/src/adapters/office-client.js';
+
+function officeClient(responses: unknown[]) {
+  const calls: Array<readonly [string, RequestInit | undefined]> = [];
+  const cancelPending = vi.fn();
+  const client: OfficeClient = {
+    async request<T>(path: string, init?: RequestInit): Promise<T> { calls.push([path, init]); return responses.shift() as T; },
+    cancelPending, dispose: vi.fn(),
+  };
+  return { client, calls, cancelPending };
+}
+
+describe('frontend settings client', () => {
+  it('uses the existing organisation-scoped settings endpoints', async () => {
+    const responses: unknown[] = [
+      { connections: [{ provider: 'google', email: 'agent@example.com', scopes: ['drive.read'], status: 'connected' }] },
+      { conversations: [{ title: 'Valuation', header: { id: 'chat/1', createdAt: 1_794_470_400_000 } }] },
+      { ok: true }, { ok: true }, { ok: true },
+    ];
+    const { client, calls } = officeClient(responses);
+    const settings = createSettingsClient(client);
+    await expect(settings.loadConnections()).resolves.toEqual([{ provider: 'google', email: 'agent@example.com', scopes: ['drive.read'], status: 'connected' }]);
+    await expect(settings.loadWorkspace()).resolves.toEqual({ historyAvailable: true, conversations: [{ id: 'chat/1', title: 'Valuation', createdAt: 1_794_470_400_000 }] });
+    await settings.deleteConversation('chat/1');
+    await settings.stopWorkspace();
+    await settings.deleteWorkspace();
+    expect(calls.map(call => call[0])).toEqual(['/connections', '/api/workspace', '/api/conversations/chat%2F1', '/api/workspace/stop', '/api/workspace']);
+    expect(calls[2]?.[1]).toEqual({ method: 'DELETE' });
+  });
+
+  it('preserves provider capability consent and brochure revision payloads', async () => {
+    const responses: unknown[] = [
+      { url: 'https://accounts.example.test/consent' },
+      { revision: 4, style: { name: 'Agency', colour: '#295442', priceColour: '#006385', textColour: '#363b38', logo: null } },
+    ];
+    const { client, calls } = officeClient(responses);
+    const settings = createSettingsClient(client);
+    await expect(settings.beginConnection('microsoft', ['files', 'calendar-write'])).resolves.toBe('https://accounts.example.test/consent');
+    await expect(settings.saveBrochureStyle({ revision: 3, style: { name: 'Agency', colour: '#295442', logo: null } })).resolves.toMatchObject({ revision: 4 });
+    expect(JSON.parse(String(calls[0]?.[1]?.body))).toEqual({ capabilities: ['files', 'calendar-write'] });
+    expect(JSON.parse(String(calls[1]?.[1]?.body))).toMatchObject({ revision: 3 });
+  });
+
+  it('rejects member data echoed for another organisation', async () => {
+    const { client } = officeClient([{ organisationId: 'org-b', members: [] }]);
+    await expect(createSettingsClient(client).listMembers('org-a')).rejects.toThrow('different organisation');
+  });
+
+  it('invalidates old requests without rebinding the transport after the server accepts an organisation', async () => {
+    const { client, calls, cancelPending } = officeClient([{ ok: true }]);
+    await createSettingsClient(client).changeOrganisation('org-b');
+    expect(JSON.parse(String(calls[0]?.[1]?.body))).toEqual({ organisationId: 'org-b' });
+    expect(cancelPending).toHaveBeenCalledOnce();
+  });
+});

@@ -31,6 +31,16 @@ export async function patchClientLayout(path = new URL(import.meta.resolve('@dee
   else if (!bundle.includes(darwinAfter)) {
     throw new Error('Harness client layout changed. Review the persistent navigation rail patch.');
   }
+
+  // Give the hosted Office client one stable, semantic hook for its property-first
+  // split view. The native CSS module class is build-hashed, while this data
+  // attribute remains deliberately scoped to the center column only.
+  const centerBefore = 'className: AppFrame_module_css_default.centerCol,\n\t\t\t\tinert: props.inert ? "" : void 0,';
+  const centerAfter = 'className: AppFrame_module_css_default.centerCol,\n\t\t\t\t"data-center-col": true,\n\t\t\t\tinert: props.inert ? "" : void 0,';
+  if (bundle.includes(centerBefore)) bundle = bundle.replace(centerBefore, centerAfter);
+  else if (!bundle.includes(centerAfter)) {
+    throw new Error('Harness client layout changed. Review the property work split-view hook.');
+  }
   new Script(bundle, { filename: String(path) });
   if (bundle !== original) await writeFile(path, bundle);
 }

@@ -38,6 +38,14 @@ describe('private draft revisions', () => {
       writeId: crypto.randomUUID(), data: { address: 'Working copy' },
     };
     expect((await app.fetch(accountRequest(propertyPath, 'PUT', input), env)).status).toBe(200);
+    const instructionId = '01944444-0040-7444-8444-004444444446';
+    const instructionPath = `/api/drafts/property-details:instruction:${instructionId}`;
+    const instructionInput = {
+      ...input,
+      baseRevision: `p:1:i:${String(instructionId.length)}:${instructionId}:r:1`,
+      writeId: crypto.randomUUID(),
+    };
+    expect((await app.fetch(accountRequest(instructionPath, 'PUT', instructionInput), env)).status).toBe(200);
     state = 'missing';
     expect((await app.fetch(accountRequest(propertyPath), env)).status).toBe(404);
     expect(await (await app.fetch(accountRequest('/api/drafts'), env)).json()).toEqual({ drafts: [] });
@@ -52,6 +60,7 @@ describe('private draft revisions', () => {
     const put = (input: ReturnType<typeof draft>) => app.fetch(accountRequest(path, 'PUT', input), env);
     const response = await put(first);
     expect(response.status).toBe(200);
+    expect(response.headers.get('x-office-organisation')).toBe('org-a');
     expect(await response.json()).toMatchObject({ draft: { revision: first.writeId, data: first.data } });
     expect(await (await put(first)).json()).toMatchObject({ draft: { revision: first.writeId } });
     expect((await put({ ...first, data: { text: 'Changed request' } })).status).toBe(409);
@@ -66,8 +75,12 @@ describe('private draft revisions', () => {
     expect((await app.fetch(deletion, env)).status).toBe(409);
     const freshDeletion = accountRequest(path, 'DELETE');
     freshDeletion.headers.set('if-match', newer.writeId);
-    expect((await app.fetch(freshDeletion, env)).status).toBe(204);
-    expect((await app.fetch(accountRequest(path), env)).status).toBe(404);
+    const deleted = await app.fetch(freshDeletion, env);
+    expect(deleted.status).toBe(204);
+    expect(deleted.headers.get('x-office-organisation')).toBe('org-a');
+    const missing = await app.fetch(accountRequest(path), env);
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get('x-office-organisation')).toBe('org-a');
   });
 
   it('keeps drafts private even from another administrator in the same organisation', async () => {

@@ -1,3 +1,5 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { buildFrontend } from '../scripts/build-frontend.mjs';
 import { describe, it, expect } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
 import { WorkspaceSaveIncompleteError } from '../apps/gateway/src/workspace.js';
@@ -13,6 +15,25 @@ describe('gateway authorisation', () => {
     expect(stub.fetch).not.toHaveBeenCalled();
     const account = await app.fetch(accountRequest('/account'), env);
     expect(account.headers.get('cache-control')).toBe('no-store');
+  });
+  it('serves account page assets and their local module imports on the shared host', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    await buildFrontend();
+    const files = ['appearance.js', 'paper-tokens.css', 'office-theme.css',
+      ...readdirSync('dist/frontend/office-assets').map(name => `office-assets/${name}`)];
+    for (const page of ['index.html', 'mobile-login.html']) {
+      const html = readFileSync(`dist/frontend/${page}`, 'utf8');
+      expect(html).not.toMatch(/__ACCOUNT_|__MOBILE_/u);
+      for (const match of html.matchAll(/(?:src|href)="\/([^"?#]+\.(?:js|css))"/gu)) {
+        expect(files).toContain(match[1]);
+      }
+    }
+    for (const file of files) {
+      const response = await app.fetch(new Request(`${env.APP_ORIGIN}/${file}`), env);
+      expect(await response.text(), file).toBe('account ui');
+    }
+    expect(stub.fetch).not.toHaveBeenCalled();
   });
   it('preserves query parameters when upgrading a request to HTTPS', async () => {
     const { env } = await environment();
@@ -55,8 +76,8 @@ describe('gateway authorisation', () => {
     expect(signedOut.status).toBe(303);
     expect(signedOut.headers.get('location')).toBe(`${env.APP_ORIGIN}/account`);
     expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/account`), env)).text()).toBe('account ui');
-    expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/app.js`), env)).text()).toBe('account ui');
-    for (const path of ['/email.js']) {
+    expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/office-assets/account-test.js`), env)).text()).toBe('account ui');
+    for (const path of ['/office-assets/chunk-test.js', '/appearance.js']) {
       expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}${path}`), env)).text()).toBe('account ui');
     }
     expect((await app.fetch(new Request(`${env.APP_ORIGIN}/api/email/mock/inbox`), env)).status).toBe(401);
@@ -110,6 +131,66 @@ describe('gateway authorisation', () => {
     expect((await app.fetch(runtimeAPI, env)).status).toBe(200);
     expect(stub.fetch).toHaveBeenCalled();
   });
+  it('keeps account workspace actions local while forwarding native workspace controller RPCs', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const launch = await app.fetch(accountRequest('/api/workspace/launch', 'POST', {}), env);
+    const { url } = await launch.json() as { url: string };
+    const entered = await app.fetch(new Request(url, { headers: { cookie: '__Host-office_session=alice' } }), env);
+    const workspaceCookie = entered.headers.get('set-cookie')!.split(';')[0]!;
+    stub.fetch.mockClear();
+
+    expect((await app.fetch(accountRequest('/api/workspace'), env)).status).toBe(200);
+    expect((await app.fetch(accountRequest('/api/workspace/stop', 'POST', {}), env)).status).toBe(200);
+    expect(stub.fetch).not.toHaveBeenCalled();
+
+    const noGrant = await app.fetch(accountRequest('/api/workspace/initializeDefault', 'POST', {
+      type: 'client-request', rpcId: 'rpc-no-grant', method: 'workspace/initializeDefault', payload: { args: {} },
+    }), env);
+    expect(noGrant.status).toBe(401);
+    expect(stub.fetch).not.toHaveBeenCalled();
+
+    const evilOrigin = await app.fetch(new Request(`${env.APP_ORIGIN}/api/workspace/initializeDefault`, {
+      method: 'POST',
+      headers: {
+        cookie: `__Host-office_session=alice; ${workspaceCookie}`,
+        origin: 'https://evil.invalid',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'rpc-evil', method: 'workspace/initializeDefault', payload: { args: {} } }),
+    }), env);
+    expect(evilOrigin.status).toBe(403);
+    expect(stub.fetch).not.toHaveBeenCalled();
+
+    const encodedSeparator = await app.fetch(new Request(`${env.APP_ORIGIN}/api/workspace%2Fstop`, {
+      method: 'POST',
+      headers: {
+        cookie: `__Host-office_session=alice; ${workspaceCookie}`,
+        origin: env.APP_ORIGIN,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'rpc-encoded', method: 'workspace/not-real', payload: { args: {} } }),
+    }), env);
+    expect(encodedSeparator.status).toBe(200);
+    expect(stub.fetch).toHaveBeenCalledOnce();
+    expect(new URL(stub.fetch.mock.calls[0]![0].url).pathname).toBe('/api/workspace%2Fstop');
+    stub.fetch.mockClear();
+
+    const native = await app.fetch(new Request(`${env.APP_ORIGIN}/api/workspace/initializeDefault`, {
+      method: 'POST',
+      headers: {
+        cookie: `__Host-office_session=alice; ${workspaceCookie}`,
+        origin: env.APP_ORIGIN,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'rpc-1', method: 'workspace/initializeDefault', payload: { args: {} } }),
+    }), env);
+
+    expect(native.status).toBe(200);
+    expect(await native.text()).toBe('native ui');
+    expect(stub.fetch).toHaveBeenCalledOnce();
+    expect(new URL(stub.fetch.mock.calls[0]![0].url).pathname).toBe('/api/workspace/initializeDefault');
+  });
   it('routes an enabled agency on the shared host to the account app without launching Office', async () => {
     const { env, db, stub } = await environment();
     env.WORKSPACE_ROUTING = 'shared';
@@ -146,11 +227,12 @@ describe('gateway authorisation', () => {
   });
   it('allows the account pane only in the signed-in user’s current workspace', async () => {
     const { env, db } = await environment();
+    env.ASSETS.fetch = async () => new Response('<html><body>account ui</body></html>');
     const workspace = 'a'.repeat(32);
     db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)').run(workspace, 'org-a', 'alice', 1);
     const path = `/office-panel?workspace=${workspace}`;
     const panel = await app.fetch(accountRequest(path), env);
-    expect(await panel.text()).toBe('account ui');
+    expect(await panel.text()).toContain('data-office-user-id="alice" data-office-organisation-id="org-a"');
     expect(panel.headers.get('content-security-policy')).toContain(`frame-ancestors https://w-${workspace}.${env.WORKSPACE_DOMAIN};`);
 
     const unauthenticated = await app.fetch(new Request(`${env.APP_ORIGIN}${path}`), env);

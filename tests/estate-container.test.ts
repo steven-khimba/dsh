@@ -16,12 +16,40 @@ function setup(options:{pauseConsumption?:boolean}={}) {
     if(options.pauseConsumption){consumptionStarted.resolve();await consumptionReleased.promise;}
     return{requests:1};
   }, run: async () => ({ success: true }) }) }));
-  const env = { DB: { prepare }, OPENROUTER_API_KEY: 'test-secret', MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', OPENROUTER_MODEL: 'deepseek/example', DAILY_MODEL_REQUEST_LIMIT: '100' } as unknown as Env;
-  const ctx = { storage: { get: async (key: string) => values.get(key), delete: async (key:string) => values.delete(key) } } as unknown as DurableObjectState<object>;
+  const env = { DB: { prepare }, OPENROUTER_API_KEY: 'test-secret', MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', OPENROUTER_MODEL: 'deepseek/example' } as unknown as Env;
+  const ctx = { storage: { get: async (key: string) => values.get(key), put: async (key: string, value: unknown) => { values.set(key, value); }, delete: async (key:string) => values.delete(key) } } as unknown as DurableObjectState<object>;
   const container = new EstateContainer(ctx, env);
   return { container, revoke: () => { active = false; }, consumptionStarted:consumptionStarted.promise, releaseConsumption:consumptionReleased.resolve };
 }
 const request = (body: unknown) => new Request('http://office.internal/model', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body) });
+describe.each([
+  ['run', 'estate_runtime_status', 'Property analysis or rendering failed'],
+  ['runCrm', 'crm_estate_runtime_status', 'CRM property rendering failed'],
+] as const)('estate container %s RPC', (method, event, fallbackError) => {
+  it('preserves its telemetry and fallback error while sharing the job lifecycle', async () => {
+    const { container } = setup();
+    const setOutboundByHost = vi.fn(async () => undefined);
+    const startAndWaitForPorts = vi.fn(async () => undefined);
+    const containerFetch = vi.fn(async () => Response.json({}, { status: 500 }));
+    Object.defineProperties(container, {
+      setOutboundByHost: { value: setOutboundByHost },
+      startAndWaitForPorts: { value: startAndWaitForPorts },
+      containerFetch: { value: containerFetch },
+    });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(container[method]('job-a', { propertyId: 'property-a' })).rejects.toThrow(fallbackError);
+
+    expect(setOutboundByHost).toHaveBeenCalledWith('office.internal', 'estate', expect.objectContaining({ jobId: 'job-a' }));
+    expect(startAndWaitForPorts).toHaveBeenCalledWith({ ports: [8080], startOptions: { envVars: { OFFICE_RUNTIME_MODE: 'estate', OFFICE_GATEWAY: 'http://office.internal' } } });
+    const [url, options, port] = containerFetch.mock.calls[0] as unknown as [string, RequestInit, number];
+    expect(url).toBe('http://container/job');
+    expect(port).toBe(8080);
+    expect(JSON.parse(options.body as string)).toEqual({ propertyId: 'property-a', jobId: 'job-a' });
+    expect(log).toHaveBeenCalledWith(JSON.stringify({ event, jobId: 'job-a', status: 500 }));
+    log.mockRestore();
+  });
+});
 describe('isolated estate model broker', () => {
   it('rejects stale container epochs before calling the provider', async () => {
     const { container } = setup(); const provider = vi.fn(); vi.stubGlobal('fetch', provider);

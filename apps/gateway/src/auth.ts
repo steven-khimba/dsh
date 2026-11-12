@@ -102,8 +102,10 @@ export const organisationContext: MiddlewareHandler<AppBindings> = async (c, nex
   if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && !expected) {
     return c.json({ code: 'organisation_context_required', error: 'Refresh the page before changing organisation data.' }, 428);
   }
-  if (organisationId) c.header('X-Office-Organisation', organisationId);
   await next();
+  // Stamp the final response. A route may return a raw Response, replacing
+  // headers queued on the context before the handler ran.
+  if (organisationId) c.header('X-Office-Organisation', organisationId);
 };
 
 async function claimGoogleTransfer(env: Env, identity: LoginIdentity): Promise<{ user_id: string } | null> {

@@ -1,0 +1,732 @@
+import type { OfficeClient } from "./office-client.js";
+import { propertyDetailsDraftId } from "../contracts/property-drafts.js";
+import {
+  createDraftController,
+  type DraftBase,
+  type DraftController,
+  type DraftStatus,
+} from "./private-drafts.js";
+
+export type PropertySection =
+  | "overview"
+  | "work"
+  | "documents"
+  | "marketing"
+  | "activity";
+export type WorkCollection =
+  | "tasks"
+  | "enquiries"
+  | "viewings"
+  | "offers"
+  | "transactions"
+  | "documents"
+  | "activities";
+export type JsonRecord = Record<string, unknown>;
+
+export interface PropertyAddress {
+  readonly lines: readonly string[];
+  readonly localityOrTownland: string | null;
+  readonly townOrCity: string | null;
+  readonly countyOrRegion: string | null;
+  readonly postalCode: string | null;
+  readonly countryCode: string;
+}
+
+export interface PropertyInstruction {
+  readonly id: string;
+  readonly revision: number;
+  readonly serviceType: string;
+  readonly status: string;
+  readonly priceDisplay: string | null;
+  readonly amountCents: number | null;
+  readonly qualifier: string | null;
+  readonly rentFrequency: string | null;
+  readonly saleMethod: string | null;
+  readonly branchLabel: string | null;
+  readonly startDate: string | null;
+  readonly data: JsonRecord;
+}
+
+export interface PropertyEditorData {
+  readonly internalReference: string;
+  readonly address: PropertyAddress;
+  readonly description: string | null;
+  readonly saleMethod: string | null;
+  readonly priceOverridden: boolean;
+  readonly saleMethodOverridden: boolean;
+  readonly instruction: PropertyInstruction | null;
+}
+
+export interface PropertyPhoto {
+  readonly url: string;
+  readonly roomLabel: string;
+  readonly includeInBrochure: boolean;
+  readonly brochureEligible: boolean;
+  readonly archived: boolean;
+}
+
+export interface CatalogueProperty {
+  readonly id: string;
+  readonly revision: number;
+  readonly title: string;
+  readonly address: string;
+  readonly category: string | null;
+  readonly subtype: string | null;
+  readonly bedrooms: number | null;
+  readonly bathrooms: number | null;
+  readonly priceDisplay: string | null;
+  readonly marketingType: string | null;
+  readonly status: string | null;
+  readonly buildingAreaSquareMetres: number | null;
+  readonly landAreaSquareMetres: number | null;
+  readonly primaryImageUrl: string | null;
+  readonly sourceUrl: string | null;
+  readonly archivedAt: string | null;
+  readonly archiveBlockedReason: string | null | undefined;
+  readonly sourceMedia: readonly PropertyPhoto[];
+  readonly archivedPhotos: readonly PropertyPhoto[];
+  readonly editor: PropertyEditorData | null;
+}
+
+export interface CataloguePage {
+  readonly properties: readonly CatalogueProperty[];
+  readonly next: string | null;
+}
+
+export interface PropertyWork {
+  readonly property: CatalogueProperty;
+  readonly instructions: readonly PropertyInstruction[];
+  readonly selectedInstruction: PropertyInstruction | null;
+  readonly counts: Readonly<Partial<Record<WorkCollection, number>>>;
+}
+
+export interface WorkRecord {
+  readonly id: string;
+  readonly revision: number;
+  readonly kind: string;
+  readonly updatedAt: string;
+  readonly data: JsonRecord;
+}
+
+export interface WorkPage {
+  readonly items: readonly WorkRecord[];
+  readonly next: string | null;
+}
+
+export interface RelationshipRecord {
+  readonly relationship: WorkRecord;
+  readonly party: {
+    readonly id: string;
+    readonly name: string;
+    readonly archivedAt: string | null;
+  };
+  readonly target: {
+    readonly id: string;
+    readonly name: string;
+    readonly archivedAt: string | null;
+  } | null;
+}
+
+export interface RelationshipPage {
+  readonly records: readonly RelationshipRecord[];
+  readonly nextCursor: string | null;
+}
+
+export interface PreparedDemoCatalogue {
+  readonly catalogue: JsonRecord;
+  readonly sha256: string;
+  readonly entries: number;
+}
+
+const object = (value: unknown): JsonRecord | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as JsonRecord)
+    : undefined;
+const text = (value: unknown): string | null =>
+  typeof value === "string" ? value : null;
+const number = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+const requiredText = (value: unknown, name: string): string => {
+  if (typeof value !== "string" || value.length === 0)
+    throw new Error(`The CRM returned an invalid ${name}.`);
+  return value;
+};
+const revision = (value: unknown): number => {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1)
+    throw new Error("The CRM returned an invalid record revision.");
+  return value;
+};
+const strings = (value: unknown): readonly string[] =>
+  Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+
+function parseInstruction(value: unknown): PropertyInstruction {
+  const item = object(value);
+  if (!item) throw new Error("The CRM returned an invalid instruction.");
+  const data = object(item["data"]) ?? item;
+  const history = Array.isArray(data["priceHistory"])
+    ? data["priceHistory"]
+    : [];
+  const latestPrice = object(history.at(-1)) ?? {};
+  return {
+    id: requiredText(item["id"], "instruction identifier"),
+    revision: revision(item["revision"]),
+    serviceType:
+      text(item["serviceType"]) ?? text(data["serviceType"]) ?? "instruction",
+    status: text(item["status"]) ?? text(data["status"]) ?? "unknown",
+    priceDisplay: text(item["priceDisplay"]),
+    amountCents:
+      number(item["amountCents"]) ?? number(latestPrice["amountCents"]),
+    qualifier: text(item["qualifier"]) ?? text(latestPrice["qualifier"]),
+    rentFrequency:
+      text(item["rentFrequency"]) ?? text(data["rentFrequency"]),
+    saleMethod: text(item["saleMethod"]) ?? text(data["saleMethod"]),
+    branchLabel: text(item["branchLabel"]) ?? text(data["branchLabel"]),
+    startDate: text(item["startDate"]) ?? text(data["startDate"]),
+    data,
+  };
+}
+
+function parseEditorInstruction(value: unknown): PropertyInstruction {
+  const item = object(value);
+  const amount = item?.["amountCents"];
+  const qualifier = item?.["qualifier"];
+  const rentFrequency = item?.["rentFrequency"];
+  if (
+    !item ||
+    !("amountCents" in item) ||
+    !(
+      amount === null ||
+      (typeof amount === "number" && Number.isSafeInteger(amount) && amount >= 0)
+    ) ||
+    !("qualifier" in item) ||
+    !(qualifier === null || typeof qualifier === "string") ||
+    !("rentFrequency" in item) ||
+    !(
+      rentFrequency === null ||
+      (typeof rentFrequency === "string" &&
+        ["week", "month", "quarter", "year"].includes(rentFrequency))
+    )
+  )
+    throw new Error("The CRM returned an invalid instruction editor.");
+  return {
+    id: requiredText(item["id"], "instruction identifier"),
+    revision: revision(item["revision"]),
+    serviceType: "instruction",
+    status: "unknown",
+    priceDisplay: null,
+    amountCents: amount,
+    qualifier,
+    rentFrequency,
+    saleMethod: null,
+    branchLabel: null,
+    startDate: null,
+    data: {},
+  };
+}
+
+function parseAddress(value: unknown): PropertyAddress {
+  const address = object(value) ?? {};
+  return {
+    lines: strings(address["lines"]),
+    localityOrTownland: text(address["localityOrTownland"]),
+    townOrCity: text(address["townOrCity"]),
+    countyOrRegion: text(address["countyOrRegion"]),
+    postalCode: text(address["postalCode"]),
+    countryCode: text(address["countryCode"]) ?? "IE",
+  };
+}
+
+export function parseCatalogueProperty(value: unknown): CatalogueProperty {
+  const item = object(value);
+  if (!item) throw new Error("The CRM returned an invalid property.");
+  const editor = object(item["editor"]);
+  const instruction =
+    editor?.["instruction"] === undefined || editor["instruction"] === null
+      ? null
+      : parseEditorInstruction(editor["instruction"]);
+  const photos = (
+    source: unknown,
+    archived: boolean,
+  ): readonly PropertyPhoto[] =>
+    Array.isArray(source)
+      ? source.flatMap((value) => {
+          const photo = object(value);
+          const url = text(photo?.["url"] ?? photo?.["sourceUrl"]);
+          if (!photo || !url || photo["kind"] === "link") return [];
+          return [
+            {
+              url,
+              roomLabel: text(photo["roomLabel"]) ?? "",
+              includeInBrochure: photo["includeInBrochure"] === true,
+              brochureEligible: photo["brochureEligible"] !== false,
+              archived,
+            },
+          ];
+        })
+      : [];
+  return {
+    id: requiredText(item["id"], "property identifier"),
+    revision: revision(item["revision"]),
+    title: text(item["title"]) ?? text(item["address"]) ?? "Untitled property",
+    address: text(item["address"]) ?? "",
+    category: text(item["category"]),
+    subtype: text(item["subtype"]),
+    bedrooms: number(item["bedrooms"]),
+    bathrooms: number(item["bathrooms"]),
+    priceDisplay: text(item["priceDisplay"]),
+    marketingType: text(item["marketingType"]),
+    status: text(item["status"]),
+    buildingAreaSquareMetres: number(item["buildingAreaSquareMetres"]),
+    landAreaSquareMetres: number(item["landAreaSquareMetres"]),
+    primaryImageUrl: text(item["primaryImageUrl"]),
+    sourceUrl: text(item["sourceUrl"]),
+    archivedAt: text(item["archivedAt"]),
+    archiveBlockedReason:
+      item["archiveBlockedReason"] === null
+        ? null
+        : (text(item["archiveBlockedReason"]) ?? undefined),
+    sourceMedia: photos(item["sourceMedia"], false),
+    archivedPhotos: photos(item["archivedPhotos"], true),
+    editor: editor
+      ? {
+          internalReference: text(editor["internalReference"]) ?? "",
+          address: parseAddress(editor["address"]),
+          description: text(editor["description"]),
+          saleMethod: text(editor["saleMethod"]),
+          priceOverridden: editor["priceOverridden"] === true,
+          saleMethodOverridden: editor["saleMethodOverridden"] === true,
+          instruction,
+        }
+      : null,
+  };
+}
+
+function parseWorkRecord(value: unknown): WorkRecord {
+  const item = object(value);
+  if (!item) throw new Error("The CRM returned an invalid work record.");
+  return {
+    id: requiredText(item["id"], "record identifier"),
+    revision: revision(item["revision"]),
+    kind: text(item["kind"]) ?? "record",
+    updatedAt: requiredText(item["updatedAt"], "record update timestamp"),
+    data: object(item["data"]) ?? {},
+  };
+}
+
+function parseCounterpart(value: unknown): RelationshipRecord["party"] {
+  const item = object(value);
+  if (!item)
+    throw new Error("The CRM returned an invalid relationship record.");
+  return {
+    id: requiredText(item["id"], "counterpart identifier"),
+    name: text(item["name"]) ?? "Untitled record",
+    archivedAt: text(item["archivedAt"]),
+  };
+}
+
+export interface PropertyClient {
+  list(input: {
+    readonly query?: string;
+    readonly archivedOnly?: boolean;
+    readonly after?: string;
+    readonly limit: number;
+  }): Promise<CataloguePage>;
+  get(propertyId: string): Promise<CatalogueProperty>;
+  getWork(propertyId: string, instructionId?: string): Promise<PropertyWork>;
+  listWork(
+    propertyId: string,
+    collection: WorkCollection,
+    instructionId?: string,
+    after?: string,
+  ): Promise<WorkPage>;
+  listRelationships(
+    propertyId: string,
+    after?: string,
+  ): Promise<RelationshipPage>;
+  searchParties(
+    query: string,
+  ): Promise<readonly { readonly id: string; readonly name: string }[]>;
+  mutate<T = unknown>(
+    operation: string,
+    input: JsonRecord,
+    idempotencyKey?: string,
+  ): Promise<T>;
+  draft(input: {
+    readonly userId: string;
+    readonly organisationId: string;
+    readonly propertyId: string;
+    readonly instructionId?: string;
+    readonly baseRevision: DraftBase;
+    readonly onStatus: (status: DraftStatus) => void;
+  }): DraftController;
+  prepareDemoCatalogue(file: File): Promise<PreparedDemoCatalogue>;
+  createBrochure(
+    propertyId: string,
+    input: JsonRecord,
+    idempotencyKey: string,
+  ): Promise<unknown>;
+  propertyReview(
+    propertyId: string,
+    input: JsonRecord,
+    idempotencyKey: string,
+  ): Promise<unknown>;
+  berReview(
+    propertyId: string,
+    berId: string,
+    input: JsonRecord,
+    idempotencyKey: string,
+  ): Promise<unknown>;
+  instructionMarketingApproval(
+    propertyId: string,
+    instructionId: string,
+    input: JsonRecord,
+    idempotencyKey: string,
+  ): Promise<unknown>;
+}
+
+const demoSource =
+  "https://coonan.com/property-listings/residential/residential-for-sale/";
+const demoListing = /^https:\/\/coonan\.com\/property\/[a-zA-Z0-9%._-]+\/$/u;
+async function prepareDemoCatalogue(
+  file: File,
+): Promise<PreparedDemoCatalogue> {
+  if (file.size > 2 * 1024 * 1024)
+    throw new Error("The prepared catalogue exceeds 2 MiB.");
+  let value: unknown;
+  const bytes = await file.arrayBuffer();
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch (error) {
+    throw new Error("The selected file is not valid UTF-8 JSON.", {
+      cause: error,
+    });
+  }
+  const catalogue = object(value);
+  const entries = catalogue?.["entries"];
+  if (
+    !catalogue ||
+    catalogue["version"] !== 1 ||
+    catalogue["source"] !== demoSource ||
+    typeof catalogue["snapshotSha256"] !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(catalogue["snapshotSha256"]) ||
+    typeof catalogue["capturedAt"] !== "string" ||
+    !Number.isFinite(Date.parse(catalogue["capturedAt"])) ||
+    !Array.isArray(entries) ||
+    entries.length < 1 ||
+    entries.length > 100
+  ) {
+    throw new Error(
+      "Choose a prepared Coonan residential sales catalogue with 1 to 100 listings.",
+    );
+  }
+  const ids = new Set<string>();
+  const urls = new Set<string>();
+  for (const value of entries) {
+    const entry = object(value);
+    const sourceId = text(entry?.["sourceId"]);
+    const sourceUrl = text(entry?.["sourceUrl"]);
+    if (
+      !entry ||
+      !sourceId ||
+      !/^[0-9]{1,32}$/u.test(sourceId) ||
+      !sourceUrl ||
+      !demoListing.test(sourceUrl) ||
+      new URL(sourceUrl).href !== sourceUrl ||
+      !object(entry["property"]) ||
+      !(entry["ber"] === null || object(entry["ber"])) ||
+      ids.has(sourceId) ||
+      urls.has(sourceUrl)
+    ) {
+      throw new Error(
+        "The catalogue contains an invalid or duplicate Coonan listing.",
+      );
+    }
+    ids.add(sourceId);
+    urls.add(sourceUrl);
+  }
+  if (
+    new TextEncoder().encode(JSON.stringify(catalogue)).length >
+    2 * 1024 * 1024
+  )
+    throw new Error("The catalogue exceeds the CRM’s 2 MiB input limit.");
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return {
+    catalogue,
+    sha256: [...digest]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join(""),
+    entries: entries.length,
+  };
+}
+
+export function createPropertyClient(client: OfficeClient): PropertyClient {
+  const operation = async (
+    name: string,
+    input: JsonRecord,
+    idempotencyKey?: string,
+  ): Promise<unknown> => {
+    const body = await client.request<unknown>(
+      `/api/crm/operations/${encodeURIComponent(name)}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          input,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        }),
+      },
+    );
+    const envelope = object(body);
+    if (!envelope || !("result" in envelope))
+      throw new Error("The CRM returned an invalid operation response.");
+    return envelope["result"];
+  };
+  return {
+    async list(input) {
+      const result = object(await operation("property.catalogue.list", input));
+      if (!result || !Array.isArray(result["properties"]))
+        throw new Error("The CRM returned an invalid property catalogue.");
+      return {
+        properties: result["properties"].map(parseCatalogueProperty),
+        next: text(result["next"]),
+      };
+    },
+    async get(propertyId) {
+      const result = object(
+        await operation("property.catalogue.get", {
+          id: propertyId,
+          includeArchivedPhotos: true,
+          includeEditor: true,
+        }),
+      );
+      if (!result || result["property"] === undefined)
+        throw new Error("The CRM returned no property details.");
+      return parseCatalogueProperty(result["property"]);
+    },
+    async getWork(propertyId, instructionId) {
+      const result = object(
+        await operation("property.work.get", {
+          propertyId,
+          ...(instructionId ? { instructionId } : {}),
+        }),
+      );
+      if (!result || result["property"] === undefined)
+        throw new Error("The CRM returned no property work.");
+      const instructions = Array.isArray(result["instructions"])
+        ? result["instructions"].map(parseInstruction)
+        : [];
+      let selected =
+        result["selectedInstruction"] === null ||
+        result["selectedInstruction"] === undefined
+          ? null
+          : parseInstruction(result["selectedInstruction"]);
+      if (selected) {
+        const selectedRevision = selected.revision;
+        const fullValue = object(
+          await operation("instruction.get", { id: selected.id }),
+        );
+        if (
+          !fullValue ||
+          fullValue["kind"] !== "instruction" ||
+          fullValue["id"] !== selected.id ||
+          fullValue["archivedAt"] !== null ||
+          fullValue["revision"] !== selectedRevision
+        )
+          throw new Error("The CRM returned an invalid selected instruction.");
+        const full = parseInstruction(fullValue);
+        const clientPartyIds = full.data["clientPartyIds"];
+        const representativePartyIds =
+          full.data["authorisedRepresentativePartyIds"];
+        if (
+          full.data["propertyId"] !== propertyId ||
+          !Array.isArray(clientPartyIds) ||
+          !clientPartyIds.every((value) => typeof value === "string") ||
+          !Array.isArray(representativePartyIds) ||
+          !representativePartyIds.every((value) => typeof value === "string")
+        )
+          throw new Error(
+            "The CRM returned invalid selected instruction details.",
+          );
+        selected = {
+          ...selected,
+          ...full,
+          priceDisplay: selected.priceDisplay,
+        };
+      }
+      const countsValue = object(result["counts"]) ?? {};
+      const counts: Partial<Record<WorkCollection, number>> = {};
+      for (const collection of [
+        "tasks",
+        "enquiries",
+        "viewings",
+        "offers",
+        "transactions",
+        "documents",
+        "activities",
+      ] as const) {
+        const count = number(countsValue[collection]);
+        if (count !== null) counts[collection] = count;
+      }
+      return {
+        property: parseCatalogueProperty(result["property"]),
+        instructions,
+        selectedInstruction: selected,
+        counts,
+      };
+    },
+    async listWork(propertyId, collection, instructionId, after) {
+      const result = object(
+        await operation("property.work.list", {
+          propertyId,
+          collection,
+          limit: 50,
+          ...(instructionId ? { instructionId } : {}),
+          ...(after ? { after } : {}),
+        }),
+      );
+      if (!result || !Array.isArray(result["items"]))
+        throw new Error("The CRM returned invalid property work.");
+      return {
+        items: result["items"].map(parseWorkRecord),
+        next: text(result["next"]),
+      };
+    },
+    async listRelationships(propertyId, after) {
+      const result = object(
+        await operation("relationship.listFor", {
+          kind: "property",
+          id: propertyId,
+          limit: 100,
+          ...(after ? { after } : {}),
+        }),
+      );
+      if (!result || !Array.isArray(result["records"]))
+        throw new Error("The CRM returned invalid property relationships.");
+      return {
+        records: result["records"].map((value) => {
+          const item = object(value);
+          if (!item)
+            throw new Error("The CRM returned an invalid relationship.");
+          return {
+            relationship: parseWorkRecord(item["relationship"]),
+            party: parseCounterpart(item["party"]),
+            target:
+              item["target"] === undefined || item["target"] === null
+                ? null
+                : parseCounterpart(item["target"]),
+          };
+        }),
+        nextCursor: text(result["nextCursor"]),
+      };
+    },
+    async searchParties(query) {
+      const result = await operation("party.search", { query, limit: 20 });
+      if (!Array.isArray(result))
+        throw new Error("The CRM returned invalid People search results.");
+      return result.map((value) => {
+        const item = object(value);
+        if (!item) throw new Error("The CRM returned an invalid Person.");
+        const data = object(item["data"]) ?? item;
+        return {
+          id: requiredText(item["id"], "Person identifier"),
+          name:
+            text(data["displayName"]) ??
+            text(data["legalName"]) ??
+            text(data["name"]) ??
+            "Unnamed party",
+        };
+      });
+    },
+    async mutate<T>(
+      name: string,
+      input: JsonRecord,
+      idempotencyKey?: string,
+    ): Promise<T> {
+      return (await operation(name, input, idempotencyKey)) as T;
+    },
+    draft(input) {
+      // CRM instruction record IDs are globally unique. Keep the property as
+      // resourceId for authorisation while using the instruction ID to isolate
+      // drafts without exceeding the gateway's 200-character draft-ID limit.
+      const draftId = propertyDetailsDraftId(input.propertyId, input.instructionId);
+      return createDraftController({
+        request: (path, options) =>
+          client.request<unknown>(path, {
+            ...(options.method ? { method: options.method } : {}),
+            ...(options.headers ? { headers: options.headers } : {}),
+            ...(options.body ? { body: options.body } : {}),
+          }),
+        identity: {
+          userId: input.userId,
+          organisationId: input.organisationId,
+        },
+        id: draftId,
+        kind: "property-details",
+        resourceId: input.propertyId,
+        baseRevision: input.baseRevision,
+        onStatus: input.onStatus,
+      });
+    },
+    prepareDemoCatalogue,
+    async createBrochure(propertyId, input, idempotencyKey) {
+      const body = await client.request<unknown>(
+        `/api/crm/properties/${encodeURIComponent(propertyId)}/brochures`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ input, idempotencyKey }),
+        },
+      );
+      const envelope = object(body);
+      if (!envelope || !("result" in envelope))
+        throw new Error("The CRM returned an invalid brochure response.");
+      return envelope["result"];
+    },
+    async propertyReview(propertyId, input, idempotencyKey) {
+      return await propertyWorkflow(
+        `/api/crm/properties/${encodeURIComponent(propertyId)}/marketing-review`,
+        input,
+        idempotencyKey,
+      );
+    },
+    async berReview(propertyId, berId, input, idempotencyKey) {
+      return await propertyWorkflow(
+        `/api/crm/properties/${encodeURIComponent(propertyId)}/bers/${encodeURIComponent(berId)}/review`,
+        input,
+        idempotencyKey,
+      );
+    },
+    async instructionMarketingApproval(
+      propertyId,
+      instructionId,
+      input,
+      idempotencyKey,
+    ) {
+      return await propertyWorkflow(
+        `/api/crm/properties/${encodeURIComponent(propertyId)}/instructions/${encodeURIComponent(instructionId)}/marketing-approval`,
+        input,
+        idempotencyKey,
+      );
+    },
+  };
+
+  async function propertyWorkflow(
+    path: string,
+    input: JsonRecord,
+    idempotencyKey: string,
+  ): Promise<unknown> {
+    const body = await client.request<unknown>(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input, idempotencyKey }),
+    });
+    const envelope = object(body);
+    if (!envelope || !("result" in envelope))
+      throw new Error(
+        "The CRM returned an invalid property workflow response.",
+      );
+    return envelope["result"];
+  }
+}

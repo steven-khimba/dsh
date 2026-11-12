@@ -2,6 +2,8 @@ import js from '@eslint/js';
 import { defineConfig, globalIgnores } from 'eslint/config';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
+import reactHooks from 'eslint-plugin-react-hooks';
+import frontendRules from './scripts/frontend-rules.mjs';
 
 const unusedVariables = {
   args: 'all',
@@ -18,7 +20,7 @@ export default defineConfig(
     '.data/', '.playwright-cli/', '.venv/', '.wrangler/', 'output/', 'test-results/', 'tmp/',
   ]),
   {
-    files: ['**/*.{js,mjs,cjs,ts,mts,cts}'],
+    files: ['**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}'],
     extends: [js.configs.recommended],
     linterOptions: { noInlineConfig: true },
     rules: {
@@ -31,35 +33,33 @@ export default defineConfig(
       'no-new-func': 'error',
       'no-promise-executor-return': 'error',
       'no-return-assign': 'error',
+      'no-sequences': 'error',
       'no-self-compare': 'error',
       'no-shadow-restricted-names': 'error',
       'no-template-curly-in-string': 'error',
       'no-throw-literal': 'error',
       'no-unmodified-loop-condition': 'error',
+      'no-unassigned-vars': 'error',
       'no-unreachable-loop': 'error',
       'no-unused-vars': ['error', unusedVariables],
+      'no-useless-assignment': 'error',
       'no-var': 'error',
       'prefer-const': 'error',
       'radix': 'error',
     },
   },
   {
-    files: ['**/*.{js,mjs,cjs,ts,mts,cts}'],
+    files: ['**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}'],
     // The model test asserts that a JavaScript URL was removed from the response.
     ignores: ['tests/model.test.ts'],
     rules: { 'no-script-url': 'error' },
   },
   {
     files: ['**/*.{js,mjs,cjs}'],
-    ignores: ['apps/gateway/public/**'],
     languageOptions: { globals: globals.nodeBuiltin },
   },
   {
-    files: ['apps/gateway/public/**/*.js'],
-    languageOptions: { globals: globals.browser },
-  },
-  {
-    files: ['**/*.{ts,mts,cts}'],
+    files: ['**/*.{ts,tsx,mts,cts}'],
     extends: [tseslint.configs.recommended],
     languageOptions: {
       parserOptions: {
@@ -89,10 +89,35 @@ export default defineConfig(
     },
   },
   {
+    files: ['apps/frontend/src/**/*.{ts,tsx}'],
+    extends: [tseslint.configs.strictTypeChecked],
+    plugins: { 'react-hooks': reactHooks, frontend: frontendRules },
+    languageOptions: { globals: globals.browser },
+    rules: {
+      ...reactHooks.configs.recommended.rules,
+      'frontend/boundaries': 'error',
+      '@typescript-eslint/no-non-null-assertion': 'error',
+      '@typescript-eslint/ban-ts-comment': ['error', {
+        'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true, 'ts-check': false,
+      }],
+    },
+  },
+  {
     files: ['tests/**/*.ts'],
     rules: {
       // The tests deliberately construct partial platform mocks and malformed input.
       '@typescript-eslint/no-explicit-any': 'off',
     },
+  },
+  {
+    files: ['tests/frontend-*.test.ts'],
+    languageOptions: {
+      parserOptions: { projectService: false, project: './apps/frontend/tsconfig.json' },
+    },
+    rules: { '@typescript-eslint/no-explicit-any': 'error' },
+  },
+  {
+    files: ['tests/frontend-browser/**/*.ts'],
+    rules: { '@typescript-eslint/no-explicit-any': 'error' },
   },
 );

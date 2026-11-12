@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
-import { extname, join, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readFile } from 'node:fs/promises';
+import { join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { collectRepositorySourceFiles, countOccurrences, isDirectExecution } from './guard-filesystem.mjs';
 
 const SOURCE_ROOTS = ['db', 'apps', 'packages', 'runtime', 'scripts'];
-const SOURCE_EXTENSIONS = new Set(['.sql', '.ts', '.js', '.mjs', '.mts', '.py']);
+const SOURCE_EXTENSIONS = new Set(['.sql', '.ts', '.tsx', '.js', '.mjs', '.mts', '.py']);
 const IGNORED_DIRECTORIES = new Set(['node_modules', '.git', '.data', 'dist', 'coverage']);
 const MASTER_FIELDS = ['price', 'status', 'revision', 'bedrooms', 'marketing_type'];
 const TABLE_ROLES = new Set(['service', 'child', 'snapshot']);
@@ -18,19 +19,11 @@ function fingerprint(value) {
 }
 
 async function sourceFiles(root) {
-  const files = [];
-  async function visit(path) {
-    for (const entry of await readdir(path, { withFileTypes: true })) {
-      if (entry.isDirectory() && IGNORED_DIRECTORIES.has(entry.name)) continue;
-      const target = join(path, entry.name);
-      if (entry.isDirectory()) await visit(target);
-      else if (SOURCE_EXTENSIONS.has(extname(entry.name))) files.push(target);
-    }
-  }
-  for (const name of SOURCE_ROOTS) {
-    try { await visit(join(root, name)); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
-  }
-  return files.sort();
+  return (await collectRepositorySourceFiles(root, {
+    sourceRoots: SOURCE_ROOTS,
+    sourceExtensions: SOURCE_EXTENSIONS,
+    ignoredDirectories: IGNORED_DIRECTORIES,
+  })).sort();
 }
 
 function balancedBody(source, start) {
@@ -79,8 +72,7 @@ function quotedStatement(source, start) {
     if (['"', "'", '`'].includes(source[index]) && source[index - 1] !== '\\') { delimiter = source[index]; break; }
   }
   if (!delimiter) {
-    const end = source.indexOf(';', start);
-    return source.slice(start, end >= 0 ? end : undefined);
+    return statementBody(source, start);
   }
   for (let index = start; index < source.length; index += 1) {
     if (source[index] === delimiter && source[index - 1] !== '\\') return source.slice(start, index);
@@ -132,12 +124,6 @@ function writerKey(writer) {
   return `${writer.source}|${writer.operation}|${writer.hash}`;
 }
 
-function counts(values) {
-  const result = new Map();
-  for (const value of values) result.set(value, (result.get(value) ?? 0) + 1);
-  return result;
-}
-
 export function auditOwnershipInventory(inventory, policy) {
   const errors = [];
   for (const source of inventory.retiredReferences ?? []) {
@@ -180,8 +166,8 @@ export function auditOwnershipInventory(inventory, policy) {
     errors.push(`Dynamic SQL table writer is not permitted: ${writer.source}|${writer.operation}.`);
   }
 
-  const expectedWriters = counts(policy.retiredMaster.historicalWriters.map(writerKey));
-  const actualWriters = counts(inventory.writers.map(writerKey));
+  const expectedWriters = countOccurrences(policy.retiredMaster.historicalWriters.map(writerKey));
+  const actualWriters = countOccurrences(inventory.writers.map(writerKey));
   for (const [writer, count] of actualWriters) {
     const expected = expectedWriters.get(writer) ?? 0;
     if (count > expected) errors.push(`Unexpected ${policy.retiredMaster.table} writer occurrence ${writer} (found ${count}, reviewed ${expected}).`);
@@ -202,7 +188,7 @@ async function auditCrmContract(root, contract) {
     if (!gateway.includes(`'${operation}'`)) errors.push(`CRM wiring tripwire: reviewed human mutation operation ${operation} is missing.`);
   }
   for (const operation of contract.readOperations) {
-    if (!client.includes(`'${operation}'`)) errors.push(`CRM wiring tripwire: property client no longer uses reviewed read operation ${operation}.`);
+    if (!new RegExp(`["']${operation.replaceAll('.', '\\.')}["']`, 'u').test(client)) errors.push(`CRM wiring tripwire: property client no longer uses reviewed read operation ${operation}.`);
   }
   return errors;
 }
@@ -227,4 +213,4 @@ async function main() {
   } else process.stdout.write('Property ownership inventory is consistent.\n');
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main();
+if (isDirectExecution(import.meta.url)) await main();

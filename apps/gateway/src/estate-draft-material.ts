@@ -2,7 +2,8 @@ import type { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmPropertyGet } from './crm-property-store.js';
-import { boundedBody, integerLimit, now, safeFilename } from './security.js';
+import { deleteEstateStorageObject } from './estate-storage-cleanup.js';
+import { boundedBody, integerLimit, now, safeFilename, sha256Hex } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 const ttl = 30 * 86400;
@@ -63,7 +64,7 @@ export function registerEstateDraftMaterial(
     }
     const bytes = await boundedBody(c.req.raw, Math.min(integerLimit(c.env.MAX_FILE_BYTES, 52428800, 52428800), 50 * 1024 * 1024));
     if (!bytes.length) throw new HTTPException(400, { message: 'The file is empty.' });
-    const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
+    const digest = await sha256Hex(bytes);
     const lookup = () => c.env.DB.prepare(
       'SELECT * FROM estate_draft_material WHERE organisation_id=? AND user_id=? AND operation_id=?'
     ).bind(org, user.userId, operationId).first<MaterialRow>();
@@ -95,12 +96,12 @@ export function registerEstateDraftMaterial(
         org, user.userId, maximumFiles, bytes.length, maximumBytes, org, user.userId).first<MaterialRow>();
     } catch (error) {
       const winner = await lookup();
-      if (winner?.id !== id) await cleanUnlinkedMaterial(c.env, org, key, bytes.length);
+      if (winner?.id !== id) await deleteEstateStorageObject(c.env, org, key, bytes.length);
       if (winner) return replay(winner);
       throw error;
     }
     if (!row) {
-      await cleanUnlinkedMaterial(c.env, org, key, bytes.length);
+      await deleteEstateStorageObject(c.env, org, key, bytes.length);
       throw new HTTPException(409, { message: 'Draft storage is full or access changed. Remove unused files and try again.' });
     }
     return c.json({ asset: view(row) }, 201);
@@ -156,12 +157,4 @@ export function registerEstateDraftMaterial(
     if (result.results.length !== assetIds.length) throw new HTTPException(409, { message: 'Some private files are unavailable for this property.' });
     return c.json({ assets: result.results.map(view) });
   });
-}
-
-async function cleanUnlinkedMaterial(env: Env, org: string, key: string, bytes: number) {
-  try { await env.FILES.delete(key); }
-  catch {
-    await env.DB.prepare('INSERT OR IGNORE INTO estate_storage_deletions(storage_key,organisation_id,bytes,created_at) VALUES(?,?,?,?)')
-      .bind(key, org, bytes, now()).run();
-  }
 }

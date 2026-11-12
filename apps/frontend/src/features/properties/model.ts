@@ -1,0 +1,363 @@
+import type {
+  CatalogueProperty,
+  JsonRecord,
+  PropertyInstruction,
+  PropertySection,
+  WorkCollection,
+  WorkRecord,
+} from "../../adapters/property-client.js";
+
+const routeIdentifier = "[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}";
+const detailRoute = new RegExp(
+  `^#properties/(${routeIdentifier})/(${routeIdentifier})(?:/(overview|work|documents|marketing|activity))?$`,
+  "u",
+);
+const instructionRoute = new RegExp(
+  `^#properties/(${routeIdentifier})/(${routeIdentifier})/instructions/(${routeIdentifier})(?:/(overview|work|documents|marketing|activity))?$`,
+  "u",
+);
+
+export interface PropertyRoute {
+  readonly organisationId: string;
+  readonly propertyId: string;
+  readonly instructionId: string | null;
+  readonly section: PropertySection;
+}
+
+/** Stable component identity for state that must never cross CRM resources. */
+export function propertyResourceKey(route: PropertyRoute): string {
+  return JSON.stringify([
+    route.organisationId,
+    route.propertyId,
+    route.instructionId,
+  ]);
+}
+
+export function parsePropertyRoute(hash: string): PropertyRoute | null {
+  const instruction = instructionRoute.exec(hash);
+  if (instruction)
+    return {
+      organisationId: instruction[1] ?? "",
+      propertyId: instruction[2] ?? "",
+      instructionId: instruction[3] ?? "",
+      section: (instruction[4] ?? "overview") as PropertySection,
+    };
+  const detail = detailRoute.exec(hash);
+  if (!detail) return null;
+  return {
+    organisationId: detail[1] ?? "",
+    propertyId: detail[2] ?? "",
+    instructionId: null,
+    section: (detail[3] ?? "overview") as PropertySection,
+  };
+}
+
+export function propertyHash(
+  organisationId: string,
+  propertyId: string,
+  instructionId: string | null = null,
+  section: PropertySection = "overview",
+): string {
+  const base = `#properties/${organisationId}/${propertyId}`;
+  return instructionId
+    ? `${base}/instructions/${instructionId}/${section}`
+    : `${base}/${section}`;
+}
+
+export function humanise(value: string): string {
+  return value
+    .replaceAll("_", " ")
+    .replace(/^./u, (character) => character.toUpperCase());
+}
+
+export function safeHttpsUrl(value: string | null): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function recordTitle(record: WorkRecord): string {
+  for (const key of ["title", "subject", "name", "filename", "reference"]) {
+    const value = record.data[key];
+    if (typeof value === "string" && value) return value;
+  }
+  return humanise(record.kind);
+}
+
+export function recordMeta(record: WorkRecord): string {
+  return [
+    "status",
+    "state",
+    "stage",
+    "dueAt",
+    "dueDate",
+    "scheduledAt",
+    "viewingAt",
+    "contentType",
+  ]
+    .flatMap((key) =>
+      typeof record.data[key] === "string" && record.data[key]
+        ? [humanise(record.data[key])]
+        : [],
+    )
+    .join(" · ");
+}
+
+const workStatusTransitions: Readonly<
+  Record<string, Readonly<Record<string, readonly string[]>>>
+> = {
+  task: {
+    open: ["in_progress", "completed", "cancelled"],
+    in_progress: ["open", "completed", "cancelled"],
+    completed: [],
+    cancelled: [],
+  },
+  enquiry: {
+    new: ["assigned", "closed", "spam"],
+    assigned: ["contacted", "closed", "spam"],
+    contacted: ["qualified", "closed", "spam"],
+    qualified: ["closed"],
+    closed: [],
+    spam: [],
+  },
+  viewing: {
+    proposed: ["cancelled"],
+    scheduled: ["completed", "no_show"],
+    completed: [],
+    cancelled: [],
+    no_show: [],
+  },
+};
+
+export function allowedWorkStatusTransitions(
+  kind: string,
+  status: string,
+): readonly string[] {
+  return workStatusTransitions[kind]?.[status] ?? [];
+}
+
+export function latestInstructionPrice(
+  instruction: PropertyInstruction | null,
+): { readonly amountCents: number | null; readonly qualifier: string | null } {
+  if (!instruction) return { amountCents: null, qualifier: null };
+  if (instruction.amountCents !== null || instruction.qualifier !== null)
+    return {
+      amountCents: instruction.amountCents,
+      qualifier: instruction.qualifier,
+    };
+  const history = instruction.data["priceHistory"];
+  const latest: unknown = Array.isArray(history)
+    ? (history as unknown[]).at(-1)
+    : undefined;
+  const price =
+    typeof latest === "object" && latest !== null && !Array.isArray(latest)
+      ? (latest as JsonRecord)
+      : {};
+  return {
+    amountCents:
+      typeof price["amountCents"] === "number" &&
+      Number.isSafeInteger(price["amountCents"])
+        ? price["amountCents"]
+        : null,
+    qualifier:
+      typeof price["qualifier"] === "string" ? price["qualifier"] : null,
+  };
+}
+
+export function propertyEditVersion(property: CatalogueProperty): JsonRecord {
+  return {
+    id: property.id,
+    expectedRevision: property.revision,
+    ...(property.editor?.instruction
+      ? {
+          expectedInstruction: {
+            id: property.editor.instruction.id,
+            revision: property.editor.instruction.revision,
+          },
+        }
+      : {}),
+  };
+}
+
+export function propertyEditorDraftScope(property: CatalogueProperty): {
+  readonly instructionId?: string;
+  readonly baseRevision: string;
+} {
+  const instruction = property.editor?.instruction;
+  if (!instruction) {
+    // Keep the established property-only scope so existing unambiguous drafts
+    // remain recoverable. Instruction editors never read this legacy scope.
+    return { baseRevision: `${String(property.revision)}:0` };
+  }
+  return {
+    instructionId: instruction.id,
+    baseRevision: `p:${property.revision.toString(36)}:i:${String(instruction.id.length)}:${instruction.id}:r:${instruction.revision.toString(36)}`,
+  };
+}
+
+export function splitIds(value: string): readonly string[] {
+  return [
+    ...new Set(
+      value
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+export interface DraftInstructionInput {
+  readonly propertyId: string;
+  readonly serviceType: string;
+  readonly saleMethod: string;
+  readonly clientPartyIds: readonly string[];
+  readonly assignedAgentId: string;
+  readonly branchLabel: string;
+  readonly agencyArrangement: string;
+  readonly createdAt: string;
+}
+
+export function draftInstructionData(input: DraftInstructionInput): JsonRecord {
+  return {
+    propertyId: input.propertyId,
+    serviceType: input.serviceType,
+    saleMethod:
+      input.serviceType === "letting" ? "not_applicable" : input.saleMethod,
+    clientPartyIds: input.clientPartyIds,
+    authorisedRepresentativePartyIds: [],
+    assignedAgentId: input.assignedAgentId,
+    branchLabel: input.branchLabel.trim() || null,
+    startDate: null,
+    endDate: null,
+    agencyArrangement: input.agencyArrangement,
+    serviceAgreementVersion: null,
+    serviceAgreementDocumentIds: [],
+    agreementSignedDates: [],
+    agreementDueDate: null,
+    advisedValueCents: null,
+    valuationDate: null,
+    valuationAuthorId: null,
+    valuationEvidenceDocumentIds: [],
+    priceHistory: [],
+    rentFrequency: null,
+    amountIncludesTaxesAndCharges: null,
+    agreedFeeCents: null,
+    feeBasis: null,
+    vatTreatment: null,
+    outlayCents: null,
+    marketingApprovedAt: null,
+    marketingApprovedBy: null,
+    publicationReferences: [],
+    externalOutcome: null,
+    status: "draft",
+    statusHistory: [
+      {
+        status: "draft",
+        at: input.createdAt,
+        by: input.assignedAgentId,
+        reason: null,
+      },
+    ],
+  };
+}
+
+export function propertyWorkEmptyMessage(
+  collection: WorkCollection,
+  instructionScoped: boolean,
+): string {
+  const scope = instructionScoped ? "instruction" : "property";
+  switch (collection) {
+    case "enquiries":
+      return `No enquiries are recorded for this ${scope}.`;
+    case "transactions":
+      return `No transaction has started for this ${scope}.`;
+    case "documents":
+      return `No documents have been shared with this ${scope}.`;
+    case "activities":
+      return `No shared activity has been recorded for this ${scope}.`;
+    case "tasks":
+      return `No tasks are linked to this ${scope}.`;
+    case "viewings":
+      return `No viewings are linked to this ${scope}.`;
+    case "offers":
+      return `No offers are linked to this ${scope}.`;
+  }
+}
+
+const blockers = (value: unknown): readonly string[] => {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return [];
+  const candidate = (value as JsonRecord)["blockers"];
+  return Array.isArray(candidate)
+    ? candidate.filter((item): item is string => typeof item === "string")
+    : [];
+};
+
+export function needsPropertyMarketingReview(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return false;
+  const instructions = (value as JsonRecord)["instructions"];
+  return (
+    Array.isArray(instructions) &&
+    instructions.some((instruction) =>
+      blockers(instruction).includes(
+        "Review the current property marketing facts before brochure generation.",
+      ),
+    )
+  );
+}
+
+export function needsInstructionMarketingApproval(value: unknown): boolean {
+  return blockers(value).some(
+    (blocker) =>
+      blocker ===
+        "Marketing approval is required before brochure generation." ||
+      blocker ===
+        "Re-approve the current instruction marketing facts before brochure generation.",
+  );
+}
+
+export function canReviewPropertyMarketing(
+  crmScope: "full" | "catalogue_demo" | null | undefined,
+  property: Pick<CatalogueProperty, "id" | "archivedAt">,
+): boolean {
+  return crmScope === "full" && property.id.length > 0 && !property.archivedAt;
+}
+
+export function canLoadPropertySourceMaterials(
+  property: Pick<CatalogueProperty, "archivedAt">,
+  estateEnabled: boolean,
+): boolean {
+  return estateEnabled && !property.archivedAt;
+}
+
+export function isExactMarketingReviewRecord(
+  value: unknown,
+  expected: {
+    readonly id: string;
+    readonly revision: number;
+    readonly propertyId: string;
+  },
+): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return false;
+  const record = value as JsonRecord;
+  const data =
+    typeof record["data"] === "object" &&
+    record["data"] !== null &&
+    !Array.isArray(record["data"])
+      ? (record["data"] as JsonRecord)
+      : {};
+  return (
+    record["id"] === expected.id &&
+    record["revision"] === expected.revision &&
+    data["propertyId"] === expected.propertyId &&
+    record["archivedAt"] === null
+  );
+}

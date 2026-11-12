@@ -172,8 +172,7 @@ export async function estateTodayAttention(env: Env, organisationId: string, use
   if (after) throw new HTTPException(503, { message: 'The property attention list is too large to load safely.' });
   const rows = await estateWorkflowRows(env, organisationId, properties);
   return properties.flatMap(property => {
-    const row = rows.get(property.id)!;
-    const workflow = estateWorkflow(row);
+    const workflow = estateWorkflow(rows.get(property.id)!);
     return workflow.priority === null ? [] : [{
       propertyId: property.id, address: property.address, updatedAt: property.updated_at,
       action: workflow.action, stage: workflow.stage, priority: workflow.priority,

@@ -22,6 +22,13 @@ describe('native workspace mobile navigation', () => {
 \t\t\tconst collapsedWidth = drawer || darwin || windowsTitlebar ? 0 : 56;
 \t\t\treturn { drawer, drawerOpen, sidebarPreference, collapsedWidth, centeredSidebar };
     }
+    function CenterColumn(props) {
+\t\t\treturn jsx("div", {
+\t\t\t\tclassName: AppFrame_module_css_default.centerCol,
+\t\t\t\tinert: props.inert ? "" : void 0,
+\t\t\t\tchildren: props.children
+\t\t\t});
+    }
 `);
     try {
       await patchClientLayout(path);
@@ -33,6 +40,7 @@ describe('native workspace mobile navigation', () => {
       expect(bundle).toContain('const collapsedWidth = drawer || darwin || windowsTitlebar ? 0 : 56;');
       expect(bundle.match(/const darwin = document\.documentElement\.dataset\.platform === "darwin";/gu)).toHaveLength(1);
       expect(bundle).not.toContain('const drawer = drawerBreakpoint && (darwin || !sidebarCollapsed);');
+      expect(bundle).toContain('"data-center-col": true');
     } finally {
       await rm(directory, { recursive: true });
     }

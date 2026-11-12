@@ -1,9 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
-import { beginLaunchIntentRestore, createLaunchReceiptStore, type LaunchContext } from '../packages/hosted-office/src/client/launch-intent.js';
+import {
+  beginLaunchIntentRestore,
+  createLaunchReceiptStore,
+  freshPropertySessionRequest,
+  hasNativePropertyBootstrapBoundary,
+  NATIVE_PROPERTY_BOOTSTRAP_EVENT_COUNT,
+  resolvePrivateWorkspace,
+  type LaunchContext,
+} from '../packages/hosted-office/src/client/launch-intent.js';
 
 function fixture() {
   const listeners = new Set<() => void>();
-  const sessions = { phase: 'loading', byId: {} };
+  const sessions: { phase: string; byId: Record<string, { updatedAt: number } | undefined> } = { phase: 'loading', byId: {} };
+  const mountedListeners = new Set<() => void>();
+  let mounted: string | undefined;
   const binding = {};
   const ctx = {
     layout: { selectPanel: vi.fn() },
@@ -17,16 +27,36 @@ function fixture() {
       },
       binding: vi.fn(() => binding),
       refresh: vi.fn(async () => {}),
+      create: vi.fn(async (options: { workspaceId: string; sessionId?: string }) => {
+        const sessionId = options.sessionId ?? 'fresh-session';
+        sessions.byId[sessionId] = { updatedAt: Date.now() };
+        return sessionId;
+      }),
     },
     workspaces: {
       list: {
         getSnapshot: () => ({ phase: 'ready', items: [{ workspaceId: 'workspace', sessionIds: [], createdAt: '2026-01-01' }] }),
         subscribe: () => () => {},
       },
+      create: vi.fn(async () => ({ workspaceId: 'workspace', sessionIds: [], createdAt: '2026-01-01' })),
+      initializeDefault: vi.fn(async () => undefined),
     },
     uiWorkspace: {
-      openSession: vi.fn(),
+      openSession: vi.fn((id: string) => {
+        mounted = id;
+        for (const listener of mountedListeners) listener();
+      }),
       openWorkspace: vi.fn(async (_id: string, beforeOpen: (id: string) => void) => beforeOpen('new-session')),
+    },
+    sidebarRight: {
+      mounted: {
+        getSnapshot: () => mounted,
+        subscribe: (listener: () => void) => {
+          mountedListeners.add(listener);
+          return () => { mountedListeners.delete(listener); };
+        },
+      },
+      openTab: vi.fn(),
     },
     conversation: { input: { requestDraftInitialization: vi.fn<LaunchContext['conversation']['input']['requestDraftInitialization']>(() => 'applied') } },
   } satisfies LaunchContext;
@@ -42,7 +72,120 @@ function fixture() {
   return { ctx, fetch, ready, listeners, binding, receipts };
 }
 
+function mockLostAcknowledgement(fetch: ReturnType<typeof fixture>['fetch']) {
+  let acknowledgements = 0;
+  fetch.mockImplementation(async (_path: string, options: RequestInit) => {
+    if (options.method !== 'DELETE') return Response.json({ intent: { intent: 'new', prompt: 'Pending draft' }, receipt: 'launch-receipt' });
+    acknowledgements += 1;
+    return acknowledgements === 1 ? Response.json({ error: 'temporary failure' }, { status: 503 }) : new Response(null, { status: 204 });
+  });
+  return () => acknowledgements;
+}
+
 describe('restoring a workspace launch in the browser', () => {
+  it('waits for native workspace hydration before selecting a private workspace', async () => {
+    const sessionListeners = new Set<() => void>();
+    const workspaceListeners = new Set<() => void>();
+    const sessions = { phase: 'loading', byId: {} };
+    const workspaces: { phase: string; items: Array<{ workspaceId: string; sessionIds: string[]; createdAt: string }> } = {
+      phase: 'loading', items: [],
+    };
+    const ctx = {
+      sessions: {
+        list: {
+          getSnapshot: () => sessions,
+          subscribe: (listener: () => void) => {
+            sessionListeners.add(listener);
+            return () => { sessionListeners.delete(listener); };
+          },
+        },
+      },
+      workspaces: {
+        list: {
+          getSnapshot: () => workspaces,
+          subscribe: (listener: () => void) => {
+            workspaceListeners.add(listener);
+            return () => { workspaceListeners.delete(listener); };
+          },
+        },
+        create: vi.fn(async () => ({ workspaceId: 'created', sessionIds: [], createdAt: '2026-11-12T00:00:00Z' })),
+        initializeDefault: vi.fn(async () => undefined),
+      },
+    };
+    const pending = resolvePrivateWorkspace(ctx, new AbortController().signal);
+    await vi.waitFor(() => expect(sessionListeners.size).toBe(1));
+    sessions.phase = 'ready';
+    for (const listener of sessionListeners) listener();
+    await vi.waitFor(() => expect(workspaceListeners.size).toBe(1));
+    workspaces.phase = 'ready';
+    workspaces.items = [{ workspaceId: 'hydrated', sessionIds: [], createdAt: '2026-11-12T00:00:00Z' }];
+    for (const listener of workspaceListeners) listener();
+
+    await expect(pending).resolves.toMatchObject({ workspaceId: 'hydrated' });
+    expect(ctx.workspaces.initializeDefault).not.toHaveBeenCalled();
+    expect(sessionListeners.size).toBe(0);
+    expect(workspaceListeners.size).toBe(0);
+  });
+
+  it('initialises a native default only after a hydrated workspace list is genuinely empty', async () => {
+    const initialized = { workspaceId: 'native-default', sessionIds: [], createdAt: '2026-11-12T00:00:00Z' };
+    const initializeDefault = vi.fn(async () => initialized);
+    const ctx = {
+      sessions: { list: { getSnapshot: () => ({ phase: 'ready', byId: {} }), subscribe: () => () => {} } },
+      workspaces: {
+        list: { getSnapshot: () => ({ phase: 'ready', items: [] }), subscribe: () => () => {} },
+        create: vi.fn(async () => initialized),
+        initializeDefault,
+      },
+    };
+
+    await expect(resolvePrivateWorkspace(ctx, new AbortController().signal))
+      .resolves.toEqual(initialized);
+    expect(initializeDefault).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a private workspace hydration wait without creating a fallback', async () => {
+    const initializeDefault = vi.fn(async () => undefined);
+    const controller = new AbortController();
+    const ctx = {
+      sessions: { list: { getSnapshot: () => ({ phase: 'loading', byId: {} }), subscribe: () => () => {} } },
+      workspaces: {
+        list: { getSnapshot: () => ({ phase: 'loading', items: [] }), subscribe: () => () => {} },
+        create: vi.fn(async () => ({ workspaceId: 'created', sessionIds: [], createdAt: '2026-11-12T00:00:00Z' })),
+        initializeDefault,
+      },
+    };
+    const pending = resolvePrivateWorkspace(ctx, controller.signal);
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(initializeDefault).not.toHaveBeenCalled();
+  });
+
+  it('idempotently resolves the hosted /workspace when native default initialisation is ineligible', async () => {
+    const created = { workspaceId: 'registered-workspace', sessionIds: [], createdAt: '2026-11-12T00:00:00Z' };
+    const create = vi.fn(async () => created);
+    const ctx = {
+      sessions: { list: { getSnapshot: () => ({ phase: 'ready', byId: {} }), subscribe: () => () => {} } },
+      workspaces: {
+        list: { getSnapshot: () => ({ phase: 'ready', items: [] }), subscribe: () => () => {} },
+        initializeDefault: vi.fn(async () => undefined),
+        create,
+      },
+    };
+
+    await expect(resolvePrivateWorkspace(ctx, new AbortController().signal)).resolves.toEqual(created);
+    expect(create).toHaveBeenCalledExactlyOnceWith({ path: '/workspace' });
+  });
+
+  it('forces property starts to create a new native conversation instead of reusing a blank one', () => {
+    expect(freshPropertySessionRequest('workspace', () => 'new-property-session'))
+      .toEqual({ workspaceId: 'workspace', sessionId: 'new-property-session' });
+    expect(NATIVE_PROPERTY_BOOTSTRAP_EVENT_COUNT).toBe(3);
+    expect(hasNativePropertyBootstrapBoundary({ boundEventSeq: 3 })).toBe(true);
+    expect(hasNativePropertyBootstrapBoundary({ boundEventSeq: 0 })).toBe(false);
+  });
+
   it('waits for slow startup and acknowledges only after the draft is prepared', async () => {
     const { ctx, fetch, ready, listeners, binding, receipts } = fixture();
     const { completion } = beginLaunchIntentRestore(ctx, receipts);
@@ -98,6 +241,148 @@ describe('restoring a workspace launch in the browser', () => {
     expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
   });
 
+  it('creates and binds a fresh native session before opening a property conversation', async () => {
+    const { ctx, fetch, ready, receipts, binding } = fixture();
+    ready();
+    const launch = {
+      intent: {
+        intent: 'property',
+        propertyId: 'property-1', instructionId: 'instruction-1', propertyRevision: 7, instructionRevision: 2,
+        prompt: 'Draft the listing.',
+      },
+      receipt: 'property-launch-receipt',
+    };
+    fetch.mockImplementation(async (path: string, options: RequestInit) => {
+      if (path === '/office-launch-intent' && options.method === 'POST') return Response.json(launch);
+      if (path === '/office-launch-intent' && options.method === 'DELETE') return new Response(null, { status: 204 });
+      if (path.startsWith('/sessions/') && path.endsWith('/property-binding')) return Response.json({
+        sessionId: path.split('/')[2], propertyId: 'property-1', instructionId: 'instruction-1',
+        propertyRevision: 7, instructionRevision: 2, boundEventSeq: 3, bindingMode: 'launch',
+      });
+      return new Response(null, { status: 404 });
+    });
+
+    await beginLaunchIntentRestore(ctx, receipts, undefined).completion;
+
+    expect(ctx.sessions.create).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: 'workspace', sessionId: expect.stringMatching(/^[0-9a-f-]{36}$/u),
+    });
+    expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
+    const sessionId = ctx.sessions.create.mock.calls[0]![0].sessionId!;
+    expect(fetch).toHaveBeenCalledWith(`/sessions/${sessionId}/property-binding`, expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({
+        propertyId: 'property-1', instructionId: 'instruction-1',
+        receipt: 'property-launch-receipt', bindingMode: 'launch',
+      }),
+    }));
+    expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledWith(binding, {
+      prompt: 'Draft the listing.', whenDraftExists: 'replace',
+    });
+    expect(ctx.uiWorkspace.openSession).toHaveBeenCalledWith(sessionId);
+    expect(ctx.sidebarRight.openTab).toHaveBeenCalledExactlyOnceWith('property-work');
+  });
+
+  it('retries a property bind with the same reserved session after a lost response', async () => {
+    const { ctx, fetch, ready } = fixture();
+    ready();
+    let saved: string | null = null;
+    const storage = {
+      getItem: vi.fn(() => saved),
+      setItem: vi.fn((_key: string, value: string) => { saved = value; }),
+    };
+    const launch = {
+      intent: { intent: 'property', propertyId: 'property-1', propertyRevision: 3 },
+      receipt: 'property-launch-receipt',
+    };
+    let binds = 0;
+    fetch.mockImplementation(async (path: string, options: RequestInit) => {
+      if (path === '/office-launch-intent' && options.method === 'POST') return Response.json(launch);
+      if (path === '/office-launch-intent' && options.method === 'DELETE') return new Response(null, { status: 204 });
+      if (path.startsWith('/sessions/') && path.endsWith('/property-binding')) {
+        binds += 1;
+        if (binds === 1) throw new TypeError('connection reset');
+        return Response.json({
+          sessionId: path.split('/')[2], propertyId: 'property-1', instructionId: null,
+          propertyRevision: 3, instructionRevision: null, boundEventSeq: 3, bindingMode: 'launch',
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    await expect(beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage), undefined).completion).rejects.toThrow('connection reset');
+    expect(ctx.sessions.create).toHaveBeenCalledTimes(1);
+    await beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage), undefined).completion;
+    expect(ctx.sessions.create).toHaveBeenCalledTimes(1);
+    expect(binds).toBe(2);
+  });
+
+  it('reuses a reserved native session when create commits but its response is lost', async () => {
+    const { ctx, fetch, ready, binding } = fixture();
+    ready();
+    let saved: string | null = null;
+    const storage = {
+      getItem: vi.fn(() => saved),
+      setItem: vi.fn((_key: string, value: string) => { saved = value; }),
+    };
+    const receipts = createLaunchReceiptStore(storage);
+    const sessions = ctx.sessions.list.getSnapshot().byId;
+    ctx.sessions.create.mockImplementationOnce(async options => {
+      sessions[options.sessionId!] = { updatedAt: Date.now() };
+      throw new TypeError('connection reset after commit');
+    });
+    fetch.mockImplementation(async (path: string, options: RequestInit) => {
+      if (path === '/office-launch-intent' && options.method === 'POST') return Response.json({
+        intent: { intent: 'property', propertyId: 'property-1', propertyRevision: 3, prompt: 'One private draft' },
+        receipt: 'property-create-receipt',
+      });
+      if (path === '/office-launch-intent' && options.method === 'DELETE') return new Response(null, { status: 204 });
+      if (path.startsWith('/sessions/') && path.endsWith('/property-binding')) {
+        const sessionId = path.split('/')[2]!;
+        return Response.json({
+          sessionId, propertyId: 'property-1', instructionId: null,
+          propertyRevision: 3, instructionRevision: null, boundEventSeq: 3, bindingMode: 'launch',
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    await expect(beginLaunchIntentRestore(ctx, receipts, undefined).completion)
+      .rejects.toThrow('connection reset after commit');
+    const reserved = (JSON.parse(saved!) as Array<{ sessionId: string }>)[0]!.sessionId;
+    expect(sessions[reserved]).toBeDefined();
+
+    await beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage), undefined).completion;
+
+    expect(ctx.sessions.create).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(`/sessions/${reserved}/property-binding`, expect.objectContaining({ method: 'POST' }));
+    expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledExactlyOnceWith(binding, {
+      prompt: 'One private draft', whenDraftExists: 'replace',
+    });
+  });
+
+  it('does not seed or open a property chat when the binding receipt cannot be verified', async () => {
+    const { ctx, fetch, ready, receipts } = fixture();
+    ready();
+    fetch.mockImplementation(async (path: string, options: RequestInit) => {
+      if (path === '/office-launch-intent' && options.method === 'POST') return Response.json({
+        intent: { intent: 'property', propertyId: 'property-1', propertyRevision: 4, prompt: 'Private draft' },
+        receipt: 'property-launch-receipt',
+      });
+      if (path.startsWith('/sessions/') && path.endsWith('/property-binding')) return Response.json({
+        sessionId: path.split('/')[2], propertyId: 'another-property', instructionId: null,
+        propertyRevision: 4, instructionRevision: null, boundEventSeq: 3, bindingMode: 'launch',
+      });
+      return new Response(null, { status: 404 });
+    });
+
+    await expect(beginLaunchIntentRestore(ctx, receipts, undefined).completion)
+      .rejects.toThrow('binding could not be verified');
+    expect(ctx.conversation.input.requestDraftInitialization).not.toHaveBeenCalled();
+    expect(ctx.uiWorkspace.openSession).not.toHaveBeenCalled();
+    expect(ctx.sidebarRight.openTab).not.toHaveBeenCalled();
+  });
+
   it('rechecks a replaced browser-session receipt under the lock before applying', async () => {
     const { ctx, fetch, ready, receipts } = fixture();
     let reads = 0;
@@ -135,12 +420,7 @@ describe('restoring a workspace launch in the browser', () => {
       getItem: vi.fn(() => saved),
       setItem: vi.fn((_key: string, value: string) => { saved = value; }),
     };
-    let acknowledgements = 0;
-    fetch.mockImplementation(async (_path: string, options: RequestInit) => {
-      if (options.method !== 'DELETE') return Response.json({ intent: { intent: 'new', prompt: 'Pending draft' }, receipt: 'launch-receipt' });
-      acknowledgements += 1;
-      return acknowledgements === 1 ? Response.json({ error: 'temporary failure' }, { status: 503 }) : new Response(null, { status: 204 });
-    });
+    const acknowledgements = mockLostAcknowledgement(fetch);
 
     await expect(beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage)).completion).rejects.toThrow('acknowledge');
     expect(ctx.uiWorkspace.openWorkspace).toHaveBeenCalledTimes(1);
@@ -150,7 +430,7 @@ describe('restoring a workspace launch in the browser', () => {
     await beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage)).completion;
     expect(ctx.uiWorkspace.openWorkspace).toHaveBeenCalledTimes(1);
     expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledTimes(1);
-    expect(acknowledgements).toBe(2);
+    expect(acknowledgements()).toBe(2);
   });
 
   it('falls back to session storage when local storage accepts reads but rejects writes', async () => {
@@ -165,12 +445,7 @@ describe('restoring a workspace launch in the browser', () => {
       getItem: vi.fn(() => sessionValue),
       setItem: vi.fn((_key: string, value: string) => { sessionValue = value; }),
     };
-    let acknowledgements = 0;
-    fetch.mockImplementation(async (_path: string, options: RequestInit) => {
-      if (options.method !== 'DELETE') return Response.json({ intent: { intent: 'new', prompt: 'Pending draft' }, receipt: 'launch-receipt' });
-      acknowledgements += 1;
-      return acknowledgements === 1 ? Response.json({ error: 'temporary failure' }, { status: 503 }) : new Response(null, { status: 204 });
-    });
+    const acknowledgements = mockLostAcknowledgement(fetch);
 
     const storage = [localStorage, sessionStorage];
     await expect(beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage)).completion).rejects.toThrow('acknowledge');
@@ -179,7 +454,7 @@ describe('restoring a workspace launch in the browser', () => {
     await beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage)).completion;
     expect(ctx.uiWorkspace.openWorkspace).toHaveBeenCalledTimes(1);
     expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledTimes(1);
-    expect(acknowledgements).toBe(2);
+    expect(acknowledgements()).toBe(2);
   });
 
   it('bounds and expires opaque applied-receipt storage', () => {

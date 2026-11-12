@@ -13,6 +13,74 @@ const approvedBrandSpecification = {
   footer: { alignment: 'centre', contactLines: ['01 555 0100', 'PSRA Licence No. 009999'], showLicenceNumber: true },
 };
 
+function encoded(bytes: Uint8Array | string): string {
+  const value = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
+  return btoa(String.fromCharCode(...value));
+}
+
+function syntheticDocx(): Uint8Array {
+  const encoder = new TextEncoder(), files = [
+    ['[Content_Types].xml', '<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'],
+    ['word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'],
+  ] as const;
+  const locals:Uint8Array[]=[],directories:Uint8Array[]=[];let offset=0;
+  for(const [filename,content] of files){const name=encoder.encode(filename),data=encoder.encode(content),local=new Uint8Array(30+name.length+data.length),localView=new DataView(local.buffer);localView.setUint32(0,0x04034b50,true);localView.setUint16(4,20,true);localView.setUint32(18,data.length,true);localView.setUint32(22,data.length,true);localView.setUint16(26,name.length,true);local.set(name,30);local.set(data,30+name.length);locals.push(local);const directory=new Uint8Array(46+name.length),directoryView=new DataView(directory.buffer);directoryView.setUint32(0,0x02014b50,true);directoryView.setUint16(4,20,true);directoryView.setUint16(6,20,true);directoryView.setUint32(20,data.length,true);directoryView.setUint32(24,data.length,true);directoryView.setUint16(28,name.length,true);directoryView.setUint32(42,offset,true);directory.set(name,46);directories.push(directory);offset+=local.length;}
+  const directorySize=directories.reduce((sum,item)=>sum+item.length,0),end=new Uint8Array(22),endView=new DataView(end.buffer);endView.setUint32(0,0x06054b50,true);endView.setUint16(8,files.length,true);endView.setUint16(10,files.length,true);endView.setUint32(12,directorySize,true);endView.setUint32(16,offset,true);const output=new Uint8Array(offset+directorySize+end.length);let cursor=0;for(const item of [...locals,...directories,end]){output.set(item,cursor);cursor+=item.length;}return output;
+}
+
+const validPng = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAE/wH+RZg3AAAAAElFTkSuQmCC'), character => character.charCodeAt(0));
+async function validRendererFiles() {
+  const document = await PDFDocument.create();
+  document.addPage(PageSizes.A4);
+  const pdf = encoded(await document.save({ useObjectStreams: false })), png = encoded(validPng);
+  return [
+    { filename: 'property-brochure.pdf', kind: 'brochure', contentType: 'application/pdf', dataBase64: pdf },
+    { filename: 'property-brochure.docx', kind: 'brochure', contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', dataBase64: encoded(syntheticDocx()) },
+    { filename: 'window-card.pdf', kind: 'window-card', contentType: 'application/pdf', dataBase64: pdf },
+    { filename: 'social-square.png', kind: 'social', contentType: 'image/png', dataBase64: png },
+    { filename: 'social-portrait.png', kind: 'social', contentType: 'image/png', dataBase64: png },
+    { filename: 'brochure-preview-page-1.png', kind: 'preview', contentType: 'image/png', dataBase64: png },
+    { filename: 'listing-copy.json', kind: 'listing-copy', contentType: 'application/json', dataBase64: encoded('{"headline":"Home"}') },
+    { filename: 'social-captions.txt', kind: 'social-copy', contentType: 'text/plain', dataBase64: encoded('A home for sale.') },
+    { filename: 'approval-email.txt', kind: 'approval-email', contentType: 'text/plain', dataBase64: encoded('Please review the brochure.') },
+  ];
+}
+
+function brochureRenderInput(brochureId: string, revision: number) {
+  return { schemaVersion: 1, idempotencyKey: `crm-${brochureId}`, requestedBy: 'alice', marketing: {
+    source: { kind: 'crm', agencyId: 'org-a', brochureId, instructionId: 'instruction-a',
+      instructionRevision: revision, propertyId: 'property-a', propertyRevision: revision },
+    property: { id: 'property-a', revision, address: '1 Main Street', category: 'residential', factsStatus: 'confirmed',
+      marketingType: 'sale', price: 450000, priceQualifier: 'Guide price', bedrooms: null, bathrooms: null,
+      facts: { subtype: null, description: null, features: [], services: [], condition: null, construction: null,
+        buildingArea: null, landArea: null, details: {}, ber: null, rentPeriod: null, saleMethod: null } },
+  }, assets: [] };
+}
+
+function installEstateOutputMocks(
+  env: Awaited<ReturnType<typeof environment>>['env'],
+  objects: Map<string, Uint8Array>,
+  runCrm: unknown,
+  cancel: unknown,
+  onPut?: (key: string, value: Uint8Array) => void,
+) {
+  (env as any).ESTATE_CONTAINERS = { getByName: vi.fn(() => ({ runCrm, cancel })) };
+  (env as any).FILES = {
+    put: vi.fn(async (key: string, value: Uint8Array) => {
+      objects.set(key, new Uint8Array(value));
+      onPut?.(key, value);
+    }),
+    get: vi.fn(async (key: string) => {
+      const value = objects.get(key);
+      return value ? {
+        size: value.byteLength, body: new ReadableStream({ start(controller) { controller.enqueue(value); controller.close(); } }),
+        arrayBuffer: async () => value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength),
+      } : null;
+    }),
+    delete: vi.fn(async (key: string) => { objects.delete(key); }),
+  };
+}
+
 function releaseDirectory(db: Awaited<ReturnType<typeof environment>>['db']) {
   db.raw.exec(`CREATE TABLE crm_agencies (
     agency_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, release_scope TEXT NOT NULL DEFAULT 'full',
@@ -39,6 +107,48 @@ const principal = { organisationId: 'org-a', userId: 'alice' } as Principal;
 const brochureJpeg = Uint8Array.from(atob('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAGAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDoKKKK+XPFP//Z'), character => character.charCodeAt(0));
 
 describe('standalone CRM DSH consumer boundary', () => {
+  it('keeps account bootstrap available when the optional People approval table is absent', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    db.raw.exec('DROP TABLE crm_people_release_approvals');
+    db.raw.prepare("INSERT INTO crm_agencies VALUES ('org-a', 1, 'catalogue_demo', ?, 'fixture')")
+      .run('2026-11-10T10:00:00.000Z');
+
+    expect(await getCrmAccess(env, principal)).toEqual({
+      crmScope: 'catalogue_demo', crmPeopleEnabled: false,
+    });
+    const catalogueAccount = await app.fetch(accountRequest('/api/me'), env);
+    expect(catalogueAccount.status).toBe(200);
+    expect(await catalogueAccount.json()).toMatchObject({
+      crmScope: 'catalogue_demo', crmPeopleEnabled: false,
+    });
+    expect((await app.fetch(accountRequest('/api/crm/staff'), env)).status).toBe(403);
+
+    db.raw.prepare("UPDATE crm_agencies SET release_scope='full' WHERE agency_id='org-a'").run();
+    recordFullApproval(db, '2026-11-10T10:00:00.000Z', 'fixture');
+    expect(await getCrmAccess(env, principal)).toEqual({ crmScope: 'full', crmPeopleEnabled: true });
+    const fullAccount = await app.fetch(accountRequest('/api/me'), env);
+    expect(fullAccount.status).toBe(200);
+    expect(await fullAccount.json()).toMatchObject({ crmScope: 'full', crmPeopleEnabled: true });
+    expect((await app.fetch(accountRequest('/api/crm/staff'), env)).status).toBe(200);
+  });
+
+  it('does not reinterpret unrelated approval database failures as an absent table', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    db.raw.prepare("INSERT INTO crm_agencies VALUES ('org-a', 1, 'catalogue_demo', ?, 'fixture')")
+      .run('2026-11-10T10:00:00.000Z');
+    const healthy = env.DB.withSession('first-primary');
+    (env.DB as unknown as { withSession(): unknown }).withSession = () => ({
+      prepare(query: string) {
+        if (!query.includes('sqlite_master')) return healthy.prepare(query);
+        return { bind: () => ({ first: async () => { throw new Error('D1 approval lookup unavailable'); } }) };
+      },
+    });
+
+    await expect(getCrmAccess(env, principal)).rejects.toThrow('D1 approval lookup unavailable');
+  });
+
   it('adds People and its staff directory without expanding the catalogue release', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
     env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
@@ -74,6 +184,25 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(await response.json()).toEqual({ staff: [{ id: 'alice', name: 'alice' }] });
   });
 
+  it('identifies provider grants owned by the current administrator', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    const approvedAt = '2026-11-10T10:00:00.000Z';
+    db.raw.prepare("INSERT INTO crm_agencies VALUES ('org-a', 1, 'full', ?, 'fixture')").run(approvedAt);
+    recordFullApproval(db, approvedAt, 'fixture');
+    db.raw.prepare(`INSERT INTO connections
+      (id,organisation_id,user_id,provider,subject,email,scopes,status,generation,created_at,updated_at)
+      VALUES('grant-current','org-a','alice','google','subject-current','alice@example.test','[]','connected',2,1,1)`).run();
+
+    const response = await app.fetch(accountRequest('/api/crm/provider-connections'), env);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ connections: [{
+      id: 'grant-current', provider: 'google', email: 'alice@example.test', scopes: [], status: 'connected', generation: 2,
+      designatedOwnerId: 'alice', ownerName: 'alice', ownerRole: 'owner', isCurrentUser: true,
+    }] });
+  });
+
   it('fails closed for production full scope without its matching qualification, while retaining catalogue and staging access', async () => {
     const { env, db } = await environment(); releaseDirectory(db); (env as any).CRM = { fetch: vi.fn() };
     const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
@@ -96,10 +225,66 @@ describe('standalone CRM DSH consumer boundary', () => {
       authorization: request.headers.get('authorization'), cookie: request.headers.get('cookie'), path: new URL(request.url).pathname,
     }));
     const request = new Request('http://office.internal/crm/v1/operations/record.list', {
-      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer hostile', cookie: 'hostile=1', 'x-crm-agency-id': 'other' }, body: JSON.stringify({ input: {} }),
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer hostile', cookie: 'hostile=1', 'x-crm-agency-id': 'other', 'x-office-session-id': 'session-a' }, body: JSON.stringify({ input: {} }),
     });
-    const response = await handleCrmRuntimeRequest(request, { CRM: { fetch } } as never, workspace);
+    const response = await handleCrmRuntimeRequest(request, { CRM: { fetch } } as never, workspace, { sessionId: 'session-a', binding: null });
     expect(await response.json()).toEqual({ agency: 'agency-a', user: 'user-a', authorization: null, cookie: null, path: '/crm/v1/operations/record.list' });
+  });
+
+  it('fails closed without the exact active private conversation and applies a caller-stripped property scope', async () => {
+    const fetch = vi.fn(async (request: Request) => Response.json({ scope: request.headers.get('x-crm-property-work-scope') }));
+    const env = { CRM: { fetch } } as never;
+    const body = JSON.stringify({ input: { kind: 'task', id: 'task-a' } });
+    const missing = await handleCrmRuntimeRequest(new Request('http://office.internal/crm/v1/operations/record.get', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body,
+    }), env, workspace, { sessionId: 'session-a', binding: null });
+    expect(missing.status).toBe(403);
+    const mismatched = await handleCrmRuntimeRequest(new Request('http://office.internal/crm/v1/operations/record.get', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-office-session-id': 'session-b' }, body,
+    }), env, workspace, { sessionId: 'session-a', binding: null });
+    expect(mismatched.status).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
+
+    const scoped = await handleCrmRuntimeRequest(new Request('http://office.internal/crm/v1/operations/record.get', {
+      method: 'POST', headers: {
+        'content-type': 'application/json', 'x-office-session-id': 'session-a',
+        'x-crm-property-work-scope': JSON.stringify({ propertyId: 'hostile', targets: [] }),
+      }, body,
+    }), env, workspace, { sessionId: 'session-a', binding: {
+      propertyId: 'property-a', instructionId: 'instruction-a',
+    } });
+    expect(scoped.status).toBe(200);
+    expect(await scoped.json()).toEqual({ scope: JSON.stringify({
+      propertyId: 'property-a', instructionId: 'instruction-a', targets: [{ kind: 'task', id: 'task-a' }],
+    }) });
+
+    const moved = await handleCrmRuntimeRequest(new Request('http://office.internal/crm/v1/operations/record.update', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-office-session-id': 'session-a' },
+      body: JSON.stringify({ input: {
+        kind: 'task', id: 'task-a', expectedRevision: 1,
+        data: { linkedRecordKind: 'instruction', linkedRecordId: 'instruction-b' },
+      } }),
+    }), env, workspace, { sessionId: 'session-a', binding: {
+      propertyId: 'property-a', instructionId: 'instruction-a',
+    } });
+    expect(moved.status).toBe(200);
+    expect(await moved.json()).toEqual({ scope: JSON.stringify({
+      propertyId: 'property-a', instructionId: 'instruction-a', targets: [
+        { kind: 'task', id: 'task-a' }, { kind: 'instruction', id: 'instruction-b' },
+      ],
+    }) });
+  });
+
+  it('denies agency-wide CRM tools from a property-bound conversation', async () => {
+    const fetch = vi.fn();
+    const response = await handleCrmRuntimeRequest(new Request('http://office.internal/crm/v1/operations/person.search', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-office-session-id': 'session-a' },
+      body: JSON.stringify({ input: { query: 'Another property client' } }),
+    }), { CRM: { fetch } } as never, workspace, { sessionId: 'session-a', binding: {
+      propertyId: 'property-a', instructionId: 'instruction-a',
+    } });
+    expect(response.status).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('rejects query strings and non-CRM runtime routes without invoking CRM', async () => {
@@ -131,7 +316,11 @@ describe('standalone CRM DSH consumer boundary', () => {
     const proposal = await app.fetch(accountRequest('/api/crm/operations/proposal.list', 'POST', { input: {} }), env);
     expect(await proposal.json()).toEqual({ path: '/crm/v1/operations/proposal.list', human: '1', agency: 'org-a', user: 'alice' });
     const callsBeforePropertyGuard = fetch.mock.calls.length;
-    for (const operation of ['property.marketing.list', 'property.marketing.suggest', 'property.marketing.import']) {
+    for (const operation of [
+      'property.marketing.list', 'property.marketing.review', 'property.marketing.suggest', 'property.marketing.import',
+      'property.catalogue.review', 'property.catalogue.ber.review', 'property.catalogue.instruction.marketing.approve',
+      'ber.review', 'instruction.marketing.approve',
+    ]) {
       const blocked = await app.fetch(accountRequest(`/api/crm/operations/${operation}`, 'POST', { input: {} }), env);
       expect(blocked.status).toBe(403);
       expect(await blocked.json()).toEqual({ error: 'Use the property workflow for this operation.' });
@@ -141,6 +330,57 @@ describe('standalone CRM DSH consumer boundary', () => {
       const response = await app.fetch(accountRequest(`/api/crm/operations/${operation}`, 'POST', { input: {} }), env);
       expect((await response.json() as { human: string }).human).toBe('1');
     }
+  });
+
+  it('binds explicit property review actions to exact URL records and current revisions', async () => {
+    const { env } = await environment();
+    const fetch = vi.fn(async (request: Request) => Response.json({
+      path: new URL(request.url).pathname,
+      human: request.headers.get('x-crm-human-confirmation'),
+      agency: request.headers.get('x-crm-agency-id'),
+      user: request.headers.get('x-crm-user-id'),
+      body: await request.json(),
+    }));
+    (env as any).CRM = { fetch };
+    const send = (path: string, input: unknown, key: string) => app.fetch(accountRequest(path, 'POST', {
+      input, idempotencyKey: key,
+    }), env);
+
+    const property = await send('/api/crm/properties/property-42/marketing-review', {
+      id: 'property-42', expectedRevision: 3, instructionId: 'instruction-7', expectedInstructionRevision: 5,
+    }, 'review-property-42');
+    expect(await property.json()).toEqual({
+      path: '/crm/v1/operations/property.catalogue.review', human: '1', agency: 'org-a', user: 'alice',
+      body: { input: {
+        id: 'property-42', expectedRevision: 3, instructionId: 'instruction-7', expectedInstructionRevision: 5,
+      }, idempotencyKey: 'review-property-42' },
+    });
+
+    const ber = await send('/api/crm/properties/property-42/bers/ber-9/review', {
+      propertyId: 'property-42', expectedPropertyRevision: 4, id: 'ber-9', expectedRevision: 2,
+    }, 'review-ber-9');
+    expect(await ber.json()).toMatchObject({
+      path: '/crm/v1/operations/property.catalogue.ber.review', human: '1',
+    });
+
+    const instruction = await send('/api/crm/properties/property-42/instructions/instruction-7/marketing-approval', {
+      propertyId: 'property-42', expectedPropertyRevision: 4, id: 'instruction-7', expectedRevision: 5,
+    }, 'approve-instruction-7');
+    expect(await instruction.json()).toMatchObject({
+      path: '/crm/v1/operations/property.catalogue.instruction.marketing.approve', human: '1',
+    });
+
+    const beforeMismatch = fetch.mock.calls.length;
+    expect((await send('/api/crm/properties/property-42/marketing-review', {
+      id: 'property-other', expectedRevision: 3, instructionId: 'instruction-7', expectedInstructionRevision: 5,
+    }, 'review-property-mismatch')).status).toBe(400);
+    expect((await send('/api/crm/properties/property-42/bers/ber-9/review', {
+      propertyId: 'property-42', expectedPropertyRevision: 4, id: 'ber-other', expectedRevision: 2,
+    }, 'review-ber-mismatch')).status).toBe(400);
+    expect((await send('/api/crm/properties/property-42/instructions/instruction-7/marketing-approval', {
+      propertyId: 'property-other', expectedPropertyRevision: 4, id: 'instruction-7', expectedRevision: 5,
+    }, 'approve-instruction-mismatch')).status).toBe(400);
+    expect(fetch).toHaveBeenCalledTimes(beforeMismatch);
   });
 
   it('serves an inline A4 draft in a catalogue-only workspace without a style approval', async () => {
@@ -177,6 +417,23 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(pdf.getAuthor()).toBe('Coonan Property');
     expect(pdf.getPages().map(page => [page.getWidth(), page.getHeight()])).toEqual([PageSizes.A4]);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires the draft projection to match the requested instruction', async () => {
+    const { env, db } = await environment();
+    releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
+    const fetch = vi.fn(async (request: Request) => {
+      expect(await request.json()).toEqual({ input: { id: 'property-42', includeEditor: true, instructionId: 'instruction-1' } });
+      return Response.json({ result: { property: {
+        id: 'property-42', title: 'Example', address: 'Kildare', priceDisplay: '€495,000',
+        editor: { instruction: { id: 'instruction-2' } },
+      } } });
+    });
+    (env as any).CRM = { fetch };
+    const response = await app.fetch(accountRequest('/api/crm/properties/property-42/draft-pdf?workspace=org-a&instructionId=instruction-1'), env);
+    expect(response.status).toBe(502);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it('renders structured editorial copy with only selected scoped photos and supplemental artwork', async () => {
@@ -226,7 +483,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     env.ASSETS = { fetch: async (request: Request) => {
       const path = new URL(request.url).pathname;
       if (!/^\/crm-brochure-fonts\/SourceSans3-(?:Regular|Semibold)\.ttf$/u.test(path)) return new Response(null, { status: 404 });
-      return new Response(readFileSync('apps/gateway/public' + path));
+      return new Response(readFileSync('apps/frontend/public' + path));
     } } as Fetcher;
     const photoFetch = vi.fn<typeof fetch>(async () => new Response(brochureJpeg, {
       headers: { 'content-type': 'image/jpeg', 'content-length': String(brochureJpeg.length) },
@@ -362,38 +619,23 @@ describe('standalone CRM DSH consumer boundary', () => {
     { description: 'discards rendered files if the requester is revoked during output staging', revokeDuringWrite: true },
   ])('$description', async ({ revokeDuringWrite }) => {
     const { env, db } = await environment(), objects = new Map<string, Uint8Array>();
-    const runCrm = vi.fn(async () => ({
-      result: { content: {}, issues: [] },
-      files: [
-        { filename: 'brochure.pdf', kind: 'brochure', contentType: 'application/pdf', dataBase64: btoa('pdf') },
-        { filename: 'preview.png', kind: 'preview', contentType: 'image/png', dataBase64: btoa('png') },
-      ],
-    }));
+    const runCrm = vi.fn(async () => ({ result: { content: {}, issues: [] }, files: await validRendererFiles() }));
     const cancel = vi.fn(async () => {});
-    (env as any).ESTATE_CONTAINERS = { getByName: vi.fn(() => ({ runCrm, cancel })) };
-    (env as any).FILES = {
-      put: vi.fn(async (key: string, value: Uint8Array) => {
-        objects.set(key, new Uint8Array(value));
-        if (revokeDuringWrite && objects.size === 1) {
-          db.raw.prepare("UPDATE memberships SET status='revoked' WHERE organisation_id='org-a' AND user_id='alice'").run();
-        }
-      }),
-      get: vi.fn(async (key: string) => { const value = objects.get(key); return value ? { arrayBuffer: async () => value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) } : null; }),
-      delete: vi.fn(async (key: string) => { objects.delete(key); }),
-    };
+    installEstateOutputMocks(env, objects, runCrm, cancel, () => {
+      if (revokeDuringWrite && objects.size === 1) {
+        db.raw.prepare("UPDATE memberships SET status='revoked' WHERE organisation_id='org-a' AND user_id='alice'").run();
+      }
+    });
     db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,?,?,?)').run('org-a', 1, now(), 'alice');
     db.raw.prepare(`INSERT INTO estate_brand_versions(id,organisation_id,version,revision,status,specification_json,created_by,created_at)
       VALUES('brand-a','org-a',1,2,'active',?,'alice',?)`).run(JSON.stringify(approvedBrandSpecification), now());
     const brand = { id: 'brand-a', version: 1, revision: 2, status: 'active', specification: approvedBrandSpecification,
       digest: createHash('sha256').update(JSON.stringify(approvedBrandSpecification)).digest('hex') };
     const cataloguePhotoUrls = ['https://mediaserver.4pm.ie/925934/l/second.jpg', 'https://mediaserver.4pm.ie/925934/l/first.jpg'];
-    const input = { schemaVersion: 1, idempotencyKey: 'crm-brochure-one', snapshot: {
-      schemaVersion: 1, source: { kind: 'crm', agencyId: 'org-a', brochureId: 'brochure-a', instructionId: 'instruction-a', instructionRevision: 3, propertyId: 'property-a', propertyRevision: 4 },
-      property: { id: 'property-a', revision: 4, address: '1 Main Street', category: 'residential', factsStatus: 'confirmed', facts: {}, evidence: [] },
-      instruction: { id: 'instruction-a', revision: 3, propertyId: 'property-a', serviceType: 'sale', status: 'marketing', askingAmountCents: 45000000, priceQualifier: 'Guide price', rentFrequency: null, marketingApproved: true, facts: {} },
-      assets: [], createdAt: new Date().toISOString(), createdBy: 'alice',
+    const baseInput = brochureRenderInput('brochure-a', 4);
+    const input = { ...baseInput, marketing: { ...baseInput.marketing,
       ...(!revokeDuringWrite ? { cataloguePhotoUrls } : {}),
-    }, assets: [] };
+    } };
     const pending: Promise<unknown>[] = [];
     const bridge = new CrmEstateBridge({ waitUntil: (task: Promise<unknown>) => pending.push(task) } as never, env);
     const request = (body: unknown) => new Request('https://dsh.internal/crm/brochures/render', { method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' }, body: JSON.stringify(body) });
@@ -401,8 +643,12 @@ describe('standalone CRM DSH consumer boundary', () => {
     vi.stubGlobal('fetch', fetchPhoto);
     let response: Response;
     try {
-      const invalid = { ...input, snapshot: { ...input.snapshot, cataloguePhotoUrls: ['https://private.example/photo.jpg'] } };
+      const invalid = { ...input, marketing: { ...input.marketing, cataloguePhotoUrls: ['https://private.example/photo.jpg'] } };
       expect((await bridge.fetch(request(invalid))).status).toBe(400);
+      const internalFacts = { ...input, marketing: { ...input.marketing, property: { ...input.marketing.property,
+        facts: { ...input.marketing.property.facts, internalReference: 'not part of a render request' },
+      } } };
+      expect((await bridge.fetch(request(internalFacts))).status).toBe(400);
       expect(fetchPhoto).not.toHaveBeenCalled();
       response = await bridge.fetch(request(input));
     } finally { vi.unstubAllGlobals(); }
@@ -436,8 +682,45 @@ describe('standalone CRM DSH consumer boundary', () => {
     }
     expect(db.raw.prepare('SELECT status FROM crm_brochure_reservations').get()).toEqual({ status: 'succeeded' });
     expect(replay.status).toBe(200); const result = await replay.json() as { status: string; artifacts: Array<{ kind: string }> };
-    expect(result.status).toBe('ready'); expect(new Set(result.artifacts.map(artifact => artifact.kind))).toEqual(new Set(['brochure', 'preview']));
+    expect(result.status).toBe('ready'); expect(new Set(result.artifacts.map(artifact => artifact.kind))).toEqual(new Set([
+      'brochure', 'window_card', 'social', 'preview', 'listing_data', 'social_copy', 'approval_email',
+    ]));
     expect(result).toHaveProperty('brand', brand);
+    expect(runCrm).toHaveBeenCalledOnce();
+    const storedOutput = [...objects.entries()].find(([key]) => key.includes('/output/'))!;
+    objects.set(storedOutput[0], new Uint8Array(storedOutput[1].byteLength));
+    expect(await (await bridge.fetch(request(input))).json()).toMatchObject({
+      status: 'failed', error: 'A rendered estate file failed integrity validation.',
+    });
+  });
+
+  it('permanently rejects active content disguised as a preview without publishing any file', async () => {
+    const { env, db } = await environment(), objects = new Map<string, Uint8Array>();
+    const files = (await validRendererFiles()).map(file => file.kind === 'preview'
+      ? { ...file, contentType: 'text/html', dataBase64: encoded('<script>top.location="https://attacker.invalid"</script>') }
+      : file);
+    const runCrm = vi.fn(async () => ({ result: { content: {}, issues: [] }, files }));
+    const cancel = vi.fn(async () => {});
+    installEstateOutputMocks(env, objects, runCrm, cancel);
+    db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,?,?,?)')
+      .run('org-a', 1, now(), 'alice');
+    db.raw.prepare(`INSERT INTO estate_brand_versions(id,organisation_id,version,revision,status,specification_json,created_by,created_at)
+      VALUES('brand-hostile','org-a',1,1,'active',?,'alice',?)`).run(JSON.stringify(approvedBrandSpecification), now());
+    const input = brochureRenderInput('brochure-hostile', 1);
+    const pending: Promise<unknown>[] = [];
+    const bridge = new CrmEstateBridge({ waitUntil: (task: Promise<unknown>) => pending.push(task) } as never, env);
+    const request = () => new Request('https://dsh.internal/crm/brochures/render', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' },
+      body: JSON.stringify(input),
+    });
+
+    expect((await bridge.fetch(request())).status).toBe(202);
+    await pending[0];
+    expect(db.raw.prepare('SELECT status,attempts FROM crm_brochure_reservations').get()).toEqual({ status: 'failed', attempts: 1 });
+    expect(db.raw.prepare('SELECT count(*) AS total FROM crm_brochure_files').get()).toEqual({ total: 0 });
+    expect(objects.size).toBe(0);
+    const replay = await bridge.fetch(request());
+    expect(await replay.json()).toMatchObject({ status: 'failed', error: 'The renderer returned an invalid artifact' });
     expect(runCrm).toHaveBeenCalledOnce();
   });
 
@@ -463,21 +746,11 @@ describe('standalone CRM DSH consumer boundary', () => {
     const issues = [{ code, message, blocking: true }];
     const runCrm = vi.fn(async () => ({ result: { content: { headline: 'Retained copy' }, issues }, files: [] }));
     const cancel = vi.fn(async () => {});
-    (env as any).ESTATE_CONTAINERS = { getByName: vi.fn(() => ({ runCrm, cancel })) };
-    (env as any).FILES = {
-      put: vi.fn(async (key: string, value: Uint8Array) => { objects.set(key, new Uint8Array(value)); }),
-      get: vi.fn(async (key: string) => { const value = objects.get(key); return value ? { arrayBuffer: async () => value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) } : null; }),
-      delete: vi.fn(async (key: string) => { objects.delete(key); }),
-    };
+    installEstateOutputMocks(env, objects, runCrm, cancel);
     db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,?,?,?)').run('org-a', 1, now(), 'alice');
     db.raw.prepare(`INSERT INTO estate_brand_versions(id,organisation_id,version,revision,status,specification_json,created_by,created_at)
       VALUES('brand-blocked','org-a',1,1,'active',?,'alice',?)`).run(JSON.stringify({ footer: { ...approvedBrandSpecification.footer, contactLines } }), now());
-    const input = { schemaVersion: 1, idempotencyKey: 'crm-brochure-blocked', snapshot: {
-      schemaVersion: 1, source: { kind: 'crm', agencyId: 'org-a', brochureId: 'brochure-blocked', instructionId: 'instruction-a', instructionRevision: 1, propertyId: 'property-a', propertyRevision: 1 },
-      property: { id: 'property-a', revision: 1, address: '1 Main Street', category: 'residential', factsStatus: 'confirmed', facts: {}, evidence: [] },
-      instruction: { id: 'instruction-a', revision: 1, propertyId: 'property-a', serviceType: 'sale', status: 'marketing', askingAmountCents: 45000000, priceQualifier: 'Guide price', rentFrequency: null, marketingApproved: true, facts: {} },
-      assets: [], createdAt: new Date().toISOString(), createdBy: 'alice',
-    }, assets: [] };
+    const input = brochureRenderInput('brochure-blocked', 1);
     const pending: Promise<unknown>[] = [];
     const bridge = new CrmEstateBridge({ waitUntil: (task: Promise<unknown>) => pending.push(task) } as never, env);
     const request = () => new Request('https://dsh.internal/crm/brochures/render', { method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' }, body: JSON.stringify(input) });

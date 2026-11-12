@@ -3,6 +3,7 @@ import '@deepseek-ai/dsh-agent';
 import '@deepseek-ai/dsh-tools';
 import '@deepseek-ai/dsh-host-webserver';
 import '@deepseek-ai/dsh-workspace';
+import type {} from '@deepseek-ai/dsh-tool-present/types';
 import type { JobView } from '@deepseek-ai/dsh-jobs';
 import { RemotePersistence } from './persistence.js';
 import { DurableAttachments } from './attachments.js';
@@ -15,6 +16,7 @@ import * as nativeDeliverables from '@deepseek-ai/dsh-client-ui-deliverables';
 import { SessionRecoveryGuard } from './session-recovery.js';
 import { runLeaseRetryDelay, shouldEndRunLease, shouldRetryRunLeaseCheckpoint } from './lifecycle.js';
 import { installHostedEmail } from './hosted-email.js';
+import { installExactPresent } from './present.js';
 export const name = 'hosted-office';
 export const inject = ['storage'];
 const SHUTDOWN_TIMEOUT_MS = 50_000;
@@ -57,6 +59,7 @@ export async function apply(ctx: Context) {
       if (!(persistence instanceof RemotePersistence)) throw new Error('Hosted persistence service is unavailable.');
       return persistence.flush({ signal });
     };
+    installExactPresent(ctx, flushPersistence);
     const queueRunOperation = (sessionId: string, operation: (signal: AbortSignal) => Promise<void>) => {
       const signal = runtimeOperations.signal;
       const current = (runOperations.get(sessionId) ?? Promise.resolve()).catch(() => {}).then(() => operation(signal));

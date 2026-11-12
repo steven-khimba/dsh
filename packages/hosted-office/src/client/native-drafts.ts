@@ -1,21 +1,22 @@
 import {
   createDraftController, purgeExpiredLocalDrafts,
   type DraftController, type DraftIdentity, type DraftRequestOptions, type DraftSnapshot, type DraftStatus,
-} from '../../../../apps/gateway/public/private-drafts.js';
+} from '../../../../apps/frontend/src/adapters/private-drafts.js';
+import { createOfficeClient } from '../../../../apps/frontend/src/adapters/office-client.js';
 import type { LaunchContext, SnapshotStore } from './launch-intent.js';
 
 export type DraftIdentitySource = () => DraftIdentity | null;
-export { clearLocalDrafts, clearNativeComposerDrafts } from '../../../../apps/gateway/public/private-drafts.js';
+export { clearLocalDrafts, clearNativeComposerDrafts } from '../../../../apps/frontend/src/adapters/private-drafts.js';
 export { createDraftController };
 export type { DraftController, DraftIdentity, DraftStatus, DraftSnapshot };
 
+interface NativeDraftResponse { error?: string; code?: string; current?: unknown }
+
 export async function nativeDraftRequest(path: string, options: DraftRequestOptions) {
-  const headers = new Headers(options.headers);
-  if (options.organisationId) headers.set('x-office-organisation', options.organisationId);
-  const response = await fetch(path, { method: options.method, headers, body: options.body, credentials: 'same-origin' });
-  const body = await response.json().catch(() => ({})) as { error?: string; code?: string; current?: unknown };
-  if (!response.ok) throw Object.assign(new Error(body.error ?? 'Private draft could not be saved.'), { status: response.status, code: body.code, current: body.current });
-  return body;
+  const { organisationId, ...requestOptions } = options;
+  const client = createOfficeClient({ ...(organisationId ? { organisationId } : {}), validateOrganisationResponse: false });
+  try { return await client.request<NativeDraftResponse>(path, requestOptions); }
+  finally { client.dispose(); }
 }
 
 const copy: Record<DraftStatus['state'], string> = {
@@ -30,6 +31,14 @@ const copy: Record<DraftStatus['state'], string> = {
 export function showNativeDraftStatus(element: HTMLElement, status: DraftStatus) {
   element.textContent = copy[status.state];
   element.hidden = status.state === 'empty';
+}
+
+export function createDraftAction(label: string, action: () => void): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label;
+  button.onclick = action;
+  return button;
 }
 
 interface NativeInputState {
@@ -104,21 +113,17 @@ export function installNativeDraftRecovery(
         heading.textContent = 'Compare private drafts';
         const other = document.createElement('p');
         other.textContent = typeof otherText === 'string' ? otherText : 'The draft was removed on the other device.';
-        const keep = document.createElement('button');
-        keep.type = 'button';
-        keep.textContent = 'Keep this chat draft';
-        keep.onclick = () => controller.resolveConflict(status.current, { text: input.state.getSnapshot().draft });
+        const keep = createDraftAction('Keep this chat draft', () => {
+          controller.resolveConflict(status.current, { text: input.state.getSnapshot().draft });
+        });
         detail.append(heading, other, keep);
         if (typeof otherText === 'string') {
-          const use = document.createElement('button');
-          use.type = 'button';
-          use.textContent = 'Use the other draft';
-          use.onclick = () => {
+          const use = createDraftAction('Use the other draft', () => {
             const snapshot = input.state.getSnapshot();
             if (snapshot.phase !== 'plain' || snapshot.attachmentIds.length > 0) return;
             input.setDraft(otherText);
             controller.resolveConflict(status.current, { text: otherText });
-          };
+          });
           detail.append(use);
         }
         notice.append(detail);
@@ -153,15 +158,12 @@ export function installNativeDraftRecovery(
         summary.textContent = 'A private draft is available';
         const prior = document.createElement('p');
         prior.textContent = text;
-        const restore = document.createElement('button');
-        restore.type = 'button';
-        restore.textContent = 'Restore saved draft';
-        restore.onclick = () => {
+        const restore = createDraftAction('Restore saved draft', () => {
           const current = input.state.getSnapshot();
           if (current.phase !== 'plain' || current.attachmentIds.length > 0) return;
           input.setDraft(text);
           compare.remove();
-        };
+        });
         compare.append(summary, prior, restore);
         notice.hidden = false;
         notice.append(compare);

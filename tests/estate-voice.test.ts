@@ -13,6 +13,14 @@ const property = `${base}/properties/${propertyId}`;
 const transcript = { duration: 3, segments: [{ id: '1', start: 0.12, end: 2, text: 'The property has two bedrooms.' }] };
 const checksum = (value: string) => createHash('sha256').update(value).digest('hex');
 
+async function uploadVoiceNote(env: Awaited<ReturnType<typeof environment>>['env']) {
+  const request = accountRequest(`${property}/voice-notes`, 'POST');
+  request.headers.set('content-type', 'audio/wav');
+  request.headers.set('x-filename', 'walkthrough.wav');
+  request.headers.set('x-operation-id', crypto.randomUUID());
+  return app.fetch(new Request(request, { body: 'mock-runtime' }), env);
+}
+
 async function voiceFixture() {
   const fixture = await environment();
   const { env, db } = fixture;
@@ -99,9 +107,12 @@ describe('estate voice notes', () => {
     const first = await attach(2);
     expect(first.status).toBe(202);
     const body = await first.json() as { asset: { id: string; audioUrl: string }; job: { id: string } };
+    const getObject = vi.mocked(env.FILES.get);
+    getObject.mockClear();
     const replay = await attach(2);
     expect(replay.status).toBe(202);
     expect(await replay.json()).toEqual(body);
+    expect(getObject).not.toHaveBeenCalled();
     expect((await attach(1)).status).toBe(409);
     expect(db.raw.prepare("SELECT COUNT(*) count FROM estate_jobs WHERE type='property_transcription'").get()?.count).toBe(1);
     expect(enqueue).toHaveBeenCalledWith(body.job.id);
@@ -117,11 +128,7 @@ describe('estate voice notes', () => {
 
   it('publishes durable, timestamped evidence and keeps corrections revisioned', async () => {
     const { env, db, runtime, propertyState, crmFetch } = await voiceFixture();
-    const request = accountRequest(`${property}/voice-notes`, 'POST');
-    request.headers.set('content-type', 'audio/wav');
-    request.headers.set('x-filename', 'walkthrough.wav');
-    request.headers.set('x-operation-id', crypto.randomUUID());
-    const response = await app.fetch(new Request(request, { body: 'mock-runtime' }), env);
+    const response = await uploadVoiceNote(env);
     expect(response.status).toBe(202);
     const body = await response.json() as { asset: { id: string }; job: { id: string } };
     const context = { storage: { get: vi.fn().mockResolvedValue(body.job.id) } };
@@ -167,11 +174,7 @@ describe('estate voice notes', () => {
     const { env, db } = await voiceFixture();
     env.ESTATE_VOICE_DAILY_MINUTES = '1';
     const prepareJob = async () => {
-      const request = accountRequest(`${property}/voice-notes`, 'POST');
-      request.headers.set('content-type', 'audio/wav');
-      request.headers.set('x-filename', 'walkthrough.wav');
-      request.headers.set('x-operation-id', crypto.randomUUID());
-      const response = await app.fetch(new Request(request, { body: 'mock-runtime' }), env);
+      const response = await uploadVoiceNote(env);
       expect(response.status).toBe(202);
       const body = await response.json() as { job: { id: string } };
       db.raw.prepare("UPDATE estate_jobs SET status='running',attempts=1 WHERE id=?").run(body.job.id);

@@ -1,0 +1,205 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useOfficeClient } from '../adapters/use-office-client.js';
+import { accountHost } from '../adapters/account-host.js';
+import { installAppearance } from '../adapters/appearance.js';
+import { clearLocalDrafts, clearNativeComposerDrafts } from '../adapters/private-drafts.js';
+import { clearEstateVoiceLocal } from '../adapters/voice-storage.js';
+import { isOfficeProfile, type AuthenticatedOfficeProfile, type OfficeProfile } from '../contracts/account.js';
+import type { FeatureProps, WorkspaceLaunch } from '../contracts/application.js';
+import { destinationOrganisation, resolveAccountLocation, type AccountSection } from '../navigation.js';
+import { TodayPage, ScheduleSummary } from '../features/today/TodayPage.js';
+import { WorkPage } from '../features/work/WorkPage.js';
+import { errorMessage } from '../shared/Status.js';
+import { Dialog } from '../shared/Dialog.js';
+
+const SettingsPage = lazy(async () => ({ default: (await import('../features/settings/index.js')).SettingsPage }));
+const PeoplePage = lazy(async () => ({ default: (await import('../features/people/index.js')).PeoplePage }));
+const PropertiesPage = lazy(async () => ({ default: (await import('../features/properties/index.js')).PropertiesPage }));
+const MarketingPage = lazy(async () => ({ default: (await import('../features/marketing/index.js')).MarketingPage }));
+const GuidedPropertiesPage = lazy(async () => ({ default: (await import('../features/marketing/index.js')).GuidedPropertiesPage }));
+const AgencyBrandPage = lazy(async () => ({ default: (await import('../features/marketing/index.js')).AgencyBrandPage }));
+const CreatePropertyPage = lazy(async () => ({ default: (await import('../features/marketing/index.js')).CreatePropertyPage }));
+
+type Host = ReturnType<typeof accountHost>;
+const plainClick = (event: MouseEvent<HTMLAnchorElement>) => !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
+
+function NativeDestination({ intent, ...props }: FeatureProps & { readonly intent: 'email' | 'schedule' }) {
+  const [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>();
+  const open = () => {
+    if (busy) return;
+    setBusy(true); setFailure(undefined);
+    props.onLaunch({ intent }).catch((error: unknown) => { setFailure(errorMessage(error)); }).finally(() => { setBusy(false); });
+  };
+  return <><header className="page-heading"><h1>{intent === 'email' ? 'Email' : 'Scheduled tasks'}</h1><p>Private to you</p>
+    <button type="button" disabled={busy || !props.profile.modelConfigured} onClick={open}>{busy ? 'Opening…' : intent === 'email' ? 'Open email' : 'Manage scheduled tasks'}</button>
+  </header>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}
+    {intent === 'schedule' && props.profile.agencyExperience ? <ScheduleSummary {...props} /> : null}</>;
+}
+
+function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
+  readonly profile: AuthenticatedOfficeProfile; readonly host: Host;
+  readonly reloadProfile: () => Promise<void>; readonly signOut: () => void; readonly signingOut: boolean;
+}) {
+  const location = useLocation(), navigate = useNavigate();
+  const [failure, setFailure] = useState<string>();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const unauthorized = useCallback(() => { reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); }, [reloadProfile]);
+  const client = useOfficeClient(profile.organisationId ?? undefined, unauthorized);
+  const access = { agencyExperience: profile.agencyExperience === true, peopleEnabled: profile.crmPeopleEnabled === true || profile.crmScope === 'full', ...(profile.crmScope === undefined ? {} : { crmScope: profile.crmScope }), estateEnabled: profile.estateAgents?.enabled === true };
+  const route = resolveAccountLocation(`#${location.pathname.replace(/^\//u, '')}`, access);
+  const previousSection = useRef<AccountSection>();
+  useEffect(() => {
+    if (route.redirected) { Promise.resolve(navigate(route.hash.replace(/^#/u, '/'), { replace: true })).catch((error: unknown) => { setFailure(errorMessage(error)); }); return; }
+    host.navigateSection(route.section, route.hash, previousSection.current !== undefined && previousSection.current !== route.section);
+    previousSection.current = route.section;
+  }, [host, navigate, route.hash, route.redirected, route.section]);
+  const onNavigate = useCallback((hash: string) => {
+    setMoreOpen(false);
+    if (hash === route.hash) return;
+    Promise.resolve(navigate(hash.replace(/^#\/?/u, '/'))).then(() => { document.querySelector<HTMLElement>('#main')?.focus(); }).catch((error: unknown) => { setFailure(errorMessage(error)); });
+  }, [navigate, route.hash]);
+  const onLaunch = useCallback(async (input: WorkspaceLaunch) => { await host.launch(client, input); }, [client, host]);
+  const onLinkChat = useCallback(async (context: { readonly propertyId: string; readonly instructionId?: string }) => {
+    if (!host.linkChat(context.propertyId, context.instructionId)) await host.launch(client, { intent: 'property', ...context });
+  }, [client, host]);
+  const onProfileChange = useCallback(async () => { await reloadProfile(); host.profileChanged(); }, [host, reloadProfile]);
+  const props: FeatureProps = { client, profile, hash: route.hash, onNavigate, onLaunch, onLinkChat, onProfileChange };
+  const organisation = profile.organisations.find(item => item.id === profile.organisationId);
+  const nav: readonly (readonly [AccountSection, string])[] = [
+    ...(profile.agencyExperience ? [['today', 'Today']] as const : !profile.crmScope && !profile.estateAgents?.enabled ? [['work', 'Work']] as const : []),
+    ['properties', 'Properties'], ...(access.peopleEnabled ? [['people', 'People']] as const : []), ['email', 'Email'], ['scheduled', 'Scheduled tasks'], ['settings', 'Settings'],
+  ];
+  const selectOrganisation = (id: string) => {
+    setFailure(undefined);
+    client.request('/api/organisation', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ organisationId: id }) })
+      .then(reloadProfile).catch((error: unknown) => { setFailure(errorMessage(error)); });
+  };
+  const page = () => {
+    if (!organisation) return <><header className="page-heading"><h1>{profile.organisations.length ? 'Choose an organisation' : 'An invitation is required'}</h1></header>
+      {profile.organisations.length ? <ul className="work-list">{profile.organisations.map(item => <li key={item.id}><button type="button" onClick={() => { selectOrganisation(item.id); }}>{item.name}</button></li>)}</ul> : <p>Open the invitation from your organisation to join its workspace.</p>}</>;
+    switch (route.section) {
+      case 'today': return <TodayPage {...props} />;
+      case 'work': return <WorkPage {...props} />;
+      case 'files': return <WorkPage {...props} filesOnly />;
+      case 'settings': return <SettingsPage {...props} onSignOut={signOut} signingOut={signingOut} />;
+      case 'people': return <PeoplePage {...props} />;
+      case 'agency-brand': return <AgencyBrandPage {...props} />;
+      case 'properties': return profile.crmScope
+        ? <PropertiesPage {...props} renderCreateProperty={() => <CreatePropertyPage {...props} />} renderMarketing={() => <MarketingPage {...props} />} />
+        : route.hash === '#properties/new'
+          ? <CreatePropertyPage {...props} />
+          : route.hash === '#properties'
+            ? <GuidedPropertiesPage {...props} />
+            : <MarketingPage {...props} />;
+      case 'email': return <NativeDestination {...props} intent="email" />;
+      case 'scheduled': return <NativeDestination {...props} intent="schedule" />;
+    }
+  };
+  return <div className={`app-shell${host.embedded ? ' embedded' : ''}`}>
+    <a className="skip-link" href="#main" onClick={event => { event.preventDefault(); document.querySelector<HTMLElement>('#main')?.focus(); }}>Skip to content</a>
+    {!host.embedded ? <aside className="sidebar">
+      <a className="wordmark" href={`#${nav[0]?.[0] ?? 'today'}`} onClick={event => { if (plainClick(event)) { event.preventDefault(); onNavigate(`#${nav[0]?.[0] ?? 'today'}`); } }}>{profile.officeLogoURL ? <img src={profile.officeLogoURL} alt={organisation?.name ?? 'DSH Office'} /> : <>DSH <span>Office</span></>}</a>
+      {organisation ? <>
+        <nav className="desktop-navigation" aria-label="Main navigation">{nav.map(([id, label]) => <a key={id} href={`#${id}`} aria-current={route.section === id || route.section === 'agency-brand' && id === 'settings' ? 'page' : undefined} onClick={event => { if (plainClick(event)) { event.preventDefault(); onNavigate(`#${id}`); } }}>{label}</a>)}</nav>
+        <nav className="mobile-navigation" aria-label="Main navigation">{nav.slice(0, 2).map(([id, label]) => <a key={id} href={`#${id}`} aria-current={route.section === id ? 'page' : undefined} onClick={event => { if (plainClick(event)) { event.preventDefault(); onNavigate(`#${id}`); } }}>{label}</a>)}<button type="button" className="text-button" aria-haspopup="dialog" aria-expanded={moreOpen} onClick={() => { setMoreOpen(true); }}>More</button></nav>
+      </> : null}
+      <div className="account-summary"><strong>{organisation?.name ?? 'Your account'}</strong><span>{profile.user.email}</span><button type="button" className="text-button" disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div>
+    </aside> : null}
+    <main id="main" tabIndex={-1} aria-busy={signingOut}>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}<Suspense fallback={<p role="status">Opening page…</p>}>{page()}</Suspense></main>
+    <Dialog open={moreOpen} title="More" onClose={() => { setMoreOpen(false); }}><nav className="more-navigation" aria-label="Other pages">{nav.slice(2).map(([id, label]) => <a key={id} href={`#${id}`} onClick={event => { if (plainClick(event)) { event.preventDefault(); onNavigate(`#${id}`); } }}>{label}</a>)}</nav></Dialog>
+  </div>;
+}
+
+export function App() {
+  const [profile, setProfile] = useState<OfficeProfile | null>(null), [failure, setFailure] = useState<string>(), [signingOut, setSigningOut] = useState(false);
+  const host = useMemo(() => accountHost(), []), client = useOfficeClient();
+  const routeLocation = useLocation();
+  const requestedOrganisation = destinationOrganisation(routeLocation.pathname);
+  const requestVersion = useRef(0);
+  const profileRead = useRef<AbortController>();
+  const organisationSelection = useRef<Promise<unknown>>();
+  const lastUserId = useRef<string>();
+  const readProfile = useCallback(async () => {
+    const version = ++requestVersion.current;
+    profileRead.current?.abort();
+    const controller = new AbortController();
+    profileRead.current = controller;
+    // An organisation POST may already have reached the server. Wait for it
+    // before reading the session, even when its original route was abandoned.
+    await organisationSelection.current?.catch(() => undefined);
+    if (version !== requestVersion.current) return undefined;
+    let value: unknown;
+    try { value = await client.request<unknown>('/api/me', { signal: controller.signal }); }
+    catch (error) { if (controller.signal.aborted) return undefined; throw error; }
+    if (version !== requestVersion.current) return undefined;
+    if (!isOfficeProfile(value)) throw new Error('The account response could not be read.');
+    if (value.authenticated && !host.embedded) {
+      const target = requestedOrganisation && value.organisations.some(item => item.id === requestedOrganisation)
+        ? requestedOrganisation : !value.organisationId && value.organisations.length === 1 ? value.organisations[0]?.id : undefined;
+      if (target && target !== value.organisationId) {
+        const selection = client.request('/api/organisation', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ organisationId: target }) });
+        organisationSelection.current = selection;
+        try { await selection; } finally { if (organisationSelection.current === selection) organisationSelection.current = undefined; }
+        if (version !== requestVersion.current) return undefined;
+        try { value = await client.request<unknown>('/api/me', { signal: controller.signal }); }
+        catch (error) { if (controller.signal.aborted) return undefined; throw error; }
+        if (!isOfficeProfile(value)) throw new Error('The selected account response could not be read.');
+      }
+    }
+    return { version, value };
+  }, [client, host, requestedOrganisation]);
+  const applyProfile = useCallback(({ version, value }: { readonly version: number; readonly value: OfficeProfile }) => {
+    if (version !== requestVersion.current) return;
+    const previousUserId = lastUserId.current;
+    const identityChanged = value.authenticated && previousUserId !== undefined && previousUserId !== value.user.id;
+    const wrongFrameIdentity = value.authenticated && host.expectedUserId !== undefined && host.expectedUserId !== value.user.id;
+    if (host.embedded && (!value.authenticated || identityChanged || wrongFrameIdentity)) {
+      setProfile({ authenticated: false }); clearNativeComposerDrafts();
+      Promise.allSettled([...(previousUserId ? [clearLocalDrafts({ userId: previousUserId }), clearEstateVoiceLocal(undefined, previousUserId)] : []), host.clearParent()]).then(() => { host.redirect('/account'); }).catch(() => { host.redirect('/account'); });
+      return;
+    }
+    if (value.authenticated && host.requestedOrganisation && host.requestedOrganisation !== value.organisationId) { host.redirect('/account#settings'); return; }
+    lastUserId.current = value.authenticated ? value.user.id : undefined;
+    if (previousUserId && (!value.authenticated || identityChanged)) {
+      clearNativeComposerDrafts();
+      Promise.allSettled([clearLocalDrafts({ userId: previousUserId }), clearEstateVoiceLocal(undefined, previousUserId)]).catch(() => undefined);
+    }
+    setProfile(current => current && JSON.stringify(current) === JSON.stringify(value) ? current : value); setFailure(undefined);
+  }, [host]);
+  const reloadProfile = useCallback(async () => { const result = await readProfile(); if (result) applyProfile(result); }, [applyProfile, readProfile]);
+  useEffect(() => {
+    let active = true;
+    readProfile().then(value => { if (active && value) applyProfile(value); }).catch((error: unknown) => { if (active) setFailure(errorMessage(error)); });
+    return () => { active = false; profileRead.current?.abort(); };
+  }, [readProfile, applyProfile]);
+  useEffect(() => {
+    const refresh = () => { if (!signingOut && document.visibilityState === 'visible') reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    const timer = setInterval(refresh, 30_000);
+    return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); clearInterval(timer); };
+  }, [reloadProfile, signingOut]);
+  useEffect(() => { if (profile?.authenticated) installAppearance().setPreference(profile.theme?.appearance ?? 'system'); }, [profile]);
+  const signOut = () => {
+    if (signingOut) return;
+    setSigningOut(true); setFailure(undefined);
+    const userId = profile?.authenticated ? profile.user.id : undefined;
+    client.request<{ url?: string }>('/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(async result => {
+      requestVersion.current += 1; client.cancelPending(); setProfile({ authenticated: false }); clearNativeComposerDrafts();
+      await Promise.allSettled([...(userId ? [clearLocalDrafts({ userId }), clearEstateVoiceLocal(undefined, userId)] : []), host.clearParent()]);
+      host.redirect(typeof result.url === 'string' ? result.url : '/account');
+    }).catch((error: unknown) => { setFailure(errorMessage(error)); setSigningOut(false); });
+  };
+  if (!profile) return <main id="main" className="centred"><h1>Opening DSH Office</h1>{failure ? <p role="alert">{failure} <button type="button" onClick={() => { reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); }}>Try again</button></p> : <p role="status">Loading your account…</p>}</main>;
+  if (!profile.authenticated || host.invitation) {
+    const messages: Readonly<Record<string, string>> = { expired: 'Your Google sign-in attempt expired. Try again below.', cancelled: 'Google sign-in was cancelled.', invitation: 'Use the email address on your invitation.', retry: 'Google sign-in could not be completed. Try again.' };
+    return <main id="main" className="centred"><p className="eyebrow">DSH Office</p><h1>Your private workspace</h1>{failure ? <p role="alert">{failure}</p> : null}{host.signInStatus && messages[host.signInStatus] ? <p role="status">{messages[host.signInStatus]}</p> : null}
+      {profile.loginConfigured !== false ? <><a className="button" href={host.signInHref(location.hash)} target={host.embedded ? '_top' : undefined}>Continue with Google</a><p>{host.invitation ? 'Sign in with the email address on your invitation.' : 'An invitation from your organisation is required.'}</p></> : <><h2>This workspace is being prepared.</h2><p>Sign-in will be available once account setup is complete.</p></>}
+    </main>;
+  }
+  if (!host.embedded && requestedOrganisation && profile.organisationId !== requestedOrganisation && profile.organisations.some(item => item.id === requestedOrganisation)) {
+    return <main id="main"><h1>Opening organisation</h1>{failure ? <p role="alert">{failure}</p> : <p role="status">Checking access to your saved link…</p>}</main>;
+  }
+  return <SignedInApp key={`${profile.user.id}:${profile.organisationId ?? ''}`} profile={profile} host={host} reloadProfile={reloadProfile} signOut={signOut} signingOut={signingOut} />;
+}

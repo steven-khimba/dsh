@@ -26,7 +26,11 @@ jobs:
       - run: npm ci
       - run: python3 -m pip install --requirement requirements-lint.txt
       - run: npm run check
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm run test:frontend:browser
       - run: python3 -m pip install --requirement runtime/requirements.lock.txt
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-liberation
       - run: npm run test:session-recovery
+      - run: npm run test:browser-policy
+      - run: npm run test:frontend:workspace
       - run: npm run test:estate-runtime

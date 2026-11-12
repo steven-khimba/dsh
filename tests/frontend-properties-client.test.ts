@@ -1,0 +1,426 @@
+import { describe, expect, it, vi } from "vitest";
+import type { OfficeClient } from "../apps/frontend/src/adapters/office-client.js";
+import { createPropertyClient } from "../apps/frontend/src/adapters/property-client.js";
+
+const property = {
+  id: "property-1",
+  revision: 3,
+  title: "1 Main Street",
+  address: "1 Main Street, Dublin",
+  category: "residential",
+  subtype: "house",
+  bedrooms: 3,
+  bathrooms: 2,
+  priceDisplay: "€500,000",
+  marketingType: "sale",
+  status: "for_sale",
+  buildingAreaSquareMetres: 120,
+  landAreaSquareMetres: null,
+  primaryImageUrl: null,
+  sourceUrl: null,
+  archivedAt: null,
+  archiveBlockedReason: null,
+  editor: {
+    internalReference: "REF-1",
+    address: {
+      lines: ["1 Main Street"],
+      localityOrTownland: null,
+      townOrCity: "Dublin",
+      countyOrRegion: "Dublin",
+      postalCode: null,
+      countryCode: "IE",
+    },
+    description: "Description",
+    saleMethod: "private_treaty",
+    priceOverridden: false,
+    saleMethodOverridden: false,
+    instruction: null,
+  },
+};
+
+const instructionSummary = {
+  id: "instruction-1",
+  revision: 2,
+  serviceType: "sale",
+  status: "draft",
+  priceDisplay: null,
+  saleMethod: "private_treaty",
+  branchLabel: null,
+  startDate: null,
+  endDate: null,
+  assignedAgentId: "user-1",
+  rentFrequency: null,
+  updatedAt: "2026-11-12T12:00:00.000Z",
+};
+
+const fullInstruction = {
+  id: "instruction-1",
+  kind: "instruction",
+  revision: 2,
+  archivedAt: null,
+  data: {
+    propertyId: "property-1",
+    serviceType: "sale",
+    status: "draft",
+    saleMethod: "private_treaty",
+    branchLabel: null,
+    startDate: null,
+    rentFrequency: null,
+    priceHistory: [{ amountCents: 50_000_000, qualifier: "Guide" }],
+    clientPartyIds: ["client-1"],
+    authorisedRepresentativePartyIds: ["representative-1"],
+  },
+};
+
+function office(response: unknown) {
+  const request = vi
+    .fn<(path: string, init?: RequestInit) => Promise<unknown>>()
+    .mockResolvedValue(response);
+  const officeClient: OfficeClient = {
+    async request<T>(path: string, init?: RequestInit): Promise<T> {
+      return (await request(path, init)) as T;
+    },
+    cancelPending: vi.fn(),
+    dispose: vi.fn(),
+  };
+  return { request, officeClient };
+}
+
+describe("frontend property client", () => {
+  it("uses the existing catalogue operation and validates its result", async () => {
+    const { request, officeClient } = office({
+      result: {
+        properties: [property],
+        next: "cursor-2",
+        marketingProperties: [{ id: "retired-local-master" }],
+      },
+    });
+    const client = createPropertyClient(officeClient);
+    await expect(
+      client.list({ query: "Main", limit: 24 }),
+    ).resolves.toMatchObject({
+      properties: [{ id: "property-1", revision: 3, title: "1 Main Street" }],
+      next: "cursor-2",
+    });
+    expect(request).toHaveBeenCalledWith(
+      "/api/crm/operations/property.catalogue.list",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ input: { query: "Main", limit: 24 } }),
+      }),
+    );
+  });
+
+  it("requests canonical details with only CRM-supported fields", async () => {
+    const projected = {
+      ...property,
+      editor: {
+        ...property.editor,
+        instruction: {
+          id: "instruction-1",
+          revision: 2,
+          amountCents: 50_000_000,
+          qualifier: "Guide",
+          rentFrequency: null,
+        },
+      },
+    };
+    const { request, officeClient } = office({ result: { property: projected } });
+    const client = createPropertyClient(officeClient);
+    await expect(client.get("property-1")).resolves.toMatchObject({
+      id: "property-1",
+      revision: 3,
+      editor: {
+        instruction: {
+          id: "instruction-1",
+          amountCents: 50_000_000,
+          qualifier: "Guide",
+        },
+      },
+    });
+    expect(request).toHaveBeenCalledWith(
+      "/api/crm/operations/property.catalogue.get",
+      expect.objectContaining({
+        body: JSON.stringify({
+          input: {
+            id: "property-1",
+            includeArchivedPhotos: true,
+            includeEditor: true,
+          },
+        }),
+      }),
+    );
+  });
+
+  it("fails closed on a malformed catalogue instead of showing empty data", async () => {
+    const { officeClient } = office({ result: { properties: "invalid" } });
+    await expect(
+      createPropertyClient(officeClient).list({ limit: 24 }),
+    ).rejects.toThrow("invalid property catalogue");
+  });
+
+  it("keeps mutation idempotency and CAS input in the operation envelope", async () => {
+    const { request, officeClient } = office({ result: { property } });
+    const client = createPropertyClient(officeClient);
+    await client.mutate(
+      "property.catalogue.edit",
+      {
+        id: "property-1",
+        expectedRevision: 3,
+        changes: { title: "Updated" },
+      },
+      "property-edit:fixed-key",
+    );
+    expect(request).toHaveBeenCalledWith(
+      "/api/crm/operations/property.catalogue.edit",
+      expect.objectContaining({
+        body: JSON.stringify({
+          input: {
+            id: "property-1",
+            expectedRevision: 3,
+            changes: { title: "Updated" },
+          },
+          idempotencyKey: "property-edit:fixed-key",
+        }),
+      }),
+    );
+  });
+
+  it("rejects malformed operation envelopes instead of treating them as empty data", async () => {
+    const { officeClient } = office({ properties: [property] });
+    const client = createPropertyClient(officeClient);
+    await expect(client.list({ limit: 24 })).rejects.toThrow(
+      "invalid operation response",
+    );
+  });
+
+  it("passes property and instruction scope to work reads", async () => {
+    const { request, officeClient } = office(undefined);
+    request.mockImplementation(async (path) => {
+      if (path.endsWith("property.work.get"))
+        return {
+          result: {
+            property,
+            instructions: [instructionSummary],
+            selectedInstruction: instructionSummary,
+            counts: { tasks: 2 },
+          },
+        };
+      return { result: fullInstruction };
+    });
+    const client = createPropertyClient(officeClient);
+    await expect(
+      client.getWork("property-1", "instruction-1"),
+    ).resolves.toMatchObject({
+      selectedInstruction: {
+        id: "instruction-1",
+        amountCents: 50_000_000,
+        data: {
+          clientPartyIds: ["client-1"],
+          authorisedRepresentativePartyIds: ["representative-1"],
+        },
+      },
+      counts: { tasks: 2 },
+    });
+    expect(request).toHaveBeenCalledWith(
+      "/api/crm/operations/property.work.get",
+      expect.objectContaining({
+        body: JSON.stringify({
+          input: { propertyId: "property-1", instructionId: "instruction-1" },
+        }),
+      }),
+    );
+    expect(request).toHaveBeenCalledWith(
+      "/api/crm/operations/instruction.get",
+      expect.objectContaining({
+        body: JSON.stringify({
+          input: { id: "instruction-1" },
+        }),
+      }),
+    );
+  });
+
+  it("rejects selected instruction hydration when its revision changes", async () => {
+    const { request, officeClient } = office(undefined);
+    request.mockImplementation(async (path) =>
+      path.endsWith("property.work.get")
+        ? {
+            result: {
+              property,
+              instructions: [instructionSummary],
+              selectedInstruction: instructionSummary,
+              counts: {},
+            },
+          }
+        : { result: { ...fullInstruction, revision: 3 } },
+    );
+    await expect(
+      createPropertyClient(officeClient).getWork(
+        "property-1",
+        "instruction-1",
+      ),
+    ).rejects.toThrow("invalid selected instruction");
+  });
+
+  it("rejects an editor instruction that omits projected price fields", async () => {
+    const { officeClient } = office({
+      result: {
+        property: {
+          ...property,
+          editor: {
+            ...property.editor,
+            instruction: {
+              id: "instruction-1",
+              revision: 2,
+              qualifier: null,
+              rentFrequency: null,
+            },
+          },
+        },
+      },
+    });
+    await expect(
+      createPropertyClient(officeClient).get("property-1"),
+    ).rejects.toThrow("invalid instruction editor");
+  });
+
+  it("uses distinct private-draft resources for each instruction", async () => {
+    const baseRevision = "p:7:i:13:instruction-1:r:4";
+    const { request, officeClient } = office({
+      draft: { data: {}, baseRevision, revision: "draft-1" },
+    });
+    const controller = createPropertyClient(officeClient).draft({
+      userId: "user-1",
+      organisationId: "org-1",
+      propertyId: "property-1",
+      instructionId: "instruction-1",
+      baseRevision,
+      onStatus: vi.fn(),
+    });
+    await controller.restore();
+    controller.dispose();
+    const id = "property-details:instruction:instruction-1";
+    expect(request).toHaveBeenCalledWith(
+      `/api/drafts/${encodeURIComponent(id)}`,
+      expect.any(Object),
+    );
+  });
+
+  it("retains the established draft resource only for property-wide edits", async () => {
+    const { request, officeClient } = office({
+      draft: { data: {}, baseRevision: "7:0", revision: "draft-1" },
+    });
+    const controller = createPropertyClient(officeClient).draft({
+      userId: "user-1",
+      organisationId: "org-1",
+      propertyId: "property-1",
+      baseRevision: "7:0",
+      onStatus: vi.fn(),
+    });
+    await controller.restore();
+    controller.dispose();
+    expect(request).toHaveBeenCalledWith(
+      "/api/drafts/property-details%3Aproperty-1",
+      expect.any(Object),
+    );
+  });
+
+  it("keeps the longest supported instruction draft identifier gateway-safe", async () => {
+    const instructionId = "x".repeat(128);
+    const { request, officeClient } = office({
+      draft: { data: {}, baseRevision: "revision", revision: "draft-1" },
+    });
+    const controller = createPropertyClient(officeClient).draft({
+      userId: "user-1",
+      organisationId: "org-1",
+      propertyId: "property-1",
+      instructionId,
+      baseRevision: "revision",
+      onStatus: vi.fn(),
+    });
+    await controller.restore();
+    controller.dispose();
+    const path = request.mock.calls[0]?.[0] ?? "";
+    const id = decodeURIComponent(path.slice("/api/drafts/".length));
+    expect(id).toMatch(/^[a-zA-Z0-9_.:-]+$/u);
+    expect(id.length).toBeLessThanOrEqual(200);
+  });
+
+  it("validates and hashes the bounded demo catalogue before import", async () => {
+    const { officeClient } = office({ result: {} });
+    const client = createPropertyClient(officeClient);
+    const catalogue = {
+      version: 1,
+      source:
+        "https://coonan.com/property-listings/residential/residential-for-sale/",
+      snapshotSha256: "a".repeat(64),
+      capturedAt: "2026-11-12T12:00:00.000Z",
+      entries: [
+        {
+          sourceId: "42",
+          sourceUrl: "https://coonan.com/property/main-street/",
+          property: { title: "Main Street" },
+          ber: null,
+        },
+      ],
+    };
+    const prepared = await client.prepareDemoCatalogue(
+      new File([JSON.stringify(catalogue)], "catalogue.json", {
+        type: "application/json",
+      }),
+    );
+    expect(prepared.entries).toBe(1);
+    expect(prepared.sha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(prepared.catalogue).toEqual(catalogue);
+  });
+
+  it("uses the property-scoped brochure route with an idempotency envelope", async () => {
+    const { request, officeClient } = office({ result: { id: "brochure-1" } });
+    const client = createPropertyClient(officeClient);
+    await client.createBrochure(
+      "property-1",
+      { expectedPropertyRevision: 3 },
+      "brochure:create-1",
+    );
+    expect(request).toHaveBeenCalledWith(
+      "/api/crm/properties/property-1/brochures",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          input: { expectedPropertyRevision: 3 },
+          idempotencyKey: "brochure:create-1",
+        }),
+      }),
+    );
+  });
+
+  it("keeps exact review confirmations on their property-scoped routes", async () => {
+    const { request, officeClient } = office({ result: { revision: 4 } });
+    const client = createPropertyClient(officeClient);
+    await client.berReview(
+      "property-1",
+      "ber-1",
+      {
+        propertyId: "property-1",
+        expectedPropertyRevision: 3,
+        id: "ber-1",
+        expectedRevision: 2,
+      },
+      "ber-review:fixed",
+    );
+    expect(request).toHaveBeenCalledWith(
+      "/api/crm/properties/property-1/bers/ber-1/review",
+      expect.objectContaining({
+        body: JSON.stringify({
+          input: {
+            propertyId: "property-1",
+            expectedPropertyRevision: 3,
+            id: "ber-1",
+            expectedRevision: 2,
+          },
+          idempotencyKey: "ber-review:fixed",
+        }),
+      }),
+    );
+  });
+});

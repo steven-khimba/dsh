@@ -2,7 +2,8 @@ import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmPropertyGet, crmPropertyInvalidate } from './crm-property-store.js';
-import { boundedBody, integerLimit, now, safeFilename } from './security.js';
+import { deleteEstateStorageObject } from './estate-storage-cleanup.js';
+import { boundedBody, integerLimit, now, safeFilename, sha256Hex } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 export const voiceMaximumBytes = 50 * 1024 * 1024;
@@ -51,10 +52,6 @@ interface VoiceRoutes {
   enabled(env: Env, principal: Principal): Promise<string>;
   enqueue(env: Env, jobId: string): Promise<void>;
   extract(c: Context<AppBindings>, propertyId: string, assetId: string, input: { revision: number; idempotencyKey: string }): Promise<Response>;
-}
-
-async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), value => value.toString(16).padStart(2, '0')).join('');
 }
 
 export function voiceUploadType(filename: string, header: string | undefined): string {
@@ -146,20 +143,12 @@ async function draftView(env: Env, draft: VoiceDraft) {
   };
 }
 
-async function cleanObject(env: Env, org: string, key: string, bytes: number) {
-  try { await env.FILES.delete(key); }
-  catch {
-    await env.DB.prepare('INSERT OR IGNORE INTO estate_storage_deletions(storage_key,organisation_id,bytes,created_at) VALUES(?,?,?,?)')
-      .bind(key, org, bytes, now()).run();
-  }
-}
-
 async function disposeDraft(env: Env, org: string, id: string) {
   const chunks = await draftChunks(env, id);
   if (chunks.length) {
     try { await env.FILES.delete(chunks.map(chunk => chunk.storage_key)); }
     catch {
-      for (const chunk of chunks) await cleanObject(env, org, chunk.storage_key, chunk.bytes);
+      for (const chunk of chunks) await deleteEstateStorageObject(env, org, chunk.storage_key, chunk.bytes);
     }
     await env.DB.prepare('DELETE FROM estate_voice_chunks WHERE draft_id=?').bind(id).run();
   }
@@ -191,7 +180,7 @@ async function writeChunk(c: Context<AppBindings>, org: string, userId: string) 
   if (expectedChunks !== null && index >= expectedChunks) throw new HTTPException(400, { message: 'Recording chunk is out of range.' });
   const expected = z.string().regex(/^[a-f0-9]{64}$/).parse(c.req.header('x-chunk-sha256'));
   const bytes = await boundedBody(c.req.raw, chunkMaximumBytes);
-  if (!bytes.length || await sha256(bytes) !== expected) {
+  if (!bytes.length || await sha256Hex(bytes) !== expected) {
     throw new HTTPException(400, { message: 'The recording chunk did not pass its checksum.' });
   }
   const ts = now();
@@ -230,7 +219,7 @@ async function writeChunk(c: Context<AppBindings>, org: string, userId: string) 
     }
     return c.json({ index, bytes: bytes.length, digest: expected });
   } finally {
-    if (!retained) await cleanObject(c.env, org, key, bytes.length);
+    if (!retained) await deleteEstateStorageObject(c.env, org, key, bytes.length);
   }
 }
 
@@ -238,6 +227,13 @@ async function priorUpload(env: Env, org: string, userId: string, operationKey: 
   return env.DB.prepare(`SELECT a.*,v.operation_key,v.fingerprint,v.draft_id FROM estate_voice_notes v
     JOIN estate_assets a ON a.id=v.asset_id WHERE v.organisation_id=? AND v.user_id=? AND v.operation_key=?
     AND a.deleted_at IS NULL AND a.delete_requested_at IS NULL`).bind(org, userId, operationKey).first<VoiceAsset>();
+}
+
+function validateUploadReplay(prior: VoiceAsset | null, fingerprint: string, propertyId: string) {
+  if (prior && (prior.fingerprint !== fingerprint || prior.property_id !== propertyId)) {
+    throw new HTTPException(409, { message: 'This upload ID was already used for a different recording.' });
+  }
+  return prior;
 }
 
 async function jobReply(c: Context<AppBindings>, deps: VoiceRoutes, org: string, asset: VoiceAsset) {
@@ -248,6 +244,14 @@ async function jobReply(c: Context<AppBindings>, deps: VoiceRoutes, org: string,
     catch { /* The existing estate reconciler schedules pending jobs. */ }
   }
   return c.json({ asset: assetView(asset), job }, job.status === 'succeeded' ? 200 : 202);
+}
+
+async function uploadReplayReply(
+  c: Context<AppBindings>, deps: VoiceRoutes, org: string, userId: string,
+  operationKey: string, fingerprint: string, propertyId: string,
+): Promise<Response | null> {
+  const prior = validateUploadReplay(await priorUpload(c.env, org, userId, operationKey), fingerprint, propertyId);
+  return prior ? jobReply(c, deps, org, prior) : null;
 }
 
 async function attachVoice(c: Context<AppBindings>, deps: VoiceRoutes, org: string, userId: string, propertyId: string) {
@@ -263,11 +267,8 @@ async function attachVoice(c: Context<AppBindings>, deps: VoiceRoutes, org: stri
     chunkCount = input.chunkCount;
     operationKey = input.idempotencyKey;
     fingerprint = `draft:${draftId}:${chunkCount}`;
-    const prior = await priorUpload(c.env, org, userId, operationKey);
-    if (prior) {
-      if (prior.fingerprint !== fingerprint || prior.property_id !== propertyId) throw new HTTPException(409, { message: 'This upload ID was already used for a different recording.' });
-      return jobReply(c, deps, org, prior);
-    }
+    const replay = await uploadReplayReply(c, deps, org, userId, operationKey, fingerprint, propertyId);
+    if (replay) return replay;
     const draft = await privateDraft(c.env, org, userId, draftId);
     if (!draft || draft.property_id && draft.property_id !== propertyId) throw new HTTPException(404, { message: 'Recording draft not found.' });
     const chunks = await draftChunks(c.env, draftId);
@@ -284,7 +285,7 @@ async function attachVoice(c: Context<AppBindings>, deps: VoiceRoutes, org: stri
       const object = await c.env.FILES.get(chunk.storage_key);
       if (!object || object.size !== chunk.bytes) throw new HTTPException(503, { message: 'A recording chunk could not be restored.' });
       const part = new Uint8Array(await object.arrayBuffer());
-      if (await sha256(part) !== chunk.digest) throw new HTTPException(503, { message: 'A recording chunk failed verification.' });
+      if (await sha256Hex(part) !== chunk.digest) throw new HTTPException(503, { message: 'A recording chunk failed verification.' });
       bytes.set(part, offset);
       offset += part.length;
     }
@@ -293,16 +294,13 @@ async function attachVoice(c: Context<AppBindings>, deps: VoiceRoutes, org: stri
     ({ filename, contentType } = uploadMetadata(c));
     bytes = await boundedBody(c.req.raw, voiceMaximumBytes);
     if (!bytes.length) throw new HTTPException(400, { message: 'The recording is empty.' });
-    fingerprint = JSON.stringify([filename, contentType, await sha256(bytes)]);
-    const prior = await priorUpload(c.env, org, userId, operationKey);
-    if (prior) {
-      if (prior.fingerprint !== fingerprint || prior.property_id !== propertyId) throw new HTTPException(409, { message: 'This upload ID was already used for a different recording.' });
-      return jobReply(c, deps, org, prior);
-    }
+    fingerprint = JSON.stringify([filename, contentType, await sha256Hex(bytes)]);
+    const replay = await uploadReplayReply(c, deps, org, userId, operationKey, fingerprint, propertyId);
+    if (replay) return replay;
   }
   const id = crypto.randomUUID(), jobId = crypto.randomUUID(), ts = now();
   const key = `estate/${org}/property/${propertyId}/${id}`;
-  const digest = await sha256(bytes);
+  const digest = await sha256Hex(bytes);
   await c.env.FILES.put(key, bytes, { httpMetadata: { contentType } });
   let retained = false;
   try {
@@ -327,9 +325,8 @@ async function attachVoice(c: Context<AppBindings>, deps: VoiceRoutes, org: stri
     retained = result[0]?.meta.changes === 1;
     if (!retained) throw new HTTPException(409, { message: 'The property, recording or your access changed. Refresh and try again.' });
   } catch (error) {
-    const prior = await priorUpload(c.env, org, userId, operationKey);
+    const prior = validateUploadReplay(await priorUpload(c.env, org, userId, operationKey), fingerprint, propertyId);
     if (prior) {
-      if (prior.fingerprint !== fingerprint || prior.property_id !== propertyId) throw new HTTPException(409, { message: 'This upload ID was already used for a different recording.' });
       retained = prior.id === id;
       return await jobReply(c, deps, org, prior);
     }
@@ -338,7 +335,7 @@ async function attachVoice(c: Context<AppBindings>, deps: VoiceRoutes, org: stri
     }
     throw error;
   } finally {
-    if (!retained) await cleanObject(c.env, org, key, bytes.length);
+    if (!retained) await deleteEstateStorageObject(c.env, org, key, bytes.length);
   }
   return jobReply(c, deps, org, await noteById(c.env, org, propertyId, id));
 }
@@ -377,7 +374,7 @@ async function stageTranscript(env: Env, org: string, propertyId: string, revisi
   const filename = `Voice note transcript v${revision}.txt`;
   const key = `estate/${org}/property/${propertyId}/${documentId}`;
   const document = new Uint8Array(new TextEncoder().encode(segments.map(segment => `[${timestamp(segment.start)}] ${segment.text}`).join('\n')));
-  const digest = await sha256(document);
+  const digest = await sha256Hex(document);
   await env.FILES.put(key, document, { httpMetadata: { contentType: 'text/plain' } });
   return { id, documentId, filename, key, bytes: document.length, digest };
 }
@@ -439,7 +436,7 @@ async function correctTranscript(c: Context<AppBindings>, org: string, propertyI
     retained = result[1]?.meta.changes === 1;
     if (!retained) throw new HTTPException(409, { message: 'The transcript or your access changed. Refresh and try again.' });
   } finally {
-    if (!retained) await cleanObject(c.env, org, staged.key, staged.bytes);
+    if (!retained) await deleteEstateStorageObject(c.env, org, staged.key, staged.bytes);
   }
   return c.json({ transcript: { id: staged.id, sourceAssetId: assetId, documentAssetId: staged.documentId, revision, segments } });
 }
@@ -716,7 +713,7 @@ export async function runEstateTranscription(env: Env, job: VoiceJob) {
     retained = result[1]?.meta.changes === 1;
     if (!retained) throw new Error('Permanent job failure: The recording or access changed before the transcript could be saved.');
   } finally {
-    if (!retained) await cleanObject(env, job.organisation_id, staged.key, staged.bytes);
+    if (!retained) await deleteEstateStorageObject(env, job.organisation_id, staged.key, staged.bytes);
   }
 }
 

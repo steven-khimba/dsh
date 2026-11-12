@@ -1,0 +1,424 @@
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { chromium, type Browser, type Page } from '@playwright/test';
+import { build } from 'esbuild';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+let browser: Browser;
+let origin = '';
+let closeServer: (() => Promise<void>) | undefined;
+let source = '';
+
+type HarnessMode = 'marketing' | 'marketing-booleans' | 'create' | 'create-conflict' | 'marketing-job' | 'marketing-pending' | 'marketing-conflict' | 'marketing-conflict-same' | 'marketing-adoption-race' | 'guided-campaign' | 'brand-job';
+async function pageWithHarness(mode: HarnessMode): Promise<Page> {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(origin);
+  await page.addScriptTag({ content: source });
+  await page.evaluate(selected => {
+    const harness = (window as unknown as { MarketingHarness: { mount(mode: string): void } }).MarketingHarness;
+    harness.mount(selected);
+  }, mode);
+  return page;
+}
+
+beforeAll(async () => {
+  const bundle = await build({
+    stdin: {
+      resolveDir: process.cwd(),
+      sourcefile: 'marketing-browser-harness.tsx',
+      loader: 'tsx',
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { AgencyBrandPage, GuidedPropertiesPage, MarketingPage, CreatePropertyPage } from './apps/frontend/src/features/marketing/index.ts';
+        const property = { id:'property-1', address:'1 Main Street', marketingType:'sale', status:'draft', factsStatus:'confirmed', facts:{}, factSuggestions:[], factConflicts:[], revision:4 };
+        const content = { headline:'A fine home', description:'Original copy', features:['Garden'], socialCaptions:['For sale'], approvalEmail:'Please review.' };
+        const assets = [
+          { id:'photo-1', kind:'photo', filename:'front.jpg', contentType:'image/jpeg', bytes:100 },
+          { id:'photo-2', kind:'photo', filename:'garden.jpg', contentType:'image/jpeg', bytes:100 },
+        ];
+        const campaign = { id:'campaign-1', propertyId:'property-1', brandVersionId:'brand-1', version:2, revision:4, propertyRevision:4, status:'ready', content, issues:[], photoOrder:['photo-1','photo-2'], crops:{'photo-1':'top'}, assetIds:['photo-1','photo-2'], stale:false, approvalEligible:true, files:[] };
+        const detail = { property, assets, campaigns:[campaign], campaignPage:{hasMore:false,nextCursor:null}, jobs:[], history:[] };
+        const profile = { authenticated:true, user:{id:'user-1',email:'user@example.test'}, organisationId:'org-1', organisations:[{id:'org-1',name:'Agency',role:'owner'}], agencyExperience:true, estateAgents:{enabled:true,voiceEnabled:false}, crmScope:'full' };
+        const createKeys = [], draftWrites = [], retryPaths = [], campaignUpdateRequests = [], factConfirmations = [];
+        let activeMode = '', propertyReads = 0, brandReads = 0, staleLoadAborts = 0, releaseStaleProperty, lastSavedCampaign, lastSavedJob;
+        const runningJob = { id:'job-1', type:'campaign_render', targetId:'campaign-1', status:'running' };
+        const failedJob = { ...runningJob, status:'failed', error:'Generation stopped.' };
+        const pendingCampaign = { ...campaign, revision:3, status:'generating', content:{ headline:'', description:'', features:[], socialCaptions:[], approvalEmail:'' }, photoOrder:[], crops:{}, approvalEligible:false };
+        const generatedCampaign = { ...campaign, revision:4, content:{ ...content, headline:'Generated home' } };
+        const colleagueCampaign = { ...campaign, id:'campaign-2', version:3, revision:2, content:{ ...content, headline:'Saved by a colleague' } };
+        const colleagueSameCampaign = { ...campaign, revision:5, content:{ ...content, headline:'Saved on the same campaign' } };
+        const extractionJob = { id:'extract-1', type:'property_extraction', targetId:'property-1', status:'running' };
+        const brandVersion = { id:'brand-1', version:1, revision:1, status:'draft', sourceAssetIds:[], humanSpecification:'Brand', specification:{name:'Brand'}, observations:[], conflicts:[], missingAssets:[], previews:[] };
+        const office = {
+          async request(path, init = {}) {
+            const method = init.method || 'GET';
+            if (path === '/api/estate-agents/properties/property-1') {
+              propertyReads += 1;
+              if (activeMode === 'marketing-booleans') return { ...detail, property:{ ...property, facts:{ berExempt:{ value:' TRUE ', status:'proposed' } } } };
+              if (activeMode === 'marketing-adoption-race') {
+                if (propertyReads === 1) return { ...detail, jobs:[extractionJob] };
+                if (propertyReads === 2) return new Promise((resolve, reject) => {
+                  const abort = () => { staleLoadAborts += 1; releaseStaleProperty = undefined; reject(new DOMException('Aborted', 'AbortError')); };
+                  if (init.signal?.aborted) abort();
+                  else {
+                    init.signal?.addEventListener('abort', abort, { once:true });
+                    releaseStaleProperty = () => { init.signal?.removeEventListener('abort', abort); resolve(detail); };
+                  }
+                });
+                return { ...detail, campaigns:lastSavedCampaign ? [lastSavedCampaign] : detail.campaigns, jobs:lastSavedJob ? [{ ...lastSavedJob, status:'failed', error:'Test render stopped.' }] : [] };
+              }
+              if (activeMode === 'marketing-pending') {
+                if (propertyReads === 1) return { ...detail, campaigns:[pendingCampaign], jobs:[runningJob] };
+                if (propertyReads === 2) return { ...detail, campaigns:[generatedCampaign], jobs:[extractionJob] };
+                return { ...detail, campaigns:[generatedCampaign], jobs:[{ ...extractionJob, status:'failed' }] };
+              }
+              if (activeMode === 'marketing-conflict') return propertyReads === 1
+                ? { ...detail, jobs:[extractionJob] }
+                : { ...detail, campaigns:[colleagueCampaign], jobs:[{ ...extractionJob, status:'failed' }] };
+              if (activeMode === 'marketing-conflict-same') return propertyReads === 1
+                ? { ...detail, jobs:[extractionJob] }
+                : { ...detail, campaigns:[colleagueSameCampaign], jobs:[{ ...extractionJob, status:'failed' }] };
+              return activeMode === 'marketing-job' ? { ...detail, jobs:propertyReads === 1 ? [runningJob] : [failedJob] } : detail;
+            }
+            if (path.startsWith('/api/estate-agents/properties?')) return { properties:[{ ...property, workflow:{ stage:'campaign', action:'Review marketing', state:'review' } }], next:null };
+            if (path === '/api/estate-agents/status') return { activeBrandId:'brand-1' };
+            if (path === '/api/estate-agents/brand') {
+              brandReads += 1;
+              return { versions:[brandVersion], assets:[], jobs:activeMode === 'brand-job' && brandReads === 1 ? [{ id:'brand-job-1', status:'running' }] : activeMode === 'brand-job' && brandReads === 2 ? [{ id:'brand-job-1', status:'failed', error:'Analysis stopped.' }] : [], activeBrandId:null };
+            }
+            if (path.endsWith('/retry') && method === 'POST') {
+              retryPaths.push(path);
+              return { job:{ id:path.includes('brand-job') ? 'brand-job-2' : 'job-2', status:'queued' } };
+            }
+            if (path === '/api/estate-agents/properties/property-1/facts/confirm' && method === 'POST') {
+              const body = JSON.parse(String(init.body));
+              factConfirmations.push(body.facts);
+              return { property:{ ...property, facts:body.facts, factsStatus:'confirmed', revision:property.revision + 1 } };
+            }
+            if (path.startsWith('/api/estate-agents/campaigns/') && method === 'PATCH') {
+              const body = JSON.parse(String(init.body));
+              campaignUpdateRequests.push({ path, revision:body.revision });
+              const saved = { ...colleagueCampaign, id:'campaign-3', version:4, revision:1, status:'generating', content:body.content, photoOrder:body.photoOrder, crops:body.crops, assetIds:body.assetIds, approvalEligible:false };
+              const job = { id:'campaign-update-job', type:'campaign_render', targetId:saved.id, status:'queued' };
+              lastSavedCampaign = saved; lastSavedJob = job;
+              return { campaign:saved, job };
+            }
+            if (path === '/api/estate-agents/draft-material/assets') return { assets:[] };
+            if (path === '/api/drafts/property-create') {
+              if (method === 'GET') {
+                if (activeMode === 'create-conflict') {
+                  await new Promise(resolve => setTimeout(resolve, 350));
+                  return { draft:{ data:{address:'Remote House',category:'land',listingType:'sale'}, baseRevision:null, revision:'remote-1' } };
+                }
+                throw Object.assign(new Error('missing'), { status:404 });
+              }
+              if (method === 'DELETE') return { ok:true };
+              const body = JSON.parse(String(init.body));
+              draftWrites.push(body);
+              return { draft:{ data:body.data, baseRevision:body.baseRevision, revision:body.writeId } };
+            }
+            if (path === '/api/estate-agents/properties' && method === 'POST') {
+              createKeys.push(new Headers(init.headers).get('x-idempotency-key'));
+              throw new Error('Connection lost after submission.');
+            }
+            throw new Error('Unexpected request: ' + method + ' ' + path);
+          },
+          cancelPending(){}, dispose(){},
+        };
+        const props = { client:office, profile, hash:'#properties/org-1/property-1/marketing', onNavigate(){}, async onLaunch(){}, async onProfileChange(){}, async onLinkChat(){} };
+        let navigateJourney = () => {};
+        function GuidedJourney() {
+          const [hash, setHash] = React.useState('#properties');
+          navigateJourney = setHash;
+          const journeyProps = { ...props, hash, onNavigate:setHash };
+          return hash === '#properties' ? <GuidedPropertiesPage {...journeyProps}/> : <MarketingPage {...journeyProps}/>;
+        }
+        window.MarketingHarness = {
+          createKeys,
+          draftWrites,
+          retryPaths,
+          campaignUpdateRequests,
+          factConfirmations,
+          counts: () => ({ propertyReads, brandReads, staleLoadAborts }),
+          releaseStale: () => { releaseStaleProperty?.(); },
+          navigate: hash => { navigateJourney(hash); },
+          mount(mode) {
+            activeMode = mode;
+            const root = createRoot(document.getElementById('root'));
+            root.render(mode === 'brand-job' ? <AgencyBrandPage {...props}/> : mode === 'guided-campaign' ? <GuidedJourney/> : mode === 'marketing-booleans' ? <MarketingPage {...props} hash="#properties/org-1/property-1/details"/> : mode.startsWith('marketing') ? <MarketingPage {...props}/> : <CreatePropertyPage {...props} hash="#properties/new"/>);
+          },
+        };
+      `,
+    },
+    bundle: true,
+    format: 'iife',
+    globalName: 'MarketingHarnessBundle',
+    platform: 'browser',
+    target: 'es2022',
+    outdir: 'out',
+    write: false,
+    define: { 'process.env.NODE_ENV': '"development"' },
+  });
+  source = bundle.outputFiles.find(file => file.path.endsWith('.js'))?.text ?? '';
+  if (!source) throw new Error('The marketing browser harness did not produce JavaScript.');
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end('<!doctype html><html><body><div id="root"></div></body></html>');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('The marketing test server did not bind a port.');
+  origin = `http://127.0.0.1:${String(address.port)}`;
+  closeServer = async () => { const closed = once(server, 'close'); server.close(); await closed; };
+  browser = await chromium.launch({ headless: true });
+}, 30_000);
+
+afterAll(async () => {
+  await browser?.close();
+  await closeServer?.();
+});
+
+describe('frontend marketing browser interactions', () => {
+  it('opens the campaign panel from a guided Review marketing card and follows later saved-stage changes', async () => {
+    const page = await pageWithHarness('guided-campaign');
+    try {
+      await page.getByRole('link').filter({ hasText: 'Review marketing' }).click();
+      const sources = page.getByRole('button', { name: '1. Sources' });
+      const facts = page.getByRole('button', { name: '2. Fact review' });
+      const campaignTab = page.getByRole('button', { name: '3. Campaign' });
+      await expect.poll(() => campaignTab.getAttribute('aria-current')).toBe('page');
+      await expect.poll(() => page.getByLabel('Headline').inputValue()).toBe('A fine home');
+
+      await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/assets'); });
+      await expect.poll(() => sources.getAttribute('aria-current')).toBe('page');
+      await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/details'); });
+      await expect.poll(() => facts.getAttribute('aria-current')).toBe('page');
+      await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/marketing'); });
+      await expect.poll(() => campaignTab.getAttribute('aria-current')).toBe('page');
+      await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/instructions/instruction-1/documents'); });
+      await expect.poll(() => sources.getAttribute('aria-current')).toBe('page');
+      await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/instructions/instruction-1/marketing'); });
+      await expect.poll(() => campaignTab.getAttribute('aria-current')).toBe('page');
+    } finally { await page.context().close(); }
+  });
+
+  it('renders and confirms boolean facts as true, false and explicitly unspecified', async () => {
+    const page = await pageWithHarness('marketing-booleans');
+    try {
+      const select = page.getByRole('combobox', { name: 'BER exempt', exact: true });
+      const fact = page.locator('.mk-fact').filter({ has: select });
+      const reviewed = fact.getByRole('checkbox', { name: 'Reviewed' });
+      const confirm = page.getByRole('button', { name: 'Confirm reviewed facts' });
+      expect(await select.inputValue()).toBe('true');
+      expect(await select.locator('option:checked').textContent()).toBe('Yes');
+
+      await reviewed.check();
+      await confirm.click();
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { factConfirmations: unknown[] } }).MarketingHarness.factConfirmations.length)).toBe(1);
+
+      await select.selectOption('false');
+      await reviewed.check();
+      await confirm.click();
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { factConfirmations: unknown[] } }).MarketingHarness.factConfirmations.length)).toBe(2);
+
+      await select.selectOption('');
+      expect(await reviewed.isDisabled()).toBe(true);
+      await confirm.click();
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { factConfirmations: unknown[] } }).MarketingHarness.factConfirmations)).toEqual([
+        { berExempt: { value: true, status: 'confirmed' } },
+        { berExempt: { value: false, status: 'confirmed' } },
+        {},
+      ]);
+    } finally { await page.context().close(); }
+  });
+
+  it('disables approval whenever copy, crop or photograph order differs from the saved version', async () => {
+    const page = await pageWithHarness('marketing');
+    try {
+      await page.getByRole('button', { name: '3. Campaign' }).click();
+      const approve = page.getByRole('button', { name: 'Approve marketing pack' });
+      await expect.poll(() => approve.isEnabled()).toBe(true);
+
+      const headline = page.getByLabel('Headline');
+      await headline.fill('Changed headline');
+      await expect.poll(() => approve.isDisabled()).toBe(true);
+      await headline.fill('A fine home');
+      await expect.poll(() => approve.isEnabled()).toBe(true);
+
+      const crop = page.getByLabel('Crop focus for garden.jpg');
+      await crop.selectOption('left');
+      await expect.poll(() => approve.isDisabled()).toBe(true);
+      await crop.selectOption('centre');
+      await expect.poll(() => approve.isEnabled()).toBe(true);
+
+      await page.getByRole('button', { name: 'Move front.jpg down' }).click();
+      await expect.poll(() => approve.isDisabled()).toBe(true);
+      await page.getByRole('button', { name: 'Move front.jpg up' }).click();
+      await expect.poll(() => approve.isEnabled()).toBe(true);
+
+      await approve.click();
+      const approvalDialog = page.getByRole('alertdialog', { name: 'Approve version 2?' });
+      await expect.poll(() => approvalDialog.isVisible()).toBe(true);
+      await page.keyboard.press('Escape');
+      await expect.poll(() => approvalDialog.isHidden()).toBe(true);
+
+      await page.getByRole('button', { name: '1. Sources' }).click();
+      await page.getByRole('listitem').filter({ hasText: 'front.jpg' }).getByRole('button', { name: 'Delete' }).click();
+      const deleteDialog = page.getByRole('alertdialog', { name: 'Delete front.jpg?' });
+      await expect.poll(() => deleteDialog.isVisible()).toBe(true);
+      await deleteDialog.getByRole('button', { name: 'Keep source' }).click();
+      await expect.poll(() => deleteDialog.isHidden()).toBe(true);
+    } finally { await page.close(); }
+  });
+
+  it('reuses an uncertain create operation key and rotates it only after the submitted payload changes', async () => {
+    const page = await pageWithHarness('create');
+    try {
+      const address = page.getByLabel('Property address');
+      await address.fill('1 Main Street');
+      const submit = page.getByRole('button', { name: 'Create property' });
+      await submit.click();
+      await expect.poll(async () => page.getByRole('alert').textContent()).toContain('Connection lost after submission.');
+      await submit.click();
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { createKeys: string[] } }).MarketingHarness.createKeys.length)).toBe(2);
+      await address.fill('2 Main Street');
+      await submit.click();
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { createKeys: string[] } }).MarketingHarness.createKeys.length)).toBe(3);
+      const keys = await page.evaluate(() => (window as unknown as { MarketingHarness: { createKeys: string[] } }).MarketingHarness.createKeys);
+      expect(keys[0]).toBe(keys[1]);
+      expect(keys[2]).not.toBe(keys[1]);
+    } finally { await page.close(); }
+  });
+
+  it('resolves property-create draft conflicts against the fresh remote baseline', async () => {
+    const localPage = await pageWithHarness('create-conflict');
+    try {
+      const address = localPage.getByLabel('Property address');
+      await address.fill('Local House');
+      await expect.poll(async () => localPage.getByText('This form changed on another device.').count()).toBe(1);
+      await localPage.getByRole('button', { name: 'Keep this device' }).click();
+      expect(await address.inputValue()).toBe('Local House');
+      await expect.poll(async () => localPage.evaluate(() => {
+        const writes = (window as unknown as { MarketingHarness: { draftWrites: Array<{ revision: string | null }> } }).MarketingHarness.draftWrites;
+        return writes.some(write => write.revision === 'remote-1');
+      }), { timeout: 3_000 }).toBe(true);
+    } finally { await localPage.context().close(); }
+
+    const remotePage = await pageWithHarness('create-conflict');
+    try {
+      const address = remotePage.getByLabel('Property address');
+      await address.fill('Another Local House');
+      await expect.poll(async () => remotePage.getByText('This form changed on another device.').count()).toBe(1);
+      await remotePage.getByRole('button', { name: 'Use saved version' }).click();
+      await expect.poll(() => address.inputValue()).toBe('Remote House');
+      expect(await remotePage.getByLabel('Property category').inputValue()).toBe('land');
+    } finally { await remotePage.context().close(); }
+  });
+
+  it('polls active marketing and brand jobs and exposes the existing retry operation', async () => {
+    const marketing = await pageWithHarness('marketing-job');
+    try {
+      await marketing.getByRole('button', { name: '3. Campaign' }).click();
+      const retry = marketing.getByRole('button', { name: 'Retry job' });
+      await expect.poll(() => retry.count(), { timeout: 4_000 }).toBe(1);
+      await retry.click();
+      await expect.poll(async () => marketing.evaluate(() => (window as unknown as { MarketingHarness: { retryPaths: string[] } }).MarketingHarness.retryPaths.includes('/api/estate-agents/jobs/job-1/retry'))).toBe(true);
+      const reads = await marketing.evaluate(() => (window as unknown as { MarketingHarness: { counts(): { propertyReads: number } } }).MarketingHarness.counts().propertyReads);
+      expect(reads).toBeGreaterThanOrEqual(2);
+    } finally { await marketing.context().close(); }
+
+    const brand = await pageWithHarness('brand-job');
+    try {
+      const retry = brand.getByRole('button', { name: 'Retry job' });
+      await expect.poll(() => retry.count(), { timeout: 4_000 }).toBe(1);
+      await retry.click();
+      await expect.poll(async () => brand.evaluate(() => (window as unknown as { MarketingHarness: { retryPaths: string[] } }).MarketingHarness.retryPaths.includes('/api/estate-agents/jobs/brand-job-1/retry'))).toBe(true);
+      const reads = await brand.evaluate(() => (window as unknown as { MarketingHarness: { counts(): { brandReads: number } } }).MarketingHarness.counts().brandReads);
+      expect(reads).toBeGreaterThanOrEqual(2);
+    } finally { await brand.context().close(); }
+  }, 12_000);
+
+  it('re-seeds the editor when a pending campaign becomes a generated saved revision', async () => {
+    const page = await pageWithHarness('marketing-pending');
+    try {
+      await page.getByRole('button', { name: '3. Campaign' }).click();
+      const headline = page.getByLabel('Headline');
+      expect(await headline.inputValue()).toBe('');
+      expect(await headline.isDisabled()).toBe(true);
+      expect(await page.getByRole('button', { name: 'Save changes and update previews' }).isDisabled()).toBe(true);
+      await expect.poll(() => headline.inputValue(), { timeout: 4_000 }).toBe('Generated home');
+      await expect.poll(() => headline.isEnabled()).toBe(true);
+      await expect.poll(() => page.getByRole('button', { name: 'Approve marketing pack' }).isEnabled()).toBe(true);
+      await headline.fill('A genuine local edit');
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { counts(): { propertyReads: number } } }).MarketingHarness.counts().propertyReads), { timeout: 4_000 }).toBeGreaterThanOrEqual(3);
+      expect(await headline.inputValue()).toBe('A genuine local edit');
+      expect(await page.getByRole('button', { name: 'Approve marketing pack' }).isDisabled()).toBe(true);
+    } finally { await page.context().close(); }
+  }, 8_000);
+
+  it('preserves unsaved edits and requires an explicit choice when a newer campaign revision arrives', async () => {
+    const keepPage = await pageWithHarness('marketing-conflict');
+    try {
+      await keepPage.getByRole('button', { name: '3. Campaign' }).click();
+      const headline = keepPage.getByLabel('Headline');
+      await headline.fill('My unsaved headline');
+      await expect.poll(() => keepPage.getByText('Marketing version 3 changed while you were editing.').count(), { timeout: 4_000 }).toBe(1);
+      expect(await headline.inputValue()).toBe('My unsaved headline');
+      expect(await keepPage.getByRole('button', { name: 'Save changes and update previews' }).isDisabled()).toBe(true);
+      expect(await keepPage.getByRole('button', { name: 'Approve marketing pack' }).isDisabled()).toBe(true);
+      await keepPage.getByRole('button', { name: 'Keep my edits' }).click();
+      expect(await headline.inputValue()).toBe('My unsaved headline');
+      await expect.poll(() => keepPage.getByRole('button', { name: 'Save changes and update previews' }).isEnabled()).toBe(true);
+      expect(await keepPage.getByRole('button', { name: 'Approve marketing pack' }).isDisabled()).toBe(true);
+      await keepPage.getByRole('button', { name: 'Save changes and update previews' }).click();
+      await expect.poll(async () => keepPage.evaluate(() => (window as unknown as { MarketingHarness: { campaignUpdateRequests: Array<{ path: string; revision: number }> } }).MarketingHarness.campaignUpdateRequests)).toEqual([{ path: '/api/estate-agents/campaigns/campaign-2', revision: 2 }]);
+      expect(await headline.inputValue()).toBe('My unsaved headline');
+      expect(await keepPage.getByText('changed while you were editing.').count()).toBe(0);
+    } finally { await keepPage.context().close(); }
+
+    const savedPage = await pageWithHarness('marketing-conflict');
+    try {
+      await savedPage.getByRole('button', { name: '3. Campaign' }).click();
+      const headline = savedPage.getByLabel('Headline');
+      await headline.fill('Another unsaved headline');
+      await expect.poll(() => savedPage.getByRole('button', { name: 'Use saved version' }).count(), { timeout: 4_000 }).toBe(1);
+      await savedPage.getByRole('button', { name: 'Use saved version' }).click();
+      expect(await headline.inputValue()).toBe('Saved by a colleague');
+      await expect.poll(() => savedPage.getByRole('button', { name: 'Approve marketing pack' }).isEnabled()).toBe(true);
+    } finally { await savedPage.context().close(); }
+  }, 10_000);
+
+  it('also preserves unsaved edits when the same campaign id advances revision', async () => {
+    const page = await pageWithHarness('marketing-conflict-same');
+    try {
+      await page.getByRole('button', { name: '3. Campaign' }).click();
+      const headline = page.getByLabel('Headline');
+      await headline.fill('Local edit on the original campaign');
+      await expect.poll(() => page.getByText('Marketing version 2 changed while you were editing.').count(), { timeout: 4_000 }).toBe(1);
+      expect(await headline.inputValue()).toBe('Local edit on the original campaign');
+      expect(await page.getByRole('button', { name: 'Save changes and update previews' }).isDisabled()).toBe(true);
+      await page.getByRole('button', { name: 'Use saved version' }).click();
+      expect(await headline.inputValue()).toBe('Saved on the same campaign');
+    } finally { await page.context().close(); }
+  });
+
+  it('cannot let a deferred pre-save load overwrite an authoritatively adopted campaign', async () => {
+    const page = await pageWithHarness('marketing-adoption-race');
+    try {
+      await page.getByRole('button', { name: '3. Campaign' }).click();
+      const headline = page.getByLabel('Headline');
+      await headline.fill('Local edit survives the stale load');
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { counts(): { propertyReads: number } } }).MarketingHarness.counts().propertyReads), { timeout: 4_000 }).toBe(2);
+      await page.getByRole('button', { name: 'Save changes and update previews' }).click();
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { campaignUpdateRequests: unknown[] } }).MarketingHarness.campaignUpdateRequests.length)).toBe(1);
+      await page.evaluate(() => { (window as unknown as { MarketingHarness: { releaseStale(): void } }).MarketingHarness.releaseStale(); });
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { counts(): { staleLoadAborts: number } } }).MarketingHarness.counts().staleLoadAborts)).toBe(1);
+      expect(await headline.inputValue()).toBe('Local edit survives the stale load');
+      expect(await page.getByText('changed while you were editing.').count()).toBe(0);
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { counts(): { propertyReads: number } } }).MarketingHarness.counts().propertyReads), { timeout: 4_000 }).toBeGreaterThanOrEqual(3);
+    } finally { await page.context().close(); }
+  }, 8_000);
+});

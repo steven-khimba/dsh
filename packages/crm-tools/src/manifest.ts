@@ -10,6 +10,8 @@ export interface CrmToolManifestEntry {
  * even if a future server accidentally publishes them in OpenAPI.
  */
 export const crmToolManifest = [
+  { operation: 'property.work.get', tool: 'crm_property_work_get', description: 'Read the selected property and instruction work summary. In a property conversation the server fixes this to that conversation’s immutable context.' },
+  { operation: 'property.work.list', tool: 'crm_property_work_list', description: 'List one paginated collection of work for the selected property and instruction. In a property conversation the server fixes this to that conversation’s immutable context.' },
   { operation: 'record.create', tool: 'crm_record_create', description: 'Create one fixed-schema CRM business record for the current agency. Use the specific record kind and fields declared by the live contract. This writes shared CRM data.' },
   { operation: 'record.get', tool: 'crm_record_get', description: 'Read one shared CRM business record by its fixed kind and opaque id.' },
   { operation: 'record.list', tool: 'crm_record_list', description: 'List one fixed kind of shared CRM record using cursor pagination.' },

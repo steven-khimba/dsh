@@ -1,0 +1,603 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import type {
+  CatalogueProperty,
+  JsonRecord,
+  PropertyClient,
+} from "../../adapters/property-client.js";
+import type {
+  DraftController,
+  RemoteDraft,
+} from "../../adapters/private-drafts.js";
+import {
+  latestInstructionPrice,
+  propertyEditorDraftScope,
+  propertyEditVersion,
+} from "./model.js";
+import { errorMessage, idempotencyKey, Status } from "./internal.js";
+
+interface EditorValues {
+  title: string;
+  internalReference: string;
+  subtype: string;
+  bedrooms: string;
+  bathrooms: string;
+  addressLines: string;
+  localityOrTownland: string;
+  townOrCity: string;
+  countyOrRegion: string;
+  postalCode: string;
+  countryCode: string;
+  buildingArea: string;
+  landArea: string;
+  saleMethod: string;
+  priceDisplay: string;
+  status: string;
+  marketingType: string;
+  amount: string;
+  qualifier: string;
+  description: string;
+}
+const editorKeys: readonly (keyof EditorValues)[] = [
+  "title",
+  "internalReference",
+  "subtype",
+  "bedrooms",
+  "bathrooms",
+  "addressLines",
+  "localityOrTownland",
+  "townOrCity",
+  "countyOrRegion",
+  "postalCode",
+  "countryCode",
+  "buildingArea",
+  "landArea",
+  "saleMethod",
+  "priceDisplay",
+  "status",
+  "marketingType",
+  "amount",
+  "qualifier",
+  "description",
+];
+function draftEditorValues(value: unknown): EditorValues | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined;
+  const record = value as Record<string, unknown>;
+  const values = record["values"];
+  if (typeof values !== "object" || values === null || Array.isArray(values))
+    return undefined;
+  const fields = values as Record<string, unknown>;
+  if (!editorKeys.every((key) => typeof fields[key] === "string"))
+    return undefined;
+  return Object.fromEntries(
+    editorKeys.map((key) => [key, fields[key]]),
+  ) as unknown as EditorValues;
+}
+function editorValues(property: CatalogueProperty): EditorValues {
+  const editor = property.editor;
+  const price = latestInstructionPrice(editor?.instruction ?? null);
+  return {
+    title: property.title,
+    internalReference: editor?.internalReference ?? "",
+    subtype: property.subtype ?? "",
+    bedrooms: property.bedrooms === null ? "" : String(property.bedrooms),
+    bathrooms: property.bathrooms === null ? "" : String(property.bathrooms),
+    addressLines: editor?.address.lines.join("\n") ?? "",
+    localityOrTownland: editor?.address.localityOrTownland ?? "",
+    townOrCity: editor?.address.townOrCity ?? "",
+    countyOrRegion: editor?.address.countyOrRegion ?? "",
+    postalCode: editor?.address.postalCode ?? "",
+    countryCode: editor?.address.countryCode ?? "IE",
+    buildingArea:
+      property.buildingAreaSquareMetres === null
+        ? ""
+        : String(property.buildingAreaSquareMetres),
+    landArea:
+      property.landAreaSquareMetres === null
+        ? ""
+        : String(property.landAreaSquareMetres),
+    saleMethod: editor?.saleMethod ?? "",
+    priceDisplay: property.priceDisplay ?? "",
+    status: property.status ?? "",
+    marketingType: property.marketingType ?? "",
+    amount: price.amountCents === null ? "" : String(price.amountCents / 100),
+    qualifier: price.qualifier ?? "",
+    description: editor?.description ?? "",
+  };
+}
+const optionalNumber = (value: string): number | null =>
+  value.trim() ? Number(value) : null;
+
+export function PropertyEditor({
+  property,
+  client,
+  userId,
+  organisationId,
+  onSaved,
+  onCancel,
+}: {
+  readonly property: CatalogueProperty;
+  readonly client: PropertyClient;
+  readonly userId: string;
+  readonly organisationId: string;
+  readonly onSaved: (property: CatalogueProperty) => void;
+  readonly onCancel: () => void;
+}) {
+  const initial = useMemo(() => editorValues(property), [property]);
+  const draftScope = propertyEditorDraftScope(property);
+  const baseRevision = draftScope.baseRevision;
+  const [draftMessage, setDraftMessage] = useState("");
+  const [conflict, setConflict] = useState<RemoteDraft | null>();
+  const controllerRef = useRef<DraftController>();
+  const [values, setValues] = useState(initial);
+  const [draftReady, setDraftReady] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [aiFeedback, setAiFeedback] = useState("");
+  const [suggestion, setSuggestion] = useState<string>();
+  const [issues, setIssues] = useState<readonly string[]>([]);
+  const pending = useRef<{ signature: string; key: string }>();
+  useEffect(() => {
+    let active = true;
+    const controller = client.draft({
+      userId,
+      organisationId,
+      propertyId: property.id,
+      ...(draftScope.instructionId
+        ? { instructionId: draftScope.instructionId }
+        : {}),
+      baseRevision,
+      onStatus: (status) => {
+        setDraftMessage(
+          status.state === "saved"
+            ? "Private draft synced."
+            : status.state === "local"
+              ? "Private draft saved on this device."
+              : status.state === "conflict"
+                ? "This private draft changed elsewhere."
+                : status.state === "unavailable"
+                  ? "Private draft sync is unavailable."
+                  : "",
+        );
+        if (status.state === "conflict") setConflict(status.current ?? null);
+      },
+    });
+    controllerRef.current = controller;
+    controller
+      .restore()
+      .then((snapshot) => {
+        if (!active) return;
+        const restored =
+          snapshot?.baseRevision === baseRevision
+            ? draftEditorValues(snapshot.data)
+            : undefined;
+        if (restored) setValues(restored);
+        setDraftReady(true);
+      })
+      .catch(() => {
+        if (active) setDraftReady(true);
+      });
+    return () => {
+      active = false;
+      if (controllerRef.current === controller)
+        controllerRef.current = undefined;
+      controller.dispose();
+    };
+  }, [
+    baseRevision,
+    client,
+    draftScope.instructionId,
+    organisationId,
+    property.id,
+    userId,
+  ]);
+  useEffect(() => {
+    if (!draftReady || JSON.stringify(values) === JSON.stringify(initial))
+      return;
+    controllerRef.current?.change({ values }, baseRevision);
+  }, [baseRevision, draftReady, initial, values]);
+  const set = (key: keyof EditorValues, value: string) => {
+    setValues((current) => ({ ...current, [key]: value }));
+  };
+  const input = (
+    key: keyof EditorValues,
+    label: string,
+    options: {
+      readonly type?: string;
+      readonly required?: boolean;
+      readonly min?: string;
+      readonly step?: string;
+    } = {},
+  ) => (
+    <label>
+      {label}
+      <input
+        type={options.type ?? "text"}
+        required={options.required}
+        min={options.min}
+        step={options.step}
+        value={values[key]}
+        onChange={(event) => {
+          set(key, event.target.value);
+        }}
+      />
+    </label>
+  );
+  const assist = async (mode: "consistency" | "polish") => {
+    const text = values.description.trim();
+    if (!text) {
+      setAiFeedback("Add listing copy before using the assistant.");
+      return;
+    }
+    setAiFeedback(
+      mode === "polish"
+        ? "Preparing a suggestion…"
+        : "Checking listing consistency…",
+    );
+    setSuggestion(undefined);
+    setIssues([]);
+    const source = propertyEditVersion(property);
+    const sections = [{ id: "listing-copy", heading: "Listing copy", text }];
+    try {
+      const result = await client.mutate<{
+        readonly suggestion?: string;
+        readonly issues?: readonly string[];
+      }>("property.catalogue.assist", {
+        ...source,
+        mode,
+        sections,
+        ...(mode === "polish" ? { targetId: "listing-copy" } : {}),
+      });
+      setSuggestion(result.suggestion);
+      setIssues(result.issues ?? []);
+      setAiFeedback(
+        mode === "polish"
+          ? result.suggestion
+            ? "Review the suggested copy before using it."
+            : "No replacement copy was returned."
+          : result.issues?.length
+            ? "Review the consistency issues below."
+            : "No consistency conflicts were found.",
+      );
+    } catch (error) {
+      setAiFeedback(errorMessage(error));
+    }
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const editor = property.editor;
+    if (!editor) return;
+    const controller = controllerRef.current;
+    if (!controller) {
+      setFeedback("Private draft recovery is still starting. Try again.");
+      return;
+    }
+    const lines = values.addressLines
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (
+      lines.length < 1 ||
+      lines.length > 5 ||
+      lines.some((line) => line.length > 200)
+    ) {
+      setFeedback(
+        "Enter one to five address lines, each up to 200 characters.",
+      );
+      return;
+    }
+    const changes: JsonRecord = {};
+    const changed = (key: string, next: unknown, previous: unknown) => {
+      if (JSON.stringify(next) !== JSON.stringify(previous))
+        changes[key] = next;
+    };
+    changed("title", values.title.trim(), property.title);
+    changed(
+      "internalReference",
+      values.internalReference.trim(),
+      editor.internalReference,
+    );
+    changed("subtype", values.subtype.trim() || null, property.subtype);
+    if (property.category === "residential") {
+      changed("bedrooms", optionalNumber(values.bedrooms), property.bedrooms);
+      changed(
+        "bathrooms",
+        optionalNumber(values.bathrooms),
+        property.bathrooms,
+      );
+    }
+    const address = {
+      lines,
+      localityOrTownland: values.localityOrTownland.trim() || null,
+      townOrCity: values.townOrCity.trim() || null,
+      countyOrRegion: values.countyOrRegion.trim() || null,
+      postalCode: values.postalCode.trim() || null,
+      countryCode: values.countryCode.trim().toUpperCase(),
+    };
+    changed("address", address, editor.address);
+    changed(
+      "buildingAreaSquareMetres",
+      optionalNumber(values.buildingArea),
+      property.buildingAreaSquareMetres,
+    );
+    changed(
+      "landAreaSquareMetres",
+      optionalNumber(values.landArea),
+      property.landAreaSquareMetres,
+    );
+    changed("saleMethod", values.saleMethod || null, editor.saleMethod);
+    changed(
+      "description",
+      values.description.trim() || null,
+      editor.description,
+    );
+    if (!editor.instruction) {
+      changed(
+        "priceDisplay",
+        values.priceDisplay.trim() || null,
+        property.priceDisplay,
+      );
+      changed("status", values.status.trim() || null, property.status);
+      changed(
+        "marketingType",
+        values.marketingType || null,
+        property.marketingType,
+      );
+    } else {
+      const amount = optionalNumber(values.amount);
+      if (amount === null || !Number.isSafeInteger(Math.round(amount * 100))) {
+        setFeedback("Enter a valid amount for the current instruction.");
+        return;
+      }
+      const instructionPrice = {
+        amountCents: Math.round(amount * 100),
+        qualifier: values.qualifier.trim() || null,
+      };
+      changed(
+        "instructionPrice",
+        instructionPrice,
+        latestInstructionPrice(editor.instruction),
+      );
+    }
+    if (!Object.keys(changes).length) {
+      await controller.discard();
+      onCancel();
+      return;
+    }
+    const signature = JSON.stringify(changes);
+    if (pending.current?.signature !== signature)
+      pending.current = { signature, key: idempotencyKey("property-edit") };
+    setSaving(true);
+    setFeedback("Saving changes…");
+    try {
+      const result = await client.mutate<{ readonly property?: unknown }>(
+        "property.catalogue.edit",
+        { ...propertyEditVersion(property), changes },
+        pending.current.key,
+      );
+      const returned = result.property;
+      if (returned === undefined)
+        throw new Error("The CRM did not return the updated property.");
+      const savedDraft = controller.snapshot();
+      const updated = await client.get(property.id);
+      await controller.committed(savedDraft);
+      onSaved(updated);
+    } catch (error) {
+      setFeedback(errorMessage(error));
+      setSaving(false);
+    }
+  };
+  return (
+    <form
+      className="property-editor"
+      onSubmit={(event) => {
+        submit(event).catch((error: unknown) => {
+          setFeedback(errorMessage(error));
+        });
+      }}
+    >
+      <fieldset disabled={saving}>
+        <legend>Edit property</legend>
+        {draftMessage ? (
+          <Status message={draftMessage} error={Boolean(conflict)} />
+        ) : null}
+        {conflict !== undefined ? (
+          <div className="draft-conflict">
+            <p>
+              A newer private draft exists. Choose which draft to continue with.
+            </p>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                controllerRef.current?.resolveConflict(
+                  conflict,
+                  { values },
+                  baseRevision,
+                );
+                setConflict(undefined);
+              }}
+            >
+              Keep this draft
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                const remote = draftEditorValues(conflict?.data);
+                if (remote) {
+                  setValues(remote);
+                  controllerRef.current?.resolveConflict(
+                    conflict,
+                    { values: remote },
+                    baseRevision,
+                  );
+                }
+                setConflict(undefined);
+              }}
+            >
+              Use synced draft
+            </button>
+          </div>
+        ) : null}
+        <div className="property-form-grid">
+          {input("title", "Listing title", { required: true })}
+          {input("internalReference", "Internal reference", { required: true })}
+          {input("subtype", "Property subtype")}
+          {property.category === "residential" ? (
+            <>
+              {input("bedrooms", "Bedrooms", {
+                type: "number",
+                min: "0",
+                step: "1",
+              })}
+              {input("bathrooms", "Bathrooms", {
+                type: "number",
+                min: "0",
+                step: "1",
+              })}
+            </>
+          ) : null}
+          <label className="wide">
+            Street address (one line per row)
+            <textarea
+              rows={3}
+              required
+              value={values.addressLines}
+              onChange={(event) => {
+                set("addressLines", event.target.value);
+              }}
+            />
+          </label>
+          {input("localityOrTownland", "Locality or townland")}
+          {input("townOrCity", "Town or city")}
+          {input("countyOrRegion", "County or region")}
+          {input("postalCode", "Eircode or postcode")}
+          {input("countryCode", "Country code", { required: true })}
+          {input("buildingArea", "Building area (m²)", {
+            type: "number",
+            min: "0.01",
+            step: "any",
+          })}
+          {input("landArea", "Land area (m²)", {
+            type: "number",
+            min: "0.01",
+            step: "any",
+          })}
+          <label>
+            Sale method
+            <select
+              value={values.saleMethod}
+              onChange={(event) => {
+                set("saleMethod", event.target.value);
+              }}
+            >
+              <option value="">Unspecified</option>
+              <option value="private_treaty">Private treaty</option>
+              <option value="auction_external">Auction</option>
+              <option value="tender_external">Tender</option>
+              <option value="not_applicable">Not applicable</option>
+            </select>
+          </label>
+          {property.editor?.instruction ? (
+            <>
+              {input(
+                "amount",
+                property.marketingType === "letting"
+                  ? "Rent (€)"
+                  : "Asking price (€)",
+                { type: "number", min: "0", step: "0.01", required: true },
+              )}
+              {input("qualifier", "Price qualifier")}
+            </>
+          ) : (
+            <>
+              {input("priceDisplay", "Advertised price or rent")}
+              {input("status", "Listing status")}
+              <label>
+                Marketing type
+                <select
+                  value={values.marketingType}
+                  onChange={(event) => {
+                    set("marketingType", event.target.value);
+                  }}
+                >
+                  <option value="">Unspecified</option>
+                  <option value="sale">Sale</option>
+                  <option value="letting">Letting</option>
+                </select>
+              </label>
+            </>
+          )}
+          <label className="wide">
+            Listing copy
+            <textarea
+              rows={14}
+              maxLength={50000}
+              value={values.description}
+              onChange={(event) => {
+                set("description", event.target.value);
+              }}
+            />
+          </label>
+        </div>
+        <div className="property-assist">
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              assist("consistency").catch((error: unknown) => {
+                setAiFeedback(errorMessage(error));
+              });
+            }}
+          >
+            Check consistency with AI
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              assist("polish").catch((error: unknown) => {
+                setAiFeedback(errorMessage(error));
+              });
+            }}
+          >
+            Polish copy with AI
+          </button>
+          {aiFeedback ? <Status message={aiFeedback} /> : null}
+          {issues.length ? (
+            <ul>
+              {issues.map((issue) => (
+                <li key={issue}>{issue}</li>
+              ))}
+            </ul>
+          ) : null}
+          {suggestion ? (
+            <div>
+              <p>{suggestion}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  set("description", suggestion);
+                  setSuggestion(undefined);
+                  setAiFeedback(
+                    "Suggestion added to your private draft. Review it before saving.",
+                  );
+                }}
+              >
+                Use suggestion
+              </button>
+            </div>
+          ) : null}
+        </div>
+        <Status message={feedback} error={Boolean(feedback && !saving)} />
+        <div className="property-actions">
+          <button type="button" className="secondary" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="submit">Save changes</button>
+        </div>
+      </fieldset>
+    </form>
+  );
+}

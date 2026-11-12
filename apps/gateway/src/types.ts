@@ -26,7 +26,7 @@ export interface Env {
   MODEL_PROVIDER?: string;
   DEEPSEEK_API_KEY: string; DEEPSEEK_MODEL: string;
   OPENROUTER_API_KEY?: string; OPENROUTER_MODEL?: string;
-  DAILY_MODEL_REQUEST_LIMIT: string; MAX_RUN_SECONDS: string;
+  MAX_RUN_SECONDS: string;
   MAX_FILE_BYTES: string; MAX_STORAGE_BYTES: string;
 }
 export interface Principal { userId: string; email: string; name: string; organisationId: string | null; sessionHash: string; activeCrmMembership?: number; }

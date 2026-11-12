@@ -8,7 +8,6 @@ uploaded code and it rejects layout values that cannot be represented safely.
 from __future__ import annotations
 
 import argparse
-import html
 import io
 import json
 import math
@@ -29,15 +28,13 @@ from docx.oxml.ns import qn
 from docx.shared import Mm, Pt, RGBColor
 from editorial import EditorialBrochure
 from fontTools.ttLib import TTFont
+from json_io import dump_json, load_json
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
 from reportlab.lib.colors import HexColor
-from reportlab.lib.enums import TA_LEFT
-from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont as ReportLabTTFont
 from reportlab.pdfgen import canvas
-from reportlab.platypus import Paragraph
 
 ROOT = Path(__file__).resolve().parent
 BER_MANIFEST = ROOT / "ber-artwork.json"
@@ -57,15 +54,6 @@ EDITORIAL_LOGO_MAX_WIDTH_PT = 175
 
 class PreviewBudgetError(ValueError):
     """The generated previews cannot fit in the remaining campaign budget."""
-
-
-def load_json(path: str | Path) -> Any:
-    with Path(path).open("r", encoding="utf-8") as handle:
-        return json.load(handle)
-
-
-def dump_json(path: Path, value: Any) -> None:
-    path.write_text(json.dumps(value, ensure_ascii=True, indent=2), encoding="utf-8")
 
 
 def require(condition: bool, message: str) -> None:
@@ -382,6 +370,15 @@ def find_logo(spec: dict[str, Any], manifest: dict[str, Any]) -> dict[str, Any] 
     return match
 
 
+def load_logo(spec: dict[str, Any], manifest: dict[str, Any]) -> tuple[dict[str, Any], Image.Image] | None:
+    logo = find_logo(spec, manifest)
+    if not logo:
+        return None
+    with Image.open(logo["path"]) as source:
+        mark = ImageOps.exif_transpose(source).convert("RGBA")
+    return logo, mark
+
+
 def boxes_overlap(left: tuple[int, int, int, int], right: tuple[int, int, int, int]) -> bool:
     return left[0] < right[2] and left[2] > right[0] and left[1] < right[3] and left[3] > right[1]
 
@@ -392,11 +389,10 @@ def paste_logo(
     manifest: dict[str, Any],
     occupied: list[tuple[int, int, int, int]] | None = None,
 ) -> None:
-    logo = find_logo(spec, manifest)
-    if not logo:
+    loaded = load_logo(spec, manifest)
+    if not loaded:
         return
-    with Image.open(logo["path"]) as source:
-        mark = ImageOps.exif_transpose(source).convert("RGBA")
+    _, mark = loaded
     minimum = int(spec["logos"]["minimumWidthPx"])
     target_width = max(minimum, image.width // 7)
     require(target_width <= image.width * 0.4, "Logo minimum width does not fit the approved layout")
@@ -533,12 +529,11 @@ def image_reader(image: Image.Image, quality: int = 90) -> ImageReader:
 
 
 def draw_pdf_logo(pdf: canvas.Canvas, width: float, height: float, spec: dict[str, Any], manifest: dict[str, Any]) -> None:
-    logo = find_logo(spec, manifest)
-    if not logo:
+    loaded = load_logo(spec, manifest)
+    if not loaded:
         return
-    with Image.open(logo["path"]) as source:
-        mark = ImageOps.exif_transpose(source).convert("RGBA")
-        ratio = mark.width / mark.height
+    logo, mark = loaded
+    ratio = mark.width / mark.height
     target_width = max(float(spec["logos"]["minimumWidthPx"]) * PX_TO_PT, width * 0.13)
     require(target_width <= width * 0.4, "Logo minimum width does not fit the print layout")
     target_height = target_width / ratio
@@ -548,15 +543,6 @@ def draw_pdf_logo(pdf: canvas.Canvas, width: float, height: float, spec: dict[st
     y = height - target_height - clear if place.startswith("top") else clear
     require(x >= 0 and y >= 0, "Logo clear space does not fit the print layout")
     pdf.drawImage(str(logo["path"]), x, y, target_width, target_height, preserveAspectRatio=True, mask="auto")
-
-
-def draw_pdf_paragraph(pdf: canvas.Canvas, text: str, x: float, top: float, width: float, max_height: float, font_name: str, size: float, colour_value: str, leading: float | None = None, label: str = "Text") -> float:
-    style = ParagraphStyle("estate", fontName=font_name, fontSize=size, leading=leading or size * 1.35, textColor=HexColor(colour_value), alignment=TA_LEFT, splitLongWords=False)
-    value = Paragraph(html.escape(text).replace("\n", "<br/>"), style)
-    _, used = value.wrap(width, max_height)
-    require(used <= max_height, f"{label} does not fit the approved print layout")
-    value.drawOn(pdf, x, top - used)
-    return used
 
 
 def pdf_text_lines(text: str, font_name: str, size: float, width: float, label: str) -> list[str]:

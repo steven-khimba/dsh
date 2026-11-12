@@ -65,7 +65,8 @@ async function operation<T>(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, name
 }
 
 export function crmPropertyList(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
-  input: { query?: string; after?: string; limit?: number } = {}) {
+  input: { query?: string; after?: string; limit?: number; type?: 'sale' | 'letting' | 'auction';
+    category?: CrmPropertyCategory; status?: CrmPropertyRow['status'] } = {}) {
   return operation<{ properties: CrmPropertyRow[]; next: string | null }>(env, actor, 'property.marketing.list', input);
 }
 
@@ -100,14 +101,4 @@ export function crmPropertyInvalidate(env: Pick<Env, 'CRM'>, actor: CrmPropertyA
   input: { id: string; expectedRevision: number; reason: string; sourceAssetIds?: string[]; invalidateConfirmedFacts?: boolean } & MutationKey) {
   const { idempotencyKey, ...property } = input;
   return operation<CrmPropertyRow>(env, actor, 'property.marketing.invalidate', property, { idempotencyKey });
-}
-
-export function crmPropertyImport(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
-  input: CrmPropertyInput & MutationKey & {
-    legacyId: string; sourceDigest: string; legacyRevision: number; legacyStatus: CrmPropertyRow['status'];
-    factsStatus: CrmPropertyRow['facts_status']; factSuggestions?: unknown[]; factSuggestionsJobId?: string | null;
-    createdAt: number; updatedAt: number;
-  }) {
-  const { idempotencyKey, ...property } = input;
-  return operation<CrmPropertyRow>(env, actor, 'property.marketing.import', property, { human: true, idempotencyKey });
 }

@@ -1,0 +1,208 @@
+import { createEmailClient, type EmailClient, type EmailDraft, type EmailDraftEdit, type EmailDraftFields, type EmailDraftList, type EmailDraftPreview, type EmailFolder, type EmailFolderOperation, type EmailFolderPreview, type EmailFolderResult, type EmailMailboxPage, type EmailMessage, type EmailMoveResult, type EmailTrashPreview, type EmailUid } from '../../adapters/email-client.js';
+
+export interface EmailBootstrap {
+  readonly accounts: Awaited<ReturnType<EmailClient['accounts']>>;
+  readonly drafts: EmailDraftList;
+}
+
+export interface EmailController {
+  bootstrap(signal?: AbortSignal): Promise<EmailBootstrap>;
+  folders(account: string, signal?: AbortSignal): Promise<readonly EmailFolder[]>;
+  createFolder(account: string, path: string, signal?: AbortSignal): Promise<EmailFolderResult>;
+  renameFolder(account: string, path: string, newName: string, signal?: AbortSignal): Promise<EmailFolderResult>;
+  previewFolder(account: string, path: string, operation: EmailFolderOperation, signal?: AbortSignal): Promise<EmailFolderPreview>;
+  confirmFolder(account: string, path: string, operation: EmailFolderOperation, receipt: string, signal?: AbortSignal): Promise<EmailFolderResult>;
+  mailbox(account: string, folder: string, filters?: { readonly offset?: number; readonly query?: string; readonly unreadOnly?: boolean }, signal?: AbortSignal): Promise<EmailMailboxPage>;
+  read(account: string, folder: string, uid: EmailUid, signal?: AbortSignal): Promise<EmailMessage>;
+  loadImage(account: string, folder: string, uid: EmailUid, image: string, allowRemote: boolean, signal?: AbortSignal): Promise<Blob>;
+  mark(account: string, folder: string, uid: EmailUid, mark: 'read' | 'unread' | 'star' | 'unstar', signal?: AbortSignal): Promise<void>;
+  replyDraft(account: string, folder: string, uid: EmailUid, replyAll: boolean, signal?: AbortSignal): Promise<EmailDraft>;
+  downloadAttachment(account: string, folder: string, uid: EmailUid, index: number, signal?: AbortSignal): Promise<Blob>;
+  previewTrash(account: string, folder: string, uids: readonly EmailUid[], uidValidity: number, signal?: AbortSignal): Promise<EmailTrashPreview>;
+  confirmTrash(account: string, folder: string, receipt: string, signal?: AbortSignal): Promise<EmailMoveResult>;
+  undoTrash(account: string, folder: string, receipt: string, signal?: AbortSignal): Promise<EmailMoveResult>;
+  listDrafts(signal?: AbortSignal): Promise<EmailDraftList>;
+  createDraft(fields: EmailDraftFields, signal?: AbortSignal): Promise<EmailDraft>;
+  getDraft(id: string, signal?: AbortSignal): Promise<EmailDraft>;
+  updateDraft(id: string, revision: number, fields: EmailDraftEdit, signal?: AbortSignal): Promise<EmailDraft>;
+  uploadAttachment(id: string, revision: number, file: File, signal?: AbortSignal): Promise<EmailDraft>;
+  previewDraft(id: string, revision: number, signal?: AbortSignal): Promise<EmailDraftPreview>;
+  dismissPreview(signal?: AbortSignal): Promise<void>;
+  sendDraft(id: string, preview: string, signal?: AbortSignal): Promise<EmailDraft>;
+  scheduleDraft(id: string, preview: string, sendAt: string, signal?: AbortSignal): Promise<EmailDraft>;
+  cancelSchedule(id: string, revision: number, signal?: AbortSignal): Promise<EmailDraft>;
+  copyDraft(id: string, revision: number, signal?: AbortSignal): Promise<EmailDraft>;
+  deleteDraft(id: string, revision: number, signal?: AbortSignal): Promise<void>;
+  changeOrganisation(organisationId: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+export function createEmailController(options: {
+  readonly organisationId: string;
+  readonly createClient?: (organisationId: string) => EmailClient;
+}): EmailController {
+  const clientFactory = options.createClient ?? ((organisationId: string) => createEmailClient({ organisationId }));
+  let client = clientFactory(options.organisationId);
+  let organisationId = options.organisationId;
+  let context = new AbortController();
+  let previewDraftId: string | undefined;
+  let closed = false;
+  const signalFor = (signal?: AbortSignal) => signal === undefined ? context.signal : AbortSignal.any([context.signal, signal]);
+  const available = () => {
+    if (closed) throw new Error('The email controller has been closed.');
+  };
+  const dismissPreview = async (signal?: AbortSignal) => {
+    if (!previewDraftId) return;
+    const id = previewDraftId;
+    previewDraftId = undefined;
+    await client.cancelPreview(id, signalFor(signal));
+  };
+  const retire = async (retired: EmailClient, previewId?: string) => {
+    if (previewId === undefined) { retired.dispose(); return; }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>(resolve => {
+      timer = setTimeout(() => { controller.abort('email-preview-cleanup-timeout'); resolve(); }, 250);
+    });
+    const cleanup = retired.cancelPreview(previewId, controller.signal).catch(() => undefined);
+    await Promise.race([cleanup, deadline]);
+    if (timer !== undefined) clearTimeout(timer);
+    controller.abort('email-preview-cleanup-complete');
+    retired.dispose();
+  };
+  return {
+    async bootstrap(signal) {
+      available();
+      const current = signalFor(signal);
+      const [accounts, drafts] = await Promise.all([client.accounts(current), client.listDrafts(current)]);
+      return { accounts, drafts };
+    },
+    async folders(account, signal) {
+      available();
+      return (await client.folders(account, signalFor(signal))).folders;
+    },
+    createFolder(account, path, signal) {
+      available();
+      return client.createFolder(account, path, signalFor(signal));
+    },
+    renameFolder(account, path, newName, signal) {
+      available();
+      return client.renameFolder(account, path, newName, signalFor(signal));
+    },
+    previewFolder(account, path, operation, signal) {
+      available();
+      return client.previewFolder(account, path, operation, signalFor(signal));
+    },
+    confirmFolder(account, path, operation, receipt, signal) {
+      available();
+      return client.confirmFolder(account, path, operation, receipt, signalFor(signal));
+    },
+    mailbox(account, folder, filters, signal) {
+      available();
+      return client.list({ account, folder, ...filters }, signalFor(signal));
+    },
+    read(account, folder, uid, signal) {
+      available();
+      return client.read({ account, folder, uid }, signalFor(signal));
+    },
+    loadImage(account, folder, uid, image, allowRemote, signal) {
+      available();
+      return client.loadImage({ account, folder, uid, image, allowRemote }, signalFor(signal));
+    },
+    mark(account, folder, uid, mark, signal) {
+      available();
+      return client.mark({ account, folder, uid, mark }, signalFor(signal));
+    },
+    replyDraft(account, folder, uid, replyAll, signal) {
+      available();
+      return client.replyDraft({ account, folder, uid, replyAll }, signalFor(signal));
+    },
+    downloadAttachment(account, folder, uid, index, signal) {
+      available();
+      return client.downloadAttachment({ account, folder, uid, index }, signalFor(signal));
+    },
+    previewTrash(account, folder, uids, uidValidity, signal) {
+      available();
+      return client.previewTrash({ account, folder, uids, uidValidity }, signalFor(signal));
+    },
+    confirmTrash(account, folder, receipt, signal) {
+      available();
+      return client.confirmTrash({ account, folder, receipt }, signalFor(signal));
+    },
+    undoTrash(account, folder, receipt, signal) {
+      available();
+      return client.undoTrash({ account, folder, receipt }, signalFor(signal));
+    },
+    listDrafts(signal) {
+      available();
+      return client.listDrafts(signalFor(signal));
+    },
+    createDraft(fields, signal) {
+      available();
+      return client.createDraft(fields, signalFor(signal));
+    },
+    getDraft(id, signal) {
+      available();
+      return client.getDraft(id, signalFor(signal));
+    },
+    updateDraft(id, revision, fields, signal) {
+      available();
+      return client.updateDraft(id, revision, fields, signalFor(signal));
+    },
+    uploadAttachment(id, revision, file, signal) {
+      available();
+      return client.uploadAttachment(id, revision, file, signalFor(signal));
+    },
+    async previewDraft(id, revision, signal) {
+      available();
+      if (previewDraftId && previewDraftId !== id) await dismissPreview(signal);
+      const preview = await client.previewDraft(id, revision, signalFor(signal));
+      previewDraftId = preview.draft.id;
+      return preview;
+    },
+    dismissPreview,
+    async sendDraft(id, preview, signal) {
+      available();
+      try { return await client.sendDraft(id, preview, signalFor(signal)); }
+      finally { previewDraftId = undefined; }
+    },
+    async scheduleDraft(id, preview, sendAt, signal) {
+      available();
+      try { return await client.scheduleDraft(id, preview, sendAt, signalFor(signal)); }
+      finally { previewDraftId = undefined; }
+    },
+    cancelSchedule(id, revision, signal) {
+      available();
+      return client.cancelSchedule(id, revision, signalFor(signal));
+    },
+    copyDraft(id, revision, signal) {
+      available();
+      return client.copyDraft(id, revision, signalFor(signal));
+    },
+    deleteDraft(id, revision, signal) {
+      available();
+      return client.deleteDraft(id, revision, signalFor(signal));
+    },
+    async changeOrganisation(nextOrganisationId) {
+      available();
+      if (nextOrganisationId === organisationId) return;
+      const retired = client;
+      const retiredPreview = previewDraftId;
+      previewDraftId = undefined;
+      context.abort('email-context-changed');
+      context = new AbortController();
+      organisationId = nextOrganisationId;
+      client = clientFactory(nextOrganisationId);
+      await retire(retired, retiredPreview);
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      const retired = client;
+      const retiredPreview = previewDraftId;
+      previewDraftId = undefined;
+      context.abort('email-controller-closed');
+      await retire(retired, retiredPreview);
+    },
+  };
+}

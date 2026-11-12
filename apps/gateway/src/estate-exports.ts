@@ -1,4 +1,5 @@
 import { estateCampaignContentSchema } from '../../../packages/estate-agents/src/contracts.js';
+import { inertDocxBytesValid, inertPdfBytesValid } from './brochure-contract.js';
 
 type Segment = 'brand' | 'campaign';
 interface ExportFile { filename: string; kind: string; contentType: string }
@@ -43,7 +44,6 @@ export function exportManifestComplete(files: readonly ExportFile[], segment: Se
     && required.every(filename => names.has(filename));
 }
 
-const decoder = new TextDecoder();
 const strictDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
 function jsonEqual(left:unknown,right:unknown):boolean{
@@ -76,28 +76,14 @@ export function brandExportsMatchSpecification(files:readonly DecodedExportFile[
   catch{return false;}
 }
 
-function validDocx(bytes: Uint8Array, view: DataView): boolean {
-  // The renderer writes a ZIP without archive comments. Inspect the central
-  // directory for the two required OOXML parts without inflating the archive.
-  const end = bytes.length - 22;
-  if (end < 4 || view.getUint32(0, true) !== 0x04034b50 || view.getUint32(end, true) !== 0x06054b50) return false;
-  const directorySize = view.getUint32(end + 12, true);
-  const directoryOffset = view.getUint32(end + 16, true);
-  if (directoryOffset < 4 || directorySize < 46 || directoryOffset + directorySize !== end
-    || view.getUint32(directoryOffset, true) !== 0x02014b50) return false;
-  const directory = decoder.decode(bytes.subarray(directoryOffset, end));
-  return directory.includes('[Content_Types].xml') && directory.includes('word/document.xml');
-}
-
-export function validGeneratedExport(file: ExportFile, bytes: Uint8Array, segment: Segment): boolean {
+export async function validGeneratedExport(file: ExportFile, bytes: Uint8Array, segment: Segment): Promise<boolean> {
   if (!bytes.length || !validFormat(file, segment)) return false;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   switch (file.contentType) {
     case 'application/pdf':
-      return decoder.decode(bytes.subarray(0, 8)).startsWith('%PDF-')
-        && decoder.decode(bytes.subarray(-64)).trimEnd().endsWith('%%EOF');
+      return inertPdfBytesValid(bytes);
     case docxType:
-      return validDocx(bytes, view);
+      return inertDocxBytesValid(bytes);
     case 'image/png':
       return bytes.length >= 45 && view.getBigUint64(0) === 0x89504e470d0a1a0an
         && view.getUint32(8) === 13 && view.getUint32(12) === 0x49484452

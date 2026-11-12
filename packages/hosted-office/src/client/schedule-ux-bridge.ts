@@ -1,58 +1,96 @@
-import { OFFICE_SCHEDULE_CATALOG_COPY, officeScheduleDictionaries, officeScheduleLabelCatalog, type ScheduleLabelCatalog } from './schedule-ux-model.js';
+import { boundProxy } from './bound-proxy.js';
 
 export type ScheduleUnknownRecord = Record<string, unknown>;
 export type ScheduleComponent = (props: ScheduleUnknownRecord) => unknown;
 
 interface NativeScheduleModule { apply(context: unknown): void }
 
-function bindProxy<T extends object>(target: T, overrides: Partial<Record<PropertyKey, unknown>>): T {
-  return new Proxy(target, {
-    get(object, key) {
-      if (Object.prototype.hasOwnProperty.call(overrides, key)) return overrides[key];
-      const value = Reflect.get(object, key, object);
-      return typeof value === 'function' ? value.bind(object) : value;
-    },
-  });
+export const OFFICE_SCHEDULE_COPY = {
+  panel: 'Scheduled tasks',
+  title: 'Scheduled tasks',
+  'new.action': 'New scheduled task',
+  'empty.action': 'New scheduled task',
+  'host.create': 'Create scheduled task',
+  'host.createMethod': 'More ways to create',
+  'host.chatCreate': 'Create with chat',
+  'host.createPrompt': 'Please create a scheduled task based on the requirements.',
+  'host.manualCreate': 'Set up manually',
+  'host.target': 'Session behaviour',
+  'host.targetNewOnce': 'Create one session and reuse it',
+  'host.targetNewOnceHelp': 'Keep future results together in one session',
+  'host.targetNew': 'Create a new session for every run',
+  'host.targetNewHelp': 'Keep every result in its own session',
+  'host.project': 'Where will the result be?',
+  'rule.title': 'When should it run?',
+  'detail.name': 'Task name',
+  'detail.namePlaceholder': 'E.g. Daily reading digest',
+  'detail.instruction': 'What should happen?',
+  'detail.instructionPlaceholder': 'Describe the work and the result you want.',
+  'detail.more': 'Scheduled task actions',
+  'search.placeholder': 'Search scheduled tasks',
+  'list.emptyActive': 'No active scheduled tasks',
+  'list.emptyPaused': 'No paused scheduled tasks',
+  'list.emptyInactive': 'No ended scheduled tasks',
+} as const;
+
+export const OFFICE_SCHEDULE_CATALOG_COPY = {
+  'trigger.label': 'Scheduled tasks',
+  'list.loading': 'Loading scheduled tasks…',
+  'list.error': 'Could not load scheduled tasks.',
+  'delete.label': 'Delete scheduled task: {title}',
+  'list.open': 'Open scheduled task details: {title}',
+  'trigger.one': '{count} scheduled task',
+  'trigger.other': '{count} scheduled tasks',
+  'list.aria': 'Enabled scheduled tasks',
+  'mark.aria': '{count} scheduled tasks',
+} as const;
+
+export function officeScheduleDictionaries<T extends Record<string, Record<string, string>>>(dicts: T): T {
+  if (dicts.en === undefined) return dicts;
+  return { ...dicts, en: { ...dicts.en, ...OFFICE_SCHEDULE_COPY } };
 }
 
 /**
- * Run native schedule registration through receiver-safe presentation seams.
- * Every unmodified Context method remains bound to its owning service.
+ * Replace only the native main schedule face while keeping the owning plugin's
+ * registration order, locale dictionaries, catalogue and every ambient surface.
+ * Bound proxies preserve service receivers for unmodified Context methods.
  */
 export function applyNativeScheduleBridge(
   context: unknown,
   nativeSchedule: NativeScheduleModule,
-  wrapMain: (component: ScheduleComponent, labels: () => ScheduleLabelCatalog) => ScheduleComponent,
+  wrapMain: (component: ScheduleComponent) => ScheduleComponent,
 ): void {
   const ctx = context as { readonly locale: object; readonly slots: object };
-  let managerLabels = officeScheduleLabelCatalog({});
-  const locale = bindProxy(ctx.locale, {
-    register: (...args: unknown[]) => {
-      const register = Reflect.get(ctx.locale, 'register', ctx.locale) as (...values: unknown[]) => unknown;
-      if (args[0] === 'schedule.manager' && args.length === 2) {
-        args[1] = officeScheduleDictionaries(args[1] as Record<string, Record<string, string>>);
-        managerLabels = officeScheduleLabelCatalog(args[1] as Record<string, Record<string, string>>);
-      } else if (args[0] === 'schedule.catalog' && args.length === 2) {
-        const dictionaries = args[1] as Record<string, Record<string, string>>;
-        args[1] = dictionaries.en === undefined ? dictionaries : {
-          ...dictionaries,
-          en: { ...dictionaries.en, ...OFFICE_SCHEDULE_CATALOG_COPY },
-        };
-      }
-      return Reflect.apply(register, ctx.locale, args);
+  const locale = boundProxy(ctx.locale, {
+    overrides: {
+      register: (...args: unknown[]) => {
+        const register = Reflect.get(ctx.locale, 'register', ctx.locale) as (...values: unknown[]) => unknown;
+        if (args[0] === 'schedule.manager' && args.length === 2) {
+          args[1] = officeScheduleDictionaries(args[1] as Record<string, Record<string, string>>);
+        } else if (args[0] === 'schedule.catalog' && args.length === 2) {
+          const dictionaries = args[1] as Record<string, Record<string, string>>;
+          args[1] = dictionaries.en === undefined ? dictionaries : {
+            ...dictionaries,
+            en: { ...dictionaries.en, ...OFFICE_SCHEDULE_CATALOG_COPY },
+          };
+        }
+        return Reflect.apply(register, ctx.locale, args);
+      },
     },
   });
-  const slots = bindProxy(ctx.slots, {
-    register: (registration: ScheduleUnknownRecord, component: ScheduleComponent) => {
-      const register = Reflect.get(ctx.slots, 'register', ctx.slots) as (
-        value: ScheduleUnknownRecord,
-        face: ScheduleComponent,
-      ) => unknown;
-      const wrapped = registration.name === 'main' && registration.key === 'schedules'
-        ? wrapMain(component, () => managerLabels)
-        : component;
-      return Reflect.apply(register, ctx.slots, [registration, wrapped]);
+  const slots = boundProxy(ctx.slots, {
+    overrides: {
+      register: (registration: ScheduleUnknownRecord, component: ScheduleComponent) => {
+        const register = Reflect.get(ctx.slots, 'register', ctx.slots) as (
+          value: ScheduleUnknownRecord,
+          face: ScheduleComponent,
+        ) => unknown;
+        const wrapped = registration.name === 'main' && registration.key === 'schedules'
+          ? wrapMain(component)
+          : component;
+        return Reflect.apply(register, ctx.slots, [registration, wrapped]);
+      },
     },
   });
-  nativeSchedule.apply(bindProxy(context as object, { locale, slots }));
+  nativeSchedule.apply(boundProxy(context as object, { overrides: { locale, slots } }));
 }

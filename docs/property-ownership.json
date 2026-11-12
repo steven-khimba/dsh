@@ -63,7 +63,7 @@
   "crmAuthority": {
     "kind": "remote-authority-wiring",
     "gatewaySource": "apps/gateway/src/crm-integration.ts",
-    "clientSource": "apps/gateway/public/crm-properties.js",
+    "clientSource": "apps/frontend/src/adapters/property-client.ts",
     "remoteOperationPrefix": "/crm/v1/operations/${name}",
     "humanMutationOperations": [
       "property.catalogue.edit",

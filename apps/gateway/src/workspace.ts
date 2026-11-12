@@ -1,20 +1,20 @@
 import { Container, ContainerProxy } from '@cloudflare/containers';
 import { z } from 'zod';
 import type { Env, WorkspaceRecord } from './types.js';
-import { WorkspaceStore } from './workspace-store.js';
-import { boundedBody, integerLimit, now, randomToken, hash, safeFilename } from './security.js';
+import { WorkspaceStore, type PropertyResultReference, type PropertySessionBinding, type PropertySessionBindingInput } from './workspace-store.js';
+import { boundedBody, integerLimit, now, randomToken, hash, safeFilename, sha256Hex, privateFileResponse } from './security.js';
 import { handleMcp } from './mcp.js';
 import { consumeModelRequest } from './db.js';
-import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, type ModelStreamDiagnostic } from './model.js';
+import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext, type ModelStreamDiagnostic } from './model.js';
 import { nextScheduleWakeAt, todayScheduleItems } from './workspace-schedule.js';
 import { handleEstateRuntimeRequest } from './estate-runtime-bridge.js';
-import { handleCrmRuntimeRequest } from './crm-integration.js';
+import { CurrentPropertyWorkUnavailable, currentPropertyWorkModelContext, handleCrmRuntimeRequest } from './crm-integration.js';
 import { estateDemoMail } from './email-mock.js';
 export { ContainerProxy };
 
-interface Artifact extends Record<string, SqlStorageValue> { id: string; filename: string; key: string; bytes: number; content_type: string; digest: string; status: string; kind: string; created_at: number; }
+interface Artifact extends Record<string, SqlStorageValue> { id: string; filename: string; key: string; bytes: number; content_type: string; digest: string; status: string; kind: string; created_at: number; created_at_ms: number | null; }
 type ArtifactHead = Artifact & { version: number };
-type SavedArtifact = Pick<ArtifactHead, 'id' | 'filename' | 'bytes' | 'digest' | 'version'>;
+type SavedArtifact = Pick<ArtifactHead, 'id' | 'filename' | 'bytes' | 'digest' | 'version'> & { contentType: string };
 export const WORKSPACE_SAVE_INCOMPLETE = 'Workspace save is incomplete. Retry this operation before leaving.';
 export class WorkspaceSaveIncompleteError extends Error {
   constructor(options?: ErrorOptions) {
@@ -43,11 +43,14 @@ export class Workspace extends Container<Env> {
   private proxyDrainWaiters = new Set<() => void>();
   private scheduleWakeQueue: Promise<void> = Promise.resolve();
   private artifactWrites = new Map<string, Promise<SavedArtifact>>();
+  private bindingSessions = new Set<string>();
   constructor(ctx: ConstructorParameters<typeof Container<Env>>[0], env: Env) {
     super(ctx, env);
     this.store = new WorkspaceStore(ctx.storage);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS office_artifacts (id TEXT PRIMARY KEY,filename TEXT NOT NULL,key TEXT NOT NULL,bytes INTEGER NOT NULL,
-      content_type TEXT NOT NULL,digest TEXT NOT NULL,status TEXT NOT NULL,kind TEXT NOT NULL,created_at INTEGER NOT NULL)`);
+      content_type TEXT NOT NULL,digest TEXT NOT NULL,status TEXT NOT NULL,kind TEXT NOT NULL,created_at INTEGER NOT NULL,created_at_ms INTEGER)`);
+    const artifactColumns = new Set(ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(office_artifacts)').toArray().map(row => row.name));
+    if (!artifactColumns.has('created_at_ms')) ctx.storage.sql.exec('ALTER TABLE office_artifacts ADD COLUMN created_at_ms INTEGER');
   }
   private async record(): Promise<WorkspaceRecord> {
     const id = await this.ctx.storage.get<string>('workspaceId');
@@ -76,11 +79,13 @@ export class Workspace extends Container<Env> {
     this.scheduleWakeQueue = reconciliation.catch(() => {});
     return reconciliation;
   }
+  private scheduledWakeAt(): number | undefined {
+    try { return nextScheduleWakeAt(this.store.loadUnit('schedule')); }
+    catch { return undefined; } // Schedule has not opened its durable unit yet.
+  }
   private async reconcileScheduleWakeNow(overdueRetrySeconds: number): Promise<void> {
     this.deleteSchedules('wakeScheduledTask');
-    let scheduledAt: number | undefined;
-    try { scheduledAt = nextScheduleWakeAt(this.store.loadUnit('schedule')); }
-    catch { return; } // Schedule has not opened its durable unit yet.
+    const scheduledAt = this.scheduledWakeAt();
     if (scheduledAt === undefined) return;
     const delaySeconds = scheduledAt <= Date.now()
       ? overdueRetrySeconds
@@ -102,9 +107,7 @@ export class Workspace extends Container<Env> {
       }
       return;
     }
-    let scheduledAt: number | undefined;
-    try { scheduledAt = nextScheduleWakeAt(this.store.loadUnit('schedule')); }
-    catch { return; }
+    const scheduledAt = this.scheduledWakeAt();
     if (scheduledAt === undefined) return;
     if (scheduledAt > Date.now() + 1000) { await this.reconcileScheduleWake(); return; }
     try { await this.launch(); }
@@ -202,6 +205,138 @@ export class Workspace extends Container<Env> {
     await this.ctx.storage.delete('initialising');
   }
   hasSession(sessionId: string): boolean { return this.store.session(sessionId) !== null; }
+  async propertySessionContext(sessionId: string): Promise<PropertySessionBinding | null> {
+    await this.record();
+    return this.store.sessionBinding(sessionId);
+  }
+  async activePropertySessionContext(claimedSessionId: string): Promise<PropertySessionBinding | null> {
+    await this.record();
+    const sessionId = z.string().min(1).max(256).parse(claimedSessionId);
+    return this.ctx.storage.transaction(async tx => {
+      const active = await tx.get<{ sessionId: string }>('run');
+      if (!active) throw new Error('There is no active workspace task');
+      return this.store.activeSessionBinding(active.sessionId, sessionId);
+    });
+  }
+  async listPropertySessions(propertyId: string, instructionId?: string) {
+    await this.record();
+    return this.store.listPropertySessions(propertyId, instructionId);
+  }
+  async bindPropertySession(input: PropertySessionBindingInput): Promise<PropertySessionBinding> {
+    await this.record();
+    const sessionId = z.string().min(1).max(256).parse(input?.sessionId);
+    if (this.bindingSessions.has(sessionId)) throw new Error('This conversation is already being linked');
+    this.bindingSessions.add(sessionId);
+    try {
+      return await this.ctx.storage.transaction(async tx => {
+        const active = await tx.get<{ sessionId: string }>('run');
+        return this.store.bindPropertySession(input, active?.sessionId);
+      });
+    } finally {
+      this.bindingSessions.delete(sessionId);
+    }
+  }
+  async propertyResults(sessionId: string): Promise<Array<Omit<PropertyResultReference, 'artifactId'>>> {
+    await this.record();
+    return this.store.propertyResults(sessionId).filter(reference => this.ctx.storage.sql.exec(
+      `SELECT id FROM office_artifacts WHERE id=? AND filename=? AND content_type=? AND bytes=? AND digest=?
+        AND rowid=? AND status='ready' AND kind='generated'`,
+      reference.artifactId, reference.filename, reference.contentType, reference.bytes, reference.digest, reference.artifactVersion,
+    ).toArray().length === 1).reverse().map(({ artifactId: _artifactId, ...reference }) => reference);
+  }
+  async propertyResult(sessionId: string, referenceId: string): Promise<Response> {
+    await this.record();
+    const reference = this.store.propertyResult(sessionId, referenceId);
+    if (!reference) return new Response('Private result not found', { status: 404 });
+    const artifact = this.ctx.storage.sql.exec<Artifact>(
+      `SELECT * FROM office_artifacts WHERE id=? AND filename=? AND content_type=? AND bytes=? AND digest=?
+        AND rowid=? AND status='ready' AND kind='generated'`,
+      reference.artifactId, reference.filename, reference.contentType, reference.bytes, reference.digest, reference.artifactVersion,
+    ).toArray()[0];
+    if (!artifact) return new Response('Private result not found', { status: 404 });
+    const object = await this.env.FILES.get(artifact.key);
+    if (!object) return new Response('Private result is temporarily unavailable', { status: 503 });
+    const stillExact = this.ctx.storage.sql.exec(
+      `SELECT id FROM office_artifacts WHERE id=? AND filename=? AND content_type=? AND bytes=? AND digest=?
+        AND rowid=? AND status='ready' AND kind='generated'`,
+      reference.artifactId, reference.filename, reference.contentType, reference.bytes, reference.digest, reference.artifactVersion,
+    ).toArray().length === 1;
+    if (!stillExact) {
+      await object.body.cancel();
+      return new Response('Private result version changed', { status: 409 });
+    }
+    const headers = new Headers({
+      'content-type': reference.contentType,
+      'content-length': String(reference.bytes),
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, no-store',
+      'x-office-result-reference': reference.referenceId,
+      'x-office-result-filename': encodeURIComponent(reference.filename),
+      'x-office-result-digest': reference.digest,
+      'x-office-result-version': String(reference.artifactVersion),
+      'x-office-result-attributed': reference.attributed ? '1' : '0',
+      'x-office-result-presentation': reference.presentationVerified ? 'exact' : 'unverified',
+    });
+    if (reference.attributed && reference.propertyId) headers.set('x-office-result-property', reference.propertyId);
+    if (reference.attributed && reference.instructionId) headers.set('x-office-result-instruction', reference.instructionId);
+    return new Response(object.body, { headers });
+  }
+  async propertyResultAtEvent(sessionId: string, eventSeq: number, index: number): Promise<Response> {
+    await this.record();
+    const seq = z.number().int().nonnegative().parse(eventSeq);
+    const fileIndex = z.number().int().nonnegative().max(7).parse(index);
+    const references = this.store.propertyResults(z.string().min(1).max(256).parse(sessionId))
+      .filter(reference => reference.presentationVerified && reference.presentedEventSeq === seq);
+    const reference = references[fileIndex];
+    if (!reference) return new Response('Exact presented result not found', { status: 404 });
+    return this.propertyResult(sessionId, reference.referenceId);
+  }
+  async propertyFiles() {
+    await this.record();
+    return this.ctx.storage.sql.exec<ArtifactHead>(
+      "SELECT *,rowid AS version FROM office_artifacts WHERE status='ready' AND kind='generated' ORDER BY rowid DESC",
+    ).toArray().map(artifact => ({
+      artifactId: artifact.id,
+      filename: artifact.filename,
+      contentType: artifact.content_type,
+      bytes: artifact.bytes,
+      digest: artifact.digest,
+      artifactVersion: artifact.version,
+      createdAt: artifact.created_at_ms ?? artifact.created_at * 1000,
+    }));
+  }
+  async propertyFile(artifactId: string, artifactVersion: number, digest: string, bytes: number): Promise<Response> {
+    await this.record();
+    const id = z.uuid().parse(artifactId);
+    const version = z.number().int().positive().parse(artifactVersion);
+    const expectedDigest = z.string().regex(/^[a-f0-9]{64}$/u).parse(digest);
+    const expectedBytes = z.number().int().positive().parse(bytes);
+    const artifact = this.ctx.storage.sql.exec<Artifact>(
+      `SELECT * FROM office_artifacts WHERE id=? AND rowid=? AND digest=? AND bytes=?
+        AND status='ready' AND kind='generated'`, id, version, expectedDigest, expectedBytes,
+    ).toArray()[0];
+    if (!artifact) return new Response('Private file version not found', { status: 404 });
+    const object = await this.env.FILES.get(artifact.key);
+    if (!object) return new Response('Private file is temporarily unavailable', { status: 503 });
+    const stillExact = this.ctx.storage.sql.exec(
+      `SELECT id FROM office_artifacts WHERE id=? AND rowid=? AND digest=? AND bytes=?
+        AND status='ready' AND kind='generated'`, id, version, expectedDigest, expectedBytes,
+    ).toArray().length === 1;
+    if (!stillExact) {
+      await object.body.cancel();
+      return new Response('Private file version changed', { status: 409 });
+    }
+    return new Response(object.body, { headers: {
+      'content-type': artifact.content_type,
+      'content-length': String(artifact.bytes),
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, no-store',
+      'x-office-private-file-id': artifact.id,
+      'x-office-private-file-filename': encodeURIComponent(artifact.filename),
+      'x-office-private-file-digest': artifact.digest,
+      'x-office-private-file-version': String(version),
+    } });
+  }
   async status() { return { runtime: (await this.getState()).status, run: await this.ctx.storage.get('run') ?? null, artifacts: this.listArtifacts(), conversations: this.store.listSessions(), limits: { maxFileBytes: integerLimit(this.env.MAX_FILE_BYTES, 52428800, 52428800), maxStorageBytes: integerLimit(this.env.MAX_STORAGE_BYTES, 1073741824, 1073741824) } }; }
   async todayWork() {
     await this.record();
@@ -460,39 +595,45 @@ export class Workspace extends Container<Env> {
       "SELECT *,rowid AS version FROM office_artifacts WHERE filename=? AND status='ready' ORDER BY rowid DESC LIMIT 1", filename,
     ).toArray()[0];
   }
+  private async assertArtifactWriteAllowed(checkEpoch: () => Promise<void>): Promise<void> {
+    await this.record();
+    await checkEpoch();
+    if (this.deletionCleanup) throw new Error('Workspace is unavailable');
+  }
   async putArtifact(filename: string, bytes: Uint8Array, contentType: string, kind = 'generated', epoch?: string): Promise<SavedArtifact> {
     const checkEpoch=async()=>{if(epoch!==undefined&&epoch!==await this.ctx.storage.get('epoch'))throw new Error('Stale runtime');};
     await checkEpoch();
     const workspace = await this.record();
     if (filename.length > 512 || filename.split('/').some(p => !p || p === '.' || p === '..')) throw new Error('Invalid file path');
     for (const part of filename.split('/')) safeFilename(part);
-    if (kind !== 'attachment' && filename.startsWith('__attachments__/')) throw new Error('Reserved file name');
+    if ((kind === 'attachment') !== filename.startsWith('__attachments__/')) throw new Error('Reserved file name');
     const max = integerLimit(this.env.MAX_FILE_BYTES, 52428800, 52428800);
     if (bytes.byteLength > max) throw new Error('File exceeds the 50 MB limit');
-    const digest = await hashBytes(bytes);
-    await this.record();
-    await checkEpoch();
-    if (this.deletionCleanup) throw new Error('Workspace is unavailable');
+    const digest = await sha256Hex(bytes);
+    await this.assertArtifactWriteAllowed(checkEpoch);
     if (epoch!==undefined&&this.ctx.storage.sql.exec("SELECT id FROM office_artifacts WHERE filename=? AND digest=? AND status IN ('deleted','purged')", filename, digest).toArray().length) throw new Error('This version of the file was deleted');
-    const writeKey = JSON.stringify([filename, digest]);
+    const writeKey = JSON.stringify([filename, digest, contentType, kind]);
     const pendingWrite = this.artifactWrites.get(writeKey);
     if (pendingWrite) {
       const saved = await pendingWrite;
-      await this.record();
-      await checkEpoch();
-      if (this.deletionCleanup) throw new Error('Workspace is unavailable');
-      if (!this.ctx.storage.sql.exec("SELECT id FROM office_artifacts WHERE id=? AND status='ready'", saved.id).toArray().length) {
+      await this.assertArtifactWriteAllowed(checkEpoch);
+      if (!this.ctx.storage.sql.exec(
+        "SELECT id FROM office_artifacts WHERE id=? AND content_type=? AND kind=? AND status='ready'",
+        saved.id, contentType, kind,
+      ).toArray().length) {
         throw new Error('File was deleted while saving');
       }
       return saved;
     }
     const prior = this.ctx.storage.sql.exec<Artifact>(
-      "SELECT * FROM office_artifacts WHERE filename=? AND digest=? AND status='ready' ORDER BY rowid DESC LIMIT 1", filename, digest,
+      "SELECT * FROM office_artifacts WHERE filename=? AND digest=? AND content_type=? AND kind=? AND status='ready' ORDER BY rowid DESC LIMIT 1",
+      filename, digest, contentType, kind,
     ).toArray()[0];
     if (prior) {
       const current = this.currentArtifact(filename);
-      const version = current?.id === prior.id ? current.version : this.publishArtifact(prior.id);
-      return { id: prior.id, filename, bytes: prior.bytes, digest, version };
+      if (current?.id === prior.id) {
+        return { id: prior.id, filename, bytes: prior.bytes, digest, version: current.version, contentType: prior.content_type };
+      }
     }
     const writing = this.writeArtifact(workspace.id, filename, bytes, contentType, kind, digest, checkEpoch);
     this.artifactWrites.set(writeKey, writing);
@@ -514,7 +655,8 @@ export class Workspace extends Container<Env> {
     digest: string, checkEpoch: () => Promise<void>,
   ): Promise<SavedArtifact> {
     const pending = this.ctx.storage.sql.exec<Artifact>(
-      "SELECT * FROM office_artifacts WHERE filename=? AND digest=? AND status='pending' ORDER BY rowid DESC LIMIT 1", filename, digest,
+      "SELECT * FROM office_artifacts WHERE filename=? AND digest=? AND content_type=? AND kind=? AND status='pending' ORDER BY rowid DESC LIMIT 1",
+      filename, digest, contentType, kind,
     ).toArray()[0];
     const id = pending?.id ?? crypto.randomUUID();
     const key = pending?.key ?? `${workspaceId}/artifacts/${id}`;
@@ -525,7 +667,9 @@ export class Workspace extends Container<Env> {
       this.ctx.storage.transactionSync(() => {
         const used = this.ctx.storage.sql.exec<{ total: number }>("SELECT COALESCE(SUM(bytes),0) AS total FROM office_artifacts WHERE status IN ('ready','pending')").toArray()[0]!.total;
         if (used + bytes.byteLength > integerLimit(this.env.MAX_STORAGE_BYTES, 1073741824, 1073741824)) throw new Error('Workspace storage limit reached');
-        this.ctx.storage.sql.exec('INSERT INTO office_artifacts VALUES(?,?,?,?,?,?,?,?,?)', id, filename, key, bytes.byteLength, contentType, digest, 'pending', kind, now());
+        this.ctx.storage.sql.exec(`INSERT INTO office_artifacts
+          (id,filename,key,bytes,content_type,digest,status,kind,created_at,created_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+        id, filename, key, bytes.byteLength, contentType, digest, 'pending', kind, now(), Date.now());
       });
     }
     try {
@@ -537,7 +681,7 @@ export class Workspace extends Container<Env> {
       const row = this.ctx.storage.sql.exec<Artifact>('SELECT * FROM office_artifacts WHERE id=?', id).toArray()[0];
       if (row?.status !== 'pending') throw new Error('File was deleted while saving');
       const version = this.publishArtifact(id);
-      return { id, filename, bytes: row.bytes, digest, version };
+      return { id, filename, bytes: row.bytes, digest, version, contentType: row.content_type };
     } catch (error) {
       this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='removed' WHERE id=? AND status='pending'", id);
       await this.env.FILES.delete(key);
@@ -569,8 +713,7 @@ export class Workspace extends Container<Env> {
     if (!row) return new Response('File not found', { status: 404 });
     const object = await this.env.FILES.get(row.key);
     if (!object) return new Response('File could not be restored', { status: 503 });
-    return new Response(object.body, { headers: { 'content-type': row.content_type, 'content-length': String(row.bytes),
-      'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(row.filename)}`, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' } });
+    return privateFileResponse(object.body, row, 'attachment');
   }
   async deleteArtifact(id: string) {
     await this.record();
@@ -673,7 +816,17 @@ export class Workspace extends Container<Env> {
     if (path === '/run/start' || path.startsWith('/mcp/') || path.startsWith('/estate-agents/') || path.startsWith('/crm/v1/') || path.endsWith('/messages')) this.renewActivityTimeout();
     if (path.startsWith('/mcp/')) return handleMcp(request, this.env, workspace, z.enum(['google', 'microsoft']).parse(path.slice(5)), epoch, () => this.runtimeAuthorised(epoch));
     if (path.startsWith('/estate-agents/')) return handleEstateRuntimeRequest(request,this.env,workspace);
-    if (path.startsWith('/crm/v1/')) return handleCrmRuntimeRequest(request, this.env, workspace);
+    if (path.startsWith('/crm/v1/')) {
+      if (request.method === 'GET') return handleCrmRuntimeRequest(request, this.env, workspace);
+      const claimedSessionId = request.headers.get('x-office-session-id');
+      if (!claimedSessionId) return Response.json({ error: 'CRM tools require the active private conversation.' }, { status: 403 });
+      try {
+        const binding = await this.activePropertySessionContext(claimedSessionId);
+        return await handleCrmRuntimeRequest(request, this.env, workspace, { sessionId: claimedSessionId, binding });
+      } catch {
+        return Response.json({ error: 'CRM tools require the active private conversation.' }, { status: 403 });
+      }
+    }
     if (path === '/models') return Response.json({ data: [{ id: this.env.DEEPSEEK_MODEL, object: 'model' }] });
     if (path === '/anthropic/v1/messages' || path === '/anthropic/messages') return this.modelRequest(request, workspace, epoch);
     if (path === '/files' && request.method === 'GET') return Response.json(this.listArtifacts());
@@ -687,10 +840,19 @@ export class Workspace extends Container<Env> {
     if(epoch!==await this.ctx.storage.get('epoch'))return new Response('Stale runtime',{status:403});
     if (path === '/run/start') {
       const { sessionId } = z.object({ sessionId: z.string() }).parse(body);
+      if (this.bindingSessions.has(sessionId)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
       const result = await this.ctx.storage.transaction(async tx => {
         if (epoch !== await tx.get('epoch') || this.stopping) return { status: 403, error: 'Runtime is no longer active' };
+        if (this.bindingSessions.has(sessionId)) return { status: 409, error: 'This conversation is being linked to a property.' };
         const current = await tx.get<{ sessionId: string; startedAt: number }>('run');
-        if (current && current.sessionId !== sessionId) return { status: 409, error: 'Another task is running. Stop it or wait for it to finish.' };
+        if (current && current.sessionId !== sessionId) {
+          try { this.store.activeSessionBinding(current.sessionId, sessionId); }
+          catch { return { status: 409, error: 'Another task is running. Stop it or wait for it to finish.' }; }
+        }
+        if (!current) {
+          try { this.store.activeSessionBinding(sessionId, sessionId); }
+          catch { return { status: 409, error: 'A delegated task requires its parent conversation to be active.' }; }
+        }
         if (current && now() - current.startedAt > integerLimit(this.env.MAX_RUN_SECONDS, 900, 86400)) return { status: 429, error: 'Task time limit reached' };
         if (!current) await tx.put('run', { sessionId, startedAt: now() });
         return null;
@@ -707,16 +869,55 @@ export class Workspace extends Container<Env> {
       });
       return Response.json({ ok: true });
     }
+    if (path === '/result-refs/checkpoint' && request.method === 'POST') {
+      const input = z.object({
+        sessionId: z.string().min(1).max(256), eventSeq: z.number().int().nonnegative(),
+      }).strict().parse(body);
+      return Response.json({ results: this.store.checkpointPropertyResults(input.sessionId, input.eventSeq) });
+    }
+    if (path === '/result-refs/present' && request.method === 'POST') {
+      const input = z.object({
+        sessionId: z.string().min(1).max(256),
+        event: z.unknown(),
+        artifacts: z.array(z.unknown()).min(1).max(8),
+      }).strict().parse(body);
+      if (this.bindingSessions.has(input.sessionId)) {
+        return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
+      }
+      const result = await this.ctx.storage.transaction(async tx => {
+        const [active, currentEpoch] = await Promise.all([
+          tx.get<{ sessionId: string }>('run'), tx.get<string>('epoch'),
+        ]);
+        if (!active || currentEpoch !== epoch || this.stopping) throw new Error('There is no active workspace task.');
+        return this.store.presentPropertyResults(active.sessionId, input.sessionId, input.event, input.artifacts);
+      }).catch((error: unknown) => error);
+      if (result instanceof Error) {
+        return Response.json({ error: result.message || 'Exact result presentation failed.' }, { status: 409 });
+      }
+      return Response.json({ results: result });
+    }
     if (path === '/sessions' && request.method === 'GET') return Response.json(this.store.listSessions());
     if (path === '/sessions' && request.method === 'POST') return Response.json(this.store.createSession(body));
-    if (path === '/prompt-receipts/claim' && request.method === 'POST') return Response.json(this.store.claimPrompt(body));
+    if (path === '/prompt-receipts/claim' && request.method === 'POST') {
+      const sessionId = z.object({ sessionId: z.string() }).parse(body).sessionId;
+      if (this.bindingSessions.has(sessionId)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
+      return Response.json(this.store.claimPrompt(body));
+    }
     if (path === '/prompt-receipts/complete' && request.method === 'POST') return Response.json(this.store.completePrompt(body));
     if (path === '/prompt-receipts/release' && request.method === 'POST') return Response.json(this.store.releasePrompt(body));
     const match = /^\/sessions\/([^/]+)(?:\/(events|append))?$/.exec(path);
     if (match) {
       const id = decodeURIComponent(match[1]!);
       if (request.method === 'GET') return Response.json(match[2] === 'events' ? this.store.readEvents(id, Number(url.searchParams.get('offset') ?? 0), Number(url.searchParams.get('limit') ?? 1000)) : this.store.session(id));
-      if (request.method === 'POST' && match[2] === 'append') return Response.json(this.store.append(id, body));
+      if (request.method === 'POST' && match[2] === 'append') {
+        if (this.bindingSessions.has(id)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
+        return Response.json(this.store.append(id, body));
+      }
+    }
+    const propertyBinding = /^\/sessions\/([^/]+)\/property-binding$/.exec(path);
+    if (propertyBinding) {
+      if (request.method !== 'GET') return new Response('Property bindings are created by the authenticated Office gateway.', { status: 403 });
+      return Response.json(this.store.sessionBinding(decodeURIComponent(propertyBinding[1]!)));
     }
     if (path === '/units/open' && request.method === 'POST') {
       const result = this.store.openUnit(body);
@@ -740,7 +941,22 @@ export class Workspace extends Container<Env> {
   private async modelRequest(request: Request, workspace: WorkspaceRecord, epoch: string): Promise<Response> {
     const connection = modelConnection(this.env);
     if (request.method !== 'POST' || !connection) return new Response('Model is not configured', { status: 503 });
-    const body = modelRequestBody(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4 * 1024 * 1024))), this.env, connection);
+    const claimedSessionId = request.headers.get('x-deepseek-harness-session-id');
+    if (!claimedSessionId) return new Response('Model requests require the active private conversation', { status: 403 });
+    let binding: PropertySessionBinding | null;
+    try { binding = await this.activePropertySessionContext(claimedSessionId); }
+    catch { return new Response('Model requests require the active private conversation', { status: 403 }); }
+    if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
+    let currentPropertyWork;
+    if (binding) {
+      try { currentPropertyWork = await currentPropertyWorkModelContext(this.env, workspace, binding, request.signal); }
+      catch (error) {
+        const status = error instanceof CurrentPropertyWorkUnavailable ? error.status : 503;
+        return new Response('The current CRM property context is unavailable', { status });
+      }
+    }
+    const parsed = modelRequestBody(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4 * 1024 * 1024))), this.env, connection);
+    const body = currentPropertyWork ? withPropertyWorkContext(parsed, currentPropertyWork) : parsed;
     if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
     if (!await consumeModelRequest(this.env, workspace.organisation_id)) return new Response('Daily model request limit reached', { status: 429 });
     if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
@@ -810,7 +1026,4 @@ export class Workspace extends Container<Env> {
       catch { return Response.json({ error: 'Workspace operation failed. Reconnect or retry the task.' }, { status: 503 }); }
     },
   }; }
-}
-async function hashBytes(bytes: Uint8Array): Promise<string> {
-  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))).map(b => b.toString(16).padStart(2, '0')).join('');
 }

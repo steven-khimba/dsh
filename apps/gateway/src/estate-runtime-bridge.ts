@@ -5,7 +5,12 @@ import { estateAgentRequestForPrincipal, estateCampaignInputBudget, estateProper
 import type { Env, Principal, WorkspaceRecord } from './types.js';
 
 const identifier=z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/);
-const listQuery=z.object({q:z.string().trim().max(200).optional(),type:estatePropertyListType.optional(),category:estatePropertyCategory.optional(),status:z.enum(['draft','facts_confirmed','campaign_ready','approved','archived']).optional()}).strict();
+const listQuery=z.object({
+  q:z.string().trim().max(200).optional(),type:estatePropertyListType.optional(),category:estatePropertyCategory.optional(),
+  status:z.enum(['draft','facts_confirmed','campaign_ready','approved','archived']).optional(),
+  after:z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u).optional(),
+  limit:z.coerce.number().int().min(1).max(200).optional(),
+}).strict();
 
 interface EstateDto {
   [key:string]:unknown;
@@ -122,10 +127,10 @@ async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspac
   }
   if(path==='/estate-agents/properties'&&request.method==='GET'){
     const enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
-    const query=listQuery.parse(Object.fromEntries([...url.searchParams].filter(([key])=>['q','type','category','status'].includes(key))));
-    const params=new URLSearchParams();for(const[key,value]of Object.entries(query))if(value)params.set(key,value);
+    const query=listQuery.parse(Object.fromEntries([...url.searchParams].filter(([key])=>['q','type','category','status','after','limit'].includes(key))));
+    const params=new URLSearchParams();for(const[key,value]of Object.entries(query))if(value)params.set(key,String(value));
     const result=await routed(env,workspace,`/properties${params.size?`?${params}`:''}`);if(!result.response.ok)return errorResult(env,result.response,result.body);
-    return jsonResponse({properties:(result.body.properties??[]).map(item=>publicProperty(item)),actionUrl:deepLink});
+    return jsonResponse({properties:(result.body.properties??[]).map(item=>publicProperty(item)),next:result.body.next??null,actionUrl:deepLink});
   }
   const propertyMatch=/^\/estate-agents\/properties\/([^/]+)(?:\/(readiness|campaigns))?$/.exec(path);
   if(propertyMatch&&request.method==='GET'&&propertyMatch[2]!=='campaigns'){

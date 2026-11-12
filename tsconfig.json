@@ -1,9 +1,32 @@
 {
   "compilerOptions": {
-    "target": "ES2023", "module": "ESNext", "moduleResolution": "Bundler",
-    "lib": ["ES2023"], "types": ["@cloudflare/workers-types", "node"],
-    "strict": true, "noUncheckedIndexedAccess": true, "skipLibCheck": true,
-    "esModuleInterop": true, "resolveJsonModule": true, "noEmit": true
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": [
+      "ES2023"
+    ],
+    "types": [
+      "@cloudflare/workers-types",
+      "node"
+    ],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "noEmit": true
   },
-  "include": ["apps/gateway/src/**/*.ts", "apps/gateway/public/private-drafts.d.ts", "runtime/**/*.d.mts", "tests/**/*.ts", "vitest.config.ts"]
+  "include": [
+    "apps/gateway/src/**/*.ts",
+    "runtime/**/*.d.mts",
+    "tests/**/*.ts",
+    "vitest*.config.ts",
+    "playwright.frontend.config.ts",
+    "scripts/**/*.d.mts"
+  ],
+  "exclude": [
+    "tests/frontend-browser/**",
+    "tests/frontend-*.test.ts"
+  ]
 }

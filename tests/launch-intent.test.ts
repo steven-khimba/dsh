@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
 import { accountRequest, environment } from './helpers.js';
 
@@ -12,6 +12,27 @@ async function enter(env: Awaited<ReturnType<typeof environment>>['env'], input:
 }
 
 describe('office launch destinations', () => {
+  it('returns the actual user theme and CRM access fields in workspace context', async () => {
+    const { env, db } = await environment();
+    env.CRM = { fetch: vi.fn() } as any;
+    db.raw.exec(`CREATE TABLE crm_agencies (
+      agency_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, release_scope TEXT NOT NULL,
+      release_approved_at TEXT, release_approved_by TEXT
+    ); CREATE TABLE crm_full_release_approvals (
+      agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL
+    )`);
+    db.raw.prepare("INSERT INTO crm_agencies VALUES('org-a',1,'catalogue_demo',NULL,NULL)").run();
+    db.raw.prepare("INSERT INTO user_preferences VALUES('alice','microsoft','dark',?)").run(Date.now());
+    const { origin, cookie } = await enter(env, { intent: 'new' });
+
+    const response = await app.fetch(new Request(`${origin}/office-context`, { headers: { cookie } }), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      theme: { preference: 'microsoft', effective: 'microsoft', appearance: 'dark' },
+      crmScope: 'catalogue_demo', crmPeopleEnabled: false,
+    });
+  });
+
   it('reports configured web capabilities without disclosing provider credentials', async () => {
     const { env } = await environment();
     const { origin, cookie } = await enter(env, { intent: 'new' });
@@ -73,6 +94,88 @@ describe('office launch destinations', () => {
     const { origin, cookie } = await enter(env, { intent: 'properties' });
     const response = await app.fetch(new Request(`${origin}/office-launch-intent`, { method: 'POST', headers: { cookie, origin } }), env);
     expect(await response.json()).toMatchObject({ intent: { intent: 'properties' }, receipt: expect.any(String) });
+  });
+  it('verifies and binds an instruction-scoped property launch', async () => {
+    const { env, stub } = await environment();
+    const crmFetch = vi.fn(async () => Response.json({ result: {
+      property: { id: 'property-1', revision: 11 }, selectedInstruction: { id: 'instruction-1', revision: 4 },
+      instructions: [], counts: {},
+    } }));
+    env.CRM = { fetch: crmFetch } as any;
+    const launch = await enter(env, {
+      intent: 'property', propertyId: 'property-1', instructionId: 'instruction-1', prompt: 'Prepare the viewing follow-up',
+    });
+    const pending = await (await app.fetch(new Request(`${launch.origin}/office-launch-intent`, {
+      method: 'POST', headers: { cookie: launch.cookie, origin: launch.origin },
+    }), env)).json() as { intent: Record<string, unknown>; receipt: string };
+    expect(pending.intent).toEqual({
+      intent: 'property', propertyId: 'property-1', propertyRevision: 11,
+      instructionId: 'instruction-1', instructionRevision: 4, prompt: 'Prepare the viewing follow-up',
+    });
+
+    const bound = await app.fetch(new Request(`${launch.origin}/sessions/new-private-session/property-binding`, {
+      method: 'POST', headers: { cookie: launch.cookie, origin: launch.origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ propertyId: 'property-1', instructionId: 'instruction-1', receipt: pending.receipt, bindingMode: 'launch' }),
+    }), env);
+
+    expect(bound.status).toBe(200);
+    expect(stub.bindPropertySession).toHaveBeenCalledWith({
+      sessionId: 'new-private-session', propertyId: 'property-1', propertyRevision: 11,
+      instructionId: 'instruction-1', instructionRevision: 4, receipt: pending.receipt, bindingMode: 'launch',
+    });
+    expect(crmFetch).toHaveBeenCalledTimes(2);
+  });
+  it('rejects launch revision drift before binding but replays an exact stored binding without refreshing CRM', async () => {
+    const { env, stub } = await environment();
+    const crmFetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ result: {
+        property: { id: 'property-1', revision: 11 }, selectedInstruction: { id: 'instruction-1', revision: 4 },
+        instructions: [], counts: {},
+      } }))
+      .mockResolvedValueOnce(Response.json({ result: {
+        property: { id: 'property-1', revision: 12 }, selectedInstruction: { id: 'instruction-1', revision: 5 },
+        instructions: [], counts: {},
+      } }));
+    env.CRM = { fetch: crmFetch } as any;
+    const launch = await enter(env, { intent: 'property', propertyId: 'property-1', instructionId: 'instruction-1' });
+    const pending = await (await app.fetch(new Request(`${launch.origin}/office-launch-intent`, {
+      method: 'POST', headers: { cookie: launch.cookie, origin: launch.origin },
+    }), env)).json() as { receipt: string };
+    const request = () => app.fetch(new Request(`${launch.origin}/sessions/fresh-private-session/property-binding`, {
+      method: 'POST', headers: { cookie: launch.cookie, origin: launch.origin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        propertyId: 'property-1', instructionId: 'instruction-1', receipt: pending.receipt, bindingMode: 'launch',
+      }),
+    }), env);
+
+    expect((await request()).status).toBe(409);
+    expect(stub.bindPropertySession).not.toHaveBeenCalled();
+    expect(crmFetch).toHaveBeenCalledTimes(2);
+
+    stub.propertySessionContext.mockResolvedValueOnce({
+      sessionId: 'fresh-private-session', propertyId: 'property-1', instructionId: 'instruction-1',
+      propertyRevision: 11, instructionRevision: 4, boundAt: 1, boundEventSeq: 0, bindingMode: 'launch',
+    } as any);
+    expect((await request()).status).toBe(200);
+    expect(crmFetch).toHaveBeenCalledTimes(2);
+  });
+  it('refuses unconfirmed manual links and contexts outside the launch receipt', async () => {
+    const { env, stub } = await environment();
+    env.CRM = { fetch: vi.fn(async () => Response.json({ result: {
+      property: { id: 'property-1', revision: 1 }, selectedInstruction: null, instructions: [], counts: {},
+    } })) } as any;
+    const launch = await enter(env, { intent: 'property', propertyId: 'property-1' });
+    const pending = await (await app.fetch(new Request(`${launch.origin}/office-launch-intent`, {
+      method: 'POST', headers: { cookie: launch.cookie, origin: launch.origin },
+    }), env)).json() as { receipt: string };
+    const post = (body: unknown) => app.fetch(new Request(`${launch.origin}/sessions/existing/property-binding`, {
+      method: 'POST', headers: { cookie: launch.cookie, origin: launch.origin, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }), env);
+
+    expect((await post({ propertyId: 'property-1', bindingMode: 'manual' })).status).toBe(409);
+    expect((await post({ propertyId: 'property-2', receipt: pending.receipt, bindingMode: 'launch' })).status).toBe(409);
+    expect(stub.bindPropertySession).not.toHaveBeenCalled();
   });
   it('carries an Email workbench launch through the workspace ticket', async () => {
     const { env } = await environment();

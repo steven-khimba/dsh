@@ -47,14 +47,17 @@ export function estateBrochureTools(request = estateRequest): ToolDefinition[] {
   return [
     defineTool({
       name: 'estate_brochure_context',
-      description: 'Read the authorised organisation’s Marketing Studio readiness, approved brand state and property list. Start new brochures from their property page in Properties.',
-      parameters: {},
+      description: 'Read the authorised organisation’s Marketing Studio readiness, approved brand state and one page of properties. Pass the returned properties.next as after to read another page. Start new brochures from their property page in Properties.',
+      parameters: {
+        after: { type: 'string', description: 'Continuation cursor from properties.next in a previous context result. Omit for the first page.' },
+      },
       output,
-      async execute(_args, exec) {
+      async execute(args, exec) {
+        if (args.after !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(args.after)) throw new Error('Property cursor is invalid. Read the first page again.');
         const status = await request('/estate-agents/status', { signal: exec.signal });
         const enabled = typeof status === 'object' && status !== null && !Array.isArray(status) && status.enabled === true;
         if (!enabled) return { status, properties: { properties: [] } };
-        const properties = await request('/estate-agents/properties', { signal: exec.signal });
+        const properties = await request(`/estate-agents/properties${args.after ? `?after=${encodeURIComponent(args.after)}` : ''}`, { signal: exec.signal });
         return { status, properties };
       },
     }),

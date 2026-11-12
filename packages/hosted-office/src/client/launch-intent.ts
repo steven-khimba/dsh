@@ -1,7 +1,32 @@
+export interface PropertyLaunchContext {
+  propertyId: string;
+  instructionId?: string;
+  propertyRevision: number;
+  instructionRevision?: number;
+}
+
+export const NATIVE_PROPERTY_BOOTSTRAP_EVENT_COUNT = 3;
+
+export function hasNativePropertyBootstrapBoundary(value: { boundEventSeq?: unknown } | null): boolean {
+  return value?.boundEventSeq === NATIVE_PROPERTY_BOOTSTRAP_EVENT_COUNT;
+}
+
+/** Force native creation instead of reusing an existing blank Workspace member. */
+export function freshPropertySessionRequest(
+  workspaceId: string,
+  createId: () => string = () => crypto.randomUUID(),
+): { workspaceId: string; sessionId: string } {
+  return { workspaceId, sessionId: createId() };
+}
+
 interface LaunchIntent {
   sessionId?: string;
-  intent?: 'new' | 'schedule' | 'properties' | 'email';
+  intent?: 'new' | 'schedule' | 'properties' | 'email' | 'property';
   prompt?: string;
+  propertyId?: string;
+  instructionId?: string;
+  propertyRevision?: number;
+  instructionRevision?: number;
 }
 
 interface LaunchEnvelope {
@@ -12,11 +37,17 @@ interface LaunchEnvelope {
 interface AppliedLaunchReceipt {
   receipt: string;
   appliedAt: number;
+  /** A fresh native Session reserved before the property binding request. */
+  sessionId?: string;
+  /** Missing means an entry written by the v1 store and is treated as applied. */
+  applied?: boolean;
 }
 
 export interface LaunchReceiptStore {
   has(receipt: string): boolean;
   mark(receipt: string): void;
+  pendingSession(receipt: string): string | undefined;
+  rememberSession(receipt: string, sessionId: string): void;
   remove(receipt: string): void;
 }
 
@@ -29,10 +60,15 @@ function validReceipt(value: unknown): value is string {
   return typeof value === 'string' && value.length >= 8 && value.length <= 256;
 }
 
+function validSessionId(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 1 && value.length <= 256;
+}
+
 /**
- * Remember only opaque launch receipts, never prompts or session identifiers.
- * The bounded record lets another tab or a later reload retry acknowledgement
- * without applying an already-prepared draft again.
+ * Remember opaque launch receipts and, while a property launch is pending, the
+ * fresh native Session reserved for that receipt. Prompts and property identity
+ * are never written to browser storage. The bounded record lets another tab or
+ * a later reload retry without creating a second conversation or draft.
  */
 type ReceiptStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
@@ -47,10 +83,18 @@ export function createLaunchReceiptStore(storage?: ReceiptStorage | readonly Rec
       if (typeof item !== 'object' || item === null) return false;
       const candidate = item as Partial<AppliedLaunchReceipt>;
       return validReceipt(candidate.receipt) && typeof candidate.appliedAt === 'number'
+        && (candidate.sessionId === undefined || validSessionId(candidate.sessionId))
+        && (candidate.applied === undefined || typeof candidate.applied === 'boolean')
         && candidate.appliedAt >= cutoff && candidate.appliedAt <= clock() + 60_000;
     }).sort((a, b) => a.appliedAt - b.appliedAt);
     const newest = new Map<string, AppliedLaunchReceipt>();
-    for (const item of valid) newest.set(item.receipt, item);
+    for (const item of valid) {
+      const previous = newest.get(item.receipt);
+      if (!previous || item.appliedAt > previous.appliedAt
+        || item.appliedAt === previous.appliedAt && item.applied !== false && previous.applied === false) {
+        newest.set(item.receipt, item);
+      }
+    }
     return [...newest.values()].slice(-MAX_RECEIPTS);
   };
 
@@ -79,11 +123,24 @@ export function createLaunchReceiptStore(storage?: ReceiptStorage | readonly Rec
 
   return {
     has(receipt) {
-      return validReceipt(receipt) && read().some(item => item.receipt === receipt);
+      return validReceipt(receipt) && read().some(item => item.receipt === receipt && item.applied !== false);
     },
     mark(receipt) {
       if (!validReceipt(receipt)) return;
-      write([...read().filter(item => item.receipt !== receipt), { receipt, appliedAt: clock() }]);
+      const previous = read().find(item => item.receipt === receipt);
+      write([...read().filter(item => item.receipt !== receipt), {
+        receipt, appliedAt: clock(), applied: true, ...(previous?.sessionId ? { sessionId: previous.sessionId } : {}),
+      }]);
+    },
+    pendingSession(receipt) {
+      if (!validReceipt(receipt)) return undefined;
+      return read().find(item => item.receipt === receipt && item.applied === false)?.sessionId;
+    },
+    rememberSession(receipt, sessionId) {
+      if (!validReceipt(receipt) || !validSessionId(sessionId)) return;
+      write([...read().filter(item => item.receipt !== receipt), {
+        receipt, sessionId, appliedAt: clock(), applied: false,
+      }]);
     },
     remove(receipt) {
       if (!validReceipt(receipt)) return;
@@ -119,9 +176,13 @@ export interface SnapshotStore<T> {
 interface LaunchSession {
   updatedAt: number;
   retainedBy?: Record<string, number | undefined>;
+  displayTitle?: string;
+  running?: boolean;
+  blank?: boolean;
+  origin?: 'subagent';
 }
 
-interface LaunchWorkspace {
+export interface LaunchWorkspace {
   workspaceId: string;
   sessionIds: readonly string[];
   createdAt: string;
@@ -133,13 +194,20 @@ export interface LaunchContext {
     list: SnapshotStore<{ phase: string; byId: Record<string, LaunchSession | undefined> }>;
     refresh(): Promise<void>;
     binding(id: string): unknown;
+    create(options: { workspaceId: string; sessionId?: string }): Promise<string>;
   };
   workspaces: {
     list: SnapshotStore<{ phase: string; items: readonly LaunchWorkspace[] }>;
+    create(input: { path: string }): Promise<LaunchWorkspace>;
+    initializeDefault(signal?: AbortSignal): Promise<LaunchWorkspace | undefined>;
   };
   uiWorkspace: {
     openSession(id: string): void;
     openWorkspace(id: string, beforeOpen: (sessionId: string) => void): Promise<void>;
+  };
+  sidebarRight: {
+    mounted: SnapshotStore<string | undefined>;
+    openTab(kind: string): void;
   };
   conversation: {
     input: {
@@ -178,14 +246,14 @@ async function waitFor<T>(store: SnapshotStore<T>, ready: (value: T) => boolean,
   signal.throwIfAborted();
 }
 
-function selectWorkspace(workspaces: readonly LaunchWorkspace[], sessions: Record<string, LaunchSession | undefined>): LaunchWorkspace | undefined {
+export function selectWorkspace(workspaces: readonly LaunchWorkspace[], sessions: Record<string, LaunchSession | undefined>): LaunchWorkspace | undefined {
   let recent: LaunchWorkspace | undefined;
   let latest = -Infinity;
   for (const workspace of workspaces) {
     let lastSession = -Infinity;
     for (const id of workspace.sessionIds) {
       const session = sessions[id];
-      if (session?.retainedBy?.mainView) return workspace;
+      if (session?.retainedBy?.['mainView']) return workspace;
       if (session) lastSession = Math.max(lastSession, session.updatedAt);
     }
     const updated = lastSession === -Infinity ? Date.parse(workspace.createdAt) : lastSession;
@@ -197,6 +265,30 @@ function selectWorkspace(workspaces: readonly LaunchWorkspace[], sessions: Recor
   return recent;
 }
 
+/**
+ * Resolve a native private Workspace only after its remote-backed stores have
+ * hydrated. A genuinely empty account gets the native controller's default;
+ * a loading or disconnected snapshot is never mistaken for an empty account.
+ */
+export async function resolvePrivateWorkspace(ctx: {
+  sessions: Pick<LaunchContext['sessions'], 'list'>;
+  workspaces: Pick<LaunchContext['workspaces'], 'list' | 'create' | 'initializeDefault'>;
+}, signal: AbortSignal): Promise<LaunchWorkspace> {
+  await waitFor(ctx.sessions.list, state => state.phase === 'ready', signal);
+  await waitFor(ctx.workspaces.list, state => state.phase === 'ready', signal);
+  signal.throwIfAborted();
+  let workspace = selectWorkspace(ctx.workspaces.list.getSnapshot().items, ctx.sessions.list.getSnapshot().byId);
+  if (workspace) return workspace;
+
+  const initialized = await ctx.workspaces.initializeDefault(signal);
+  signal.throwIfAborted();
+  workspace = selectWorkspace(ctx.workspaces.list.getSnapshot().items, ctx.sessions.list.getSnapshot().byId) ?? initialized;
+  if (!workspace) workspace = await ctx.workspaces.create({ path: '/workspace' });
+  signal.throwIfAborted();
+  if (!workspace) throw new Error('No private workspace is available for this property chat.');
+  return workspace;
+}
+
 async function prepareLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signal: AbortSignal): Promise<void> {
   if (intent.intent === 'schedule' || intent.intent === 'properties' || intent.intent === 'email') return;
   await waitFor(ctx.sessions.list, state => state.phase === 'ready', signal);
@@ -206,11 +298,75 @@ async function prepareLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, sig
     if (!ctx.sessions.list.getSnapshot().byId[intent.sessionId]) throw new Error('The saved conversation is unavailable.');
     return;
   }
-  if (intent.intent !== 'new') throw new Error('Unknown launch destination.');
+  if (intent.intent !== 'new' && intent.intent !== 'property') throw new Error('Unknown launch destination.');
   await waitFor(ctx.workspaces.list, state => state.phase === 'ready' && state.items.length > 0, signal);
 }
 
-async function applyPreparedLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signal: AbortSignal): Promise<void> {
+function propertyContext(intent: LaunchIntent): PropertyLaunchContext | undefined {
+  if (!intent.propertyId || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(intent.propertyId)
+    || intent.instructionId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(intent.instructionId)
+    || !Number.isSafeInteger(intent.propertyRevision) || (intent.propertyRevision ?? 0) <= 0
+    || intent.instructionRevision !== undefined && (!Number.isSafeInteger(intent.instructionRevision) || intent.instructionRevision <= 0)
+    || intent.prompt !== undefined && intent.prompt.length > 4000) return undefined;
+  return {
+    propertyId: intent.propertyId,
+    ...(intent.instructionId ? { instructionId: intent.instructionId } : {}),
+    propertyRevision: intent.propertyRevision!,
+    ...(intent.instructionRevision ? { instructionRevision: intent.instructionRevision } : {}),
+  };
+}
+
+async function bindPropertySession(
+  sessionId: string,
+  property: PropertyLaunchContext,
+  receipt: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const request = { credentials: 'same-origin', signal } as const;
+  const response = await fetch(`/sessions/${encodeURIComponent(sessionId)}/property-binding`, {
+    ...request,
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({
+      propertyId: property.propertyId,
+      ...(property.instructionId ? { instructionId: property.instructionId } : {}),
+      receipt,
+      bindingMode: 'launch',
+    }),
+  });
+  if (!response.ok) throw new Error(response.status === 409
+    ? 'This property conversation was already opened elsewhere.'
+    : 'Could not securely attach the conversation to this property.');
+  const value = await response.json().catch(() => null) as {
+    sessionId?: unknown;
+    propertyId?: unknown;
+    instructionId?: unknown;
+    propertyRevision?: unknown;
+    instructionRevision?: unknown;
+    boundEventSeq?: unknown;
+    bindingMode?: unknown;
+  } | null;
+  const expectedInstructionId = property.instructionId ?? null;
+  if (value?.sessionId !== sessionId || value.propertyId !== property.propertyId
+    || value.instructionId !== expectedInstructionId
+    || value.propertyRevision !== property.propertyRevision
+    || !hasNativePropertyBootstrapBoundary(value)
+    || value.bindingMode !== 'launch'
+    || expectedInstructionId === null && value.instructionRevision !== null
+    || expectedInstructionId !== null && (!Number.isSafeInteger(value.instructionRevision)
+      || (value.instructionRevision as number) <= 0)
+    || property.instructionRevision !== undefined && value.instructionRevision !== property.instructionRevision) {
+    throw new Error('The property conversation binding could not be verified.');
+  }
+}
+
+async function applyPreparedLaunchIntent(
+  ctx: LaunchContext,
+  intent: LaunchIntent,
+  signal: AbortSignal,
+  receipt?: string,
+  receipts?: LaunchReceiptStore,
+): Promise<void> {
   if (intent.intent === 'schedule' || intent.intent === 'properties' || intent.intent === 'email') {
     ctx.layout.selectPanel(intent.intent === 'schedule' ? 'schedules' : intent.intent === 'properties' ? 'estate-properties' : 'dsh-email.workbench');
     return;
@@ -218,6 +374,39 @@ async function applyPreparedLaunchIntent(ctx: LaunchContext, intent: LaunchInten
   if (intent.sessionId) {
     signal.throwIfAborted();
     ctx.uiWorkspace.openSession(intent.sessionId);
+    return;
+  }
+  if (intent.intent === 'property') {
+    const property = propertyContext(intent);
+    if (!receipt || !receipts || !property) throw new Error('Invalid property conversation launch.');
+    const workspace = selectWorkspace(ctx.workspaces.list.getSnapshot().items, ctx.sessions.list.getSnapshot().byId);
+    if (!workspace) throw new Error('No workspace is available for the property conversation.');
+    let sessionId = receipts.pendingSession(receipt);
+    if (!sessionId) {
+      sessionId = freshPropertySessionRequest(workspace.workspaceId).sessionId;
+      // Reserve before crossing the network. If create commits but its response
+      // is lost, the retry refreshes and binds this same native conversation.
+      receipts.rememberSession(receipt, sessionId);
+    }
+    if (!ctx.sessions.list.getSnapshot().byId[sessionId]) {
+      await ctx.sessions.refresh();
+      if (!ctx.sessions.list.getSnapshot().byId[sessionId]) {
+        const created = await ctx.sessions.create({ workspaceId: workspace.workspaceId, sessionId });
+        if (created !== sessionId) throw new Error('The reserved property conversation could not be created.');
+      }
+    }
+    signal.throwIfAborted();
+    await bindPropertySession(sessionId, property, receipt, signal);
+    const prompt = intent.prompt?.trim();
+    if (prompt) {
+      const binding = ctx.sessions.binding(sessionId);
+      if (!binding || ctx.conversation.input.requestDraftInitialization(binding, { prompt, whenDraftExists: 'replace' }) !== 'applied') {
+        throw new Error('Could not prepare the property conversation draft.');
+      }
+    }
+    ctx.uiWorkspace.openSession(sessionId);
+    await waitFor(ctx.sidebarRight.mounted, mounted => mounted === sessionId, signal);
+    ctx.sidebarRight.openTab('property-work');
     return;
   }
   if (intent.intent !== 'new') throw new Error('Unknown launch destination.');
@@ -257,7 +446,11 @@ function sameLaunch(left: LaunchEnvelope, right: LaunchEnvelope): boolean {
   return left.receipt === right.receipt
     && left.intent?.sessionId === right.intent?.sessionId
     && left.intent?.intent === right.intent?.intent
-    && left.intent?.prompt === right.intent?.prompt;
+    && left.intent?.prompt === right.intent?.prompt
+    && left.intent?.propertyId === right.intent?.propertyId
+    && left.intent?.instructionId === right.intent?.instructionId
+    && left.intent?.propertyRevision === right.intent?.propertyRevision
+    && left.intent?.instructionRevision === right.intent?.instructionRevision;
 }
 
 async function applyAndAcknowledgePreparedLaunch(
@@ -269,7 +462,7 @@ async function applyAndAcknowledgePreparedLaunch(
   if (!launch.intent || !launch.receipt) return;
   if (!receipts.has(launch.receipt)) {
     signal.throwIfAborted();
-    await applyPreparedLaunchIntent(ctx, launch.intent, signal);
+    await applyPreparedLaunchIntent(ctx, launch.intent, signal, launch.receipt, receipts);
     // Persist before acknowledgement: a lost response can then be retried
     // without creating another draft or reopening a completed destination.
     receipts.mark(launch.receipt);

@@ -6,11 +6,153 @@ const identifier = z.string().min(1).max(256);
 const event = z.looseObject({ seq: z.number().int().nonnegative() });
 const descriptor = z.object({ name: z.string().regex(/^[a-z][a-z0-9_]*$/), version: z.number().int().nonnegative(), tables: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)), hasGlobal: z.boolean() });
 const promptReceipt = z.object({ sessionId: identifier, requestId: identifier, fingerprint: z.string().regex(/^[a-f0-9]{64}$/), owner: identifier }).strict();
+const propertyIdentifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+const propertyBindingInput = z.object({
+  sessionId: identifier,
+  propertyId: propertyIdentifier,
+  instructionId: propertyIdentifier.optional(),
+  propertyRevision: z.number().int().positive(),
+  instructionRevision: z.number().int().positive().optional(),
+  receipt: z.string().min(8).max(256).regex(/^[A-Za-z0-9_.:-]+$/u),
+  bindingMode: z.enum(['launch', 'manual']),
+}).strict().superRefine((value, issue) => {
+  if (Boolean(value.instructionId) !== Boolean(value.instructionRevision)) {
+    issue.addIssue({ code: 'custom', path: ['instructionRevision'], message: 'Instruction identity and revision must be supplied together' });
+  }
+});
+const MAX_DELEGATION_DEPTH = 32;
+const sessionLineageHeader = z.looseObject({
+  id: identifier,
+  parentSession: identifier.optional(),
+  origin: z.string().max(64).optional(),
+  delegationDepth: z.number().int().min(0).max(MAX_DELEGATION_DEPTH).optional(),
+});
+const launchBootstrapHistory = z.tuple([
+  z.strictObject({
+    type: z.literal('permission/preset'), seq: z.literal(0), time: z.number().int().nonnegative(),
+    data: z.strictObject({ preset: z.literal('danger-full-access') }),
+  }),
+  z.strictObject({
+    type: z.literal('sandbox/mode'), seq: z.literal(1), time: z.number().int().nonnegative(),
+    data: z.strictObject({ mode: z.literal('danger-full-access') }),
+  }),
+  z.strictObject({
+    type: z.literal('approval/policy'), seq: z.literal(2), time: z.number().int().nonnegative(),
+    data: z.strictObject({ policy: z.literal('never') }),
+  }),
+]);
+
+function launchBindingBoundary(db: SqlDatabase, sessionId: string, inherited: number, nextSeq: number): number | null {
+  if (inherited !== 0) return null;
+  if (nextSeq === 0) return 0;
+  if (nextSeq !== 3) return null;
+  const rows = db.sql.exec<{ event: string }>(
+    'SELECT event FROM office_events WHERE session_id=? ORDER BY seq', sessionId,
+  ).toArray();
+  if (rows.length !== 3) return null;
+  try {
+    return launchBootstrapHistory.safeParse(rows.map(row => JSON.parse(row.event))).success ? 3 : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface PropertySessionBinding {
+  sessionId: string;
+  propertyId: string;
+  instructionId: string | null;
+  propertyRevision: number;
+  instructionRevision: number | null;
+  boundAt: number;
+  boundEventSeq: number;
+  bindingMode: 'launch' | 'manual';
+}
+
+export type PropertySessionBindingInput = z.infer<typeof propertyBindingInput>;
+
+const propertyResultReference = z.object({
+  referenceId: z.uuid(),
+  artifactId: z.uuid(),
+  filename: z.string().min(1).max(512),
+  contentType: z.string().min(1).max(256),
+  bytes: z.number().int().positive(),
+  digest: z.string().regex(/^[a-f0-9]{64}$/u),
+  artifactVersion: z.number().int().positive(),
+  propertyId: propertyIdentifier.nullable(),
+  instructionId: propertyIdentifier.nullable(),
+  attributed: z.boolean(),
+  presentationVerified: z.boolean().default(false),
+  presentedEventSeq: z.number().int().nonnegative(),
+  createdAt: z.number().int().nonnegative(),
+}).strict();
+
+export type PropertyResultReference = z.infer<typeof propertyResultReference>;
+
+const presentedEvent = z.looseObject({
+  seq: z.number().int().nonnegative(),
+  time: z.number().int().nonnegative(),
+  type: z.literal('deliverables/presented'),
+  data: z.looseObject({
+    callId: identifier,
+    files: z.array(z.looseObject({ path: z.string().min(1).max(4096) })).min(1).max(50),
+  }),
+});
+
+const exactPresentedArtifact = z.object({
+  artifactId: z.uuid(),
+  filename: z.string().min(1).max(512),
+  contentType: z.string().min(1).max(256),
+  bytes: z.number().int().positive(),
+  digest: z.string().regex(/^[a-f0-9]{64}$/u),
+  artifactVersion: z.number().int().positive(),
+}).strict();
+
+const exactPresentedEvent = z.object({
+  seq: z.number().int().nonnegative(),
+  time: z.number().int().nonnegative(),
+  type: z.literal('deliverables/presented'),
+  data: z.object({
+    turn: z.number().int().positive(),
+    callId: identifier,
+    files: z.array(z.object({
+      path: z.string().min(1).max(4096),
+      description: z.string().min(1).max(500).optional(),
+      exact: z.literal(true),
+    }).strict()).min(1).max(8),
+  }).strict(),
+}).strict();
+
+export type ExactPresentedArtifact = z.infer<typeof exactPresentedArtifact>;
+
+function presentedFilename(path: string): string {
+  const filename = path.startsWith('/workspace/') ? path.slice('/workspace/'.length) : path;
+  if (!filename || filename.startsWith('/') || filename.split('/').some(part => !part || part === '.' || part === '..')) {
+    throw new Error('Presented result path is outside the private workspace');
+  }
+  return filename;
+}
 
 /** The same ordered SQL store is exercised by tests and the Durable Object. */
 export class WorkspaceStore {
   constructor(private db: SqlDatabase) {
-    db.sql.exec('CREATE TABLE IF NOT EXISTS office_sessions (id TEXT PRIMARY KEY,header TEXT NOT NULL,inherited INTEGER NOT NULL,next_seq INTEGER NOT NULL DEFAULT 0)');
+    db.sql.exec(`CREATE TABLE IF NOT EXISTS office_sessions (
+      id TEXT PRIMARY KEY,header TEXT NOT NULL,inherited INTEGER NOT NULL,next_seq INTEGER NOT NULL DEFAULT 0,
+      property_id TEXT,instruction_id TEXT,bound_property_revision INTEGER,bound_instruction_revision INTEGER,bound_at INTEGER,bound_event_seq INTEGER,
+      binding_receipt TEXT,binding_mode TEXT CHECK(binding_mode IN ('launch','manual')),
+      result_refs_json TEXT NOT NULL DEFAULT '[]'
+    )`);
+    // Durable Object SQLite schemas predate formal migrations. The existing-table
+    // declaration does not add missing columns, so upgrade each
+    // populated workspace additively and idempotently before serving a request.
+    const columns = new Set(this.db.sql.exec<{ name: string }>('PRAGMA table_info(office_sessions)').toArray().map(row => row.name));
+    const additions: ReadonlyArray<readonly [string, string]> = [
+      ['property_id', 'TEXT'], ['instruction_id', 'TEXT'], ['bound_property_revision', 'INTEGER'], ['bound_instruction_revision', 'INTEGER'], ['bound_at', 'INTEGER'],
+      ['bound_event_seq', 'INTEGER'], ['binding_receipt', 'TEXT'],
+      ['binding_mode', "TEXT CHECK(binding_mode IN ('launch','manual'))"], ['result_refs_json', "TEXT NOT NULL DEFAULT '[]'"],
+    ];
+    for (const [name, declaration] of additions) {
+      if (!columns.has(name)) this.db.sql.exec(`ALTER TABLE office_sessions ADD COLUMN ${name} ${declaration}`);
+    }
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_events (session_id TEXT NOT NULL,seq INTEGER NOT NULL,event TEXT NOT NULL,PRIMARY KEY(session_id,seq))');
     db.sql.exec("CREATE TABLE IF NOT EXISTS office_prompt_receipts (session_id TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,owner TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','complete')),status INTEGER,response TEXT,content_type TEXT,PRIMARY KEY(session_id,request_id))");
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_units (name TEXT PRIMARY KEY,descriptor TEXT NOT NULL)');
@@ -37,10 +179,273 @@ export class WorkspaceStore {
     return this.session(value.header.id);
   }
   listSessions() {
-    return this.db.sql.exec<{ id: string }>('SELECT id FROM office_sessions ORDER BY id').toArray().map(r => {
-      const row=this.db.sql.exec<{event:string}>(`SELECT event FROM office_events WHERE session_id=? AND json_extract(event,'$.type')='session/title' ORDER BY seq DESC LIMIT 1`,r.id).toArray()[0];
-      const title=row?JSON.parse(row.event)?.data?.title:undefined;
-      return {...this.session(r.id),title:typeof title==='string'?title:'Untitled conversation'};
+    return this.db.sql.exec<{ id: string; header: string; inherited: number; next_seq: number; title_event: string | null }>(`
+      SELECT session.id,session.header,session.inherited,session.next_seq,
+        (SELECT event.event FROM office_events event
+          WHERE event.session_id=session.id AND json_extract(event.event,'$.type')='session/title'
+          ORDER BY event.seq DESC LIMIT 1) AS title_event
+      FROM office_sessions session ORDER BY session.id
+    `).toArray().map(row => {
+      const title = row.title_event === null ? undefined : JSON.parse(row.title_event)?.data?.title;
+      return {
+        header: JSON.parse(row.header), inheritedEventCount: row.inherited, eventCount: row.next_seq,
+        revision: String(row.next_seq), title: typeof title === 'string' ? title : 'Untitled conversation',
+      };
+    });
+  }
+  sessionBinding(id: string): PropertySessionBinding | null {
+    const sessionId = identifier.parse(id);
+    const row = this.db.sql.exec<{
+      property_id: string | null; instruction_id: string | null; bound_property_revision: number | null; bound_instruction_revision: number | null;
+      bound_at: number | null; bound_event_seq: number | null; binding_mode: string | null;
+    }>(`SELECT property_id,instruction_id,bound_property_revision,bound_instruction_revision,bound_at,bound_event_seq,binding_mode
+      FROM office_sessions WHERE id=?`, sessionId).toArray()[0];
+    if (!row?.property_id) return null;
+    if (row.bound_property_revision === null || row.bound_at === null || row.bound_event_seq === null
+      || (row.binding_mode !== 'launch' && row.binding_mode !== 'manual')) throw new Error('Property session binding is incomplete');
+    return {
+      sessionId, propertyId: row.property_id, instructionId: row.instruction_id,
+      propertyRevision: row.bound_property_revision, instructionRevision: row.bound_instruction_revision, boundAt: row.bound_at,
+      boundEventSeq: row.bound_event_seq, bindingMode: row.binding_mode,
+    };
+  }
+  private lineageHeader(id: string) {
+    const sessionId = identifier.parse(id);
+    const row = this.db.sql.exec<{ header: string }>('SELECT header FROM office_sessions WHERE id=?', sessionId).toArray()[0];
+    if (!row) throw new Error('The claimed conversation is unavailable');
+    const header = sessionLineageHeader.parse(JSON.parse(row.header));
+    if (header.id !== sessionId) throw new Error('Invalid subagent session lineage');
+    return header;
+  }
+  activeSessionBinding(activeSessionId: string, claimedSessionId: string): PropertySessionBinding | null {
+    const activeId = identifier.parse(activeSessionId);
+    let currentId = identifier.parse(claimedSessionId);
+    let active: z.infer<typeof sessionLineageHeader>;
+    try { active = this.lineageHeader(activeId); }
+    catch (error) {
+      if (error instanceof Error && error.message === 'The claimed conversation is unavailable') {
+        throw new Error('The active conversation is unavailable', { cause: error });
+      }
+      throw error;
+    }
+    // A delegated agent may join only while its non-delegated owner holds the
+    // run lease. It can never become the authority root after that lease ends.
+    if (active.origin === 'subagent') throw new Error('A delegated conversation cannot own the active task');
+    if (currentId === activeId) return this.sessionBinding(activeId);
+
+    const visited = new Set<string>();
+    for (let hops = 0; hops < MAX_DELEGATION_DEPTH; hops += 1) {
+      if (visited.has(currentId)) throw new Error('Invalid subagent session lineage');
+      visited.add(currentId);
+      const child = this.lineageHeader(currentId);
+      if (child.id !== currentId || child.origin !== 'subagent' || !child.parentSession
+        || child.delegationDepth === undefined || child.delegationDepth < 1) {
+        throw new Error('Invalid subagent session lineage');
+      }
+      let parent: z.infer<typeof sessionLineageHeader>;
+      try { parent = this.lineageHeader(child.parentSession); }
+      catch { throw new Error('Invalid subagent session lineage'); }
+      const parentDepth = parent.delegationDepth ?? 0;
+      if (parent.id !== child.parentSession || parentDepth + 1 !== child.delegationDepth) {
+        throw new Error('Invalid subagent session lineage');
+      }
+      if (child.parentSession === activeId) return this.sessionBinding(activeId);
+      currentId = child.parentSession;
+    }
+    throw new Error('Invalid subagent session lineage');
+  }
+  listPropertySessions(propertyId: string, instructionId?: string): Array<PropertySessionBinding & { title: string; updatedAt: number }> {
+    const property = propertyIdentifier.parse(propertyId);
+    const instruction = instructionId === undefined ? undefined : propertyIdentifier.parse(instructionId);
+    const rows = this.db.sql.exec<{
+      id: string; property_id: string; instruction_id: string | null; bound_property_revision: number; bound_instruction_revision: number | null; bound_at: number;
+      bound_event_seq: number; binding_mode: 'launch' | 'manual'; title: string | null; updated_at: number;
+    }>(`SELECT session.id,session.property_id,session.instruction_id,session.bound_property_revision,session.bound_instruction_revision,session.bound_at,
+        session.bound_event_seq,session.binding_mode,
+        (SELECT json_extract(event.event,'$.data.title') FROM office_events event
+          WHERE event.session_id=session.id AND json_extract(event.event,'$.type')='session/title'
+          ORDER BY event.seq DESC LIMIT 1) AS title,
+        COALESCE((SELECT json_extract(event.event,'$.time') FROM office_events event
+          WHERE event.session_id=session.id ORDER BY event.seq DESC LIMIT 1),json_extract(session.header,'$.createdAt'),0) AS updated_at
+      FROM office_sessions session
+      WHERE session.property_id=? AND (? IS NULL OR session.instruction_id=?)
+      ORDER BY updated_at DESC,session.id`, property, instruction ?? null, instruction ?? null).toArray();
+    return rows.map(row => ({
+      sessionId: row.id, propertyId: row.property_id, instructionId: row.instruction_id,
+      propertyRevision: row.bound_property_revision, instructionRevision: row.bound_instruction_revision,
+      boundAt: row.bound_at, boundEventSeq: row.bound_event_seq,
+      bindingMode: row.binding_mode, title: row.title || 'Untitled conversation', updatedAt: row.updated_at,
+    }));
+  }
+  bindPropertySession(input: unknown, activeSessionId?: string): PropertySessionBinding {
+    const value = propertyBindingInput.parse(input);
+    return this.db.transactionSync(() => {
+      const current = this.sessionBinding(value.sessionId);
+      const receiptOwner = this.db.sql.exec<{ id: string }>(
+        'SELECT id FROM office_sessions WHERE binding_receipt=? AND id<>? LIMIT 1', value.receipt, value.sessionId,
+      ).toArray()[0];
+      if (receiptOwner) throw new Error('This property launch receipt belongs to another conversation');
+      if (current) {
+        const storedReceipt = this.db.sql.exec<{ binding_receipt: string | null }>(
+          'SELECT binding_receipt FROM office_sessions WHERE id=?', value.sessionId,
+        ).toArray()[0]?.binding_receipt;
+        if (storedReceipt === value.receipt && current.propertyId === value.propertyId
+          && current.instructionId === (value.instructionId ?? null) && current.propertyRevision === value.propertyRevision
+          && current.instructionRevision === (value.instructionRevision ?? null)
+          && current.bindingMode === value.bindingMode) return current;
+        throw new Error('This conversation is already linked to another property context');
+      }
+      const session = this.db.sql.exec<{ next_seq: number; inherited: number; header: string }>(
+        'SELECT next_seq,inherited,header FROM office_sessions WHERE id=?', value.sessionId,
+      ).toArray()[0];
+      if (!session) throw new Error('Session not found');
+      if (sessionLineageHeader.parse(JSON.parse(session.header)).origin === 'subagent') {
+        throw new Error('A delegated conversation cannot be linked directly');
+      }
+      const boundary = value.bindingMode === 'launch'
+        ? launchBindingBoundary(this.db, value.sessionId, session.inherited, session.next_seq)
+        : session.next_seq;
+      if (boundary === null) throw new Error('A property launch requires a new conversation');
+      if (activeSessionId === value.sessionId) throw new Error('A running conversation cannot be linked');
+      const pending = this.db.sql.exec<{ found: number }>(
+        "SELECT 1 AS found FROM office_prompt_receipts WHERE session_id=? AND state='pending' LIMIT 1", value.sessionId,
+      ).toArray()[0];
+      if (pending) throw new Error('A conversation with a pending message cannot be linked');
+      const boundAt = Date.now();
+      const bindingBytes = [value.propertyId, value.instructionId ?? '', value.receipt, value.bindingMode]
+        .reduce((bytes, part) => bytes + new TextEncoder().encode(part).length, 0);
+      this.reserveMetadata(bindingBytes);
+      const changed = this.db.sql.exec<{ id: string }>(`UPDATE office_sessions SET
+        property_id=?,instruction_id=?,bound_property_revision=?,bound_instruction_revision=?,bound_at=?,bound_event_seq=?,binding_receipt=?,binding_mode=?
+        WHERE id=? AND property_id IS NULL AND instruction_id IS NULL AND binding_receipt IS NULL RETURNING id`,
+      value.propertyId, value.instructionId ?? null, value.propertyRevision, value.instructionRevision ?? null, boundAt, boundary,
+      value.receipt, value.bindingMode, value.sessionId).toArray();
+      if (!changed.length) throw new Error('This conversation could not be linked');
+      return this.sessionBinding(value.sessionId)!;
+    });
+  }
+  propertyResults(id: string): PropertyResultReference[] {
+    const sessionId = identifier.parse(id);
+    const row = this.db.sql.exec<{ result_refs_json: string }>(
+      'SELECT result_refs_json FROM office_sessions WHERE id=?', sessionId,
+    ).toArray()[0];
+    if (!row) throw new Error('Session not found');
+    return z.array(propertyResultReference).max(50).parse(JSON.parse(row.result_refs_json));
+  }
+  propertyResult(id: string, referenceId: string): PropertyResultReference | null {
+    const reference = z.uuid().parse(referenceId);
+    return this.propertyResults(id).find(result => result.referenceId === reference) ?? null;
+  }
+  checkpointPropertyResults(id: string, eventSequence: number): PropertyResultReference[] {
+    const sessionId = identifier.parse(id);
+    const eventSeq = z.number().int().nonnegative().parse(eventSequence);
+    return this.db.transactionSync(() => {
+      const eventRow = this.db.sql.exec<{ event: string }>(
+        'SELECT event FROM office_events WHERE session_id=? AND seq=?', sessionId, eventSeq,
+      ).toArray()[0];
+      if (!eventRow) throw new Error('Presented result event is not durable');
+      const delivery = presentedEvent.parse(JSON.parse(eventRow.event));
+      if (delivery.seq !== eventSeq) throw new Error('Presented result sequence does not match its durable event');
+
+      const previous = this.propertyResults(sessionId);
+      // A lost checkpoint response must never reinterpret the same event
+      // against a later same-named file.
+      if (previous.some(result => result.presentedEventSeq === eventSeq)) return previous;
+      const filenames = delivery.data.files.map(file => presentedFilename(file.path));
+      const additions: PropertyResultReference[] = [];
+      for (const filename of filenames) {
+        const artifact = this.db.sql.exec<{
+          id: string; filename: string; content_type: string; bytes: number; digest: string; version: number;
+        }>(`SELECT id,filename,content_type,bytes,digest,rowid AS version FROM office_artifacts
+          WHERE filename=? AND status='ready' AND kind='generated' ORDER BY rowid DESC LIMIT 1`, filename).toArray()[0];
+        if (!artifact) throw new Error(`Presented result is not durably stored: ${filename}`);
+        // The native event carries only a path and the model-controlled runtime
+        // shares its Office gateway authority with the host plugin. Exact bytes
+        // can be pinned here, but their presentation/property origin cannot be
+        // authenticated inside this trust boundary.
+        additions.push(propertyResultReference.parse({
+          referenceId: crypto.randomUUID(), artifactId: artifact.id, filename: artifact.filename,
+          contentType: artifact.content_type, bytes: artifact.bytes, digest: artifact.digest,
+          artifactVersion: artifact.version, propertyId: null,
+          instructionId: null, attributed: false,
+          presentedEventSeq: eventSeq, createdAt: delivery.time,
+        }));
+      }
+      const next = [...previous, ...additions];
+      if (next.length > 50) throw new Error('This conversation has reached its private result reference limit');
+      const oldJson = JSON.stringify(previous);
+      const nextJson = JSON.stringify(next);
+      if (new TextEncoder().encode(nextJson).length > 64 * 1024) throw new Error('Private result metadata is too large');
+      this.reserveMetadata(new TextEncoder().encode(nextJson).length - new TextEncoder().encode(oldJson).length);
+      this.db.sql.exec('UPDATE office_sessions SET result_refs_json=? WHERE id=?', nextJson, sessionId);
+      return next;
+    });
+  }
+  presentPropertyResults(activeSessionId: string, claimedSessionId: string, eventInput: unknown, artifactInput: unknown): PropertyResultReference[] {
+    const eventValue = exactPresentedEvent.parse(eventInput);
+    const artifacts = z.array(exactPresentedArtifact).length(eventValue.data.files.length).parse(artifactInput);
+    if (new Set(eventValue.data.files.map(file => file.path)).size !== eventValue.data.files.length
+      || new Set(artifacts.map(artifact => `${artifact.artifactId}:${artifact.artifactVersion}`)).size !== artifacts.length) {
+      throw new Error('An exact presentation cannot attach the same file more than once');
+    }
+    const sessionId = identifier.parse(claimedSessionId);
+    const binding = this.activeSessionBinding(activeSessionId, sessionId);
+    if (binding && sessionId === binding.sessionId && eventValue.seq < binding.boundEventSeq) {
+      throw new Error('Exact result presentation predates the property binding');
+    }
+    return this.db.transactionSync(() => {
+      const session = this.db.sql.exec<{ next_seq: number; result_refs_json: string }>(
+        'SELECT next_seq,result_refs_json FROM office_sessions WHERE id=?', sessionId,
+      ).toArray()[0];
+      if (!session) throw new Error('Session not found');
+      const eventJson = JSON.stringify(eventValue);
+      const existingEvent = this.db.sql.exec<{ event: string }>(
+        'SELECT event FROM office_events WHERE session_id=? AND seq=?', sessionId, eventValue.seq,
+      ).toArray()[0];
+      if (existingEvent) {
+        if (existingEvent.event !== eventJson) throw new Error('Session history conflict');
+        const committed = this.propertyResults(sessionId).filter(reference => reference.presentedEventSeq === eventValue.seq);
+        if (committed.length !== artifacts.length || committed.some((reference, index) => {
+          const artifact = artifacts[index]!;
+          return reference.attributed !== Boolean(binding) || reference.artifactId !== artifact.artifactId
+            || reference.filename !== artifact.filename || reference.contentType !== artifact.contentType
+            || reference.bytes !== artifact.bytes || reference.digest !== artifact.digest
+            || reference.artifactVersion !== artifact.artifactVersion
+            || !reference.presentationVerified
+            || reference.propertyId !== (binding?.propertyId ?? null)
+            || reference.instructionId !== (binding?.instructionId ?? null);
+        })) throw new Error('Exact result presentation retry does not match its committed bytes');
+        return this.propertyResults(sessionId);
+      }
+      if (eventValue.seq !== session.next_seq) throw new Error('Session sequence gap');
+      if (session.next_seq >= 50000) throw new Error('Conversation event limit reached. Start a new conversation');
+      if (new TextEncoder().encode(eventJson).length > 512 * 1024) throw new Error('Session event is too large');
+      const previous = z.array(propertyResultReference).max(50).parse(JSON.parse(session.result_refs_json));
+      if (previous.length + artifacts.length > 50) throw new Error('This conversation has reached its private result reference limit');
+      const additions = artifacts.map((artifact, index) => {
+        if (eventValue.data.files[index]!.path !== `/workspace/${artifact.filename}`) {
+          throw new Error('Presented result path does not match its immutable artifact');
+        }
+        const exact = this.db.sql.exec<{ id: string }>(`SELECT id FROM office_artifacts
+          WHERE id=? AND filename=? AND content_type=? AND bytes=? AND digest=? AND rowid=?
+          AND status='ready' AND kind='generated'`,
+        artifact.artifactId, artifact.filename, artifact.contentType, artifact.bytes, artifact.digest, artifact.artifactVersion).toArray();
+        if (exact.length !== 1) throw new Error(`Presented result is not durably stored: ${artifact.filename}`);
+        return propertyResultReference.parse({
+          referenceId: crypto.randomUUID(), artifactId: artifact.artifactId, filename: artifact.filename,
+          contentType: artifact.contentType, bytes: artifact.bytes, digest: artifact.digest,
+          artifactVersion: artifact.artifactVersion, propertyId: binding?.propertyId ?? null,
+          instructionId: binding?.instructionId ?? null, attributed: Boolean(binding), presentationVerified: true,
+          presentedEventSeq: eventValue.seq, createdAt: Date.now(),
+        });
+      });
+      const nextJson = JSON.stringify([...previous, ...additions]);
+      if (new TextEncoder().encode(nextJson).length > 64 * 1024) throw new Error('Private result metadata is too large');
+      this.reserveMetadata(new TextEncoder().encode(eventJson).length
+        + new TextEncoder().encode(nextJson).length - new TextEncoder().encode(session.result_refs_json).length);
+      this.db.sql.exec('INSERT INTO office_events VALUES(?,?,?)', sessionId, eventValue.seq, eventJson);
+      this.db.sql.exec('UPDATE office_sessions SET result_refs_json=?,next_seq=? WHERE id=?', nextJson, eventValue.seq + 1, sessionId);
+      return [...previous, ...additions];
     });
   }
   readEvents(id: string, offset = 0, length = 1000) {
@@ -55,20 +460,26 @@ export class WorkspaceStore {
       if (!events.length) return stored;
       const first = events[0]!.seq;
       for (let i = 0; i < events.length; i++) if (events[i]!.seq !== first + i) throw new Error('Non-contiguous session events');
-      // A lost HTTP response may be retried, but committed records can never change.
+      // A lost HTTP response may retry an already committed prefix. New
+      // presentation events are reserved for the exact-byte atomic command.
       if (first < stored.eventCount) {
-        const previous = this.readEvents(id, first, events.length);
-        if (previous.length !== events.length || previous.some((v, i) => JSON.stringify(v) !== JSON.stringify(events[i]))) throw new Error('Session history conflict');
-        return stored;
+        const overlap = Math.min(stored.eventCount - first, events.length);
+        const previous = this.readEvents(id, first, overlap);
+        if (previous.length !== overlap || previous.some((v, i) => JSON.stringify(v) !== JSON.stringify(events[i]))) throw new Error('Session history conflict');
+        events.splice(0, overlap);
+        if (!events.length) return stored;
       }
-      if (first !== stored.eventCount) throw new Error('Session sequence gap');
-      if (first + events.length > 50000) throw new Error('Conversation event limit reached. Start a new conversation');
+      if (events[0]!.seq !== stored.eventCount) throw new Error('Session sequence gap');
+      if (events.some(item => (item as { type?: unknown }).type === 'deliverables/presented')) {
+        throw new Error('Presented results require the exact-byte presentation command');
+      }
+      if (stored.eventCount + events.length > 50000) throw new Error('Conversation event limit reached. Start a new conversation');
       for (const item of events) {
         const json = JSON.stringify(item); if (new TextEncoder().encode(json).length > 512 * 1024) throw new Error('Session event is too large');
         this.reserveMetadata(new TextEncoder().encode(json).length);
         this.db.sql.exec('INSERT INTO office_events VALUES(?,?,?)', id, item.seq, json);
       }
-      this.db.sql.exec('UPDATE office_sessions SET next_seq=? WHERE id=?', first + events.length, id);
+      this.db.sql.exec('UPDATE office_sessions SET next_seq=? WHERE id=?', stored.eventCount + events.length, id);
       return this.session(id);
     });
   }
@@ -110,7 +521,12 @@ export class WorkspaceStore {
   deleteSession(id: string) {
     this.db.transactionSync(() => {
       this.db.sql.exec('INSERT OR IGNORE INTO office_tombstones VALUES(?,?)', 'session', identifier.parse(id));
-      const bytes=this.db.sql.exec<{ bytes: number }>(`SELECT (SELECT COALESCE(SUM(LENGTH(CAST(event AS BLOB))),0) FROM office_events WHERE session_id=?) + (SELECT COALESCE(SUM(LENGTH(CAST(header AS BLOB))),0) FROM office_sessions WHERE id=?) AS bytes`,id,id).toArray()[0]!.bytes;
+      const bytes=this.db.sql.exec<{ bytes: number }>(`SELECT
+        (SELECT COALESCE(SUM(LENGTH(CAST(event AS BLOB))),0) FROM office_events WHERE session_id=?)
+        + (SELECT COALESCE(LENGTH(CAST(header AS BLOB)),0) + COALESCE(LENGTH(CAST(property_id AS BLOB)),0)
+          + COALESCE(LENGTH(CAST(instruction_id AS BLOB)),0) + COALESCE(LENGTH(CAST(binding_receipt AS BLOB)),0)
+          + COALESCE(LENGTH(CAST(binding_mode AS BLOB)),0) + MAX(COALESCE(LENGTH(CAST(result_refs_json AS BLOB)),2)-2,0)
+          FROM office_sessions WHERE id=?) AS bytes`,id,id).toArray()[0]!.bytes;
       this.reserveMetadata(-bytes);
       this.db.sql.exec('DELETE FROM office_events WHERE session_id=?', id);
       this.db.sql.exec('DELETE FROM office_prompt_receipts WHERE session_id=?', id);

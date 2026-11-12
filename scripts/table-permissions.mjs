@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
-import { extname, join, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readFile } from 'node:fs/promises';
+import { join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { collectRepositorySourceFiles, countOccurrences, isDirectExecution } from './guard-filesystem.mjs';
 
 const SOURCE_ROOTS = ['db', 'apps', 'packages', 'runtime', 'scripts'];
 const SOURCE_EXTENSIONS = new Set(['.sql', '.ts', '.js', '.mjs', '.mts', '.py']);
@@ -18,23 +19,14 @@ function normaliseTarget(value) {
 }
 
 async function sourceFiles(root) {
-  const files = [];
-  async function visit(path) {
-    for (const entry of await readdir(path, { withFileTypes: true })) {
-      if (entry.isDirectory() && IGNORED_DIRECTORIES.has(entry.name)) continue;
-      const target = join(path, entry.name);
-      if (entry.isDirectory()) await visit(target);
-      else if (SOURCE_EXTENSIONS.has(extname(entry.name))) {
-        const source = relative(root, target).replaceAll('\\', '/');
-        if (!IGNORED_FILES.has(source)) files.push({ path: target, source });
-      }
-    }
-  }
-  for (const name of SOURCE_ROOTS) {
-    try { await visit(join(root, name)); }
-    catch (error) { if (error?.code !== 'ENOENT') throw error; }
-  }
-  return files.sort((left, right) => left.source.localeCompare(right.source));
+  return (await collectRepositorySourceFiles(root, {
+    sourceRoots: SOURCE_ROOTS,
+    sourceExtensions: SOURCE_EXTENSIONS,
+    ignoredDirectories: IGNORED_DIRECTORIES,
+  }))
+    .map(path => ({ path, source: relative(root, path).replaceAll('\\', '/') }))
+    .filter(file => !IGNORED_FILES.has(file.source))
+    .sort((left, right) => left.source.localeCompare(right.source));
 }
 
 export function extractTableDeclarations(source, sourcePath = '<memory>') {
@@ -74,12 +66,6 @@ function dynamicKey(declaration) {
   return `${declaration.source}|${declaration.temporary ? 'temporary' : 'permanent'}|${declaration.dynamicTarget}`;
 }
 
-function count(values) {
-  const result = new Map();
-  for (const value of values) result.set(value, (result.get(value) ?? 0) + 1);
-  return result;
-}
-
 function baselineFingerprint(register) {
   const tables = [...register.baselineTables].map(normaliseName).sort();
   const dynamic = [...(register.baselineDynamicDeclarations ?? [])].sort();
@@ -116,8 +102,8 @@ export function auditTablePermissions(declarations, register) {
       }
     }
   }
-  const expectedDynamic = count(register.baselineDynamicDeclarations ?? []);
-  const actualDynamic = count(declarations.filter(value => 'dynamicTarget' in value).map(dynamicKey));
+  const expectedDynamic = countOccurrences(register.baselineDynamicDeclarations ?? []);
+  const actualDynamic = countOccurrences(declarations.filter(value => 'dynamicTarget' in value).map(dynamicKey));
   for (const [key, occurrences] of actualDynamic) {
     const reviewed = expectedDynamic.get(key) ?? 0;
     if (occurrences > reviewed) {
@@ -195,4 +181,4 @@ async function main() {
   } else process.stdout.write('Table declarations match the explicit-permission register.\n');
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main();
+if (isDirectExecution(import.meta.url)) await main();

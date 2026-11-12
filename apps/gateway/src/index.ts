@@ -20,8 +20,10 @@ import { membership, privateWorkspace, audit } from './db.js';
 import { boundedBody, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
 import { modelConfigured, modelConnection } from './model.js';
 import { officeLogo, officeLogoURL } from './office-logo.js';
+import { handlePropertyResultRequest, propertyFiles, propertyResults } from './property-result-publication.js';
 import { userTheme, themeWorkspace } from './theme.js';
 import { WORKSPACE_SAVE_INCOMPLETE } from './workspace.js';
+import { officePanelDocument } from './office-panel-document.js';
 import type { AppBindings, Env, WorkspaceRecord } from './types.js';
 export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
@@ -30,6 +32,52 @@ const app = new Hono<AppBindings>();
 const agencyExperienceEnabled = (env: Env, organisationId: string) =>
   (env.ESTATE_GUIDED_ORGANISATIONS ?? '').split(',').some(id => id.trim() === organisationId);
 const estateWelcomeImage = '/images/estate-welcome.webp';
+const propertyContextId = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+type VerifiedPropertyWorkContext = {
+  propertyId: string; propertyRevision: number; instructionId?: string; instructionRevision?: number;
+};
+
+async function verifyPropertyWorkContext(
+  env: Env,
+  actor: { organisationId: string; userId: string },
+  input: { propertyId: string; instructionId?: string },
+): Promise<VerifiedPropertyWorkContext> {
+  if (!env.CRM) throw new HTTPException(503, { message: 'The CRM is unavailable.' });
+  let response: Response;
+  try {
+    response = await env.CRM.fetch(new Request('https://crm.internal/crm/v1/operations/property.work.get', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-crm-agency-id': propertyContextId.parse(actor.organisationId),
+        'x-crm-user-id': propertyContextId.parse(actor.userId),
+      },
+      body: JSON.stringify({ input }),
+    }));
+  } catch {
+    throw new HTTPException(503, { message: 'The CRM is unavailable.' });
+  }
+  if (!response.ok) {
+    const status = response.status === 403 ? 403 : response.status === 404 ? 404 : response.status === 409 ? 409 : 502;
+    throw new HTTPException(status, { message: status === 404
+      ? 'This property or instruction is no longer available.'
+      : status === 403 ? 'You do not have access to this property.' : 'The property context could not be verified.' });
+  }
+  const envelope = z.object({ result: z.looseObject({
+    property: z.looseObject({ id: propertyContextId, revision: z.number().int().positive() }),
+    selectedInstruction: z.looseObject({ id: propertyContextId, revision: z.number().int().positive() }).nullable(),
+  }) }).parse(await response.json());
+  if (envelope.result.property.id !== input.propertyId) throw new HTTPException(502, { message: 'The CRM returned a mismatched property context.' });
+  if (input.instructionId && envelope.result.selectedInstruction?.id !== input.instructionId) {
+    throw new HTTPException(404, { message: 'This instruction does not belong to the selected property.' });
+  }
+  return {
+    propertyId: envelope.result.property.id, propertyRevision: envelope.result.property.revision,
+    ...(input.instructionId ? {
+      instructionId: input.instructionId, instructionRevision: envelope.result.selectedInstruction!.revision,
+    } : {}),
+  };
+}
 app.onError((error, c) => {
   const incompleteSave = error.message === WORKSPACE_SAVE_INCOMPLETE;
   const status = incompleteSave ? 503 : error instanceof HTTPException ? error.status : error instanceof z.ZodError ? 400 : 500;
@@ -112,7 +160,7 @@ app.get('/office-panel', async c => {
   }
   // Only the signed-in user's active workspace can frame this account view.
   c.set('officePanelAncestor', workspaceOrigin(c.env, workspace.id));
-  return c.env.ASSETS.fetch(new Request(`${c.env.APP_ORIGIN}/`));
+  return officePanelDocument(await c.env.ASSETS.fetch(new Request(`${c.env.APP_ORIGIN}/`)), workspaceOrigin(c.env, workspace.id), { userId: p.userId, organisationId: p.organisationId! });
 });
 app.use('/api/*', authenticated);
 app.use('/api/*', (c, next) => {
@@ -123,6 +171,8 @@ app.route('/api/estate-agents', estateAgents);
 app.route('/api/drafts', drafts);
 app.route('/api/email', email);
 app.route('/api/crm', crmAccountRoutes);
+app.route('/api/property-results', propertyResults);
+app.route('/api/property-files', propertyFiles);
 app.route('/api/office-logo', officeLogo);
 app.post('/api/preferences/theme', async c => {
   const preference = z.object({
@@ -178,19 +228,32 @@ app.get('/api/workspace', async c => {
 app.post('/api/workspace/launch', async c => {
   const input = z.object({
     sessionId: z.string().min(1).max(200).optional(),
-    intent: z.enum(['new', 'schedule', 'properties', 'email']).optional(),
+    intent: z.enum(['new', 'schedule', 'properties', 'email', 'property']).optional(),
     prompt: z.string().max(4000).optional(),
-  }).strict().refine(value => !(value.sessionId && (value.intent || value.prompt)), 'Choose one launch destination')
-    .refine(value => !value.prompt || value.intent === 'new', 'Drafts require a new task')
+    propertyId: propertyContextId.optional(),
+    instructionId: propertyContextId.optional(),
+  }).strict().refine(value => !(value.sessionId && (value.intent || value.prompt || value.propertyId || value.instructionId)), 'Choose one launch destination')
+    .refine(value => !value.prompt || value.intent === 'new' || value.intent === 'property', 'Drafts require a new task')
+    .refine(value => value.intent === 'property' ? Boolean(value.propertyId) : !value.propertyId && !value.instructionId,
+      'Property context requires a property launch')
+    .refine(value => !value.instructionId || Boolean(value.propertyId), 'Choose a property before an instruction')
     .parse(await c.req.json());
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
   if (!modelConfigured(c.env)) throw new HTTPException(503, { message: 'The model connection is not configured yet' });
   const stub = c.env.WORKSPACES.getByName(w.id); await stub.initialise(w.id);
   if (input.sessionId && !await stub.hasSession(input.sessionId)) throw new HTTPException(404, { message: 'This conversation is no longer available' });
+  const verified = input.intent === 'property'
+    ? await verifyPropertyWorkContext(c.env, { organisationId: w.organisation_id, userId: w.user_id }, {
+      propertyId: input.propertyId!, ...(input.instructionId ? { instructionId: input.instructionId } : {}),
+    })
+    : undefined;
+  const launchIntent = verified ? {
+    intent: 'property' as const, ...verified, ...(input.prompt ? { prompt: input.prompt } : {}),
+  } : input;
   await stub.launch();
   const ticket = randomToken();
   await c.env.DB.prepare('INSERT INTO workspace_tickets(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)')
-    .bind(await hash(ticket), w.id, p.sessionHash, now() + 60, Object.keys(input).length ? JSON.stringify(input) : null).run();
+    .bind(await hash(ticket), w.id, p.sessionHash, now() + 60, Object.keys(launchIntent).length ? JSON.stringify(launchIntent) : null).run();
   return c.json({ url: `${workspaceOrigin(c.env, w.id)}/__office/enter?ticket=${ticket}` });
 });
 app.post('/api/workspace/stop', async c => {
@@ -282,30 +345,22 @@ function workspaceOrigin(env: Env, id: string): string {
 
 const sharedAccountPaths = [
   '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath,
-  '/app.js', '/app.css', '/ghost-icons.js', '/email.js', '/appearance.js', '/paper-tokens.css', '/paper.css', '/estate-agents.js', '/today.js', '/today.css',
-  '/estate-draft-material.js', '/estate-form-drafts.js', '/estate-operation.js', '/estate-workflow.js', '/estate-workflow.css', '/estate-voice.js', '/estate-voice.css', '/estate-voice-storage.js', '/office-drafts.js', '/private-drafts.js',
-  '/crm-panel.js',
-  '/crm-connections.js',
-  '/crm-properties.js',
-  '/crm-people.js',
-  '/crm-people-activity.js',
-  '/crm-people-privacy.js',
-  '/crm-people-merge.js',
-  '/crm-relationships.js',
-  '/crm-property-editor.js',
-  '/crm-demo-catalogue.js',
-  '/crm-property-brochures.js',
-  '/crm-ledger-controls.js',
-  '/crm-ledger-statements.js',
-  '/crm-compliance.js',
-  '/crm-evidence.js',
+  // The build owns hashed modules under one reserved namespace.
+  '/office-assets', '/appearance.js', '/paper-tokens.css', '/office-theme.css',
+  '/images', '/crm-brochure-fonts',
   '/api/crm',
-  estateWelcomeImage, '/mobile-login', '/mobile-login.html', '/mobile-login.js',
-  '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents', '/api/workspace',
-  '/api/today', '/api/drafts', '/api/email', '/api/files', '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo',
+  estateWelcomeImage, '/mobile-login', '/mobile-login.html', '/office-assets',
+  '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents',
+  '/api/today', '/api/drafts', '/api/email', '/api/files', '/api/property-results', '/api/property-files',
+  '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo',
 ];
 
+const sharedAccountWorkspacePaths = new Set([
+  '/api/workspace', '/api/workspace/launch', '/api/workspace/stop', '/api/workspace/upload',
+]);
+
 function isSharedWorkspacePath(pathname: string): boolean {
+  if (sharedAccountWorkspacePaths.has(pathname)) return false;
   return !sharedAccountPaths.some(path => pathname === path || pathname.startsWith(`${path}/`));
 }
 
@@ -382,6 +437,8 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   workspaceId = allowed.id;
   if (!['GET','HEAD'].includes(request.method) || request.headers.get('upgrade') === 'websocket') requireSameOrigin(request, local ? env.APP_ORIGIN : url.origin);
   if (request.headers.get('sec-fetch-site') === 'cross-site') return new Response('Cross-site request refused', { status: 403 });
+  const propertyResultResponse = await handlePropertyResultRequest(request, env, allowed);
+  if (propertyResultResponse) return propertyResultResponse;
   if (url.pathname === '/office-drafts' || url.pathname.startsWith('/office-drafts/')) {
     return workspaceDraftRequest(request, env, { userId: allowed.user_id, organisationId: allowed.organisation_id });
   }
@@ -397,6 +454,89 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     const agencyExperience = estate?.enabled === 1 && agencyExperienceEnabled(env, allowed.organisation_id);
     const voiceEnabled = agencyExperience && await estateVoiceEnabled(env, allowed.organisation_id);
     return Response.json({ accountURL, workspaceId, userId: allowed.user_id, organisationId: allowed.organisation_id, agencyExperience, accountName: profile?.name, theme, ...crmAccess, estateAgents: { enabled: estate?.enabled === 1, voiceEnabled }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
+  }
+  const propertyBindingPath = /^\/sessions\/([^/]+)\/property-binding$/u.exec(url.pathname);
+  if (propertyBindingPath) {
+    const sessionId = decodeURIComponent(propertyBindingPath[1]!);
+    const stub = env.WORKSPACES.getByName(workspaceId);
+    await stub.initialise(workspaceId);
+    if (request.method === 'GET') {
+      return Response.json(await stub.propertySessionContext(sessionId), { headers: { 'cache-control': 'private, no-store' } });
+    }
+    if (request.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'GET, POST' } });
+    const requested = z.object({
+      propertyId: propertyContextId,
+      instructionId: propertyContextId.optional(),
+      receipt: z.string().min(8).max(256).optional(),
+      bindingMode: z.enum(['launch', 'manual']),
+      confirmed: z.literal(true).optional(),
+    }).strict().parse(JSON.parse(new TextDecoder().decode(await boundedBody(request, 16 * 1024))));
+    const tokenHash = await hash(cookie);
+    let receipt: string;
+    let launchContext: VerifiedPropertyWorkContext | undefined;
+    if (requested.bindingMode === 'launch') {
+      const expectedReceipt = await hash(`office-launch-intent:${cookie}`);
+      if (requested.receipt !== expectedReceipt) {
+        return Response.json({ error: 'This launch belongs to a different workspace session.' }, { status: 409 });
+      }
+      const row = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
+        .bind(tokenHash, workspaceId).first<{ launch_intent: string | null }>();
+      const intent = z.object({
+        intent: z.literal('property'), propertyId: propertyContextId, instructionId: propertyContextId.optional(),
+        propertyRevision: z.number().int().positive(), instructionRevision: z.number().int().positive().optional(),
+      }).loose().safeParse(row?.launch_intent ? JSON.parse(row.launch_intent) : null);
+      if (!intent.success || intent.data.propertyId !== requested.propertyId
+        || (intent.data.instructionId ?? null) !== (requested.instructionId ?? null)) {
+        return Response.json({ error: 'This property context is not part of the current launch.' }, { status: 409 });
+      }
+      launchContext = intent.data;
+      receipt = expectedReceipt;
+    } else {
+      if (requested.confirmed !== true) {
+        return Response.json({ error: 'Confirm before linking an existing private conversation.' }, { status: 409 });
+      }
+      receipt = await hash(['manual-property-binding', workspaceId, sessionId, requested.propertyId,
+        requested.instructionId ?? '', tokenHash].join(':'));
+    }
+    // A lost binding response must remain retryable even if the CRM record is
+    // edited before the browser repeats the request. The immutable stored
+    // association is the authority once this exact context has been linked.
+    const existing = await stub.propertySessionContext(sessionId);
+    if (existing && existing.propertyId === requested.propertyId
+      && existing.instructionId === (requested.instructionId ?? null) && existing.bindingMode === requested.bindingMode) {
+      return Response.json(existing, { headers: { 'cache-control': 'private, no-store' } });
+    }
+    const verified = await verifyPropertyWorkContext(env, { organisationId: allowed.organisation_id, userId: allowed.user_id }, {
+      propertyId: requested.propertyId, ...(requested.instructionId ? { instructionId: requested.instructionId } : {}),
+    });
+    if (launchContext && (verified.propertyRevision !== launchContext.propertyRevision
+      || (verified.instructionRevision ?? null) !== (launchContext.instructionRevision ?? null))) {
+      return Response.json({ error: 'This property changed after the private conversation was launched. Start a new property chat.' }, { status: 409 });
+    }
+    try {
+      return Response.json(await stub.bindPropertySession({
+        sessionId, ...verified, receipt, bindingMode: requested.bindingMode,
+      }), { headers: { 'cache-control': 'private, no-store' } });
+    } catch (error) {
+      const message = error instanceof Error && [
+        'Session not found', 'A property launch requires a new conversation', 'A running conversation cannot be linked',
+        'A conversation with a pending message cannot be linked', 'This conversation is already linked to another property context',
+        'This property launch receipt belongs to another conversation', 'This conversation is already being linked',
+      ].includes(error.message) ? error.message : 'This conversation could not be linked to the property.';
+      return Response.json({ error: message }, { status: error instanceof Error && error.message === 'Session not found' ? 404 : 409 });
+    }
+  }
+  if (url.pathname === '/property-session-bindings' && request.method === 'GET') {
+    const propertyId = propertyContextId.parse(url.searchParams.get('propertyId'));
+    const instructionId = url.searchParams.has('instructionId') ? propertyContextId.parse(url.searchParams.get('instructionId')) : undefined;
+    await verifyPropertyWorkContext(env, { organisationId: allowed.organisation_id, userId: allowed.user_id }, {
+      propertyId, ...(instructionId ? { instructionId } : {}),
+    });
+    const stub = env.WORKSPACES.getByName(workspaceId);
+    await stub.initialise(workspaceId);
+    return Response.json({ sessions: await stub.listPropertySessions(propertyId, instructionId) }, {
+      headers: { 'cache-control': 'private, no-store' },
+    });
   }
   if (url.pathname === '/office-storage-guard.js' && request.method === 'GET' && env.WORKSPACE_ROUTING === 'shared') {
     const identity = JSON.stringify(workspaceId);

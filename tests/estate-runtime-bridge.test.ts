@@ -19,8 +19,16 @@ function attachCrm(env:object){
   const rows=new Map<string,PropertyRow>();stores.set(env,rows);
   (env as {CRM?:Fetcher}).CRM={fetch:async(request:Request)=>{
     const operation=new URL(request.url).pathname.split('/').at(-1),organisationId=request.headers.get('x-crm-agency-id');
-    const {input}=await request.json() as {input:{id?:string;query?:string}};
-    if(operation==='property.marketing.list')return Response.json({result:{properties:[...rows.values()].filter(row=>row.organisation_id===organisationId),next:null}});
+    const {input}=await request.json() as {input:{id?:string;query?:string;type?:string;category?:string;status?:string;after?:string;limit?:number}};
+    if(operation==='property.marketing.list'){
+      const matching=[...rows.values()].filter(row=>row.organisation_id===organisationId
+        &&(!input.query||row.address.toLowerCase().includes(input.query.toLowerCase()))
+        &&(!input.type||(input.type==='auction'?row.is_auction===1:row.marketing_type===input.type))
+        &&(!input.category||row.category===input.category)&&(!input.status||row.status===input.status)
+        &&(!input.after||row.id>input.after)).sort((a,b)=>a.id.localeCompare(b.id));
+      const limit=input.limit??50,properties=matching.slice(0,limit);
+      return Response.json({result:{properties,next:matching.length>limit?properties.at(-1)!.id:null}});
+    }
     if(operation==='property.marketing.get'){
       const row=input.id?rows.get(input.id):undefined;
       return row?.organisation_id===organisationId?Response.json({result:row}):Response.json({error:{message:'Property not found'}},{status:404});
@@ -53,6 +61,18 @@ describe('estate agents private-workspace bridge',()=>{
     const response=await call(env,'/estate-agents/properties/property_123');
     expect(response.status).toBe(200);
     expect((await response.json() as any).property.id).toBe('property_123');
+  });
+
+  it('passes pagination through the private bridge without exposing full property facts',async()=>{
+    const {env,db}=await environment();enable(db);
+    for(const id of ['p:1','p:2','p:3'])property(env,id);
+    const first=await (await call(env,'/estate-agents/properties?limit=2')).json() as any;
+    expect(first.properties.map((row:any)=>row.id)).toEqual(['p:1','p:2']);expect(first.next).toBe('p:2');
+    const second=await (await call(env,`/estate-agents/properties?limit=2&after=${encodeURIComponent(first.next)}`)).json() as any;
+    expect(second.properties.map((row:any)=>row.id)).toEqual(['p:3']);expect(second.next).toBeNull();
+    expect(second.properties[0]).not.toHaveProperty('facts');
+    expect((await call(env,'/estate-agents/properties?limit=201')).status).toBe(400);
+    expect((await call(env,'/estate-agents/properties?after=../escape')).status).toBe(400);
   });
 
   it('reports the active-brand and confirmed-facts gates without changing either',async()=>{

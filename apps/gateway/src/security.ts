@@ -10,6 +10,26 @@ export function unbase64url(s: string): Uint8Array<ArrayBuffer> {
   if (!/^[A-Za-z0-9_-]+$/.test(s)) throw new Error('Invalid encoding');
   return Uint8Array.from(atob(s.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
 }
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 32768) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
+  }
+  return btoa(binary);
+}
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+export function privateFileResponse(body: ReadableStream, file: { content_type: string; bytes: number; filename: string }, disposition: 'attachment' | 'inline'): Response {
+  return new Response(body, { headers: {
+    'content-type': file.content_type,
+    'content-length': String(file.bytes),
+    'content-disposition': `${disposition}; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'private, no-store',
+  } });
+}
 export async function hash(value: string): Promise<string> {
   return base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))));
 }

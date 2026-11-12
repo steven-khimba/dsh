@@ -1,3 +1,5 @@
+import { forwardedCrmHeaders } from './crm-forwarding.js';
+
 export const websiteIntakePath = '/crm/v1/intake/website';
 
 type CrmBinding = { fetch(request: Request): Promise<Response> };
@@ -19,11 +21,7 @@ export async function forwardWebsiteIntake(request: Request, crm?: CrmBinding): 
   }
   if (!crm) return error('Website intake is temporarily unavailable.', 503);
 
-  const headers = new Headers({ 'x-crm-site-id': siteId, authorization });
-  for (const name of ['content-type', 'accept']) {
-    const value = request.headers.get(name);
-    if (value) headers.set(name, value);
-  }
+  const headers = forwardedCrmHeaders(request, { 'x-crm-site-id': siteId, authorization });
   try {
     return await crm.fetch(new Request(`https://crm.internal${websiteIntakePath}`, {
       method: 'POST', headers, body: request.body, signal: request.signal, redirect: 'manual',

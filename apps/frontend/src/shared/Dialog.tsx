@@ -1,0 +1,51 @@
+import { useEffect, useId, useRef, type ReactNode } from 'react';
+
+export interface DialogProps {
+  readonly open: boolean;
+  readonly title: string;
+  readonly children: ReactNode;
+  readonly onClose: () => void;
+  readonly busy?: boolean;
+  readonly role?: 'dialog' | 'alertdialog';
+  readonly closeLabel?: string;
+}
+
+/** Native modal behaviour supplies focus trapping and Escape; React owns its contents. */
+export function Dialog({ open, title, children, onClose, busy = false, role = 'dialog', closeLabel = `Close ${title}` }: DialogProps) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open && !dialog.open) dialog.showModal();
+    if (!open && dialog.open) dialog.close();
+    return () => { if (dialog.open) dialog.close(); };
+  }, [open]);
+  return <dialog ref={ref} className="office-dialog" role={role} aria-labelledby={heading}
+    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+    <header className="dialog-heading"><h2 id={heading}>{title}</h2>
+      <button type="button" className="secondary" disabled={busy} onClick={onClose} aria-label={closeLabel}>Close</button>
+    </header>
+    {children}
+  </dialog>;
+}
+
+export interface ConfirmDialogProps extends Omit<DialogProps, 'children'> {
+  readonly children: ReactNode;
+  readonly confirmLabel: string;
+  readonly onConfirm: () => void;
+  readonly error?: string;
+  readonly destructive?: boolean;
+  readonly cancelLabel?: string;
+}
+
+export function ConfirmDialog({ confirmLabel, onConfirm, error, destructive = false, cancelLabel = 'Cancel', children, ...props }: ConfirmDialogProps) {
+  return <Dialog {...props} role={props.role ?? 'alertdialog'}>
+    <div className="dialog-copy">{children}</div>
+    {error ? <p className="error-panel" role="alert">{error}</p> : null}
+    <div className="actions">
+      <button type="button" className="secondary" disabled={props.busy} onClick={props.onClose}>{cancelLabel}</button>
+      <button type="button" className={destructive ? 'danger' : undefined} disabled={props.busy} onClick={onConfirm}>{props.busy ? 'Working…' : confirmLabel}</button>
+    </div>
+  </Dialog>;
+}

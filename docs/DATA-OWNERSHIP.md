@@ -14,6 +14,23 @@ property ID and, when derived from facts, the source CRM revision. They are not
 editable property masters. An immutable brochure snapshot or historical output
 may contain the facts it was generated from.
 
+The property working area is a view of these existing owners, not a persisted
+property master. CRM owns instructions, tasks, activity, operational records and
+shared CRM documents. An instruction is identified by its CRM ID and belongs to
+one CRM property; property-wide material is explicitly identified as such.
+CRM validates that relationship and applies agency and role authorisation for
+every read and mutation. Existing marketing history without a verified instruction
+remains property-wide history; it must not be assigned by inference.
+
+Private conversations and their property/instruction associations belong to the
+individual user's organisation-scoped runtime. An association is a reference to
+CRM identities, not authority to access those records; current CRM authorisation
+is required when using the context. Associating an existing conversation does not
+rewrite or share its earlier messages. Shared notes and documents are separate,
+explicitly approved CRM records, and survive deletion of the private conversation.
+Publication records exact source bytes and identity and does not make private
+runtime storage available to other agency members.
+
 CRM's property-marketing commands operate on existing canonical crm_records.
 Recognised facts update the typed record; additional facts retain provenance in
 its material claims. Review/proposal metadata uses the existing CRM metadata

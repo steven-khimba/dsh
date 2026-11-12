@@ -42,22 +42,29 @@ async function rpc(method, request) {
   return envelope.result.value;
 }
 
-async function events(sessionId) {
-  const response = await fetch(`${fixtureBase}/sessions/${sessionId}/events?offset=0&limit=1000`, { signal: AbortSignal.timeout(5_000) });
+async function steerSession(sessionId) {
+  await rpc('session/prompt', {
+    sessionId, requestId: crypto.randomUUID(), mode: 'steer',
+    content: [{ type: 'text', text: 'Reply with exactly STEERED_OK. This replaces the earlier requested response.' }],
+  });
+}
+
+async function fixtureJson(path, method = 'GET') {
+  const response = await fetch(`${fixtureBase}${path}`, { method, signal: AbortSignal.timeout(5_000) });
   assert.equal(response.ok, true);
   return response.json();
+}
+
+async function events(sessionId) {
+  return fixtureJson(`/sessions/${sessionId}/events?offset=0&limit=1000`);
 }
 
 async function recoveryStream(scenario, method = 'GET') {
-  const response = await fetch(`${fixtureBase}/fixture/recovery-stream/${scenario}`, { method, signal: AbortSignal.timeout(5_000) });
-  assert.equal(response.ok, true);
-  return (await response.json()).held;
+  return (await fixtureJson(`/fixture/recovery-stream/${scenario}`, method)).held;
 }
 
 async function runLeases() {
-  const response = await fetch(`${fixtureBase}/fixture/run-leases`, { signal: AbortSignal.timeout(5_000) });
-  assert.equal(response.ok, true);
-  return response.json();
+  return fixtureJson('/fixture/run-leases');
 }
 
 function messageText(event) {
@@ -105,10 +112,7 @@ try {
   const steerRetry = steerRetryEvents.find(event => event.type === 'llm/retry');
   assert.equal(steerRetry.data.failure.code, 'STREAM_CLOSED');
 
-  await rpc('session/prompt', {
-    sessionId: steered.sessionId, requestId: crypto.randomUUID(), mode: 'steer',
-    content: [{ type: 'text', text: 'Reply with exactly STEERED_OK. This replaces the earlier requested response.' }],
-  });
+  await steerSession(steered.sessionId);
 
   const finalEvents = await waitFor('steered completion after recovery', async () => {
     const history = await events(steered.sessionId);
@@ -139,10 +143,7 @@ try {
     content: [{ type: 'text', text: 'EARLY_STEER_RECOVERY: create the marker with bash, then confirm completion.' }],
   });
   await waitFor('the open early steering stream', () => recoveryStream('early'));
-  await rpc('session/prompt', {
-    sessionId: earlySteered.sessionId, requestId: crypto.randomUUID(), mode: 'steer',
-    content: [{ type: 'text', text: 'Reply with exactly STEERED_OK. This replaces the earlier requested response.' }],
-  });
+  await steerSession(earlySteered.sessionId);
   assert.equal((await events(earlySteered.sessionId)).some(event => event.type === 'llm/retry'), false);
   assert.equal(await recoveryStream('early', 'POST'), true);
   const earlyEvents = await waitFor('steering received before the retry was recorded', async () => {
@@ -161,10 +162,7 @@ try {
   });
   const rateLimitRetry = await waitFor('rate limit retry', async () => (await events(rateLimited.sessionId)).find(event => event.type === 'llm/retry'));
   assert.equal(rateLimitRetry.data.failure.code, 'RATE_LIMIT');
-  await rpc('session/prompt', {
-    sessionId: rateLimited.sessionId, requestId: crypto.randomUUID(), mode: 'steer',
-    content: [{ type: 'text', text: 'Reply with exactly STEERED_OK. This replaces the earlier requested response.' }],
-  });
+  await steerSession(rateLimited.sessionId);
   const rateLimitedEvents = await waitFor('steered completion after a rate limit', async () => {
     const history = await events(rateLimited.sessionId);
     return history.some(event => event.type === 'assistant/message' && messageText(event) === 'STEERED_OK') ? history : undefined;

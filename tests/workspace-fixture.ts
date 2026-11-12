@@ -1,0 +1,43 @@
+import { vi } from 'vitest';
+import { privateWorkspace } from '../apps/gateway/src/db.js';
+import { Workspace } from '../apps/gateway/src/workspace.js';
+import { database, environment, withSerialTransactions } from './helpers.js';
+
+interface WorkspaceFixtureOptions {
+  initialise?: boolean;
+  runtimeMocks?: boolean;
+}
+
+export async function createWorkspaceFixture({
+  initialise = true,
+  runtimeMocks = true,
+}: WorkspaceFixtureOptions = {}) {
+  const fixture = await environment();
+  const sql = database();
+  const values = new Map<string, unknown>([['epoch', 'current']]);
+  const storage = withSerialTransactions({
+    ...sql.storage,
+    get: async (key: string) => values.get(key),
+    put: async (key: string, value: unknown) => { values.set(key, value); },
+    delete: async (key: string) => values.delete(key),
+    ...(runtimeMocks ? {
+      setAlarm: vi.fn(async () => {}),
+      deleteAlarm: vi.fn(async () => {}),
+      sync: vi.fn(async () => {}),
+    } : {}),
+  });
+  const files = runtimeMocks
+    ? { put: vi.fn(async () => {}), delete: vi.fn(async () => {}) }
+    : { put: vi.fn(), delete: vi.fn() };
+  fixture.env.FILES = files as any;
+  const container = { running: false };
+  const workspace = new Workspace({
+    storage,
+    ...(runtimeMocks ? { container } : {}),
+  } as any, fixture.env);
+  const row = await privateWorkspace(fixture.env, {
+    userId: 'alice', organisationId: 'org-a', email: 'alice@example.com', name: 'Alice', sessionHash: 'unused',
+  });
+  if (initialise) await workspace.initialise(row.id);
+  return { ...fixture, workspace, values, files, row, container };
+}

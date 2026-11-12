@@ -1,0 +1,28 @@
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+
+function run(command, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: root,
+      env: process.env,
+      stdio: "inherit",
+    });
+    child.once("error", reject);
+    child.once("exit", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`${command} exited ${signal ? `after ${signal}` : `with code ${String(code)}`}.`));
+    });
+  });
+}
+
+await run(process.execPath, ["scripts/build-frontend.mjs"]);
+await run(process.execPath, [
+  "scripts/run.mjs",
+  "vitest",
+  "run",
+  "--config",
+  "vitest.frontend-crm.config.ts",
+]);

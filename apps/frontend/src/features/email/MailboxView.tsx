@@ -1,0 +1,147 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import type { EmailAccount, EmailFolder, EmailMailboxPage, EmailMessage, EmailMoveResult, EmailTrashPreview, EmailUid } from '../../adapters/email-client.js';
+import { ConfirmDialog } from '../../shared/Dialog.js';
+import type { EmailController } from './controller.js';
+import { MailFoldersDialog } from './MailFoldersDialog.js';
+import { EmailMessageBody } from './RichEmailBody.js';
+import { sameMailboxScope, selectionMatchesPreview, toggleMailboxSelection, type MailboxSelection } from './mailbox-selection.js';
+
+const addresses = (values: readonly { readonly name?: string; readonly address?: string }[]) => values.map(value => value.name && value.address ? `${value.name} <${value.address}>` : value.address ?? value.name).filter(Boolean).join(', ');
+const date = (value: string) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('en-IE') : '';
+
+export function MailboxView(props: { readonly controller: EmailController; readonly accounts: readonly EmailAccount[]; readonly defaultAccount: string; readonly onDraft: (id: string) => void }) {
+  const [account, setAccount] = useState(props.defaultAccount || props.accounts[0]?.name || '');
+  const [folders, setFolders] = useState<readonly EmailFolder[]>([]);
+  const [folder, setFolder] = useState('');
+  const [queryInput, setQueryInput] = useState('');
+  const [query, setQuery] = useState('');
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [reload, setReload] = useState(0);
+  const [page, setPage] = useState<EmailMailboxPage>();
+  const [selected, setSelected] = useState<EmailUid>();
+  const [detail, setDetail] = useState<EmailMessage>();
+  const [selection, setSelection] = useState<MailboxSelection>();
+  const [trash, setTrash] = useState<{ readonly preview: EmailTrashPreview; readonly selection: MailboxSelection; readonly generation: number }>();
+  const [moved, setMoved] = useState<{ readonly result: EmailMoveResult; readonly account: string; readonly folder: string }>();
+  const [manageFolders, setManageFolders] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [error, setError] = useState('');
+  const actionRef = useRef(false);
+  const selectionGeneration = useRef(0);
+  const currentAccount = useMemo(() => props.accounts.find(item => item.name === account), [account, props.accounts]);
+  const uidValidity = page?.uidValidity ?? 0;
+  const checked = selection !== undefined && sameMailboxScope(selection, account, folder, uidValidity) ? selection.messages.map(message => message.uid) : [];
+  const invalidateSelection = (clearMoved = false) => {
+    selectionGeneration.current += 1;
+    setSelection(undefined); setTrash(undefined);
+    if (clearMoved) setMoved(undefined);
+  };
+
+  useEffect(() => {
+    const abort = new AbortController();
+    props.controller.folders(account, abort.signal).then(value => {
+      if (abort.signal.aborted) return;
+      setFolders(value);
+      const nextFolder = value.find(item => item.specialUse === '\\Inbox')?.path ?? value.find(item => item.path === 'INBOX')?.path ?? value[0]?.path ?? '';
+      setLoading(Boolean(nextFolder)); setFolder(nextFolder);
+    }).catch((reason: unknown) => { if (!abort.signal.aborted) { setLoading(false); setError(reason instanceof Error ? reason.message : 'Folders could not load.'); } });
+    return () => { abort.abort(); };
+  }, [account, props.controller]);
+
+  useEffect(() => {
+    if (!account || !folder) return;
+    const abort = new AbortController();
+    props.controller.mailbox(account, folder, { offset, query, unreadOnly }, abort.signal).then(value => {
+      if (!abort.signal.aborted) setPage(value);
+    }).catch((reason: unknown) => { if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : 'Messages could not load.'); })
+      .finally(() => { if (!abort.signal.aborted) setLoading(false); });
+    return () => { abort.abort(); };
+  }, [account, folder, offset, props.controller, query, reload, unreadOnly]);
+
+  useEffect(() => {
+    if (selected === undefined) return;
+    const abort = new AbortController();
+    props.controller.read(account, folder, selected, abort.signal).then(value => { if (!abort.signal.aborted) setDetail(value); })
+      .catch((reason: unknown) => { if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : 'Message could not load.'); });
+    return () => { abort.abort(); };
+  }, [account, folder, props.controller, selected]);
+
+  const search = (event: FormEvent) => { event.preventDefault(); invalidateSelection(); setLoading(true); setOffset(0); setQuery(queryInput.trim()); setUnreadOnly(false); };
+  const run = async (operation: () => Promise<void>) => {
+    if (actionRef.current) return;
+    actionRef.current = true; setActionBusy(true); setError('');
+    try { await operation(); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Email action failed.'); }
+    finally { actionRef.current = false; setActionBusy(false); }
+  };
+  const mark = async (value: 'read' | 'unread' | 'star' | 'unstar') => {
+    if (selected === undefined) return;
+    await props.controller.mark(account, folder, selected, value);
+    invalidateSelection();
+    setReload(count => count + 1);
+  };
+  const reply = async (replyAll: boolean) => {
+    if (selected === undefined) return;
+    props.onDraft((await props.controller.replyDraft(account, folder, selected, replyAll)).id);
+  };
+  const download = async (index: number, filename: string) => {
+    if (selected === undefined) return;
+    const blob = await props.controller.downloadAttachment(account, folder, selected, index);
+    const url = URL.createObjectURL(blob), link = document.createElement('a');
+    link.href = url; link.download = filename; document.body.append(link); link.click(); link.remove();
+    setTimeout(() => { URL.revokeObjectURL(url); }, 1000);
+  };
+  const requestTrash = async () => {
+    if (!selection?.messages.length) return;
+    const requested = selection, generation = selectionGeneration.current;
+    const preview = await props.controller.previewTrash(requested.account, requested.folder, requested.messages.map(message => message.uid), requested.uidValidity);
+    if (generation !== selectionGeneration.current || !selectionMatchesPreview(requested, preview)) throw new Error('The selected mailbox messages changed. Select them again before moving to Trash.');
+    setTrash({ preview, selection: requested, generation });
+  };
+  const confirmTrash = async () => {
+    if (!trash) return;
+    if (trash.generation !== selectionGeneration.current || account !== trash.selection.account || folder !== trash.selection.folder) throw new Error('The mailbox changed. Review the selected messages again.');
+    const result = await props.controller.confirmTrash(trash.selection.account, trash.selection.folder, trash.preview.id);
+    setMoved({ result, account: trash.selection.account, folder: trash.selection.folder }); setTrash(undefined); setSelection(undefined); selectionGeneration.current += 1; setReload(value => value + 1);
+  };
+  const undo = async () => {
+    if (!moved?.result.undo) return;
+    await props.controller.undoTrash(moved.account, moved.result.target, moved.result.undo); setMoved(undefined); invalidateSelection(); setReload(value => value + 1);
+  };
+  const hasMore = page?.hasMore ?? offset + (page?.messages.length ?? 0) < (page?.count ?? 0);
+  const selectedRow = page?.messages.find(message => message.uid === selected);
+  const activeTrash = trash?.selection.account === account && trash.selection.folder === folder ? trash : undefined;
+  const activeMoved = moved?.account === account && moved.folder === folder ? moved : undefined;
+  const loadMessageImage = useCallback((image: string, allowRemote: boolean, signal: AbortSignal) => {
+    if (selected === undefined) return Promise.reject(new Error('Select the message again before loading images.'));
+    return props.controller.loadImage(account, folder, selected, image, allowRemote, signal);
+  }, [account, folder, props.controller, selected]);
+  const refreshFolders = async () => {
+    const value = await props.controller.folders(account);
+    setFolders(value);
+    if (!value.some(item => item.path === folder)) {
+      const nextFolder = value.find(item => item.specialUse === '\\Inbox')?.path ?? value.find(item => item.path === 'INBOX')?.path ?? value[0]?.path ?? '';
+      invalidateSelection(true); setSelected(undefined); setDetail(undefined); setFolder(nextFolder); setOffset(0);
+    } else {
+      invalidateSelection(); setReload(value => value + 1);
+    }
+  };
+
+  return <div className="email-workbench">
+    <aside className="email-folders"><label>Account<select value={account} onChange={event => { invalidateSelection(true); setManageFolders(false); setLoading(true); setError(''); setFolders([]); setFolder(''); setPage(undefined); setSelected(undefined); setDetail(undefined); setAccount(event.target.value); setOffset(0); setQuery(''); }} disabled={loading}>{props.accounts.map(item => <option key={item.name} value={item.name}>{item.name} · {item.user}</option>)}</select></label><label>Folder<select value={folder} onChange={event => { invalidateSelection(true); setLoading(true); setError(''); setPage(undefined); setSelected(undefined); setDetail(undefined); setFolder(event.target.value); setOffset(0); }} disabled={loading}>{folders.map(item => <option key={item.path} value={item.path}>{item.name}</option>)}</select></label>{currentAccount?.incoming === 'imap' ? <button type="button" onClick={() => { setManageFolders(true); }}>Manage folders</button> : null}<p>{currentAccount?.incoming === 'pop3' ? 'POP3 does not support server read or star flags.' : currentAccount?.trashSupported ? 'Mailbox changes are applied to your provider.' : 'Delete messages in your mail provider’s app.'}</p></aside>
+    <section className="email-list" aria-label="Messages"><form className="email-search" role="search" onSubmit={search}><input aria-label="Search current folder" value={queryInput} maxLength={500} onChange={event => { setQueryInput(event.target.value); }} /><button type="submit" disabled={loading}>Search</button><button type="button" onClick={() => { invalidateSelection(); setLoading(true); setReload(value => value + 1); }} disabled={loading}>Refresh</button>{query ? <button type="button" onClick={() => { invalidateSelection(); setLoading(true); setQuery(''); setQueryInput(''); setOffset(0); }}>Clear</button> : null}</form>{currentAccount?.incoming !== 'pop3' ? <label className="email-check"><input type="checkbox" checked={unreadOnly} disabled={Boolean(query)} onChange={event => { invalidateSelection(); setLoading(true); setUnreadOnly(event.target.checked); setOffset(0); }} />Unread only</label> : null}
+      {error ? <p className="email-alert error" role="alert">{error}</p> : null}{loading ? <p role="status">Loading messages…</p> : null}
+      {currentAccount?.trashSupported && page?.messages.length ? <div className="email-batch"><button type="button" disabled={!checked.length} onClick={() => { run(requestTrash).catch(() => undefined); }}>Move selected to Trash</button></div> : null}
+      <ul className="email-rows">{page?.messages.map(message => <li key={String(message.uid)} className={selected === message.uid ? 'selected' : ''}>{currentAccount?.trashSupported ? <input type="checkbox" aria-label={`Select ${message.subject || String(message.uid)}`} checked={checked.includes(message.uid)} onChange={event => { selectionGeneration.current += 1; setTrash(undefined); setSelection(value => toggleMailboxSelection(value, { account, folder, uidValidity }, { uid: message.uid, subject: message.subject }, event.target.checked)); }} /> : null}<button type="button" onClick={() => { setError(''); setDetail(undefined); setSelected(message.uid); }}><strong>{!message.seen ? <span className="email-unread" aria-label="Unread">●</span> : null}{message.flagged ? '★ ' : ''}{message.subject || '(No subject)'}</strong><span>{addresses(message.from)}</span><time>{date(message.date)}</time></button></li>)}</ul>
+      <footer className="email-pager"><button type="button" disabled={offset === 0 || loading} onClick={() => { invalidateSelection(); setLoading(true); setOffset(value => Math.max(0, value - 20)); }}>Previous</button><span>Page {Math.floor(offset / 20) + 1}</span><button type="button" disabled={!hasMore || loading} onClick={() => { invalidateSelection(); setLoading(true); setOffset(value => value + 20); }}>Next</button></footer>
+    </section>
+    <section className="email-reader" aria-label="Message detail">{detail && selected !== undefined ? <article><header><h3>{detail.subject || '(No subject)'}</h3><p>From {addresses(detail.from)}</p><p>To {addresses(detail.to)}</p><time>{date(detail.date)}</time></header><div className="email-actions">{selectedRow?.flagsSupported !== false ? <><button type="button" onClick={() => { run(() => mark(selectedRow?.seen ? 'unread' : 'read')).catch(() => undefined); }}>{selectedRow?.seen ? 'Mark unread' : 'Mark read'}</button><button type="button" onClick={() => { run(() => mark(selectedRow?.flagged ? 'unstar' : 'star')).catch(() => undefined); }}>{selectedRow?.flagged ? 'Unstar' : 'Star'}</button></> : null}<button type="button" onClick={() => { run(() => reply(false)).catch(() => undefined); }}>Reply</button><button type="button" onClick={() => { run(() => reply(true)).catch(() => undefined); }}>Reply all</button></div><EmailMessageBody key={`${account}:${folder}:${String(selected)}`} detail={detail} account={account} folder={folder} uid={selected} loadImage={loadMessageImage} />{detail.attachments.length ? <ul className="email-files">{detail.attachments.map((file, index) => <li key={`${file.part}-${file.filename}`}><span>{file.filename} · {Math.ceil(file.size / 1024)} KiB</span><button type="button" onClick={() => { run(() => download(index, file.filename)).catch(() => undefined); }}>Download</button></li>)}</ul> : null}</article> : <div className="email-empty"><h3>Select a message</h3><p>Open a message to read, mark, reply or download attachments.</p></div>}</section>
+    {manageFolders ? <MailFoldersDialog account={account} folders={folders} controller={props.controller} onClose={() => { setManageFolders(false); }} onChanged={refreshFolders} /> : null}
+    <ConfirmDialog open={activeTrash !== undefined} title={`Move selected messages to ${activeTrash?.preview.target ?? 'Trash'}?`} confirmLabel="Confirm move" cancelLabel="Cancel" destructive busy={actionBusy} {...error ? { error } : {}}
+      onClose={() => { setTrash(undefined); }} onConfirm={() => { run(confirmTrash).catch(() => undefined); }}>
+      {activeTrash ? <><p>Account: {activeTrash.selection.account} · Folder: {activeTrash.selection.folder}</p><ul>{activeTrash.preview.messages.map(message => <li key={String(message.uid)}>{message.subject || '(No subject)'} · UID {String(message.uid)}</li>)}</ul><p>This changes the provider mailbox. You can undo briefly after moving.</p></> : null}
+    </ConfirmDialog>
+    {activeMoved ? <div className="email-toast" role="status">Moved {activeMoved.result.count} messages to {activeMoved.result.target}. {activeMoved.result.undo ? <button type="button" onClick={() => { run(undo).catch(() => undefined); }}>Undo</button> : null}</div> : null}
+  </div>;
+}

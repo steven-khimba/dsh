@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest';
+import { createPeopleClient, type OrganisationData, type RelationshipData } from '../apps/frontend/src/adapters/people-client.js';
+import type { OfficeClient } from '../apps/frontend/src/adapters/office-client.js';
+
+interface CapturedRequest { readonly path: string; readonly init?: RequestInit }
+
+function officeResponding(values: readonly unknown[]): { readonly client: OfficeClient; readonly requests: CapturedRequest[] } {
+  const requests: CapturedRequest[] = [];
+  let index = 0;
+  const client: OfficeClient = {
+    async request<T>(path: string, init?: RequestInit): Promise<T> {
+      requests.push({ path, ...(init === undefined ? {} : { init }) });
+      const value = values[index]; index += 1;
+      return value as T;
+    },
+    cancelPending() { /* owned by the application client */ },
+    dispose() { /* owned by the application client */ },
+  };
+  return { client, requests };
+}
+
+const person = { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } };
+
+describe('frontend People client', () => {
+  it('keeps directory reads on the CRM operation gateway and validates records', async () => {
+    const office = officeResponding([{ result: { records: [person], nextCursor: 'next-1' } }]);
+    const page = await createPeopleClient(office.client).list('person', { query: 'Ada', archivedOnly: true, limit: 24 });
+    expect(page.records[0]).toMatchObject({ id: 'person-1', revision: 4, data: { displayName: 'Ada Lovelace' } });
+    expect(page.nextCursor).toBe('next-1');
+    expect(office.requests[0]?.path).toBe('/api/crm/operations/person.directory.list');
+    const body = JSON.parse(String(office.requests[0]?.init?.body)) as { input: Record<string, unknown> };
+    expect(body.input).toEqual({ query: 'Ada', archivedOnly: true, limit: 24 });
+  });
+
+  it('preserves CAS and idempotency on edits without retrying', async () => {
+    const saved = { id: 'organisation-1', kind: 'organisation', revision: 9, name: 'DSH', data: { legalName: 'DSH Limited', entityType: 'company', emails: [], telephones: [], addresses: [], associatedPersonIds: [] } };
+    const office = officeResponding([{ result: saved }]);
+    const data: OrganisationData = { legalName: 'DSH Limited', tradingName: null, entityType: 'company', registrationJurisdiction: 'IE', registrationNumber: '123', emails: [], telephones: [], addresses: [], associatedPersonIds: ['person-1'] };
+    await createPeopleClient(office.client).save('organisation', { id: 'organisation-1', expectedRevision: 8, data }, 'edit-key');
+    expect(office.requests).toHaveLength(1);
+    expect(office.requests[0]?.path).toBe('/api/crm/operations/organisation.update');
+    const body = JSON.parse(String(office.requests[0]?.init?.body)) as { input: Record<string, unknown>; idempotencyKey: string };
+    expect(body.idempotencyKey).toBe('edit-key');
+    expect(body.input['expectedRevision']).toBe(8);
+    expect(body.input['data']).toEqual(data);
+  });
+
+  it('uses the People relationship operation with the open revision', async () => {
+    const office = officeResponding([{ result: { id: 'relationship-1' } }]);
+    const data: RelationshipData = { fromPartyId: 'person-1', targetKind: 'property', targetId: 'property-1', role: 'owner', effectiveFrom: null, effectiveTo: null, capacity: null, authorityEvidenceDocumentIds: ['document-1'], ownershipShareBasisPoints: 5000 };
+    await createPeopleClient(office.client).saveRelationship({ id: 'relationship-1', expectedRevision: 6, data }, 'relationship-key');
+    expect(office.requests[0]?.path).toBe('/api/crm/operations/relationship.people.update');
+    const body = JSON.parse(String(office.requests[0]?.init?.body)) as { input: Record<string, unknown>; idempotencyKey: string };
+    expect(body.input['expectedRevision']).toBe(6);
+    expect(body.idempotencyKey).toBe('relationship-key');
+  });
+
+  it('accepts the existing property catalogue summary shape when linking a relationship', async () => {
+    const office = officeResponding([{ result: { properties: [{ id: 'property-1', revision: 3, title: '1 Main Street', address: '1 Main Street, Dublin' }] } }]);
+    await expect(createPeopleClient(office.client).searchProperties('Main')).resolves.toEqual([
+      expect.objectContaining({ id: 'property-1', kind: 'property', name: '1 Main Street' }),
+    ]);
+    expect(office.requests[0]?.path).toBe('/api/crm/operations/property.catalogue.list');
+  });
+
+  it('keeps People, property and non-navigable transaction counterparts in one relationship page', async () => {
+    const relationship = (id: string, targetKind: string) => ({ id, revision: 1, data: { fromPartyId: 'person-1', targetKind, targetId: `${id}-target`, role: 'representative' } });
+    const office = officeResponding([{ result: { records: [
+      { relationship: relationship('rel-person', 'party'), party: { id: 'person-1', kind: 'person', name: 'Ada' }, target: { id: 'person-2', kind: 'person', name: 'Grace' } },
+      { relationship: relationship('rel-property', 'property'), party: { id: 'person-1', kind: 'person', name: 'Ada' }, target: { id: 'property-1', kind: 'property', name: '1 Main Street' } },
+      { relationship: relationship('rel-instruction', 'instruction'), party: { id: 'person-1', kind: 'person', name: 'Ada' }, target: { id: 'instruction-1', kind: 'instruction', name: 'Sale instruction' } },
+      { relationship: relationship('rel-sale', 'sale_transaction'), party: { id: 'person-1', kind: 'person', name: 'Ada' }, target: { id: 'sale-1', kind: 'sale_transaction', name: 'Sale transaction' } },
+      { relationship: relationship('rel-letting', 'letting_transaction'), party: { id: 'person-1', kind: 'person', name: 'Ada' }, target: { id: 'letting-1', kind: 'letting_transaction', name: 'Letting transaction' } },
+    ] } }]);
+    const page = await createPeopleClient(office.client).listRelationships('person', 'person-1');
+    expect(page.records.map(item => item.target.kind)).toEqual(['person', 'property', 'instruction', 'sale_transaction', 'letting_transaction']);
+  });
+
+  it('rejects an incomplete CRM record instead of rendering ambiguous data', async () => {
+    const office = officeResponding([{ result: { records: [{ id: 'broken', kind: 'person', data: {} }] } }]);
+    await expect(createPeopleClient(office.client).list('person', { limit: 24 })).rejects.toThrow('incomplete People record');
+  });
+});

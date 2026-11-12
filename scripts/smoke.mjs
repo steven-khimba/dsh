@@ -50,24 +50,26 @@ const recoveryState = {
   failedRunEnds: 0,
 };
 function sse(res, event, data) { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
-function textResponse(res, text) {
+function startResponse(res, contentBlock) {
   sse(res, 'message_start', { type: 'message_start', message: { id: `msg_${crypto.randomUUID()}`, type: 'message', role: 'assistant', model: 'deepseek-flash', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
-  sse(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
-  sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } });
+  sse(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: contentBlock });
+}
+function endResponse(res, stopReason) {
   sse(res, 'content_block_stop', { type: 'content_block_stop', index: 0 });
-  sse(res, 'message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 8 } });
+  sse(res, 'message_delta', { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 8 } });
   sse(res, 'message_stop', { type: 'message_stop' });
   res.end();
 }
+function textResponse(res, text) {
+  startResponse(res, { type: 'text', text: '' });
+  sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } });
+  endResponse(res, 'end_turn');
+}
 function toolResponse(res, description, command, options = {}) {
   const toolId = `toolu_${crypto.randomUUID()}`;
-  sse(res, 'message_start', { type: 'message_start', message: { id: `msg_${crypto.randomUUID()}`, type: 'message', role: 'assistant', model: 'deepseek-flash', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
-  sse(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: toolId, name: 'bash', input: {} } });
+  startResponse(res, { type: 'tool_use', id: toolId, name: 'bash', input: {} });
   sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ description, command, ...options }) } });
-  sse(res, 'content_block_stop', { type: 'content_block_stop', index: 0 });
-  sse(res, 'message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 8 } });
-  sse(res, 'message_stop', { type: 'message_stop' });
-  res.end();
+  endResponse(res, 'tool_use');
 }
 const fixture = createServer(async (req, res) => {
   try {

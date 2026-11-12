@@ -1,8 +1,9 @@
 /**
  * Email ownership: this router is the only live-provider path (Google/Microsoft).
- * Demo mail lives in email-mock.ts (mounted at /mock); the browser inbox is the
- * native dsh-email workbench (built by runtime/patch-email-client.mjs), launched
- * by public/email.js. Do not add a second inbox or demo corpus here.
+ * Demo mail lives in email-mock.ts (mounted at /mock); the private-workspace
+ * inbox is the owned React Email workbench backed by the installed dsh-email
+ * service and launched by public/email.js. Do not add a second inbox or demo
+ * corpus here.
  */
 import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';

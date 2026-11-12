@@ -62,7 +62,7 @@ function attachPropertyCrm(env: Awaited<ReturnType<typeof environment>>['env']) 
 }
 
 describe('guided agency workflow', () => {
-  it('uses the same next step on Today, property lists and property details', async () => {
+  it('uses the canonical marketing workflow consistently on Today, property lists and details', async () => {
     const { env, db } = await environment();
     attachPropertyCrm(env);
     db.raw.prepare("INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES('org-a',1,1,'alice'),('org-b',1,1,'bob')").run();
@@ -76,6 +76,41 @@ describe('guided agency workflow', () => {
     const detail = await property(await app.fetch(accountRequest(`${properties}/${id}`), env));
     expect(detail.workflow.state).toBe('materials');
     expect((await app.fetch(accountRequest('/api/today?section=attention', 'GET', undefined, 'bob'), env)).status).toBe(404);
+  });
+
+  it('uses the approved canonical marketing bridge for Today in a catalogue-only agency', async () => {
+    const { env, db } = await environment();
+    db.raw.prepare("INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES('org-a',1,1,'alice')").run();
+    db.raw.prepare(`INSERT INTO estate_brand_versions
+      (id,organisation_id,version,status,created_by,created_at,activated_by,activated_at)
+      VALUES('brand-active','org-a',1,'active','alice',1,'alice',1)`).run();
+    db.raw.prepare(`INSERT INTO estate_campaigns
+      (id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at)
+      VALUES('campaign-ready','org-a','property-1','brand-active',1,2,'ready','alice',1,'alice',1)`).run();
+    env.ESTATE_GUIDED_ORGANISATIONS = 'org-a';
+    const operations: string[] = [];
+    env.CRM = { fetch: async (request: Request) => {
+      const operation = new URL(request.url).pathname.split('/').at(-1)!;
+      operations.push(operation);
+      if (operation !== 'property.marketing.list') {
+        return Response.json({ error: { message: 'CRM operation not found.' } }, { status: 404 });
+      }
+      return Response.json({ result: { properties: [{
+        id: 'property-1', organisation_id: 'org-a', category: 'residential', marketing_type: 'sale', is_auction: 0,
+        address: '18 Main Street, Dublin', price: 500000, price_qualifier: null, bedrooms: 3, bathrooms: 2,
+        status: 'facts_confirmed', facts_json: '{}', fact_suggestions_json: '[]', fact_suggestions_job_id: null,
+        facts_status: 'confirmed', revision: 2, created_at: 1, updated_at: 2,
+      }], next: null } });
+    } } as Fetcher;
+
+    const response = await app.fetch(accountRequest('/api/today?section=attention'), env);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ items: [{
+      propertyId: 'property-1', address: '18 Main Street, Dublin',
+      action: 'Review marketing pack', stage: 'campaign',
+    }] });
+    expect(operations).toEqual(['property.marketing.list']);
   });
 
   it('replays concurrent creates and acknowledged edits without duplicating shared writes', async () => {

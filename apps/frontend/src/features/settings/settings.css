@@ -1,0 +1,80 @@
+.settings-page { display:grid; gap:16px }
+.settings-card { min-width:0; padding:22px; border:1px solid var(--line); border-radius:8px; background:var(--surface) }
+.settings-card>header { margin-bottom:18px }
+.settings-card h2,.settings-card h3 { margin:0 }
+.settings-card h2 { font-size:1rem }
+.settings-card h3 { font-size:.95rem }
+.settings-card p { color:var(--muted); line-height:1.5 }
+.settings-card header p { margin:6px 0 0; font-size:.875rem }
+.settings-row { display:flex; align-items:center; justify-content:space-between; gap:20px }
+.settings-row>div { min-width:0 }
+.settings-row p { margin:5px 0 0; font-size:.875rem }
+.settings-separated { margin-top:20px; padding-top:20px; border-top:1px solid var(--line) }
+.settings-button { min-height:44px; padding:0 16px; border:1px solid transparent; border-radius:6px; background:var(--blue); color:#fff; font:inherit; font-weight:650; cursor:pointer }
+.settings-button:hover:not(:disabled) { translate:0 -1px }
+.settings-button:active:not(:disabled) { translate:0 1px }
+.settings-button:disabled { cursor:not-allowed; opacity:.55 }
+.settings-button.quiet { border-color:var(--line); background:var(--surface); color:var(--ink) }
+.settings-button.text { padding-inline:8px; border:0; background:transparent; color:var(--ink) }
+.settings-button.danger { background:#a32323; color:#fff }
+.settings-button.danger-text,.danger-text { color:light-dark(#982626,#ff8585) }
+.settings-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:16px }
+.settings-select { display:grid; gap:7px }
+.settings-select select,.settings-row select,.settings-form input,.settings-invite input,.settings-invite select,.settings-mobile input { min-height:44px; padding:9px 12px; border:1px solid var(--line); border-radius:6px; background:var(--paper); color:var(--ink); font:inherit }
+.settings-select select,.settings-row select,.settings-invite select { height:44px }
+.settings-connection-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px }
+.settings-connection { min-width:0; padding:18px; border:1px solid var(--line); border-radius:7px }
+.settings-connection .settings-row { align-items:flex-start }
+.settings-connection p { font-size:.875rem }
+.settings-status { flex:none; padding:5px 8px; border-radius:999px; background:var(--paper); color:var(--muted); font-size:.7rem; font-weight:700 }
+.settings-status.good { color:light-dark(#1b6745,#70d7a5) }
+.settings-status.warning { color:light-dark(#985f12,#ffbf5d) }
+.settings-account { overflow-wrap:anywhere; color:var(--ink)!important; font-weight:650 }
+.settings-help { font-size:.78rem!important }
+.settings-connection details { font-size:.8rem }
+.settings-connection details ul { padding-left:20px; overflow-wrap:anywhere }
+.settings-details summary { min-height:44px; display:flex; align-items:center; font-weight:700; cursor:pointer }
+.settings-details>p { font-size:.875rem }
+.settings-setup { min-width:0 }
+.settings-setup code { overflow-wrap:anywhere }
+.settings-consent fieldset { display:grid; gap:8px; margin:18px 0 0; padding:0; border:0 }
+.settings-choice { min-height:56px; display:grid; grid-template-columns:22px 1fr; align-items:start; gap:10px; padding:10px; border:1px solid var(--line); border-radius:6px }
+.settings-choice input { width:18px; height:18px }
+.settings-choice span { display:grid; gap:3px }
+.settings-choice small { color:var(--muted); line-height:1.35 }
+.settings-mobile { display:grid; gap:10px; margin-top:18px; padding-top:18px; border-top:1px solid var(--line) }
+.settings-mobile label { display:grid; gap:7px }
+.settings-mobile p { margin:0; font-size:.8rem }
+.settings-form { display:grid; gap:16px; margin-top:18px }
+.settings-fields { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px }
+.settings-fields label,.settings-invite label { display:grid; align-content:start; gap:7px; color:var(--muted); font-size:.78rem; font-weight:650 }
+.settings-fields label:first-child,.settings-fields .wide { grid-column:1/-1 }
+.settings-fields input { width:100%; min-width:0 }
+.settings-fields input[type=color] { padding:4px }
+.settings-logo-preview,.settings-logo-control { display:flex; align-items:center; flex-wrap:wrap; gap:12px }
+.settings-logo-preview img,.settings-logo-control img { max-width:min(100%,180px); max-height:72px; object-fit:contain }
+.settings-logo-control p { margin:0 }
+.settings-error { color:light-dark(#982626,#ff8585)!important }
+.settings-invite { display:grid; grid-template-columns:minmax(0,1fr) 180px auto; align-items:end; gap:12px }
+.settings-result { margin-top:18px; padding:15px; border-radius:6px; background:var(--paper); overflow-wrap:anywhere }
+.settings-result p { margin:5px 0 }
+.settings-member-list { display:grid; margin:18px 0 0; padding:0; list-style:none }
+.settings-member-list li { min-height:56px; display:flex; align-items:center; justify-content:space-between; gap:14px; padding:10px 0; border-top:1px solid var(--line) }
+.settings-member-list span { display:grid; gap:3px; min-width:0 }
+.settings-member-list strong { overflow-wrap:anywhere }
+.settings-member-list small { color:var(--muted); text-transform:capitalize }
+.settings-danger-zone { border-color:light-dark(#d8adad,#6f3434) }
+.settings-toast { position:fixed; z-index:12; right:20px; bottom:20px; max-width:min(420px,calc(100vw - 40px)); margin:0; padding:12px 16px; border:1px solid var(--line); border-radius:7px; background:var(--surface); box-shadow:0 8px 30px rgb(0 0 0/.18) }
+.settings-toast.error { border-color:light-dark(#d8adad,#6f3434); color:light-dark(#982626,#ff8585) }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0 }
+@media(max-width:720px) {
+  .settings-connection-grid,.settings-fields { grid-template-columns:1fr }
+  .settings-fields label:first-child,.settings-fields .wide { grid-column:auto }
+  .settings-row { align-items:stretch; flex-direction:column }
+  .settings-row>.settings-button,.settings-row>select { width:100% }
+  .settings-invite { grid-template-columns:1fr }
+  .settings-invite .settings-button,.settings-actions .settings-button { width:100% }
+  .settings-member-list li { align-items:flex-start; flex-direction:column }
+  .settings-member-list .settings-button { align-self:stretch }
+  .settings-toast { bottom:86px }
+}

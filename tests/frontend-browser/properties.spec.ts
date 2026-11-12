@@ -1,0 +1,971 @@
+import { expect, test, type Page, type Route, type TestInfo } from "@playwright/test";
+
+const profile = {
+  authenticated: true,
+  user: { id: "proof-user", email: "proof@example.test" },
+  organisationId: "proof-org",
+  organisations: [{ id: "proof-org", name: "Proof agency", role: "owner" }],
+  agencyExperience: true,
+  crmScope: "full",
+  crmPeopleEnabled: true,
+};
+
+function property(id: string, title: string, revision = 1) {
+  return {
+    id,
+    revision,
+    title,
+    address: `${title}, Dublin`,
+    category: "residential",
+    subtype: "house",
+    bedrooms: 3,
+    bathrooms: 2,
+    priceDisplay: "€500,000",
+    marketingType: "sale",
+    status: "for_sale",
+    buildingAreaSquareMetres: 120,
+    landAreaSquareMetres: null,
+    primaryImageUrl: null,
+    sourceUrl: null,
+    archivedAt: null,
+    archiveBlockedReason: null,
+    sourceMedia: [],
+    archivedPhotos: [],
+    editor: {
+      internalReference: id.toUpperCase(),
+      address: {
+        lines: [`${title}, Dublin`],
+        localityOrTownland: null,
+        townOrCity: "Dublin",
+        countyOrRegion: "Dublin",
+        postalCode: null,
+        countryCode: "IE",
+      },
+      description: `${title} description`,
+      saleMethod: "private_treaty",
+      priceOverridden: false,
+      saleMethodOverridden: false,
+      instruction: null,
+    },
+  };
+}
+
+function instruction(id: string, serviceType: "sale" | "letting" = "sale") {
+  return {
+    id,
+    revision: 4,
+    serviceType,
+    status: "draft",
+    priceDisplay: "€500,000",
+    saleMethod: serviceType === "sale" ? "private_treaty" : "not_applicable",
+    branchLabel: null,
+    startDate: null,
+    endDate: null,
+    assignedAgentId: "proof-user",
+    rentFrequency: serviceType === "letting" ? "month" : null,
+    updatedAt: "2026-11-12T12:00:00.000Z",
+  };
+}
+
+function instructionEditorProjection(
+  value: ReturnType<typeof instruction>,
+) {
+  return {
+    id: value.id,
+    revision: value.revision,
+    amountCents: 50_000_000,
+    qualifier: "Guide",
+    rentFrequency: value.rentFrequency,
+  };
+}
+
+function instructionRecord(
+  value: ReturnType<typeof instruction>,
+  propertyId: string,
+) {
+  return {
+    id: value.id,
+    kind: "instruction",
+    revision: value.revision,
+    archivedAt: null,
+    data: {
+      propertyId,
+      serviceType: value.serviceType,
+      status: value.status,
+      saleMethod: value.saleMethod,
+      branchLabel: value.branchLabel,
+      startDate: value.startDate,
+      rentFrequency: value.rentFrequency,
+      priceHistory: [{ amountCents: 50_000_000, qualifier: "Guide" }],
+      clientPartyIds: ["client-1"],
+      authorisedRepresentativePartyIds: ["representative-1"],
+    },
+  };
+}
+
+async function fulfilOperation(route: Route, result: unknown): Promise<void> {
+  await route.fulfill({
+    headers: { "x-office-organisation": "proof-org" },
+    json: { result },
+  });
+}
+
+test("guided property directory preserves search, workflow filters and cursor paging", async ({
+  page,
+}: {
+  page: Page;
+}, testInfo: TestInfo) => {
+  await page.route("**/api/me", (route) =>
+    route.fulfill({
+      json: {
+        ...profile,
+        crmScope: undefined,
+        crmPeopleEnabled: false,
+        estateAgents: { enabled: true },
+      },
+    }),
+  );
+  const requests: string[] = [];
+  await page.route("**/api/estate-agents/properties*", async (route) => {
+    const url = new URL(route.request().url());
+    requests.push(url.search);
+    const common = {
+      revision: 1,
+      marketingType: "sale",
+      status: "draft",
+      factsStatus: "draft",
+      facts: {},
+      factSuggestions: [],
+      factConflicts: [],
+      category: "residential",
+      isAuction: false,
+      price: 500_000,
+      priceQualifier: "Guide price",
+      bedrooms: 3,
+      bathrooms: 2,
+      updatedAt: 1_794_326_400,
+      workflow: {
+        stage: "details",
+        action: "Continue preparation",
+        state: "preparation",
+      },
+    };
+    const filtered =
+      url.searchParams.get("q") === "Filtered" &&
+      url.searchParams.get("category") === "commercial" &&
+      url.searchParams.get("type") === "letting" &&
+      url.searchParams.get("workflow") === "review";
+    const emptyPage = url.searchParams.get("after") === "cursor-empty";
+    const secondPage = url.searchParams.get("after") === "cursor-2";
+    const properties = filtered
+      ? [{ ...common, id: "property-filtered", address: "Filtered Quay", category: "commercial", marketingType: "letting", workflow: { stage: "campaign", action: "Review marketing", state: "review" } }]
+      : emptyPage
+        ? []
+      : secondPage
+        ? [{ ...common, id: "property-second", address: "2 Second Street" }]
+        : [{ ...common, id: "property-first", address: "1 First Street" }];
+    await route.fulfill({
+      headers: { "x-office-organisation": "proof-org" },
+      json: { properties, next: filtered || secondPage ? null : emptyPage ? "cursor-2" : "cursor-empty" },
+    });
+  });
+  await page.route("**/api/estate-agents/brand", (route) => route.fulfill({
+    headers: { "x-office-organisation": "proof-org" },
+    json: { versions: [], assets: [], jobs: [], activeBrandId: null },
+  }));
+
+  await page.goto("/account-proof#properties");
+
+  await expect(page.getByRole("heading", { name: "Properties", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add property" })).toBeVisible();
+  const list = page.getByRole("list", { name: "Properties" });
+  await expect(list.getByText("1 First Street")).toBeVisible();
+  await expect(list.getByText("Updated 10 Nov 2026")).toBeVisible();
+
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    const geometry = await page.evaluate(() => {
+      const fields = [...document.querySelectorAll<HTMLElement>(".mk-guided-property-filters input,.mk-guided-property-filters select")]
+        .map(element => ({ height: element.getBoundingClientRect().height, left: element.getBoundingClientRect().left, right: element.getBoundingClientRect().right }));
+      const card = document.querySelector<HTMLElement>(".mk-list > li > a")?.getBoundingClientRect();
+      const pagerButtons = [...document.querySelectorAll<HTMLElement>('nav[aria-label="Property pages"] button')]
+        .map(element => element.getBoundingClientRect().height);
+      const offenders = [...document.querySelectorAll<HTMLElement>("main *")].filter(element => {
+        const rect = element.getBoundingClientRect();
+        return rect.left < -0.5 || rect.right > innerWidth + 0.5;
+      }).map(element => `${element.tagName.toLowerCase()}.${element.className}`);
+      return {
+        viewport: innerWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        fields,
+        card: card ? { left: card.left, right: card.right, width: card.width } : null,
+        pagerButtons,
+        offenders,
+      };
+    });
+    expect(geometry.documentWidth).toBeLessThanOrEqual(geometry.viewport);
+    expect(geometry.offenders).toEqual([]);
+    expect(geometry.fields).toHaveLength(4);
+    expect(geometry.fields.every(field => field.height >= 44 && field.left >= 0 && field.right <= geometry.viewport)).toBe(true);
+    expect(geometry.card).not.toBeNull();
+    expect(geometry.card?.left).toBeGreaterThanOrEqual(0);
+    expect(geometry.card?.right).toBeLessThanOrEqual(geometry.viewport);
+    expect(geometry.card?.width).toBeGreaterThan(0);
+    expect(geometry.pagerButtons).toHaveLength(2);
+    expect(geometry.pagerButtons.every(height => height >= 44)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath(`guided-properties-${testInfo.project.name}-${String(width)}.png`), fullPage: true });
+  }
+
+  await page.getByLabel("Property category").selectOption("commercial");
+  await page.getByLabel("Listing type").selectOption("letting");
+  await page.getByLabel("Preparation status").selectOption("review");
+  await page.getByLabel("Search properties").fill("Filtered");
+  await expect(list.getByText("Filtered Quay")).toBeVisible();
+  await expect.poll(() => requests.some((search) => {
+    const query = new URLSearchParams(search);
+    return query.get("q") === "Filtered" && query.get("category") === "commercial" && query.get("type") === "letting" && query.get("workflow") === "review" && query.get("limit") === "24";
+  })).toBe(true);
+
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(list.getByText("1 First Street")).toBeVisible();
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect(page.getByText("No properties were found on this page.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No matching properties" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Add your first property" })).toHaveCount(0);
+  await expect(page.getByText("Page 2")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Previous page" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Next page" })).toBeEnabled();
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect(list.getByText("2 Second Street")).toBeVisible();
+  await expect(page.getByText("Page 3")).toBeVisible();
+  await page.getByRole("button", { name: "Previous page" }).click();
+  await expect(page.getByText("No properties were found on this page.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Page 2")).toBeVisible();
+  await page.getByRole("button", { name: "Previous page" }).click();
+  await expect(list.getByText("1 First Street")).toBeVisible();
+  await page.getByRole("button", { name: "Agency brand" }).click();
+  await expect(page).toHaveURL(/#\/agency-brand$/u);
+  await expect(page.getByRole("heading", { name: "Agency brand" })).toBeVisible();
+});
+
+test("agency owners can enable the existing estate workspace before the directory loads", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  let enabled = false;
+  let listRequests = 0;
+  await page.route("**/api/me", (route) => route.fulfill({
+    json: {
+      ...profile,
+      crmScope: undefined,
+      crmPeopleEnabled: false,
+      estateAgents: { enabled },
+    },
+  }));
+  await page.route("**/api/estate-agents/enable", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    enabled = true;
+    await route.fulfill({ headers: { "x-office-organisation": "proof-org" }, json: { enabled: true } });
+  });
+  await page.route("**/api/estate-agents/properties*", async (route) => {
+    listRequests += 1;
+    await route.fulfill({
+      headers: { "x-office-organisation": "proof-org" },
+      json: { properties: [], next: null },
+    });
+  });
+
+  await page.goto("/account-proof#properties");
+
+  await expect(page.getByRole("heading", { name: "Set up your agency workspace" })).toBeVisible();
+  expect(listRequests).toBe(0);
+  await page.getByRole("button", { name: "Enable for this agency" }).click();
+  await expect(page.getByRole("heading", { name: "Properties", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Add your first property" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Set up agency brand" })).toBeVisible();
+  await expect.poll(() => listRequests).toBe(1);
+});
+
+test("agency members see the disabled-estate explanation without loading the directory", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await page.route("**/api/me", (route) => route.fulfill({
+    json: {
+      ...profile,
+      crmScope: undefined,
+      crmPeopleEnabled: false,
+      organisations: [{ id: "proof-org", name: "Proof agency", role: "member" }],
+      estateAgents: { enabled: false },
+    },
+  }));
+  const estateRequests: string[] = [];
+  await page.route("**/api/estate-agents/**", async (route) => {
+    estateRequests.push(route.request().url());
+    await route.abort();
+  });
+
+  await page.goto("/account-proof#properties");
+
+  await expect(page.getByText("An agency owner or administrator needs to enable this workspace.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Enable for this agency" })).toHaveCount(0);
+  expect(estateRequests).toEqual([]);
+});
+
+test("unauthorised property creation deep links fail closed", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await page.route("**/api/me", (route) =>
+    route.fulfill({
+      json: {
+        ...profile,
+        agencyExperience: false,
+        estateAgents: { enabled: true },
+      },
+    }),
+  );
+  const creationRequests: string[] = [];
+  await page.route("**/api/estate-agents/**", async (route) => {
+    creationRequests.push(route.request().url());
+    await route.abort();
+  });
+  await page.route("**/api/drafts/**", async (route) => {
+    creationRequests.push(route.request().url());
+    await route.abort();
+  });
+
+  await page.goto("/account-proof#properties/new");
+
+  await expect(
+    page.getByRole("heading", { name: "Property creation unavailable" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create property" })).toHaveCount(
+    0,
+  );
+  expect(creationRequests).toEqual([]);
+});
+
+test("property navigation cannot carry A editor state into B", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const propertyA = property("property-a", "Property A");
+  let propertyB = property("property-b", "Property B");
+  let deferredB: Route | undefined;
+  let resolveBRequest: () => void = () => undefined;
+  const bRequested = new Promise<void>((resolve) => {
+    resolveBRequest = resolve;
+  });
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    const body = route.request().postDataJSON() as {
+      input?: Record<string, unknown>;
+    };
+    if (operation === "property.work.get") {
+      const id = body.input?.["propertyId"];
+      if (id === "property-b") {
+        deferredB = route;
+        resolveBRequest();
+        return;
+      }
+      await fulfilOperation(route, {
+        property: propertyA,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      });
+      return;
+    }
+    if (operation === "relationship.listFor") {
+      await fulfilOperation(route, { records: [], nextCursor: null });
+      return;
+    }
+    if (operation === "property.catalogue.edit") {
+      expect(body.input?.["id"]).toBe("property-b");
+      expect(JSON.stringify(body)).not.toContain("A unsaved secret");
+      propertyB = {
+        ...propertyB,
+        revision: 2,
+        title: "Property B saved",
+      };
+      await fulfilOperation(route, { property: propertyB });
+      return;
+    }
+    if (operation === "property.catalogue.get") {
+      expect(body.input?.["id"]).toBe("property-b");
+      await fulfilOperation(route, { property: propertyB });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  const bDraftBodies: string[] = [];
+  await page.route("**/api/drafts/*", async (route) => {
+    if (route.request().url().includes("property-b"))
+      bDraftBodies.push(route.request().postData() ?? "");
+    await route.fulfill({
+      status: 404,
+      headers: { "x-office-organisation": "proof-org" },
+      json: { error: "not_found" },
+    });
+  });
+
+  await page.goto("/account-proof#properties/proof-org/property-a/overview");
+  await expect(page.getByRole("heading", { name: "Property A" })).toBeVisible();
+  await page.getByRole("button", { name: "Edit property" }).click();
+  const title = page.getByLabel("Listing title");
+  await expect(title).toHaveValue("Property A");
+  await title.fill("A unsaved secret");
+
+  await page.evaluate(() => {
+    location.hash = "#properties/proof-org/property-b/overview";
+  });
+  await bRequested;
+  await expect(page.getByText("Loading property work…")).toBeVisible();
+  await expect(page.getByText("A unsaved secret")).toHaveCount(0);
+  await deferredB?.fulfill({
+    headers: { "x-office-organisation": "proof-org" },
+    json: {
+      result: {
+        property: propertyB,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      },
+    },
+  });
+
+  await expect(page.getByRole("heading", { name: "Property B" })).toBeVisible();
+  await page.getByRole("button", { name: "Edit property" }).click();
+  const bTitle = page.getByLabel("Listing title");
+  await expect(bTitle).toHaveValue("Property B");
+  await bTitle.fill("Property B saved");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Property B saved" }),
+  ).toBeVisible();
+  expect(bDraftBodies.join("\n")).not.toContain("A unsaved secret");
+});
+
+test("archived property detail never mounts mutable marketing sources", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await page.route("**/api/me", (route) =>
+    route.fulfill({
+      json: { ...profile, estateAgents: { enabled: true, voiceEnabled: true } },
+    }),
+  );
+  let estateRequests = 0;
+  await page.route("**/api/estate-agents/**", async (route) => {
+    estateRequests += 1;
+    await route.abort();
+  });
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    const archived = {
+      ...property("property-archived", "Archived property"),
+      archivedAt: "2026-11-11T12:00:00.000Z",
+      archiveBlockedReason: undefined,
+    };
+    const result =
+      operation === "property.work.get"
+        ? {
+            property: archived,
+            instructions: [],
+            selectedInstruction: null,
+            counts: {},
+          }
+        : operation === "brochure.list"
+          ? { brochures: [], next: null }
+          : {};
+    await fulfilOperation(route, result);
+  });
+
+  await page.goto(
+    "/account-proof#properties/proof-org/property-archived/marketing",
+  );
+  await expect(
+    page.getByRole("heading", { name: "Archived property" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      "This archived property is read-only. Its source-material workflow is no longer loaded.",
+    ),
+  ).toBeVisible();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            resolve();
+          });
+        });
+      }),
+  );
+  expect(estateRequests).toBe(0);
+});
+
+test("a successful letting mutation resets once and refreshes work", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const selected = instruction("instruction-letting", "letting");
+  const selectedProperty = property("property-letting", "Letting property", 3);
+  const detail = {
+    ...selectedProperty,
+    editor: {
+      ...selectedProperty.editor,
+      instruction: instructionEditorProjection(selected),
+    },
+  };
+  let mutationCount = 0;
+  let transactionListReads = 0;
+  let started = false;
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    const body = route.request().postDataJSON() as {
+      input?: Record<string, unknown>;
+      idempotencyKey?: string;
+    };
+    if (operation === "property.work.get") {
+      await fulfilOperation(route, {
+        property: detail,
+        instructions: [selected],
+        selectedInstruction: selected,
+        counts: { transactions: started ? 1 : 0 },
+      });
+      return;
+    }
+    if (operation === "instruction.get") {
+      await fulfilOperation(
+        route,
+        instructionRecord(selected, "property-letting"),
+      );
+      return;
+    }
+    if (operation === "property.work.list") {
+      const collection = body.input?.["collection"];
+      if (collection === "transactions") transactionListReads += 1;
+      await fulfilOperation(route, {
+        items:
+          collection === "transactions" && started
+            ? [
+                {
+                  id: "letting-transaction-1",
+                  kind: "letting_transaction",
+                  revision: 1,
+                  updatedAt: "2026-11-12T12:05:00.000Z",
+                  data: {
+                    reference: "Letting transaction refreshed",
+                    stage: "application",
+                  },
+                },
+              ]
+            : [],
+        next: null,
+      });
+      return;
+    }
+    if (operation === "letting.start") {
+      mutationCount += 1;
+      expect(body.idempotencyKey).toMatch(/^letting:/u);
+      started = true;
+      await fulfilOperation(route, { id: "letting-transaction-1" });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+
+  await page.goto(
+    "/account-proof#properties/proof-org/property-letting/instructions/instruction-letting/work",
+  );
+  await expect(
+    page.getByRole("heading", { name: "Letting property" }),
+  ).toBeVisible();
+  const composer = page
+    .locator("details.property-composer")
+    .filter({ hasText: "Start letting transaction" });
+  await composer.locator("summary").click();
+  await composer.getByLabel("Landlord People IDs").fill("landlord-1");
+  await composer.getByLabel("Tenant People IDs").fill("tenant-1");
+  await composer.getByLabel("Agreed rent (€)").fill("2500");
+  await composer.getByRole("checkbox").check();
+  await composer
+    .getByRole("button", { name: "Start letting transaction" })
+    .click();
+
+  await expect(composer.getByText("Letting transaction started.")).toBeVisible();
+  await expect(composer.getByLabel("Landlord People IDs")).toHaveValue("");
+  await expect(composer.getByLabel("Tenant People IDs")).toHaveValue("");
+  await expect(composer.getByLabel("Agreed rent (€)")).toHaveValue("");
+  await expect(page.getByText("Letting transaction refreshed")).toBeVisible();
+  await expect(composer.locator('[role="alert"]')).toHaveCount(0);
+  expect(mutationCount).toBe(1);
+  expect(transactionListReads).toBeGreaterThanOrEqual(2);
+});
+
+test("equal-revision instructions never share property editor drafts", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const first = instruction("instruction-1");
+  const second = instruction("instruction-2");
+  const selectedProperty = (selected: ReturnType<typeof instruction>) => {
+    const shared = property("property-shared", "Shared property", 7);
+    return {
+      ...shared,
+      editor: {
+        ...shared.editor,
+        instruction: instructionEditorProjection(selected),
+      },
+    };
+  };
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    const body = route.request().postDataJSON() as {
+      input?: Record<string, unknown>;
+    };
+    if (operation === "property.work.get") {
+      const selected =
+        body.input?.["instructionId"] === second.id ? second : first;
+      await fulfilOperation(route, {
+        property: selectedProperty(selected),
+        instructions: [first, second],
+        selectedInstruction: selected,
+        counts: {},
+      });
+      return;
+    }
+    if (operation === "instruction.get") {
+      const id = String(body.input?.["id"] ?? "");
+      const selected = id === second.id ? second : first;
+      await fulfilOperation(
+        route,
+        instructionRecord(selected, "property-shared"),
+      );
+      return;
+    }
+    if (operation === "relationship.listFor") {
+      await fulfilOperation(route, { records: [], nextCursor: null });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+
+  const drafts = new Map<
+    string,
+    {
+      readonly data: Record<string, unknown>;
+      readonly baseRevision: string | number | null;
+      readonly revision: string;
+    }
+  >();
+  const requestedDraftIds: string[] = [];
+  let resolveFirstSync: () => void = () => undefined;
+  const firstSynced = new Promise<void>((resolve) => {
+    resolveFirstSync = resolve;
+  });
+  await page.route("**/api/drafts/*", async (route) => {
+    const url = new URL(route.request().url());
+    const id = decodeURIComponent(url.pathname.slice("/api/drafts/".length));
+    requestedDraftIds.push(id);
+    if (route.request().method() === "PUT") {
+      const body = route.request().postDataJSON() as {
+        data: Record<string, unknown>;
+        baseRevision: string | number | null;
+        writeId: string;
+      };
+      const saved = {
+        data: body.data,
+        baseRevision: body.baseRevision,
+        revision: body.writeId,
+      };
+      drafts.set(id, saved);
+      if (JSON.stringify(body.data).includes("Instruction one secret"))
+        resolveFirstSync();
+      await route.fulfill({
+        headers: { "x-office-organisation": "proof-org" },
+        json: { draft: saved },
+      });
+      return;
+    }
+    const saved = drafts.get(id);
+    await route.fulfill({
+      status: saved ? 200 : 404,
+      headers: { "x-office-organisation": "proof-org" },
+      json: saved ? { draft: saved } : { error: "not_found" },
+    });
+  });
+
+  await page.goto(
+    "/account-proof#properties/proof-org/property-shared/instructions/instruction-1/overview",
+  );
+  await expect(
+    page.getByRole("heading", { name: "Shared property" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit property" }).click();
+  await expect(page.getByLabel("Asking price (€)")).toHaveValue("500000");
+  const firstCopy = page.getByLabel("Listing copy");
+  await expect(firstCopy).toHaveValue("Shared property description");
+  await firstCopy.fill("Instruction one secret");
+  await firstSynced;
+
+  await page.evaluate(() => {
+    location.hash =
+      "#properties/proof-org/property-shared/instructions/instruction-2/overview";
+  });
+  await expect(page).toHaveURL(/instruction-2\/overview$/u);
+  await expect(
+    page.getByRole("combobox", { name: "Instruction", exact: true }),
+  ).toHaveValue("instruction-2");
+  await expect(
+    page.getByRole("heading", { name: "Shared property" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit property" }).click();
+  await expect(page.getByLabel("Asking price (€)")).toHaveValue("500000");
+  await expect
+    .poll(() =>
+      requestedDraftIds.includes(
+        "property-details:instruction:instruction-2",
+      ),
+    )
+    .toBe(true);
+  await expect(page.getByLabel("Listing copy")).toHaveValue(
+    "Shared property description",
+  );
+
+  expect(requestedDraftIds).toContain(
+    "property-details:instruction:instruction-1",
+  );
+  expect(requestedDraftIds).toContain(
+    "property-details:instruction:instruction-2",
+  );
+  expect(requestedDraftIds).not.toContain("property-details:property-shared");
+});
+
+test.describe("Dublin local property deadlines", () => {
+  test.use({ timezoneId: "Europe/Dublin" });
+
+  test("unrelated task and offer edits preserve exact instants across DST", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const selected = instruction("instruction-dates");
+    const selectedProperty = property("property-dates", "Deadline property", 5);
+    const detail = {
+      ...selectedProperty,
+      editor: {
+        ...selectedProperty.editor,
+        instruction: instructionEditorProjection(selected),
+      },
+    };
+    const deadlines = [
+      {
+        id: "summer",
+        title: "Summer task",
+        iso: "2026-07-15T09:00:37.000Z",
+        local: "2026-07-15T10:00",
+      },
+      {
+        id: "winter",
+        title: "Winter task",
+        iso: "2026-01-15T09:00:42.000Z",
+        local: "2026-01-15T09:00",
+      },
+      {
+        id: "overlap",
+        title: "Overlap task",
+        iso: "2026-10-25T01:30:45.000Z",
+        local: "2026-10-25T01:30",
+      },
+    ] as const;
+    const taskRecords = deadlines.map((deadline) => ({
+      id: `task-${deadline.id}`,
+      kind: "task",
+      revision: 2,
+      updatedAt: "2026-11-12T12:00:00.000Z",
+      data: {
+        title: deadline.title,
+        description: null,
+        assignedTo: null,
+        dueAt: deadline.iso,
+        status: "open",
+        linkedRecordKind: "instruction",
+        linkedRecordId: selected.id,
+      },
+    }));
+    const offerDeadlines = deadlines.slice(0, 2);
+    const offerRecords = offerDeadlines.map((deadline, index) => ({
+      id: `offer-${deadline.id}`,
+      kind: "offer",
+      revision: 3,
+      updatedAt: "2026-11-12T12:00:00.000Z",
+      data: {
+        instructionId: selected.id,
+        offeringPartyId: `buyer-${String(index + 1)}`,
+        receivedAt: "2026-11-10T12:00:00.000Z",
+        receivedChannel: "email",
+        receivingStaffId: "proof-user",
+        original: {
+          amountCents: 50_000_000,
+          conditions: [],
+          expiresAt: deadline.iso,
+          recordedAt: "2026-11-10T12:00:00.000Z",
+          recordedBy: "proof-user",
+          evidenceDocumentIds: [],
+        },
+        amendments: [],
+        writtenAcknowledgements: [],
+        clientNotifications: [],
+        state: "received",
+        stateHistory: [
+          {
+            state: "received",
+            at: "2026-11-10T12:00:00.000Z",
+            by: "proof-user",
+            reason: null,
+          },
+        ],
+      },
+    }));
+    const savedTaskDeadlines = new Map<string, unknown>();
+    const savedOfferDeadlines = new Map<string, unknown>();
+    let taskCreateCount = 0;
+    await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+    await page.route("**/api/crm/operations/*", async (route) => {
+      const operation = decodeURIComponent(
+        new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+      );
+      const body = route.request().postDataJSON() as {
+        input?: Record<string, unknown>;
+      };
+      if (operation === "property.work.get") {
+        await fulfilOperation(route, {
+          property: detail,
+          instructions: [selected],
+          selectedInstruction: selected,
+          counts: { tasks: taskRecords.length, offers: offerRecords.length },
+        });
+        return;
+      }
+      if (operation === "instruction.get") {
+        await fulfilOperation(
+          route,
+          instructionRecord(selected, "property-dates"),
+        );
+        return;
+      }
+      if (operation === "property.work.list") {
+        const collection = body.input?.["collection"];
+        await fulfilOperation(route, {
+          items:
+            collection === "tasks"
+              ? taskRecords
+              : collection === "offers"
+                ? offerRecords
+                : [],
+          next: null,
+        });
+        return;
+      }
+      if (operation === "task.update") {
+        const data = body.input?.["data"] as
+          | Record<string, unknown>
+          | undefined;
+        savedTaskDeadlines.set(String(body.input?.["id"]), data?.["dueAt"]);
+        await fulfilOperation(route, {});
+        return;
+      }
+      if (operation === "task.create") {
+        taskCreateCount += 1;
+        await fulfilOperation(route, {});
+        return;
+      }
+      if (operation === "offer.amend") {
+        const amendment = body.input?.["amendment"] as
+          | Record<string, unknown>
+          | undefined;
+        savedOfferDeadlines.set(
+          String(body.input?.["id"]),
+          amendment?.["expiresAt"],
+        );
+        await fulfilOperation(route, {});
+        return;
+      }
+      await fulfilOperation(route, {});
+    });
+
+    await page.goto(
+      "/account-proof#properties/proof-org/property-dates/instructions/instruction-dates/work",
+    );
+    await expect(
+      page.getByRole("heading", { name: "Deadline property" }),
+    ).toBeVisible();
+
+    for (const deadline of deadlines) {
+      const task = page
+        .locator("section.property-panel")
+        .filter({ has: page.getByRole("heading", { name: "Tasks" }) })
+        .locator("li")
+        .filter({ hasText: deadline.title });
+      await task.locator("summary").click();
+      await expect(task.getByLabel("Due")).toHaveValue(deadline.local);
+      await task.getByRole("button", { name: "Save changes" }).click();
+      await expect
+        .poll(() => savedTaskDeadlines.get(`task-${deadline.id}`))
+        .toBe(deadline.iso);
+    }
+
+    for (const [index, deadline] of offerDeadlines.entries()) {
+      const offer = page
+        .locator("section.property-panel")
+        .filter({ has: page.getByRole("heading", { name: "Offers" }) })
+        .locator("li")
+        .nth(index);
+      await offer.locator("summary").click();
+      const amendment = offer
+        .getByRole("heading", { name: "Record amended terms" })
+        .locator("..");
+      await expect(amendment.getByLabel("Expires")).toHaveValue(
+        deadline.local,
+      );
+      await amendment.getByRole("checkbox").check();
+      await amendment.getByRole("button", { name: "Record amendment" }).click();
+      await expect
+        .poll(() => savedOfferDeadlines.get(`offer-${deadline.id}`))
+        .toBe(deadline.iso);
+    }
+
+    const createTask = page
+      .locator("details.property-composer")
+      .filter({ hasText: "Create task" });
+    await createTask.locator("summary").click();
+    await createTask.getByLabel("Title").fill("Invalid DST task");
+    await createTask.getByLabel("Due").fill("2026-03-29T01:30");
+    await createTask.getByRole("button", { name: "Create task" }).click();
+    await expect(
+      createTask.getByText("Choose a valid local date and time."),
+    ).toBeVisible();
+    expect(taskCreateCount).toBe(0);
+  });
+});

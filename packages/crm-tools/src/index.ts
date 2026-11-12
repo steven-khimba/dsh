@@ -41,6 +41,8 @@ interface CrmOpenApi {
 export interface CrmRequestOptions {
   input: Json;
   idempotencyKey?: string;
+  /** Trusted live Agent identity. This is never a model/tool argument. */
+  sessionId: string;
   signal: AbortSignal;
 }
 
@@ -60,9 +62,10 @@ async function responseJson(response: Response): Promise<JsonObject> {
 }
 
 export async function defaultCrmRequest(operation: string, options: CrmRequestOptions): Promise<Json> {
+  if (!options.sessionId || options.sessionId.length > 256) throw new Error('CRM tool execution is missing its private conversation identity.');
   const response = await fetch(new URL(`/crm/v1/operations/${operation}`, gateway()), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'x-office-session-id': options.sessionId },
     body: JSON.stringify({ input: options.input, ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}) }),
     redirect: 'manual',
     signal: AbortSignal.any([options.signal, AbortSignal.timeout(60_000)]),
@@ -168,10 +171,12 @@ export function crmToolsFromOpenApi(openApi: CrmOpenApi, request: CrmRequest = d
       isConcurrencySafe: () => !mutates,
       output,
       async execute(args, exec) {
+        if (!exec.agent?.id) throw new Error('CRM tools require a live private conversation.');
         const values = args as { input: Json; idempotency_key?: string };
         return request(entry.operation, {
           input: values.input,
           idempotencyKey: values.idempotency_key,
+          sessionId: exec.agent.id,
           signal: exec.signal,
         });
       },

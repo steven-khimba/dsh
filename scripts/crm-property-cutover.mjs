@@ -66,8 +66,8 @@ function escapedName(name) {
   return name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
-function endOfParenthesisedStatement(sql, start) {
-  let depth = 1;
+function endOfCreateStatement(sql, start, parenthesised) {
+  let depth = parenthesised ? 1 : 0;
   let quote = null;
   for (let index = start; index < sql.length; index += 1) {
     const character = sql[index];
@@ -81,34 +81,16 @@ function endOfParenthesisedStatement(sql, start) {
     }
     if (character === "'" || character === '"' || character === '`') quote = character;
     else if (character === '[') quote = ']';
-    else if (character === '(') depth += 1;
-    else if (character === ')' && --depth === 0) {
+    else if (parenthesised && character === '(') depth += 1;
+    else if (parenthesised && character === ')' && --depth === 0) {
       let end = index + 1;
       while (/\s/u.test(sql[end] ?? '')) end += 1;
       if (sql[end] === ';') end += 1;
       return end;
     }
+    else if (!parenthesised && character === ';') return index + 1;
   }
-  throw new Error('Unterminated table definition.');
-}
-
-function endOfSimpleStatement(sql, start) {
-  let quote = null;
-  for (let index = start; index < sql.length; index += 1) {
-    const character = sql[index];
-    const next = sql[index + 1];
-    if (quote) {
-      if (character === quote) {
-        if (next === quote) index += 1;
-        else quote = null;
-      }
-      continue;
-    }
-    if (character === "'" || character === '"' || character === '`') quote = character;
-    else if (character === '[') quote = ']';
-    else if (character === ';') return index + 1;
-  }
-  throw new Error('Unterminated SQL statement.');
+  throw new Error(parenthesised ? 'Unterminated table definition.' : 'Unterminated SQL statement.');
 }
 
 export function extractCreateObject(sql, type, name) {
@@ -119,7 +101,7 @@ export function extractCreateObject(sql, type, name) {
   if (!match) throw new Error(`Required ${type.toLowerCase()} ${name} is missing.`);
   if (type === 'TABLE') {
     const opening = sql.indexOf('(', match.index + match[0].length - 1);
-    return sql.slice(match.index, endOfParenthesisedStatement(sql, opening + 1)).trim();
+    return sql.slice(match.index, endOfCreateStatement(sql, opening + 1, true)).trim();
   }
   if (type === 'TRIGGER') {
     const tail = sql.slice(match.index);
@@ -127,7 +109,7 @@ export function extractCreateObject(sql, type, name) {
     if (!end) throw new Error(`Trigger ${name} is unterminated.`);
     return tail.slice(0, end.index + end[0].length).trim();
   }
-  return sql.slice(match.index, endOfSimpleStatement(sql, match.index)).trim();
+  return sql.slice(match.index, endOfCreateStatement(sql, match.index, false)).trim();
 }
 
 function normaliseDdl(value) {

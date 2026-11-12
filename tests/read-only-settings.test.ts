@@ -33,4 +33,16 @@ describe('hosted read-only settings', () => {
       expect(disabled.has(id)).toBe(true);
     }
   });
+
+  it('keeps the unused Cordis developer UI, tools and client runner jointly disabled', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-cordis-profile-')); temporary.push(home);
+    const profile = await prepareProfile(home, process.cwd(), 'http://office.internal');
+    const patch = parse(await readFile(join(profile, 'cordis.patch.yml'), 'utf8')) as Array<{ id?: string; disabled?: boolean; config?: { plugins?: Array<{ id?: string }> } }>;
+    const disabled = new Set(patch.filter(row => row.disabled).map(row => row.id));
+    for (const id of ['preset-cordis', 'ui-cordis', 'cordis-inspect-providers', 'cordis-client-runner']) {
+      expect(disabled.has(id)).toBe(true);
+    }
+    const hostedPreset = patch.find(row => row.id === 'preset-standard');
+    expect(hostedPreset?.config?.plugins?.some(plugin => plugin.id === 'tool-cordis')).toBe(false);
+  });
 });

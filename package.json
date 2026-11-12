@@ -13,14 +13,14 @@
     "packages/crm-tools"
   ],
   "scripts": {
-    "dev": "node scripts/run.mjs wrangler dev --config wrangler.jsonc",
+    "dev": "npm run build:packages && node scripts/run.mjs wrangler dev --config wrangler.jsonc",
     "build": "node scripts/build.mjs",
     "build:packages": "node scripts/build-packages.mjs",
     "check:dist": "node scripts/check-dist.mjs",
     "lint": "npm run lint:js && npm run lint:python",
     "lint:js": "eslint --config eslint.config.mjs . --max-warnings 0",
     "lint:python": "python3 -m ruff check --config ruff.toml --ignore-noqa .",
-    "typecheck": "tsc --noEmit && tsc -p packages/hosted-office/tsconfig.json --noEmit && tsc -p packages/estate-agents/tsconfig.json --noEmit && tsc -p packages/crm-tools/tsconfig.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p packages/hosted-office/tsconfig.json --noEmit && tsc -p packages/hosted-office/src/client/tsconfig.json --noEmit && tsc -p packages/estate-agents/tsconfig.json --noEmit && tsc -p packages/crm-tools/tsconfig.json --noEmit && npm run typecheck:frontend",
     "test": "node scripts/run.mjs vitest run",
     "check:ownership": "node scripts/property-ownership.mjs",
     "check:tables": "node scripts/table-permissions.mjs",
@@ -33,28 +33,47 @@
     "smoke": "node scripts/smoke.mjs",
     "keygen": "node scripts/keygen.mjs",
     "test:estate-runtime": "node scripts/verify-estate-runtime.mjs",
-    "test:session-recovery": "node_modules/node/bin/node scripts/verify-session-recovery.mjs"
+    "test:session-recovery": "node_modules/node/bin/node scripts/verify-session-recovery.mjs",
+    "build:frontend": "node scripts/build-frontend.mjs",
+    "typecheck:frontend": "tsc -p apps/frontend/tsconfig.json --noEmit && tsc -p tests/frontend-browser/tsconfig.json --noEmit",
+    "test:frontend:browser": "playwright test --config playwright.frontend.config.ts",
+    "test:frontend:workspace": "node_modules/node/bin/node scripts/verify-frontend-workspace.mjs --browser-policy",
+    "test:browser-policy": "node_modules/node/bin/node scripts/verify-browser-policy.mjs",
+    "test:frontend:crm": "node_modules/node/bin/node scripts/qualify-frontend-crm-local.mjs"
   },
   "dependencies": {
     "@cloudflare/containers": "0.3.7",
-    "ajv": "8.17.1",
-    "pdf-lib": "1.17.1",
     "@pdf-lib/fontkit": "1.1.1",
+    "ajv": "8.17.1",
     "hono": "4.10.4",
     "jose": "6.1.0",
+    "pdf-lib": "1.17.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-router-dom": "7.18.5",
     "zod": "4.1.12"
   },
   "overrides": {
-    "eslint": { "minimatch": "11.0.1" },
-    "@eslint/config-array": { "minimatch": "11.0.1" },
-    "@typescript-eslint/typescript-estree": { "minimatch": "11.0.1" }
+    "eslint": {
+      "minimatch": "11.0.1"
+    },
+    "@eslint/config-array": {
+      "minimatch": "11.0.1"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "11.0.1"
+    }
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261106.1",
     "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.0",
     "@types/node": "24.10.0",
+    "@types/react": "18.3.31",
+    "@types/react-dom": "18.3.7",
     "esbuild": "0.25.12",
     "eslint": "10.14.0",
+    "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.14.0",
     "node": "24.13.0",
     "typescript": "5.9.3",

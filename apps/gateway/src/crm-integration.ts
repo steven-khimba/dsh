@@ -4,35 +4,68 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmToolManifest } from '../../../packages/crm-tools/src/manifest.js';
 import { dshHumanConfirmationOperations } from '../../../packages/crm-tools/src/confirmation-policy.js';
+import {
+  dshBrochureRenderRequestSchema,
+  dshBrochureRenderResponseSchema,
+  maximumBrochureAssetBytes,
+  rendererArtifactBytesValid,
+  rendererArtifactSchema,
+  type DshBrochureRenderRequest,
+} from './brochure-contract.js';
 import { consumeModelRequest, membership } from './db.js';
-import { CataloguePhotoError, cataloguePhotoRoomLabelPattern, fetchCataloguePhoto, isBrochureCataloguePhotoUrl } from './crm-catalogue-photo.js';
+import { CataloguePhotoError, fetchCataloguePhoto } from './crm-catalogue-photo.js';
 import { draftProperty, renderDraftPdf } from './crm-draft-pdf.js';
 import { loadBrochureArtwork } from './crm-brochure-artwork.js';
 import { brochureStyleUpdate, loadBrochureFonts, maxBrochureStyleBytes, validateBrochureLogo, workspaceBrochureStyle } from './crm-brochure-style.js';
 import { modelConnection } from './model.js';
+import { estateContentType } from './estate-content-type.js';
 import { peopleReleaseApproval, releaseQualificationClause } from './crm-release-policy.js';
-import { boundedBody, integerLimit, requireSameOrigin } from './security.js';
+import { forwardedCrmHeaders } from './crm-forwarding.js';
+import { scopeCrmRuntimeOperation, type PropertyWorkBinding, type PropertyWorkAuthorisation } from './crm-runtime-scope.js';
+import { boundedBody, integerLimit, requireSameOrigin, sha256Hex, bytesToBase64 } from './security.js';
 import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 
 const identifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const operationPath = /^\/crm\/v1\/operations\/([A-Za-z][A-Za-z0-9._]{1,127})$/u;
 const runtimeOperations = new Set<string>(crmToolManifest.map(entry => entry.operation));
+const peopleApprovalTable = 'crm_people_release_approvals';
+
+async function peopleReleaseApproved(db: Pick<D1Database, 'prepare'>, agencyId: string): Promise<boolean> {
+  const table = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=? LIMIT 1")
+    .bind(peopleApprovalTable).first<{ name: string }>();
+  if (table?.name !== peopleApprovalTable) return false;
+  try {
+    return await db.prepare(`SELECT 1 AS approved FROM ${peopleApprovalTable} WHERE agency_id=? LIMIT 1`)
+      .bind(agencyId).first('approved') === 1;
+  } catch (error) {
+    // A deployment can observe the optional compatibility table disappearing
+    // between the catalogue read and approval read. Only that exact absence is
+    // equivalent to no approval; every other database failure remains visible.
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes(`no such table: ${peopleApprovalTable}`)) return false;
+    throw error;
+  }
+}
 
 export async function getCrmAccess(env: Env, principal: Pick<Principal, 'userId' | 'organisationId'>): Promise<{
   crmScope: 'full' | 'catalogue_demo' | null; crmPeopleEnabled: boolean;
 }> {
   const disabled = { crmScope: null, crmPeopleEnabled: false };
   if (!env.CRM || !principal.organisationId) return disabled;
-  const agency = await env.DB.withSession('first-primary').prepare(`
-    SELECT a.release_scope, ${peopleReleaseApproval} AS people_enabled FROM crm_agencies a
+  const db = env.DB.withSession('first-primary');
+  const agency = await db.prepare(`
+    SELECT a.release_scope FROM crm_agencies a
     JOIN memberships m ON m.organisation_id=a.agency_id AND m.status='active'
     JOIN organisations o ON o.id=a.agency_id AND o.deleted_at IS NULL
     WHERE a.agency_id=? AND a.enabled=1 AND m.user_id=?
     ${releaseQualificationClause(env.ENVIRONMENT)}
-  `).bind(principal.organisationId, principal.userId).first<{ release_scope: string; people_enabled: number }>();
+  `).bind(principal.organisationId, principal.userId).first<{ release_scope: string }>();
   if (agency?.release_scope === 'full') return { crmScope: 'full', crmPeopleEnabled: true };
   if (agency?.release_scope === 'catalogue_demo') {
-    return { crmScope: 'catalogue_demo', crmPeopleEnabled: agency.people_enabled === 1 };
+    return {
+      crmScope: 'catalogue_demo',
+      crmPeopleEnabled: await peopleReleaseApproved(db, principal.organisationId),
+    };
   }
   return disabled;
 }
@@ -41,29 +74,143 @@ export async function getCrmScope(env: Env, principal: Pick<Principal, 'userId' 
   return (await getCrmAccess(env, principal)).crmScope;
 }
 
-function crmRequest(request: Request, actor: { agencyId: string; userId: string }, human = false, targetPath?: string): Request {
+function crmRequest(request: Request, actor: { agencyId: string; userId: string }, human = false, targetPath?: string,
+  workScope?: PropertyWorkAuthorisation): Request {
   const source = new URL(request.url);
-  const headers = new Headers();
-  for (const name of ['content-type', 'accept']) {
-    const value = request.headers.get(name); if (value) headers.set(name, value);
-  }
+  const headers = forwardedCrmHeaders(request);
   headers.set('x-crm-agency-id', identifier.parse(actor.agencyId));
   headers.set('x-crm-user-id', identifier.parse(actor.userId));
   if (human) headers.set('x-crm-human-confirmation', '1');
+  if (workScope) {
+    const encoded = JSON.stringify(workScope);
+    if (encoded.length > 8_192) throw new HTTPException(400, { message: 'The property work scope is too large.' });
+    headers.set('x-crm-property-work-scope', encoded);
+  }
   return new Request(`https://crm.internal${targetPath ?? source.pathname}`, {
     method: request.method, headers, body: ['GET', 'HEAD'].includes(request.method) ? undefined : request.body,
     redirect: 'manual', signal: request.signal, duplex: request.body ? 'half' : undefined,
   } as RequestInit);
 }
 
+export interface CrmRuntimeConversation {
+  sessionId: string;
+  binding: PropertyWorkBinding | null;
+}
+
+const currentPropertyWorkEnvelope = z.object({
+  result: z.object({
+    property: z.object({
+      id: identifier, revision: z.number().int().positive(), title: z.string().min(1).max(300),
+      address: z.string().min(1).max(1_500), category: z.enum(['residential', 'commercial', 'agricultural_land', 'development']),
+      subtype: z.string().max(300).nullable(), bedrooms: z.number().int().nonnegative().nullable(),
+      bathrooms: z.number().int().nonnegative().nullable(), priceDisplay: z.string().max(300).nullable(),
+      marketingType: z.enum(['sale', 'letting']).nullable(), status: z.string().max(200).nullable(),
+      buildingAreaSquareMetres: z.number().positive().nullable(), landAreaSquareMetres: z.number().positive().nullable(),
+    }).loose(),
+    selectedInstruction: z.object({
+      id: identifier, revision: z.number().int().positive(), serviceType: z.enum(['sale', 'letting']),
+      status: z.enum(['draft', 'instructed', 'preparing', 'marketing', 'under_offer', 'agreed', 'completed', 'withdrawn', 'expired']),
+      saleMethod: z.string().max(100).nullable(), branchLabel: z.string().nullable(),
+      startDate: z.string().max(100).nullable(), endDate: z.string().max(100).nullable(),
+      assignedAgentId: identifier, priceDisplay: z.string().max(300).nullable(),
+      rentFrequency: z.enum(['week', 'month', 'quarter', 'year']).nullable(),
+    }).loose().nullable(),
+    counts: z.object({
+      tasks: z.number().int().nonnegative(), activities: z.number().int().nonnegative(),
+      enquiries: z.number().int().nonnegative(), viewings: z.number().int().nonnegative(),
+      offers: z.number().int().nonnegative(), transactions: z.number().int().nonnegative(),
+      documents: z.number().int().nonnegative(),
+    }).strict(),
+  }).loose(),
+}).loose();
+
+export type CurrentPropertyWorkModelContext = z.infer<typeof currentPropertyWorkEnvelope>['result'];
+
+export class CurrentPropertyWorkUnavailable extends Error {
+  constructor(readonly status: 403 | 409 | 503) {
+    super('The current CRM property context is unavailable.');
+    this.name = 'CurrentPropertyWorkUnavailable';
+  }
+}
+
+/** Refresh a persisted binding against canonical CRM authority before each model call. */
+export async function currentPropertyWorkModelContext(env: Env, workspace: WorkspaceRecord,
+  binding: PropertyWorkBinding, signal?: AbortSignal): Promise<CurrentPropertyWorkModelContext> {
+  const actor = { agencyId: workspace.organisation_id, userId: workspace.user_id };
+  const source = new Request('https://office.internal/crm/v1/operations/property.work.get', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ input: {
+      propertyId: binding.propertyId, ...(binding.instructionId ? { instructionId: binding.instructionId } : {}),
+    } }),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
+  });
+  const response = await crmFetch(env, crmRequest(source, actor));
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new CurrentPropertyWorkUnavailable(response.status === 403 ? 403
+      : response.status === 404 || response.status === 410 ? 409 : 503);
+  }
+  try {
+    const bytes = await boundedBody(response, 1024 * 1024);
+    const decoded = currentPropertyWorkEnvelope.parse(JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes),
+    )).result;
+    if (decoded.property.id !== binding.propertyId) throw new Error('CRM returned another property');
+    if (binding.instructionId !== null && decoded.selectedInstruction?.id !== binding.instructionId) {
+      throw new Error('CRM returned another instruction');
+    }
+    const property = decoded.property;
+    const selected = binding.instructionId === null ? null : decoded.selectedInstruction!;
+    return {
+      property: {
+        id: property.id, revision: property.revision, title: property.title, address: property.address,
+        category: property.category, subtype: property.subtype, bedrooms: property.bedrooms, bathrooms: property.bathrooms,
+        priceDisplay: property.priceDisplay, marketingType: property.marketingType, status: property.status,
+        buildingAreaSquareMetres: property.buildingAreaSquareMetres, landAreaSquareMetres: property.landAreaSquareMetres,
+      },
+      selectedInstruction: selected ? {
+        id: selected.id, revision: selected.revision, serviceType: selected.serviceType, status: selected.status,
+        saleMethod: selected.saleMethod, branchLabel: selected.branchLabel?.slice(0, 300) ?? null,
+        startDate: selected.startDate, endDate: selected.endDate, assignedAgentId: selected.assignedAgentId,
+        priceDisplay: selected.priceDisplay, rentFrequency: selected.rentFrequency,
+      } : null,
+      counts: decoded.counts,
+    };
+  } catch {
+    throw new CurrentPropertyWorkUnavailable(503);
+  }
+}
+
 /** Authenticated private-workspace surface. The runtime cannot select its agency or user. */
-export async function handleCrmRuntimeRequest(request: Request, env: Env, workspace: WorkspaceRecord): Promise<Response> {
+export async function handleCrmRuntimeRequest(request: Request, env: Env, workspace: WorkspaceRecord,
+  conversation?: CrmRuntimeConversation): Promise<Response> {
   const url = new URL(request.url);
   const operation = operationPath.exec(url.pathname)?.[1];
   const allowed = request.method === 'GET' && url.pathname === '/crm/v1/openapi.json'
     || request.method === 'POST' && Boolean(operation && runtimeOperations.has(operation));
   if (!allowed || url.search) return new Response('CRM route not found', { status: 404 });
-  return crmFetch(env, crmRequest(request, { agencyId: workspace.organisation_id, userId: workspace.user_id }));
+  const actor = { agencyId: workspace.organisation_id, userId: workspace.user_id };
+  if (request.method === 'GET') return crmFetch(env, crmRequest(request, actor));
+  const claimedSessionId = request.headers.get('x-office-session-id');
+  if (!conversation || claimedSessionId !== conversation.sessionId) {
+    return json({ error: 'CRM tools require the active private conversation.' }, 403);
+  }
+  let envelope: unknown;
+  let bytes: Uint8Array;
+  try {
+    bytes = await boundedBody(request, 4 * 1024 * 1024);
+    envelope = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes));
+  } catch {
+    return json({ error: 'Invalid CRM operation request.' }, 400);
+  }
+  const input = envelope && typeof envelope === 'object' && !Array.isArray(envelope)
+    ? (envelope as { input?: unknown }).input : undefined;
+  const scope = scopeCrmRuntimeOperation(operation!, input, conversation.binding);
+  if (scope.kind === 'deny') return json({ error: scope.message }, 403);
+  const rebuilt = new Request(request.url, {
+    method: 'POST', headers: forwardedCrmHeaders(request), body: bytes, redirect: 'manual', signal: request.signal,
+  });
+  return crmFetch(env, crmRequest(rebuilt, actor, false, undefined, scope.kind === 'authorise' ? scope.input : undefined));
 }
 
 /** Same-origin account route for direct staff actions and real human confirmations. */
@@ -77,13 +224,19 @@ crmAccountRoutes.get('/staff', async c => {
   const agencyId = principal.organisationId;
   const unavailable = () => c.json({ error: 'The staff directory requires People access.' }, 403);
   if (!c.env.CRM || !agencyId) return unavailable();
-  const staff = await c.env.DB.withSession('first-primary').prepare(`SELECT u.id,u.name
+  const access = await getCrmAccess(c.env, principal);
+  if (!access.crmPeopleEnabled) return unavailable();
+  const db = c.env.DB.withSession('first-primary');
+  const peopleScope = access.crmScope === 'full'
+    ? "a.release_scope='full'"
+    : `(a.release_scope='catalogue_demo' AND ${peopleReleaseApproval})`;
+  const staff = await db.prepare(`SELECT u.id,u.name
     FROM memberships m JOIN users u ON u.id=m.user_id
     JOIN memberships viewer ON viewer.organisation_id=m.organisation_id AND viewer.user_id=? AND viewer.status='active'
     JOIN organisations o ON o.id=m.organisation_id AND o.deleted_at IS NULL
     JOIN crm_agencies a ON a.agency_id=m.organisation_id AND a.enabled=1
     WHERE m.organisation_id=? AND m.status='active' ${releaseQualificationClause(c.env.ENVIRONMENT)}
-      AND (a.release_scope='full' OR ${peopleReleaseApproval})
+      AND ${peopleScope}
     ORDER BY u.name COLLATE NOCASE,u.id`).bind(principal.userId, agencyId).all<{ id: string; name: string }>();
   return staff.results.length ? accountResponse(json({ staff: staff.results }), agencyId) : unavailable();
 });
@@ -99,12 +252,37 @@ crmAccountRoutes.get('/provider-connections', async c => {
     JOIN users u ON u.id=con.user_id JOIN crm_agencies a ON a.agency_id=con.organisation_id AND a.enabled=1
     WHERE con.organisation_id=? AND con.status='connected' AND con.provider IN ('google','microsoft')
     ORDER BY u.name,con.provider,con.id LIMIT 100`).bind(principal.userId, agencyId).all<{ scopes: string } & Record<string, unknown>>();
-  const connections = rows.results.map(row => ({ ...row, scopes: z.array(z.string()).parse(JSON.parse(row.scopes)) }));
+  const connections = rows.results.map(row => ({
+    ...row, isCurrentUser: row.designatedOwnerId === principal.userId,
+    scopes: z.array(z.string()).parse(JSON.parse(row.scopes)),
+  }));
   return accountResponse(json({ connections }), agencyId);
 });
 const propertyBrochureEnvelope = z.object({
   input: z.record(z.string(), z.unknown()),
   idempotencyKey: z.string().min(8).max(160).regex(/^[a-zA-Z0-9_.:-]+$/u),
+}).strict();
+const propertyWorkflowKey = z.string().min(8).max(160).regex(/^[a-zA-Z0-9_.:-]+$/u);
+const propertyReviewEnvelope = z.object({
+  input: z.object({
+    id: identifier, expectedRevision: z.number().int().positive(),
+    instructionId: identifier, expectedInstructionRevision: z.number().int().positive(),
+  }).strict(),
+  idempotencyKey: propertyWorkflowKey,
+}).strict();
+const propertyBerReviewEnvelope = z.object({
+  input: z.object({
+    propertyId: identifier, expectedPropertyRevision: z.number().int().positive(),
+    id: identifier, expectedRevision: z.number().int().positive(),
+  }).strict(),
+  idempotencyKey: propertyWorkflowKey,
+}).strict();
+const propertyInstructionApprovalEnvelope = z.object({
+  input: z.object({
+    propertyId: identifier, expectedPropertyRevision: z.number().int().positive(),
+    id: identifier, expectedRevision: z.number().int().positive(),
+  }).strict(),
+  idempotencyKey: propertyWorkflowKey,
 }).strict();
 
 crmAccountRoutes.get('/brochure-style', async c => {
@@ -151,16 +329,21 @@ crmAccountRoutes.get('/properties/:propertyId/draft-pdf', async c => {
   }
   const propertyId = identifier.safeParse(c.req.param('propertyId'));
   if (!propertyId.success) return c.json({ error: 'Invalid draft brochure request.' }, 400);
+  const instructionId = c.req.query('instructionId');
+  if (instructionId !== undefined && !identifier.safeParse(instructionId).success) {
+    return c.json({ error: 'Invalid instruction for this draft.' }, 400);
+  }
 
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
-    body: JSON.stringify({ input: { id: propertyId.data, includeEditor: true } }),
+    body: JSON.stringify({ input: { id: propertyId.data, includeEditor: true, ...(instructionId ? { instructionId } : {}) } }),
   });
   const response = await crmFetch(c.env, crmRequest(request, current, false, '/crm/v1/operations/property.catalogue.get'));
   if (!response.ok) return accountResponse(response, current.agencyId);
   const body = await response.json<{ result?: { property?: unknown } }>();
   const property = draftProperty.safeParse(body.result?.property);
-  if (!property.success || property.data.id !== propertyId.data) {
+  const selected = z.object({ editor: z.object({ instruction: z.object({ id: identifier }) }) }).safeParse(body.result?.property);
+  if (!property.success || property.data.id !== propertyId.data || (instructionId && (!selected.success || selected.data.editor.instruction.id !== instructionId))) {
     return c.json({ error: 'The property data could not be used to generate this draft.' }, 502);
   }
 
@@ -202,12 +385,71 @@ crmAccountRoutes.post('/properties/:propertyId/brochures', async c => {
   });
   return accountResponse(await crmFetch(c.env, crmRequest(request, current, true, '/crm/v1/operations/brochure.create')), current.agencyId);
 });
+crmAccountRoutes.post('/properties/:propertyId/marketing-review', async c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const current = actor(c.get('principal'), true);
+  const propertyId = identifier.safeParse(c.req.param('propertyId'));
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 16 * 1024))); }
+  catch { return accountResponse(json({ error: 'Invalid property review request.' }, 400), current.agencyId); }
+  const parsed = propertyReviewEnvelope.safeParse(body);
+  if (!propertyId.success || !parsed.success || parsed.data.input.id !== propertyId.data) {
+    return accountResponse(json({ error: 'The review request must match the open property.' }, 400), current.agencyId);
+  }
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify(parsed.data),
+  });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, true, '/crm/v1/operations/property.catalogue.review')), current.agencyId);
+});
+crmAccountRoutes.post('/properties/:propertyId/bers/:berId/review', async c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const current = actor(c.get('principal'), true);
+  const propertyId = identifier.safeParse(c.req.param('propertyId'));
+  const berId = identifier.safeParse(c.req.param('berId'));
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 16 * 1024))); }
+  catch { return accountResponse(json({ error: 'Invalid BER review request.' }, 400), current.agencyId); }
+  const parsed = propertyBerReviewEnvelope.safeParse(body);
+  if (!propertyId.success || !berId.success || !parsed.success
+    || parsed.data.input.propertyId !== propertyId.data || parsed.data.input.id !== berId.data) {
+    return accountResponse(json({ error: 'The BER review must match the open property and current certificate.' }, 400), current.agencyId);
+  }
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify(parsed.data),
+  });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, true, '/crm/v1/operations/property.catalogue.ber.review')), current.agencyId);
+});
+crmAccountRoutes.post('/properties/:propertyId/instructions/:instructionId/marketing-approval', async c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const current = actor(c.get('principal'), true);
+  const propertyId = identifier.safeParse(c.req.param('propertyId'));
+  const instructionId = identifier.safeParse(c.req.param('instructionId'));
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 16 * 1024))); }
+  catch { return accountResponse(json({ error: 'Invalid instruction approval request.' }, 400), current.agencyId); }
+  const parsed = propertyInstructionApprovalEnvelope.safeParse(body);
+  if (!propertyId.success || !instructionId.success || !parsed.success
+    || parsed.data.input.propertyId !== propertyId.data || parsed.data.input.id !== instructionId.data) {
+    return accountResponse(json({ error: 'The approval must match the open property and selected instruction.' }, 400), current.agencyId);
+  }
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify(parsed.data),
+  });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, true, '/crm/v1/operations/property.catalogue.instruction.marketing.approve')), current.agencyId);
+});
 crmAccountRoutes.post('/operations/:operation', async c => {
   requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
   const current = actor(c.get('principal'), true);
   const name = c.req.param('operation');
   if (!/^[A-Za-z][A-Za-z0-9._]{1,127}$/u.test(name)) return c.notFound();
-  if (name.startsWith('property.marketing.')) return accountResponse(json({ error: 'Use the property workflow for this operation.' }, 403), current.agencyId);
+  if (name.startsWith('property.marketing.') || name === 'property.catalogue.review'
+    || name === 'property.catalogue.ber.review' || name === 'property.catalogue.instruction.marketing.approve'
+    || name === 'ber.review' || name === 'instruction.marketing.approve') {
+    return accountResponse(json({ error: 'Use the property workflow for this operation.' }, 403), current.agencyId);
+  }
   if (name === 'brochure.create') return accountResponse(json({ error: 'Open the property in Properties to create its brochure.' }, 403), current.agencyId);
   // The CRM checks current membership and release scope against its primary directory.
   const human = ['property.catalogue.edit', 'property.catalogue.assist', 'property.catalogue.photos.save'].includes(name) || dshHumanConfirmationOperations.has(name);
@@ -381,34 +623,16 @@ Return JSON only with suggestion and issues.`;
     const value = listingAssistOutput.parse(parseModelJson(modelText(await upstream.json()) ?? ''));
     if (input.mode === 'consistency' && value.suggestion !== null) throw new Error('unexpected suggestion');
     if (input.mode === 'polish' && value.suggestion !== null && !value.suggestion.trim()) throw new Error('empty suggestion');
-    const response = json(value);
-    response.headers.set('cache-control', 'no-store'); response.headers.set('x-content-type-options', 'nosniff');
-    return response;
+    return json(value);
   } catch {
-    const response = json({ error: 'Property AI assistance is unavailable.' }, 422);
-    response.headers.set('cache-control', 'no-store'); response.headers.set('x-content-type-options', 'nosniff');
-    return response;
+    return json({ error: 'Property AI assistance is unavailable.' }, 422);
   }
 }
 
-const digest = z.string().regex(/^(?:[a-f0-9]{64}|[A-Za-z0-9_-]{43})$/u);
-const asset = z.object({ id: identifier, filename: z.string().min(1).max(255), kind: z.enum(['photo','floor_plan','map','ber','planning','title','other']), contentType: z.string().min(1).max(100), digest, dataBase64: z.string().min(1) }).strict();
-const cataloguePhoto = z.object({ url: z.string().max(2_000).refine(isBrochureCataloguePhotoUrl), roomLabel: z.string().trim().min(1).max(180).regex(cataloguePhotoRoomLabelPattern).optional() }).strict();
-const brochureRequest = z.object({
-  schemaVersion: z.literal(1), idempotencyKey: z.string().min(8).max(200),
-  snapshot: z.object({
-    schemaVersion: z.literal(1),
-    source: z.object({ kind: z.literal('crm'), agencyId: identifier, brochureId: identifier, instructionId: identifier, instructionRevision: z.number().int().positive(), propertyId: identifier, propertyRevision: z.number().int().positive() }).strict(),
-    property: z.object({ id: identifier, revision: z.number().int().positive(), address: z.string().min(1).max(1000), category: z.string(), factsStatus: z.literal('confirmed'), facts: z.record(z.string(), z.unknown()), evidence: z.array(z.unknown()) }).strict(),
-    instruction: z.object({ id: identifier, revision: z.number().int().positive(), propertyId: identifier, serviceType: z.enum(['sale','letting']), status: z.string(), askingAmountCents: z.number().int().nonnegative().nullable(), priceQualifier: z.string().max(100).nullable(), rentFrequency: z.string().nullable(), marketingApproved: z.literal(true), facts: z.record(z.string(), z.unknown()) }).strict(),
-    assets: z.array(z.object({ documentId: identifier, kind: asset.shape.kind, filename: z.string(), contentType: z.string(), bytes: z.number().int().nonnegative(), digest, storageKey: z.string(), version: z.number().int().positive(), authorised: z.literal(true) }).strict()).max(100),
-    cataloguePhotoUrls: z.array(z.string().max(2_000).refine(isBrochureCataloguePhotoUrl)).min(1).max(24).optional(),
-    cataloguePhotos: z.array(cataloguePhoto).max(24).optional(),
-    createdAt: z.string(), createdBy: identifier,
-  }).strict(), assets: z.array(asset).max(100),
-}).strict();
-type BrochureInput = z.infer<typeof brochureRequest>;
-const maxBrochureSourceBytes = 20 * 1024 * 1024;
+const brochureRequest = dshBrochureRenderRequestSchema;
+type BrochureInput = DshBrochureRenderRequest;
+type CataloguePhoto = NonNullable<DshBrochureRenderRequest['marketing']['cataloguePhotos']>[number];
+const maxBrochureSourceBytes = maximumBrochureAssetBytes;
 type Reservation = { agency_id: string; idempotency_key: string; request_digest: string; job_id: string; status: string; attempts: number; snapshot_json: string; brand_json: string; issues_json: string; error: string|null; actor_user_id: string; updated_at: number };
 const renderedFile = z.object({
   filename: z.string().min(1).max(255).refine(value => [...value].every(character => {
@@ -427,7 +651,7 @@ const psraRegistrationLine = /^ *PSRA +(?:(?:licen[cs]e|registration)(?: +(?:num
 
 async function sha256(value: string | Uint8Array): Promise<string> {
   const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : value;
-  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  return sha256Hex(bytes);
 }
 async function digestMatches(bytes: Uint8Array, expected: string): Promise<boolean> {
   const hex = await sha256(bytes);
@@ -456,18 +680,25 @@ const activeBrochureActor = `SELECT 1 FROM memberships m JOIN organisations o ON
 class BrochureActorInactive extends Error {
   constructor() { super('The brochure requester no longer has agency authority.'); }
 }
+class BrochurePermanentFailure extends Error {}
 async function checkBrochureActor(env: Env, agencyId: string, userId: string): Promise<void> {
   if (!await env.DB.prepare(activeBrochureActor).bind(agencyId, userId).first()) throw new BrochureActorInactive();
+}
+
+function renderResponse(value: unknown, status = 200): Response {
+  const parsed = dshBrochureRenderResponseSchema.safeParse(value);
+  return parsed.success ? json(parsed.data, status) : json({ error: 'The estate renderer returned an invalid job result.' }, 502);
 }
 
 async function brochureResult(env: Env, row: Reservation): Promise<Response> {
   await checkBrochureActor(env, row.agency_id, row.actor_user_id);
   const brand = JSON.parse(row.brand_json) as unknown;
-  if (['queued','running','retry'].includes(row.status)) return json({ status: 'accepted', jobId: row.job_id, brand }, 202);
-  if (row.status === 'blocked') return json({ status: 'blocked', jobId: row.job_id, brand, issues: JSON.parse(row.issues_json) });
-  if (row.status !== 'succeeded') return json({ status: 'failed', jobId: row.job_id, error: row.error || 'Estate render job failed.' });
-  const files = await env.DB.prepare('SELECT id,kind,filename,content_type,storage_key,digest FROM crm_brochure_files WHERE job_id=? AND agency_id=? ORDER BY created_at,id').bind(row.job_id, row.agency_id).all<{ id: string; kind: string; filename: string; content_type: string; storage_key: string; digest: string }>();
+  if (['queued','running','retry'].includes(row.status)) return renderResponse({ status: 'accepted', jobId: row.job_id, brand }, 202);
+  if (row.status === 'blocked') return renderResponse({ status: 'blocked', jobId: row.job_id, brand, issues: JSON.parse(row.issues_json) });
+  if (row.status !== 'succeeded') return renderResponse({ status: 'failed', jobId: row.job_id, error: row.error || 'Estate render job failed.' });
+  const files = await env.DB.prepare('SELECT id,kind,filename,content_type,storage_key,bytes,digest FROM crm_brochure_files WHERE job_id=? AND agency_id=? ORDER BY created_at,id').bind(row.job_id, row.agency_id).all<{ id: string; kind: string; filename: string; content_type: string; storage_key: string; bytes: number; digest: string }>();
   const artifacts = [];
+  let totalBytes = 0;
   for (const file of files.results) {
     const kind = file.kind === 'window-card' ? 'window_card'
       : file.kind === 'listing-copy' ? 'listing_data'
@@ -476,11 +707,22 @@ async function brochureResult(env: Env, row: Reservation): Promise<Response> {
       : ['brochure','social','preview'].includes(file.kind) ? file.kind : undefined;
     if (!kind) continue;
     const object = await env.FILES.get(file.storage_key); if (!object) return json({ status: 'failed', jobId: row.job_id, error: 'A rendered estate file is unavailable.' });
-    const bytes = new Uint8Array(await object.arrayBuffer()); let binary = ''; for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    artifacts.push({ id: file.id, kind, filename: file.filename, contentType: file.content_type, digest: file.digest, dataBase64: btoa(binary) });
+    totalBytes += file.bytes;
+    if (file.bytes < 1 || totalBytes > maximumBrochureAssetBytes || object.size !== file.bytes) {
+      await object.body.cancel();
+      return json({ status: 'failed', jobId: row.job_id, error: 'A rendered estate file failed integrity validation.' });
+    }
+    const bytes = new Uint8Array(await object.arrayBuffer());
+    const artifact = { id: file.id, kind, filename: file.filename, contentType: file.content_type, digest: file.digest, dataBase64: bytesToBase64(bytes) };
+    const parsedArtifact = rendererArtifactSchema.safeParse(artifact);
+    if (bytes.length !== file.bytes || !await digestMatches(bytes, file.digest)
+      || !parsedArtifact.success || !await rendererArtifactBytesValid(parsedArtifact.data, bytes)) {
+      return json({ status: 'failed', jobId: row.job_id, error: 'A rendered estate file failed integrity validation.' });
+    }
+    artifacts.push(parsedArtifact.data);
   }
   await checkBrochureActor(env, row.agency_id, row.actor_user_id);
-  return json({ status: 'ready', jobId: row.job_id, brand, artifacts, issues: JSON.parse(row.issues_json) });
+  return renderResponse({ status: 'ready', jobId: row.job_id, brand, artifacts, issues: JSON.parse(row.issues_json) });
 }
 
 async function startBrochure(env: Env, agencyId: string, input: BrochureInput, requestDigest: string): Promise<Reservation> {
@@ -494,12 +736,10 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
   const specification = JSON.parse(brandRow.specification_json);
   const sourceAssetIds = z.array(identifier).max(100).parse(JSON.parse(brandRow.source_asset_ids || '[]'));
   const brand = { id: brandRow.id, version: brandRow.version, revision: brandRow.revision, status: 'active', specification, digest: await sha256(JSON.stringify(canonical(specification))) };
-  await checkBrochureActor(env, agencyId, input.snapshot.createdBy);
-  const metadata = new Map(input.snapshot.assets.map(item => [item.documentId, item]));
-  if (metadata.size !== input.assets.length) throw new Error('asset mismatch');
-  const strictPhotoSelection = input.snapshot.cataloguePhotos !== undefined;
-  if (strictPhotoSelection && (input.snapshot.cataloguePhotoUrls || input.assets.some(item => item.kind === 'photo'))) throw new TypeError('unexpected gallery or document photo');
-  const cataloguePhotos: Array<z.infer<typeof cataloguePhoto>> = input.snapshot.cataloguePhotos ?? (input.snapshot.cataloguePhotoUrls ?? []).map(url => ({ url }));
+  await checkBrochureActor(env, agencyId, input.requestedBy);
+  const strictPhotoSelection = input.marketing.cataloguePhotos !== undefined;
+  if (strictPhotoSelection && (input.marketing.cataloguePhotoUrls || input.assets.some(item => item.kind === 'photo'))) throw new TypeError('unexpected gallery or document photo');
+  const cataloguePhotos: CataloguePhoto[] = input.marketing.cataloguePhotos ?? (input.marketing.cataloguePhotoUrls ?? []).map(url => ({ url }));
   if (cataloguePhotos.length !== new Set(cataloguePhotos.map(photo => photo.url)).size) throw new TypeError('duplicate gallery photo');
   if (input.assets.length + cataloguePhotos.length + sourceAssetIds.length > 100) throw new CataloguePhotoError('too_large', 'The selected photos, documents and required brand files exceed the 100-file limit. Deselect some files and try again.');
   const jobId = crypto.randomUUID(), now = Math.floor(Date.now() / 1000);
@@ -514,8 +754,9 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
   try {
     let total = 0;
     for (const item of input.assets) {
-      const expected = metadata.get(item.id), bytes = decode(item.dataBase64); total += bytes.length;
-      if (!expected || expected.filename !== item.filename || expected.kind !== item.kind || expected.contentType !== item.contentType || expected.digest !== item.digest || expected.bytes !== bytes.length || total > maxBrochureSourceBytes || !await digestMatches(bytes, item.digest)) throw new Error('asset mismatch');
+      if (item.dataBase64.length > Math.ceil((maxBrochureSourceBytes - total) / 3) * 4 + 4) throw new Error('asset mismatch');
+      const bytes = decode(item.dataBase64); total += bytes.length;
+      if (item.bytes !== bytes.length || total > maxBrochureSourceBytes || !await digestMatches(bytes, item.digest)) throw new Error('asset mismatch');
       await store(item, bytes);
     }
     const brochurePhotoOrder: string[] = [];
@@ -527,27 +768,14 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
       brochurePhotoOrder.push(id);
       if (roomLabel) brochurePhotoLabels[id] = roomLabel;
     }
-    const details = input.snapshot.property.facts.details && typeof input.snapshot.property.facts.details === 'object' ? input.snapshot.property.facts.details as Record<string, unknown> : {};
-    const property = {
-      id: input.snapshot.property.id, revision: input.snapshot.property.revision, address: input.snapshot.property.address,
-      marketingType: input.snapshot.instruction.serviceType,
-      price: input.snapshot.instruction.askingAmountCents === null ? null : input.snapshot.instruction.askingAmountCents / 100,
-      priceQualifier: input.snapshot.instruction.priceQualifier,
-      bedrooms: typeof details.bedrooms === 'number' ? details.bedrooms : null,
-      bathrooms: typeof details.bathrooms === 'number' ? details.bathrooms : null, factsStatus: 'confirmed',
-      facts: {
-        ...input.snapshot.property.facts, category: input.snapshot.property.category, rentPeriod: input.snapshot.instruction.rentFrequency,
-        ...input.snapshot.instruction.facts, address: input.snapshot.property.address,
-      },
-    };
     const snapshot = {
-      property, brand, assetIds: stored.map(item => item.id), brandAssetIds: sourceAssetIds, crmSource: input.snapshot.source,
+      property: input.marketing.property, brand, assetIds: stored.map(item => item.id), brandAssetIds: sourceAssetIds, crmSource: input.marketing.source,
       ...(strictPhotoSelection ? { brochurePhotoSelectionStrict: true, brochurePhotoOrder, brochurePhotoLabels }
         : brochurePhotoOrder.length ? { brochurePhotoOrder } : {}),
     };
-    await checkBrochureActor(env, agencyId, input.snapshot.createdBy);
+    await checkBrochureActor(env, agencyId, input.requestedBy);
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO crm_brochure_reservations(agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?,?,?,?)").bind(agencyId, input.idempotencyKey, requestDigest, jobId, JSON.stringify(snapshot), JSON.stringify(brand), input.snapshot.createdBy, now, now),
+      env.DB.prepare("INSERT INTO crm_brochure_reservations(agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?,?,?,?)").bind(agencyId, input.idempotencyKey, requestDigest, jobId, JSON.stringify(snapshot), JSON.stringify(brand), input.requestedBy, now, now),
       ...stored.map(({ id, key, size, item }) => env.DB.prepare('INSERT INTO crm_brochure_source_assets(id,agency_id,job_id,filename,kind,content_type,storage_key,bytes,digest,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id, agencyId, jobId, item.filename, dshAssetKind(item.kind), item.contentType, key, size, item.digest, now)),
     ]);
     return (await reservation(env, agencyId, input.idempotencyKey))!;
@@ -562,12 +790,6 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
   }
 }
 
-function bytesBase64(bytes: Uint8Array): string { let value=''; for(let i=0;i<bytes.length;i+=0x8000)value+=String.fromCharCode(...bytes.subarray(i,i+0x8000)); return btoa(value); }
-function estateContentType(contentType: string, filename: string): string {
-  if (!['application/octet-stream', 'application/font-sfnt'].includes(contentType)) return contentType;
-  const extension = filename.toLowerCase().split('.').pop();
-  return extension === 'ttf' ? 'font/ttf' : extension === 'otf' ? 'font/otf' : extension === 'woff' ? 'font/woff' : extension === 'woff2' ? 'font/woff2' : contentType;
-}
 async function blockBrochure(env: Env, claim: Reservation, issues: z.infer<typeof brochureIssue>[], message: string): Promise<Reservation> {
   await env.DB.prepare("UPDATE crm_brochure_reservations SET status='blocked',issues_json=?,error=?,updated_at=? WHERE agency_id=? AND job_id=? AND status='running' AND attempts=?")
     .bind(JSON.stringify(issues), message, Math.floor(Date.now() / 1000), claim.agency_id, claim.job_id, claim.attempts).run();
@@ -593,19 +815,26 @@ async function processBrochure(env: Env, row: Reservation): Promise<Reservation>
     }
     // The approved contact line supplies the number. Skip the renderer's separate licence field.
     const renderBrand = { ...snapshot.brand, specification: { ...snapshot.brand.specification, footer: { ...footer.data, showLicenceNumber: false } } };
-    const sources = await env.DB.prepare('SELECT id,filename,kind,content_type,storage_key FROM crm_brochure_source_assets WHERE agency_id=? AND job_id=? ORDER BY id')
-      .bind(row.agency_id, row.job_id).all<{id:string;filename:string;kind:string;content_type:string;storage_key:string}>();
+    const sources = await env.DB.prepare('SELECT id,filename,kind,content_type,storage_key,bytes,digest FROM crm_brochure_source_assets WHERE agency_id=? AND job_id=? ORDER BY id')
+      .bind(row.agency_id, row.job_id).all<{id:string;filename:string;kind:string;content_type:string;storage_key:string;bytes:number;digest:string}>();
     const brandIds = z.array(identifier).max(100).parse(snapshot.brandAssetIds ?? []);
-    const brandRows = brandIds.length ? await env.DB.prepare(`SELECT id,filename,kind,content_type,storage_key FROM estate_assets WHERE organisation_id=? AND brand_version_id IS NOT NULL AND deleted_at IS NULL AND delete_requested_at IS NULL AND is_generated=0 AND id IN (${brandIds.map(() => '?').join(',')})`)
-      .bind(row.agency_id, ...brandIds).all<{id:string;filename:string;kind:string;content_type:string;storage_key:string}>() : { results: [] };
+    const brandRows = brandIds.length ? await env.DB.prepare(`SELECT id,filename,kind,content_type,storage_key,bytes,digest FROM estate_assets WHERE organisation_id=? AND brand_version_id IS NOT NULL AND deleted_at IS NULL AND delete_requested_at IS NULL AND is_generated=0 AND id IN (${brandIds.map(() => '?').join(',')})`)
+      .bind(row.agency_id, ...brandIds).all<{id:string;filename:string;kind:string;content_type:string;storage_key:string;bytes:number;digest:string}>() : { results: [] };
     if (brandRows.results.length !== new Set(brandIds).size || sources.results.length + brandRows.results.length > 100) throw new Error('A snapshotted brand asset is unavailable');
     const assets = [];
     let total = 0;
     for (const source of [...sources.results, ...brandRows.results]) {
       const object = await env.FILES.get(source.storage_key); if (!object) throw new Error('CRM brochure source is unavailable');
+      if (source.bytes < 1 || object.size !== source.bytes) {
+        await object.body.cancel();
+        throw new BrochurePermanentFailure('A snapshotted render asset failed integrity validation');
+      }
       const bytes = new Uint8Array(await object.arrayBuffer()); total += bytes.length;
-      if (total > 20 * 1024 * 1024) throw new Error('The snapshotted render assets exceed the renderer limit');
-      assets.push({ id: source.id, filename: source.filename, kind: source.kind, contentType: estateContentType(source.content_type, source.filename), dataBase64: bytesBase64(bytes) });
+      if (bytes.length !== source.bytes || !await digestMatches(bytes, source.digest)) {
+        throw new BrochurePermanentFailure('A snapshotted render asset failed integrity validation');
+      }
+      if (total > 20 * 1024 * 1024) throw new BrochurePermanentFailure('The snapshotted render assets exceed the renderer limit');
+      assets.push({ id: source.id, filename: source.filename, kind: source.kind, contentType: estateContentType(source.content_type, source.filename), dataBase64: bytesToBase64(bytes) });
     }
     await checkBrochureActor(env, row.agency_id, claimed.actor_user_id);
     const output = renderedOutput.parse(await Promise.resolve(env.ESTATE_CONTAINERS.getByName(row.job_id).runCrm(row.job_id, {
@@ -616,20 +845,38 @@ async function processBrochure(env: Env, row: Reservation): Promise<Reservation>
     if (blocking) {
       return await blockBrochure(env, claimed, output.result.issues, blocking.message);
     }
-    const kinds = new Set(output.files.map(file => file.kind));
-    if (!kinds.has('brochure') || !kinds.has('preview')) throw new Error('The estate renderer did not produce a complete brochure pack');
     const ts = Math.floor(Date.now() / 1000), statements: D1PreparedStatement[] = [];
     const currentClaim = `SELECT 1 FROM crm_brochure_reservations
       WHERE agency_id=? AND job_id=? AND status='running' AND attempts=? AND EXISTS (${activeBrochureActor})`;
     const claimBindings = [row.agency_id, row.job_id, claimed.attempts, row.agency_id, claimed.actor_user_id];
     let generatedBytes = 0;
+    const validatedFiles = [];
     for (const file of output.files) {
       const bytes = decode(file.dataBase64); generatedBytes += bytes.length;
-      if (generatedBytes > 20 * 1024 * 1024) throw new Error('The rendered brochure pack exceeds the output limit');
-      const id = crypto.randomUUID(), hash = await sha256(bytes), key = `crm-estate/${row.agency_id}/output/${row.job_id}/${id}-${hash}-${encodeURIComponent(file.filename)}`;
+      if (generatedBytes > 20 * 1024 * 1024) throw new BrochurePermanentFailure('The rendered brochure pack exceeds the output limit');
+      const kind = file.kind === 'window-card' ? 'window_card'
+        : file.kind === 'listing-copy' ? 'listing_data'
+        : file.kind === 'social-copy' ? 'social_copy'
+        : file.kind === 'approval-email' ? 'approval_email'
+        : file.kind;
+      const id = crypto.randomUUID(), hash = await sha256(bytes);
+      const artifact = { id, kind, filename: file.filename, contentType: file.contentType, digest: hash, dataBase64: file.dataBase64 };
+      const parsedArtifact = rendererArtifactSchema.safeParse(artifact);
+      if (!parsedArtifact.success || !await rendererArtifactBytesValid(parsedArtifact.data, bytes)) {
+        throw new BrochurePermanentFailure('The renderer returned an invalid artifact');
+      }
+      validatedFiles.push({ file, artifact: parsedArtifact.data, bytes });
+    }
+    const complete = dshBrochureRenderResponseSchema.safeParse({
+      status: 'ready', jobId: row.job_id, brand: JSON.parse(claimed.brand_json),
+      artifacts: validatedFiles.map(item => item.artifact), issues: output.result.issues,
+    });
+    if (!complete.success) throw new BrochurePermanentFailure('The renderer returned an incomplete artifact manifest');
+    for (const { file, artifact, bytes } of validatedFiles) {
+      const key = `crm-estate/${row.agency_id}/output/${row.job_id}/${artifact.id}-${artifact.digest}-${encodeURIComponent(file.filename)}`;
       await env.FILES.put(key, bytes, { httpMetadata: { contentType: file.contentType } }); staged.push({ key });
       statements.push(env.DB.prepare(`INSERT INTO crm_brochure_files SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS (${currentClaim})`)
-        .bind(id, row.agency_id, row.job_id, file.kind, file.filename, file.contentType, key, bytes.length, hash, ts, ...claimBindings));
+        .bind(artifact.id, row.agency_id, row.job_id, file.kind, file.filename, file.contentType, key, bytes.length, artifact.digest, ts, ...claimBindings));
     }
     statements.push(env.DB.prepare(`UPDATE crm_brochure_reservations SET status='succeeded',issues_json=?,error=NULL,updated_at=?
       WHERE agency_id=? AND job_id=? AND status='running' AND attempts=? AND EXISTS (${activeBrochureActor}) RETURNING job_id`)
@@ -642,7 +889,8 @@ async function processBrochure(env: Env, row: Reservation): Promise<Reservation>
   } catch (error) {
     await Promise.allSettled(staged.map(file => env.FILES.delete(file.key)));
     const message = (error instanceof Error ? error.message : 'Render failed').slice(0, 1000);
-    const retry = !(error instanceof BrochureActorInactive) && claimed.attempts < 3;
+    const retry = !(error instanceof BrochureActorInactive || error instanceof BrochurePermanentFailure
+      || message.startsWith('Permanent job failure:')) && claimed.attempts < 3;
     await env.DB.prepare("UPDATE crm_brochure_reservations SET status=?,error=?,updated_at=? WHERE agency_id=? AND job_id=? AND status='running' AND attempts=?")
       .bind(retry ? 'retry' : 'failed', message, Math.floor(Date.now() / 1000), row.agency_id, row.job_id, claimed.attempts).run();
   } finally { await env.ESTATE_CONTAINERS.getByName(row.job_id).cancel().catch(() => {}); }
@@ -656,10 +904,9 @@ async function brochure(request: Request, env: Env, schedule: (task: Promise<unk
     const url = new URL(request.url);
     if (url.search) return json({ error: 'Not found.' }, 404);
     if (request.method === 'POST' && url.pathname === '/crm/brochures/render') {
-      const length = Number(request.headers.get('content-length') ?? 0); if (length > 72 * 1024 * 1024) return json({ error: 'The CRM brochure request exceeds the renderer limit.' }, 413);
-      const bytes = new Uint8Array(await request.arrayBuffer()); if (bytes.length > 72 * 1024 * 1024) return json({ error: 'The CRM brochure request exceeds the renderer limit.' }, 413);
+      const bytes = await boundedBody(request, 72 * 1024 * 1024);
       const input = brochureRequest.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)));
-      if (input.snapshot.source.agencyId !== agencyId.data || input.snapshot.source.propertyId !== input.snapshot.property.id || input.snapshot.source.propertyRevision !== input.snapshot.property.revision || input.snapshot.source.instructionId !== input.snapshot.instruction.id || input.snapshot.source.instructionRevision !== input.snapshot.instruction.revision || input.snapshot.instruction.propertyId !== input.snapshot.property.id) return json({ error: 'Forbidden.' }, 403);
+      if (input.marketing.source.agencyId !== agencyId.data) return json({ error: 'Forbidden.' }, 403);
       const requestDigest = await sha256(JSON.stringify(canonical(input))), existing = await reservation(env, agencyId.data, input.idempotencyKey);
       if (existing && existing.request_digest !== requestDigest) return json({ error: 'This idempotency key belongs to another render request.' }, 409);
       const current = existing ?? await startBrochure(env, agencyId.data, input, requestDigest);
@@ -676,6 +923,7 @@ async function brochure(request: Request, env: Env, schedule: (task: Promise<unk
     return json({ error: 'Not found.' }, 404);
   } catch (error) {
     if (error instanceof z.ZodError || error instanceof SyntaxError || error instanceof TypeError) return json({ error: 'Invalid CRM brochure render request.' }, 400);
+    if (error instanceof HTTPException && error.status === 413) return json({ error: 'The CRM brochure request exceeds the renderer limit.' }, 413);
     if (error instanceof BrochureActorInactive) return json({ error: error.message }, 403);
     if (error instanceof CataloguePhotoError) return json({ status: 'failed', jobId: null, error: error.message });
     if (error instanceof Error && error.message === 'idempotency conflict') return json({ error: 'This idempotency key belongs to another render request.' }, 409);

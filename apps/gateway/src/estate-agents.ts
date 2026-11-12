@@ -18,11 +18,12 @@ import {
 } from './crm-property-store.js';
 import { brandExportsMatchSpecification, campaignExportsMatchContent, exportManifestComplete, validGeneratedExport } from './estate-exports.js';
 import { estateReceipt, replayEstateReceipt, writeEstateReceipt } from './estate-receipts.js';
+import { estateContentType } from './estate-content-type.js';
 import { modelConfigured } from './model.js';
 import { registerEstateDraftMaterial } from './estate-draft-material.js';
 import { enrichVoiceSuggestions, registerEstateVoice, runEstateTranscription } from './estate-voice.js';
 import { estateWorkflow, estateWorkflowFilters, estateWorkflowMatches, estateWorkflowRows, type EstateWorkflowRow } from './estate-workflow.js';
-import { boundedBody, hash, integerLimit, now, safeFilename } from './security.js';
+import { boundedBody, hash, integerLimit, now, safeFilename, sha256Hex, privateFileResponse, bytesToBase64 } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 type EstateEnv = Env;
@@ -58,8 +59,9 @@ interface BrandSpecification {
   ber:{placement:string;minimumWidthMm:number;background:string};
   evidence:Array<{status:unknown;assetId:unknown;rule:unknown;detail:unknown}>; warnings:unknown[];
 }
-interface BrandAnalysisSnapshot { assetIds?:string[]; sourceBrandId?:string }
+interface BrandAnalysisSnapshot { assetIds?:string[]; sourceBrandId?:string; providedSpecification?:unknown; editFingerprint?:string }
 interface ExtractionSnapshot { property?:{revision?:number} }
+interface CampaignSnapshot { property?:{id?:unknown;revision?:unknown}; brand?:{id?:unknown;revision?:unknown} }
 interface EstateRuntimeInput { type:'brand-analysis'|'property-extraction'|'property-assistant'|'campaign-render'; organisationId:string; payload:unknown; assets:Array<{id:string;filename:string;kind:string;contentType:string;dataBase64:string}> }
 interface EstateRuntimeOutput { result:unknown; files?:Array<{filename:string;kind:string;contentType:string;dataBase64:string}> }
 
@@ -72,6 +74,22 @@ const estateCampaignMaxBytes=20*1024*1024;
 const estateCampaignPageDefault=20;
 const estateCampaignPageMaximum=50;
 const d1AssetQueryChunkSize=90;
+const recoverableEstateJobCondition=`(
+  job.status IN ('queued','retry','running')
+  OR (
+    job.status='failed'
+    AND NOT EXISTS(
+      SELECT 1 FROM estate_jobs newer
+      WHERE newer.organisation_id=job.organisation_id
+        AND newer.type=job.type
+        AND newer.target_id=job.target_id
+        AND (
+          newer.created_at>job.created_at
+          OR (newer.created_at=job.created_at AND newer.rowid>job.rowid)
+        )
+    )
+  )
+)`;
 export const estateCampaignAssetIds=z.array(z.uuid()).max(estateCampaignMaxFiles).optional();
 const estatePhotoOrder=z.array(z.uuid()).max(estateCampaignMaxFiles).refine(ids=>new Set(ids).size===ids.length,'Photograph order must contain each photo only once');
 const estateCropRectangle=z.object({
@@ -104,6 +122,12 @@ const validateBrandSpecification = new Ajv2020({ allErrors:true }).compile(brand
 const isBrandSpecification=(value:unknown):value is BrandSpecification=>validateBrandSpecification(value);
 
 function json<T>(value:string|T|null|undefined,fallback:T):T { if(value===null||value===undefined||value==='')return fallback;if(typeof value!=='string')return value;try{return JSON.parse(value) as T;}catch{return fallback;} }
+function canonicalJson(value:unknown):unknown{
+  if(Array.isArray(value))return value.map(canonicalJson);
+  if(value!==null&&typeof value==='object')return Object.fromEntries(Object.entries(value as JsonObject).sort(([left],[right])=>left<right?-1:left>right?1:0).map(([key,item])=>[key,canonicalJson(item)]));
+  return value;
+}
+function sameJson(left:unknown,right:unknown):boolean{return JSON.stringify(canonicalJson(left))===JSON.stringify(canonicalJson(right));}
 function readableBrandSpecification(specification:BrandSpecification):string{
   const inline=(value:unknown)=>String(value??'').replace(/\s+/g,' ').trim(),asset=(value:unknown)=>inline(value)||'not supplied',lines=[`# ${inline(specification.agencyName)} brand specification`,'',`Schema version: ${specification.schemaVersion}`,`Confidence: ${specification.confidence}`,'','## Colours',...Object.entries(specification.colours).map(([name,value])=>`- ${name}: ${inline(value)}`),'','## Typography',`- Heading: ${inline(specification.typography.heading.family)}; weight ${specification.typography.heading.weight}; fallbacks ${specification.typography.heading.fallbacks.map(inline).join(', ')}`,`- Body: ${inline(specification.typography.body.family)}; weight ${specification.typography.body.weight}; fallbacks ${specification.typography.body.fallbacks.map(inline).join(', ')}`,'','## Logos',`- Primary asset: ${asset(specification.logos.primaryAssetId)}`,`- Dark-background asset: ${asset(specification.logos.darkAssetId)}`,`- Placement: ${specification.logos.placement}`,`- Minimum width: ${specification.logos.minimumWidthPx}px`,`- Clear-space ratio: ${specification.logos.clearSpaceRatio}`,'','## Spacing and grid',`- Base spacing unit: ${specification.spacing.unitPx}px`,`- Page margins (top, right, bottom, left): ${specification.spacing.pageMarginsMm.join(', ')}mm`,`- Grid: ${specification.spacing.gridColumns} columns; ${specification.spacing.gutterMm}mm gutter`,'','## Layouts'];
   const labels:Record<string,string>={brochure:'Brochure',windowCard:'Window card',socialSquare:'Social square',socialPortrait:'Social portrait'};for(const [channel,set] of Object.entries(specification.layouts)) {lines.push('',`### ${channel[0]!.toUpperCase()}${channel.slice(1)}`);for(const [name,layout] of Object.entries(set))lines.push(`- ${labels[name]??name}: ${layout.width} × ${layout.height}${layout.unit}; ${layout.orientation}; hero ratio ${layout.heroRatio}${layout.template ? `; template ${layout.template}` : '; template standard'}`);}
@@ -114,13 +138,24 @@ function readableBrandSpecification(specification:BrandSpecification):string{
 function propertyView(row:PropertyRow,factConflicts:unknown[]=[]){return{id:row.id,address:row.address,category:row.category,marketingType:row.marketing_type,isAuction:row.is_auction===1,price:row.price,priceQualifier:row.price_qualifier,bedrooms:row.bedrooms,bathrooms:row.bathrooms,status:row.status,archiveBlockedReason:row.archive_blocked_reason,facts:json<JsonObject>(row.facts_json,{}),factSuggestions:json<unknown[]>(row.fact_suggestions_json,[]),factConflicts,factsStatus:row.facts_status,revision:row.revision,createdAt:row.created_at,updatedAt:row.updated_at};}
 function assetView(row:AssetRow) { return { id:row.id,propertyId:row.property_id,brandVersionId:row.brand_version_id,kind:row.kind,filename:row.filename,contentType:row.content_type,bytes:row.bytes,digest:row.digest,createdAt:row.created_at,...(row.property_id?{downloadUrl:`/api/estate-agents/properties/${row.property_id}/assets/${row.id}`}:{}) }; }
 function jobView(row:JobRow){return{id:row.id,type:row.type,targetId:row.target_id,status:row.status,attempts:row.attempts,error:row.error,result:json<unknown>(row.result_json,null),createdAt:row.created_at,startedAt:row.started_at,finishedAt:row.finished_at};}
-function runtimeContentType(asset:AssetRow):string{if(!['application/octet-stream','application/font-sfnt'].includes(asset.content_type))return asset.content_type;const ext=asset.filename.toLowerCase().split('.').pop();return ext==='ttf'?'font/ttf':ext==='otf'?'font/otf':ext==='woff'?'font/woff':ext==='woff2'?'font/woff2':asset.content_type;}
 function brandView(row:BrandVersionRow) { const specification=json<unknown>(row.specification_json,null);return { id:row.id,version:row.version,revision:row.revision,status:row.status,sourceAssetIds:json<string[]>(row.source_asset_ids,[]),humanSpecification:isBrandSpecification(specification)?readableBrandSpecification(specification):row.human_specification,specification,observations:json<unknown[]>(row.observations_json,[]),conflicts:json<unknown[]>(row.conflicts_json,[]),missingAssets:json<unknown[]>(row.missing_assets_json,[]),createdAt:row.created_at,activatedAt:row.activated_at }; }
 function campaignView(row:CampaignRow) { const state=row as Partial<CampaignJoinedRow>,stale=state.current_property_revision!==undefined&&(state.current_property_revision!==row.property_revision||state.current_property_status==='archived'||state.facts_status!=='confirmed'||state.brand_status!=='active');return { id:row.id,propertyId:row.property_id,brandVersionId:row.brand_version_id,version:row.version,revision:row.revision,propertyRevision:row.property_revision,status:row.status,content:json<JsonObject>(row.content_json,{}),issues:json<unknown[]>(row.issues_json,[]),photoOrder:json<string[]>(row.photo_order_json,[]),crops:json<JsonObject>(row.crops_json,{}),assetIds:json<string[]>(row.asset_ids,[]),stale,approvalEligible:row.status==='ready'&&!stale&&state.current_property_revision!==undefined,createdAt:row.created_at,updatedAt:row.updated_at,approvedBy:row.approved_by,approvedAt:row.approved_at }; }
 function campaignFileView(campaign:CampaignRow,file:CampaignFileRow){const previewUrl=`/api/estate-agents/campaigns/${campaign.id}/preview/${file.id}`,downloadUrl=`/api/estate-agents/campaigns/${campaign.id}/download/${file.id}`,socialPreview=file.kind==='social'&&['image/png','image/jpeg'].includes(file.content_type);return{id:file.id,kind:file.kind,filename:file.filename,contentType:file.content_type,bytes:file.bytes,digest:file.digest,...(file.kind==='preview'?{previewUrl}:socialPreview?{previewUrl,downloadUrl}:{downloadUrl})};}
 async function assertCampaignPropertyCurrent(env:Env,actor:CrmPropertyActor,campaign:Pick<CampaignRow,'property_id'|'property_revision'>){
   // CRM and D1 cannot commit atomically. Pin local artefacts to a CRM revision here and recheck again whenever they are served.
   return currentProperty(env,actor,campaign.property_id,campaign.property_revision,true);
+}
+function campaignSnapshotMatches(snapshot:CampaignSnapshot,campaign:{property_id:string;property_revision:number;brand_version_id:string;brand_revision:number;brand_status:string}):boolean{
+  return snapshot.property?.id===campaign.property_id&&snapshot.property.revision===campaign.property_revision
+    &&snapshot.brand?.id===campaign.brand_version_id&&snapshot.brand.revision===campaign.brand_revision&&campaign.brand_status==='active';
+}
+async function verifiedCampaignFileBytes(env:Env,row:CampaignFileRow,message:string):Promise<Uint8Array>{
+  if(!Number.isSafeInteger(row.bytes)||row.bytes<1||row.bytes>estateCampaignMaxBytes)throw new HTTPException(503,{message});
+  const object=await env.FILES.get(row.storage_key);if(!object)throw new HTTPException(503,{message});
+  if(typeof object.size==='number'&&object.size!==row.bytes){await object.body.cancel();throw new HTTPException(503,{message});}
+  const bytes=new Uint8Array(await object.arrayBuffer());
+  if(bytes.length!==row.bytes||await sha256Hex(bytes)!==row.digest)throw new HTTPException(503,{message});
+  return bytes;
 }
 async function assetRowsByIds<T>(env:Env,organisationId:string,ids:string[],columns:string,predicate:string):Promise<T[]>{
   const rows:T[]=[];
@@ -197,7 +232,6 @@ async function backgroundCanonical<T>(operation:()=>Promise<T>):Promise<T>{
     throw error;
   }
 }
-async function digest(bytes:Uint8Array) { const raw=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));return [...raw].map(v=>v.toString(16).padStart(2,'0')).join(''); }
 async function history(env:Env,p:Principal,action:string,target:string,propertyId:string|null,metadata:unknown={}) { await env.DB.prepare('INSERT INTO estate_history VALUES(?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),p.organisationId,propertyId,p.userId,action,target,JSON.stringify(metadata),now()).run(); }
 async function propertyHistory(env:Env,p:Principal,action:string,property:PropertyRow){
   const metadata=JSON.stringify({crmRevision:property.revision});
@@ -209,7 +243,77 @@ async function propertyHistory(env:Env,p:Principal,action:string,property:Proper
 async function enqueue(env:EstateEnv,id:string) { await env.ESTATE_JOBS.getByName(id).enqueue(id); }
 function jobAccessChanged(error:unknown):boolean{return error instanceof Error&&error.message.includes('Estate job access changed');}
 function jobAssetUnavailable(error:unknown):boolean{return error instanceof Error&&error.message.includes('Estate job asset unavailable');}
-async function idempotentWrite(write:()=>Promise<unknown>,env:Env,organisationId:string,type:JobType,key:string|undefined,accept:(job:JobRow)=>boolean|Promise<boolean>):Promise<JobRow|undefined>{try{await write();return;}catch(error){if(key){const prior=await env.DB.prepare('SELECT * FROM estate_jobs WHERE organisation_id=? AND type=? AND idempotency_key=?').bind(organisationId,type,key).first<JobRow>();if(prior){if(!await accept(prior))throw new HTTPException(409,{message:'This idempotency key belongs to another property or campaign'});return prior;}}if(jobAccessChanged(error))throw new HTTPException(409,{message:'Estate Agents access changed before the job was queued. Refresh and try again.'});if(jobAssetUnavailable(error))throw new HTTPException(409,{message:'A selected asset is no longer available. Refresh and choose the current files.'});throw error;}}
+async function jobByIdempotencyKey(env:Env,organisationId:string,type:JobType,key:string|undefined):Promise<JobRow|undefined>{
+  if(!key)return;
+  return (await env.DB.prepare('SELECT * FROM estate_jobs WHERE organisation_id=? AND type=? AND idempotency_key=?').bind(organisationId,type,key).first<JobRow>())??undefined;
+}
+function brandVersionLoader(env:Env,organisationId:string){
+  return(id:string)=>env.DB.prepare('SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=?').bind(id,organisationId).first<BrandVersionRow>();
+}
+function jobResult(job:Pick<JobRow,'id'|'status'>){return{id:job.id,status:job.status};}
+function jobResultStatus(job:Pick<JobRow,'status'>):200|202{return job.status==='succeeded'?200:202;}
+interface JobTarget<T>{job:Pick<JobRow,'id'|'status'>;target:T;reused:boolean}
+interface JobTargetOptions<T>{
+  env:Env;
+  organisationId:string;
+  type:JobType;
+  key:string|undefined;
+  loadTarget:(targetId:string)=>Promise<T|null>;
+  accept:(job:JobRow,target:T)=>boolean|Promise<boolean>;
+  conflictMessage:string;
+}
+async function existingJobTarget<T>(options:JobTargetOptions<T>):Promise<JobTarget<T>|undefined>{
+  const job=await jobByIdempotencyKey(options.env,options.organisationId,options.type,options.key);
+  if(!job)return;
+  const target=await options.loadTarget(job.target_id);
+  if(!target||!await options.accept(job,target))throw new HTTPException(409,{message:options.conflictMessage});
+  return{job,target,reused:true};
+}
+async function idempotentWrite(write:()=>Promise<unknown>,env:Env,organisationId:string,type:JobType,key:string|undefined,accept:(job:JobRow)=>boolean|Promise<boolean>,conflictMessage='This idempotency key belongs to another property or campaign'):Promise<JobRow|undefined>{
+  try{await write();return;}
+  catch(error){
+    const prior=await jobByIdempotencyKey(env,organisationId,type,key);
+    if(prior){
+      if(!await accept(prior))throw new HTTPException(409,{message:conflictMessage});
+      return prior;
+    }
+    if(jobAccessChanged(error))throw new HTTPException(409,{message:'Estate Agents access changed before the job was queued. Refresh and try again.'});
+    if(jobAssetUnavailable(error))throw new HTTPException(409,{message:'A selected asset is no longer available. Refresh and choose the current files.'});
+    throw error;
+  }
+}
+interface WriteJobTargetOptions<T> extends JobTargetOptions<T>{
+  jobId:string;
+  targetId:string;
+  write:()=>Promise<unknown>;
+  missingWriteMessage:string;
+  verifyJobWritten?:boolean;
+}
+async function writeAndEnqueueJobTarget<T>(options:WriteJobTargetOptions<T>):Promise<JobTarget<T>>{
+  const acceptsJob=async(job:JobRow)=>{
+    const target=await options.loadTarget(job.target_id);
+    return target?options.accept(job,target):false;
+  };
+  const raced=await idempotentWrite(options.write,options.env,options.organisationId,options.type,options.key,acceptsJob,options.conflictMessage);
+  if(raced){
+    const target=await options.loadTarget(raced.target_id);
+    if(!target||!await options.accept(raced,target))throw new HTTPException(409,{message:options.conflictMessage});
+    return{job:raced,target,reused:true};
+  }
+  let queued:JobRow|undefined;
+  if(options.verifyJobWritten){
+    queued=(await options.env.DB.prepare('SELECT * FROM estate_jobs WHERE id=? AND organisation_id=?').bind(options.jobId,options.organisationId).first<JobRow>())??undefined;
+    if(!queued){
+      const winner=await existingJobTarget(options);
+      if(winner)return winner;
+      throw new HTTPException(409,{message:options.missingWriteMessage});
+    }
+  }
+  await enqueue(options.env,options.jobId);
+  const target=await options.loadTarget(options.targetId);
+  if(!target)throw new HTTPException(409,{message:options.missingWriteMessage});
+  return{job:queued??{id:options.jobId,status:'queued'},target,reused:false};
+}
 
 export const estateAgents = new Hono<AppBindings>();
 
@@ -249,23 +353,31 @@ estateAgents.post('/disable',async c=>{const p=c.get('principal');await membersh
 
 estateAgents.get('/properties', async c => {
   const principal=c.get('principal'),org = await enabled(c.env, principal),actor=propertyActor(principal,org);
-  const type = c.req.query('type'), category = c.req.query('category'), status = c.req.query('status'), query = (c.req.query('q') ?? '').trim();
-  if (type && !estatePropertyListType.safeParse(type).success) throw new HTTPException(400, { message: 'Invalid listing type' });
-  if (category && !estatePropertyCategory.safeParse(category).success) throw new HTTPException(400, { message: 'Invalid property category' });
-  const workflowFilter = c.req.query('workflow');
+  const type = estatePropertyListType.optional().parse(c.req.query('type') || undefined);
+  const category = estatePropertyCategory.optional().parse(c.req.query('category') || undefined);
+  const status = z.enum(['draft','facts_confirmed','campaign_ready','approved','archived']).optional().parse(c.req.query('status') || undefined);
+  const query = z.string().trim().max(200).parse(c.req.query('q') ?? '');
+  const limit = z.coerce.number().int().min(1).max(200).parse(c.req.query('limit') ?? 200);
+  let after = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u).optional().parse(c.req.query('after'));
+  const workflowFilter = c.req.query('workflow') || undefined;
   if (workflowFilter && !estateWorkflowFilters.has(workflowFilter)) throw new HTTPException(400, { message: 'Invalid workflow filter' });
-  const filtered:PropertyRow[]=[],workflows=new Map<string,EstateWorkflowRow>();let after:string|undefined;
-  for(let page=0;page<20&&filtered.length<200;page+=1){
-    const result=await crmPropertyList(c.env,actor,{query:query||undefined,after,limit:100});
-    const matching=result.properties.filter(property=>(type==='auction'?property.is_auction===1:!type||property.marketing_type===type)
-      &&(!category||property.category===category)&&(!status||property.status===status));
-    const pageWorkflows=await estateWorkflowRows(c.env,org,matching);
-    for(const [id,row] of pageWorkflows)workflows.set(id,row);
-    for(const property of matching){if(filtered.length>=200)break;if(estateWorkflowMatches(workflowFilter,pageWorkflows.get(property.id)!))filtered.push(property);}
-    if(!result.next){after=undefined;break;}
-    after=result.next;
+  const filtered:PropertyRow[]=[],workflows=new Map<string,EstateWorkflowRow>();
+  const visited = new Set<string>();
+  // CRM filters canonical facts before paging. Only local workflow filters need
+  // progressive scanning; return a continuation after bounded work, even if empty.
+  for(let page=0;page<(workflowFilter?5:1)&&filtered.length<limit;page+=1){
+    if(after)visited.add(after);
+    const remaining=limit-filtered.length;
+    const result=await crmPropertyList(c.env,actor,{query:query||undefined,type,category,status,after,limit:remaining});
+    if(result.properties.length>remaining||(result.next&&visited.has(result.next)))throw new HTTPException(502,{message:'The CRM returned an invalid property page.'});
+    const pageWorkflows=await estateWorkflowRows(c.env,org,result.properties);
+    for(const property of result.properties){
+      const workflow=pageWorkflows.get(property.id)!;
+      if(estateWorkflowMatches(workflowFilter,workflow)){filtered.push(property);workflows.set(property.id,workflow);}
+    }
+    after=result.next??undefined;
+    if(!after)break;
   }
-  if(after&&filtered.length<200)throw new HTTPException(503,{message:'The property collection is too large to load safely.'});
   const ids=JSON.stringify(filtered.map(property=>property.id));
   const covers=filtered.length?await c.env.DB.prepare(`SELECT asset.id,asset.property_id FROM estate_assets asset WHERE asset.organisation_id=?
     AND property_id IN (SELECT value FROM json_each(?)) AND ${thumbnailSources}
@@ -275,7 +387,7 @@ estateAgents.get('/properties', async c => {
   return c.json({ properties: filtered.map(property => {
     const cover=coverByProperty.get(property.id);
     return {...propertyView(property),workflow:estateWorkflow(workflows.get(property.id)!),...(cover?{coverPhotoUrl:`/api/estate-agents/properties/${property.id}/assets/${cover}/thumbnail`}:{})};
-  }) });
+  }), next: after??null });
 });
 estateAgents.post('/properties',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p),input=propertyInput.parse(await c.req.json());
@@ -306,22 +418,7 @@ estateAgents.get('/properties/:id',async c=>{
           )
         )
       )
-      AND (
-        job.status IN ('queued','retry','running')
-        OR (
-          job.status='failed'
-          AND NOT EXISTS(
-            SELECT 1 FROM estate_jobs newer
-            WHERE newer.organisation_id=job.organisation_id
-              AND newer.type=job.type
-              AND newer.target_id=job.target_id
-              AND (
-                newer.created_at>job.created_at
-                OR (newer.created_at=job.created_at AND newer.rowid>job.rowid)
-              )
-          )
-        )
-      )
+      AND ${recoverableEstateJobCondition}
     ORDER BY job.created_at DESC,job.rowid DESC
     LIMIT 100
   `).bind(org,id,org,id).all<JobRow>();
@@ -374,7 +471,7 @@ async function upload(c:Context<AppBindings>,owner:'property'|'brand'){
   if(!valid.includes(kind))throw new HTTPException(400,{message:'Invalid asset kind'});
   const bytes=await boundedBody(c.req.raw,integerLimit(env.MAX_FILE_BYTES,52428800,52428800));
   if(!bytes.length)throw new HTTPException(400,{message:'The file is empty'});
-  const sha=await digest(bytes);
+  const sha=await sha256Hex(bytes);
   const load=(id:string)=>env.DB.prepare('SELECT * FROM estate_assets WHERE id=? AND organisation_id=? AND deleted_at IS NULL AND delete_requested_at IS NULL').bind(id,org).first<AssetRow>();
   const receipt=owner==='property'
     ? await estateReceipt(c.req.raw,p,`property.upload:${c.req.param('id')}`,{filename,contentType,kind,sha})
@@ -455,7 +552,7 @@ estateAgents.get('/properties/:id/assets/:assetId/thumbnail', async c => {
     throw new HTTPException(503, { message: 'Property thumbnail could not be generated' });
   }
 });
-estateAgents.get('/properties/:id/assets/:assetId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p),propertyId=c.req.param('id');await currentProperty(c.env,propertyActor(p,org),propertyId);const row=await c.env.DB.prepare('SELECT * FROM estate_assets WHERE id=? AND organisation_id=? AND property_id=? AND deleted_at IS NULL AND delete_requested_at IS NULL').bind(c.req.param('assetId'),org,propertyId).first<AssetRow>();if(!row)throw new HTTPException(404,{message:'Property asset not found'});const object=await c.env.FILES.get(row.storage_key);if(!object)throw new HTTPException(503,{message:'Property asset could not be restored'});return new Response(object.body,{headers:{'content-type':row.content_type,'content-length':String(row.bytes),'content-disposition':`attachment; filename*=UTF-8''${encodeURIComponent(row.filename)}`,'x-content-type-options':'nosniff','cache-control':'private, no-store'}});});
+estateAgents.get('/properties/:id/assets/:assetId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p),propertyId=c.req.param('id');await currentProperty(c.env,propertyActor(p,org),propertyId);const row=await c.env.DB.prepare('SELECT * FROM estate_assets WHERE id=? AND organisation_id=? AND property_id=? AND deleted_at IS NULL AND delete_requested_at IS NULL').bind(c.req.param('assetId'),org,propertyId).first<AssetRow>();if(!row)throw new HTTPException(404,{message:'Property asset not found'});const object=await c.env.FILES.get(row.storage_key);if(!object)throw new HTTPException(503,{message:'Property asset could not be restored'});return privateFileResponse(object.body,row,'attachment');});
 estateAgents.delete('/properties/:id/assets/:assetId',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p),assetId=c.req.param('assetId'),propertyId=c.req.param('id'),ts=now();
   await currentProperty(c.env,propertyActor(p,org),propertyId);
@@ -484,8 +581,8 @@ estateAgents.delete('/properties/:id/assets/:assetId',async c=>{
   await history(c.env,p,'asset.deleted',row.id,row.property_id,{pending:deletionPending});
   return c.json({ok:true,pending:deletionPending},deletionPending?202:200);
 });
-estateAgents.get('/brand/assets/:assetId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare('SELECT * FROM estate_assets WHERE id=? AND organisation_id=? AND brand_version_id IS NOT NULL AND deleted_at IS NULL AND delete_requested_at IS NULL').bind(c.req.param('assetId'),org).first<AssetRow>();if(!row)throw new HTTPException(404,{message:'Brand asset not found'});const object=await c.env.FILES.get(row.storage_key);if(!object)throw new HTTPException(503,{message:'Brand asset could not be restored'});return new Response(object.body,{headers:{'content-type':row.content_type,'content-length':String(row.bytes),'content-disposition':`attachment; filename*=UTF-8''${encodeURIComponent(row.filename)}`,'x-content-type-options':'nosniff','cache-control':'private, no-store'}});});
-estateAgents.get('/brand/:brandId/previews/:assetId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare("SELECT * FROM estate_assets WHERE id=? AND organisation_id=? AND brand_version_id=? AND is_generated=1 AND kind='example' AND deleted_at IS NULL AND delete_requested_at IS NULL AND content_type IN ('image/png','image/jpeg','application/pdf')").bind(c.req.param('assetId'),org,c.req.param('brandId')).first<AssetRow>();if(!row)throw new HTTPException(404,{message:'Brand preview not found'});const object=await c.env.FILES.get(row.storage_key);if(!object)throw new HTTPException(503,{message:'Brand preview could not be restored'});return new Response(object.body,{headers:{'content-type':row.content_type,'content-length':String(row.bytes),'content-disposition':`inline; filename*=UTF-8''${encodeURIComponent(row.filename)}`,'x-content-type-options':'nosniff','cache-control':'private, no-store'}});});
+estateAgents.get('/brand/assets/:assetId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare('SELECT * FROM estate_assets WHERE id=? AND organisation_id=? AND brand_version_id IS NOT NULL AND deleted_at IS NULL AND delete_requested_at IS NULL').bind(c.req.param('assetId'),org).first<AssetRow>();if(!row)throw new HTTPException(404,{message:'Brand asset not found'});const object=await c.env.FILES.get(row.storage_key);if(!object)throw new HTTPException(503,{message:'Brand asset could not be restored'});return privateFileResponse(object.body,row,'attachment');});
+estateAgents.get('/brand/:brandId/previews/:assetId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare("SELECT * FROM estate_assets WHERE id=? AND organisation_id=? AND brand_version_id=? AND is_generated=1 AND kind='example' AND deleted_at IS NULL AND delete_requested_at IS NULL AND content_type IN ('image/png','image/jpeg','application/pdf')").bind(c.req.param('assetId'),org,c.req.param('brandId')).first<AssetRow>();if(!row)throw new HTTPException(404,{message:'Brand preview not found'});const object=await c.env.FILES.get(row.storage_key);if(!object)throw new HTTPException(503,{message:'Brand preview could not be restored'});return privateFileResponse(object.body,row,'inline');});
 estateAgents.post('/properties/:id/extract', async c => {
   const p = c.get('principal'), org = await enabled(c.env, p), propertyId = c.req.param('id');
   const input = z.object({
@@ -557,22 +654,7 @@ estateAgents.get('/brand',async c=>{
         SELECT 1 FROM estate_brand_versions brand
         WHERE brand.id=job.target_id AND brand.organisation_id=?
       )
-      AND (
-        job.status IN ('queued','retry','running')
-        OR (
-          job.status='failed'
-          AND NOT EXISTS(
-            SELECT 1 FROM estate_jobs newer
-            WHERE newer.organisation_id=job.organisation_id
-              AND newer.type=job.type
-              AND newer.target_id=job.target_id
-              AND (
-                newer.created_at>job.created_at
-                OR (newer.created_at=job.created_at AND newer.rowid>job.rowid)
-              )
-          )
-        )
-      )
+      AND ${recoverableEstateJobCondition}
     ORDER BY job.created_at DESC,job.rowid DESC
     LIMIT 50
   `).bind(org,org).all<JobRow>();
@@ -603,22 +685,32 @@ estateAgents.get('/brand',async c=>{
 estateAgents.post('/brand/analyse',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p),input=z.object({assetIds:z.array(z.uuid()).min(1).max(100),idempotencyKey:z.string().min(8).max(200).optional()}).strict().parse(await c.req.json());
   const assetIds=[...new Set(input.assetIds)].sort(),accepts=(job:JobRow)=>JSON.stringify([...json<BrandAnalysisSnapshot>(job.snapshot_json,{}).assetIds??[]].sort())===JSON.stringify(assetIds);
+  const targetOptions={env:c.env,organisationId:org,type:'brand_analysis' as const,key:input.idempotencyKey,loadTarget:brandVersionLoader(c.env,org),accept:(job:JobRow)=>accepts(job),conflictMessage:'This idempotency key belongs to another brand analysis'};
   const assets=await assetRowsByIds<AssetRow>(c.env,org,assetIds,'*','brand_version_id IS NOT NULL AND deleted_at IS NULL AND delete_requested_at IS NULL AND is_generated=0');
   if(assets.length!==assetIds.length)throw new HTTPException(400,{message:'One or more brand source assets are unavailable'});
   if(assets.reduce((sum,asset)=>sum+asset.bytes,0)>estateCampaignMaxBytes)throw new HTTPException(413,{message:'Selected brand assets exceed the 20 MB processing limit; optimise or select fewer files'});
-  const existing=input.idempotencyKey?await c.env.DB.prepare('SELECT * FROM estate_jobs WHERE organisation_id=? AND type=? AND idempotency_key=?').bind(org,'brand_analysis',input.idempotencyKey).first<JobRow>():null;
-  if(existing){if(!accepts(existing))throw new HTTPException(409,{message:'This idempotency key belongs to another brand analysis'});const current=await c.env.DB.prepare('SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=?').bind(existing.target_id,org).first<BrandVersionRow>();return c.json({version:brandView(current!),job:{id:existing.id,status:existing.status}},existing.status==='succeeded'?200:202);}
+  const existing=await existingJobTarget(targetOptions);
+  if(existing)return c.json({version:brandView(existing.target),job:jobResult(existing.job)},jobResultStatus(existing.job));
   const versionId=crypto.randomUUID(),jobId=crypto.randomUUID(),ts=now(),snapshot={versionId,assetIds};
-  const raced=await idempotentWrite(()=>c.env.DB.batch([c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'brand_analysis',versionId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts),c.env.DB.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,created_by,created_at,analysis_job_id) VALUES(?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_brand_versions WHERE organisation_id=?),'analysing',?,?,?,?)").bind(versionId,org,org,JSON.stringify(assetIds),p.userId,ts,jobId)]),c.env,org,'brand_analysis',input.idempotencyKey,accepts);
-  if(raced){const version=await c.env.DB.prepare('SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=?').bind(raced.target_id,org).first<BrandVersionRow>();return c.json({version:brandView(version!),job:{id:raced.id,status:raced.status}},raced.status==='succeeded'?200:202);}
-  await enqueue(c.env,jobId);const version=await c.env.DB.prepare('SELECT * FROM estate_brand_versions WHERE id=?').bind(versionId).first<BrandVersionRow>();return c.json({version:brandView(version!),job:{id:jobId,status:'queued'}},202);
+  const result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:versionId,write:()=>c.env.DB.batch([c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'brand_analysis',versionId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts),c.env.DB.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,created_by,created_at,analysis_job_id) VALUES(?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_brand_versions WHERE organisation_id=?),'analysing',?,?,?,?)").bind(versionId,org,org,JSON.stringify(assetIds),p.userId,ts,jobId)]),missingWriteMessage:'The brand analysis inputs changed. Refresh and try again.'});
+  return c.json({version:brandView(result.target),job:jobResult(result.job)},jobResultStatus(result.job));
 });
 estateAgents.patch('/brand/:id',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p),sourceBrandId=c.req.param('id');await membership(c.env,p,['owner','admin']);const input=z.object({revision:z.number().int().positive(),humanSpecification:z.string().min(1).max(100000),specification:z.record(z.string(),z.unknown()),idempotencyKey:z.string().min(8).max(200).optional()}).strict().parse(await c.req.json());if(!validateBrandSpecification(input.specification))throw new HTTPException(400,{message:'The design specification does not match the supported schema'});
-  const accepts=(prior:JobRow)=>json<BrandAnalysisSnapshot>(prior.snapshot_json,{}).sourceBrandId===sourceBrandId;
-  if(input.idempotencyKey){const prior=await c.env.DB.prepare('SELECT * FROM estate_jobs WHERE organisation_id=? AND type=? AND idempotency_key=?').bind(org,'brand_analysis',input.idempotencyKey).first<JobRow>();if(prior){if(!accepts(prior))throw new HTTPException(409,{message:'This idempotency key belongs to another brand revision'});const version=await c.env.DB.prepare('SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=?').bind(prior.target_id,org).first<BrandVersionRow>();return c.json({version:brandView(version!),job:{id:prior.id,status:prior.status}},prior.status==='succeeded'?200:202);}}
-  const current=await c.env.DB.prepare('SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=?').bind(sourceBrandId,org).first<BrandVersionRow>();if(!current||current.revision!==input.revision)throw new HTTPException(409,{message:'This brand proposal changed. Refresh and try again.'});let versionId=current.id;const jobId=crypto.randomUUID(),ts=now(),assets=json<string[]>(current.source_asset_ids,[]),snapshot={versionId,sourceBrandId,assetIds:assets,providedSpecification:input.specification,previewOnly:true},statements:D1PreparedStatement[]=[];
-  if(['draft','failed'].includes(current.status)){
+  const editFingerprint=await hash(JSON.stringify(canonicalJson(['brand.edit',sourceBrandId,input.revision,input.humanSpecification,input.specification])));
+  const accepts=(prior:JobRow)=>{
+    const snapshot=json<BrandAnalysisSnapshot>(prior.snapshot_json,{});
+    if(prior.actor_user_id!==p.userId||snapshot.sourceBrandId!==sourceBrandId)return false;
+    if(snapshot.editFingerprint!==undefined)return snapshot.editFingerprint===editFingerprint;
+    // Legacy edit snapshots did not retain the submitted revision or human specification.
+    // Their provided specification is the strongest durable replay identity available.
+    return snapshot.providedSpecification!==undefined&&sameJson(snapshot.providedSpecification,input.specification);
+  };
+  const targetOptions={env:c.env,organisationId:org,type:'brand_analysis' as const,key:input.idempotencyKey,loadTarget:brandVersionLoader(c.env,org),accept:(job:JobRow)=>accepts(job),conflictMessage:'This idempotency key belongs to another brand revision'};
+  const existing=await existingJobTarget(targetOptions);
+  if(existing)return c.json({version:brandView(existing.target),job:jobResult(existing.job)},jobResultStatus(existing.job));
+  const current=await c.env.DB.prepare('SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=?').bind(sourceBrandId,org).first<BrandVersionRow>();if(!current||current.revision!==input.revision)throw new HTTPException(409,{message:'This brand proposal changed. Refresh and try again.'});let versionId=current.id;const jobId=crypto.randomUUID(),ts=now(),assets=json<string[]>(current.source_asset_ids,[]),snapshot={versionId,sourceBrandId,assetIds:assets,providedSpecification:input.specification,editFingerprint,previewOnly:true},statements:D1PreparedStatement[]=[],verifyJobWritten=['draft','failed'].includes(current.status);
+  if(verifyJobWritten){
     statements.push(c.env.DB.prepare(`INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at)
       SELECT ?,?,?, 'brand_analysis',target.id,'queued',?,?,?,? FROM estate_brand_versions target
       WHERE target.id=? AND target.organisation_id=? AND target.revision=? AND target.status IN ('draft','failed')
@@ -630,7 +722,8 @@ estateAgents.patch('/brand/:id',async c=>{
     statements.push(c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'brand_analysis',versionId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts));
     statements.push(c.env.DB.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,human_specification,specification_json,created_by,created_at,analysis_job_id) VALUES(?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_brand_versions WHERE organisation_id=?),'analysing',?,?,?,?,?,?)").bind(versionId,org,org,current.source_asset_ids,input.humanSpecification,JSON.stringify(input.specification),p.userId,ts,jobId));
   }
-  const raced=await idempotentWrite(()=>c.env.DB.batch(statements),c.env,org,'brand_analysis',input.idempotencyKey,accepts);if(raced){const version=await c.env.DB.prepare('SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=?').bind(raced.target_id,org).first<BrandVersionRow>();return c.json({version:brandView(version!),job:{id:raced.id,status:raced.status}},raced.status==='succeeded'?200:202);}const queued=await c.env.DB.prepare('SELECT * FROM estate_jobs WHERE id=? AND organisation_id=?').bind(jobId,org).first<JobRow>();if(!queued){const winner=input.idempotencyKey?await c.env.DB.prepare('SELECT * FROM estate_jobs WHERE organisation_id=? AND type=? AND idempotency_key=?').bind(org,'brand_analysis',input.idempotencyKey).first<JobRow>():null;if(winner&&accepts(winner)){const version=await c.env.DB.prepare('SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=?').bind(winner.target_id,org).first<BrandVersionRow>();return c.json({version:brandView(version!),job:{id:winner.id,status:winner.status}},winner.status==='succeeded'?200:202);}throw new HTTPException(409,{message:'This brand proposal changed. Refresh and try again.'});}await enqueue(c.env,jobId);const version=await c.env.DB.prepare('SELECT * FROM estate_brand_versions WHERE id=?').bind(versionId).first<BrandVersionRow>();return c.json({version:brandView(version!),job:{id:jobId,status:'queued'}},202);
+  const result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:versionId,write:()=>c.env.DB.batch(statements),missingWriteMessage:'This brand proposal changed. Refresh and try again.',verifyJobWritten});
+  return c.json({version:brandView(result.target),job:jobResult(result.job)},jobResultStatus(result.job));
 });
 estateAgents.post('/brand/:id/activate',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p);
@@ -674,10 +767,14 @@ estateAgents.post('/properties/:id/campaigns',async c=>{
   const fingerprint=await hash(JSON.stringify(['campaign.create',propertyId,input]));
   const matches=(job:JobRow)=>job.actor_user_id===p.userId&&json<{fingerprint?:string}>(job.snapshot_json,{}).fingerprint===fingerprint;
   const prop=await currentProperty(c.env,propertyActor(p,org),propertyId,input.revision,true);
-  const existing=input.idempotencyKey?await c.env.DB.prepare('SELECT * FROM estate_jobs WHERE organisation_id=? AND type=? AND idempotency_key=?').bind(org,'campaign_render',input.idempotencyKey).first<JobRow>():null;if(existing){const campaign=await c.env.DB.prepare('SELECT * FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(existing.target_id,org).first<CampaignRow>();if(!matches(existing)||!campaign||campaign.property_id!==propertyId)throw new HTTPException(409,{message:'This idempotency key belongs to another property'});return c.json({campaign:campaignView(campaign!),job:{id:existing.id,status:existing.status}},existing.status==='succeeded'?200:202);}
+  const loadCampaign=(id:string)=>c.env.DB.prepare('SELECT * FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(id,org).first<CampaignRow>();
+  const targetOptions={env:c.env,organisationId:org,type:'campaign_render' as const,key:input.idempotencyKey,loadTarget:loadCampaign,accept:(job:JobRow,campaign:CampaignRow)=>matches(job)&&campaign.property_id===propertyId,conflictMessage:'This idempotency key belongs to another property'};
+  const existing=await existingJobTarget(targetOptions);
+  if(existing)return c.json({campaign:campaignView(existing.target),job:jobResult(existing.job)},jobResultStatus(existing.job));
   const brand=await c.env.DB.prepare("SELECT * FROM estate_brand_versions WHERE organisation_id=? AND status='active'").bind(org).first<BrandVersionRow>();if(!brand)throw new HTTPException(409,{message:'An agency administrator must activate the brand specification first'});
   const selection=await campaignAssetIds(c.env,org,propertyId,brand,input.assetIds),campaignId=crypto.randomUUID(),jobId=crypto.randomUUID(),ts=now(),snapshot={fingerprint,property:propertyView(prop),brand:brandView(brand),assetIds:selection.assetIds};
-  const raced=await idempotentWrite(()=>c.env.DB.batch([c.env.DB.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,asset_ids,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_campaigns WHERE property_id=?),?,'generating',?,?,?,?,?)").bind(campaignId,org,propertyId,brand.id,propertyId,prop.revision,JSON.stringify(selection.propertyAssetIds),p.userId,ts,p.userId,ts),c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'campaign_render',campaignId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts)]),c.env,org,'campaign_render',input.idempotencyKey,async prior=>matches(prior)&&(await c.env.DB.prepare('SELECT property_id FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(prior.target_id,org).first<{property_id:string}>())?.property_id===propertyId);if(raced){const campaign=await c.env.DB.prepare('SELECT * FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(raced.target_id,org).first<CampaignRow>();return c.json({campaign:campaignView(campaign!),job:{id:raced.id,status:raced.status}},raced.status==='succeeded'?200:202);}await enqueue(c.env,jobId);const campaign=await c.env.DB.prepare('SELECT * FROM estate_campaigns WHERE id=?').bind(campaignId).first<CampaignRow>();return c.json({campaign:campaignView(campaign!),job:{id:jobId,status:'queued'}},202);
+  const result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:campaignId,write:()=>c.env.DB.batch([c.env.DB.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,asset_ids,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_campaigns WHERE property_id=?),?,'generating',?,?,?,?,?)").bind(campaignId,org,propertyId,brand.id,propertyId,prop.revision,JSON.stringify(selection.propertyAssetIds),p.userId,ts,p.userId,ts),c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'campaign_render',campaignId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts)]),missingWriteMessage:'The campaign inputs changed. Refresh and try again.'});
+  return c.json({campaign:campaignView(result.target),job:jobResult(result.job)},jobResultStatus(result.job));
 });
 estateAgents.get('/campaigns/:id',async c=>{const p=c.get('principal'),org=await enabled(c.env,p),id=c.req.param('id'),campaign=await c.env.DB.prepare('SELECT campaign.*,brand.status AS brand_status FROM estate_campaigns campaign JOIN estate_brand_versions brand ON brand.id=campaign.brand_version_id AND brand.organisation_id=campaign.organisation_id WHERE campaign.id=? AND campaign.organisation_id=?').bind(id,org).first<CampaignJoinedRow>();if(!campaign)throw new HTTPException(404,{message:'Campaign not found'});const property=await crmPropertyGet(c.env,propertyActor(p,org),campaign.property_id);const current={...campaign,current_property_revision:property.revision,current_property_status:property.status,facts_status:property.facts_status};const files=await c.env.DB.prepare('SELECT id,campaign_id,kind,filename,content_type,bytes,digest FROM estate_campaign_files WHERE campaign_id=? AND organisation_id=? ORDER BY created_at').bind(id,org).all<CampaignFileRow>();return c.json({campaign:{...campaignView(current),files:files.results.map(file=>campaignFileView(campaign,file))}});});
 estateAgents.get('/jobs/:id',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare('SELECT id,type,target_id,status,attempts,error,result_json,created_at,started_at,finished_at FROM estate_jobs WHERE id=? AND organisation_id=?').bind(c.req.param('id'),org).first<JobRow>();if(!row)throw new HTTPException(404,{message:'Job not found'});return c.json({job:jobView(row)});});
@@ -732,7 +829,11 @@ estateAgents.patch('/campaigns/:id',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p),input=z.object({revision:z.number().int().positive(),content:campaignContent.optional(),photoOrder:estatePhotoOrder.optional(),crops:estateCrops.optional(),assetIds:estateCampaignAssetIds,useActiveBrand:z.boolean().optional(),idempotencyKey:z.string().min(8).max(200).optional()}).strict().parse(await c.req.json()),sourceId=c.req.param('id');
   const fingerprint=await hash(JSON.stringify(['campaign.update',sourceId,input]));
   const matches=(job:JobRow)=>job.actor_user_id===p.userId&&json<{fingerprint?:string}>(job.snapshot_json,{}).fingerprint===fingerprint;
-  if(input.idempotencyKey){const prior=await c.env.DB.prepare('SELECT * FROM estate_jobs WHERE organisation_id=? AND type=? AND idempotency_key=?').bind(org,'campaign_render',input.idempotencyKey).first<JobRow>();if(prior){const campaign=await c.env.DB.prepare('SELECT * FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(prior.target_id,org).first<CampaignRow>();if(!matches(prior)||!campaign||campaign.property_id!==(await c.env.DB.prepare('SELECT property_id FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(sourceId,org).first<{property_id:string}>())?.property_id)throw new HTTPException(409,{message:'This idempotency key belongs to another campaign'});return c.json({campaign:campaignView(campaign!),job:{id:prior.id,status:prior.status}},prior.status==='succeeded'?200:202);}}
+  const loadCampaign=(id:string)=>c.env.DB.prepare('SELECT * FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(id,org).first<CampaignRow>();
+  const sourcePropertyId=async()=>(await c.env.DB.prepare('SELECT property_id FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(sourceId,org).first<{property_id:string}>())?.property_id;
+  const targetOptions={env:c.env,organisationId:org,type:'campaign_render' as const,key:input.idempotencyKey,loadTarget:loadCampaign,accept:async(job:JobRow,campaign:CampaignRow)=>matches(job)&&campaign.property_id===await sourcePropertyId(),conflictMessage:'This idempotency key belongs to another campaign'};
+  const existing=await existingJobTarget(targetOptions);
+  if(existing)return c.json({campaign:campaignView(existing.target),job:jobResult(existing.job)},jobResultStatus(existing.job));
   const source=await c.env.DB.prepare("SELECT c.*,b.status AS brand_status FROM estate_campaigns c JOIN estate_brand_versions b ON b.id=c.brand_version_id WHERE c.id=? AND c.organisation_id=?").bind(sourceId,org).first<CampaignJoinedRow>();if(!source)throw new HTTPException(404,{message:'Campaign not found'});if(source.revision!==input.revision||(!input.useActiveBrand&&source.brand_status!=='active'))throw new HTTPException(409,{message:'This campaign or its brand changed. Refresh and try again.'});
   const [property,brand]=await Promise.all([currentProperty(c.env,propertyActor(p,org),source.property_id,undefined,true),input.useActiveBrand?c.env.DB.prepare("SELECT * FROM estate_brand_versions WHERE organisation_id=? AND status='active'").bind(org).first<BrandVersionRow>():c.env.DB.prepare("SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=? AND status='active'").bind(source.brand_version_id,org).first<BrandVersionRow>()]);if(!brand)throw new HTTPException(409,{message:'The current property facts or active brand changed. Refresh and try again.'});
   const selection=await campaignAssetIds(c.env,org,source.property_id,brand,input.assetIds??json<string[]>(source.asset_ids,[]));
@@ -746,7 +847,8 @@ estateAgents.patch('/campaigns/:id',async c=>{
   if(input.photoOrder?.some(id=>!selectedPhotos.has(id))||input.crops&&Object.keys(input.crops).some(id=>!selectedPhotos.has(id)))throw new HTTPException(400,{message:'Photograph order and crops may reference only selected property photos'});
   const storedCrops=estateCrops.safeParse(json<unknown>(source.crops_json,{})),photoOrder=(input.photoOrder??[...new Set(json<string[]>(source.photo_order_json,[]))]).filter(id=>selectedPhotos.has(id)),crops=Object.fromEntries(Object.entries(input.crops??(storedCrops.success?storedCrops.data:{})).filter(([id])=>selectedPhotos.has(id)));
   const campaignId=crypto.randomUUID(),jobId=crypto.randomUUID(),ts=now(),snapshot={fingerprint,property:propertyView(property),brand:brandView(brand),assetIds:selection.assetIds,contentOverride:content,photoOrder,crops,sourceCampaignId:sourceId};
-  const raced=await idempotentWrite(()=>c.env.DB.batch([c.env.DB.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,photo_order_json,crops_json,asset_ids,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_campaigns WHERE property_id=?),?,'generating',?,?,?,?,?,?,?,?)").bind(campaignId,org,source.property_id,brand.id,source.property_id,property.revision,JSON.stringify(content??{}),JSON.stringify(photoOrder),JSON.stringify(crops),JSON.stringify(selection.propertyAssetIds),p.userId,ts,p.userId,ts),c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'campaign_render',campaignId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts)]),c.env,org,'campaign_render',input.idempotencyKey,async prior=>matches(prior)&&(await c.env.DB.prepare('SELECT property_id FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(prior.target_id,org).first<{property_id:string}>())?.property_id===source.property_id);if(raced){const campaign=await c.env.DB.prepare('SELECT * FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(raced.target_id,org).first<CampaignRow>();return c.json({campaign:campaignView(campaign!),job:{id:raced.id,status:raced.status}},raced.status==='succeeded'?200:202);}await enqueue(c.env,jobId);await history(c.env,p,'campaign.revision_created',campaignId,source.property_id,{sourceCampaignId:sourceId,brandVersionId:brand.id,useActiveBrand:Boolean(input.useActiveBrand)});const campaign=await c.env.DB.prepare('SELECT * FROM estate_campaigns WHERE id=?').bind(campaignId).first<CampaignRow>();return c.json({campaign:campaignView(campaign!),job:{id:jobId,status:'queued'}},202);
+  const result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:campaignId,write:()=>c.env.DB.batch([c.env.DB.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,photo_order_json,crops_json,asset_ids,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_campaigns WHERE property_id=?),?,'generating',?,?,?,?,?,?,?,?)").bind(campaignId,org,source.property_id,brand.id,source.property_id,property.revision,JSON.stringify(content??{}),JSON.stringify(photoOrder),JSON.stringify(crops),JSON.stringify(selection.propertyAssetIds),p.userId,ts,p.userId,ts),c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'campaign_render',campaignId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts),c.env.DB.prepare('INSERT INTO estate_history VALUES(?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),org,source.property_id,p.userId,'campaign.revision_created',campaignId,JSON.stringify({sourceCampaignId:sourceId,brandVersionId:brand.id,useActiveBrand:Boolean(input.useActiveBrand)}),ts)]),missingWriteMessage:'This campaign changed. Refresh and try again.'});
+  return c.json({campaign:campaignView(result.target),job:jobResult(result.job)},jobResultStatus(result.job));
 });
 estateAgents.post('/campaigns/:id/approve',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p),{revision}=z.object({revision:z.number().int().positive()}).strict().parse(await c.req.json()),id=c.req.param('id'),ts=now();
@@ -779,8 +881,8 @@ estateAgents.post('/campaigns/:id/approve',async c=>{
   await currentProperty(c.env,propertyActor(p,org),current.property_id,current.property_revision,true);
   return c.json({campaign:campaignView(approved)});
 });
-estateAgents.get('/campaigns/:id/preview/:fileId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare("SELECT f.*,c.property_id,c.property_revision FROM estate_campaign_files f JOIN estate_campaigns c ON c.id=f.campaign_id WHERE f.id=? AND f.campaign_id=? AND f.organisation_id=? AND ((f.kind='preview' AND f.content_type IN ('image/png','image/jpeg','application/pdf')) OR (f.kind='social' AND f.content_type IN ('image/png','image/jpeg')))").bind(c.req.param('fileId'),c.req.param('id'),org).first<CampaignFileRow&Pick<CampaignRow,'property_id'|'property_revision'>>();if(!row)throw new HTTPException(404,{message:'Campaign preview not found'});await assertCampaignPropertyCurrent(c.env,propertyActor(p,org),row);const object=await c.env.FILES.get(row.storage_key);if(!object)throw new HTTPException(503,{message:'Campaign preview could not be restored'});return new Response(object.body,{headers:{'content-type':row.content_type,'content-length':String(row.bytes),'content-disposition':`inline; filename*=UTF-8''${encodeURIComponent(row.filename)}`,'x-content-type-options':'nosniff','cache-control':'private, no-store'}});});
-estateAgents.get('/campaigns/:id/download/:fileId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare("SELECT f.*,c.property_id,c.property_revision FROM estate_campaign_files f JOIN estate_campaigns c ON c.id=f.campaign_id WHERE f.id=? AND f.campaign_id=? AND f.organisation_id=? AND c.status='approved' AND f.kind<>'preview'").bind(c.req.param('fileId'),c.req.param('id'),org).first<CampaignFileRow&Pick<CampaignRow,'property_id'|'property_revision'>>();if(!row)throw new HTTPException(404,{message:'Approved campaign file not found'});await assertCampaignPropertyCurrent(c.env,propertyActor(p,org),row);const object=await c.env.FILES.get(row.storage_key);if(!object)throw new HTTPException(503,{message:'Campaign file could not be restored'});return new Response(object.body,{headers:{'content-type':row.content_type,'content-length':String(row.bytes),'content-disposition':`attachment; filename*=UTF-8''${encodeURIComponent(row.filename)}`,'x-content-type-options':'nosniff','cache-control':'private, no-store'}});});
+estateAgents.get('/campaigns/:id/preview/:fileId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare("SELECT f.*,c.property_id,c.property_revision FROM estate_campaign_files f JOIN estate_campaigns c ON c.id=f.campaign_id JOIN estate_brand_versions b ON b.id=c.brand_version_id AND b.organisation_id=c.organisation_id AND b.status='active' WHERE f.id=? AND f.campaign_id=? AND f.organisation_id=? AND ((f.kind='preview' AND f.content_type IN ('image/png','image/jpeg','application/pdf')) OR (f.kind='social' AND f.content_type IN ('image/png','image/jpeg')))").bind(c.req.param('fileId'),c.req.param('id'),org).first<CampaignFileRow&Pick<CampaignRow,'property_id'|'property_revision'>>();if(!row)throw new HTTPException(404,{message:'Campaign preview not found'});const actor=propertyActor(p,org);await assertCampaignPropertyCurrent(c.env,actor,row);const bytes=await verifiedCampaignFileBytes(c.env,row,'Campaign preview failed integrity validation');await assertCampaignPropertyCurrent(c.env,actor,row);return privateFileResponse(new Response(bytes).body!,row,'inline');});
+estateAgents.get('/campaigns/:id/download/:fileId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare("SELECT f.*,c.property_id,c.property_revision FROM estate_campaign_files f JOIN estate_campaigns c ON c.id=f.campaign_id JOIN estate_brand_versions b ON b.id=c.brand_version_id AND b.organisation_id=c.organisation_id AND b.status='active' WHERE f.id=? AND f.campaign_id=? AND f.organisation_id=? AND c.status='approved' AND f.kind<>'preview'").bind(c.req.param('fileId'),c.req.param('id'),org).first<CampaignFileRow&Pick<CampaignRow,'property_id'|'property_revision'>>();if(!row)throw new HTTPException(404,{message:'Approved campaign file not found'});const actor=propertyActor(p,org);await assertCampaignPropertyCurrent(c.env,actor,row);const bytes=await verifiedCampaignFileBytes(c.env,row,'Campaign file failed integrity validation');await assertCampaignPropertyCurrent(c.env,actor,row);return privateFileResponse(new Response(bytes).body!,row,'attachment');});
 
 registerEstateDraftMaterial(estateAgents, enabled);
 registerEstateVoice(estateAgents, {
@@ -829,18 +931,22 @@ export class EstateJob extends DurableObject<EstateEnv> {
         const revision=Number((snapshot.property as {revision?:number}|undefined)?.revision);
         await backgroundCanonical(()=>currentProperty(this.env,{organisationId:job.organisation_id,userId:job.actor_user_id},job.target_id,revision));
       }else if(job.type==='campaign_render'){
-        const campaign=await this.env.DB.prepare('SELECT property_id,property_revision FROM estate_campaigns WHERE id=? AND organisation_id=?')
-          .bind(job.target_id,job.organisation_id).first<Pick<CampaignRow,'property_id'|'property_revision'>>();
+        const campaign=await this.env.DB.prepare('SELECT campaign.property_id,campaign.property_revision,campaign.brand_version_id,brand.revision AS brand_revision,brand.status AS brand_status FROM estate_campaigns campaign JOIN estate_brand_versions brand ON brand.id=campaign.brand_version_id AND brand.organisation_id=campaign.organisation_id WHERE campaign.id=? AND campaign.organisation_id=?')
+          .bind(job.target_id,job.organisation_id).first<Pick<CampaignRow,'property_id'|'property_revision'|'brand_version_id'>&{brand_revision:number;brand_status:string}>();
         if(!campaign)throw new Error('Permanent job failure: Campaign was removed.');
+        if(!campaignSnapshotMatches(snapshot as CampaignSnapshot,campaign))throw new Error('Permanent job failure: Campaign target no longer matches its immutable input snapshot.');
         await backgroundCanonical(()=>assertCampaignPropertyCurrent(this.env,{organisationId:job.organisation_id,userId:job.actor_user_id},campaign));
       }
       const assets = await this.assets(job, snapshot);
+      if(assets.some(asset=>!Number.isSafeInteger(asset.bytes)||asset.bytes<1))throw new Error('Permanent job failure: A snapshotted asset has invalid size metadata.');
       const total = assets.reduce((sum, asset) => sum + asset.bytes, 0);
       if (total > 20 * 1024 * 1024) throw new Error('Permanent job failure: Selected assets exceed the 20 MB processing limit; optimise or select fewer files.');
       const runtimeAssets = await Promise.all(assets.map(async asset => {
         const object = await this.env.FILES.get(asset.storage_key);
         if (!object) throw new Error(`Asset unavailable: ${asset.id}`);
+        if(typeof object.size==='number'&&object.size!==asset.bytes){await object.body.cancel();throw new Error(`Permanent job failure: Snapshotted asset failed integrity validation: ${asset.id}`);}
         const bytes = new Uint8Array(await object.arrayBuffer());
+        if(bytes.length!==asset.bytes||await sha256Hex(bytes)!==asset.digest)throw new Error(`Permanent job failure: Snapshotted asset failed integrity validation: ${asset.id}`);
         return { id: asset.id, filename: asset.filename, kind: asset.kind, contentType: asset.content_type, dataBase64: bytesToBase64(bytes) };
       }));
       const type = job.type.replaceAll('_', '-') as EstateRuntimeInput['type'];
@@ -862,7 +968,7 @@ export class EstateJob extends DurableObject<EstateEnv> {
   private async assets(job:JobRow,snapshot:Record<string,unknown>):Promise<AssetRow[]>{
     const ids=z.array(z.string()).parse(snapshot.assetIds);if(!ids.length)return[];
     const rows=await assetRowsByIds<AssetRow>(this.env,job.organisation_id,ids,'*','deleted_at IS NULL AND delete_requested_at IS NULL');
-    if(rows.length!==new Set(ids).size)throw new Error('Permanent job failure: One or more snapshotted assets are unavailable.');if(['property_extraction','property_assistant'].includes(job.type)&&rows.some(a=>a.kind==='photo'))throw new Error('Permanent job failure: Photographs cannot be used for factual property assistance.');const byId=new Map(rows.map(asset=>[asset.id,asset]));return ids.map(id=>{const asset=byId.get(id)!;return{...asset,content_type:runtimeContentType(asset)};});
+    if(rows.length!==new Set(ids).size)throw new Error('Permanent job failure: One or more snapshotted assets are unavailable.');if(['property_extraction','property_assistant'].includes(job.type)&&rows.some(a=>a.kind==='photo'))throw new Error('Permanent job failure: Photographs cannot be used for factual property assistance.');const byId=new Map(rows.map(asset=>[asset.id,asset]));return ids.map(id=>{const asset=byId.get(id)!;return{...asset,content_type:estateContentType(asset.content_type,asset.filename)};});
   }
   private async complete(job:JobRow,output:EstateRuntimeOutput):Promise<void>{
     const ts=now(),guard=`EXISTS(SELECT 1 FROM estate_jobs j JOIN memberships m ON m.organisation_id=j.organisation_id AND m.user_id=j.actor_user_id JOIN estate_settings s ON s.organisation_id=j.organisation_id JOIN organisations o ON o.id=j.organisation_id WHERE j.id=? AND j.status='running' AND m.status='active' AND s.enabled=1 AND o.deleted_at IS NULL)`;
@@ -939,20 +1045,19 @@ export class EstateJob extends DurableObject<EstateEnv> {
           this.env.DB.prepare(`UPDATE estate_jobs SET status='succeeded',result_json=?,error=NULL,finished_at=?,updated_at=? WHERE id=? AND status='running' AND ${guard} AND EXISTS(SELECT 1 FROM estate_property_messages WHERE job_id=? AND role='assistant')`).bind(JSON.stringify(output.result),ts,ts,job.id,job.id,job.id),
         ]);
       }else{
-        const result=campaignResult.parse(output.result),campaign=await this.env.DB.prepare('SELECT property_id,property_revision,revision FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(job.target_id,job.organisation_id).first<{property_id:string;property_revision:number;revision:number}>();if(!campaign)throw new Error('Permanent job failure: Campaign was removed.');staged=await this.stageFiles(job,output.files??[],'campaign',result.content);
+        const snapshot=json<CampaignSnapshot>(job.snapshot_json,{}),result=campaignResult.parse(output.result),campaign=await this.env.DB.prepare('SELECT campaign.property_id,campaign.property_revision,campaign.brand_version_id,campaign.revision,brand.revision AS brand_revision,brand.status AS brand_status FROM estate_campaigns campaign JOIN estate_brand_versions brand ON brand.id=campaign.brand_version_id AND brand.organisation_id=campaign.organisation_id WHERE campaign.id=? AND campaign.organisation_id=?').bind(job.target_id,job.organisation_id).first<{property_id:string;property_revision:number;brand_version_id:string;revision:number;brand_revision:number;brand_status:string}>();if(!campaign)throw new Error('Permanent job failure: Campaign was removed.');if(!campaignSnapshotMatches(snapshot,campaign))throw new Error('Permanent job failure: Campaign target no longer matches its immutable input snapshot.');staged=await this.stageFiles(job,output.files??[],'campaign',result.content);
         await backgroundCanonical(()=>assertCampaignPropertyCurrent(this.env,{organisationId:job.organisation_id,userId:job.actor_user_id},campaign));
         const complete=exportManifestComplete(staged,'campaign'),issues=[...result.issues];if(!complete&&!issues.some(issue=>issue.code==='incomplete_exports'))issues.push({code:'incomplete_exports',message:'The complete campaign pack could not be rendered. Edit the affected copy or layout and generate it again.',blocking:true});const ready=complete&&!issues.some(issue=>issue.blocking),status=ready?'ready':'draft',savedOutput={...output,result:{...result,issues}};
-        const currentCampaign="EXISTS(SELECT 1 FROM estate_campaigns target JOIN estate_brand_versions brand ON brand.id=target.brand_version_id AND brand.organisation_id=target.organisation_id WHERE target.id=? AND target.organisation_id=? AND target.status='generating' AND target.revision=? AND brand.status='active')";
+        const currentCampaign="EXISTS(SELECT 1 FROM estate_campaigns target JOIN estate_brand_versions brand ON brand.id=target.brand_version_id AND brand.organisation_id=target.organisation_id WHERE target.id=? AND target.organisation_id=? AND target.status='generating' AND target.revision=? AND target.property_id=? AND target.property_revision=? AND target.brand_version_id=? AND brand.revision=? AND brand.status='active')";
         await this.env.DB.batch([
-          ...staged.map(file=>this.env.DB.prepare(`INSERT INTO estate_campaign_files SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${guard} AND ${currentCampaign}`).bind(file.id,job.organisation_id,job.target_id,file.kind,file.filename,file.contentType,file.key,file.bytes,file.digest,ts,job.id,job.target_id,job.organisation_id,campaign.revision)),
-          this.env.DB.prepare(`UPDATE estate_campaigns SET status=?,content_json=?,issues_json=?,revision=revision+1,updated_at=? WHERE id=? AND organisation_id=? AND status='generating' AND revision=? AND ${guard} AND ${currentCampaign}`).bind(status,JSON.stringify(result.content),JSON.stringify(issues),ts,job.target_id,job.organisation_id,campaign.revision,job.id,job.target_id,job.organisation_id,campaign.revision),
-          this.env.DB.prepare(`UPDATE estate_jobs SET status='succeeded',result_json=?,error=NULL,finished_at=?,updated_at=? WHERE id=? AND status='running' AND ${guard} AND EXISTS(SELECT 1 FROM estate_campaigns target JOIN estate_brand_versions brand ON brand.id=target.brand_version_id AND brand.organisation_id=target.organisation_id WHERE target.id=? AND target.organisation_id=? AND target.status=? AND target.revision=? AND brand.status='active')`).bind(JSON.stringify(savedOutput.result),ts,ts,job.id,job.id,job.target_id,job.organisation_id,status,campaign.revision+1),
+          ...staged.map(file=>this.env.DB.prepare(`INSERT INTO estate_campaign_files SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${guard} AND ${currentCampaign}`).bind(file.id,job.organisation_id,job.target_id,file.kind,file.filename,file.contentType,file.key,file.bytes,file.digest,ts,job.id,job.target_id,job.organisation_id,campaign.revision,campaign.property_id,campaign.property_revision,campaign.brand_version_id,campaign.brand_revision)),
+          this.env.DB.prepare(`UPDATE estate_campaigns SET status=?,content_json=?,issues_json=?,revision=revision+1,updated_at=? WHERE id=? AND organisation_id=? AND status='generating' AND revision=? AND ${guard} AND ${currentCampaign}`).bind(status,JSON.stringify(result.content),JSON.stringify(issues),ts,job.target_id,job.organisation_id,campaign.revision,job.id,job.target_id,job.organisation_id,campaign.revision,campaign.property_id,campaign.property_revision,campaign.brand_version_id,campaign.brand_revision),
+          this.env.DB.prepare(`UPDATE estate_jobs SET status='succeeded',result_json=?,error=NULL,finished_at=?,updated_at=? WHERE id=? AND status='running' AND ${guard} AND EXISTS(SELECT 1 FROM estate_campaigns target JOIN estate_brand_versions brand ON brand.id=target.brand_version_id AND brand.organisation_id=target.organisation_id WHERE target.id=? AND target.organisation_id=? AND target.status=? AND target.revision=? AND target.property_id=? AND target.property_revision=? AND target.brand_version_id=? AND brand.revision=? AND brand.status='active')`).bind(JSON.stringify(savedOutput.result),ts,ts,job.id,job.id,job.target_id,job.organisation_id,status,campaign.revision+1,campaign.property_id,campaign.property_revision,campaign.brand_version_id,campaign.brand_revision),
         ]);
       }
       const saved=await this.env.DB.prepare("SELECT id FROM estate_jobs WHERE id=? AND status='succeeded'").bind(job.id).first();if(!saved)throw new Error('Permanent job failure: Job target or access changed before results were published.');
     }catch(error){const saved=await this.env.DB.prepare("SELECT id FROM estate_jobs WHERE id=? AND status='succeeded'").bind(job.id).first();if(!saved)await this.cleanup(staged,job.organisation_id);throw error;}
   }
-  private successStatement(job:JobRow,output:EstateRuntimeOutput,ts:number,guard:string){return this.env.DB.prepare(`UPDATE estate_jobs SET status='succeeded',result_json=?,error=NULL,finished_at=?,updated_at=? WHERE id=? AND status='running' AND ${guard}`).bind(JSON.stringify(output.result),ts,ts,job.id,job.id);}
   private async stageFiles(job:JobRow,files:NonNullable<EstateRuntimeOutput['files']>,segment:'brand'|'campaign',expectedContent?:unknown){
     let decoded:Array<{file:{filename:string;kind:string;contentType:string;dataBase64:string};bytes:Uint8Array}>;
     try{decoded=files.map(file=>{const filename=safeFilename(file.filename);if(filename!==file.filename)throw new Error('unsafe filename');return{file:{...file,filename},bytes:base64ToBytes(file.dataBase64)};});}catch{throw new Error('Permanent job failure: Generated output manifest is invalid.');}
@@ -960,10 +1065,10 @@ export class EstateJob extends DurableObject<EstateEnv> {
     const names=new Set(decoded.map(item=>item.file.filename));
     const contentFiles=decoded.map(({file,bytes})=>({...file,bytes}));
     if(names.size!==decoded.length
-      ||decoded.some(({file,bytes})=>!validGeneratedExport(file,bytes,segment))
+      ||(await Promise.all(decoded.map(({file,bytes})=>validGeneratedExport(file,bytes,segment)))).some(valid=>!valid)
       ||segment==='campaign'&&!campaignExportsMatchContent(contentFiles,expectedContent)
       ||segment==='brand'&&!brandExportsMatchSpecification(contentFiles,expectedContent))throw new Error('Permanent job failure: Generated output manifest is invalid.');
-    const staged:Array<{id:string;key:string;filename:string;kind:string;contentType:string;bytes:number;digest:string}>=[];try{for(const {file,bytes} of decoded){if(bytes.length>integerLimit(this.env.MAX_FILE_BYTES,52428800,52428800))throw new Error('Permanent job failure: Generated file is too large.');const fileDigest=await digest(bytes),id=crypto.randomUUID(),key=`estate/${job.organisation_id}/${segment}/${job.target_id}/${job.id}/${id}-${fileDigest}-${encodeURIComponent(file.filename)}`;await this.env.FILES.put(key,bytes,{httpMetadata:{contentType:file.contentType}});staged.push({id,key,filename:file.filename,kind:file.kind,contentType:file.contentType,bytes:bytes.length,digest:fileDigest});}return staged;}catch(error){await this.cleanup(staged,job.organisation_id);throw error;}
+    const staged:Array<{id:string;key:string;filename:string;kind:string;contentType:string;bytes:number;digest:string}>=[];try{for(const {file,bytes} of decoded){if(bytes.length>integerLimit(this.env.MAX_FILE_BYTES,52428800,52428800))throw new Error('Permanent job failure: Generated file is too large.');const fileDigest=await sha256Hex(bytes),id=crypto.randomUUID(),key=`estate/${job.organisation_id}/${segment}/${job.target_id}/${job.id}/${id}-${fileDigest}-${encodeURIComponent(file.filename)}`;await this.env.FILES.put(key,bytes,{httpMetadata:{contentType:file.contentType}});staged.push({id,key,filename:file.filename,kind:file.kind,contentType:file.contentType,bytes:bytes.length,digest:fileDigest});}return staged;}catch(error){await this.cleanup(staged,job.organisation_id);throw error;}
   }
   private async cleanup(files:Array<{key:string;bytes?:number}>,organisationId?:string){
     await Promise.all(files.map(async file=>{try{await this.env.FILES.delete(file.key);}catch(error){if(organisationId&&file.bytes!==undefined){try{await this.env.DB.prepare('INSERT OR IGNORE INTO estate_storage_deletions(storage_key,organisation_id,bytes,created_at) VALUES(?,?,?,?)').bind(file.key,organisationId,file.bytes,now()).run();}catch(queueError){console.warn(JSON.stringify({event:'estate_storage_cleanup_queue_failed',organisationId,category:queueError instanceof Error?queueError.name:'Unknown'}));}}else console.warn(JSON.stringify({event:'estate_storage_cleanup_failed',category:error instanceof Error?error.name:'Unknown'}));}}));
@@ -996,7 +1101,6 @@ export class EstateJob extends DurableObject<EstateEnv> {
   }
 }
 
-function bytesToBase64(bytes:Uint8Array):string{let out='';for(let i=0;i<bytes.length;i+=32768)out+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(out);}
 function base64ToBytes(value:string):Uint8Array{if(!/^[A-Za-z0-9+/]*={0,2}$/.test(value))throw new Error('Invalid generated file encoding');const raw=atob(value),out=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i);return out;}
 
 /** Re-arm durable jobs after deploys or interrupted alarms. */

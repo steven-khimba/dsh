@@ -24,4 +24,48 @@ new store. The ownership inventory cannot grant approval by itself.
 
 ## New approvals
 
-None.
+### 2026-11-12 — CRM property-work release
+
+Exact user approval: **“i approve them”**, responding to the request for
+`crm_website_intake_usage`, `crm_record_attestations` and
+`crm_brochure_queue_proofs` in CRM staging and production. Their purposes and
+scope are in [CRM-PRODUCTION-TABLE-PROPOSAL.md](CRM-PRODUCTION-TABLE-PROPOSAL.md)
+and the owning CRM repository's `docs/TABLE-APPROVALS.md`. No additional helper
+tables or full-agency activation are included.
+
+### 2026-11-11 — DSH staging schema reconciliation
+
+Exact user approval: **“Approve these 11 staging tables”**. This was given in
+response to the exact names and purposes documented in the reviewed staging
+reconciliation proposal. The approval is limited to the existing
+`dsh-office-staging` D1 database. It does not authorise production tables, any
+other environment, a replacement property master, or temporary, staging or
+migration-helper table names.
+
+Approved names and purposes:
+
+- `organisation_logos`: one validated and resized Office header logo per DSH
+  organisation.
+- `google_login_transfers`: expiring, operator-approved mappings used to move an
+  existing DSH user to Google-only login.
+- `estate_operation_receipts`: short-lived idempotency receipts for guided
+  estate operations.
+- `office_drafts`: private, per-user revisioned workspace drafts.
+- `estate_voice_drafts`: resumable metadata for an in-progress private voice
+  upload.
+- `estate_voice_chunks`: ordered private-object receipts for resumable voice
+  upload chunks.
+- `estate_voice_notes`: durable lineage and provider evidence for a published
+  voice-note asset.
+- `estate_transcripts`: revisioned transcript evidence derived from a voice
+  note.
+- `estate_voice_quota`: per-agency daily source-audio reservations and usage.
+- `estate_draft_material`: private property-marketing files staged before an
+  explicit attachment to a CRM property.
+- `crm_brochure_styles`: the current revisioned agency brochure presentation
+  override owned by DSH marketing.
+
+The approved migration must use these exact table names only, preserve existing
+users and settings, introduce no helper table, retain CRM as the sole property
+authority, and fail closed if the reviewed empty legacy-property and artefact
+preconditions have changed.

@@ -1,8 +1,26 @@
 import { describe, it, expect } from 'vitest';
-import { seal, unseal, requireSameOrigin, boundedBody, integerLimit, safeFilename } from '../apps/gateway/src/security.js';
+import { seal, unseal, requireSameOrigin, boundedBody, integerLimit, safeFilename, sha256Hex, privateFileResponse, bytesToBase64 } from '../apps/gateway/src/security.js';
 import { consumeModelRequest, privateWorkspace } from '../apps/gateway/src/db.js';
 import { environment } from './helpers.js';
 describe('security boundaries', () => {
+  it('encodes binary files beyond one base64 chunk without losing bytes', () => {
+    const bytes = Uint8Array.from({ length: 32771 }, (_, index) => index % 256);
+    expect(bytesToBase64(bytes)).toBe(Buffer.from(bytes).toString('base64'));
+    expect(bytesToBase64(new Uint8Array())).toBe('');
+  });
+  it('hashes only the supplied bytes as lowercase SHA-256 hex', async () => {
+    const bytes = new TextEncoder().encode('xabcx').subarray(1, 4);
+    expect(await sha256Hex(bytes)).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  });
+  it.each(['attachment', 'inline'] as const)('serves private files with %s disposition and protective headers', async disposition => {
+    const response = privateFileResponse(new Response('abc').body!, { content_type: 'text/plain', bytes: 3, filename: 'café.txt' }, disposition);
+    expect(await response.text()).toBe('abc');
+    expect(response.headers.get('content-type')).toBe('text/plain');
+    expect(response.headers.get('content-length')).toBe('3');
+    expect(response.headers.get('content-disposition')).toBe(`${disposition}; filename*=UTF-8''caf%C3%A9.txt`);
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+  });
   it('binds encrypted grants to their connection and rejects tampering', async () => {
     const keys = JSON.stringify({ v1: Buffer.alloc(32, 4).toString('base64url') }); const value = await seal({ token: 'private' }, 'connection-a', keys);
     expect(value).not.toContain('private'); expect(await unseal(value, 'connection-a', keys)).toEqual({ token: 'private' });

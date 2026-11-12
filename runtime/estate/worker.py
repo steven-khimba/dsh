@@ -19,6 +19,7 @@ import pdfplumber
 import pypdfium2 as pdfium
 from docx import Document
 from fontTools.ttLib import TTFont
+from json_io import dump_json, load_json
 from lxml import etree
 from PIL import Image, ImageOps
 from pypdf import PdfReader
@@ -31,15 +32,6 @@ MAX_IMAGE_PIXELS = 50_000_000
 MAX_PDF_PAGE_POINTS = 14_400
 MAX_PDF_PREVIEW_PIXELS = 4_000_000
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
-
-def read_json(path: Path) -> Any:
-    with path.open("r", encoding="utf-8") as handle:
-        return json.load(handle)
-
-
-def write_json(path: Path, value: Any) -> None:
-    path.write_text(json.dumps(value, ensure_ascii=True, indent=2), encoding="utf-8")
-
 
 def safe_name(value: str) -> str:
     value = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip(".-")
@@ -207,7 +199,7 @@ def inspect_font(path: Path) -> dict[str, Any]:
 
 
 def extract(manifest_path: Path, output_dir: Path) -> None:
-    manifest = read_json(manifest_path)
+    manifest = load_json(manifest_path)
     preview_dir = output_dir / "previews"
     preview_dir.mkdir(parents=True, exist_ok=True)
     findings: list[dict[str, Any]] = []
@@ -229,7 +221,7 @@ def extract(manifest_path: Path, output_dir: Path) -> None:
             result["status"] = "rejected"
             result["error"] = str(error)[:400]
         findings.append(result)
-    write_json(output_dir / "extraction.json", {"assets": findings})
+    dump_json(output_dir / "extraction.json", {"assets": findings})
 
 
 def validate_pdf(path: Path) -> None:
@@ -273,7 +265,7 @@ def validate_image(path: Path, expected_format: str) -> None:
 
 
 def validate_outputs(output_dir: Path) -> None:
-    manifest = read_json(output_dir / "output-manifest.json")
+    manifest = load_json(output_dir / "output-manifest.json")
     files = manifest.get("files") if isinstance(manifest, dict) else None
     if not isinstance(files, list) or not files:
         raise ValueError("Generated output manifest is empty or invalid")
@@ -300,7 +292,7 @@ def validate_outputs(output_dir: Path) -> None:
         elif content_type == "image/jpeg":
             validate_image(path, "JPEG")
         elif content_type == "application/json":
-            read_json(path)
+            load_json(path)
         elif content_type in {"text/plain", "text/markdown"}:
             path.read_text(encoding="utf-8")
         else:

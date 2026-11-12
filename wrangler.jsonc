@@ -9,7 +9,7 @@
   "workers_dev": false,
   "preview_urls": false,
   "assets": {
-    "directory": "./apps/gateway/public",
+    "directory": "./dist/frontend",
     "binding": "ASSETS",
     "run_worker_first": true
   },
@@ -33,7 +33,6 @@
     "MODEL_PROVIDER": "deepseek",
     "DEEPSEEK_MODEL": "deepseek-flash",
     "OPENROUTER_MODEL": "deepseek/deepseek-v4.1-flash-1017",
-    "DAILY_MODEL_REQUEST_LIMIT": "100",
     "MAX_RUN_SECONDS": "900",
     "MAX_FILE_BYTES": "52428800",
     "MAX_STORAGE_BYTES": "1073741824",

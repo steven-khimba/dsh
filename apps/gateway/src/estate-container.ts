@@ -21,24 +21,12 @@ export class EstateContainer extends Container<Env> {
   private readonly providerRequests = new Set<AbortController>();
 
   async run(jobId: string, input: unknown): Promise<unknown> {
-    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(jobId)) throw new Error('Invalid job identity');
-    const previous = await this.ctx.storage.get<string>('jobId');
-    if (previous && previous !== jobId) throw new Error('Job identity mismatch');
-    await this.ctx.storage.put('jobId', jobId);
-    await this.activeJob(jobId);
-    const epoch = randomToken(); await this.ctx.storage.put('epoch', epoch);
-    await this.setOutboundByHost('office.internal', 'estate', { jobId, epoch });
-    await this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: { OFFICE_RUNTIME_MODE: 'estate', OFFICE_GATEWAY: 'http://office.internal' } } });
-    const response = await this.containerFetch('http://container/job', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(input as object), jobId }), signal: AbortSignal.timeout(integerLimit(this.env.MAX_RUN_SECONDS, 900, 86400) * 1000) }, 8080);
-    console.log(JSON.stringify({ event: 'estate_runtime_status', jobId, status: response.status }));
-    if (!response.ok) {
-      const detail = await response.json().catch(() => ({})) as { error?: string; retryable?: boolean };
-      const permanent = detail.retryable === false || [400, 413, 422].includes(response.status);
-      throw new Error(`${permanent ? 'Permanent job failure: ' : ''}${detail.error?.slice(0, 1000) || 'Property analysis or rendering failed'}`);
-    }
-    return response.json();
+    return this.runJob(jobId, input, 'estate_runtime_status', 'Property analysis or rendering failed');
   }
   async runCrm(jobId: string, input: unknown): Promise<unknown> {
+    return this.runJob(jobId, input, 'crm_estate_runtime_status', 'CRM property rendering failed');
+  }
+  private async runJob(jobId: string, input: unknown, event: string, fallbackError: string): Promise<unknown> {
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(jobId)) throw new Error('Invalid job identity');
     const previous = await this.ctx.storage.get<string>('jobId');
     if (previous && previous !== jobId) throw new Error('Job identity mismatch');
@@ -48,11 +36,11 @@ export class EstateContainer extends Container<Env> {
     await this.setOutboundByHost('office.internal', 'estate', { jobId, epoch });
     await this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: { OFFICE_RUNTIME_MODE: 'estate', OFFICE_GATEWAY: 'http://office.internal' } } });
     const response = await this.containerFetch('http://container/job', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(input as object), jobId }), signal: AbortSignal.timeout(integerLimit(this.env.MAX_RUN_SECONDS, 900, 86400) * 1000) }, 8080);
-    console.log(JSON.stringify({ event: 'crm_estate_runtime_status', jobId, status: response.status }));
+    console.log(JSON.stringify({ event, jobId, status: response.status }));
     if (!response.ok) {
       const detail = await response.json().catch(() => ({})) as { error?: string; retryable?: boolean };
       const permanent = detail.retryable === false || [400, 413, 422].includes(response.status);
-      throw new Error(`${permanent ? 'Permanent job failure: ' : ''}${detail.error?.slice(0, 1000) || 'CRM property rendering failed'}`);
+      throw new Error(`${permanent ? 'Permanent job failure: ' : ''}${detail.error?.slice(0, 1000) || fallbackError}`);
     }
     return response.json();
   }

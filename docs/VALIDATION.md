@@ -218,3 +218,161 @@ Local receipts: `.data/estate-final-check.log`, `.data/estate-final-runtime-chec
 - Gateway diagnostics tests verify effective model/tool metadata, redaction, completed versus incomplete streams and response correlation. Diagnostics are in Worker logs and safe runtime response headers, not injected into the session ZIP format.
 - Final Linux/amd64 release-image qualification passed six renderer tests and ten HTTP contracts. The Word font regression verifies the selected family and requested weight, with a separate LibreOffice conversion/render check reporting no missing fonts. Image and source hashes are recorded in `.data/session-estate-image-hashes-final.txt`.
 - Production Worker `0a750f9a-2150-4dd9-87a3-6724de1c4593` deployed successfully; Workspace v9 and Estate renderer v5 completed their image rollouts. Health returned 200. Live Chrome verification confirmed `Make me a brocheur.` loaded `estate-brochure` and called `estate_brochure_context`, returned the disabled-agency setup link without generating a standalone file, then answered a newer exact-response request with only `CONTINUATION_OK`. The Create a brochure starter navigated to `/#properties`. A fresh verification tab resolved a transient browser launch/connection stall; no client code was changed during that investigation. Release receipt: `.data/session-estate-release-receipt.json`.
+
+## Private CRM property-work staging qualification — 12 November 2026
+
+This qualification used the private, route-free synthetic staging pair. The
+final active versions were:
+
+- DSH gateway and workspace containers:
+  `f50ad4d2-e561-4a61-916a-04df276f46ee` at 100%.
+- CRM Worker and processor container:
+  `a930ed8c-d031-4798-aa40-24b70325a899` at 100%.
+- Deterministic qualification model fixture:
+  `cc876ec1-d876-4cbc-8fd9-f19842fa7cb6` at 100%. Its checked-in staging
+  configuration has no routes, public preview URL, bindings, variables or
+  secrets; the deployment reported no targets.
+
+The final frozen DSH check passed 750 tests across 67 files, TypeScript and
+lint/ownership/table guards, package and Worker builds, the Worker/container
+dry run and the distribution check. After the final qualification-runner digest
+correction, the CRM check passed 341 tests across 40 files, four extractor
+tests, TypeScript, tool build and the Worker/processor-container dry run. The
+frozen property-work runner's focused suite passed 6/6, and the model fixture
+dry run reported no bindings.
+
+Hosted evidence was kept distinct by transport and release:
+
+- **Office/account:** 63 authenticated staging requests passed seven account
+  and CRM boundary checks: workspace isolation, shared-record isolation,
+  restricted evidence, explicit shared-note confirmation, compliance/evidence
+  prerequisites, website-intake retry isolation and shared-record preservation
+  after workspace deletion. That account-mode runner explicitly did not
+  exercise native tools. It is an earlier synthetic staging receipt, not a
+  browser-visual acceptance of the final versions.
+- **Native tool transport:** the earlier deterministic native acceptance found
+  the fixture contact in its own agency and returned an isolated empty result
+  in the other agency through `crm_party_search`. The final property-work run
+  separately exercised `crm_property_work_get` through the real native
+  transport, refreshed property revision 1 to 2, and passed launch, immutable
+  binding, cross-agency, mismatched-instruction, running-state, rebind and
+  forward-only manual-link controls.
+- **Brochure:** the hardened hosted brochure run passed 17/17 checks across 50
+  requests, including current CRM attestations, an immutable stale queued
+  snapshot with no artefacts, a successful fresh render, exact preview and PDF
+  withholding, digest-bound approval, final PDF/window-card/listing validation,
+  PSRA content and match ranking. Receipt SHA-256:
+  `7b4e6d626374cc1177f4d95c1b67be64d0b5c364c4bfad7c26f521251665134d`.
+  It ran against the same final CRM Worker but precursor DSH and fixture
+  versions before the later native-session-only and qualification-fixture-only
+  changes; it was not represented as a rerun of those unrelated changes.
+- **Private result preview and share:** the final property-work run passed 6/6
+  checks across 54 requests. It verified the exact 70-byte text result and hex
+  source digest, denied another agency's inventory and preview, rejected an
+  unconfirmed share, then accepted the explicit exact-preview plus
+  unverified-origin confirmations and stored the instruction-owned CRM
+  document with the corresponding base64url document digest. The resulting
+  provenance and CRM verification status remained `unverified`. Receipt
+  SHA-256:
+  `7fe684fc629379c478e11af2f7100470bb20713370724aef6065dabaf9dada2c`.
+
+The share qualification initially compared the CRM document's canonical
+base64url SHA-256 to the source inventory's hex SHA-256 and failed its final
+runner assertion. The product had already verified and returned the correct
+two encodings. The runner now tests each representation explicitly; this was a
+qualification assertion correction, not a product or stored-document repair.
+
+The 11 staging-only tables approved in [TABLE-APPROVALS.md](TABLE-APPROVALS.md)
+were reconciled without helper tables. The import preserved 2,716 existing rows
+across 33 retained tables. Final checks found zero foreign-key violations, zero
+CRM migration-ledger rows and no retired `estate_properties` table, with all 11
+approved names present. See
+[STAGING-SCHEMA-RECONCILIATION.md](STAGING-SCHEMA-RECONCILIATION.md) for the
+guarded migration record.
+
+Evidence limits are deliberate: the model was deterministic and synthetic;
+the final hosted native/account visual split was not browser-verified; the
+shared result was explicitly treated as unverified-origin material; no real
+model provider, Google/Microsoft account or accountant workflow was qualified;
+and no production Worker, database, route or feature activation was changed.
+
+### Later native property-work staging run
+
+A subsequent synthetic hosted run used DSH Worker
+`00561830-e272-4004-a2de-f7ba1c84ceec`, CRM Worker
+`a930ed8c-d031-4798-aa40-24b70325a899` and deterministic model fixture
+`edcf9f2e-ba11-4e95-bca9-720fe997a85d`. It passed 8/8 checks across
+86 requests, with no transient reads. It covered cross-agency and instruction
+isolation, fresh immutable session binding, native access to current CRM
+context, forward-only manual linking, scoped chat inventory, and preservation
+of references and original event bytes across a workspace restart.
+
+The run also verified exact presentation, preview and sharing of a result,
+including that overwriting the workspace path does not change the shared bytes.
+Manual private files required both preview and unverified-origin confirmations.
+The credential-free receipt SHA-256 is
+`b084d5da27df55e9856fca8b60535f835028bec5005732d3f4ebfc007e7a4c8f`.
+This run does not establish that a person viewed the result or authored it,
+and does not qualify a real provider, accountant workflow or production release.
+
+### Final navigation and browser staging qualification
+
+The final candidate passed the full DSH check (781 tests in 70 files) and CRM
+check (344 tests in 41 files). The route-free staging deployment used DSH
+Worker `f4a52bc9-5bd9-4430-a7f8-a989557f40f1` at 100%, workspace and estate
+container version 14, and the same CRM Worker and model fixture as the later
+native run above. Both container rollouts completed with all instances healthy.
+The hosted property-work runner passed 8/8 checks across 86 requests, with no
+transient reads (run `68ab4ebe-77c2-4214-96f2-964240688515`).
+
+Authenticated browser qualification confirmed that property cards, detail,
+tabs and instruction selection retain the native shell. Fresh property-wide
+and instruction-scoped chats each started, appeared in the appropriate private
+chat list and resumed. Desktop at 1440 × 1000 and mobile at 390 × 844 had no
+horizontal overflow; the mobile dialog fit the viewport. The local staging
+test proxy initially lacked WebSocket upgrade forwarding; after repairing that
+temporary harness, the authenticated connection stayed open during the chat
+checks. No product or staging configuration change was made for the harness.
+This is synthetic staging evidence, not live provider or production approval.
+
+### Production code deployment — 12 November 2026
+
+After the user requested production deployment without Google/Microsoft
+qualification and explicitly approved the three named CRM tables, the code pair
+was deployed. Table approval is recorded in both repositories. The DSH production
+D1 schema already matched the candidate, so no DSH D1 migration was needed.
+
+- DSH Worker: `afc5f8d1-5361-49a5-bddd-49c6cbbfe67a`, 100%.
+- CRM Worker: `5a49f4b5-b00c-4cde-9bfc-ff0dcff70cc6`, 100%.
+- CRM processor: qualified staging image `535e5144c7d71df4968ab1f6389cbd903e2605c7c058681325abe43c4172d461`, 5/5 healthy.
+- DSH workspace and renderer: the exact qualified staging images were promoted
+  by immutable registry digest, avoiding a stalled local Docker registry pull.
+  Workspace application version 35 (5/5 healthy) and renderer version 24
+  (3/3 healthy) committed successfully, with no active rollout or reported errors.
+- DSH checks passed 781 tests, lint, typecheck, ownership/table guards, build and
+  distribution checks. CRM passed 344 tests, four extractor checks and the
+  production-binding build/dry run.
+- Production health returned 200; unauthenticated CRM returned 401. Five served
+  JavaScript/CSS assets matched the release source SHA-256 hashes. Signed-out
+  account smoke checks passed.
+
+The production agency remains `catalogue_demo`; there are zero full approvals.
+Property-work operations remain gated by full release scope. This deployment
+does not claim full activation or Google/Microsoft/accountant qualification.
+Authenticated production UI verification is pending a user sign-in. Private
+deployment and image evidence is under `.data/property-work-production-release/`.
+
+### Follow-up signed-in production checks — 12 November 2026
+
+After user sign-in in the Codex browser, a fresh page load verified Today at
+both `/` and `/account`: Agency work populated successfully. Opening
+1 Coach House Yard from the property catalogue rendered its complete detail
+view, and the observed `property.catalogue.get` and `relationship.listFor`
+requests both returned HTTP 200. The earlier loading and invalid-input messages
+were not reproducible after refreshing; stale client state is a possible cause,
+not a proven root cause. No corrective code change or deployment was made for
+this follow-up. Five focused Today/workflow tests passed. The latest production
+deployment, sorted by creation time, was Worker
+`41f7744c-c515-4604-8105-3e43ef367459` at 100%; this is later than the release
+recorded above. These checks cover the reported Today and property-detail issues,
+not full-CRM activation.

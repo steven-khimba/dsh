@@ -41,6 +41,16 @@ def spec():
     }
 
 
+def confirmed_sale_property():
+    return {
+        "address": "10 Test Street",
+        "marketingType": "sale",
+        "price": 475000,
+        "factsStatus": "confirmed",
+        "facts": {"berExempt": True, "berExemptionReason": "Test"},
+    }
+
+
 class EstateRuntimeTest(unittest.TestCase):
     def test_property_category_and_auction_are_confirmed_campaign_context(self):
         payload = {"property": {
@@ -137,10 +147,7 @@ class EstateRuntimeTest(unittest.TestCase):
                 "brochurePhotoSelectionStrict": True,
                 "brochurePhotoOrder": ["bedroom", "hero"],
                 "brochurePhotoLabels": {"bedroom": bedroom_label, "hero": hero_label},
-                "property": {
-                    "address": "10 Test Street", "marketingType": "sale", "price": 475000,
-                    "factsStatus": "confirmed", "facts": {"berExempt": True, "berExemptionReason": "Test"},
-                },
+                "property": confirmed_sale_property(),
             }
             copy = {"headline": "10 Test Street", "description": "Confirmed description.",
                     "features": [], "socialCaptions": ["Caption"], "approvalEmail": "Review"}
@@ -207,10 +214,7 @@ class EstateRuntimeTest(unittest.TestCase):
                 "brandSpec": configured,
                 "brochurePhotoOrder": list(reversed(gallery_ids)),
                 "agency": {"licenceNumber": "001234"},
-                "property": {
-                    "address": "10 Test Street", "marketingType": "sale", "price": 475000,
-                    "factsStatus": "confirmed", "facts": {"berExempt": True, "berExemptionReason": "Test"},
-                },
+                "property": confirmed_sale_property(),
             }
             copy = {
                 "headline": "10 Test Street", "description": "Confirmed description.",
@@ -239,10 +243,7 @@ class EstateRuntimeTest(unittest.TestCase):
             configured["logos"]["primaryAssetId"] = None
             plan = root / "floor-plan.jpg"
             Image.effect_noise((900, 1200), 70).convert("RGB").save(plan, quality=70)
-            payload = {"brandSpec": configured, "property": {
-                "address": "10 Test Street", "marketingType": "sale", "price": 475000,
-                "factsStatus": "confirmed", "facts": {"berExempt": True, "berExemptionReason": "Test"},
-            }}
+            payload = {"brandSpec": configured, "property": confirmed_sale_property()}
             copy = {"headline": "Test property", "description": "Full narrative.",
                     "features": [], "socialCaptions": ["Caption"], "approvalEmail": "Review"}
             manifest = {"assets": [{"id": "plan", "filename": plan.name, "kind": "floor_plan",
@@ -318,10 +319,7 @@ class EstateRuntimeTest(unittest.TestCase):
                 configured["logos"]["placement"] = placement
                 configured["logos"]["minimumWidthPx"] = 220
                 render.validate_spec(configured)
-                payload = {"brandSpec": configured, "property": {
-                    "address": "10 Test Street", "marketingType": "sale", "price": 475000,
-                    "factsStatus": "confirmed", "facts": {"berExempt": True, "berExemptionReason": "Test"},
-                }}
+                payload = {"brandSpec": configured, "property": confirmed_sale_property()}
                 warnings = []
                 pdf = root / f"{placement}.pdf"
                 preview = root / f"{placement}.png"
@@ -419,7 +417,7 @@ class EstateRuntimeTest(unittest.TestCase):
             pages = PdfReader(output / "property-brochure.pdf").pages
             self.assertGreaterEqual(len(pages), 5)
             self.assertTrue(all(abs(float(page.mediabox.width) - 595.276) < .01 for page in pages))
-            self.assertRegex(pages[0].extract_text(), r"Four bedroom residence at\s*42 <Elm> Road")
+            self.assertIn("Fourbedroomresidenceat42<Elm>Road", "".join(pages[0].extract_text().split()))
             self.assertRegex(pages[0].extract_text(), r"€1,900 per\s+month")
             self.assertIn("Floor Plans", pages[2].extract_text())
             self.assertTrue(all("Property details" in page.extract_text() for page in pages[3:]))

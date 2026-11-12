@@ -28,7 +28,7 @@ There is no billing or public signup flow. No mail-send, calendar-write or conne
 | Path | Purpose |
 | --- | --- |
 | `apps/gateway/src` | Worker routes, identity, encrypted grant vault, MCP read broker and workspace Durable Object |
-| `apps/gateway/public` | Account and connection screens |
+| `apps/frontend` | Owned account, agency and workspace views (built to `dist/frontend`) |
 | `packages/hosted-office` | Harness persistence, storage, file/attachment durability and task lifecycle plugin |
 | `runtime` | Pinned container image, native Harness bridge, preset and document verification |
 | `db/schema.sql` | Current schema for an empty D1 database |

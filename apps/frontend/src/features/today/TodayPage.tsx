@@ -1,0 +1,126 @@
+import { useEffect, useRef, useState } from 'react';
+import type { FeatureProps } from '../../contracts/application.js';
+import type { TodayResponse, TodaySectionId, TodayWorkItem } from '../../contracts/account.js';
+import { isTodayResponse } from '../../contracts/account.js';
+import { propertyDraftInstruction } from '../../contracts/property-drafts.js';
+import { OfficeRequestError } from '../../adapters/office-client.js';
+import { errorMessage } from '../../shared/Status.js';
+
+const labels = {
+  attention: ['Agency work', 'Shared with your agency', 'You’re up to date.'],
+  work: ['Private to you', 'Recent chats and drafts', 'Your recent chats and private drafts will appear here.'],
+  schedule: ['Your scheduled work', 'Private to you', 'No tasks due in the next seven days.'],
+} as const;
+
+export function displayTime(value: string | number | undefined, timeZone?: string): string {
+  if (value === undefined) return '';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  try { return new Intl.DateTimeFormat('en-IE', { dateStyle: 'medium', timeStyle: 'short', ...(timeZone ? { timeZone } : {}) }).format(date); }
+  catch { return ''; }
+}
+
+interface ContinuedWork {
+  readonly id: string;
+  readonly title: string;
+  readonly updatedAt: number;
+  readonly href?: string;
+  readonly hasDraft?: boolean;
+  readonly files?: TodayWorkItem['files'];
+}
+
+/** Combine private draft summaries with their chats without revealing draft contents. */
+export function continuedWork(response: TodayResponse, organisationId: string): readonly ContinuedWork[] {
+  const chats = new Map<string, ContinuedWork>();
+  for (const item of response.items) {
+    if ('updatedAt' in item) chats.set(item.id, item);
+  }
+  const drafts: ContinuedWork[] = [];
+  const propertyTabs: Readonly<Record<string, string>> = { 'property-details': 'details', 'property-facts': 'details', marketing: 'campaign', transcript: 'assets' };
+  for (const draft of response.drafts ?? []) {
+    const updatedAt = draft.updatedAt * 1000;
+    if (draft.kind === 'chat' && draft.resourceId) {
+      const chat = chats.get(draft.resourceId);
+      chats.set(draft.resourceId, { ...chat, id: draft.resourceId, title: chat?.title ?? 'Unsent chat message', updatedAt: Math.max(chat?.updatedAt ?? 0, updatedAt), hasDraft: true });
+      continue;
+    }
+    let href: string | undefined;
+    let title = 'Private draft';
+    const tab = propertyTabs[draft.kind];
+    if (tab && draft.resourceId) {
+      const instructionId = draft.kind === 'property-details' ? propertyDraftInstruction(draft.id) : undefined;
+      href = instructionId
+        ? `#properties/${organisationId}/${draft.resourceId}/instructions/${instructionId}/overview`
+        : `#properties/${organisationId}/${draft.resourceId}/${tab}`;
+      title = draft.kind === 'marketing' ? 'Marketing draft' : draft.kind === 'transcript' ? 'Transcript draft' : 'Property draft';
+    } else if (draft.kind === 'property-create') { href = '#properties/new'; title = 'New property'; }
+    else if (draft.kind === 'brand') { href = '#agency-brand'; title = 'Agency brand'; }
+    else if (draft.kind === 'schedule') { href = '#scheduled'; title = 'Scheduled task'; }
+    if (href) drafts.push({ id: draft.id, title, updatedAt, href, hasDraft: true });
+  }
+  return [...chats.values(), ...drafts].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 5);
+}
+
+function Section({ id, ...props }: FeatureProps & { readonly id: TodaySectionId }) {
+  const [snapshot, setSnapshot] = useState<TodayResponse>();
+  const [failure, setFailure] = useState<string>();
+  const [refresh, setRefresh] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [launching, setLaunching] = useState(false);
+  const [launchFailure, setLaunchFailure] = useState<string>();
+  const section = useRef<HTMLElement>(null);
+  const { client, profile, onNavigate, onLaunch } = props;
+  useEffect(() => {
+    const abort = new AbortController();
+    client.request<unknown>(`/api/today?section=${id}`, { signal: abort.signal }).then(value => {
+      if (!isTodayResponse(value, id)) throw new Error('The Today response could not be read.');
+      if (!abort.signal.aborted) { setSnapshot(value); setFailure(undefined); }
+    }).catch((error: unknown) => {
+      if (abort.signal.aborted) return;
+      if (error instanceof OfficeRequestError && ([401, 403, 404].includes(error.status) || error.code === 'organisation_changed')) setSnapshot(undefined);
+      setFailure(errorMessage(error));
+    }).finally(() => { if (!abort.signal.aborted) setLoading(false); });
+    return () => { abort.abort(); };
+  }, [client, id, refresh]);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible' && !section.current?.contains(document.activeElement) && !launching) setRefresh(value => value + 1);
+    }, 30_000);
+    return () => { clearInterval(timer); };
+  }, [launching]);
+  const launch = (input: Parameters<FeatureProps['onLaunch']>[0]) => {
+    setLaunching(true); setLaunchFailure(undefined);
+    onLaunch(input).catch((error: unknown) => { setLaunchFailure(errorMessage(error)); }).finally(() => { setLaunching(false); });
+  };
+  const work = snapshot && id === 'work' && profile.organisationId ? continuedWork(snapshot, profile.organisationId) : [];
+  return <section ref={section} className="today-section" aria-labelledby={`today-${id}`} aria-busy={loading}>
+    <header className="section-heading"><div><h2 id={`today-${id}`}>{labels[id][0]}</h2><p className="muted">{labels[id][1]}</p></div>
+      {id === 'attention' ? <a href="#properties/new" onClick={event => { event.preventDefault(); onNavigate('#properties/new'); }}>Add property</a>
+        : id === 'work' ? <button type="button" className="text-button" disabled={!profile.modelConfigured || launching} onClick={() => { launch({ intent: 'new' }); }}>New chat</button>
+          : <a href="#scheduled" onClick={event => { event.preventDefault(); onNavigate('#scheduled'); }}>View tasks</a>}
+    </header>
+    {launchFailure ? <p role="alert" className="error-panel">{launchFailure}</p> : null}
+    {failure ? <p role="status" className="error-panel">{failure}{snapshot ? ` Showing the last update. ${displayTime(snapshot.updatedAt)}` : ''} <button type="button" className="text-button" disabled={loading} onClick={() => { setLoading(true); setRefresh(value => value + 1); }}>Try again</button></p> : null}
+    {!snapshot && loading ? <p role="status">Loading…</p> : null}
+    {snapshot && (id === 'work' ? work.length === 0 : snapshot.items.length === 0) ? <p className="muted">{labels[id][2]}</p> : null}
+    <ul className="work-list">{id === 'work' ? work.map(item => <li key={item.id}>
+      {item.href ? <a href={item.href} onClick={event => { event.preventDefault(); if (item.href) onNavigate(item.href); }}><strong>{item.title}</strong><span>Private draft · {displayTime(item.updatedAt)}</span></a>
+        : <button type="button" className="text-button row-button" disabled={!profile.modelConfigured || launching} onClick={() => { launch({ sessionId: item.id }); }}><strong>{item.title}</strong><span>{item.hasDraft ? 'Private draft · ' : ''}{displayTime(item.updatedAt)}</span></button>}
+      {item.files?.length ? <div className="file-links">{item.files.map(file => <a key={file.id} href={`/api/files/${encodeURIComponent(file.id)}`} download>{file.filename}</a>)}</div> : null}
+    </li>) : snapshot?.items.map(item => <li key={'propertyId' in item ? item.propertyId : item.id}>
+      {'propertyId' in item ? <a href={`#properties/${profile.organisationId ?? ''}/${item.propertyId}/${item.stage}`} onClick={event => { event.preventDefault(); onNavigate(`#properties/${profile.organisationId ?? ''}/${item.propertyId}/${item.stage}`); }}><strong>{item.address}</strong><span>{item.action}</span></a>
+        : 'timezone' in item ? <><strong>{item.title}</strong><span>{item.running ? 'Delivery in progress' : item.scheduledAt && Date.parse(item.scheduledAt) < Date.parse(snapshot.updatedAt) ? 'Waiting to deliver' : item.scheduledAt ? `Next: ${displayTime(item.scheduledAt, item.timezone)} (${item.timezone})` : 'Delivered to chat'}</span>
+          {item.lastDelivery && item.scheduledAt ? <span>Last delivered {displayTime(item.lastDelivery.deliveredAt, item.timezone)}</span> : null}
+          {item.lastDelivery?.targetSessionId ? <button type="button" className="text-button" disabled={!profile.modelConfigured || launching} onClick={() => { if (item.lastDelivery?.targetSessionId) launch({ sessionId: item.lastDelivery.targetSessionId }); }}>Open chat</button> : null}</> : null}
+    </li>)}</ul>
+  </section>;
+}
+
+export function TodayPage(props: FeatureProps) {
+  const organisation = props.profile.organisations.find(item => item.id === props.profile.organisationId);
+  return <><header className="page-heading"><h1>Today</h1><p>{organisation?.name}</p></header>
+    <div className="today-grid">{(['attention', 'work', 'schedule'] as const).map(id => <Section key={id} {...props} id={id} />)}</div>
+  </>;
+}
+
+export function ScheduleSummary(props: FeatureProps) { return <Section {...props} id="schedule" />; }

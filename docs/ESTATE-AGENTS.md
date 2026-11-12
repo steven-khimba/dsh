@@ -23,13 +23,23 @@ For property walkthrough recordings, transcribe the audio first and upload the s
 ## Architecture
 
 - `@dsh-office/estate-agents` registers native navigation through supported UI slots.
-- `/api/estate-agents` authenticates active organisation membership for every operation. Shared records are in D1; assets and exports are in R2 under organisation-owned keys.
+- `/api/estate-agents` authenticates active organisation membership for every operation. CRM owns canonical property records; D1 holds marketing workflow records, with assets and exports in R2 under organisation-owned keys.
 - `EstateJob` persists jobs and alarm-based recovery. Each job uses an immutable snapshot and a separate `EstateContainer`, without the user's private workspace mount.
 - Containers can reach only the internal model broker. Provider keys remain in Worker secrets. The broker rechecks the job, active membership and feature status and consumes the organisation model quota for every model request.
 - DeepSeek handles copy; `ESTATE_VISION_MODEL` defaults to `google/gemini-2.5-flash` through OpenRouter for visual inspection. Property claims must come from confirmed facts, not image interpretation or web search.
 - Declarative, validated specifications drive deterministic document and graphics rendering. Model-generated code is never executed.
 
+### Property list pagination
+
+`GET /api/estate-agents/properties` accepts `q`, `type`, `category`, `status`, `workflow`, `after` and `limit` (1–200, default 200). CRM applies canonical filters before its ID-ordered cursor and page limit. DSH adds workflow and cover metadata for that page. Responses retain `properties` and include `next`, which is either the continuation cursor or `null`. Reuse the same filters with `after=next`; changing filters starts a new first page.
+
+Workflow filters depend on DSH's marketing records. A request scans at most five CRM pages to fill the requested result count, then returns a continuation even when no matches were found. An empty result with a non-null `next` is not the end of the search. The browser exposes **Load more** or **Continue searching**; the private workspace bridge and `estate_brochure_context` tool also support continuation. No canonical property cache or new database table is introduced.
+
 ## Rollout
+
+Deploy CRM's expanded `property.marketing.list` contract (canonical filters and a 200-row maximum) before this DSH gateway change. The previous CRM contract rejects the new arguments; DSH deliberately fails closed rather than falling back to a local property master. Release the updated workspace package/image as well to expose continuation through the brochure context tool.
+
+CRM catalogue and filter queries now use the same binary ID ordering to break equal-timestamp instruction ties. Normal generated lowercase UUIDs retain their ordering; a pre-existing mixed-case non-UUID instruction tie can select a different instruction than the previous locale-dependent comparison.
 
 Run `npm run check` and `npm run test:estate-runtime` before deployment. The runtime qualification command needs the pinned Python dependencies and fonts from the runtime image. Run it inside that image when the host does not have them. It exercises actual HTTP jobs against a local mock model broker, generates the complete file pack, and checks malformed inputs, cancellation and provider failures. The fresh D1 schema includes the estate tables. The Worker declares the SQLite Durable Objects for the `ESTATE_JOBS` and `ESTATE_CONTAINERS` bindings. The estate container uses the Office image with `OFFICE_RUNTIME_MODE=estate`.
 

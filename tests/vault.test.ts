@@ -1,12 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import { GrantVault } from '../apps/gateway/src/vault.js';
-import { environment } from './helpers.js';
+import { environment, withSerialTransactions } from './helpers.js';
 import { now } from '../apps/gateway/src/security.js';
 import type { Grant } from '../apps/gateway/src/types.js';
 function state() {
-  const values=new Map<string,unknown>(); let chain: Promise<unknown>=Promise.resolve();
-  const storage:any={get:async(key:string|string[])=>Array.isArray(key)?new Map(key.map(k=>[k,values.get(k)])):values.get(key),put:async(key:string|Record<string,unknown>,value:unknown)=>{if(typeof key==='string')values.set(key,value);else for(const [k,v]of Object.entries(key))values.set(k,v);},delete:async(key:string)=>values.delete(key)};
-  storage.transaction=(fn:(tx:any)=>Promise<unknown>)=>{const next=chain.then(()=>fn(storage));chain=next.catch(()=>{});return next;};return{storage,values};
+  const values=new Map<string,unknown>();
+  const storage=withSerialTransactions({get:async(key:string|string[])=>Array.isArray(key)?new Map(key.map(k=>[k,values.get(k)])):values.get(key),put:async(key:string|Record<string,unknown>,value:unknown)=>{if(typeof key==='string')values.set(key,value);else for(const [k,v]of Object.entries(key))values.set(k,v);},delete:async(key:string)=>values.delete(key)});
+  return{storage,values};
 }
 async function fixture(){const f=await environment();f.db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('c','org-a','alice','microsoft','subject','mail@example.com','[]','connected',1,now(),now());const ctx=state();const vault=new GrantVault(ctx as any,f.env);const grant:Grant={connectionId:'c',generation:1,provider:'microsoft',accessToken:'old-token',refreshToken:'old-refresh',expiresAt:now()-1,scopes:['Mail.Read']};await vault.save(grant);return{...f,...ctx,vault,grant};}
 describe('encrypted grant lifecycle',()=>{

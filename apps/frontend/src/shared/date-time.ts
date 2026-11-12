@@ -1,0 +1,34 @@
+/** Format an ISO instant for a datetime-local input in this browser's timezone. */
+export function localDateTimeInputValue(
+  iso: string | null | undefined,
+): string {
+  if (!iso) return "";
+  const instant = new Date(iso);
+  if (!Number.isFinite(instant.getTime())) return "";
+  const local = new Date(
+    instant.getTime() - instant.getTimezoneOffset() * 60_000,
+  );
+  return local.toISOString().slice(0, 16);
+}
+
+/**
+ * Convert a datetime-local value back to an instant. An unchanged display
+ * keeps its exact original instant, including seconds and either side of a DST
+ * overlap. Changed values must survive a browser-local round trip so a
+ * non-existent wall time cannot be silently normalised.
+ */
+export function localDateTimeInputIso(
+  value: string,
+  originalIso?: string | null,
+): string | null {
+  if (!value) return null;
+  if (originalIso && localDateTimeInputValue(originalIso) === value)
+    return originalIso;
+  const instant = new Date(value);
+  if (
+    !Number.isFinite(instant.getTime()) ||
+    localDateTimeInputValue(instant.toISOString()) !== value
+  )
+    throw new RangeError("Choose a valid local date and time.");
+  return instant.toISOString();
+}

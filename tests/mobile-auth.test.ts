@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
 import { hash, now } from '../apps/gateway/src/security.js';
@@ -170,38 +168,7 @@ describe('mobile session pairing', () => {
     const { env, stub } = await environment(); env.WORKSPACE_ROUTING = 'shared';
     env.ASSETS = { fetch: async request => Response.json({ url: request instanceof Request ? request.url : String(request) }) } as Fetcher;
     expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/auth/mobile`), env)).json()).toEqual({ url: `${env.APP_ORIGIN}/mobile-login` });
-    expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/mobile-login.js`), env)).json()).toEqual({ url: `${env.APP_ORIGIN}/mobile-login.js` });
+    expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/office-assets/mobile-login-owned.js`), env)).json()).toEqual({ url: `${env.APP_ORIGIN}/office-assets/mobile-login-owned.js` });
     expect(stub.fetch).not.toHaveBeenCalled();
-  });
-});
-
-describe('mobile pairing page', () => {
-  it('retains the capability and retries a transient preview failure', async () => {
-    const token = 'a'.repeat(43);
-    const elements = new Map<string, { hidden: boolean; disabled: boolean; textContent: string; listeners: Map<string, () => Promise<void> | void>; setAttribute: () => void; addEventListener: (name: string, listener: () => Promise<void> | void) => void }>();
-    const element = (selector: string) => {
-      if (!elements.has(selector)) elements.set(selector, {
-        hidden: selector !== '#mobile-login-status', disabled: false, textContent: '', listeners: new Map(), setAttribute() {},
-        addEventListener(name, listener) { this.listeners.set(name, listener); },
-      });
-      return elements.get(selector)!;
-    };
-    const fetch = vi.fn()
-      .mockRejectedValueOnce(new TypeError('offline'))
-      .mockResolvedValueOnce(Response.json({ email: 'alice@example.com', organisationName: 'Organisation A', expiresAt: now() + 300 }));
-    const context = createContext({
-      location: { hash: `#${token}`, pathname: '/auth/mobile', origin: 'https://office.example.com', replace: vi.fn() },
-      history: { replaceState: vi.fn() },
-      document: { querySelector: element },
-      fetch, clearTimeout: vi.fn(), setTimeout: vi.fn(() => 1), URL, Date, Error, TypeError,
-    });
-    runInContext(readFileSync('apps/gateway/public/mobile-login.js', 'utf8'), context);
-    await new Promise<void>(resolve => { setImmediate(resolve); });
-    expect(runInContext('token', context)).toBe(token);
-    expect(element('#mobile-login-retry').hidden).toBe(false);
-    await element('#mobile-login-retry').listeners.get('click')!();
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(element('#mobile-login-details').hidden).toBe(false);
-    expect(element('#mobile-login-retry').hidden).toBe(true);
   });
 });

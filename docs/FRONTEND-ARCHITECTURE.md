@@ -1,0 +1,161 @@
+# Frontend architecture
+
+This document is the contract for the DSH-owned frontend rewrite. It describes
+the implemented source boundary, not evidence of a staging release. The exposed
+behaviour recorded in the parity contract remains the acceptance baseline until
+feature parity checks and signed-in staging acceptance in
+[`FRONTEND-PARITY.md`](FRONTEND-PARITY.md) pass.
+
+## Runtime boundary
+
+The rewrite has one DSH-owned source package and two browser entry points:
+
+| Entry point | Runs in | React | Responsibilities |
+| --- | --- | --- | --- |
+| Account | The account document and authenticated `/office-panel` frame | Bundled React 18.3.1 | Today, Properties, People, account and agency settings, and the narrow workspace bridge |
+| Workspace | The `@dsh-office/hosted-office` Cordis client | Harness `react` and `react/jsx-runtime` from its module loader | DSH workspace registrations, the schedule main view and the exposed email workbench |
+
+Both outputs are built by the repository's esbuild pipeline. The Worker serves
+`dist/frontend`; hashed modules live under the reserved `/office-assets/`
+namespace. Stable native theme assets and existing brochure fonts live in
+`apps/frontend/public`. Workspace factories and build metadata remain outside
+the published tree in `dist/frontend-build`. The build audit rejects retired
+entry points, missing document assets and duplicated workspace React/router
+code. The old `apps/gateway/public` implementation has been removed. The workspace
+output must not contain another React runtime or account router. Shared code is
+limited to pure components, types and behaviour that is genuinely common to
+both environments.
+
+Harness continues to own chat end to end: conversations, composer, sessions,
+streaming, reconnects, cancellation, attachments, tool results, questions and
+chat deliverables. DSH code must not project session events, recreate
+`remote.mux` or maintain a second chat state machine.
+
+## Dependency direction
+
+The frontend is organised into four layers:
+
+```text
+entry points -> features -> shared UI
+     |             |
+     +----------> adapters -> external services
+```
+
+- Entry points compose routes, authenticated context and feature screens.
+- A feature owns its screens, controller and feature-specific types. It does
+  not import another feature's internal implementation.
+- Shared UI contains semantic controls and Paper layout only. It has no CRM,
+  organisation, session, transport or storage knowledge.
+- Adapters are the only frontend modules that use network requests, browser
+  storage, cross-frame messages or Harness services. Only the Harness adapter
+  may access Cordis or the module loader.
+
+Components render state and invoke actions. Feature controllers own request and
+operation state. Adapters own transport details and external validation. Keep
+fetched records, private drafts and submitted mutations distinct, and discard a
+response after its user, organisation, route or request generation changes.
+
+The account request adapter must bind organisation-scoped requests and validate
+the organisation echoed by the response. Existing revision checks,
+idempotency receipts, approvals and private-draft behaviour remain authoritative.
+An account transport's organisation binding is immutable. After a successful
+organisation switch, cancel the old transport's pending work and let the refreshed
+profile remount the new scope; never retarget a client still owned by the old UI.
+Consequential mutations are not retried unless their existing contract makes
+the retry safe.
+
+## Service ownership
+
+[`DATA-OWNERSHIP.md`](DATA-OWNERSHIP.md) remains controlling. CRM is the sole
+mutable authority for property and People records. Marketing owns source
+materials, campaigns, approvals and generated artefacts. Private conversations
+belong to the signed-in user's organisation-scoped runtime.
+
+The frontend adds no canonical entity store, stale CRM fallback or address-based
+record matching. A CRM outage fails closed. No database table is part of this
+rewrite without the exact approval required by [`TABLE-APPROVALS.md`](TABLE-APPROVALS.md).
+
+## Integration contracts
+
+### Account and workspace
+
+The account app may run as a standalone page or inside `/office-panel`. The
+frame bridge uses a closed set of named messages for section/destination changes,
+appearance, sign-out cleanup and property-chat launch or binding. Both sides
+validate the expected origin and window source and send to an explicit target
+origin. It is not a generic RPC transport.
+
+Preserve the established navigation rules: one Properties section,
+Connections inside Settings, and conversations through Today and workspace
+history. Retain the canonical property, instruction and People deep links and
+the compatibility aliases listed in the parity contract.
+
+### Schedules
+
+The native schedule client creates one catalogue manager shared by the main
+screen, chat cards, task detail, session actions and sidebar marks. The rewrite
+replaces only the `main:schedules` presentation through the existing registration
+bridge and consumes the native component's injected hooks and actions. It must
+not create another `ctx.remote.schedule` catalogue, subscription or recurrence
+engine.
+
+### Email
+
+The current hosted build exposes the mailbox and drafts. Its build deliberately
+removes email account configuration, recipient rules and mail-task screens. The
+rewrite owns one small email controller and typed adapter for the existing
+mailbox and draft endpoints, retaining their request headers, revisions,
+attachments, preview/confirmation and uncertain-result handling.
+
+Backend support is not UI scope. In particular, the rewrite must not expose the
+hidden account, rules or task actions or substitute the gateway provider API for
+the hosted demo workbench.
+
+## Enforcement and release gates
+
+Standard TypeScript, ESLint, React Hooks and accessibility rules enforce code
+correctness. A small repository check enforces only DSH-specific boundaries:
+forbidden layer imports, browser imports of server code, external effects outside
+adapters, Harness access outside its adapter, React or account-router code in the
+workspace bundle, and retired entry points returning to active output.
+
+The hosted runtime also needs a reviewed browser-operation policy. It must cover
+ordinary RPC, streams, event delivery and shared HTTP actions for browser owner
+sessions. Unknown operations stay unavailable. The proof must show that retained
+chat still works while representative hidden operations are rejected; a hidden
+button or URL-only allowlist is insufficient.
+
+Implementation proceeds only through these gates:
+
+1. Prove both entry points, shared native schedule state, retained chat recovery,
+   exposed email behaviour and frame cleanup against the pinned packages.
+2. Prove browser-operation enforcement across every relevant dispatch path.
+3. Migrate one complete feature at a time and remove its superseded presentation.
+4. Make the CRM overlay incapable of restoring retired presentation files.
+5. Pass repository checks, browser journeys and signed-in staging acceptance,
+   record both deployed artefacts and exercise staging rollback.
+
+Production deployment is outside this rewrite's completion boundary.
+
+## Retired producers
+
+The CRM integration installer now installs service/runtime integration only. Its
+former UI installer fails closed and its copied account renderers have been
+deleted. DSH's property adapter still calls the same canonical CRM read and
+mutation operations; moving the ownership guard's client source to that adapter
+changes no entity owner, identity, relationship, schema or persistence.
+
+The old native Email transform and schedule DOM overlay are removed. The owned
+Email workbench and schedule presentation each have one active registration.
+Private drafts and voice storage retain their existing IndexedDB names, stores
+and retention contracts; there is one typed implementation of each engine.
+
+## Local owning-service qualification
+
+`CRM_REPO_ROOT=/absolute/path/to/crm npm run test:frontend:crm` is an explicit
+cross-repository qualification command. It uses the owning CRM's existing local
+worker helper, the actual DSH gateway and built frontend, and disposable
+synthetic agencies. It is separate from the standalone repository check because
+it requires the CRM checkout and its installed development dependencies; no CRM
+runtime dependency is added to the product. Outbound service calls are rejected.
+It supplements, rather than replaces, signed-in staging acceptance.

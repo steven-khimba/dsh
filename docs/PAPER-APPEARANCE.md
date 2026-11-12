@@ -17,7 +17,7 @@ accepts an optional `appearance` value without resetting the provider theme.
 Account frames notify the hosted workspace after saving; the receiver validates
 both the account origin and frame source before refreshing authenticated context.
 
-Shared colours live in `apps/gateway/public/paper-tokens.css`. The synchronous
+Shared colours live in `apps/frontend/public/paper-tokens.css`. The synchronous
 `appearance.js` bootstrap resolves the scheme before page content renders.
 `office-theme.css` maps those colours to native Harness tokens. Native theme state
 also follows the persisted appearance so menus and native controls stay aligned.

@@ -1,0 +1,87 @@
+import { build } from 'esbuild';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
+
+const port = Number.parseInt(process.argv[2] ?? '4387', 10);
+if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) throw new Error('Invalid frontend browser proof port.');
+
+const entry = fileURLToPath(new URL('./bridge-harness.ts', import.meta.url));
+const bundle = await build({
+  entryPoints: [entry],
+  bundle: true,
+  format: 'esm',
+  platform: 'browser',
+  target: 'es2022',
+  sourcemap: 'inline',
+  write: false,
+});
+const browserSource = bundle.outputFiles[0]?.text;
+if (!browserSource) throw new Error('The frame bridge browser proof did not produce a bundle.');
+const appBuild = await build({
+  entryPoints: [fileURLToPath(new URL('../../apps/frontend/src/account.tsx', import.meta.url))],
+  bundle: true, platform: 'browser', format: 'esm', target: 'es2022',
+  outfile: 'proof.js', write: false,
+  define: { 'process.env.NODE_ENV': '"development"' },
+});
+const appScript = appBuild.outputFiles.find(file => file.path.endsWith('.js'))?.text;
+const appStyle = appBuild.outputFiles.find(file => file.path.endsWith('.css'))?.text;
+if (!appScript || !appStyle) throw new Error('Account browser proof output is incomplete.');
+
+const harness = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Frame bridge proof</title></head>
+<body><main><h1>Frame bridge proof</h1><div id="frames"></div></main>
+<script type="module" src="/bridge-harness.js"></script></body></html>`;
+
+const peer = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Bridge peer</title></head>
+<body><p>Bridge peer</p><script>
+addEventListener('message', event => {
+  const data = event.data;
+  if (!data || data.command !== 'ack' || typeof data.nonce !== 'string') return;
+  const delay = typeof data.delayMs === 'number' ? data.delayMs : 0;
+  setTimeout(() => parent.postMessage({ type: 'dsh-office:signed-out-ack', value: data.nonce }, '*'), delay);
+});
+</script></body></html>`;
+
+const server = createServer((request, response) => {
+  const pathname = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`).pathname;
+  if (pathname === '/account-proof' || pathname === '/office-panel') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    const officeData = pathname === '/office-panel' ? ` data-office-parent-origin="http://localhost:${String(port)}" data-office-user-id="proof-user" data-office-organisation-id="proof-org"` : '';
+    response.end(`<!doctype html><html lang="en"${officeData}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Account proof</title><link rel="stylesheet" href="/proof.css"></head><body><div id="root"></div><script type="module" src="/proof.js"></script></body></html>`);
+    return;
+  }
+  if (pathname === '/proof.js' || pathname === '/proof.css') {
+    response.writeHead(200, { 'content-type': pathname.endsWith('.js') ? 'text/javascript' : 'text/css' });
+    response.end(pathname.endsWith('.js') ? appScript : appStyle);
+    return;
+  }
+  if (pathname === '/health') {
+    response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    response.end('ok');
+    return;
+  }
+  if (pathname === '/bridge-harness.js') {
+    response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+    response.end(browserSource);
+    return;
+  }
+  if (pathname === '/peer') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    response.end(peer);
+    return;
+  }
+  if (pathname === '/') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    response.end(harness);
+    return;
+  }
+  response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+  response.end('not found');
+});
+
+server.listen(port, '0.0.0.0');
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => server.close(() => process.exit(0)));
+}

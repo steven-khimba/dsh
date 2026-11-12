@@ -1,0 +1,122 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { FeatureProps } from '../../contracts/application.js';
+import { createPeopleClient, peopleRecordName, type GroupData, type OrganisationData, type PartyData, type PartyDetail, type PartyKind, type PartyRecord, type PersonData, type PostalAddress } from '../../adapters/people-client.js';
+import { PartyEditor } from './editors.js';
+import { ActivityPanel, MergePanel, PrivacyPanel, RelationshipsPanel } from './panels.js';
+import { canManagePeople, errorMessage, idempotencyFor, linkedRecordHash, localDateToday, parsePeopleRoute, peopleRecordHash } from './model.js';
+import './people.css';
+
+const directory = {
+  person: { tab: 'People', singular: 'person', plural: 'people' },
+  organisation: { tab: 'Organisations', singular: 'organisation', plural: 'organisations' },
+  party_group: { tab: 'Groups', singular: 'group', plural: 'groups' },
+} as const;
+const entityNames: Readonly<Record<string, string>> = { company: 'Company', partnership: 'Partnership', trust: 'Trust', public_body: 'Public body', charity: 'Charity', other: 'Other' };
+const purposeNames: Readonly<Record<string, string>> = { purchasers: 'Purchasers', owners: 'Owners', applicants: 'Applicants', tenants: 'Tenants', other: 'Other' };
+const channelNames: Readonly<Record<string, string>> = { email: 'Email', telephone: 'Telephone', post: 'Post', none: 'None' };
+const roleNames: Readonly<Record<string, string>> = { buyer: 'Buyer', landlord: 'Landlord', renter: 'Renter', seller: 'Seller' };
+const typeName = (kind: PartyKind): string => directory[kind].singular;
+
+function preferred(values: readonly { readonly value: string; readonly preferred: boolean }[]): string | undefined {
+  return values.find(value => value.preferred)?.value ?? values[0]?.value;
+}
+
+function addressText(address: PostalAddress): string {
+  return [...address.lines, address.localityOrTownland, address.townOrCity, address.countyOrRegion, address.postalCode, address.countryCode].filter(Boolean).join(', ');
+}
+
+function Directory({ kind, setKind, client, organisationId, archivedOnly, setArchivedOnly, onNavigate, onCreate }: {
+  readonly kind: PartyKind; readonly setKind: (kind: PartyKind) => void; readonly client: ReturnType<typeof createPeopleClient>; readonly organisationId: string;
+  readonly archivedOnly: boolean; readonly setArchivedOnly: (value: boolean) => void; readonly onNavigate: (hash: string) => void; readonly onCreate: () => void;
+}) {
+  const [query, setQuery] = useState(''); const [appliedQuery, setAppliedQuery] = useState(''); const [records, setRecords] = useState<readonly PartyRecord[]>([]);
+  const [cursor, setCursor] = useState<string>(); const [loading, setLoading] = useState(false); const [failure, setFailure] = useState<string>();
+  const load = async (after?: string) => {
+    setLoading(true); setFailure(undefined);
+    try {
+      const page = await client.list(kind, { ...(appliedQuery ? { query: appliedQuery } : {}), ...(kind === 'person' && archivedOnly ? { archivedOnly: true } : {}), ...(after ? { after } : {}), limit: 24 });
+      setRecords(current => after ? [...current, ...page.records] : page.records); setCursor(page.nextCursor);
+    } catch (error) { setFailure(errorMessage(error)); } finally { setLoading(false); }
+  };
+  useEffect(() => {
+    let active = true;
+    client.list(kind, { ...(appliedQuery ? { query: appliedQuery } : {}), ...(kind === 'person' && archivedOnly ? { archivedOnly: true } : {}), limit: 24 })
+      .then(page => { if (active) { setRecords(page.records); setCursor(page.nextCursor); setLoading(false); } })
+      .catch((error: unknown) => { if (active) { setFailure(errorMessage(error)); setLoading(false); } });
+    return () => { active = false; };
+  }, [client, kind, archivedOnly, appliedQuery]);
+  const metadata = (record: PartyRecord): string => {
+    if (record.kind === 'party_group') { const data = record.data as GroupData; return `${purposeNames[data.purpose] ?? data.purpose} · ${String(data.memberPartyIds.length)} ${data.memberPartyIds.length === 1 ? 'member' : 'members'}`; }
+    if (record.kind === 'organisation') { const data = record.data as OrganisationData; return [entityNames[data.entityType], preferred(data.emails), preferred(data.telephones), data.addresses[0]?.townOrCity].filter(Boolean).join(' · '); }
+    const data = record.data as PersonData; return [preferred(data.emails), preferred(data.telephones), data.addresses[0]?.townOrCity].filter(Boolean).join(' · ');
+  };
+  return <>
+    <header className="people-heading"><div><p className="eyebrow">Estate CRM</p><h1>{directory[kind].tab}</h1></div><button type="button" onClick={onCreate}>Add {directory[kind].singular}</button></header>
+    <nav className="people-tabs" aria-label="People record types">{(Object.keys(directory) as PartyKind[]).map(value => <button type="button" aria-current={kind === value ? 'page' : undefined} key={value} onClick={() => { setKind(value); if (value !== 'person') setArchivedOnly(false); }}>{directory[value].tab}</button>)}</nav>
+    <form className="people-directory-search" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); }}><label>Search {directory[kind].plural}<input type="search" maxLength={320} autoComplete="off" placeholder={kind === 'party_group' ? 'Group name' : 'Name, email, telephone or address'} value={query} onChange={event => { setQuery(event.currentTarget.value); }} /></label><button type="submit" className="people-secondary">Search</button>{kind === 'person' && <button type="button" className="people-secondary" aria-pressed={archivedOnly} onClick={() => { setArchivedOnly(!archivedOnly); }}>{archivedOnly ? 'Show current people' : 'Show archived people'}</button>}</form>
+    <p className="people-status" role="status">{loading && records.length === 0 ? `Loading ${directory[kind].plural}…` : appliedQuery ? `${String(records.length)} ${records.length === 1 ? directory[kind].singular : directory[kind].plural} shown.` : ''}</p>
+    {failure && <p role="alert" className="people-error">{failure}</p>}
+    {!loading && records.length === 0 ? <p className="people-empty">{archivedOnly ? 'No archived people found.' : appliedQuery ? `No ${directory[kind].plural} match this search.` : `There are no ${directory[kind].plural} in this agency yet.`}</p> : <ul className="people-directory-list">{records.map(record => <li key={record.id}><button type="button" onClick={() => { onNavigate(peopleRecordHash(organisationId, record.id)); }}><span><strong>{peopleRecordName(record)}</strong>{metadata(record) && <small>{metadata(record)}</small>}</span><span aria-hidden="true">→</span></button></li>)}</ul>}
+    {cursor && <button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Load more</button>}
+  </>;
+}
+
+function Summary({ detail, organisationId, badges }: { readonly detail: PartyDetail; readonly organisationId: string; readonly badges: readonly string[] }) {
+  const record = detail.record; const data = record.data;
+  const facts: readonly [string, string | null | undefined][] = record.kind === 'person' ? (() => { const person = data as PersonData; return [['Name', [person.givenName, person.familyName].filter(Boolean).join(' ') || person.displayName], ['Email', person.emails.map(item => item.value + (item.preferred ? ' (preferred)' : '')).join(', ')], ['Telephone', person.telephones.map(item => item.value + (item.preferred ? ' (preferred)' : '')).join(', ')], ['Postal address', person.addresses.map(addressText).join('\n')], ['Preferred channel', person.preferredChannel ? channelNames[person.preferredChannel] : null], ['Source', person.source]]; })()
+    : record.kind === 'organisation' ? (() => { const organisation = data as OrganisationData; return [['Legal name', organisation.legalName], ['Trading name', organisation.tradingName], ['Entity type', entityNames[organisation.entityType]], ['Registration', [organisation.registrationJurisdiction, organisation.registrationNumber].filter(Boolean).join(' · ')], ['Email', organisation.emails.map(item => item.value).join(', ')], ['Telephone', organisation.telephones.map(item => item.value).join(', ')], ['Postal address', organisation.addresses.map(addressText).join('\n')]]; })()
+      : [['Purpose', purposeNames[(data as GroupData).purpose]]];
+  return <section className="panel people-summary"><h2>{record.kind === 'person' ? 'Contact details' : record.kind === 'organisation' ? 'Organisation details' : 'Group details'}</h2>{badges.length > 0 && <div className="people-badges" aria-label="Current roles">{badges.map(role => <span key={role}>{roleNames[role] ?? role}</span>)}</div>}<dl>{facts.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    {detail.linkedParties.length > 0 && <><h3>{record.kind === 'organisation' ? 'Associated people' : 'Members'}</h3><ul className="people-linked">{detail.linkedParties.map(party => { const href = linkedRecordHash(organisationId, party); return <li key={party.id}>{href === undefined ? <span>{party.name}</span> : <a href={href}>{party.name}</a>}<small>{party.kind.replaceAll('_', ' ')}</small></li>; })}</ul></>}
+    <a className="people-direct-link" target="_blank" rel="noopener" href={`/account${peopleRecordHash(organisationId, record.id)}`}>Open or copy this {typeName(record.kind)} link ↗</a>
+  </section>;
+}
+
+function RecordView({ props, client, detail, onEdit, onReload }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly onEdit: () => void; readonly onReload: () => Promise<void> }) {
+  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [badges, setBadges] = useState<readonly string[]>([]); const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const archiveKey = useRef<string>(); const management = canManagePeople(props.profile);
+  useEffect(() => { if (record.kind !== 'person') return; const controller = new AbortController(); client.roleBadges(record.id, localDateToday(), controller.signal).then(setBadges).catch(() => undefined); return () => { controller.abort(); }; }, [client, record.id, record.kind, record.revision]);
+  const archive = async () => {
+    if (record.kind !== 'person' || detail.archiveBlockedReason !== null || !window.confirm('Archive this person? The record moves to the archive and its history stays in CRM.')) return;
+    setArchiving(true); setFailure(undefined); archiveKey.current ??= crypto.randomUUID();
+    try { await client.archivePerson(record.id, record.revision, archiveKey.current); await onReload(); } catch (error) { setFailure(errorMessage(error)); setArchiving(false); }
+  };
+  return <>
+    <header className="people-heading"><div><button type="button" className="people-back" onClick={() => { props.onNavigate('#people'); }}>← All {directory[record.kind].plural}</button><h1>{peopleRecordName(record)}</h1></div><div className="people-actions">{!record.archivedAt && <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button>}</div></header>
+    {record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
+    <Summary detail={detail} organisationId={organisationId} badges={badges} />
+    {record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined && <div className="people-archive"><button type="button" className="people-secondary" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive person</button>{detail.archiveBlockedReason && <p>{detail.archiveBlockedReason}</p>}</div>}
+    <RelationshipsPanel client={client} record={record} organisationId={organisationId} onNavigate={props.onNavigate} onChanged={onReload} canEditRestricted={props.profile.crmScope === 'full'} />
+    <ActivityPanel client={client} record={record} />
+    {management && record.kind === 'person' && !record.archivedAt && <MergePanel client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(); }} />}
+    {management && <PrivacyPanel client={client} record={record} onRedacted={() => { onReload().catch(() => undefined); }} />}
+  </>;
+}
+
+export function PeoplePage(props: FeatureProps) {
+  const client = useMemo(() => createPeopleClient(props.client), [props.client]); const route = parsePeopleRoute(props.hash);
+  const [kind, setKind] = useState<PartyKind>('person'); const [archivedOnly, setArchivedOnly] = useState(false); const [detail, setDetail] = useState<PartyDetail>(); const [editing, setEditing] = useState<{ readonly kind: PartyKind; readonly detail?: PartyDetail }>(); const [failure, setFailure] = useState<string>(); const pending = useRef<{ readonly signature: string; readonly key: string }>();
+  const organisationId = props.profile.organisationId;
+  useEffect(() => {
+    const currentRoute = parsePeopleRoute(props.hash);
+    if (currentRoute.screen !== 'record' || !organisationId || currentRoute.organisationId !== organisationId) return;
+    let active = true;
+    client.detail(currentRoute.id).then(value => { if (active) { setDetail(value); setKind(value.record.kind); } })
+      .catch((error: unknown) => { if (active) setFailure(errorMessage(error)); });
+    return () => { active = false; };
+  }, [client, props.hash, organisationId]);
+  if (!(props.profile.crmPeopleEnabled === true || props.profile.crmScope === 'full')) return <section className="panel"><h1>People</h1><p>People is not enabled for this agency.</p><button type="button" onClick={() => { props.onNavigate('#properties'); }}>Back to Properties</button></section>;
+  if (!organisationId) return <section className="panel"><h1>People</h1><p>Choose an organisation to open People.</p></section>;
+  if (route.screen === 'record' && route.organisationId !== organisationId) return <section className="panel"><h1>People</h1><p role="alert">This People link belongs to a different organisation.</p><button type="button" onClick={() => { props.onNavigate('#people'); }}>Back to People</button></section>;
+  const save = async (editor: { readonly kind: PartyKind; readonly detail?: PartyDetail }, data: PartyData) => {
+    if (editor.kind === 'party_group' && (data as GroupData).memberPartyIds.length === 0) throw new Error('Add at least one group member.');
+    const record = editor.detail?.record; const input = { ...(record ? { id: record.id, expectedRevision: record.revision } : {}), data };
+    pending.current = idempotencyFor(pending.current, input);
+    const saved = await client.save(editor.kind, input, pending.current.key); pending.current = undefined; setEditing(undefined);
+    props.onNavigate(peopleRecordHash(organisationId, saved.id));
+    if (record) { setDetail(await client.detail(saved.id)); }
+  };
+  if (editing) return <><header className="people-heading"><div><p className="eyebrow">Estate CRM</p><h1>{editing.detail ? `Edit ${peopleRecordName(editing.detail.record)}` : `Add ${directory[editing.kind].singular}`}</h1></div></header><PartyEditor client={client} kind={editing.kind} {...(editing.detail === undefined ? {} : { record: editing.detail.record })} linkedParties={editing.detail?.linkedParties ?? []} onSave={data => save(editing, data)} onCancel={() => { setEditing(undefined); }} /></>;
+  if (route.screen === 'directory') return <Directory kind={kind} setKind={setKind} client={client} organisationId={organisationId} archivedOnly={archivedOnly} setArchivedOnly={setArchivedOnly} onNavigate={props.onNavigate} onCreate={() => { setEditing({ kind }); }} />;
+  if (!detail || detail.record.id !== route.id) return <><header className="people-heading"><h1>People</h1></header>{failure ? <p role="alert" className="people-error">{failure}</p> : <p role="status">Loading record…</p>}{failure && <button type="button" className="people-secondary" onClick={() => { props.onNavigate('#people'); }}>Back to People</button>}</>;
+  return <RecordView props={props} client={client} detail={detail} onEdit={() => { setEditing({ kind: detail.record.kind, detail }); }} onReload={async () => { const value = await client.detail(detail.record.id); setDetail(value); }} />;
+}

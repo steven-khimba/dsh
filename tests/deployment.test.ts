@@ -1,10 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { parseRemoteSecretNames, requiredSecretNames, validateSecrets, workerRoutes } from '../scripts/config.mjs';
 import type { DeploymentSettings } from '../scripts/config.mjs';
 import { parseKeys } from '../apps/gateway/src/security.js';
 
 const keyRing = JSON.stringify({ v1: Buffer.alloc(32, 7).toString('base64url') });
+
+it('builds staging images with browser enforcement without changing production image defaults', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'office-image-policy-'));
+  try {
+    writeFileSync(join(directory, 'wrangler.jsonc'), readFileSync('wrangler.jsonc'));
+    const publicSettings = {
+      cloudflareAccountId: 'a'.repeat(32), zoneName: 'fixture.test',
+      appOrigin: 'https://office.fixture.test', workspaceDomain: 'workspaces.fixture.test',
+      databaseId: '11111111-1111-4111-8111-111111111111', databaseName: 'office-fixture', bucketName: 'office-fixture',
+      googleLoginClientId: 'fixture-login',
+    };
+    for (const environment of ['staging', 'production']) writeFileSync(join(directory, `deployment.${environment}.json`), JSON.stringify({ ...publicSettings, environment }));
+    const moduleUrl = new URL('../scripts/config.mjs', import.meta.url).href;
+    const script = `process.chdir(${JSON.stringify(directory)}); const {configuration}=await import(${JSON.stringify(moduleUrl)}); for(const environment of ['staging','production']) {const {config}=await configuration(environment); console.log(JSON.stringify({environment,values:config.containers.map(container=>container.image_vars?.DSH_ENABLE_BROWSER_PRODUCT_POLICY??null)}));}`;
+    const results = execFileSync(resolve('node_modules/node/bin/node'), ['--input-type=module', '-e', script], { encoding: 'utf8' }).trim().split('\n').map(line => JSON.parse(line) as { environment: string; values: (string | null)[] });
+    expect(results).toEqual([{ environment: 'staging', values: ['1', '1'] }, { environment: 'production', values: [null, null] }]);
+    expect(readFileSync('runtime/Dockerfile', 'utf8')).toMatch(/RUN DSH_ENABLE_BROWSER_PRODUCT_POLICY=\$\{DSH_ENABLE_BROWSER_PRODUCT_POLICY\} node runtime\/prepare\.mjs/u);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
 const allNames = new Set([
   'TOKEN_ENCRYPTION_KEYS',
   'GOOGLE_LOGIN_CLIENT_SECRET',

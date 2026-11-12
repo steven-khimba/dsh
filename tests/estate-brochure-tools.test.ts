@@ -30,6 +30,19 @@ describe('Estate Agents brochure tools', () => {
     expect(request).toHaveBeenCalledOnce();
   });
 
+  it('reads only the requested continuation page and preserves its next cursor', async () => {
+    const request = vi.fn(async (path: string, _options: unknown): Promise<any> => path.endsWith('/status')
+      ? { enabled: true } : { properties: [{ id: 'property-next' }], next: 'property-next' });
+    const context = estateBrochureTools(request).find(tool => tool.name === 'estate_brochure_context')!;
+    await expect(context.execute({ after: 'property:last' }, exec)).resolves.toEqual({
+      status: { enabled: true }, properties: { properties: [{ id: 'property-next' }], next: 'property-next' },
+    });
+    expect(request.mock.calls.map(call => call[0])).toEqual(['/estate-agents/status', '/estate-agents/properties?after=property%3Alast']);
+    request.mockClear();
+    await expect(context.execute({ after: '../escape' }, exec)).rejects.toThrow('Property cursor is invalid');
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('preserves the account setup link from a disabled-plugin bridge response', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       error: 'Estate Agents is not enabled for this organisation.',

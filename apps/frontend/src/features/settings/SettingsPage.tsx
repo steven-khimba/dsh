@@ -1,0 +1,177 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
+import type { FeatureProps } from '../../contracts/application.js';
+import { ConfirmDialog as SharedConfirmDialog, Dialog } from '../../shared/Dialog.js';
+import { errorMessage } from '../../shared/Status.js';
+import {
+  brochureLogoData, canSharePrivateLink, connectionCallback, copyPrivateLink, createSettingsClient, openConnection, sharePrivateLink,
+  type Appearance, type BrochureStyle, type ConnectionCapability, type ConnectionProvider, type OfficeConnection,
+  type OfficeMember, type VersionedBrochureStyle, type WorkspaceConversation,
+} from '../../adapters/settings-client.js';
+import { canRemoveMember, connectionCapabilities } from './model.js';
+import './settings.css';
+
+interface Confirmation { readonly title: string; readonly body: string; readonly action: string; readonly resolve: (accepted: boolean) => void }
+interface MobileLink { readonly url: string; readonly expiresAt: number }
+interface InviteResult { readonly url: string; readonly expiresInDays: number }
+
+const consume = (promise: Promise<unknown>): void => { promise.catch(() => undefined); };
+
+function SettingsConfirmDialog({ value, close }: { readonly value: Confirmation | undefined; readonly close: (accepted: boolean) => void }) {
+  return <SharedConfirmDialog open={value !== undefined} title={value?.title ?? 'Confirm action'} confirmLabel={value?.action ?? 'Confirm'}
+    destructive onClose={() => { close(false); }} onConfirm={() => { close(true); }}>
+    <p>{value?.body}</p>
+  </SharedConfirmDialog>;
+}
+
+function SettingsPanel({ title, description, children, className = '' }: { readonly title: string; readonly description?: string; readonly children: ReactNode; readonly className?: string }) {
+  return <section className={`settings-card ${className}`}><header><h2>{title}</h2>{description ? <p>{description}</p> : null}</header>{children}</section>;
+}
+
+function ConnectionCard({ provider, configured, connection, elevated, busy, onConnect, onDisconnect }: {
+  readonly provider: ConnectionProvider; readonly configured: boolean; readonly connection: OfficeConnection | undefined; readonly elevated: boolean; readonly busy: boolean;
+  readonly onConnect: (provider: ConnectionProvider) => void; readonly onDisconnect: (provider: ConnectionProvider) => void;
+}) {
+  const title = provider === 'google' ? 'Google Workspace' : 'Microsoft 365';
+  const active = connection?.status === 'connected';
+  const problem = connection?.status === 'needs_auth';
+  const status = active ? 'Connected' : problem ? 'Reconnect needed' : configured ? 'Available' : 'Not available';
+  return <article className="settings-connection">
+    <div className="settings-row"><div><h3>{title}</h3><p>{provider === 'google' ? 'Gmail, Calendar, Drive, Docs, Sheets and Slides.' : 'Outlook, Calendar, OneDrive and SharePoint.'}</p></div><span className={`settings-status ${active ? 'good' : problem ? 'warning' : ''}`}>{status}</span></div>
+    {active || problem ? <p className="settings-account">{connection.email}</p> : null}
+    {connection?.scopes.length ? <details><summary>Granted access</summary><ul>{connection.scopes.map(scope => <li key={scope}>{scope}</li>)}</ul></details> : null}
+    <p className="settings-help">Estate CRM can request separate consent for confirmed changes to designated calendars.</p>
+    <div className="settings-actions">{configured ? <button type="button" className="settings-button quiet" disabled={busy} onClick={() => { onConnect(provider); }}>{active ? 'Manage access' : problem ? 'Reconnect' : 'Connect'}</button> : <span className="settings-help">{elevated ? 'The deployment administrator must configure this provider.' : 'Your administrator has not enabled this connection.'}</span>}{active || problem ? <button type="button" className="settings-button text danger-text" disabled={busy} onClick={() => { onDisconnect(provider); }}>Disconnect</button> : null}</div>
+  </article>;
+}
+
+function ConsentDialog({ provider, elevated, close, submit }: { readonly provider: ConnectionProvider | undefined; readonly elevated: boolean; readonly close: () => void; readonly submit: (capabilities: readonly ConnectionCapability[]) => void }) {
+  const choices = useMemo(() => provider ? connectionCapabilities(provider, elevated) : [], [provider, elevated]);
+  const [selected, setSelected] = useState<ReadonlySet<ConnectionCapability>>(() => new Set(choices.filter(choice => choice.selected).map(choice => choice.id)));
+  return <Dialog open={provider !== undefined} title={provider === 'google' ? 'Connect Google Workspace' : provider === 'microsoft' ? 'Connect Microsoft 365' : 'Connect an account'} onClose={close}>
+    <div className="settings-consent"><p>Choose what DSH can access. Existing permissions are retained when adding access. Disconnect first to remove permissions or change account.</p>
+    <fieldset><legend className="sr-only">Access to request</legend>{choices.map(choice => <label className="settings-choice" key={choice.id}><input type="checkbox" checked={selected.has(choice.id)} onChange={event => { const next = new Set(selected); if (event.target.checked) next.add(choice.id); else next.delete(choice.id); setSelected(next); }} /><span><strong>{choice.title}</strong><small>{choice.help}</small></span></label>)}</fieldset>
+    <div className="actions"><button type="button" className="secondary" onClick={close}>Cancel</button><button type="button" disabled={selected.size === 0} onClick={() => { submit([...selected]); }}>Continue to sign in</button></div></div>
+  </Dialog>;
+}
+
+function BrochureStyleEditor({ value, busy, onSave }: { readonly value: VersionedBrochureStyle; readonly busy: boolean; readonly onSave: (value: VersionedBrochureStyle) => Promise<void> }) {
+  const [style, setStyle] = useState<BrochureStyle>(value.style);
+  const [error, setError] = useState<string>();
+  const field = (key: keyof BrochureStyle, next: string | null) => { setStyle(current => ({ ...current, [key]: next })); };
+  const logo = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]; if (!file) return;
+    try { field('logo', await brochureLogoData(file)); setError(undefined); } catch (error) { setError(errorMessage(error)); }
+    event.target.value = '';
+  };
+  return <form className="settings-form" onSubmit={event => { event.preventDefault(); consume(onSave({ revision: value.revision, style }).catch((error: unknown) => { setError(errorMessage(error)); })); }}>
+    <div className="settings-fields"><label>Brand name<input maxLength={80} value={style.name} onChange={event => { field('name', event.target.value); }} /></label><label>Brand colour<input type="color" value={style.colour} onChange={event => { field('colour', event.target.value); }} /></label><label>Price panel colour<input type="color" value={style.priceColour ?? '#006385'} onChange={event => { field('priceColour', event.target.value); }} /></label><label>Text colour<input type="color" value={style.textColour ?? '#363b38'} onChange={event => { field('textColour', event.target.value); }} /></label><label className="wide">Replace logo<input type="file" accept="image/png,image/jpeg" onChange={event => { consume(logo(event)); }} /></label></div>
+    {style.logo ? <div className="settings-logo-preview"><img src={style.logo} alt="Current brochure logo" /><button type="button" className="settings-button text" onClick={() => { field('logo', null); }}>Remove logo</button></div> : null}
+    {error ? <p role="alert" className="settings-error">{error}</p> : null}<div className="settings-actions"><button className="settings-button" disabled={busy}>Save brochure style</button></div>
+  </form>;
+}
+
+export function SettingsPage({ client, profile, onNavigate, onLaunch, onProfileChange, onSignOut, signingOut = false }: FeatureProps & { readonly onSignOut?: () => void; readonly signingOut?: boolean }) {
+  const settings = useMemo(() => createSettingsClient(client), [client]);
+  const page = useRef<HTMLDivElement>(null);
+  const organisationTransition = useRef(false);
+  const organisation = profile.organisations.find(item => item.id === profile.organisationId);
+  const role = organisation?.role ?? 'member';
+  const elevated = role === 'owner' || role === 'admin';
+  const [connections, setConnections] = useState<readonly OfficeConnection[]>([]);
+  const [conversations, setConversations] = useState<readonly WorkspaceConversation[]>([]);
+  const [historyAvailable, setHistoryAvailable] = useState(true);
+  const [members, setMembers] = useState<readonly OfficeMember[]>([]);
+  const [brochure, setBrochure] = useState<VersionedBrochureStyle>();
+  const [mobile, setMobile] = useState<MobileLink>();
+  const [invite, setInvite] = useState<InviteResult>();
+  const [confirmation, setConfirmation] = useState<Confirmation>();
+  const [consent, setConsent] = useState<ConnectionProvider>();
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const [notice, setNotice] = useState<string>();
+  const [error, setError] = useState<string>();
+
+  const run = useCallback(async (key: string, action: () => Promise<void>) => {
+    if (organisationTransition.current && key !== 'organisation') return;
+    setBusy(current => new Set(current).add(key)); setError(undefined);
+    try { await action(); } catch (error) { setError(errorMessage(error)); }
+    finally { setBusy(current => { const next = new Set(current); next.delete(key); return next; }); }
+  }, []);
+  const selectOrganisation = useCallback((id: string) => {
+    if (organisationTransition.current) return;
+    organisationTransition.current = true;
+    page.current?.setAttribute('inert', '');
+    setBusy(current => new Set(current).add('organisation')); setError(undefined);
+    consume((async () => {
+      try { await settings.changeOrganisation(id); await onProfileChange(); }
+      catch (error) {
+        setError(errorMessage(error)); organisationTransition.current = false; page.current?.removeAttribute('inert');
+        setBusy(current => { const next = new Set(current); next.delete('organisation'); return next; });
+      }
+    })());
+  }, [onProfileChange, settings]);
+  const confirm = useCallback((title: string, body: string, action: string) => new Promise<boolean>(resolve => { setConfirmation({ title, body, action, resolve }); }), []);
+  const closeConfirmation = (accepted: boolean) => { confirmation?.resolve(accepted); setConfirmation(undefined); };
+  const refreshMembers = useCallback(async () => {
+    if (!elevated || !profile.organisationId) return;
+    setMembers((await settings.listMembers(profile.organisationId)).filter(member => member.status === 'active'));
+  }, [elevated, profile.organisationId, settings]);
+  const refreshConnections = useCallback(async () => { setConnections(await settings.loadConnections()); }, [settings]);
+  const refreshHistory = useCallback(async () => {
+    try { const result = await settings.loadWorkspace(); setConversations(result.conversations); setHistoryAvailable(true); }
+    catch { setHistoryAvailable(false); }
+  }, [settings]);
+
+  useEffect(() => {
+    let current = true;
+    consume(Promise.allSettled([settings.loadConnections(), settings.loadWorkspace(), elevated && profile.organisationId ? settings.listMembers(profile.organisationId) : Promise.resolve([])]).then(([connectionResult, workspaceResult, memberResult]) => {
+      if (!current) return;
+      if (connectionResult.status === 'fulfilled') setConnections(connectionResult.value); else setError(errorMessage(connectionResult.reason));
+      if (workspaceResult.status === 'fulfilled') setConversations(workspaceResult.value.conversations); else setHistoryAvailable(false);
+      if (memberResult.status === 'fulfilled') setMembers(memberResult.value.filter(member => member.status === 'active')); else if (elevated) setError(errorMessage(memberResult.reason));
+    }));
+    return () => { current = false; };
+  }, [elevated, profile.organisationId, settings]);
+  useEffect(() => {
+    if (role !== 'owner' || !profile.crmScope) return;
+    let current = true; consume(settings.loadBrochureStyle().then(value => { if (current) setBrochure(value); }).catch((error: unknown) => { if (current) setError(errorMessage(error)); }));
+    return () => { current = false; };
+  }, [profile.crmScope, role, settings]);
+
+  if (!organisation) return <header className="page-heading"><p className="eyebrow">Settings</p><h1>Choose an organisation</h1><p>Select an organisation from your account menu before changing settings.</p></header>;
+  const appearance = profile.theme?.appearance ?? 'system';
+  const connection = (provider: ConnectionProvider) => connections.find(item => item.provider === provider && item.status !== 'disconnected');
+
+  return <div ref={page} className="settings-page" aria-busy={busy.has('organisation')}>
+    {onSignOut ? <SettingsPanel title="Your account"><p>{profile.user.email}</p><button type="button" className="settings-button quiet" disabled={signingOut} onClick={onSignOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></SettingsPanel> : null}
+    <header className="page-heading"><p className="eyebrow">Settings</p><h1>Account and workspace settings</h1><p>Manage your organisation, team and saved data.</p></header>
+    {profile.organisations.length > 1 ? <SettingsPanel title="Organisation"><label className="settings-select">Organisation<select value={organisation.id} disabled={busy.has('organisation')} onChange={event => { selectOrganisation(event.target.value); }}>{profile.organisations.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label></SettingsPanel> : null}
+    {role === 'owner' && profile.crmScope ? <details className="settings-card settings-details"><summary>Brochure style</summary><p>This style applies to every property brochure preview in this workspace.</p>{brochure ? <BrochureStyleEditor key={brochure.revision} value={brochure} busy={busy.has('brochure')} onSave={value => run('brochure', async () => { const saved = await settings.saveBrochureStyle(value); setBrochure(saved); setNotice('Brochure style saved.'); })} /> : <p role="status">Loading brochure style…</p>}</details> : null}
+    {profile.agencyExperience ? <SettingsPanel title="Agency settings" description="Manage the brand used in your agency’s marketing packs."><div className="settings-actions"><button type="button" className="settings-button quiet" onClick={() => { onNavigate('#agency-brand'); }}>Agency brand</button></div>{elevated ? <div className="settings-row settings-separated"><div><h3>Voice notes</h3><p>{profile.estateAgents?.voiceEnabled ? 'Agents can record or upload notes and transcribe them.' : 'Enable recording and transcription for your agency.'}</p></div><button type="button" className="settings-button quiet" disabled={busy.has('voice')} onClick={() => { consume(run('voice', async () => { const enabled = await settings.setVoiceEnabled(!profile.estateAgents?.voiceEnabled); await onProfileChange(); setNotice(enabled ? 'Voice notes enabled.' : 'Voice notes disabled.'); })); }}>{profile.estateAgents?.voiceEnabled ? 'Disable voice notes' : 'Enable voice notes'}</button></div> : null}</SettingsPanel> : null}
+    {elevated ? <SettingsPanel title="Office logo" description="Use a PNG, JPEG or WebP image up to 2 MB."><div className="settings-logo-control">{profile.officeLogoURL ? <img src={profile.officeLogoURL} alt={`${organisation.name} office logo`} /> : <p>No office logo is saved.</p>}<label className="settings-button quiet">Choose logo<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy.has('office-logo')} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (!file) return; consume(run('office-logo', async () => { if (file.size > 2 * 1024 * 1024) throw new Error('Choose a logo up to 2 MB.'); await settings.saveOfficeLogo(file); await onProfileChange(); setNotice('Office logo saved.'); })); }} /></label>{profile.officeLogoURL ? <button type="button" className="settings-button text danger-text" disabled={busy.has('office-logo')} onClick={() => { consume(run('office-logo', async () => { if (!await confirm('Remove office logo?', 'The organisation wordmark will be shown instead.', 'Remove logo')) return; await settings.removeOfficeLogo(); await onProfileChange(); setNotice('Office logo removed.'); })); }}>Remove logo</button> : null}</div></SettingsPanel> : null}
+    <SettingsPanel title="Appearance"><div className="settings-row"><div><label htmlFor="appearance-mode">Colour scheme</label><p>Paper, in light or dark. System follows your device.</p></div><select id="appearance-mode" value={appearance} disabled={busy.has('appearance')} onChange={event => { const value = event.target.value as Appearance; consume(run('appearance', async () => { await settings.saveAppearance(value); await onProfileChange(); setNotice('Appearance saved.'); })); }}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></SettingsPanel>
+    <SettingsPanel title="Connections" description="Choose which email, calendar and document sources DSH can use."><div className="settings-connection-grid">{(['google', 'microsoft'] as const).map(provider => <ConnectionCard key={provider} provider={provider} configured={profile.providers?.[provider] ?? false} connection={connection(provider)} elevated={elevated} busy={busy.has(`connection-${provider}`)} onConnect={setConsent} onDisconnect={provider => { consume(run(`connection-${provider}`, async () => { if (!await confirm('Disconnect this account?', 'DSH will lose access to these sources. Files already saved remain until you delete them.', 'Disconnect')) return; const result = await settings.disconnect(provider); await refreshConnections(); setNotice(result); })); }} />)}</div></SettingsPanel>
+    <SettingsPanel title="Sign in on your phone" description="Create a private, one-use link. It is valid for up to five minutes and creating another replaces it."><button type="button" className="settings-button quiet" disabled={busy.has('mobile')} onClick={() => { consume(run('mobile', async () => { setMobile(await settings.createMobileLink()); })); }}>Create mobile sign-in link</button>{mobile ? <div className="settings-mobile" aria-live="polite"><label>Your private sign-in link<input readOnly autoComplete="off" spellCheck={false} value={mobile.url} onFocus={event => { event.target.select(); }} /></label><p>Open this link on your phone. It signs in as {profile.user.email}, so keep it private. Expires at {new Date(mobile.expiresAt * 1000).toLocaleTimeString('en-IE', { hour: '2-digit', minute: '2-digit' })}.</p><div className="settings-actions"><button type="button" className="settings-button quiet" onClick={() => { consume(copyPrivateLink(mobile.url).then(copied => { setNotice(copied ? 'Sign-in link copied.' : 'Select and copy the link above.'); })); }}>Copy link</button>{canSharePrivateLink() ? <button type="button" className="settings-button quiet" onClick={() => { consume(sharePrivateLink(mobile.url).then(shared => { if (!shared) setNotice('Copy the link above to open it on your phone.'); })); }}>Share to your phone</button> : null}</div></div> : null}</SettingsPanel>
+    <details className="settings-card settings-details"><summary>Workspace troubleshooting</summary><p>Restart if your workspace is not reconnecting or has not picked up an update. Saved files and conversations stay available.</p><button type="button" className="settings-button quiet" disabled={busy.has('restart')} onClick={() => { consume(run('restart', async () => { if (!await confirm('Restart workspace?', 'Any active task will stop. Your saved files and conversations will be kept.', 'Restart workspace')) return; await settings.stopWorkspace(); await onLaunch({}); })); }}>Restart workspace</button></details>
+    {elevated ? <><SettingsPanel title="Your team" description="Invite a colleague with a private link. Each person gets their own workspace."><InviteForm owner={role === 'owner'} busy={busy.has('invite')} onSubmit={(email, inviteRole) => run('invite', async () => { setInvite(await settings.createInvitation(email, inviteRole)); })} />{invite ? <div className="settings-result"><strong>Invitation ready</strong><p>Share this link with your colleague. It expires in {invite.expiresInDays} days and only works for the invited email.</p><a href={invite.url}>{invite.url}</a></div> : null}<ul className="settings-member-list">{members.map(member => <li key={member.id}><span><strong>{member.email}</strong><small>{member.role}</small></span>{canRemoveMember(role, member) ? <button type="button" className="settings-button text danger-text" disabled={busy.has(`member-${member.id}`)} onClick={() => { consume(run(`member-${member.id}`, async () => { if (!await confirm('Remove this person’s access?', 'Their active sessions and tasks will stop. Their saved work stays retained.', 'Remove access')) return; await settings.removeMember(member.id); await refreshMembers(); })); }}>Remove access</button> : null}</li>)}</ul></SettingsPanel><ConnectorSetup /></> : null}
+    {historyAvailable ? conversations.length > 0 ? <SettingsPanel title="Conversation history" description="Delete an individual saved conversation."><ul className="settings-member-list">{conversations.map(item => <li key={item.id}><span><strong>{item.title}</strong><small>{new Date(item.createdAt).toLocaleString('en-IE')}</small></span><button type="button" className="settings-button text danger-text" disabled={busy.has(`conversation-${item.id}`)} onClick={() => { consume(run(`conversation-${item.id}`, async () => { if (!await confirm('Delete this conversation?', 'Its history will be permanently removed. Any active task will stop.', 'Delete conversation')) return; await settings.deleteConversation(item.id); await refreshHistory(); setNotice('Conversation deleted.'); })); }}>Delete</button></li>)}</ul></SettingsPanel> : null : <SettingsPanel title="Conversation history"><p role="alert">Saved conversations couldn’t be loaded.</p><button type="button" className="settings-button quiet" onClick={() => { consume(refreshHistory()); }}>Try again</button></SettingsPanel>}
+    <SettingsPanel title="Delete saved work" description="Permanently remove files and conversation history from this organisation’s workspace. Your account and connections remain." className="settings-danger-zone"><button type="button" className="settings-button danger" disabled={busy.has('delete-workspace')} onClick={() => { consume(run('delete-workspace', async () => { if (!await confirm('Delete all saved work?', 'This permanently removes files and conversation history. Any active task will stop. Your account and office connections stay available.', 'Delete all saved work')) return; await settings.deleteWorkspace(); onNavigate(profile.agencyExperience ? '#today' : '#work'); setNotice('Workspace data deleted. A new empty workspace is ready.'); })); }}>Delete workspace data</button></SettingsPanel>
+    {notice ? <p className="settings-toast" role="status">{notice}</p> : null}{error ? <p className="settings-toast error" role="alert">{error}</p> : null}
+    <ConsentDialog key={consent ?? 'closed'} provider={consent} elevated={elevated} close={() => { setConsent(undefined); }} submit={capabilities => { const provider = consent; setConsent(undefined); if (!provider) return; consume(run(`connection-${provider}`, async () => { openConnection(await settings.beginConnection(provider, capabilities)); })); }} />
+    <SettingsConfirmDialog value={confirmation} close={closeConfirmation} />
+  </div>;
+}
+
+function ConnectorSetup() {
+  return <SettingsPanel title="Connector setup" description="Deployment administrators can enable either provider. Client secrets stay in deployment secrets and are never entered or displayed here.">
+    <details className="settings-setup"><summary>Set up Google Workspace</summary><ol><li>Create a Google OAuth Web application and enable the Gmail, Calendar, Drive, Docs, Sheets and Slides APIs.</li><li>Add this exact authorised redirect URI: <code>{connectionCallback('google')}</code></li><li>Configure <code>googleClientId</code> and the <code>GOOGLE_CLIENT_SECRET</code> deployment secret, then redeploy.</li></ol></details>
+    <details className="settings-setup"><summary>Set up Microsoft 365</summary><ol><li>Register a confidential web application with delegated permissions.</li><li>Add this exact redirect URI: <code>{connectionCallback('microsoft')}</code></li><li>Configure <code>microsoftClientId</code>, <code>microsoftTenant</code> and the <code>MICROSOFT_CLIENT_SECRET</code> deployment secret, then redeploy.</li></ol></details>
+  </SettingsPanel>;
+}
+
+function InviteForm({ owner, busy, onSubmit }: { readonly owner: boolean; readonly busy: boolean; readonly onSubmit: (email: string, role: 'admin' | 'member') => Promise<void> }) {
+  const [email, setEmail] = useState(''); const [role, setRole] = useState<'admin' | 'member'>('member');
+  const submit = (event: FormEvent) => { event.preventDefault(); consume(onSubmit(email, role)); };
+  return <form className="settings-invite" onSubmit={submit}><label>Email address<input type="email" autoComplete="email" required value={email} onChange={event => { setEmail(event.target.value); }} placeholder="colleague@company.com" /></label><label>Role<select value={role} onChange={event => { setRole(event.target.value as 'admin' | 'member'); }}><option value="member">Member</option>{owner ? <option value="admin">Administrator</option> : null}</select></label><button className="settings-button quiet" disabled={busy}>Create invitation</button></form>;
+}
+
+export default SettingsPage;

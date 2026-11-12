@@ -14,7 +14,8 @@ COPY packages/estate-agents/skills packages/estate-agents/skills
 COPY runtime/requirements.lock.txt runtime/requirements.lock.txt
 RUN python3 -m venv --copies /opt/primary-runtime/dependencies/python && /opt/primary-runtime/dependencies/python/bin/pip install --no-cache-dir -r runtime/requirements.lock.txt
 COPY runtime runtime
-RUN node runtime/prepare.mjs
+ARG DSH_ENABLE_BROWSER_PRODUCT_POLICY=0
+RUN DSH_ENABLE_BROWSER_PRODUCT_POLICY=${DSH_ENABLE_BROWSER_PRODUCT_POLICY} node runtime/prepare.mjs
 ENV NODE_ENV=production DSH_HOME=/data/dsh DSH_PRIMARY_RUNTIME=/opt/primary-runtime PATH=/opt/primary-runtime/dependencies/python/bin:/usr/local/bin:/usr/bin:/bin
 EXPOSE 8080
 CMD ["node", "runtime/entry.mjs"]

@@ -1,39 +1,185 @@
 import { readFileSync } from 'node:fs';
 import { DeepSeekAdapter, resolveAdapterOptions } from '@deepseek-ai/dsh-llm-deepseek';
 import { describe, expect, it, vi } from 'vitest';
-import { privateWorkspace } from '../apps/gateway/src/db.js';
 import { app } from '../apps/gateway/src/index.js';
-import { Workspace } from '../apps/gateway/src/workspace.js';
-import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, type ModelStreamDiagnostic } from '../apps/gateway/src/model.js';
-import { accountRequest, database, environment } from './helpers.js';
+import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext, type ModelStreamDiagnostic } from '../apps/gateway/src/model.js';
+import { accountRequest } from './helpers.js';
+import type { environment } from './helpers.js';
+import { createWorkspaceFixture } from './workspace-fixture.js';
 
 async function workspaceFixture() {
-  const fixture = await environment();
-  const sql = database();
-  const values = new Map<string, unknown>([['epoch', 'current']]);
-  let chain: Promise<unknown> = Promise.resolve();
-  const storage: any = {
-    ...sql.storage,
-    get: async (key: string) => values.get(key),
-    put: async (key: string, value: unknown) => { values.set(key, value); },
-    delete: async (key: string) => values.delete(key),
+  const fixture = await createWorkspaceFixture({ runtimeMocks: false });
+  const { workspace, values } = fixture;
+  const sessions = new Set<string>();
+  const request = async (body: unknown, sourceHeaders?: HeadersInit) => {
+    const headers = new Headers(sourceHeaders);
+    const sessionId = headers.get('x-deepseek-harness-session-id') ?? 'model-test-session';
+    headers.set('x-deepseek-harness-session-id', sessionId);
+    if (!sessions.has(sessionId)) {
+      const created = await workspace.runtimeRequest(new Request('http://office.internal/sessions', {
+        method: 'POST', body: JSON.stringify({
+          header: { id: sessionId, version: 4, createdAt: Date.now(), isSeeded: false }, inheritedEventCount: 0,
+        }),
+      }), 'current');
+      expect(created.status).toBe(200);
+      sessions.add(sessionId);
+    }
+    values.set('run', { sessionId, startedAt: Date.now() });
+    return workspace.runtimeRequest(new Request('http://office.internal/anthropic/v1/messages', {
+      method: 'POST', headers, body: JSON.stringify(body),
+    }), 'current');
   };
-  storage.transaction = (fn: (tx: any) => Promise<unknown>) => {
-    const next = chain.then(() => fn(storage));
-    chain = next.catch(() => {});
-    return next;
-  };
-  fixture.env.FILES = { put: vi.fn(), delete: vi.fn() } as any;
-  const workspace = new Workspace({ storage } as any, fixture.env);
-  const row = await privateWorkspace(fixture.env, { userId: 'alice', organisationId: 'org-a', email: 'alice@example.com', name: 'Alice', sessionHash: 'unused' });
-  await workspace.initialise(row.id);
-  const request = (body: unknown, headers?: HeadersInit) => workspace.runtimeRequest(new Request('http://office.internal/anthropic/v1/messages', {
-    method: 'POST', headers, body: JSON.stringify(body),
-  }), 'current');
   return { ...fixture, request };
 }
 
+type TestEnvironment = Awaited<ReturnType<typeof environment>>['env'];
+
+function configureOpenRouter(env: TestEnvironment) {
+  env.MODEL_PROVIDER = 'openrouter';
+  env.OPENROUTER_API_KEY = 'openrouter-secret';
+  env.OPENROUTER_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+}
+
+function currentPropertyWorkResult(propertyRevision = 9, instructionRevision = 6) {
+  return { result: {
+    property: {
+      id: 'property-42', revision: propertyRevision, title: '42 Current Street', address: '42 Current Street, Dublin',
+      category: 'residential', subtype: 'house', bedrooms: 3, bathrooms: 2, priceDisplay: '€500,000',
+      marketingType: 'sale', status: 'for sale', buildingAreaSquareMetres: 120, landAreaSquareMetres: 300,
+      description: 'UNPROJECTED-LONG-DESCRIPTION',
+    },
+    selectedInstruction: {
+      id: 'instruction-7', revision: instructionRevision, serviceType: 'sale', status: 'marketing', saleMethod: 'private_treaty',
+      branchLabel: 'Dublin', startDate: '2026-11-01', endDate: null, assignedAgentId: 'alice', priceDisplay: '€500,000', rentFrequency: null,
+    },
+    counts: { tasks: 1, activities: 2, enquiries: 3, viewings: 4, offers: 1, transactions: 0, documents: 2 },
+  } };
+}
+
+async function boundModelFixture() {
+  const fixture = await createWorkspaceFixture({ runtimeMocks: false });
+  const sessionId = 'property-model-session';
+  expect((await fixture.workspace.runtimeRequest(new Request('http://office.internal/sessions', {
+    method: 'POST', body: JSON.stringify({
+      header: { id: sessionId, version: 4, createdAt: Date.now(), isSeeded: false }, inheritedEventCount: 0,
+    }),
+  }), 'current')).status).toBe(200);
+  await fixture.workspace.bindPropertySession({
+    sessionId, propertyId: 'property-42', instructionId: 'instruction-7', propertyRevision: 4, instructionRevision: 2,
+    receipt: 'property-model-receipt', bindingMode: 'launch',
+  });
+  fixture.values.set('run', { sessionId, startedAt: Date.now() });
+  const request = () => fixture.workspace.runtimeRequest(new Request('http://office.internal/anthropic/v1/messages', {
+    method: 'POST', headers: { 'x-deepseek-harness-session-id': sessionId }, body: JSON.stringify({
+      model: 'deepseek-flash', max_tokens: 8192, stream: true, system: 'Runtime policy',
+      messages: [{ role: 'user', content: 'Prepare the particulars' }],
+    }),
+  }), 'current');
+  return { ...fixture, sessionId, request };
+}
+
+function captureModelLogs() {
+  return {
+    info: vi.spyOn(console, 'log').mockImplementation(() => {}),
+    warnings: vi.spyOn(console, 'warn').mockImplementation(() => {}),
+  };
+}
+
+function capturedStreamAdapter(fixturePath: string) {
+  const captured = readFileSync(fixturePath);
+  const connection = resolveAdapterOptions({
+    baseURL: 'https://model.test/anthropic/v1',
+    models: [{ id: 'deepseek-flash' }],
+  }, undefined);
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(
+    normaliseOpenRouterSse(new Response(captured).body!),
+    { headers: { 'content-type': 'text/event-stream' } },
+  )));
+  return new DeepSeekAdapter({
+    options: () => connection,
+    resolveAuth: async () => ({ headers: { 'x-api-key': 'test-key' } }),
+    resolveUserId: () => '00000000-0000-4000-8000-000000000000' as never,
+    prepareExtensions: async () => ({ fields: {}, accept: async () => {} }),
+  });
+}
+
 describe('workspace model gateway', () => {
+  it('rejects a model request without the active Agent session before quota or provider use', async () => {
+    const { workspace, env, db } = await createWorkspaceFixture({ runtimeMocks: false });
+    configureOpenRouter(env);
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const response = await workspace.runtimeRequest(new Request('http://office.internal/anthropic/v1/messages', {
+      method: 'POST', body: JSON.stringify({
+        model: 'deepseek-flash', max_tokens: 8192, stream: true, messages: [{ role: 'user', content: 'Hello' }],
+      }),
+    }), 'current');
+    expect(response.status).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(db.raw.prepare("SELECT count(*) AS count FROM model_usage WHERE organisation_id='org-a'").get()?.count).toBe(0);
+  });
+
+  it('appends only server-authenticated property work context to the model system prompt', () => {
+    const context = currentPropertyWorkResult().result;
+    const stringPrompt = withPropertyWorkContext({ system: 'Runtime policy', messages: [] }, context);
+    expect(stringPrompt.system).toContain('Runtime policy');
+    expect(stringPrompt.system).toContain('server-authenticated');
+    expect(stringPrompt.system).toContain('property-42');
+    expect(stringPrompt.system).toContain('instruction-7');
+    expect(stringPrompt.system).toContain('CRM tools independently enforce');
+
+    const blocks = [{ type: 'text', text: 'Runtime policy' }];
+    const blockPrompt = withPropertyWorkContext({ system: blocks, messages: [] }, { ...context, selectedInstruction: null });
+    expect(blockPrompt.system).toEqual([...blocks, expect.objectContaining({ type: 'text', text: expect.stringContaining('"instructionId":null') })]);
+    expect(blocks).toEqual([{ type: 'text', text: 'Runtime policy' }]);
+  });
+
+  it('refreshes the persisted binding and injects current CRM revisions into the model request', async () => {
+    const { env, request } = await boundModelFixture();
+    const crmFetch = vi.fn(async (_request: Request) => Response.json(currentPropertyWorkResult(9, 6)));
+    env.CRM = { fetch: crmFetch } as any;
+    let upstreamBody: any;
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return new Response(null, { status: 204 });
+    }));
+    const response = await request();
+    expect(response.status).toBe(204);
+    expect(upstreamBody.system).toContain('Runtime policy');
+    expect(upstreamBody.system).toContain('server-authenticated');
+    expect(upstreamBody.system).toContain('property-42');
+    expect(upstreamBody.system).toContain('instruction-7');
+    expect(upstreamBody.system).toContain('"propertyRevision":9');
+    expect(upstreamBody.system).toContain('"instructionRevision":6');
+    expect(upstreamBody.system).not.toContain('"propertyRevision":4');
+    expect(upstreamBody.system).not.toContain('UNPROJECTED-LONG-DESCRIPTION');
+    const crmRequest = crmFetch.mock.calls[0]![0];
+    expect(new URL(crmRequest.url).pathname).toBe('/crm/v1/operations/property.work.get');
+    expect(crmRequest.headers.get('x-crm-agency-id')).toBe('org-a');
+    expect(crmRequest.headers.get('x-crm-user-id')).toBe('alice');
+    expect(await crmRequest.json()).toEqual({ input: { propertyId: 'property-42', instructionId: 'instruction-7' } });
+  });
+
+  it.each([
+    ['CRM outage', undefined, 503],
+    ['archived property', { fetch: vi.fn(async () => Response.json({ error: 'Property not found' }, { status: 404 })) }, 409],
+    ['lost CRM membership', { fetch: vi.fn(async () => Response.json({ error: 'Forbidden' }, { status: 403 })) }, 403],
+    ['mismatched selected instruction', { fetch: vi.fn(async () => {
+      const work = currentPropertyWorkResult();
+      work.result.selectedInstruction.id = 'another-instruction';
+      return Response.json(work);
+    }) }, 503],
+  ] as const)('fails closed before provider or quota when %s makes current context unavailable', async (_label, crm, status) => {
+    const { env, db, request } = await boundModelFixture();
+    env.CRM = crm as any;
+    const provider = vi.fn();
+    vi.stubGlobal('fetch', provider);
+    const response = await request();
+    expect(response.status).toBe(status);
+    expect(provider).not.toHaveBeenCalled();
+    expect(db.raw.prepare("SELECT count(*) AS count FROM model_usage WHERE organisation_id='org-a'").get()?.count).toBe(0);
+  });
+
   it('enables only gateway-owned bounded web tools and rejects injected server tools', () => {
     const env = { MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', DEEPSEEK_API_KEY: '', OPENROUTER_API_KEY: 'test', OPENROUTER_MODEL: 'deepseek/test' };
     const connection = modelConnection(env)!;
@@ -98,21 +244,7 @@ describe('workspace model gateway', () => {
   });
 
   it('renders captured OpenRouter web tools and citations through the pinned native adapter', async () => {
-    const captured = readFileSync('tests/fixtures/openrouter-web-stream.txt');
-    const connection = resolveAdapterOptions({
-      baseURL: 'https://model.test/anthropic/v1',
-      models: [{ id: 'deepseek-flash' }],
-    }, undefined);
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(
-      normaliseOpenRouterSse(new Response(captured).body!),
-      { headers: { 'content-type': 'text/event-stream' } },
-    )));
-    const adapter = new DeepSeekAdapter({
-      options: () => connection,
-      resolveAuth: async () => ({ headers: { 'x-api-key': 'test-key' } }),
-      resolveUserId: () => '00000000-0000-4000-8000-000000000000' as never,
-      prepareExtensions: async () => ({ fields: {}, accept: async () => {} }),
-    });
+    const adapter = capturedStreamAdapter('tests/fixtures/openrouter-web-stream.txt');
 
     const chunks = [];
     for await (const chunk of adapter.stream({
@@ -186,13 +318,10 @@ describe('workspace model gateway', () => {
 
   it('logs completed hosted-tool counts with a safe per-request correlation id', async () => {
     const { env, request } = await workspaceFixture();
-    env.MODEL_PROVIDER = 'openrouter';
-    env.OPENROUTER_API_KEY = 'openrouter-secret';
-    env.OPENROUTER_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+    configureOpenRouter(env);
     const captured = readFileSync('tests/fixtures/openrouter-web-stream.txt');
     vi.stubGlobal('fetch', vi.fn(async () => new Response(captured, { headers: { 'content-type': 'text/event-stream' } })));
-    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { info, warnings } = captureModelLogs();
 
     const response = await request({
       model: 'deepseek-flash', max_tokens: 8192, stream: true,
@@ -216,16 +345,13 @@ describe('workspace model gateway', () => {
 
   it('logs an incomplete provider stream without claiming hosted tools completed', async () => {
     const { env, request } = await workspaceFixture();
-    env.MODEL_PROVIDER = 'openrouter';
-    env.OPENROUTER_API_KEY = 'openrouter-secret';
-    env.OPENROUTER_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+    configureOpenRouter(env);
     const partial = [
       'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
       'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","name":"openrouter:web_search","input":{}}}\n\n',
     ].join('');
     vi.stubGlobal('fetch', vi.fn(async () => new Response(partial, { headers: { 'content-type': 'text/event-stream' } })));
-    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { info, warnings } = captureModelLogs();
 
     const response = await request({
       model: 'deepseek-flash', max_tokens: 8192, stream: true,
@@ -242,21 +368,7 @@ describe('workspace model gateway', () => {
   });
 
   it('replays the captured OpenRouter stream through the pinned native adapter', async () => {
-    const captured = readFileSync('tests/fixtures/openrouter-stream.txt');
-    const connection = resolveAdapterOptions({
-      baseURL: 'https://model.test/anthropic/v1',
-      models: [{ id: 'deepseek-flash' }],
-    }, undefined);
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(
-      normaliseOpenRouterSse(new Response(captured).body!),
-      { headers: { 'content-type': 'text/event-stream' } },
-    )));
-    const adapter = new DeepSeekAdapter({
-      options: () => connection,
-      resolveAuth: async () => ({ headers: { 'x-api-key': 'test-key' } }),
-      resolveUserId: () => '00000000-0000-4000-8000-000000000000' as never,
-      prepareExtensions: async () => ({ fields: {}, accept: async () => {} }),
-    });
+    const adapter = capturedStreamAdapter('tests/fixtures/openrouter-stream.txt');
 
     const chunks = [];
     for await (const chunk of adapter.stream({
@@ -279,9 +391,7 @@ describe('workspace model gateway', () => {
 
   it('pins OpenRouter model and credentials while streaming a tool response unchanged', async () => {
     const { env, request } = await workspaceFixture();
-    env.MODEL_PROVIDER = 'openrouter';
-    env.OPENROUTER_API_KEY = 'openrouter-secret';
-    env.OPENROUTER_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+    configureOpenRouter(env);
     const events = [
       'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[]}}\n\n',
       'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"make_document","input":{}}}\n\n',
@@ -293,8 +403,7 @@ describe('workspace model gateway', () => {
       return new Response(events, { headers: { 'content-type': 'text/event-stream' } });
     });
     vi.stubGlobal('fetch', fetch);
-    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { info, warnings } = captureModelLogs();
 
     const response = await request({
       model: 'deepseek-flash', max_tokens: 8192, stream: true,
@@ -366,9 +475,7 @@ describe('workspace model gateway', () => {
 
   it('normalises split OpenRouter SSE optional nulls without changing tool payloads', async () => {
     const { env, request } = await workspaceFixture();
-    env.MODEL_PROVIDER = 'openrouter';
-    env.OPENROUTER_API_KEY = 'openrouter-secret';
-    env.OPENROUTER_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+    configureOpenRouter(env);
     const toolFrame = 'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tool_1","name":"make_document","input":{"title":"café"}}}\n\n';
     const raw = [
       'event: message_start\r\n',
@@ -404,9 +511,7 @@ describe('workspace model gateway', () => {
 
   it('propagates cancellation through the OpenRouter SSE normaliser', async () => {
     const { env, request } = await workspaceFixture();
-    env.MODEL_PROVIDER = 'openrouter';
-    env.OPENROUTER_API_KEY = 'openrouter-secret';
-    env.OPENROUTER_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+    configureOpenRouter(env);
     const cancel = vi.fn();
     let upstreamSignal: AbortSignal | undefined;
     const fetch = vi.fn(async (_url: string | URL | Request, init: RequestInit = {}) => {
@@ -426,9 +531,7 @@ describe('workspace model gateway', () => {
 
   it('rejects an upstream redirect without following it or exposing its target', async () => {
     const { env, request } = await workspaceFixture();
-    env.MODEL_PROVIDER = 'openrouter';
-    env.OPENROUTER_API_KEY = 'openrouter-secret';
-    env.OPENROUTER_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+    configureOpenRouter(env);
     const cancel = vi.fn();
     const fetch = vi.fn(async (_url: string | URL | Request, _init: RequestInit = {}) => new Response(new ReadableStream({ cancel }), {
       status: 307, headers: { location: 'https://attacker.example/collect' },
@@ -450,12 +553,9 @@ describe('workspace model gateway', () => {
 
   it('records an empty successful provider response as incomplete', async () => {
     const { env, request } = await workspaceFixture();
-    env.MODEL_PROVIDER = 'openrouter';
-    env.OPENROUTER_API_KEY = 'openrouter-secret';
-    env.OPENROUTER_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+    configureOpenRouter(env);
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
-    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { info, warnings } = captureModelLogs();
 
     const response = await request({
       model: 'deepseek-flash', max_tokens: 8192, stream: true,
@@ -475,8 +575,7 @@ describe('workspace model gateway', () => {
       return new Response('event: message_stop\ndata: {}\n\n', { headers: { 'content-type': 'text/event-stream' } });
     });
     vi.stubGlobal('fetch', fetch);
-    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { info, warnings } = captureModelLogs();
     const response = await request({
       model: 'deepseek-flash', max_tokens: 8192, stream: true,
       messages: [{ role: 'user', content: 'Hello' }], thinking: { type: 'enabled' }, output_config: { effort: 'high' },

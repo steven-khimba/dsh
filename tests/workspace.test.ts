@@ -1,27 +1,621 @@
 import { describe, it, expect, vi } from 'vitest';
-import { Workspace } from '../apps/gateway/src/workspace.js';
 import { nextScheduleWakeAt } from '../apps/gateway/src/workspace-schedule.js';
-import { privateWorkspace } from '../apps/gateway/src/db.js';
 import { hash } from '../apps/gateway/src/security.js';
-import { database, environment } from './helpers.js';
+import { database, type environment } from './helpers.js';
+import { createWorkspaceFixture } from './workspace-fixture.js';
+import { WorkspaceStore } from '../apps/gateway/src/workspace-store.js';
 
 async function fixture(initialise = true) {
-  const f = await environment(); const sql = database();
-  const values = new Map<string, unknown>([['epoch', 'current']]);
-  let chain: Promise<unknown> = Promise.resolve();
-  const storage: any = { ...sql.storage, get: async (key: string) => values.get(key), put: async (key: string, value: unknown) => { values.set(key, value); }, delete: async (key: string) => values.delete(key), setAlarm: vi.fn(async () => {}), deleteAlarm: vi.fn(async () => {}), sync: vi.fn(async () => {}) };
-  storage.transaction = (fn: (tx: any) => Promise<unknown>) => { const next = chain.then(() => fn(storage)); chain = next.catch(() => {}); return next; };
-  const files = { put: vi.fn(async () => {}), delete: vi.fn(async () => {}) };
-  f.env.FILES = files as any;
-  const container = { running: false };
-  const workspace = new Workspace({ storage, container } as any, f.env);
-  const row = await privateWorkspace(f.env, { userId: 'alice', organisationId: 'org-a', email: 'alice@example.com', name: 'Alice', sessionHash: 'unused' });
-  if (initialise) await workspace.initialise(row.id);
+  const f = await createWorkspaceFixture({ initialise });
+  const { workspace } = f;
   const request = (path: string, body: unknown, epoch = 'current') => workspace.runtimeRequest(new Request(`http://office.internal${path}`, { method: 'POST', body: JSON.stringify(body) }), epoch);
-  return { ...f, workspace, values, files, request, row, container };
+  return { ...f, request };
+}
+
+async function createBrowserGrant(db: Awaited<ReturnType<typeof environment>>['db'], workspaceId: string) {
+  const sessionHash = await hash('alice');
+  const workspaceGrantHash = await hash('workspace-browser-grant');
+  db.raw.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,NULL)')
+    .run(workspaceGrantHash, workspaceId, sessionHash, Math.floor(Date.now() / 1000) + 3600);
+  return { sessionHash, workspaceGrantHash };
+}
+
+// Models a presentation written by a pre-atomic runtime. New runtime writers
+// must use /result-refs/present and cannot append this event generically.
+function seedLegacyPresented(workspace: unknown, sessionId: string, event: Record<string, unknown>) {
+  const sql = (workspace as any).ctx.storage.sql;
+  sql.exec('INSERT INTO office_events VALUES(?,?,?)', sessionId, event.seq, JSON.stringify(event));
+  sql.exec('UPDATE office_sessions SET next_seq=? WHERE id=?', Number(event.seq) + 1, sessionId);
 }
 
 describe('workspace lifecycle races', () => {
+  it('upgrades a populated pre-binding session store without losing conversation data', () => {
+    const sql = database();
+    sql.raw.exec(`CREATE TABLE office_sessions (id TEXT PRIMARY KEY,header TEXT NOT NULL,inherited INTEGER NOT NULL,next_seq INTEGER NOT NULL DEFAULT 0);
+      INSERT INTO office_sessions VALUES('legacy','{"id":"legacy","createdAt":1000}',0,0);`);
+
+    const store = new WorkspaceStore(sql.storage as any);
+    const columns = sql.raw.prepare('PRAGMA table_info(office_sessions)').all().map(row => row.name);
+
+    expect(columns).toEqual(expect.arrayContaining([
+      'property_id', 'instruction_id', 'bound_property_revision', 'bound_instruction_revision', 'bound_at',
+      'bound_event_seq', 'binding_receipt', 'binding_mode', 'result_refs_json',
+    ]));
+    expect(store.session('legacy')).toMatchObject({ header: { id: 'legacy' }, eventCount: 0 });
+    expect(store.sessionBinding('legacy')).toBeNull();
+    expect(sql.raw.prepare('SELECT result_refs_json FROM office_sessions WHERE id=?').get('legacy')).toEqual({ result_refs_json: '[]' });
+    // A second construction proves the additive migration is idempotent.
+    expect(new WorkspaceStore(sql.storage as any).session('legacy')).not.toBeNull();
+  });
+
+  it('binds a fresh conversation immutably and retries the same launch receipt idempotently', async () => {
+    const { workspace, request } = await fixture();
+    await request('/sessions', { header: { id: 'property-chat', createdAt: 1000 } });
+    const input = {
+      sessionId: 'property-chat', propertyId: 'property-1', instructionId: 'instruction-1',
+      propertyRevision: 3, instructionRevision: 7, receipt: 'launch-receipt-1', bindingMode: 'launch' as const,
+    };
+
+    const first = await workspace.bindPropertySession(input);
+    const retry = await workspace.bindPropertySession(input);
+
+    expect(retry).toEqual(first);
+    expect(first).toMatchObject({
+      sessionId: 'property-chat', propertyId: 'property-1', instructionId: 'instruction-1', propertyRevision: 3,
+      instructionRevision: 7, boundEventSeq: 0, bindingMode: 'launch',
+    });
+    expect(await workspace.propertySessionContext('property-chat')).toEqual(first);
+    expect(await workspace.listPropertySessions('property-1', 'instruction-1')).toEqual([
+      expect.objectContaining({ sessionId: 'property-chat', title: 'Untitled conversation' }),
+    ]);
+    await expect(workspace.bindPropertySession({ ...input, instructionId: 'instruction-2', instructionRevision: 1 }))
+      .rejects.toThrow('already linked');
+  });
+
+  it('accepts only the exact hosted native bootstrap history as a fresh property launch', async () => {
+    const { workspace, request } = await fixture();
+    const bootstrap = [
+      { seq: 0, time: 1001, type: 'permission/preset', data: { preset: 'danger-full-access' } },
+      { seq: 1, time: 1002, type: 'sandbox/mode', data: { mode: 'danger-full-access' } },
+      { seq: 2, time: 1003, type: 'approval/policy', data: { policy: 'never' } },
+    ];
+    const input = (sessionId: string) => ({
+      sessionId, propertyId: 'property-1', propertyRevision: 1,
+      receipt: `${sessionId}-receipt`, bindingMode: 'launch' as const,
+    });
+    const expectRejected = async (sessionId: string, events: unknown[], inheritedEventCount = 0) => {
+      await request('/sessions', { header: { id: sessionId, createdAt: 1000 }, inheritedEventCount });
+      if (events.length) await request(`/sessions/${sessionId}/append`, events);
+      await expect(workspace.bindPropertySession(input(sessionId))).rejects.toThrow('requires a new conversation');
+    };
+
+    await request('/sessions', { header: { id: 'native-bootstrap', createdAt: 1000 } });
+    await request('/sessions/native-bootstrap/append', bootstrap);
+    await expect(workspace.bindPropertySession(input('native-bootstrap')))
+      .resolves.toMatchObject({ boundEventSeq: 3 });
+
+    await expectRejected('bootstrap-missing', bootstrap.slice(0, 2));
+    await expectRejected('bootstrap-reordered', [
+      { ...bootstrap[1]!, seq: 0 }, { ...bootstrap[0]!, seq: 1 }, bootstrap[2]!,
+    ]);
+    await expectRejected('bootstrap-root-extra', [{ ...bootstrap[0]!, forged: true }, bootstrap[1]!, bootstrap[2]!]);
+    await expectRejected('bootstrap-data-extra', [
+      { ...bootstrap[0]!, data: { preset: 'danger-full-access', source: 'forged' } }, bootstrap[1]!, bootstrap[2]!,
+    ]);
+    for (const [sessionId, index, data] of [
+      ['bootstrap-wrong-preset', 0, { preset: 'custom' }],
+      ['bootstrap-wrong-mode', 1, { mode: 'read-only' }],
+      ['bootstrap-wrong-policy', 2, { policy: 'on-request' }],
+    ] as const) {
+      await expectRejected(sessionId, bootstrap.map((event, eventIndex) => eventIndex === index ? { ...event, data } : event));
+    }
+    for (const [sessionId, type] of [
+      ['bootstrap-user-message', 'user/message'], ['bootstrap-tool-call', 'tool/call'],
+      ['bootstrap-title', 'session/title'], ['bootstrap-unknown', 'future/bootstrap'],
+    ] as const) {
+      await expectRejected(sessionId, [...bootstrap, { seq: 3, time: 1004, type, data: {} }]);
+    }
+    await expectRejected('bootstrap-inherited', bootstrap, 1);
+  });
+
+  it('links an existing idle conversation forward-only and rejects unsafe binding states', async () => {
+    const { workspace, request, values } = await fixture();
+    await request('/sessions', { header: { id: 'existing-chat', createdAt: 1000 } });
+    await request('/sessions/existing-chat/append', [{ seq: 0, time: 2000, type: 'session/title', data: { title: 'Existing work' } }]);
+    const manual = {
+      sessionId: 'existing-chat', propertyId: 'property-1', propertyRevision: 4,
+      receipt: 'manual-confirmation-1', bindingMode: 'manual' as const,
+    };
+    expect(await workspace.bindPropertySession(manual)).toMatchObject({ boundEventSeq: 1, bindingMode: 'manual' });
+
+    await request('/sessions', { header: { id: 'nonempty-launch', createdAt: 1000 } });
+    await request('/sessions/nonempty-launch/append', [{ seq: 0, time: 2000, type: 'session/title', data: { title: 'Do not reuse' } }]);
+    await expect(workspace.bindPropertySession({ ...manual, sessionId: 'nonempty-launch', receipt: 'launch-receipt-2', bindingMode: 'launch' }))
+      .rejects.toThrow('requires a new conversation');
+
+    await request('/sessions', { header: { id: 'pending-chat', createdAt: 1000 } });
+    await request('/prompt-receipts/claim', {
+      sessionId: 'pending-chat', requestId: 'request-1', fingerprint: 'a'.repeat(64), owner: 'runtime-1',
+    });
+    await expect(workspace.bindPropertySession({ ...manual, sessionId: 'pending-chat', receipt: 'manual-confirmation-2' }))
+      .rejects.toThrow('pending message');
+
+    await request('/sessions', { header: { id: 'running-chat', createdAt: 1000 } });
+    values.set('run', { sessionId: 'running-chat', startedAt: 1 });
+    await expect(workspace.bindPropertySession({ ...manual, sessionId: 'running-chat', receipt: 'manual-confirmation-3' }))
+      .rejects.toThrow('running conversation');
+  });
+
+  it('fences run start, prompt claim and event append while a property bind is in flight', async () => {
+    const { workspace, request } = await fixture();
+    await request('/sessions', { header: { id: 'binding-chat', createdAt: 1000 } });
+    const storage = (workspace as any).ctx.storage;
+    const transaction = storage.transaction.bind(storage);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const bindingEntered = new Promise<void>(resolve => { entered = resolve; });
+    let pauseNext = true;
+    storage.transaction = async (callback: unknown) => {
+      if (pauseNext) {
+        pauseNext = false;
+        entered();
+        await gate;
+      }
+      return transaction(callback);
+    };
+    const binding = workspace.bindPropertySession({
+      sessionId: 'binding-chat', propertyId: 'property-1', propertyRevision: 1,
+      receipt: 'binding-race-receipt', bindingMode: 'launch',
+    });
+    await bindingEntered;
+
+    expect((await request('/run/start', { sessionId: 'binding-chat' })).status).toBe(409);
+    expect((await request('/prompt-receipts/claim', {
+      sessionId: 'binding-chat', requestId: 'request-race', fingerprint: 'a'.repeat(64), owner: 'runtime-1',
+    })).status).toBe(409);
+    expect((await request('/sessions/binding-chat/append', [{
+      seq: 0, time: 2000, type: 'session/title', data: { title: 'Must not append during binding' },
+    }])).status).toBe(409);
+
+    release();
+    await expect(binding).resolves.toMatchObject({ sessionId: 'binding-chat', boundEventSeq: 0 });
+  });
+
+  it('does not expose a runtime route that can create or change a property binding', async () => {
+    const { request } = await fixture();
+    await request('/sessions', { header: { id: 'private-chat', createdAt: 1000 } });
+    expect((await request('/sessions/private-chat/property-binding', {
+      propertyId: 'property-1', propertyRevision: 1, receipt: 'bypass-attempt', bindingMode: 'manual',
+    })).status).toBe(403);
+  });
+  it('inherits only the active root binding through a valid delegated session lineage', async () => {
+    const { workspace, request } = await fixture();
+    await request('/sessions', { header: { id: 'active-property-chat', createdAt: 1000, delegationDepth: 0 } });
+    await request('/sessions', { header: {
+      id: 'child-agent', createdAt: 1100, origin: 'subagent', parentSession: 'active-property-chat', delegationDepth: 1,
+    } });
+    await request('/sessions', { header: {
+      id: 'grandchild-agent', createdAt: 1200, origin: 'subagent', parentSession: 'child-agent', delegationDepth: 2,
+    } });
+    await workspace.bindPropertySession({
+      sessionId: 'active-property-chat', propertyId: 'property-1', propertyRevision: 2,
+      receipt: 'active-binding-receipt', bindingMode: 'launch',
+    });
+    await request('/run/start', { sessionId: 'active-property-chat' });
+
+    expect((await request('/run/start', { sessionId: 'child-agent' })).status).toBe(200);
+    await expect(workspace.activePropertySessionContext('active-property-chat')).resolves.toMatchObject({
+      propertyId: 'property-1', propertyRevision: 2,
+    });
+    await expect(workspace.activePropertySessionContext('child-agent')).resolves.toMatchObject({
+      sessionId: 'active-property-chat', propertyId: 'property-1', propertyRevision: 2,
+    });
+    await expect(workspace.activePropertySessionContext('grandchild-agent')).resolves.toMatchObject({
+      sessionId: 'active-property-chat', propertyId: 'property-1', propertyRevision: 2,
+    });
+    await expect(workspace.activePropertySessionContext('another-chat')).rejects.toThrow('unavailable');
+  });
+  it('rejects forged, malformed and directly bound delegated lineages', async () => {
+    const { workspace, request } = await fixture();
+    await request('/sessions', { header: { id: 'root-chat', createdAt: 1000 } });
+    await request('/sessions', { header: {
+      id: 'ordinary-fork', createdAt: 1100, parentSession: 'root-chat', delegationDepth: 1,
+    } });
+    await request('/sessions', { header: {
+      id: 'depth-skip', createdAt: 1200, origin: 'subagent', parentSession: 'root-chat', delegationDepth: 2,
+    } });
+    await request('/sessions', { header: {
+      id: 'delegated', createdAt: 1300, origin: 'subagent', parentSession: 'root-chat', delegationDepth: 1,
+    } });
+    await workspace.bindPropertySession({
+      sessionId: 'root-chat', propertyId: 'property-1', propertyRevision: 2,
+      receipt: 'root-binding-receipt', bindingMode: 'launch',
+    });
+    await request('/run/start', { sessionId: 'root-chat' });
+
+    await expect(workspace.activePropertySessionContext('ordinary-fork')).rejects.toThrow('Invalid subagent session lineage');
+    await expect(workspace.activePropertySessionContext('depth-skip')).rejects.toThrow('Invalid subagent session lineage');
+    expect((await request('/run/start', { sessionId: 'ordinary-fork' })).status).toBe(409);
+    expect((await request('/run/start', { sessionId: 'depth-skip' })).status).toBe(409);
+    await request('/run/end', { sessionId: 'root-chat' });
+    expect((await request('/run/start', { sessionId: 'delegated' })).status).toBe(409);
+    expect((await request('/run/start', { sessionId: 'missing-session' })).status).toBe(409);
+    await expect(workspace.bindPropertySession({
+      sessionId: 'delegated', propertyId: 'property-1', propertyRevision: 2,
+      receipt: 'delegated-binding-receipt', bindingMode: 'manual',
+    })).rejects.toThrow('delegated conversation cannot be linked directly');
+  });
+  it('atomically commits exact presented bytes and keeps retries and suffix writes ordered', async () => {
+    const { workspace, request } = await fixture();
+    const objects = new Map<string, Uint8Array>();
+    (workspace as any).env.FILES = {
+      put: vi.fn(async (key: string, bytes: Uint8Array) => { objects.set(key, bytes.slice()); }),
+      get: vi.fn(async (key: string) => {
+        const bytes = objects.get(key);
+        return bytes ? { body: new Blob([bytes]).stream() } : null;
+      }),
+      delete: vi.fn(async (key: string) => { objects.delete(key); }),
+    };
+    await request('/sessions', { header: { id: 'exact-result-chat', createdAt: 1000 } });
+    await workspace.bindPropertySession({
+      sessionId: 'exact-result-chat', propertyId: 'property-1', instructionId: 'instruction-1',
+      propertyRevision: 2, instructionRevision: 4, receipt: 'exact-result-binding', bindingMode: 'launch',
+    });
+    const artifact = await workspace.putArtifact(
+      'output/exact.pdf', new TextEncoder().encode('presented exact bytes'), 'application/pdf', 'generated', 'current',
+    );
+    await request('/run/start', { sessionId: 'exact-result-chat' });
+    const event = {
+      seq: 0, time: 1234, type: 'deliverables/presented',
+      data: { turn: 1, callId: 'exact-present-call', files: [{ path: '/workspace/output/exact.pdf', exact: true }] },
+    };
+    const artifacts = [{
+      artifactId: artifact.id, filename: artifact.filename, contentType: 'application/pdf',
+      bytes: artifact.bytes, digest: artifact.digest, artifactVersion: artifact.version,
+    }];
+    expect((await request('/result-refs/present', { sessionId: 'exact-result-chat', event, artifacts })).status).toBe(200);
+    // A lost response retries the same atomic command without duplicating the event or reference.
+    expect((await request('/result-refs/present', { sessionId: 'exact-result-chat', event, artifacts })).status).toBe(200);
+    const [reference] = await workspace.propertyResults('exact-result-chat');
+    expect(reference).toMatchObject({
+      filename: 'output/exact.pdf', digest: artifact.digest, artifactVersion: artifact.version,
+      propertyId: 'property-1', instructionId: 'instruction-1', attributed: true,
+      presentationVerified: true, presentedEventSeq: 0,
+    });
+    expect(reference!.createdAt).not.toBe(event.time);
+
+    // The generic writer may retry the committed prefix and append its suffix,
+    // but it may never introduce a new presented event itself.
+    expect((await request('/sessions/exact-result-chat/append', [
+      event,
+      { seq: 1, time: 1235, type: 'session/title', data: { title: 'Exact result' } },
+    ])).status).toBe(200);
+    await expect(request('/sessions/exact-result-chat/append', [{
+      ...event, seq: 2, data: { ...event.data, callId: 'forged-present' },
+    }])).rejects.toThrow('exact-byte presentation command');
+
+    // Overwriting the workspace path cannot move the native event card.
+    await workspace.putArtifact(
+      'output/exact.pdf', new TextEncoder().encode('replacement bytes'), 'application/pdf', 'generated', 'current',
+    );
+    const preview = await workspace.propertyResultAtEvent('exact-result-chat', 0, 0);
+    expect(preview.status).toBe(200);
+    expect(await preview.text()).toBe('presented exact bytes');
+    expect(preview.headers.get('x-office-result-digest')).toBe(artifact.digest);
+  });
+
+  it('commits and idempotently retries an exact unbound presentation without property attribution', async () => {
+    const { workspace, request } = await fixture();
+    await request('/sessions', { header: { id: 'unbound-exact-chat', createdAt: 1000 } });
+    const artifact = await workspace.putArtifact(
+      'unbound.txt', new TextEncoder().encode('unbound exact'), 'text/plain', 'generated', 'current',
+    );
+    await request('/run/start', { sessionId: 'unbound-exact-chat' });
+    const event = {
+      seq: 0, time: 9999, type: 'deliverables/presented',
+      data: { turn: 1, callId: 'unbound-present', files: [{ path: '/workspace/unbound.txt', exact: true }] },
+    };
+    const artifacts = [{
+      artifactId: artifact.id, filename: artifact.filename, contentType: 'text/plain', bytes: artifact.bytes,
+      digest: artifact.digest, artifactVersion: artifact.version,
+    }];
+    expect((await request('/result-refs/present', { sessionId: 'unbound-exact-chat', event, artifacts })).status).toBe(200);
+    expect((await request('/result-refs/present', { sessionId: 'unbound-exact-chat', event, artifacts })).status).toBe(200);
+    expect(await workspace.propertyResults('unbound-exact-chat')).toEqual([
+      expect.objectContaining({
+        propertyId: null, instructionId: null, attributed: false,
+        presentationVerified: true, presentedEventSeq: 0,
+      }),
+    ]);
+  });
+  it('keeps old MIME-pinned bytes while presenting an exact typed copy of a generic sync', async () => {
+    const { workspace, request } = await fixture();
+    const objects = new Map<string, Uint8Array>();
+    (workspace as any).env.FILES = {
+      put: vi.fn(async (key: string, value: Uint8Array) => { objects.set(key, value.slice()); }),
+      get: vi.fn(async (key: string) => objects.has(key) ? { body: new Blob([objects.get(key)!]).stream() } : null),
+      delete: vi.fn(async (key: string) => { objects.delete(key); }),
+    };
+    const sessionId = 'mime-promotion-chat', filename = 'output/result.txt';
+    const bytes = new TextEncoder().encode('same immutable result bytes');
+    await request('/sessions', { header: { id: sessionId, createdAt: 1000 } });
+    await request('/run/start', { sessionId });
+    const upload = async (contentType: string) => (await workspace.runtimeRequest(new Request('http://office.internal/files', {
+      method: 'POST', headers: { 'content-type': contentType, 'x-filename': encodeURIComponent(filename), 'x-file-kind': 'generated' }, body: bytes,
+    }), 'current')).json() as Promise<{ id: string; filename: string; contentType: string; bytes: number; digest: string; version: number }>;
+    const generic = await upload('application/octet-stream');
+    const tuple = (artifact: typeof generic) => ({ artifactId: artifact.id, filename: artifact.filename,
+      contentType: artifact.contentType, bytes: artifact.bytes, digest: artifact.digest, artifactVersion: artifact.version });
+    const event = (seq: number, callId: string) => ({ seq, time: 2000 + seq, type: 'deliverables/presented',
+      data: { turn: 1, callId, files: [{ path: `/workspace/${filename}`, exact: true }] } });
+    expect((await request('/result-refs/present', { sessionId, event: event(0, 'old-mime'), artifacts: [tuple(generic)] })).status).toBe(200);
+    const exact = await upload('text/plain');
+    expect(exact).toMatchObject({ filename, contentType: 'text/plain', bytes: generic.bytes, digest: generic.digest });
+    expect(exact.id).not.toBe(generic.id);
+    expect((await request('/result-refs/present', { sessionId, event: event(1, 'exact-mime'), artifacts: [tuple(exact)] })).status).toBe(200);
+    const references = await workspace.propertyResults(sessionId);
+    expect(references.map(reference => reference.contentType)).toEqual(['text/plain', 'application/octet-stream']);
+    for (const contentType of ['application/octet-stream', 'text/plain']) {
+      const reference = references.find(candidate => candidate.contentType === contentType)!;
+      const preview = await workspace.propertyResult(sessionId, reference.referenceId);
+      expect(preview.headers.get('content-type')).toBe(contentType);
+      expect(await preview.text()).toBe('same immutable result bytes');
+    }
+  });
+  it('rejects unscoped or inexact atomic presentations without advancing history and derives valid descendant scope from its root', async () => {
+    const { workspace, request } = await fixture();
+    await request('/sessions', { header: { id: 'scope-root', createdAt: 1000, delegationDepth: 0 } });
+    await request('/sessions', { header: { id: 'scope-child', createdAt: 1001, origin: 'subagent', parentSession: 'scope-root', delegationDepth: 1 } });
+    await request('/sessions', { header: { id: 'scope-unrelated', createdAt: 1002 } });
+    await request('/sessions', { header: { id: 'scope-malformed', createdAt: 1003, parentSession: 'scope-root', delegationDepth: 1 } });
+    await workspace.bindPropertySession({
+      sessionId: 'scope-root', propertyId: 'property-root', instructionId: 'instruction-root',
+      propertyRevision: 3, instructionRevision: 5, receipt: 'scope-root-binding', bindingMode: 'launch',
+    });
+    const artifact = await workspace.putArtifact('scope.txt', new TextEncoder().encode('scoped bytes'), 'text/plain', 'generated', 'current');
+    const tuple = { artifactId: artifact.id, filename: artifact.filename, contentType: 'text/plain', bytes: artifact.bytes, digest: artifact.digest, artifactVersion: artifact.version };
+    const event = (sessionId: string, path = '/workspace/scope.txt') => ({
+      seq: 0, time: 5000, type: 'deliverables/presented',
+      data: { turn: 1, callId: `present-${sessionId}`, files: [{ path, exact: true }] },
+    });
+    const state = (sessionId: string) => (workspace as any).ctx.storage.sql.exec(
+      'SELECT next_seq,result_refs_json,(SELECT COUNT(*) FROM office_events WHERE session_id=?) AS events FROM office_sessions WHERE id=?',
+      sessionId, sessionId,
+    ).toArray()[0];
+    const rejectUnchanged = async (sessionId: string, exactEvent: unknown, artifacts: unknown[]) => {
+      const before = state(sessionId);
+      expect((await request('/result-refs/present', { sessionId, event: exactEvent, artifacts })).status).toBe(409);
+      expect(state(sessionId)).toEqual(before);
+    };
+
+    await rejectUnchanged('scope-child', event('scope-child'), [tuple]);
+    await request('/run/start', { sessionId: 'scope-root' });
+    await request('/run/end', { sessionId: 'scope-root' });
+    await rejectUnchanged('scope-child', event('scope-child'), [tuple]);
+    await request('/run/start', { sessionId: 'scope-root' });
+    await rejectUnchanged('scope-unrelated', event('scope-unrelated'), [tuple]);
+    await rejectUnchanged('scope-malformed', event('scope-malformed'), [tuple]);
+    await rejectUnchanged('scope-child', event('scope-child', '/workspace/wrong.txt'), [tuple]);
+    await rejectUnchanged('scope-child', event('scope-child'), [{ ...tuple, digest: '0'.repeat(64) }]);
+    await rejectUnchanged('scope-child', event('scope-child'), [{ ...tuple, artifactVersion: tuple.artifactVersion + 1 }]);
+    const duplicateEvent = event('scope-child');
+    duplicateEvent.data.files.push({ path: '/workspace/scope.txt', exact: true });
+    await rejectUnchanged('scope-child', duplicateEvent, [tuple, tuple]);
+    const deleted = await workspace.putArtifact('deleted.txt', new TextEncoder().encode('deleted'), 'text/plain', 'generated', 'current');
+    (workspace as any).ctx.storage.sql.exec("UPDATE office_artifacts SET status='deleted' WHERE id=?", deleted.id);
+    await rejectUnchanged('scope-child', event('scope-child', '/workspace/deleted.txt'), [{
+      artifactId: deleted.id, filename: deleted.filename, contentType: 'text/plain', bytes: deleted.bytes,
+      digest: deleted.digest, artifactVersion: deleted.version,
+    }]);
+
+    expect((await request('/result-refs/present', { sessionId: 'scope-child', event: event('scope-child'), artifacts: [tuple] })).status).toBe(200);
+    expect(await workspace.propertyResults('scope-child')).toEqual([
+      expect.objectContaining({
+        propertyId: 'property-root', instructionId: 'instruction-root', attributed: true,
+        presentationVerified: true, presentedEventSeq: 0,
+      }),
+    ]);
+    expect(state('scope-child')).toMatchObject({ next_seq: 1, events: 1 });
+  });
+  it('pins post-event bytes but leaves path-only presentation provenance unverified', async () => {
+    const { workspace, request, row } = await fixture();
+    const objects = new Map<string, Uint8Array>();
+    (workspace as any).env.FILES = {
+      put: vi.fn(async (key: string, bytes: Uint8Array) => { objects.set(key, bytes.slice()); }),
+      get: vi.fn(async (key: string) => {
+        const bytes = objects.get(key);
+        return bytes ? { body: new Blob([bytes]).stream() } : null;
+      }),
+      delete: vi.fn(async (key: string) => { objects.delete(key); }),
+    };
+    await request('/sessions', { header: { id: 'result-chat', createdAt: 1000 } });
+    await workspace.bindPropertySession({
+      sessionId: 'result-chat', propertyId: 'property-1', instructionId: 'instruction-1',
+      propertyRevision: 2, instructionRevision: 4, receipt: 'result-binding-receipt', bindingMode: 'launch',
+    });
+    const original = await workspace.putArtifact('output/report.pdf', new TextEncoder().encode('exact result'), 'application/pdf', 'generated', 'current');
+    await request('/run/start', { sessionId: 'result-chat' });
+    const forgedReceipt = await request('/result-refs/reserve', {
+      sessionId: 'result-chat', callId: 'present-result', files: [{
+        path: '/workspace/output/report.pdf', filename: 'output/report.pdf', artifactId: original.id,
+        bytes: original.bytes, digest: original.digest, artifactVersion: original.version,
+      }],
+    });
+    expect(forgedReceipt.status).toBe(403);
+    seedLegacyPresented(workspace, 'result-chat', {
+      seq: 0, time: 3000, type: 'deliverables/presented', data: { callId: 'present-result', files: [{ path: '/workspace/output/report.pdf' }] },
+    });
+
+    const first = await request('/result-refs/checkpoint', { sessionId: 'result-chat', eventSeq: 0 });
+    expect(first.status).toBe(200);
+    const reference = (await workspace.propertyResults('result-chat'))[0]!;
+    expect(reference).toMatchObject({
+      digest: original.digest, bytes: 12, artifactVersion: original.version,
+      propertyId: null, instructionId: null, attributed: false, presentedEventSeq: 0,
+    });
+    expect(reference).not.toHaveProperty('artifactId');
+    await request('/result-refs/checkpoint', { sessionId: 'result-chat', eventSeq: 0 });
+    expect(await workspace.propertyResults('result-chat')).toHaveLength(1);
+    expect(await workspace.propertyFiles()).toEqual([
+      expect.objectContaining({
+        artifactId: original.id, filename: 'output/report.pdf', digest: original.digest,
+        bytes: 12, artifactVersion: original.version,
+      }),
+    ]);
+    const selectedFile = await workspace.propertyFile(original.id, original.version, original.digest, 12);
+    expect(selectedFile.status).toBe(200);
+    expect(await selectedFile.text()).toBe('exact result');
+    expect((await workspace.propertyFile(original.id, original.version + 1, original.digest, 12)).status).toBe(404);
+
+    await workspace.putArtifact('output/report.pdf', new TextEncoder().encode('replacement'), 'application/pdf', 'generated', 'current');
+    const response = await workspace.propertyResult('result-chat', reference.referenceId);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('exact result');
+    expect(response.headers.get('x-office-result-digest')).toBe(original.digest);
+    expect(response.headers.get('x-office-result-property')).toBeNull();
+    expect(row.id).toMatch(/^[a-f0-9]{32}$/u);
+  });
+
+  it('fails exact result and file reads if their stored version changes while object bytes are loading', async () => {
+    const { workspace, request } = await fixture();
+    const objects = new Map<string, Uint8Array>();
+    let nextGet: { opened: () => void; wait: Promise<void> } | undefined;
+    const blockNextGet = () => {
+      let opened!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>(resolve => { opened = resolve; });
+      const wait = new Promise<void>(resolve => { release = resolve; });
+      nextGet = { opened, wait };
+      return { started, release };
+    };
+    (workspace as any).env.FILES = {
+      put: vi.fn(async (key: string, bytes: Uint8Array) => { objects.set(key, bytes.slice()); }),
+      get: vi.fn(async (key: string) => {
+        const gate = nextGet;
+        nextGet = undefined;
+        if (gate) { gate.opened(); await gate.wait; }
+        const bytes = objects.get(key);
+        return bytes ? { body: new Blob([bytes]).stream() } : null;
+      }),
+      delete: vi.fn(async (key: string) => { objects.delete(key); }),
+    };
+    await request('/sessions', { header: { id: 'moving-result', createdAt: 1000 } });
+    const artifact = await workspace.putArtifact(
+      'moving.pdf', new TextEncoder().encode('moving exact bytes'), 'application/pdf', 'generated', 'current',
+    );
+    seedLegacyPresented(workspace, 'moving-result', {
+      seq: 0, time: 2000, type: 'deliverables/presented',
+      data: { callId: 'moving-present', files: [{ path: '/workspace/moving.pdf' }] },
+    });
+    await request('/result-refs/checkpoint', { sessionId: 'moving-result', eventSeq: 0 });
+    const reference = (await workspace.propertyResults('moving-result'))[0]!;
+    await workspace.putArtifact('sentinel.txt', new TextEncoder().encode('sentinel'), 'text/plain', 'generated', 'current');
+
+    const resultGate = blockNextGet();
+    const resultRead = workspace.propertyResult('moving-result', reference.referenceId);
+    await resultGate.started;
+    (workspace as any).ctx.storage.sql.exec("UPDATE office_artifacts SET status='deleted' WHERE id=?", artifact.id);
+    resultGate.release();
+    expect((await resultRead).status).toBe(409);
+
+    const saved = (workspace as any).ctx.storage.sql.exec(
+      'SELECT * FROM office_artifacts WHERE id=?', artifact.id,
+    ).toArray()[0] as Record<string, string | number | null>;
+    (workspace as any).ctx.storage.sql.exec('DELETE FROM office_artifacts WHERE id=?', artifact.id);
+    (workspace as any).ctx.storage.sql.exec(`INSERT INTO office_artifacts
+      (id,filename,key,bytes,content_type,digest,status,kind,created_at,created_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+    saved.id, saved.filename, saved.key, saved.bytes, saved.content_type, saved.digest,
+    'ready', saved.kind, saved.created_at, saved.created_at_ms);
+    const moved = (workspace as any).ctx.storage.sql.exec(
+      'SELECT rowid AS version FROM office_artifacts WHERE id=?', artifact.id,
+    ).toArray()[0] as { version: number };
+    expect(moved.version).not.toBe(reference.artifactVersion);
+    expect(await workspace.propertyResults('moving-result')).toEqual([]);
+    expect((await workspace.propertyResult('moving-result', reference.referenceId)).status).toBe(404);
+
+    const fileGate = blockNextGet();
+    const fileRead = workspace.propertyFile(artifact.id, moved.version, artifact.digest, artifact.bytes);
+    await fileGate.started;
+    (workspace as any).ctx.storage.sql.exec("UPDATE office_artifacts SET status='deleted' WHERE id=?", artifact.id);
+    fileGate.release();
+    expect((await fileRead).status).toBe(409);
+  });
+
+  it('keeps a pre-link presented result private and unattributed after manual binding', async () => {
+    const { workspace, request } = await fixture();
+    await request('/sessions', { header: { id: 'legacy-result-chat', createdAt: 1000 } });
+    await workspace.putArtifact('legacy.txt', new TextEncoder().encode('legacy'), 'text/plain', 'generated', 'current');
+    seedLegacyPresented(workspace, 'legacy-result-chat', {
+      seq: 0, time: 2000, type: 'deliverables/presented', data: { callId: 'present-legacy', files: [{ path: '/workspace/legacy.txt' }] },
+    });
+    await request('/result-refs/checkpoint', { sessionId: 'legacy-result-chat', eventSeq: 0 });
+    await workspace.bindPropertySession({
+      sessionId: 'legacy-result-chat', propertyId: 'property-1', propertyRevision: 3,
+      receipt: 'manual-result-binding', bindingMode: 'manual',
+    });
+
+    await request('/result-refs/checkpoint', { sessionId: 'legacy-result-chat', eventSeq: 0 });
+    expect(await workspace.propertyResults('legacy-result-chat')).toEqual([
+      expect.objectContaining({ propertyId: null, instructionId: null, attributed: false, presentedEventSeq: 0 }),
+    ]);
+  });
+  it('keeps delegated path-only result checkpoints unverified regardless of timestamps', async () => {
+    const { workspace, request } = await fixture();
+    await request('/sessions', { header: { id: 'result-root', createdAt: 1000, delegationDepth: 0 } });
+    await request('/sessions', { header: {
+      id: 'result-child', createdAt: 1100, origin: 'subagent', parentSession: 'result-root', delegationDepth: 1,
+    } });
+    const binding = await workspace.bindPropertySession({
+      sessionId: 'result-root', propertyId: 'property-1', instructionId: 'instruction-1',
+      propertyRevision: 2, instructionRevision: 3, receipt: 'delegated-result-binding', bindingMode: 'launch',
+    });
+    await workspace.putArtifact('delegated.pdf', new TextEncoder().encode('delegated result'), 'application/pdf', 'generated', 'current');
+    seedLegacyPresented(workspace, 'result-child', {
+      seq: 0, time: binding.boundAt, type: 'deliverables/presented', data: { callId: 'present-delegated', files: [{ path: '/workspace/delegated.pdf' }] },
+    });
+    await request('/result-refs/checkpoint', { sessionId: 'result-child', eventSeq: 0 });
+    expect(await workspace.propertyResults('result-child')).toEqual([
+      expect.objectContaining({
+        propertyId: null, instructionId: null, attributed: false, presentedEventSeq: 0,
+      }),
+    ]);
+
+    await request('/sessions', { header: { id: 'legacy-root', createdAt: 1000, delegationDepth: 0 } });
+    await request('/sessions', { header: {
+      id: 'legacy-child', createdAt: 1100, origin: 'subagent', parentSession: 'legacy-root', delegationDepth: 1,
+    } });
+    await workspace.putArtifact('legacy-delegated.pdf', new TextEncoder().encode('old result'), 'application/pdf', 'generated', 'current');
+    const legacyBinding = await workspace.bindPropertySession({
+      sessionId: 'legacy-root', propertyId: 'property-1', propertyRevision: 2,
+      receipt: 'legacy-delegated-binding', bindingMode: 'manual',
+    });
+    // Make the boundary deterministic even when reservation and binding occur
+    // in the same millisecond, then forge a future runtime event timestamp.
+    (workspace as any).ctx.storage.sql.exec(
+      'UPDATE office_artifacts SET created_at_ms=? WHERE filename=?', legacyBinding.boundAt - 1, 'legacy-delegated.pdf',
+    );
+    seedLegacyPresented(workspace, 'legacy-child', {
+      seq: 0, time: legacyBinding.boundAt + 86_400_000,
+      type: 'deliverables/presented', data: { callId: 'present-legacy-delegated', files: [{ path: '/workspace/legacy-delegated.pdf' }] },
+    });
+    await request('/result-refs/checkpoint', { sessionId: 'legacy-child', eventSeq: 0 });
+    expect(await workspace.propertyResults('legacy-child')).toEqual([
+      expect.objectContaining({ propertyId: null, instructionId: null, attributed: false, presentedEventSeq: 0 }),
+    ]);
+
+    await workspace.putArtifact('new-delegated.pdf', new TextEncoder().encode('new result'), 'application/pdf', 'generated', 'current');
+    (workspace as any).ctx.storage.sql.exec(
+      'UPDATE office_artifacts SET created_at_ms=? WHERE filename=?', legacyBinding.boundAt, 'new-delegated.pdf',
+    );
+    seedLegacyPresented(workspace, 'legacy-child', {
+      seq: 1, time: 0, type: 'deliverables/presented', data: { callId: 'present-new-delegated', files: [{ path: '/workspace/new-delegated.pdf' }] },
+    });
+    await request('/result-refs/checkpoint', { sessionId: 'legacy-child', eventSeq: 1 });
+    expect(await workspace.propertyResults('legacy-child')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ propertyId: null, instructionId: null, attributed: false, presentedEventSeq: 1 }),
+    ]));
+  });
   it('serves fictional plugin mail only to the current authorised runtime', async () => {
     const { workspace, db } = await fixture();
     const request = () => new Request('http://office.internal/email-demo/v0/inboxes/inbox%40estate-demo.example.com/messages');
@@ -39,8 +633,11 @@ describe('workspace lifecycle races', () => {
     const file = await workspace.putArtifact('output/report.pdf', new TextEncoder().encode('report'), 'application/pdf', 'generated', 'current');
     await request('/sessions/first/append', [
       { seq: 0, time: 3000, type: 'session/title', data: { title: 'Prepare report' } },
-      { seq: 1, time: 4000, type: 'deliverables/presented', data: { files: [{ path: '/workspace/output/report.pdf' }] } },
     ]);
+    seedLegacyPresented(workspace, 'first', {
+      seq: 1, time: 4000, type: 'deliverables/presented',
+      data: { callId: 'present-today', files: [{ path: '/workspace/output/report.pdf' }] },
+    });
     const launch = vi.spyOn(workspace, 'launch');
     expect(await workspace.todayWork()).toEqual([
       { id: 'first', title: 'Prepare report', updatedAt: 4000, files: [{ id: file.id, filename: 'output/report.pdf' }] },
@@ -166,9 +763,7 @@ describe('workspace lifecycle races', () => {
   });
   it('binds a live browser transport to its workspace grant, current organisation and active membership', async () => {
     const { workspace, row, db } = await fixture();
-    const sessionHash = await hash('alice'); const workspaceGrantHash = await hash('workspace-browser-grant');
-    db.raw.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,NULL)')
-      .run(workspaceGrantHash, row.id, sessionHash, Math.floor(Date.now() / 1000) + 3600);
+    const { sessionHash, workspaceGrantHash } = await createBrowserGrant(db, row.id);
     vi.spyOn(workspace, 'launch').mockResolvedValue();
     const forward = vi.fn().mockResolvedValue(new Response('native'));
     Object.assign(workspace, { containerFetch: forward });
@@ -187,9 +782,7 @@ describe('workspace lifecycle races', () => {
   });
   it('does not publish a Container response when browser authority changes during forwarding', async () => {
     const { workspace, row, db } = await fixture();
-    const sessionHash = await hash('alice'); const workspaceGrantHash = await hash('workspace-browser-grant');
-    db.raw.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,NULL)')
-      .run(workspaceGrantHash, row.id, sessionHash, Math.floor(Date.now() / 1000) + 3600);
+    const { sessionHash, workspaceGrantHash } = await createBrowserGrant(db, row.id);
     vi.spyOn(workspace, 'launch').mockResolvedValue();
     const forward = vi.fn(async () => {
       db.raw.prepare("UPDATE sessions SET organisation_id='org-b' WHERE token_hash=?").run(sessionHash);
@@ -205,6 +798,8 @@ describe('workspace lifecycle races', () => {
   });
   it('admits only one simultaneous task and does not let another session release its claim', async () => {
     const { request, values } = await fixture();
+    await request('/sessions', { header: { id: 'a', createdAt: 1000 } });
+    await request('/sessions', { header: { id: 'b', createdAt: 1000 } });
     const results = await Promise.all(['a', 'b'].map(sessionId => request('/run/start', { sessionId })));
     expect(results.map(r => r.status).sort()).toEqual([200, 409]);
     const winner = (values.get('run') as { sessionId: string }).sessionId;
@@ -385,9 +980,7 @@ describe('workspace lifecycle races', () => {
   it('lets an admitted proxy request leave when stop begins during its authority check', async () => {
     const { workspace, env, db, row } = await fixture();
     vi.spyOn(workspace as any, 'getState').mockResolvedValue({ status: 'stopped' });
-    const sessionHash = await hash('alice'); const workspaceGrantHash = await hash('workspace-browser-grant');
-    db.raw.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,NULL)')
-      .run(workspaceGrantHash, row.id, sessionHash, Math.floor(Date.now() / 1000) + 3600);
+    const { sessionHash, workspaceGrantHash } = await createBrowserGrant(db, row.id);
     const originalPrepare = env.DB.prepare.bind(env.DB);
     let recordStarted!: () => void;
     const atRecord = new Promise<void>(resolve => { recordStarted = resolve; });
@@ -416,9 +1009,7 @@ describe('workspace lifecycle races', () => {
   it('waits for an ordinary response body to finish before stopping the runtime', async () => {
     const { workspace, row, db, container } = await fixture();
     container.running = true;
-    const sessionHash = await hash('alice'); const workspaceGrantHash = await hash('workspace-browser-grant');
-    db.raw.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,NULL)')
-      .run(workspaceGrantHash, row.id, sessionHash, Math.floor(Date.now() / 1000) + 3600);
+    const { sessionHash, workspaceGrantHash } = await createBrowserGrant(db, row.id);
     vi.spyOn(workspace, 'launch').mockResolvedValue();
     let finishBody!: () => void;
     const body = new ReadableStream<Uint8Array>({
@@ -566,16 +1157,48 @@ describe('workspace lifecycle races', () => {
     expect(workspace.listArtifacts()).toEqual([]);
     expect(files.delete).toHaveBeenCalledTimes(1);
   });
-  it('restores a reverted version without rewriting or duplicating its bytes', async () => {
+  it('creates an immutable artifact version when reverting to earlier bytes', async () => {
     const { workspace, files } = await fixture();
     const save = (text: string) => workspace.putArtifact('draft.txt', new TextEncoder().encode(text), 'text/plain');
     const original = await save('first');
     const updated = await save('second');
     const restored = await save('first');
-    expect(restored.id).toBe(original.id);
+    expect(restored.id).not.toBe(original.id);
     expect(restored.version).toBeGreaterThan(updated.version);
-    expect(workspace.listArtifacts().map(file => file.id)).toEqual([original.id, updated.id]);
-    expect(files.put).toHaveBeenCalledTimes(2);
+    expect(workspace.listArtifacts().map(file => file.id)).toEqual([restored.id, updated.id, original.id]);
+    expect(files.put).toHaveBeenCalledTimes(3);
+  });
+  it('keeps a pinned exact preview readable across same-MIME overwrite and revert until explicit deletion', async () => {
+    const { workspace, request } = await fixture();
+    const objects = new Map<string, Uint8Array>();
+    const put = vi.fn(async (key: string, value: Uint8Array) => { objects.set(key, value.slice()); });
+    const removeObject = vi.fn(async (key: string) => { objects.delete(key); });
+    (workspace as any).env.FILES = { put,
+      get: vi.fn(async (key: string) => objects.has(key) ? { body: new Blob([objects.get(key)!]).stream() } : null),
+      delete: removeObject };
+    const sessionId = 'reverted-result-chat', filename = 'result.txt';
+    await request('/sessions', { header: { id: sessionId, createdAt: 1000 } });
+    await request('/run/start', { sessionId });
+    const original = await workspace.putArtifact(filename, new TextEncoder().encode('first'), 'text/plain', 'generated', 'current');
+    const event = { seq: 0, time: 2000, type: 'deliverables/presented',
+      data: { turn: 1, callId: 'pin-original', files: [{ path: `/workspace/${filename}`, exact: true }] } };
+    expect((await request('/result-refs/present', { sessionId, event, artifacts: [{
+      artifactId: original.id, filename, contentType: original.contentType, bytes: original.bytes,
+      digest: original.digest, artifactVersion: original.version,
+    }] })).status).toBe(200);
+    await workspace.putArtifact(filename, new TextEncoder().encode('second'), 'text/plain', 'generated', 'current');
+    const restored = await workspace.putArtifact(filename, new TextEncoder().encode('first'), 'text/plain', 'generated', 'current');
+    expect(restored.id).not.toBe(original.id);
+    const reference = (await workspace.propertyResults(sessionId))[0]!;
+    const preview = await workspace.propertyResult(sessionId, reference.referenceId);
+    expect(await preview.text()).toBe('first');
+    const removed = await workspace.runtimeRequest(new Request(`http://office.internal/files/${restored.id}`, {
+      method: 'DELETE', headers: { 'x-file-version': String(restored.version) },
+    }), 'current');
+    expect(await removed.json()).toEqual({ deleted: true });
+    expect(workspace.listArtifacts()).toEqual([]);
+    expect((await workspace.propertyResult(sessionId, reference.referenceId)).status).toBe(404);
+    expect(removeObject).toHaveBeenCalledTimes(3);
   });
   it('shares storage and quota for concurrent identical saves', async () => {
     const { workspace, files, env } = await fixture();
@@ -587,6 +1210,30 @@ describe('workspace lifecycle races', () => {
     expect(second).toEqual(first);
     expect(files.put).toHaveBeenCalledTimes(1);
     expect(workspace.listArtifacts()).toHaveLength(1);
+  });
+  it('isolates MIME and kind identities while sharing only an identical tuple', async () => {
+    const { workspace, files, env } = await fixture();
+    const bytes = new TextEncoder().encode('same report');
+    env.MAX_STORAGE_BYTES = String(bytes.length * 2);
+    const generated = await workspace.putArtifact('report.txt', bytes, 'text/plain', 'generated');
+    expect(await workspace.putArtifact('report.txt', bytes, 'text/plain', 'generated')).toEqual(generated);
+    const source = await workspace.putArtifact('report.txt', bytes, 'text/plain', 'source');
+    expect(source.id).not.toBe(generated.id);
+    await expect(workspace.putArtifact('report.txt', bytes, 'text/csv', 'generated')).rejects.toThrow('storage limit');
+    expect(files.put).toHaveBeenCalledTimes(2);
+    expect(workspace.listArtifacts()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: generated.id, kind: 'generated', content_type: 'text/plain' }),
+      expect.objectContaining({ id: source.id, kind: 'source', content_type: 'text/plain' }),
+    ]));
+  });
+  it('enforces the private attachment namespace in both directions', async () => {
+    const { workspace } = await fixture();
+    const bytes = new TextEncoder().encode('attachment');
+    await expect(workspace.putArtifact('report.txt', bytes, 'text/plain', 'attachment')).rejects.toThrow('Reserved file name');
+    await expect(workspace.putArtifact('__attachments__/report.txt', bytes, 'text/plain', 'generated')).rejects.toThrow('Reserved file name');
+    await expect(workspace.putArtifact('__attachments__/report.txt', bytes, 'text/plain', 'attachment')).resolves.toMatchObject({
+      filename: '__attachments__/report.txt', contentType: 'text/plain',
+    });
   });
   it('only accepts native removal for the current saved version and allows recreation', async () => {
     const { workspace, files } = await fixture();
@@ -602,7 +1249,7 @@ describe('workspace lifecycle races', () => {
     expect(files.delete).not.toHaveBeenCalled();
     expect(await (await remove(restored)).json()).toEqual({ deleted: true });
     expect(workspace.listArtifacts()).toEqual([]);
-    expect(files.delete).toHaveBeenCalledTimes(2);
+    expect(files.delete).toHaveBeenCalledTimes(3);
     await save('second');
     expect(workspace.listArtifacts()).toHaveLength(1);
   });

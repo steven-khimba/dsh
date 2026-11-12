@@ -1,0 +1,76 @@
+# Frontend parity contract
+
+The exposed UI recorded at the start of this rewrite is the functional baseline.
+This table records what must be preserved, what controls its visibility and where
+its data is owned. The owned implementation now replaces the retired account
+renderers; acceptance remains pending until the evidence requirements below pass.
+Local implementation and fixture coverage do not establish signed-in staging parity.
+
+| Surface | Current exposed behaviour | Gate and owner | Owned implementation | Acceptance |
+| --- | --- | --- | --- | --- |
+| Entry and navigation | Sign-in/invitation states, organisation selection and switching, account menu, sign-out cleanup, responsive navigation and unavailable-record handling | Authenticated profile; navigation varies by `agencyExperience`, `crmScope`, estate enablement and People access. Gateway owns account/session context | `apps/frontend/src/ui/App.tsx` | Implemented; staging acceptance pending |
+| Today | Agency attention, property work, private continued work and drafts, downloads, and upcoming/recent schedule summaries; sections refresh independently | `agencyExperience`; CRM owns shared records, runtime owns private conversations, Marketing owns derived work | `apps/frontend/src/features/today/` | Implemented; staging acceptance pending |
+| Work compatibility | General-workspace starters, recent conversations, generated files, new/resume task launches | Shown outside agency experience when no CRM/estate home supersedes it; runtime owns work | `apps/frontend/src/features/work/` | Implemented; staging acceptance pending |
+| Properties directory | Search, filters, pagination, creation where enabled, archive state and record deep links | CRM scope uses CRM; guided estate experience uses the estate workflow. CRM owns property identity and facts | `apps/frontend/src/features/properties/` | Implemented; staging acceptance pending |
+| Property detail | Overview and editable facts, photos and order, source material, instructions, private-chat linking, tasks, enquiries, viewings, offers, transactions, documents, marketing review, brochures, shared notes/activity and permitted archive actions | Exact organisation/property authorisation; action gates depend on CRM scope, estate enablement and role. CRM owns records; Marketing owns derived outputs | `apps/frontend/src/features/properties/` | Implemented; staging acceptance pending |
+| Guided marketing | Add material, existing voice-note flow when enabled, extraction and fact review, agency-brand analysis/review/activation, campaign composition, preview, retry, approval, download and history | `agencyExperience` and estate settings; voice toggle is admin-only. CRM owns canonical facts; Marketing owns materials and outputs | `apps/frontend/src/features/marketing/` | Implemented; staging acceptance pending |
+| People | Person, Organisation and Group directories; search/pagination; create/edit; relationships; activity; merge; archive; owner/admin privacy tools; direct record links | `crmPeopleEnabled` or full CRM scope, with role gates for management/privacy actions. CRM owns People | `apps/frontend/src/features/people/` | Implemented; staging acceptance pending |
+| Email | Open hosted workbench, select mailbox/folder, list/search/read/mark messages, create/edit/copy/delete drafts, attachments, reply drafts, preview/confirm operations and exposed scheduling/cancellation outcomes | Private workspace and installed hosted demo email service | `apps/frontend/src/features/email/`, backed by `dsh-email` 0.25.0 server contracts | Pending |
+| Scheduled tasks | Account summary/launcher plus native catalogue, create/edit, pause/resume, run, delete/clear ended, destination selection, history and task detail; chat cards and sidebar marks share the catalogue | Model-configured private workspace and schedule access; runtime owns schedules | `packages/hosted-office/src/client/schedule-page.ts` and owned account launcher | Implemented; staging acceptance pending |
+| Settings | Organisation switcher; brochure style for CRM owner; agency brand; office logo; admin voice toggle; System/Light/Dark appearance; Google/Microsoft connect/manage/disconnect; mobile sign-in link; workspace restart; admin invitations/members; conversation deletion; workspace-data deletion | Individual controls use owner/admin, agency, CRM and provider-configuration gates. Their existing services remain owners | `apps/frontend/src/features/settings/` | Implemented; staging acceptance pending |
+| Retained native chat | New/resumed/property-linked conversations, drafts, send/stream/cancel/reconnect/reload, attachments, tools, questions and deliverables | Authenticated private workspace; Harness and its controllers own the surface | Pinned Harness client and controllers | Retained; local browser/recovery proof passed; staging pending |
+
+## Routes and compatibility
+
+Canonical account destinations remain `#today`, `#properties`, `#people`,
+`#email`, `#scheduled`, `#settings` and, for applicable non-agency accounts,
+`#work`. Properties support:
+
+- `#properties/:organisation/:property/:section`, where the current sections
+  include `overview`, `work`, `documents`, `marketing` and `activity`;
+- `#properties/:organisation/:property/instructions/:instruction/:section`;
+- `#properties/new` where creation is authorised;
+- `#people/:organisation/:record`.
+
+Keep these compatibility behaviours:
+
+- `#connections` resolves to Settings.
+- Agency `#chats` and `#work` resolve to Today; other `#chats` resolves to Work.
+- CRM `#catalogue` and `#legacy-properties` resolve to the single Properties
+  section.
+- Earlier property tab names `details`, `assets`, `campaign` and `history`, and
+  saved catalogue record links, continue to reach the corresponding record.
+- Saved workspace panel identities remain stable, including `schedules` and
+  `dsh-email.workbench`.
+
+Files and Chats are not restored as agency top-level navigation. Existing file
+downloads, attachments, deliverables and saved compatibility destinations remain
+available through their current contexts.
+
+## Explicit exclusions
+
+The user explicitly retired the legacy full-CRM Staff review/admin panel on
+12 November 2026, choosing "Retire the legacy panel; keep the agreed agency UI".
+Its generic proposal confirmations and admin forms are outside this rewrite.
+
+The rewrite does not expose email account configuration, recipient-rule
+management or mail-task administration outside the owned Email adapter and
+browser policy. It also does not expose plugin management,
+model/settings editors or any other latent plugin/backend operation merely
+because the installed package implements it.
+
+New navigation, new record types, voice capabilities beyond the existing gated
+flow, and new CRM or Marketing persistence are outside parity.
+
+## Evidence required to change a status
+
+A row moves from `Pending` only after its current gates, success path, empty and
+error states, meaningful mutation conflicts and narrow/mobile behaviour have
+been checked against the replacement. Native chat and schedule parity also need
+cross-surface checks: schedule mutations must update the shared chat view, and
+account identity changes must clear or preserve private drafts according to the
+existing contract.
+
+Automated checks establish repeatability. Signed-in staging acceptance remains
+required for provider, workspace, frame and real-browser behaviour that fixtures
+cannot prove.

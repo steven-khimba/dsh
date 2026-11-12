@@ -93,8 +93,8 @@
         "weight": { "type": "integer", "minimum": 100, "maximum": 900, "multipleOf": 100 }
       }
     },
-    "layout": {
-      "type": "object", "additionalProperties": false, "required": ["width", "height", "unit", "orientation", "heroRatio"],
+    "layoutShape": {
+      "type": "object", "required": ["width", "height", "unit", "orientation", "heroRatio"],
       "properties": {
         "width": { "type": "number", "minimum": 1, "maximum": 10000 },
         "height": { "type": "number", "minimum": 1, "maximum": 10000 },
@@ -103,14 +103,16 @@
         "heroRatio": { "type": "number", "minimum": 0.2, "maximum": 0.8 }
       }
     },
+    "layout": {
+      "type": "object",
+      "$ref": "#/$defs/layoutShape",
+      "unevaluatedProperties": false
+    },
     "brochureLayout": {
-      "type": "object", "additionalProperties": false, "required": ["width", "height", "unit", "orientation", "heroRatio"],
+      "type": "object",
+      "$ref": "#/$defs/layoutShape",
+      "unevaluatedProperties": false,
       "properties": {
-        "width": { "type": "number", "minimum": 1, "maximum": 10000 },
-        "height": { "type": "number", "minimum": 1, "maximum": 10000 },
-        "unit": { "enum": ["mm", "px"] },
-        "orientation": { "enum": ["portrait", "landscape", "square"] },
-        "heroRatio": { "type": "number", "minimum": 0.2, "maximum": 0.8 },
         "template": { "enum": ["editorial-a4"] }
       },
       "allOf": [{

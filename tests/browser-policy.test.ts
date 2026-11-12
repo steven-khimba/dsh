@@ -1,0 +1,175 @@
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Script } from 'node:vm';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  BROWSER_DENIED_BODY_DRAIN_LIMIT, browserEventAllowed, browserFetchAllowed,
+  browserPolicySource, browserRemoteAllowed, drainDeniedBrowserRequest,
+} from '../runtime/browser-policy.mjs';
+import {
+  assertBrowserPolicyUnpatched, patchBrowserPolicy, patchConnectionSource, patchGatewaySource,
+} from '../runtime/patch-browser-policy.mjs';
+
+const temporary: string[] = [];
+const require = createRequire(import.meta.url);
+afterEach(async () => Promise.all(temporary.splice(0).map(path => rm(path, { recursive: true, force: true }))));
+
+describe('browser product policy', () => {
+  it('allows retained chat and schedule operations while denying management operations', () => {
+    expect(browserRemoteAllowed('session/prompt')).toBe(true);
+    expect(browserRemoteAllowed('session/follow')).toBe(true);
+    expect(browserRemoteAllowed('schedule/edit')).toBe(true);
+    expect(browserRemoteAllowed('$events')).toBe(true);
+    for (const endpoint of [
+      'messageFeedback/delete', 'messageFeedback/list', 'messageFeedback/put',
+      'workspace/archiveSession', 'workspace/create', 'workspace/delete', 'workspace/follow',
+      'workspace/initializeDefault', 'workspace/insertBefore',
+      'workspace/pinSession', 'workspace/rename', 'workspace/unarchiveSession', 'workspace/unpinSession',
+    ]) expect(browserRemoteAllowed(endpoint)).toBe(true);
+    for (const endpoint of [
+      '$host/isLoopback', 'actionCards/act', 'agentPresets/read',
+      'cotTranslation/limits', 'cotTranslation/translate', 'schedule/view',
+      'session/canOpenWorkspacePath', 'session/initializeDefaultModel',
+      'workspace/insertSessionBefore',
+    ]) expect(browserRemoteAllowed(endpoint)).toBe(false);
+    expect(browserRemoteAllowed('pluginManager/installBundle')).toBe(false);
+    expect(browserRemoteAllowed('settings/mutate')).toBe(false);
+    expect(browserRemoteAllowed('session/openWorkspacePath')).toBe(false);
+    expect(browserRemoteAllowed('newPlugin/newMethod')).toBe(false);
+  });
+
+  it('limits forwarded events to the retained browser workflows', () => {
+    expect(browserEventAllowed('api-session/status')).toBe(true);
+    expect(browserEventAllowed('user-questions/request')).toBe(true);
+    expect(browserEventAllowed('schedule/changed')).toBe(true);
+    expect(browserEventAllowed('plugin-manager/install-state')).toBe(false);
+    expect(browserEventAllowed('new-plugin/changed')).toBe(false);
+  });
+
+  it('filters actions inside shared email routes', async () => {
+    const request = (path: string, action: string) => new Request(`https://workspace.example${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }),
+    });
+    expect(await browserFetchAllowed(request('/api/dsh-email/mailbox', 'read'))).toBe(true);
+    expect(await browserFetchAllowed(request('/api/dsh-email/drafts', 'update'))).toBe(true);
+    expect(await browserFetchAllowed(request('/api/dsh-email/drafts', 'saveRules'))).toBe(false);
+    for (const action of ['rules', 'saveRules', 'matchRules']) expect(await browserFetchAllowed(request('/api/dsh-email/drafts/upload', action))).toBe(false);
+    expect(await browserFetchAllowed(new Request('https://workspace.example/api/dsh-email/drafts/upload', {
+      method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array([1]),
+    }))).toBe(true);
+    expect(await browserFetchAllowed(request('/api/dsh-email/tasks', 'save'))).toBe(false);
+    for (const [path, method] of [
+      ['/api/changes.summary', 'GET'], ['/api/changes.diff', 'GET'], ['/api/changes.open', 'POST'],
+      ['/api/present.host', 'GET'], ['/api/present.open', 'POST'],
+    ] as const) expect(await browserFetchAllowed(new Request(`https://workspace.example${path}`, { method }))).toBe(false);
+    expect(await browserFetchAllowed(request('/api/unknown', 'read'))).toBe(false);
+  });
+
+  it('allows both native session export phases but no mutating method', async () => {
+    for (const method of ['GET', 'HEAD']) {
+      expect(await browserFetchAllowed(new Request('https://workspace.example/api/session.export', { method }))).toBe(true);
+    }
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      expect(await browserFetchAllowed(new Request('https://workspace.example/api/session.export', { method }))).toBe(false);
+    }
+  });
+
+  it('drains only declared, bounded denied request bodies', async () => {
+    const smallBody = JSON.stringify({ action: 'rules' });
+    const small = new Request('https://workspace.example/api/dsh-email/drafts/upload', {
+      method: 'POST', headers: { 'content-length': String(Buffer.byteLength(smallBody)) }, body: smallBody,
+    });
+    expect(await drainDeniedBrowserRequest(small)).toBe(true);
+    expect(small.bodyUsed).toBe(true);
+
+    const undeclared = new Request('https://workspace.example/api/dsh-email/drafts/upload', {
+      method: 'POST', body: smallBody,
+    });
+    expect(await drainDeniedBrowserRequest(undeclared)).toBe(false);
+    expect(undeclared.bodyUsed).toBe(false);
+
+    const oversized = new Request('https://workspace.example/api/dsh-email/drafts/upload', {
+      method: 'POST', headers: { 'content-length': String(BROWSER_DENIED_BODY_DRAIN_LIMIT + 1) }, body: smallBody,
+    });
+    expect(await drainDeniedBrowserRequest(oversized)).toBe(false);
+    expect(oversized.bodyUsed).toBe(false);
+  });
+
+  it('patches and syntax-checks the actual pinned upstream bundles', async () => {
+    const [gateway, connection] = await Promise.all([
+      readFile(require.resolve('@deepseek-ai/dsh-api-gateway'), 'utf8'),
+      readFile(require.resolve('@deepseek-ai/dsh-client-connection'), 'utf8'),
+    ]);
+    const patchedGateway = patchGatewaySource(gateway);
+    const patchedConnection = patchConnectionSource(connection);
+    expect(patchedGateway).toContain('__dshOfficeBrowserRemoteAllowed(endpoint)');
+    expect(patchedGateway).toContain('__dshOfficeBrowserEventAllowed(frame.event)');
+    expect(patchedGateway).toContain('__dshOfficeBrowserEventAllowed(pending.source.event)');
+    expect(patchedConnection).toContain('await __dshOfficeBrowserFetchAllowed(request)');
+    expect(patchedConnection).toContain('await __dshOfficeBrowserDrainDeniedRequest(request)');
+    expect(patchedConnection).toContain('this.browserPeer.__dshOfficeBrowser = true');
+    expect(patchGatewaySource(patchedGateway)).toBe(patchedGateway);
+    expect(patchConnectionSource(patchedConnection)).toBe(patchedConnection);
+    expect(() => patchGatewaySource(patchedGateway.replace(
+      '__dshOfficeBrowserEventAllowed(frame.event)) continue',
+      '__dshOfficeBrowserEventAllowed(frame.event)) void 0',
+    ))).toThrow('enforcement is incomplete');
+    expect(() => patchConnectionSource(patchedConnection.replace(
+      'peer.__dshOfficeBrowser = true', 'peer.__dshOfficeBrowser = false',
+    ))).toThrow('enforcement is incomplete');
+
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-browser-policy-'));
+    temporary.push(directory);
+    const gatewayPath = join(directory, 'gateway.mjs');
+    const connectionPath = join(directory, 'connection.mjs');
+    await Promise.all([writeFile(gatewayPath, patchedGateway), writeFile(connectionPath, patchedConnection)]);
+    execFileSync(process.execPath, ['--check', gatewayPath]);
+    execFileSync(process.execPath, ['--check', connectionPath]);
+  });
+
+  it('patches real bundle files and refuses a lingering opt-in proof patch', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-browser-policy-files-'));
+    temporary.push(directory);
+    const gatewayPath = join(directory, 'gateway.mjs');
+    const connectionPath = join(directory, 'connection.mjs');
+    await Promise.all([
+      writeFile(gatewayPath, await readFile(require.resolve('@deepseek-ai/dsh-api-gateway'), 'utf8')),
+      writeFile(connectionPath, await readFile(require.resolve('@deepseek-ai/dsh-client-connection'), 'utf8')),
+    ]);
+    await assertBrowserPolicyUnpatched({ gatewayPath, connectionPath });
+    await patchBrowserPolicy({ gatewayPath, connectionPath });
+    await expect(assertBrowserPolicyUnpatched({ gatewayPath, connectionPath })).rejects.toThrow(
+      'while DSH_ENABLE_BROWSER_PRODUCT_POLICY is disabled',
+    );
+  });
+
+  it('embeds the same reviewed policy used by the unit-level decisions', async () => {
+    const source = browserPolicySource();
+    const evaluate = new Script(`${source}\n({ remote: __dshOfficeBrowserRemoteAllowed, event: __dshOfficeBrowserEventAllowed, fetch: __dshOfficeBrowserFetchAllowed });`).runInNewContext({
+      Request, URL,
+    }) as {
+      remote(endpoint: string): boolean;
+      event(event: string): boolean;
+      fetch(request: Request): Promise<boolean>;
+    };
+    expect(evaluate.remote('session/prompt')).toBe(true);
+    expect(evaluate.remote('workspace/initializeDefault')).toBe(true);
+    expect(evaluate.remote('workspace/insertBefore')).toBe(true);
+    expect(evaluate.remote('workspace/insertSessionBefore')).toBe(false);
+    expect(evaluate.remote('messageFeedback/put')).toBe(true);
+    expect(evaluate.remote('schedule/view')).toBe(false);
+    expect(evaluate.remote('actionCards/act')).toBe(false);
+    expect(evaluate.remote('pluginManager/listPlugins')).toBe(false);
+    expect(evaluate.event('schedule/changed')).toBe(true);
+    expect(evaluate.event('plugin-manager/changed')).toBe(false);
+    expect(await evaluate.fetch(new Request('https://workspace.example/api/dsh-email/drafts', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'saveRules' }),
+    }))).toBe(false);
+    expect(await evaluate.fetch(new Request('https://workspace.example/api/dsh-email/drafts/upload', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'rules' }),
+    }))).toBe(false);
+  });
+});
