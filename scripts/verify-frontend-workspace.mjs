@@ -268,17 +268,15 @@ try {
     }),
   }));
   const accountLaunch = { intent: 'account', section: 'work', destination: '#work/files' };
+  let launchReceipt = 'frontend-proof-launch';
   let launchReads = 0;
   let launchAcknowledged = false;
-  let releaseAccountLaunch;
-  const accountLaunchGate = new Promise(resolvePromise => { releaseAccountLaunch = resolvePromise; });
   await context.route('**/office-launch-intent', async route => {
     if (route.request().method() === 'POST') {
-      await accountLaunchGate;
       launchReads += 1;
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(launchAcknowledged
         ? { intent: null }
-        : { receipt: 'frontend-proof-launch', intent: accountLaunch }) });
+        : { receipt: launchReceipt, intent: accountLaunch }) });
     }
     launchAcknowledged = true;
     return route.fulfill({ status: 204, body: '' });
@@ -291,12 +289,10 @@ try {
 
   await page.goto(runtimeBase, { waitUntil: 'domcontentloaded' });
   await page.getByRole('treeitem').filter({ hasText: 'My workspace' }).waitFor({ state: 'visible' });
-  await waitFor('native first-use baseline session', () => browserRequests.some(request => request.method === 'POST' && request.path === '/api/session/create'));
-  const baselineSessionCreates = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length;
-  const baselineModelRequests = browserRequests.filter(request => request.method === 'POST' && request.path.endsWith('/messages')).length;
-  releaseAccountLaunch();
   const accountFrame = page.locator('iframe.dsh-office-account-panel');
-  await accountFrame.waitFor({ state: 'visible' });
+  await accountFrame.waitFor({ state: 'visible' }).catch(async error => {
+    throw new Error(`The initial account destination did not open: ${error instanceof Error ? error.message : String(error)}\n${(await page.locator('body').innerText()).slice(0, 4_000)}\nConsole: ${consoleMessages.join(' | ')}\nRequests: ${JSON.stringify(browserRequests.slice(-30))}`);
+  });
   const accountFrameSource = await accountFrame.getAttribute('src');
   assert(accountFrameSource, 'The account destination panel had no source URL');
   const accountFrameURL = new URL(accountFrameSource);
@@ -304,9 +300,10 @@ try {
   await accountFrame.contentFrame().getByText('#work/files', { exact: true }).waitFor({ state: 'visible' });
   assert.ok(launchReads >= 2, 'The workspace did not recheck the launch under its consumption lock');
   assert.equal(launchAcknowledged, true, 'The workspace did not acknowledge the applied account launch');
-  assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length, baselineSessionCreates,
-    'The static account launch created a native conversation');
-  assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path.endsWith('/messages')).length, baselineModelRequests,
+  await waitFor('native first-use baseline session', () => browserRequests.some(request => request.method === 'POST' && request.path === '/api/session/create'));
+  assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length, 1,
+    'The static account launch created an additional native conversation');
+  assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path.endsWith('/messages')).length, 0,
     'The static account launch made a model request');
   await page.getByRole('button', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Email', exact: true }).click();
@@ -642,7 +639,23 @@ try {
         && Boolean(source.compareDocumentPosition(target) & 4);
     }, [dragSource.key, dragTarget.key]);
   });
+  await reorderSecond.row.click();
+  await page.getByRole('textbox').last().waitFor({ state: 'visible' });
+  const sessionCreatesBeforeSavedLayoutLaunch = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length;
+  const modelRequestsBeforeSavedLayoutLaunch = browserRequests.filter(request => request.method === 'POST' && request.path.endsWith('/messages')).length;
+  launchReceipt = 'frontend-proof-saved-session-launch';
+  launchAcknowledged = false;
   await page.reload({ waitUntil: 'domcontentloaded' });
+  await accountFrame.waitFor({ state: 'visible' });
+  const savedLayoutFrameSource = await accountFrame.getAttribute('src');
+  assert(savedLayoutFrameSource, 'The saved-session account destination panel had no source URL');
+  assert.equal(new URL(savedLayoutFrameSource).hash, '#work/files', 'A persisted native session overrode the exact account destination');
+  await accountFrame.contentFrame().getByText('#work/files', { exact: true }).waitFor({ state: 'visible' });
+  assert.equal(launchAcknowledged, true, 'The account launch over a persisted native session was not acknowledged');
+  assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length, sessionCreatesBeforeSavedLayoutLaunch,
+    'The account launch over a persisted native session created a conversation');
+  assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path.endsWith('/messages')).length, modelRequestsBeforeSavedLayoutLaunch,
+    'The account launch over a persisted native session made a model request');
   const persistedSource = page.locator(`[role="treeitem"][data-row-key="${dragSource.key}"]`);
   const searchSessions = page.getByRole('button', { name: 'Search sessions', exact: true });
   await waitFor('workspace browser after reload', async () => persistedSource.isVisible() || searchSessions.isVisible());
@@ -798,7 +811,13 @@ try {
     sharedReactRuntime: true,
     stagingValidated: false,
     sessionReorder: true,
-    accountLaunch: { destination: accountLaunch.destination, acknowledged: launchAcknowledged, conversationCreated: false, modelRequested: false },
+    accountLaunch: {
+      destination: accountLaunch.destination,
+      acknowledged: launchAcknowledged,
+      persistedSessionOverridden: true,
+      conversationCreated: false,
+      modelRequested: false,
+    },
     views: { email: true, schedules: true, nativeChat: true },
     schedule: { created: true, edited: true, runLocally: true, historyRead: true, deleted: true },
     email: {

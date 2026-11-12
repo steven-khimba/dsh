@@ -297,7 +297,15 @@ export async function resolvePrivateWorkspace(ctx: {
 }
 
 async function prepareLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signal: AbortSignal): Promise<void> {
-  if (intent.intent === 'schedule' || intent.intent === 'properties' || intent.intent === 'email' || intent.intent === 'account') return;
+  if (intent.intent === 'account') {
+    // Wait until the native persisted-selection inputs are available before
+    // selecting the static panel. The panel selection itself supersedes any
+    // still-pending first-use navigation through the layout controller.
+    await waitFor(ctx.sessions.list, state => state.phase === 'ready', signal);
+    await waitFor(ctx.workspaces.list, state => state.phase === 'ready', signal);
+    return;
+  }
+  if (intent.intent === 'schedule' || intent.intent === 'properties' || intent.intent === 'email') return;
   await waitFor(ctx.sessions.list, state => state.phase === 'ready', signal);
   if (intent.sessionId) {
     if (!ctx.sessions.list.getSnapshot().byId[intent.sessionId]) await ctx.sessions.refresh();
@@ -474,12 +482,16 @@ async function applyAndAcknowledgePreparedLaunch(
   receipts: LaunchReceiptStore,
 ): Promise<void> {
   if (!launch.intent || !launch.receipt) return;
-  if (!receipts.has(launch.receipt)) {
+  const alreadyApplied = receipts.has(launch.receipt);
+  // Account navigation changes only volatile client layout. Reapply it after
+  // a reload when a previous DELETE was lost; mutating launches remain
+  // protected by the persisted receipt.
+  if (!alreadyApplied || launch.intent.intent === 'account') {
     signal.throwIfAborted();
     await applyPreparedLaunchIntent(ctx, launch.intent, signal, launch.receipt, receipts);
     // Persist before acknowledgement: a lost response can then be retried
     // without creating another draft or reopening a completed destination.
-    receipts.mark(launch.receipt);
+    if (!alreadyApplied) receipts.mark(launch.receipt);
   }
   await acknowledgeLaunchIntent(launch.receipt, signal);
   receipts.remove(launch.receipt);
@@ -502,7 +514,9 @@ export function beginLaunchIntentRestore(
       // Hydration and session refresh happen before locking. A tab that never
       // becomes ready cannot starve another healthy tab, while schedule and
       // already-applied receipts remain independent of native store hydration.
-      if (!receipts.has(expected.receipt)) await prepareLaunchIntent(ctx, expected.intent, controller.signal);
+      if (!receipts.has(expected.receipt) || expected.intent.intent === 'account') {
+        await prepareLaunchIntent(ctx, expected.intent, controller.signal);
+      }
       let replacement: LaunchEnvelope | undefined;
       const consume = async () => {
         const attemptSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(LOCK_ATTEMPT_TIMEOUT_MS)]);

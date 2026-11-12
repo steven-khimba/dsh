@@ -62,6 +62,7 @@ interface OfficeContext {
 }
 
 interface ClientContext extends LaunchContext {
+  get(name: 'workspaces'): LaunchContext['workspaces'];
   effect(effect: () => void | (() => void), label?: string): void;
   theme: NativeThemeRuntime;
   slots: {
@@ -331,6 +332,8 @@ moduleWindow.__ModuleLoader__.load({
     let officeContext: OfficeContext | null = null;
     const panelDestinations = new Map<string, string>();
     const panelDestinationListeners = new Map<string, Set<(destination: string) => void>>();
+    const registeredAccountPanels = new Set<string>();
+    const accountPanelRegistrationListeners = new Set<() => void>();
     const contextListeners = new Set<() => void>();
 
     const contextStore: SnapshotStore<OfficeContext | null> = {
@@ -375,6 +378,30 @@ moduleWindow.__ModuleLoader__.load({
         signal.addEventListener('abort', finish, { once: true });
         finish();
       });
+    }
+
+    async function waitForAccountPanel(panel: string, signal: AbortSignal): Promise<void> {
+      signal.throwIfAborted();
+      if (registeredAccountPanels.has(panel)) return;
+      await new Promise<void>((resolve, reject) => {
+        const finish = () => {
+          if (signal.aborted) {
+            cleanup();
+            reject(signal.reason);
+          } else if (registeredAccountPanels.has(panel)) {
+            cleanup();
+            resolve();
+          }
+        };
+        const cleanup = () => {
+          accountPanelRegistrationListeners.delete(finish);
+          signal.removeEventListener('abort', finish);
+        };
+        accountPanelRegistrationListeners.add(finish);
+        signal.addEventListener('abort', finish, { once: true });
+        finish();
+      });
+      signal.throwIfAborted();
     }
 
     function OfficeMark({ size = 24 }: { size?: number }): unknown {
@@ -1537,6 +1564,16 @@ moduleWindow.__ModuleLoader__.load({
         ctx.effect(() => {
           const restore = beginLaunchIntentRestore({
             ...ctx,
+            // Cordis services are not enumerable context fields. Pass the
+            // launch dependencies explicitly instead of relying on the spread.
+            layout: ctx.layout,
+            sessions: ctx.sessions,
+            // Cordis exposes this controller through get(); unlike the other
+            // injected launch services it is not a direct context property.
+            workspaces: ctx.get('workspaces'),
+            uiWorkspace: ctx.uiWorkspace,
+            sidebarRight: ctx.sidebarRight,
+            conversation: ctx.conversation,
             accountNavigation: {
               async open(section, destination, signal) {
                 const current = await waitForOfficeContext(signal);
@@ -1549,14 +1586,17 @@ moduleWindow.__ModuleLoader__.load({
                   agencyBrand: current.agencyExperience === true || current.estateAgents?.enabled === true,
                 });
                 if (!target || target.destination !== destination) throw new Error('The account destination is unavailable.');
+                if (target.panel !== 'schedules' && target.panel !== 'dsh-email.workbench') {
+                  await waitForAccountPanel(target.panel, signal);
+                }
                 signal.throwIfAborted();
                 if (target.panel !== 'schedules') publishPanelDestination(target.section, target.destination);
                 ctx.layout.selectPanel(target.panel);
               },
             },
           });
-          void restore.completion.catch(() => {
-            if (!restore.signal.aborted) console.warn('[hosted-office] Could not restore the workspace launch. Reload to retry.');
+          void restore.completion.catch((error: unknown) => {
+            if (!restore.signal.aborted) console.warn('[hosted-office] Could not restore the workspace launch. Reload to retry.', error);
           });
           return () => restore.dispose();
         }, 'hosted-office: launch intent');
@@ -1685,7 +1725,15 @@ moduleWindow.__ModuleLoader__.load({
           const component = 'redirect' in panel
             ? PanelRedirect(ctx, panel.redirect, panel.section, panel.label, 'destination' in panel ? panel.destination : undefined)
             : AccountPanel(ctx, panel.section, panel.label);
-          ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: panel.id }, component));
+          ctx.slots.inject('main', () => {
+            const remove = ctx.slots.register({ name: 'main', key: panel.id }, component);
+            registeredAccountPanels.add(panel.id);
+            for (const listener of accountPanelRegistrationListeners) listener();
+            return () => {
+              registeredAccountPanels.delete(panel.id);
+              remove();
+            };
+          });
         }
         } catch (error) {
           console.error('[hosted-office] Client activation failed:', error);

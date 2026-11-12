@@ -4,6 +4,10 @@ import type { OfficeClient } from './office-client.js';
 
 const initialURL = new URL(location.href);
 
+function currentAccountDestination(): string {
+  return location.hash.replace(/^#\/?/u, '#');
+}
+
 /** Scrub invitation tokens and preserve OAuth return destinations before creating the router. */
 export function prepareAccountEntry(): void {
   const url = new URL(location.href);
@@ -58,6 +62,10 @@ export function accountHost() {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), ...(signal ? { signal } : {}),
       });
       signal?.throwIfAborted();
+      // Hash changes are synchronous, while React effect cleanup is scheduled.
+      // Fence the final redirect against the browser's current destination so
+      // a fast stale response cannot win that gap (notably in WebKit).
+      if (currentAccountDestination() !== input.destination) throw new DOMException('The workspace destination changed.', 'AbortError');
       if (typeof result.url !== 'string') throw new Error('The workspace did not return a destination.');
       redirect(result.url, true);
     },

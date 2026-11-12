@@ -234,8 +234,8 @@ describe('restoring a workspace launch in the browser', () => {
     expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
   });
 
-  it('applies an exact account destination once without hydrating or creating a conversation', async () => {
-    const { ctx, fetch, receipts } = fixture();
+  it('applies an exact account destination once after native layout hydration without creating a conversation', async () => {
+    const { ctx, fetch, ready, receipts } = fixture();
     const open = vi.fn(async () => {});
     ctx.accountNavigation = { open };
     const launch = {
@@ -246,7 +246,11 @@ describe('restoring a workspace launch in the browser', () => {
       ? new Response(null, { status: 204 })
       : Response.json(launch));
 
-    await beginLaunchIntentRestore(ctx, receipts, undefined).completion;
+    const restore = beginLaunchIntentRestore(ctx, receipts, undefined);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(open).not.toHaveBeenCalled();
+    ready();
+    await restore.completion;
 
     expect(open).toHaveBeenCalledExactlyOnceWith('people', '#people/org-a/person-1', expect.any(AbortSignal));
     expect(ctx.sessions.refresh).not.toHaveBeenCalled();
@@ -256,10 +260,11 @@ describe('restoring a workspace launch in the browser', () => {
     expect(ctx.conversation.input.requestDraftInitialization).not.toHaveBeenCalled();
   });
 
-  it('does not reapply a static account destination after a lost acknowledgement', async () => {
-    const { ctx, fetch } = fixture();
-    const open = vi.fn(async () => {});
-    ctx.accountNavigation = { open };
+  it('reapplies a static account destination after a lost acknowledgement and page reload', async () => {
+    const first = fixture();
+    first.ready();
+    const firstOpen = vi.fn(async () => {});
+    first.ctx.accountNavigation = { open: firstOpen };
     let saved: string | null = null;
     const storage = {
       getItem: vi.fn(() => saved),
@@ -267,23 +272,32 @@ describe('restoring a workspace launch in the browser', () => {
     };
     let acknowledgements = 0;
     const launch = { intent: { intent: 'account', section: 'settings', destination: '#settings' }, receipt: 'static-ack-receipt' };
-    fetch.mockImplementation(async (_path: string, options: RequestInit) => {
+    const respond = async (_path: string, options: RequestInit) => {
       if (options.method !== 'DELETE') return Response.json(launch);
       acknowledgements += 1;
       return acknowledgements === 1
         ? Response.json({ error: 'temporary failure' }, { status: 503 })
         : new Response(null, { status: 204 });
-    });
+    };
+    first.fetch.mockImplementation(respond);
 
-    await expect(beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage), undefined).completion).rejects.toThrow('acknowledge');
-    await beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage), undefined).completion;
+    await expect(beginLaunchIntentRestore(first.ctx, createLaunchReceiptStore(storage), undefined).completion).rejects.toThrow('acknowledge');
 
-    expect(open).toHaveBeenCalledTimes(1);
+    const reloaded = fixture();
+    reloaded.ready();
+    const reloadedOpen = vi.fn(async () => {});
+    reloaded.ctx.accountNavigation = { open: reloadedOpen };
+    reloaded.fetch.mockImplementation(respond);
+    await beginLaunchIntentRestore(reloaded.ctx, createLaunchReceiptStore(storage), undefined).completion;
+
+    expect(firstOpen).toHaveBeenCalledTimes(1);
+    expect(reloadedOpen).toHaveBeenCalledExactlyOnceWith('settings', '#settings', expect.any(AbortSignal));
     expect(acknowledgements).toBe(2);
   });
 
   it('leaves an unavailable account destination pending for safe retry', async () => {
-    const { ctx, fetch, receipts } = fixture();
+    const { ctx, fetch, ready, receipts } = fixture();
+    ready();
     ctx.accountNavigation = { open: vi.fn(async () => { throw new Error('The account destination is unavailable.'); }) };
     const launch = { intent: { intent: 'account', section: 'people', destination: '#people/org-a/person-1' }, receipt: 'denied-panel-receipt' };
     fetch.mockImplementation(async () => Response.json(launch));

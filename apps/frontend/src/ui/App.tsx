@@ -140,7 +140,7 @@ function WorkspaceEntry({ profile, host, reloadProfile }: {
       controller = new AbortController();
       host.enterWorkspace(client, { intent: 'account', section: route.section, destination: route.hash }, controller.signal)
         .catch((error: unknown) => {
-          if (!controller?.signal.aborted) {
+          if (!controller?.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError')) {
             started.current = undefined;
             setFailure(errorMessage(error));
           }
