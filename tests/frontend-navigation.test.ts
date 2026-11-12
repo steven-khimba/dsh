@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveAccountLocation } from "../apps/frontend/src/navigation.js";
 
-const access = { agencyExperience: true, peopleEnabled: true };
+const access = { agencyExperience: true, peopleEnabled: true, crmScope: "full" as const };
 describe("frontend account navigation", () => {
   it("keeps canonical record links", () => {
     expect(
@@ -39,6 +39,26 @@ describe("frontend account navigation", () => {
     const general = { agencyExperience: false, peopleEnabled: false, crmScope: null } as const;
     expect(resolveAccountLocation("#work", general)).toEqual({ section: "work", hash: "#work", redirected: false });
     expect(resolveAccountLocation("#today", general)).toEqual({ section: "work", hash: "#work", redirected: true });
+  });
+
+  it("aligns saved links with the workspace capability gates", () => {
+    expect(resolveAccountLocation("#work", access)).toEqual({ section: "today", hash: "#today", redirected: true });
+    expect(resolveAccountLocation("#work/files", access)).toEqual({ section: "work", hash: "#work/files", redirected: false });
+    expect(resolveAccountLocation("#properties/org-a/property-a", {
+      agencyExperience: false, peopleEnabled: false, crmScope: null, estateEnabled: false,
+    })).toEqual({ section: "work", hash: "#work", redirected: true });
+    expect(resolveAccountLocation("#properties", {
+      agencyExperience: true, peopleEnabled: false, crmScope: null, estateEnabled: false,
+    })).toEqual({ section: "properties", hash: "#properties", redirected: false });
+    expect(resolveAccountLocation("#properties", {
+      agencyExperience: false, peopleEnabled: false, crmScope: null, estateEnabled: false,
+    })).toEqual({ section: "properties", hash: "#properties", redirected: false });
+    expect(resolveAccountLocation("#properties/org-a/property-a", {
+      agencyExperience: true, peopleEnabled: false, crmScope: null, estateEnabled: false,
+    })).toEqual({ section: "today", hash: "#today", redirected: true });
+    expect(resolveAccountLocation("#properties/org-a/property-a", {
+      agencyExperience: false, peopleEnabled: false, crmScope: null, estateEnabled: true,
+    })).toEqual({ section: "properties", hash: "#properties/org-a/property-a", redirected: false });
   });
 
   it("rejects traversal and unknown property destinations", () => {

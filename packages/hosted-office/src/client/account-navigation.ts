@@ -1,7 +1,16 @@
 export interface AccountNavigationTarget {
-  panel: 'dsh-email.workbench' | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings';
-  section: 'email' | 'today' | 'properties' | 'people' | 'settings';
+  panel: 'dsh-email.workbench' | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings' | 'schedules';
+  section: 'email' | 'today' | 'properties' | 'people' | 'settings' | 'scheduled';
   destination: string;
+}
+
+export interface AccountNavigationAccess {
+  properties: boolean;
+  propertiesRoot?: boolean;
+  people: boolean;
+  today?: boolean;
+  work?: boolean;
+  agencyBrand?: boolean;
 }
 
 /** Hidden redirects keep old saved panel selections from opening a blank panel. */
@@ -76,13 +85,26 @@ export function propertyAccountDestination(organisationId: string, propertyId: s
 export function resolveAccountNavigation(
   requested: unknown,
   destination: unknown,
-  access: { properties: boolean; people: boolean },
+  access: AccountNavigationAccess,
 ): AccountNavigationTarget | null {
-  if ((requested === 'properties' || requested === 'catalogue' || requested === 'legacy-properties') && !access.properties) return null;
+  if ((requested === 'properties' || requested === 'catalogue' || requested === 'legacy-properties') && !access.properties) {
+    const root = destination === '#properties' || destination === '#catalogue' || destination === '#legacy-properties';
+    if (!root || access.propertiesRoot === false) return null;
+  }
   if (requested === 'people' && !access.people) return null;
+  if (requested === 'today' && access.today === false) return null;
+  if (requested === 'work' && access.work === false && destination !== '#work/files') return null;
+  if (requested === 'chats' && access.work === false) return null;
+  if (requested === 'agency-brand' && access.agencyBrand === false) return null;
+  if (requested === 'scheduled') {
+    return destination === '#scheduled'
+      ? { panel: 'schedules', section: 'scheduled', destination }
+      : null;
+  }
 
   const section = requested === 'work' || requested === 'files' || requested === 'chats' ? 'today'
     : requested === 'catalogue' || requested === 'legacy-properties' ? 'properties'
+      : requested === 'agency-brand' ? 'settings'
       : requested === 'connections' ? 'settings'
         : requested;
   if (typeof section !== 'string' || !Object.hasOwn(PANELS, section)) return null;
@@ -97,6 +119,8 @@ export function resolveAccountNavigation(
   } else if (canonicalSection === 'people' && typeof destination === 'string'
     && (destination === '#people' || peopleDestination.test(destination))) {
     canonicalDestination = destination;
+  } else if (requested === 'agency-brand') {
+    canonicalDestination = '#agency-brand';
   }
 
   return { panel: PANELS[canonicalSection], section: canonicalSection, destination: canonicalDestination };

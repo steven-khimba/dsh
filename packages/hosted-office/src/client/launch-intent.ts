@@ -21,7 +21,9 @@ export function freshPropertySessionRequest(
 
 interface LaunchIntent {
   sessionId?: string;
-  intent?: 'new' | 'schedule' | 'properties' | 'email' | 'property';
+  intent?: 'new' | 'schedule' | 'properties' | 'email' | 'property' | 'account';
+  section?: string;
+  destination?: string;
   prompt?: string;
   propertyId?: string;
   instructionId?: string;
@@ -216,6 +218,9 @@ export interface LaunchContext {
       requestDraftInitialization(binding: unknown, options: { prompt: string; whenDraftExists: 'replace' }): 'applied' | 'preserved' | 'blocked';
     };
   };
+  accountNavigation?: {
+    open(section: unknown, destination: unknown, signal: AbortSignal): Promise<void>;
+  };
 }
 
 interface LaunchLockManager {
@@ -292,7 +297,7 @@ export async function resolvePrivateWorkspace(ctx: {
 }
 
 async function prepareLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signal: AbortSignal): Promise<void> {
-  if (intent.intent === 'schedule' || intent.intent === 'properties' || intent.intent === 'email') return;
+  if (intent.intent === 'schedule' || intent.intent === 'properties' || intent.intent === 'email' || intent.intent === 'account') return;
   await waitFor(ctx.sessions.list, state => state.phase === 'ready', signal);
   if (intent.sessionId) {
     if (!ctx.sessions.list.getSnapshot().byId[intent.sessionId]) await ctx.sessions.refresh();
@@ -369,6 +374,11 @@ async function applyPreparedLaunchIntent(
   receipt?: string,
   receipts?: LaunchReceiptStore,
 ): Promise<void> {
+  if (intent.intent === 'account') {
+    if (!ctx.accountNavigation) throw new Error('Account navigation is unavailable.');
+    await ctx.accountNavigation.open(intent.section, intent.destination, signal);
+    return;
+  }
   if (intent.intent === 'schedule' || intent.intent === 'properties' || intent.intent === 'email') {
     ctx.layout.selectPanel(intent.intent === 'schedule' ? 'schedules' : intent.intent === 'properties' ? 'estate-properties' : 'dsh-email.workbench');
     return;
@@ -448,6 +458,8 @@ function sameLaunch(left: LaunchEnvelope, right: LaunchEnvelope): boolean {
   return left.receipt === right.receipt
     && left.intent?.sessionId === right.intent?.sessionId
     && left.intent?.intent === right.intent?.intent
+    && left.intent?.section === right.intent?.section
+    && left.intent?.destination === right.intent?.destination
     && left.intent?.prompt === right.intent?.prompt
     && left.intent?.propertyId === right.intent?.propertyId
     && left.intent?.instructionId === right.intent?.instructionId

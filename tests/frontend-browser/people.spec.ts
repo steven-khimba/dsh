@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { test } from './embedded-office.js';
 
 test('privacy review ignores stale proposals and scopes confirmation keys to one proposal', async ({ page }) => {
   let releaseDelete: (() => void) | undefined;

@@ -58,6 +58,24 @@ describe('native account navigation consolidation', () => {
     expect(resolveAccountNavigation('work', '#work/files', { properties: false, people: false })).toEqual({
       panel: 'office-today', section: 'today', destination: '#work/files',
     });
+    expect(resolveAccountNavigation('work', '#work', { ...allAccess, work: false })).toBeNull();
+    expect(resolveAccountNavigation('work', '#work/files', { ...allAccess, work: false })).toEqual({
+      panel: 'office-today', section: 'today', destination: '#work/files',
+    });
+    expect(resolveAccountNavigation('files', '#files', { ...allAccess, work: false })).toEqual({
+      panel: 'office-today', section: 'today', destination: '#work/files',
+    });
+  });
+
+  it('maps scheduled tasks and agency brand to their single owned panels', () => {
+    expect(resolveAccountNavigation('scheduled', '#scheduled', allAccess)).toEqual({
+      panel: 'schedules', section: 'scheduled', destination: '#scheduled',
+    });
+    expect(resolveAccountNavigation('scheduled', '#settings', allAccess)).toBeNull();
+    expect(resolveAccountNavigation('agency-brand', '#agency-brand', { ...allAccess, agencyBrand: true })).toEqual({
+      panel: 'office-settings', section: 'settings', destination: '#agency-brand',
+    });
+    expect(resolveAccountNavigation('agency-brand', '#agency-brand', { ...allAccess, agencyBrand: false })).toBeNull();
   });
 
   it('keeps property creation and capability-gated records reachable', () => {
@@ -74,6 +92,11 @@ describe('native account navigation consolidation', () => {
       .toBe('#properties');
     expect(resolveAccountNavigation('properties', '#properties/org/property', { ...allAccess, properties: false })).toBeNull();
     expect(resolveAccountNavigation('people', '#people/org/person', { ...allAccess, people: false })).toBeNull();
+    expect(resolveAccountNavigation('properties', '#properties', { ...allAccess, properties: false, propertiesRoot: true })).toEqual({
+      panel: 'estate-properties', section: 'properties', destination: '#properties',
+    });
+    expect(resolveAccountNavigation('properties', '#properties/new', { ...allAccess, properties: false, propertiesRoot: true })).toBeNull();
+    expect(resolveAccountNavigation('properties', '#properties/org/property/overview', { ...allAccess, properties: false, propertiesRoot: true })).toBeNull();
     for (const section of ['details', 'assets', 'campaign', 'history']) {
       expect(resolveAccountNavigation('properties', `#properties/org/property/${section}`, allAccess)?.destination)
         .toBe(`#properties/org/property/${({ details: 'overview', assets: 'documents', campaign: 'marketing', history: 'activity' } as const)[section as 'details' | 'assets' | 'campaign' | 'history']}`);

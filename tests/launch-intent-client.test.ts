@@ -59,6 +59,7 @@ function fixture() {
       openTab: vi.fn(),
     },
     conversation: { input: { requestDraftInitialization: vi.fn<LaunchContext['conversation']['input']['requestDraftInitialization']>(() => 'applied') } },
+    accountNavigation: undefined as LaunchContext['accountNavigation'],
   } satisfies LaunchContext;
   const fetch = vi.fn(async (_path: string, options: RequestInit) => options.method === 'DELETE'
     ? new Response(null, { status: 204 })
@@ -230,6 +231,67 @@ describe('restoring a workspace launch in the browser', () => {
     await beginLaunchIntentRestore(ctx, receipts, undefined).completion;
     expect(ctx.layout.selectPanel).toHaveBeenCalledExactlyOnceWith(panel);
     expect(fetch.mock.calls[2]?.[1]).toMatchObject({ method: 'DELETE' });
+    expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('applies an exact account destination once without hydrating or creating a conversation', async () => {
+    const { ctx, fetch, receipts } = fixture();
+    const open = vi.fn(async () => {});
+    ctx.accountNavigation = { open };
+    const launch = {
+      intent: { intent: 'account', section: 'people', destination: '#people/org-a/person-1' },
+      receipt: 'account-panel-receipt',
+    };
+    fetch.mockImplementation(async (_path: string, options: RequestInit) => options.method === 'DELETE'
+      ? new Response(null, { status: 204 })
+      : Response.json(launch));
+
+    await beginLaunchIntentRestore(ctx, receipts, undefined).completion;
+
+    expect(open).toHaveBeenCalledExactlyOnceWith('people', '#people/org-a/person-1', expect.any(AbortSignal));
+    expect(ctx.sessions.refresh).not.toHaveBeenCalled();
+    expect(ctx.sessions.create).not.toHaveBeenCalled();
+    expect(ctx.uiWorkspace.openSession).not.toHaveBeenCalled();
+    expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
+    expect(ctx.conversation.input.requestDraftInitialization).not.toHaveBeenCalled();
+  });
+
+  it('does not reapply a static account destination after a lost acknowledgement', async () => {
+    const { ctx, fetch } = fixture();
+    const open = vi.fn(async () => {});
+    ctx.accountNavigation = { open };
+    let saved: string | null = null;
+    const storage = {
+      getItem: vi.fn(() => saved),
+      setItem: vi.fn((_key: string, value: string) => { saved = value; }),
+    };
+    let acknowledgements = 0;
+    const launch = { intent: { intent: 'account', section: 'settings', destination: '#settings' }, receipt: 'static-ack-receipt' };
+    fetch.mockImplementation(async (_path: string, options: RequestInit) => {
+      if (options.method !== 'DELETE') return Response.json(launch);
+      acknowledgements += 1;
+      return acknowledgements === 1
+        ? Response.json({ error: 'temporary failure' }, { status: 503 })
+        : new Response(null, { status: 204 });
+    });
+
+    await expect(beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage), undefined).completion).rejects.toThrow('acknowledge');
+    await beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage), undefined).completion;
+
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(acknowledgements).toBe(2);
+  });
+
+  it('leaves an unavailable account destination pending for safe retry', async () => {
+    const { ctx, fetch, receipts } = fixture();
+    ctx.accountNavigation = { open: vi.fn(async () => { throw new Error('The account destination is unavailable.'); }) };
+    const launch = { intent: { intent: 'account', section: 'people', destination: '#people/org-a/person-1' }, receipt: 'denied-panel-receipt' };
+    fetch.mockImplementation(async () => Response.json(launch));
+
+    await expect(beginLaunchIntentRestore(ctx, receipts, undefined).completion).rejects.toThrow('unavailable');
+
+    expect(fetch.mock.calls.some(([, options]) => options.method === 'DELETE')).toBe(false);
+    expect(ctx.uiWorkspace.openSession).not.toHaveBeenCalled();
     expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
   });
 

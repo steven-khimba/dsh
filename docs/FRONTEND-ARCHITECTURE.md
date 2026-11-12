@@ -12,8 +12,8 @@ The rewrite has one DSH-owned source package and two browser entry points:
 
 | Entry point | Runs in | React | Responsibilities |
 | --- | --- | --- | --- |
-| Account | The account document and authenticated `/office-panel` frame | Bundled React 18.3.1 | Today, Properties, People, account and agency settings, and the narrow workspace bridge |
-| Workspace | The `@dsh-office/hosted-office` Cordis client | Harness `react` and `react/jsx-runtime` from its module loader | DSH workspace registrations, the schedule main view and the exposed email workbench |
+| Account | The account document and authenticated `/office-panel` frame | Bundled React 19.3.1 | Authentication, invitation/recovery states, the embedded Today/CRM/settings screens, and the narrow workspace bridge |
+| Workspace | The `@dsh-office/hosted-office` Cordis client | Harness `react` and `react/jsx-runtime` from its module loader | The single signed-in shell and navigation, native chat, DSH workspace registrations, the schedule main view and the exposed email workbench |
 
 Both outputs are built by the repository's esbuild pipeline. The Worker serves
 `dist/frontend`; hashed modules live under the reserved `/office-assets/`
@@ -79,16 +79,22 @@ rewrite without the exact approval required by [`TABLE-APPROVALS.md`](TABLE-APPR
 
 ### Account and workspace
 
-The account app may run as a standalone page or inside `/office-panel`. The
-frame bridge uses a closed set of named messages for section/destination changes,
-appearance, sign-out cleanup and property-chat launch or binding. Both sides
-validate the expected origin and window source and send to an explicit target
-origin. It is not a generic RPC transport.
+The account origin is the authentication, invitation/recovery and workspace
+launch boundary. After authentication, the workspace is the only top-level
+application shell. Account-owned Today, CRM and settings screens run inside its
+`/office-panel` frame; they do not render a second signed-in sidebar or mobile
+navigation bar. The frame bridge uses a closed set of named messages for
+section/destination changes, appearance, sign-out cleanup and property-chat
+launch or binding. Both sides validate the expected origin and window source
+and send to an explicit target origin. It is not a generic RPC transport.
 
 Preserve the established navigation rules: one Properties section,
 Connections inside Settings, and conversations through Today and workspace
-history. Retain the canonical property, instruction and People deep links and
-reject retired aliases rather than registering duplicate panels or routes.
+history. Existing canonical account links must enter the workspace and select
+the corresponding embedded destination. Retain the canonical property,
+instruction and People deep links. Compatibility links and saved-layout panel
+identities must canonicalise into those owned destinations; they must not
+restore duplicate panels, routes or shells.
 
 ### Schedules
 

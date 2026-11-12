@@ -16,10 +16,11 @@ export function accountHost() {
   const embedded = location.pathname === '/office-panel' && window.parent !== window;
   const parentOrigin = document.documentElement.dataset['officeParentOrigin'];
   const bridge = embedded && parentOrigin ? createOfficeFrameBridge({ target: window.parent, targetOrigin: parentOrigin }) : undefined;
-  const redirect = (value: string) => {
+  const redirect = (value: string, replace = false) => {
     const url = new URL(value, location.origin);
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('The workspace returned an invalid destination.');
     if (embedded && window.top) window.top.location.href = url.href;
+    else if (replace) location.replace(url.href);
     else location.assign(url.href);
   };
   return {
@@ -34,8 +35,11 @@ export function accountHost() {
     },
     profileChanged() { bridge?.post({ type: 'dsh-office:profile-changed', value: 'updated' }); },
     async launch(client: OfficeClient, input: WorkspaceLaunch) {
-      if (embedded && bridge && input.intent === 'email') {
-        bridge.post({ type: 'dsh-office:section', value: 'email', destination: '#email' });
+      if (input.intent === 'account') throw new Error('Account destinations must be opened from the signed-in entry.');
+      if (embedded && (input.intent === 'email' || input.intent === 'schedule')) {
+        if (!bridge) throw new Error('This panel needs to be reopened from your workspace.');
+        const section = input.intent === 'schedule' ? 'scheduled' : 'email';
+        bridge.post({ type: 'dsh-office:section', value: section, destination: `#${section}` });
         return;
       }
       if (embedded && bridge && input.intent === 'new' && !input.sessionId) {
@@ -47,6 +51,15 @@ export function accountHost() {
       });
       if (typeof result.url !== 'string') throw new Error('The workspace did not return a destination.');
       redirect(result.url);
+    },
+    async enterWorkspace(client: OfficeClient, input: WorkspaceLaunch & { readonly intent: 'account'; readonly section: NonNullable<WorkspaceLaunch['section']>; readonly destination: string }, signal?: AbortSignal) {
+      if (embedded) throw new Error('The workspace entry cannot run inside an account panel.');
+      const result = await client.request<{ url: string }>('/api/workspace/launch', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), ...(signal ? { signal } : {}),
+      });
+      signal?.throwIfAborted();
+      if (typeof result.url !== 'string') throw new Error('The workspace did not return a destination.');
+      redirect(result.url, true);
     },
     linkChat(propertyId: string, instructionId?: string): boolean {
       if (!bridge) return false;

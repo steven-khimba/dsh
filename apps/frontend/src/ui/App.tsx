@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useOfficeClient } from '../adapters/use-office-client.js';
 import { accountHost } from '../adapters/account-host.js';
@@ -8,10 +8,9 @@ import { clearEstateVoiceLocal } from '../adapters/voice-storage.js';
 import { isOfficeProfile, type AuthenticatedOfficeProfile, type OfficeProfile } from '../contracts/account.js';
 import type { FeatureProps, WorkspaceLaunch } from '../contracts/application.js';
 import { destinationOrganisation, resolveAccountLocation, type AccountSection } from '../navigation.js';
-import { TodayPage, ScheduleSummary } from '../features/today/TodayPage.js';
+import { TodayPage } from '../features/today/TodayPage.js';
 import { WorkPage } from '../features/work/WorkPage.js';
 import { errorMessage } from '../shared/Status.js';
-import { Dialog } from '../shared/Dialog.js';
 
 const SettingsPage = lazy(async () => ({ default: (await import('../features/settings/index.js')).SettingsPage }));
 const PeoplePage = lazy(async () => ({ default: (await import('../features/people/index.js')).PeoplePage }));
@@ -22,37 +21,32 @@ const AgencyBrandPage = lazy(async () => ({ default: (await import('../features/
 const CreatePropertyPage = lazy(async () => ({ default: (await import('../features/marketing/index.js')).CreatePropertyPage }));
 
 type Host = ReturnType<typeof accountHost>;
-const plainClick = (event: MouseEvent<HTMLAnchorElement>) => !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
 
-function NativeDestination({ intent, automatic, ...props }: FeatureProps & { readonly intent: 'email' | 'schedule'; readonly automatic?: boolean }) {
-  const { onLaunch } = props;
-  const [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>();
-  const launching = useRef(false);
-  const automaticLaunch = useRef(false);
+function NativeDestination({ intent, onLaunch }: FeatureProps & { readonly intent: 'email' | 'schedule' }) {
+  const opened = useRef(false);
+  const [failure, setFailure] = useState<string>();
   const open = useCallback(() => {
-    if (launching.current) return;
-    launching.current = true;
-    setBusy(true); setFailure(undefined);
-    onLaunch({ intent }).catch((error: unknown) => { setFailure(errorMessage(error)); }).finally(() => { launching.current = false; setBusy(false); });
+    if (opened.current) return;
+    opened.current = true;
+    setFailure(undefined);
+    onLaunch({ intent }).catch((error: unknown) => {
+      opened.current = false;
+      setFailure(errorMessage(error));
+    });
   }, [intent, onLaunch]);
   useEffect(() => {
-    if (!automatic || intent !== 'email' || !props.profile.modelConfigured || automaticLaunch.current) return;
+    if (opened.current) return;
     let active = true;
     queueMicrotask(() => {
-      if (!active || automaticLaunch.current) return;
-      automaticLaunch.current = true;
+      if (!active || opened.current) return;
       open();
     });
     return () => { active = false; };
-  }, [automatic, intent, open, props.profile.modelConfigured]);
-  return <><header className="page-heading"><h1>{intent === 'email' ? 'Email' : 'Scheduled tasks'}</h1><p>Private to you</p>
-    {intent === 'email' ? failure ? <button type="button" disabled={busy} onClick={open}>Try again</button>
-      : !props.profile.modelConfigured ? <p role="status">Configure your workspace in Settings to open email.</p>
-        : automatic ? <p role="status">Opening email…</p>
-          : <button type="button" disabled={busy} onClick={open}>{busy ? 'Opening…' : 'Open email'}</button>
-      : <button type="button" disabled={busy || !props.profile.modelConfigured} onClick={open}>{busy ? 'Opening…' : 'Manage scheduled tasks'}</button>}
-  </header>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}
-    {intent === 'schedule' && props.profile.agencyExperience ? <ScheduleSummary {...props} /> : null}</>;
+  }, [open]);
+  return <header className="page-heading"><h1>{intent === 'email' ? 'Email' : 'Scheduled tasks'}</h1>
+    {failure ? <><p role="alert">{failure}</p><button type="button" onClick={open}>Try again</button></>
+      : <p role="status">Opening {intent === 'email' ? 'email' : 'scheduled tasks'}…</p>}
+  </header>;
 }
 
 function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
@@ -61,7 +55,6 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
 }) {
   const location = useLocation(), navigate = useNavigate();
   const [failure, setFailure] = useState<string>();
-  const [moreOpen, setMoreOpen] = useState(false);
   const unauthorized = useCallback(() => { reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); }, [reloadProfile]);
   const client = useOfficeClient(profile.organisationId ?? undefined, unauthorized);
   const access = { agencyExperience: profile.agencyExperience === true, peopleEnabled: profile.crmPeopleEnabled === true || profile.crmScope === 'full', ...(profile.crmScope === undefined ? {} : { crmScope: profile.crmScope }), estateEnabled: profile.estateAgents?.enabled === true };
@@ -73,7 +66,6 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
     previousSection.current = route.section;
   }, [host, navigate, route.hash, route.redirected, route.section]);
   const onNavigate = useCallback((hash: string) => {
-    setMoreOpen(false);
     if (hash === route.hash) return;
     Promise.resolve(navigate(hash.replace(/^#\/?/u, '/'))).then(() => { document.querySelector<HTMLElement>('#main')?.focus(); }).catch((error: unknown) => { setFailure(errorMessage(error)); });
   }, [navigate, route.hash]);
@@ -84,10 +76,6 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
   const onProfileChange = useCallback(async () => { await reloadProfile(); host.profileChanged(); }, [host, reloadProfile]);
   const props: FeatureProps = { client, profile, hash: route.hash, onNavigate, onLaunch, onLinkChat, onProfileChange };
   const organisation = profile.organisations.find(item => item.id === profile.organisationId);
-  const nav: readonly (readonly [AccountSection, string])[] = [
-    ...(profile.agencyExperience ? [['today', 'Today']] as const : !profile.crmScope && !profile.estateAgents?.enabled ? [['work', 'Work']] as const : []),
-    ['properties', 'Properties'], ...(access.peopleEnabled ? [['people', 'People']] as const : []), ['email', 'Email'], ['scheduled', 'Scheduled tasks'], ['settings', 'Settings'],
-  ];
   const selectOrganisation = (id: string) => {
     setFailure(undefined);
     client.request('/api/organisation', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ organisationId: id }) })
@@ -109,27 +97,67 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
           : route.hash === '#properties'
             ? <GuidedPropertiesPage {...props} />
             : <MarketingPage {...props} />;
-      case 'email': return <NativeDestination key="email" {...props} intent="email" automatic={host.embedded} />;
+      case 'email': return <NativeDestination key="email" {...props} intent="email" />;
       case 'scheduled': return <NativeDestination key="schedule" {...props} intent="schedule" />;
     }
   };
-  return <div className={`app-shell${host.embedded ? ' embedded' : ''}`}>
+  return <div className="embedded-account">
     <a className="skip-link" href="#main" onClick={event => { event.preventDefault(); document.querySelector<HTMLElement>('#main')?.focus(); }}>Skip to content</a>
-    {!host.embedded ? <aside className="sidebar">
-      <a className="wordmark" href={`#${nav[0]?.[0] ?? 'today'}`} onClick={event => { if (plainClick(event)) { event.preventDefault(); onNavigate(`#${nav[0]?.[0] ?? 'today'}`); } }}>{profile.officeLogoURL ? <img src={profile.officeLogoURL} alt={organisation?.name ?? 'DSH Office'} /> : <>DSH <span>Office</span></>}</a>
-      {organisation ? <>
-        <nav className="desktop-navigation" aria-label="Main navigation">{nav.map(([id, label]) => <a key={id} href={`#${id}`} aria-current={route.section === id || route.section === 'agency-brand' && id === 'settings' ? 'page' : undefined} onClick={event => { if (plainClick(event)) { event.preventDefault(); onNavigate(`#${id}`); } }}>{label}</a>)}</nav>
-        <nav className="mobile-navigation" aria-label="Main navigation">{nav.slice(0, 2).map(([id, label]) => <a key={id} href={`#${id}`} aria-current={route.section === id ? 'page' : undefined} onClick={event => { if (plainClick(event)) { event.preventDefault(); onNavigate(`#${id}`); } }}>{label}</a>)}<button type="button" className="text-button" aria-haspopup="dialog" aria-expanded={moreOpen} onClick={() => { setMoreOpen(true); }}>More</button></nav>
-      </> : null}
-      <div className="account-summary"><strong>{organisation?.name ?? 'Your account'}</strong><span>{profile.user.email}</span><button type="button" className="text-button" disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div>
-    </aside> : null}
     <main id="main" tabIndex={-1} aria-busy={signingOut}>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}<Suspense fallback={<p role="status">Opening page…</p>}>{page()}</Suspense></main>
-    <Dialog open={moreOpen} title="More" onClose={() => { setMoreOpen(false); }}><nav className="more-navigation" aria-label="Other pages">{nav.slice(2).map(([id, label]) => <a key={id} href={`#${id}`} onClick={event => { if (plainClick(event)) { event.preventDefault(); onNavigate(`#${id}`); } }}>{label}</a>)}</nav></Dialog>
   </div>;
 }
 
+function WorkspaceEntry({ profile, host, reloadProfile }: {
+  readonly profile: AuthenticatedOfficeProfile; readonly host: Host; readonly reloadProfile: () => Promise<void>;
+}) {
+  const location = useLocation(), navigate = useNavigate();
+  const [failure, setFailure] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+  const unauthorised = useCallback(() => { reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); }, [reloadProfile]);
+  const client = useOfficeClient(profile.organisationId ?? undefined, unauthorised);
+  const access = {
+    agencyExperience: profile.agencyExperience === true,
+    peopleEnabled: profile.crmPeopleEnabled === true || profile.crmScope === 'full',
+    ...(profile.crmScope === undefined ? {} : { crmScope: profile.crmScope }),
+    estateEnabled: profile.estateAgents?.enabled === true,
+  };
+  const route = resolveAccountLocation(`#${location.pathname.replace(/^\//u, '')}`, access);
+  const entryKey = `${profile.user.id}:${profile.organisationId ?? ''}:${route.section}:${route.hash}:${String(attempt)}`;
+  const started = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (route.redirected) {
+      Promise.resolve(navigate(route.hash.replace(/^#/u, '/'), { replace: true })).catch((error: unknown) => { setFailure(errorMessage(error)); });
+      return;
+    }
+    if (!profile.organisationId || started.current === entryKey) return;
+    let active = true;
+    let controller: AbortController | undefined;
+    queueMicrotask(() => {
+      if (!active || started.current === entryKey) return;
+      started.current = entryKey;
+      setFailure(undefined);
+      controller = new AbortController();
+      host.enterWorkspace(client, { intent: 'account', section: route.section, destination: route.hash }, controller.signal)
+        .catch((error: unknown) => {
+          if (!controller?.signal.aborted) {
+            started.current = undefined;
+            setFailure(errorMessage(error));
+          }
+        });
+    });
+    return () => { active = false; controller?.abort(); };
+  }, [client, entryKey, host, navigate, profile.organisationId, route.hash, route.redirected, route.section]);
+
+  return <main id="main" className="centred">
+    <p className="eyebrow">DSH Office</p><h1>Opening your workspace</h1>
+    {failure ? <p role="alert">{failure}</p> : <p role="status">Taking you to {route.section === 'scheduled' ? 'scheduled tasks' : route.section.replace('-', ' ')}…</p>}
+    {failure ? <button type="button" onClick={() => { setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button> : null}
+  </main>;
+}
+
 export function App() {
-  const [profile, setProfile] = useState<OfficeProfile | null>(null), [failure, setFailure] = useState<string>(), [signingOut, setSigningOut] = useState(false);
+  const [profile, setProfile] = useState<OfficeProfile | null>(null), [failure, setFailure] = useState<string>(), [signingOut, setSigningOut] = useState(false), [selectingOrganisation, setSelectingOrganisation] = useState<string>();
   const host = useMemo(() => accountHost(), []), client = useOfficeClient();
   const routeLocation = useLocation();
   const requestedOrganisation = destinationOrganisation(routeLocation.pathname);
@@ -185,6 +213,23 @@ export function App() {
     setProfile(current => current && JSON.stringify(current) === JSON.stringify(value) ? current : value); setFailure(undefined);
   }, [host]);
   const reloadProfile = useCallback(async () => { const result = await readProfile(); if (result) applyProfile(result); }, [applyProfile, readProfile]);
+  const selectOrganisation = useCallback(async (organisationId: string) => {
+    if (selectingOrganisation) return;
+    setSelectingOrganisation(organisationId); setFailure(undefined);
+    const selection = client.request('/api/organisation', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ organisationId }),
+    });
+    organisationSelection.current = selection;
+    try {
+      await selection;
+      await reloadProfile();
+    } catch (error) {
+      setFailure(errorMessage(error));
+    } finally {
+      if (organisationSelection.current === selection) organisationSelection.current = undefined;
+      setSelectingOrganisation(undefined);
+    }
+  }, [client, reloadProfile, selectingOrganisation]);
   useEffect(() => {
     let active = true;
     readProfile().then(value => { if (active && value) applyProfile(value); }).catch((error: unknown) => { if (active) setFailure(errorMessage(error)); });
@@ -218,5 +263,13 @@ export function App() {
   if (!host.embedded && requestedOrganisation && profile.organisationId !== requestedOrganisation && profile.organisations.some(item => item.id === requestedOrganisation)) {
     return <main id="main"><h1>Opening organisation</h1>{failure ? <p role="alert">{failure}</p> : <p role="status">Checking access to your saved link…</p>}</main>;
   }
+  if (!host.embedded && !profile.organisationId) {
+    return <main id="main" className="centred"><p className="eyebrow">DSH Office</p><h1>{profile.organisations.length ? 'Choose an organisation' : 'An invitation is required'}</h1>
+      {failure ? <p role="alert">{failure}</p> : null}
+      {profile.organisations.length ? <ul className="work-list">{profile.organisations.map(item => <li key={item.id}><button type="button" disabled={Boolean(selectingOrganisation)} onClick={() => { selectOrganisation(item.id).catch((error: unknown) => { setFailure(errorMessage(error)); }); }}>{selectingOrganisation === item.id ? 'Opening…' : item.name}</button></li>)}</ul> : <p>Open the invitation from your organisation to join its workspace.</p>}
+      <button type="button" className="text-button" disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button>
+    </main>;
+  }
+  if (!host.embedded) return <WorkspaceEntry key={`${profile.user.id}:${profile.organisationId ?? ''}`} profile={profile} host={host} reloadProfile={reloadProfile} />;
   return <SignedInApp key={`${profile.user.id}:${profile.organisationId ?? ''}`} profile={profile} host={host} reloadProfile={reloadProfile} signOut={signOut} signingOut={signingOut} />;
 }

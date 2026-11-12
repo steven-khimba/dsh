@@ -267,21 +267,47 @@ try {
       theme: { appearance: 'light' },
     }),
   }));
-  let launchDelivered = false;
-  await context.route('**/office-launch-intent', route => {
+  const accountLaunch = { intent: 'account', section: 'work', destination: '#work/files' };
+  let launchReads = 0;
+  let launchAcknowledged = false;
+  let releaseAccountLaunch;
+  const accountLaunchGate = new Promise(resolvePromise => { releaseAccountLaunch = resolvePromise; });
+  await context.route('**/office-launch-intent', async route => {
     if (route.request().method() === 'POST') {
-      if (!launchDelivered) {
-        launchDelivered = true;
-        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ receipt: 'frontend-proof-launch', intent: { intent: 'new' } }) });
-      }
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ intent: null }) });
+      await accountLaunchGate;
+      launchReads += 1;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(launchAcknowledged
+        ? { intent: null }
+        : { receipt: 'frontend-proof-launch', intent: accountLaunch }) });
     }
+    launchAcknowledged = true;
     return route.fulfill({ status: 204, body: '' });
   });
+  await context.route('**/office-panel*', route => route.fulfill({
+    status: 200,
+    contentType: 'text/html',
+    body: '<!doctype html><html><body><main><h1>Account destination</h1><output id="destination"></output></main><script>document.querySelector("#destination").textContent=location.hash;</script></body></html>',
+  }));
 
   await page.goto(runtimeBase, { waitUntil: 'domcontentloaded' });
   await page.getByRole('treeitem').filter({ hasText: 'My workspace' }).waitFor({ state: 'visible' });
-  assert.equal(launchDelivered, true, 'The empty first-use workspace did not consume its launch intent');
+  await waitFor('native first-use baseline session', () => browserRequests.some(request => request.method === 'POST' && request.path === '/api/session/create'));
+  const baselineSessionCreates = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length;
+  const baselineModelRequests = browserRequests.filter(request => request.method === 'POST' && request.path.endsWith('/messages')).length;
+  releaseAccountLaunch();
+  const accountFrame = page.locator('iframe.dsh-office-account-panel');
+  await accountFrame.waitFor({ state: 'visible' });
+  const accountFrameSource = await accountFrame.getAttribute('src');
+  assert(accountFrameSource, 'The account destination panel had no source URL');
+  const accountFrameURL = new URL(accountFrameSource);
+  assert.equal(accountFrameURL.hash, '#work/files', 'The account launch lost its exact subordinate destination');
+  await accountFrame.contentFrame().getByText('#work/files', { exact: true }).waitFor({ state: 'visible' });
+  assert.ok(launchReads >= 2, 'The workspace did not recheck the launch under its consumption lock');
+  assert.equal(launchAcknowledged, true, 'The workspace did not acknowledge the applied account launch');
+  assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length, baselineSessionCreates,
+    'The static account launch created a native conversation');
+  assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path.endsWith('/messages')).length, baselineModelRequests,
+    'The static account launch made a model request');
   await page.getByRole('button', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Email', exact: true }).click();
   await page.getByRole('heading', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
@@ -772,6 +798,7 @@ try {
     sharedReactRuntime: true,
     stagingValidated: false,
     sessionReorder: true,
+    accountLaunch: { destination: accountLaunch.destination, acknowledged: launchAcknowledged, conversationCreated: false, modelRequested: false },
     views: { email: true, schedules: true, nativeChat: true },
     schedule: { created: true, edited: true, runLocally: true, historyRead: true, deleted: true },
     email: {

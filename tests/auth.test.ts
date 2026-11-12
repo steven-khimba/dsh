@@ -67,7 +67,14 @@ describe('Reagent Google sign-in',()=>{
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);
   });
-  it.each([['email', '/#email'], ['settings', '/#settings'], ['https://external.example/', ''], ['//external.example/', ''], ['properties/org-a/../../example', ''], ...['files', 'chats', 'connections', 'catalogue', 'legacy-properties', 'properties/org-a/one/details'].map(value => [value, ''])])(
+  it.each([
+    ['email', '/#email'], ['settings', '/#settings'], ['work/files', '/#work/files'],
+    ['files', '/#files'], ['chats', '/#chats'], ['connections', '/#connections'],
+    ['catalogue', '/#catalogue'], ['legacy-properties', '/#legacy-properties'],
+    ['properties/org-a/one/details', '/account#properties/org-a/one/details'],
+    ['properties/org-a/one/instructions/instruction-1/assets', '/account#properties/org-a/one/instructions/instruction-1/assets'],
+    ['https://external.example/', ''], ['//external.example/', ''], ['properties/org-a/../../example', ''],
+  ])(
     'limits the post-sign-in destination for %s to an account route', async (returnTo, suffix) => {
       const f = await fixture();
       const flow = await f.start(await f.invite(), returnTo);

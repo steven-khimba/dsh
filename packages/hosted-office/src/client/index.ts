@@ -330,6 +330,7 @@ moduleWindow.__ModuleLoader__.load({
     const h = React.createElement;
     let officeContext: OfficeContext | null = null;
     const panelDestinations = new Map<string, string>();
+    const panelDestinationListeners = new Map<string, Set<(destination: string) => void>>();
     const contextListeners = new Set<() => void>();
 
     const contextStore: SnapshotStore<OfficeContext | null> = {
@@ -346,6 +347,34 @@ moduleWindow.__ModuleLoader__.load({
       if (moduleWindow.officeAppearance) moduleWindow.officeAppearance.setPreference(next.theme.appearance);
       else document.documentElement.dataset.appearancePreference = next.theme.appearance;
       for (const listener of contextListeners) listener();
+    }
+
+    function publishPanelDestination(section: string, destination: string): void {
+      panelDestinations.set(section, destination);
+      for (const listener of panelDestinationListeners.get(section) ?? []) listener(destination);
+    }
+
+    async function waitForOfficeContext(signal: AbortSignal): Promise<OfficeContext> {
+      signal.throwIfAborted();
+      if (officeContext) return officeContext;
+      return new Promise<OfficeContext>((resolve, reject) => {
+        const finish = () => {
+          if (signal.aborted) {
+            cleanup();
+            reject(signal.reason);
+          } else if (officeContext) {
+            cleanup();
+            resolve(officeContext);
+          }
+        };
+        const cleanup = () => {
+          contextListeners.delete(finish);
+          signal.removeEventListener('abort', finish);
+        };
+        contextListeners.add(finish);
+        signal.addEventListener('abort', finish, { once: true });
+        finish();
+      });
     }
 
     function OfficeMark({ size = 24 }: { size?: number }): unknown {
@@ -492,7 +521,7 @@ moduleWindow.__ModuleLoader__.load({
         const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
         const sessions = React.useSyncExternalStore(ctx.sessions.list.subscribe, ctx.sessions.list.getSnapshot, ctx.sessions.list.getSnapshot);
         const frame = React.useRef<HTMLIFrameElement | null>(null);
-        const initialDestination = React.useRef<string | null>(null);
+        const [externalDestination, setExternalDestination] = React.useState(() => panelDestinations.get(section) ?? section);
         const linkRequestIds = React.useRef<string[]>([]);
         const [linkRequest, setLinkRequest] = React.useState<PropertyBridgeRequest | null>(null);
         const [selectedSessionId, setSelectedSessionId] = React.useState('');
@@ -509,6 +538,15 @@ moduleWindow.__ModuleLoader__.load({
         const [pendingPropertySession, setPendingPropertySession] = React.useState('');
         const propertyChatStartAbort = React.useRef<AbortController | null>(null);
         const accountOrigin = context?.accountURL;
+        React.useEffect(() => {
+          const listeners = panelDestinationListeners.get(section) ?? new Set<(destination: string) => void>();
+          listeners.add(setExternalDestination);
+          panelDestinationListeners.set(section, listeners);
+          return () => {
+            listeners.delete(setExternalDestination);
+            if (listeners.size === 0) panelDestinationListeners.delete(section);
+          };
+        }, []);
         React.useEffect(() => {
           if (accountOrigin === undefined) return;
           const origin = new URL(accountOrigin).origin;
@@ -541,7 +579,11 @@ moduleWindow.__ModuleLoader__.load({
               const current = contextStore.getSnapshot();
               const target = resolveAccountNavigation(data.value, data.destination, {
                 properties: current?.crmScope != null || current?.estateAgents?.enabled === true,
+                propertiesRoot: current !== null,
                 people: canAccessPeople(current),
+                today: current?.agencyExperience === true,
+                work: current !== null && current.agencyExperience !== true,
+                agencyBrand: current?.agencyExperience === true || current?.estateAgents?.enabled === true,
               });
               if (target) {
                 panelDestinations.set(target.section, target.destination);
@@ -801,8 +843,7 @@ moduleWindow.__ModuleLoader__.load({
         const url = new URL('/office-panel', context.accountURL);
         url.searchParams.set('workspace', context.workspaceId);
         if (context.agencyExperience && context.organisationId) url.searchParams.set('organisation', context.organisationId);
-        initialDestination.current ??= panelDestinations.get(section) ?? section;
-        url.hash = initialDestination.current;
+        url.hash = externalDestination;
         return h(React.Fragment, null,
           h('iframe', {
             ref: frame, className: 'dsh-office-account-panel', title: label, src: url.href,
@@ -1494,7 +1535,26 @@ moduleWindow.__ModuleLoader__.load({
         }, 'hosted-office: live account context');
 
         ctx.effect(() => {
-          const restore = beginLaunchIntentRestore(ctx);
+          const restore = beginLaunchIntentRestore({
+            ...ctx,
+            accountNavigation: {
+              async open(section, destination, signal) {
+                const current = await waitForOfficeContext(signal);
+                const target = resolveAccountNavigation(section, destination, {
+                  properties: current.crmScope != null || current.estateAgents?.enabled === true,
+                  propertiesRoot: true,
+                  people: canAccessPeople(current),
+                  today: current.agencyExperience === true,
+                  work: current.agencyExperience !== true,
+                  agencyBrand: current.agencyExperience === true || current.estateAgents?.enabled === true,
+                });
+                if (!target || target.destination !== destination) throw new Error('The account destination is unavailable.');
+                signal.throwIfAborted();
+                if (target.panel !== 'schedules') publishPanelDestination(target.section, target.destination);
+                ctx.layout.selectPanel(target.panel);
+              },
+            },
+          });
           void restore.completion.catch(() => {
             if (!restore.signal.aborted) console.warn('[hosted-office] Could not restore the workspace launch. Reload to retry.');
           });

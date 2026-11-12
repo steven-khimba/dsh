@@ -16,9 +16,12 @@ const loginPurpose = 'login:google';
 const invitationToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const mobileToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const accountIdentifier = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
-const accountRecordPage = new RegExp(`^(?:properties/(${accountIdentifier})/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity)|/instructions/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity))?)?|people/(${accountIdentifier})/${accountIdentifier})$`, 'u');
+const accountRecordPage = new RegExp(`^(?:(?:properties|catalogue|legacy-properties)/(${accountIdentifier})/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity|details|assets|campaign|history)|/instructions/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity|details|assets|campaign|history))?)?|people/(${accountIdentifier})/${accountIdentifier})$`, 'u');
 const accountPage = z.union([
-  z.enum(['today', 'properties/new', 'work', 'scheduled', 'email', 'settings', 'properties', 'people', 'agency-brand']),
+  z.enum([
+    'today', 'properties/new', 'work', 'work/files', 'scheduled', 'email', 'settings', 'properties', 'people', 'agency-brand',
+    'files', 'chats', 'connections', 'catalogue', 'legacy-properties',
+  ]),
   z.string().regex(accountRecordPage),
 ]);
 interface LoginState {

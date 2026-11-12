@@ -1,4 +1,5 @@
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { expect, type Page, type Route } from '@playwright/test';
+import { test } from './embedded-office.js';
 
 type OrganisationRole = 'owner' | 'admin' | 'member';
 type Profile = Record<string, unknown>;
@@ -296,8 +297,8 @@ test('office logo upload and brochure style save preserve type, organisation and
   await expect(page.getByRole('status').filter({ hasText: 'Brochure style saved.' })).toBeVisible();
 });
 
-test('organisation transition keeps the old transport scoped and blocks stale settings mutations', async ({ page }) => {
-  let serverOrganisation = 'org-a';
+test('organisation transition leaves the old panel and reopens settings in the selected workspace', async ({ page }) => {
+  let serverOrganisation = 'proof-org';
   let releaseProfile: (() => void) | undefined;
   const profileRelease = new Promise<void>(resolve => { releaseProfile = resolve; });
   let profileReadStarted: (() => void) | undefined;
@@ -308,7 +309,7 @@ test('organisation transition keeps the old transport scoped and blocks stale se
   const currentProfile = () => profile('owner', {
     organisationId: serverOrganisation,
     organisations: [
-      { id: 'org-a', name: 'Agency A', role: 'owner' },
+      { id: 'proof-org', name: 'Proof agency', role: 'owner' },
       { id: 'org-b', name: 'Agency B', role: 'owner' },
     ],
   });
@@ -327,7 +328,7 @@ test('organisation transition keeps the old transport scoped and blocks stale se
   for (const endpoint of ['connections', 'api/workspace', 'api/members'] as const) {
     await page.route(`**/${endpoint}`, route => {
       const requestOrganisation = route.request().headers()['x-office-organisation'];
-      expect(['org-a', 'org-b']).toContain(requestOrganisation);
+      expect(['proof-org', 'org-b']).toContain(requestOrganisation);
       const json = endpoint === 'connections' ? { connections: [] }
         : endpoint === 'api/members' ? { organisationId: requestOrganisation, members: [] }
           : { conversations: [] };
@@ -336,17 +337,23 @@ test('organisation transition keeps the old transport scoped and blocks stale se
   }
   await page.route('**/api/crm/brochure-style', route => {
     const requestOrganisation = route.request().headers()['x-office-organisation'];
-    expect(['org-a', 'org-b']).toContain(requestOrganisation);
-    const name = requestOrganisation === 'org-a' ? 'Agency A brochure' : 'Agency B brochure';
+    expect(['proof-org', 'org-b']).toContain(requestOrganisation);
+    const name = requestOrganisation === 'proof-org' ? 'Proof brochure' : 'Agency B brochure';
     if (route.request().method() === 'PUT') brochureWrites.push(requestOrganisation ?? 'missing');
     return route.fulfill({ headers: { 'x-office-organisation': requestOrganisation ?? '' }, json: {
       revision: 7, style: { name, colour: '#155ea8', priceColour: '#006385', textColour: '#363b38', logo: null },
     } });
   });
+  let workspaceLaunch: unknown;
+  await page.route('**/api/workspace/launch', route => {
+    expect(route.request().headers()['x-office-organisation']).toBe('org-b');
+    workspaceLaunch = route.request().postDataJSON();
+    return route.fulfill({ headers: { 'x-office-organisation': 'org-b' }, json: { url: '/workspace-org-b' } });
+  });
 
   await page.goto('/account-proof#/settings');
   await page.getByText('Brochure style', { exact: true }).click();
-  await page.getByLabel('Brand name').fill('Stale Agency A brochure');
+  await page.getByLabel('Brand name').fill('Stale proof brochure');
   await page.getByLabel('Organisation').selectOption('org-b');
   await selection;
   await profileRead;
@@ -364,9 +371,8 @@ test('organisation transition keeps the old transport scoped and blocks stale se
   expect(brochureWrites).toEqual([]);
 
   releaseProfile?.();
-  await expect(page.getByLabel('Organisation')).toHaveValue('org-b');
-  await page.getByText('Brochure style', { exact: true }).click();
-  await expect(page.getByLabel('Brand name')).toHaveValue('Agency B brochure');
+  await expect(page).toHaveURL(/\/workspace-org-b$/u);
+  expect(workspaceLaunch).toEqual({ intent: 'account', section: 'settings', destination: '#settings' });
   expect(brochureWrites).toEqual([]);
 });
 

@@ -3,10 +3,12 @@ import type { OfficeClient } from '../adapters/office-client.js';
 
 export interface WorkspaceLaunch {
   readonly sessionId?: string;
-  readonly intent?: 'new' | 'schedule' | 'properties' | 'email' | 'property';
+  readonly intent?: 'new' | 'schedule' | 'properties' | 'email' | 'property' | 'account';
   readonly prompt?: string;
   readonly propertyId?: string;
   readonly instructionId?: string;
+  readonly section?: 'today' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand';
+  readonly destination?: string;
 }
 
 /** Application composition contract, independent of the account or workspace shell. */

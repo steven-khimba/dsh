@@ -1,4 +1,5 @@
-import { expect, test, type Page, type Route, type TestInfo } from "@playwright/test";
+import { expect, type Page, type Route, type TestInfo } from "@playwright/test";
+import { test } from "./embedded-office.js";
 
 const profile = {
   authenticated: true,
@@ -274,7 +275,7 @@ test("guided property directory preserves search, workflow filters and cursor pa
   await page.getByRole("button", { name: "Previous page" }).click();
   await expect(list.getByText("1 First Street")).toBeVisible();
   await page.getByRole("button", { name: "Agency brand" }).click();
-  await expect(page).toHaveURL(/#\/agency-brand$/u);
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe('#agency-brand');
   await expect(page.getByRole("heading", { name: "Agency brand" })).toBeVisible();
 });
 
@@ -1049,7 +1050,7 @@ test("equal-revision instructions never share property editor drafts", async ({
     location.hash =
       "#properties/proof-org/property-shared/instructions/instruction-2/overview";
   });
-  await expect(page).toHaveURL(/instruction-2\/overview$/u);
+  await expect.poll(() => page.evaluate(() => location.hash)).toMatch(/instruction-2\/overview$/u);
   await expect(
     page.getByRole("combobox", { name: "Instruction", exact: true }),
   ).toHaveValue("instruction-2");

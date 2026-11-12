@@ -45,7 +45,7 @@ addEventListener('message', event => {
 
 const server = createServer((request, response) => {
   const pathname = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`).pathname;
-  if (pathname === '/account-proof' || pathname === '/office-panel') {
+  if (pathname === '/account' || pathname === '/account-proof' || pathname === '/office-panel') {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     const officeData = pathname === '/office-panel' ? ` data-office-parent-origin="http://localhost:${String(port)}" data-office-user-id="proof-user" data-office-organisation-id="proof-org"` : '';
     response.end(`<!doctype html><html lang="en"${officeData}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Account proof</title><link rel="stylesheet" href="/proof.css"></head><body><div id="root"></div><script type="module" src="/proof.js"></script></body></html>`);

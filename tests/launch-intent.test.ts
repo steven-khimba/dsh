@@ -95,6 +95,43 @@ describe('office launch destinations', () => {
     const response = await app.fetch(new Request(`${origin}/office-launch-intent`, { method: 'POST', headers: { cookie, origin } }), env);
     expect(await response.json()).toMatchObject({ intent: { intent: 'properties' }, receipt: expect.any(String) });
   });
+  it('carries an exact static account destination without a model connection', async () => {
+    const { env, stub } = await environment();
+    delete (env as Partial<typeof env>).DEEPSEEK_API_KEY;
+    const intent = {
+      intent: 'account', section: 'work', destination: '#work/files',
+    };
+    const { origin, cookie } = await enter(env, intent);
+    const response = await app.fetch(new Request(`${origin}/office-launch-intent`, {
+      method: 'POST', headers: { cookie, origin },
+    }), env);
+    expect(await response.json()).toMatchObject({ intent, receipt: expect.any(String) });
+    expect(stub.hasSession).not.toHaveBeenCalled();
+    expect(stub.bindPropertySession).not.toHaveBeenCalled();
+  });
+  it('fences entity destinations to the active workspace organisation even when another membership exists', async () => {
+    const { env, db, stub } = await environment();
+    const input = { intent: 'account', section: 'people', destination: '#people/org-b/person-1' };
+    expect((await app.fetch(accountRequest('/api/workspace/launch', 'POST', input), env)).status).toBe(403);
+    db.raw.prepare('INSERT INTO memberships VALUES(?,?,?,?)').run('org-b', 'alice', 'member', 'active');
+    expect((await app.fetch(accountRequest('/api/workspace/launch', 'POST', input), env)).status).toBe(403);
+    expect(stub.initialise).not.toHaveBeenCalled();
+    expect(stub.launch).not.toHaveBeenCalled();
+  });
+  it.each(['owner', 'member'])('keeps the disabled-estate Properties setup reachable for an %s while gating records and creation', async role => {
+    const { env, db, stub } = await environment();
+    db.raw.prepare("UPDATE memberships SET role=? WHERE organisation_id='org-a' AND user_id='alice'").run(role);
+    const root = await app.fetch(accountRequest('/api/workspace/launch', 'POST', {
+      intent: 'account', section: 'properties', destination: '#properties',
+    }), env);
+    expect(root.status).toBe(200);
+    for (const destination of ['#properties/new', '#properties/org-a/property-1/overview']) {
+      expect((await app.fetch(accountRequest('/api/workspace/launch', 'POST', {
+        intent: 'account', section: 'properties', destination,
+      }), env)).status).toBe(403);
+    }
+    expect(stub.launch).toHaveBeenCalledOnce();
+  });
   it('verifies and binds an instruction-scoped property launch', async () => {
     const { env, stub } = await environment();
     const crmFetch = vi.fn(async () => Response.json({ result: {
@@ -185,7 +222,13 @@ describe('office launch destinations', () => {
   });
   it('blocks cross-origin consumption, invalid destinations and unauthenticated context reads', async () => {
     const { env } = await environment();
-    for (const input of [{ intent: 'elsewhere' }, { sessionId: 'a', intent: 'new' }, { prompt: 'auto send' }, { intent: 'new', prompt: 'a'.repeat(4001) }, { url: 'https://evil.test' }]) {
+    for (const input of [
+      { intent: 'elsewhere' }, { sessionId: 'a', intent: 'new' }, { prompt: 'auto send' },
+      { intent: 'new', prompt: 'a'.repeat(4001) }, { url: 'https://evil.test' },
+      { intent: 'account', section: 'properties', destination: 'https://evil.test' },
+      { intent: 'account', section: 'settings', destination: '#properties' },
+      { intent: 'account', section: 'people', destination: '#people/org-a/person/extra' },
+    ]) {
       expect((await app.fetch(accountRequest('/api/workspace/launch', 'POST', input), env)).status).toBe(400);
     }
     const { origin, cookie } = await enter(env, { intent: 'schedule' });

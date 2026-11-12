@@ -8,7 +8,7 @@ Local implementation and fixture coverage do not establish signed-in staging par
 
 | Surface | Current exposed behaviour | Gate and owner | Owned implementation | Acceptance |
 | --- | --- | --- | --- | --- |
-| Entry and navigation | Sign-in/invitation states, organisation selection and switching, account menu, sign-out cleanup, responsive navigation and unavailable-record handling | Authenticated profile; navigation varies by `agencyExperience`, `crmScope`, estate enablement and People access. Gateway owns account/session context | `apps/frontend/src/ui/App.tsx` | Implemented; staging acceptance pending |
+| Entry and navigation | Sign-in/invitation states, organisation selection and switching, account menu, sign-out cleanup, responsive workspace navigation and unavailable-record handling; existing account links open the matching workspace destination | Authenticated profile; navigation varies by `agencyExperience`, `crmScope`, estate enablement and People access. Gateway owns account/session context; Harness owns the sole signed-in shell | Harness workspace shell plus embedded `apps/frontend/src/ui/App.tsx` screens | Implemented; staging acceptance pending |
 | Today | Agency attention, property work, private continued work and drafts, downloads, and upcoming/recent schedule summaries; sections refresh independently | `agencyExperience`; CRM owns shared records, runtime owns private conversations, Marketing owns derived work | `apps/frontend/src/features/today/` | Implemented; staging acceptance pending |
 | Work compatibility | General-workspace starters, recent conversations, generated files, new/resume task launches | Shown outside agency experience when no CRM/estate home supersedes it; runtime owns work | `apps/frontend/src/features/work/` | Implemented; staging acceptance pending |
 | Properties directory | Search, filters, pagination, creation where enabled, archive state and record deep links | CRM scope uses CRM; guided estate experience uses the estate workflow. CRM owns property identity and facts | `apps/frontend/src/features/properties/` | Implemented; staging acceptance pending |
@@ -24,7 +24,9 @@ Local implementation and fixture coverage do not establish signed-in staging par
 
 Canonical account destinations remain `#today`, `#properties`, `#people`,
 `#email`, `#scheduled`, `#settings` and, for applicable non-agency accounts,
-`#work`. Properties support:
+`#work`. When opened at the account origin, these links enter the workspace and
+select the corresponding destination; the embedded account frame does not add a
+second application shell. Properties support:
 
 - `#properties/:organisation/:property/:section`, where the current sections
   include `overview`, `work`, `documents`, `marketing` and `activity`;
@@ -32,11 +34,13 @@ Canonical account destinations remain `#today`, `#properties`, `#people`,
 - `#properties/new` where creation is authorised;
 - `#people/:organisation/:record`.
 
-This release is a clean install. Retired URL aliases, historical property tab
-names and hidden saved-layout panel identities are not registered. Current
-destinations use only the canonical routes above. The retained native schedule
-and Email surfaces keep their current `schedules` and `dsh-email.workbench`
-identities; those are active controllers, not compatibility aliases.
+The active screens use only the canonical routes above. Existing links such as
+`#files`, `#catalogue` and historical property tab names are canonicalised to
+their current destinations. Narrow redirect registrations preserve saved-layout
+panel identities without restoring their retired presentation or creating a
+second top-level section. The retained native schedule and Email surfaces keep
+their current `schedules` and `dsh-email.workbench` identities; those are active
+controllers, not compatibility redirects.
 
 Files and Chats are not agency top-level navigation. Current file downloads,
 attachments, deliverables and conversation history remain available through

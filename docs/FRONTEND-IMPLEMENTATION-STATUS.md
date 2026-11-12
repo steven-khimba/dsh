@@ -8,16 +8,22 @@ release. Signed-in staging acceptance and rollback rehearsal remain outstanding.
 
 ## Current implementation
 
-The owned TypeScript/React frontend covers account navigation, Today/Work,
-Properties, People, marketing, Settings and Email. Native Harness chat and the
-single native schedule controller remain. Plain CSS and existing esbuild are
-used; account and workspace bundles share no duplicate React runtime.
+The owned TypeScript/React frontend covers Today/Work, Properties, People,
+marketing, Settings and Email inside the Harness workspace. Harness is the
+single signed-in application shell and navigation surface; the account origin
+retains authentication, invitation/recovery and workspace launch. Existing
+canonical account links enter the corresponding workspace destination rather
+than presenting a second sidebar or mobile navigation bar. Native Harness chat
+and the single native schedule controller remain. Plain CSS and existing
+esbuild are used; account and workspace bundles share no duplicate React runtime.
 
 Retired account renderers, Email/schedule presentation patches, the generic
 Staff review/admin panel, the CRM UI installer and its tombstone wrapper are
-removed. Only canonical account links and current native panel IDs remain.
-Old URLs, saved-layout redirect panels, provider skins, identity transfers,
-path-only result checkpoints and legacy draft/job replay fallbacks are removed.
+removed. Active screens use canonical account links and current native panel
+IDs. Old links and saved-layout panel identities are retained only as narrow
+canonical redirects; they do not restore duplicate presentation. Provider
+skins, identity transfers, path-only result checkpoints and legacy draft/job
+replay fallbacks are removed.
 Account file upload/deletion endpoints belonging to the retired Files-only UI
 are removed; generated-file downloads and native chat attachments remain.
 

@@ -21,7 +21,8 @@ export function destinationOrganisation(pathname: string): string | undefined {
 
 export function resolveAccountLocation(value: string, access: AccountAccess): AccountLocation {
   const hash = (value.startsWith('#') ? value : `#${value}`).replace(/^#\//u, '#');
-  const home = access.agencyExperience ? 'today' : access.crmScope || access.estateEnabled ? 'properties' : 'work';
+  const propertiesEnabled = Boolean(access.crmScope || access.estateEnabled);
+  const home = access.agencyExperience ? 'today' : propertiesEnabled ? 'properties' : 'work';
   if (hash === '#' || hash === '#today') return { section: home, hash: `#${home}`, redirected: hash !== `#${home}` };
   if (hash === '#connections') return { section: 'settings', hash: '#settings', redirected: true };
   if (hash === '#chats') return { section: access.agencyExperience ? 'today' : 'work', hash: access.agencyExperience ? '#today' : '#work', redirected: true };
@@ -30,9 +31,12 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
   if (hash === '#work' && !access.agencyExperience) return { section: 'work', hash, redirected: false };
   if (/^#(?:catalogue|legacy-properties)(?:\/|$)/u.test(hash) || Object.hasOwn(propertyAliases, hash.split('/').at(-1) ?? '')) {
     const canonical = canonicalPropertyHash(hash);
-    if (canonical && canonical !== hash) return { section: 'properties', hash: canonical, redirected: true };
+    if (canonical && canonical !== hash && (canonical === '#properties' || propertiesEnabled)) {
+      return { section: 'properties', hash: canonical, redirected: true };
+    }
   }
-  if (hash === '#properties/new' || property.test(hash)) return { section: 'properties', hash, redirected: false };
+  if (hash === '#properties') return { section: 'properties', hash, redirected: false };
+  if (propertiesEnabled && (hash === '#properties/new' || property.test(hash))) return { section: 'properties', hash, redirected: false };
   if (hash === '#people' || person.test(hash)) return access.peopleEnabled ? { section: 'people', hash, redirected: false } : { section: home, hash: `#${home}`, redirected: true };
   if (hash === '#email') return { section: 'email', hash, redirected: false };
   if (hash === '#scheduled') return { section: 'scheduled', hash, redirected: false };

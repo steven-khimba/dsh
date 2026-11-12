@@ -208,15 +208,19 @@ describe('gateway authorisation', () => {
     expect(stub.fetch).toHaveBeenCalledOnce();
     expect(new URL(stub.fetch.mock.calls[0]![0].url).pathname).toBe('/api/workspace/initializeDefault');
   });
-  it('routes an enabled agency on the shared host to the account app without launching Office', async () => {
+  it('opens an enabled agency in the shared workspace shell on its static home panel', async () => {
     const { env, db, stub } = await environment();
     env.WORKSPACE_ROUTING = 'shared';
+    env.ESTATE_GUIDED_ORGANISATIONS = 'org-a';
+    delete (env as Partial<typeof env>).DEEPSEEK_API_KEY;
     db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by,active_brand_id) VALUES(?,?,?,?,NULL)').run('org-a', 1, 1, 'alice');
 
     const response = await app.fetch(accountRequest('/'), env);
     expect(response.status).toBe(303);
-    expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/account`);
-    expect(stub.launch).not.toHaveBeenCalled();
+    expect(response.headers.get('location')).toBe('/');
+    expect(stub.launch).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(db.raw.prepare('SELECT launch_intent FROM workspace_sessions').get()?.launch_intent)))
+      .toEqual({ intent: 'account', section: 'today', destination: '#today' });
     expect(await (await app.fetch(accountRequest('/api/me'), env)).json())
       .toMatchObject({ estateAgents: { enabled: true } });
     expect(await (await app.fetch(accountRequest('/api/me', 'GET', undefined, 'bob'), env)).json())

@@ -33,6 +33,34 @@ const agencyExperienceEnabled = (env: Env, organisationId: string) =>
   (env.ESTATE_GUIDED_ORGANISATIONS ?? '').split(',').some(id => id.trim() === organisationId);
 const estateWelcomeImage = '/images/estate-welcome.webp';
 const propertyContextId = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+const accountLaunchSection = z.enum(['today', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand']);
+type AccountLaunchSection = z.infer<typeof accountLaunchSection>;
+const accountEntityId = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
+const accountPropertyDestination = new RegExp(
+  `^#properties/(${accountEntityId})/${accountEntityId}(?:/(?:overview|work|documents|marketing|activity)|/instructions/${accountEntityId}(?:/(?:overview|work|documents|marketing|activity))?)?$`,
+  'u',
+);
+const accountPeopleDestination = new RegExp(`^#people/(${accountEntityId})/${accountEntityId}$`, 'u');
+
+/** Accept only canonical account hashes. They are panel state, never redirect targets. */
+function accountLaunchDestination(section: AccountLaunchSection, destination: string): { organisationId?: string } | null {
+  if (section === 'today') return destination === '#today' ? {} : null;
+  if (section === 'work') return destination === '#work' || destination === '#work/files' ? {} : null;
+  if (section === 'properties') {
+    if (destination === '#properties' || destination === '#properties/new') return {};
+    const match = accountPropertyDestination.exec(destination);
+    return match?.[1] ? { organisationId: match[1] } : null;
+  }
+  if (section === 'people') {
+    if (destination === '#people') return {};
+    const match = accountPeopleDestination.exec(destination);
+    return match?.[1] ? { organisationId: match[1] } : null;
+  }
+  const exact: Partial<Record<AccountLaunchSection, string>> = {
+    email: '#email', scheduled: '#scheduled', settings: '#settings', 'agency-brand': '#agency-brand',
+  };
+  return destination === exact[section] ? {} : null;
+}
 type VerifiedPropertyWorkContext = {
   propertyId: string; propertyRevision: number; instructionId?: string; instructionRevision?: number;
 };
@@ -213,18 +241,44 @@ app.get('/api/workspace', async c => {
 app.post('/api/workspace/launch', async c => {
   const input = z.object({
     sessionId: z.string().min(1).max(200).optional(),
-    intent: z.enum(['new', 'schedule', 'properties', 'email', 'property']).optional(),
+    intent: z.enum(['new', 'schedule', 'properties', 'email', 'property', 'account']).optional(),
+    section: accountLaunchSection.optional(),
+    destination: z.string().min(1).max(512).optional(),
     prompt: z.string().max(4000).optional(),
     propertyId: propertyContextId.optional(),
     instructionId: propertyContextId.optional(),
-  }).strict().refine(value => !(value.sessionId && (value.intent || value.prompt || value.propertyId || value.instructionId)), 'Choose one launch destination')
+  }).strict().refine(value => !(value.sessionId && (value.intent || value.section || value.destination || value.prompt || value.propertyId || value.instructionId)), 'Choose one launch destination')
+    .refine(value => value.intent === 'account' ? Boolean(value.section && value.destination) : !value.section && !value.destination,
+      'Account launches require one canonical destination')
     .refine(value => !value.prompt || value.intent === 'new' || value.intent === 'property', 'Drafts require a new task')
     .refine(value => value.intent === 'property' ? Boolean(value.propertyId) : !value.propertyId && !value.instructionId,
       'Property context requires a property launch')
     .refine(value => !value.instructionId || Boolean(value.propertyId), 'Choose a property before an instruction')
     .parse(await c.req.json());
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
-  if (!modelConfigured(c.env)) throw new HTTPException(503, { message: 'The model connection is not configured yet' });
+  if (input.intent !== 'account' && !modelConfigured(c.env)) throw new HTTPException(503, { message: 'The model connection is not configured yet' });
+  if (input.intent === 'account') {
+    const destination = accountLaunchDestination(input.section!, input.destination!);
+    if (!destination) throw new HTTPException(400, { message: 'Choose a canonical account destination' });
+    if (destination.organisationId && destination.organisationId !== w.organisation_id) {
+      throw new HTTPException(403, { message: 'This saved link belongs to another organisation' });
+    }
+    const [estate, crmAccess] = await Promise.all([
+      c.env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?')
+        .bind(w.organisation_id).first<{ enabled: number }>(),
+      getCrmAccess(c.env, { userId: w.user_id, organisationId: w.organisation_id }),
+    ]);
+    const estateEnabled = estate?.enabled === 1;
+    const agencyExperience = estateEnabled && agencyExperienceEnabled(c.env, w.organisation_id);
+    const propertyRecords = crmAccess.crmScope != null || estateEnabled;
+    if (input.section === 'properties' && input.destination !== '#properties' && !propertyRecords
+      || input.section === 'people' && !crmAccess.crmPeopleEnabled
+      || input.section === 'agency-brand' && !estateEnabled
+      || input.section === 'today' && !agencyExperience
+      || input.section === 'work' && input.destination !== '#work/files' && agencyExperience) {
+      throw new HTTPException(403, { message: 'This account destination is unavailable' });
+    }
+  }
   const stub = c.env.WORKSPACES.getByName(w.id); await stub.initialise(w.id);
   if (input.sessionId && !await stub.hasSession(input.sessionId)) throw new HTTPException(404, { message: 'This conversation is no longer available' });
   const verified = input.intent === 'property'
@@ -382,21 +436,25 @@ async function openSharedWorkspace(request: Request, env: Env): Promise<Response
   const url = new URL(request.url);
   const accountToken = requestCookie(request, sessionCookie(env));
   const principal = await readPrincipal(env, accountToken);
-  if (!principal?.organisationId || !modelConfigured(env)) {
+  if (!principal?.organisationId) {
     return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
   }
   const organisation = await env.DB.prepare(`SELECT e.enabled FROM memberships m
     JOIN organisations o ON o.id=m.organisation_id LEFT JOIN estate_settings e ON e.organisation_id=o.id
     WHERE m.user_id=? AND o.id=? AND m.status='active' AND o.deleted_at IS NULL`)
     .bind(principal.userId, principal.organisationId).first<{ enabled: number | null }>();
-  if (!organisation || organisation.enabled === 1) return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
+  if (!organisation) return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
   const workspace = await privateWorkspace(env, principal);
   const stub = env.WORKSPACES.getByName(workspace.id);
   await stub.initialise(workspace.id);
   await stub.launch();
   const token = randomToken();
-  await env.DB.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,NULL)')
-    .bind(await hash(token), workspace.id, principal.sessionHash, now() + 8 * 3600).run();
+  const crmAccess = await getCrmAccess(env, { userId: principal.userId, organisationId: principal.organisationId });
+  const agencyExperience = organisation.enabled === 1 && agencyExperienceEnabled(env, principal.organisationId);
+  const section = agencyExperience ? 'today' : crmAccess.crmScope != null || organisation.enabled === 1 ? 'properties' : 'work';
+  const launchIntent = JSON.stringify({ intent: 'account', section, destination: `#${section}` });
+  await env.DB.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)')
+    .bind(await hash(token), workspace.id, principal.sessionHash, now() + 8 * 3600, launchIntent).run();
   return new Response(null, { status: 303, headers: {
     location: '/', 'set-cookie': workspaceCookie(env, token), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
   } });
