@@ -38,7 +38,13 @@
     "MAX_STORAGE_BYTES": "1073741824",
     "ESTATE_VISION_MODEL": "google/gemini-2.5-flash"
   },
-  "services": [{ "binding": "CRM", "service": "estate-crm", "entrypoint": "CrmService" }],
+  "services": [
+    {
+      "binding": "CRM",
+      "service": "estate-crm",
+      "entrypoint": "CrmService"
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
@@ -50,6 +56,10 @@
     {
       "binding": "FILES",
       "bucket_name": "dsh-office-local"
+    },
+    {
+      "binding": "TRACE_ARCHIVE",
+      "bucket_name": "dsh-office-traces-local"
     }
   ],
   "durable_objects": {
@@ -73,8 +83,12 @@
     ]
   },
   "exports": {
-    "CrmOfficeBridge": { "type": "worker" },
-    "CrmEstateBridge": { "type": "worker" },
+    "CrmOfficeBridge": {
+      "type": "worker"
+    },
+    "CrmEstateBridge": {
+      "type": "worker"
+    },
     "Workspace": {
       "type": "durable-object",
       "storage": "sqlite"

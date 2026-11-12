@@ -1,3 +1,5 @@
+import upstreamVersion from '../../../upstream.lock.json';
+import { TraceArchive } from './trace-archive.js';
 import { Container, ContainerProxy } from '@cloudflare/containers';
 import { z } from 'zod';
 import type { Env, WorkspaceRecord } from './types.js';
@@ -52,6 +54,82 @@ export class Workspace extends Container<Env> {
     const artifactColumns = new Set(ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(office_artifacts)').toArray().map(row => row.name));
     if (!artifactColumns.has('created_at_ms')) ctx.storage.sql.exec('ALTER TABLE office_artifacts ADD COLUMN created_at_ms INTEGER');
   }
+  private traceArchive?: TraceArchive;
+  private traceArchiveOpening?: Promise<TraceArchive>;
+  private async traces(): Promise<TraceArchive> {
+    if (this.traceArchive) return this.traceArchive;
+    if (!this.traceArchiveOpening) {
+      this.traceArchiveOpening = this.record().then(w => {
+        const archive = new TraceArchive(this.ctx.storage, this.env.TRACE_ARCHIVE, { organisationId: w.organisation_id, workspaceId: w.id });
+        this.traceArchive = archive;
+        return archive;
+      }).finally(() => { this.traceArchiveOpening = undefined; });
+    }
+    return this.traceArchiveOpening;
+  }
+  private async prepareTrace(id: string) {
+    const session = this.store.session(id);
+    if (!session) throw new Error('Session not found');
+    const archive = await this.traces();
+    await archive.prepare(id, session.eventCount, session.header);
+    return archive;
+  }
+  private async scheduleTraceDrain() {
+    if (!this.env.TRACE_ARCHIVE) return;
+    if ((await this.listSchedules('drainTraceArchive')).length) return;
+    await this.schedule(30, 'drainTraceArchive');
+  }
+  private traceDrainFailed = false;
+  async drainTraceArchive(): Promise<void> {
+    if (!this.env.TRACE_ARCHIVE || this.deleting || this.deletionCleanup) return;
+    try {
+      const archive = await this.traces();
+      await archive.retryDeletions();
+      for (const session of this.store.listSessions()) {
+        // Only sessions explicitly prepared by new activity are eligible.
+        const status = await archive.status(session.header.id);
+        if (status.captureStart === undefined || status.deleted) continue;
+        await archive.drain(session.header.id, session.eventCount, (offset, limit) => this.store.readEvents(session.header.id, offset, limit));
+        for (const file of this.ctx.storage.sql.exec<Artifact>("SELECT * FROM office_artifacts WHERE kind='attachment' AND status='ready'").toArray()) {
+          const referenced = this.ctx.storage.sql.exec('SELECT seq FROM office_events WHERE session_id=? AND seq>=? AND instr(event,?)>0 LIMIT 1', session.header.id, status.captureStart, `sha256:${file.digest}`).toArray().length;
+          if (!referenced) continue;
+          const object = await this.env.FILES.get(file.key);
+          if (!object) throw new Error('Trace attachment source unavailable');
+          await archive.captureAttachment(session.header.id, { digest: file.digest, contentType: file.content_type, bytes: object.body, source: { artifactId: file.id, filename: file.filename } });
+        }
+      }
+      this.traceDrainFailed = false;
+      await this.ctx.storage.delete('trace:v1:retry-delay');
+    } catch {
+      this.traceDrainFailed = true;
+      console.warn(JSON.stringify({ event: 'trace_archive_retry_pending' }));
+      const delay = Math.min(300, (await this.ctx.storage.get<number>('trace:v1:retry-delay') ?? 15) * 2);
+      await this.ctx.storage.put('trace:v1:retry-delay', delay);
+      this.deleteSchedules('drainTraceArchive');
+      await this.schedule(delay, 'drainTraceArchive');
+    }
+  }
+  async traceStatus(id: string) {
+    await this.record();
+    if (!this.store.session(id)) return Response.json({ error: 'Session not found' }, { status: 404 });
+    const archive = await this.traces();
+    const status = await archive.status(id, this.store.session(id)!.eventCount);
+    const pendingEventBytes = status.archivedThrough === undefined ? 0 : this.ctx.storage.sql.exec<{ bytes: number }>('SELECT COALESCE(SUM(LENGTH(CAST(event AS BLOB))),0) AS bytes FROM office_events WHERE session_id=? AND seq>=?', id, status.archivedThrough).toArray()[0]!.bytes;
+    return Response.json({ ...status, pendingEventBytes, workspacePendingRequestBytes: await archive.pendingBytes() }, { headers: { 'cache-control': 'no-store' } });
+  }
+  async traceDownload(id: string) {
+    await this.record();
+    if (!this.store.session(id)) return new Response('Session not found', { status: 404 });
+    await this.drainTraceArchive();
+    try {
+      if (this.traceDrainFailed) throw new Error('Archive pending');
+      const archive = await this.traces();
+      const status = await archive.status(id);
+      if (status.archivedThrough !== this.store.session(id)!.eventCount) throw new Error('Archive pending');
+      const stream = await archive.exportSession(id);
+      return new Response(stream, { headers: { 'content-type': 'application/gzip', 'content-disposition': 'attachment; filename="session.jsonl.gz"', 'cache-control': 'private, no-store' } });
+    } catch { return Response.json({ error: 'Archive is pending or unavailable' }, { status: 409 }); }
+  }
   private async record(): Promise<WorkspaceRecord> {
     const id = await this.ctx.storage.get<string>('workspaceId');
     if (!id || await this.ctx.storage.get('deleted') || await this.ctx.storage.get('deletionPending')) throw new WorkspaceUnavailableError('Workspace is unavailable');
@@ -68,6 +146,7 @@ export class Workspace extends Container<Env> {
     await this.ctx.storage.put('workspaceId', id);
     await this.record();
     await this.reconcileScheduleWake();
+    await this.scheduleTraceDrain();
   }
 
   /** Keep one Durable Object alarm aligned with the native Schedule store. */
@@ -176,6 +255,14 @@ export class Workspace extends Container<Env> {
     try {
       await this.ctx.storage.put('epoch', epoch);
       await this.ctx.storage.put('initialising', epoch);
+      if (this.env.TRACE_ARCHIVE) {
+        const archive = await this.traces();
+        for (const session of this.store.listSessions()) {
+          try { await archive.recoverInterruptedRequests(session.header.id); }
+          catch { console.warn(JSON.stringify({ event: 'trace_recovery_pending' })); }
+        }
+        await this.scheduleTraceDrain();
+      }
       await this.purgeDeleted();
       this.ctx.storage.sql.exec("DELETE FROM office_artifacts WHERE status='purged'");
       await this.ctx.storage.delete('run');
@@ -724,7 +811,11 @@ export class Workspace extends Container<Env> {
     await this.purgeDeleted();
   }
   async deleteHistory(id: string) {
-    await this.record(); await this.stopWorkspace(); this.store.deleteSession(id);
+    await this.record(); await this.stopWorkspace();
+    const archive = await this.traces();
+    await this.scheduleTraceDrain();
+    try { await archive.deleteSession(id); }
+    finally { this.store.deleteSession(id); }
     for(const row of this.ctx.storage.sql.exec<Artifact>("SELECT * FROM office_artifacts WHERE kind='attachment' AND status='ready'").toArray()) {
       if(!this.ctx.storage.sql.exec('SELECT seq FROM office_events WHERE instr(event,?)>0 LIMIT 1',`sha256:${row.digest}`).toArray().length)this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='deleted' WHERE id=?",row.id);
     }
@@ -770,6 +861,11 @@ export class Workspace extends Container<Env> {
     // The intent is persisted only after stopWorkspace has completed its save
     // barrier and cleared the runtime epoch.
     this.deleteSchedules('wakeScheduledTask');
+    this.deleteSchedules('drainTraceArchive');
+    const owner = await this.env.DB.prepare('SELECT organisation_id FROM workspaces WHERE id=?').bind(workspaceId).first<{ organisation_id: string }>();
+    if (!owner) throw new Error('Workspace deletion owner is unavailable');
+    const archive = this.traceArchive ?? new TraceArchive(this.ctx.storage, this.env.TRACE_ARCHIVE, { organisationId: owner.organisation_id, workspaceId });
+    await archive.deleteAll();
     await Promise.allSettled([...this.artifactWrites.values()]);
     this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='deleted' WHERE status<>'purged'");
     await this.purgeDeleted();
@@ -884,6 +980,8 @@ export class Workspace extends Container<Env> {
       if (this.bindingSessions.has(input.sessionId)) {
         return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
       }
+      await this.prepareTrace(input.sessionId);
+      await this.scheduleTraceDrain();
       const result = await this.ctx.storage.transaction(async tx => {
         const [active, currentEpoch] = await Promise.all([
           tx.get<{ sessionId: string }>('run'), tx.get<string>('epoch'),
@@ -911,7 +1009,13 @@ export class Workspace extends Container<Env> {
       if (request.method === 'GET') return Response.json(match[2] === 'events' ? this.store.readEvents(id, Number(url.searchParams.get('offset') ?? 0), Number(url.searchParams.get('limit') ?? 1000)) : this.store.session(id));
       if (request.method === 'POST' && match[2] === 'append') {
         if (this.bindingSessions.has(id)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
-        return Response.json(this.store.append(id, body));
+        await this.prepareTrace(id);
+        await this.scheduleTraceDrain();
+        const result = this.store.append(id, body);
+        if (this.env.TRACE_ARCHIVE && Array.isArray(body) && (JSON.stringify(body).length >= 1024 * 1024 || body.some(item => item?.type === 'turn/end'))) {
+          this.ctx.waitUntil(this.drainTraceArchive());
+        }
+        return Response.json(result);
       }
     }
     const propertyBinding = /^\/sessions\/([^/]+)\/property-binding$/.exec(path);
@@ -958,9 +1062,20 @@ export class Workspace extends Container<Env> {
     const parsed = modelRequestBody(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4 * 1024 * 1024))), this.env, connection);
     const body = currentPropertyWork ? withPropertyWorkContext(parsed, currentPropertyWork) : parsed;
     if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
-    if (!await consumeModelRequest(this.env, workspace.organisation_id)) return new Response('Daily model request limit reached', { status: 429 });
     if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
     const diagnosticId = crypto.randomUUID();
+    const trace = await this.prepareTrace(claimedSessionId);
+    await this.scheduleTraceDrain();
+    let pendingEvents = 0;
+    if (this.env.TRACE_ARCHIVE) for (const session of this.store.listSessions()) {
+      const status = await trace.status(session.header.id);
+      if (status.archivedThrough === undefined || status.deleted) continue;
+      pendingEvents += this.ctx.storage.sql.exec<{ bytes: number }>('SELECT COALESCE(SUM(LENGTH(CAST(event AS BLOB))),0) AS bytes FROM office_events WHERE session_id=? AND seq>=?', session.header.id, status.archivedThrough).toArray()[0]!.bytes;
+    }
+    await trace.assertCapacity(pendingEvents + new TextEncoder().encode(JSON.stringify(body)).length);
+    if (!await consumeModelRequest(this.env, workspace.organisation_id)) return new Response('Daily model request limit reached', { status: 429 });
+    await trace.captureRequest(claimedSessionId, { id: diagnosticId, turn: Number(request.headers.get('x-office-trace-turn')) || undefined, step: request.headers.has('x-office-trace-step') ? Number(request.headers.get('x-office-trace-step')) : undefined, attempt: Number(request.headers.get('x-office-trace-attempt')) || undefined, provider: connection.provider, model: String(body.model ?? ''), body, effective: { ...effectiveModelRequestSummary(body, connection), runtimeVersion: upstreamVersion.npmVersion, runtimeCommit: upstreamVersion.commit } });
+    if (this.env.TRACE_ARCHIVE) this.ctx.waitUntil(trace.retryPending(claimedSessionId).catch(() => console.warn(JSON.stringify({ event: 'trace_request_upload_pending' }))));
     const effective = effectiveModelRequestSummary(body, connection);
     const rawSessionId = request.headers.get('x-deepseek-harness-session-id');
     const sessionRef = rawSessionId && rawSessionId.length <= 256 ? (await hash(rawSessionId)).slice(0, 22) : undefined;
@@ -977,6 +1092,8 @@ export class Workspace extends Container<Env> {
     const logTerminal = (event: 'model_request_completed' | 'model_request_transport_finished' | 'model_request_incomplete' | 'model_request_cancelled' | 'model_request_provider_failed' | 'model_request_stream_failed', extra: Record<string, unknown> = {}) => {
       if (terminalLogged) return;
       terminalLogged = true;
+      const status = event === 'model_request_completed' ? 'completed' : event === 'model_request_cancelled' ? 'cancelled' : event === 'model_request_transport_finished' ? 'interrupted' : 'failed';
+      if (this.env.TRACE_ARCHIVE) this.ctx.waitUntil(trace.completeRequest(claimedSessionId, diagnosticId, { status, detail: { event, ...extra } }).catch(() => console.warn(JSON.stringify({ event: 'trace_terminal_save_failed', diagnosticId }))));
       const entry = { event, diagnosticId, sessionRef, effective, hostedToolSummary: observed.hostedToolSummary, citations: observed.citations, ...extra };
       if (event === 'model_request_completed' || event === 'model_request_transport_finished') console.log(JSON.stringify(entry)); else console.warn(JSON.stringify(entry));
     };

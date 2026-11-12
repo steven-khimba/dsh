@@ -17,6 +17,7 @@ import { SessionRecoveryGuard } from './session-recovery.js';
 import { runLeaseRetryDelay, shouldEndRunLease, shouldRetryRunLeaseCheckpoint } from './lifecycle.js';
 import { installHostedEmail } from './hosted-email.js';
 import { installExactPresent } from './present.js';
+import { TraceCorrelation } from './trace-correlation.js';
 export const name = 'hosted-office';
 export const inject = ['storage'];
 const SHUTDOWN_TIMEOUT_MS = 50_000;
@@ -41,6 +42,7 @@ export async function apply(ctx: Context) {
   // authenticated server routes through a node-only plugin registration.
   await ctx.plugin({ name: 'office-deliverable-routes', inject: nativeDeliverables.inject, apply: nativeDeliverables.apply });
   await ctx.plugin(SessionRecoveryGuard);
+  await ctx.plugin(TraceCorrelation);
   await ctx.plugin(RemotePersistence);
   await ctx.plugin(DurableAttachments, { dshHome: process.env.DSH_HOME, maxMessageImageBytes: 52428800 });
   await ctx.inject(['workspaceRegistry'], async ctx => {

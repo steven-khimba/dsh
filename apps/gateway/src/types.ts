@@ -11,6 +11,7 @@ export interface Env {
   ESTATE_VOICE_DAILY_MINUTES?: string;
   DEEPGRAM_API_KEY?: string;
   ESTATE_IMAGES?: ImagesBinding;
+  TRACE_ARCHIVE?: R2Bucket;
   DB: D1Database; FILES: R2Bucket; ASSETS: Fetcher; CRM?: Fetcher;
   WORKSPACES: DurableObjectNamespace<Workspace>;
   GRANTS: DurableObjectNamespace<GrantVault>;

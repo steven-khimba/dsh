@@ -86,3 +86,5 @@ references; the local master and its canonical-state triggers are removed.
 Follow CRM-PROPERTY-CUTOVER.md for the frozen export, reconciliation receipt,
 atomic schema rebuild, rollback and signed-in acceptance. Source changes alone
 are not evidence that production data has been migrated.
+
+Private trace archives belong to the individual organisation-scoped runtime. R2 archives are derived historical snapshots, retained until session/workspace deletion. Archive cursors and request outbox use existing Durable Object key-value storage; no tables are introduced.

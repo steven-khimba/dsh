@@ -273,6 +273,14 @@ app.delete('/api/files/:id', async c => {
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
   await c.env.WORKSPACES.getByName(w.id).deleteArtifact(c.req.param('id')); await audit(c.env, 'file.deleted', 'success', p, c.req.param('id')); return c.json({ ok: true });
 });
+app.get('/api/conversations/:id/archive', async c => {
+  const w = await privateWorkspace(c.env, c.get('principal'));
+  return c.env.WORKSPACES.getByName(w.id).traceDownload(c.req.param('id'));
+});
+app.get('/api/conversations/:id/archive/status', async c => {
+  const w = await privateWorkspace(c.env, c.get('principal'));
+  return c.env.WORKSPACES.getByName(w.id).traceStatus(c.req.param('id'));
+});
 app.delete('/api/conversations/:id', async c => {
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
   await c.env.WORKSPACES.getByName(w.id).deleteHistory(c.req.param('id')); await deletePrivateResourceDrafts(c.env, { userId: p.userId, organisationId: w.organisation_id }, 'chat', c.req.param('id')); await audit(c.env, 'conversation.deleted', 'success', p, c.req.param('id')); return c.json({ ok: true });
