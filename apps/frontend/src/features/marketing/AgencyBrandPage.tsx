@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, ty
 import type { FeatureProps } from '../../contracts/application.js';
 import { createMarketingClient, createMarketingOperationId, safeMarketingUrl, type BrandAssetKind, type BrandDetail, type BrandVersion, type EstateJob } from '../../adapters/marketing-client.js';
 import { ConfirmDialog } from '../../shared/Dialog.js';
+import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { isActiveJob } from './model.js';
 import './marketing.css';
 
@@ -22,7 +23,7 @@ function Notice({ children, error = false }: { readonly children?: ReactNode; re
 
 function BrandJob({ job, retry }: { readonly job: EstateJob | undefined; readonly retry: (id: string) => Promise<void> }) {
   if (!job) return null;
-  return <div className={`mk-job mk-job--${job.status}`} aria-live="polite"><span className="mk-job__dot" aria-hidden="true"/><div><strong>Brand analysis</strong><p>{job.status === 'failed' ? job.error ?? 'Analysis failed.' : isActiveJob(job.status) ? 'Analysis and sample generation are in progress.' : job.status === 'succeeded' ? 'Analysis complete.' : 'Analysis cancelled.'}</p></div>{job.status === 'failed' ? <button className="mk-button mk-button--secondary" type="button" onClick={() => { retry(job.id).catch(() => undefined); }}>Retry job</button> : null}</div>;
+  return <div className={`mk-job mk-job--${job.status}`} aria-live="polite"><span className="mk-job__dot" aria-hidden="true"/><div><strong>Brand analysis</strong><p>{job.status === 'failed' ? job.error ?? 'Analysis failed.' : isActiveJob(job.status) ? 'Analysis and sample generation are in progress.' : job.status === 'succeeded' ? 'Analysis complete.' : 'Analysis cancelled.'}</p></div>{job.status === 'failed' ? <GhostIconButton icon="refresh" label="Retry brand analysis" onClick={() => { retry(job.id).catch(() => undefined); }}/> : null}</div>;
 }
 
 function VersionReview({ version, active, administrator, busy, onSave, onActivate }: { readonly version: BrandVersion; readonly active: boolean; readonly administrator: boolean; readonly busy: boolean; readonly onSave: (human: string, specification: Readonly<Record<string, unknown>>) => Promise<void>; readonly onActivate: () => void }) {

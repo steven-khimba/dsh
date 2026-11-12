@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import type { ContactPoint, GroupData, LinkedRecord, OrganisationData, PartyData, PartyKind, PartyRecord, PeopleClient, PersonData, PostalAddress } from '../../adapters/people-client.js';
 import { peopleRecordName } from '../../adapters/people-client.js';
+import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { emptyData, errorMessage } from './model.js';
 
 const channels = [['', 'No preference recorded'], ['email', 'Email'], ['telephone', 'Telephone'], ['post', 'Post'], ['none', 'None']] as const;
@@ -46,7 +47,7 @@ function TextList({ title, values, onChange, max = 20, multiline = false, sugges
       <label>{title.replace(/s$/u, '')}{multiline
         ? <textarea rows={2} maxLength={300} required value={value} onChange={event => { set(index, event.currentTarget.value); }} />
         : <input required maxLength={300} list={suggestions.length ? listId : undefined} value={value} onChange={event => { set(index, event.currentTarget.value); }} />}</label>
-      <button type="button" className="people-text-button" onClick={() => { onChange(values.filter((_, position) => position !== index)); }}>Remove</button>
+      <GhostIconButton type="button" className="people-text-button" icon="remove" label={`Remove ${title === 'Aliases' ? 'alias' : title.replace(/s$/u, '').toLowerCase()} ${String(index + 1)}`} onClick={() => { onChange(values.filter((_, position) => position !== index)); }} />
     </div>)}
     {suggestions.length > 0 && <datalist id={listId}>{suggestions.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</datalist>}
     <button type="button" className="people-secondary" disabled={values.length >= max} onClick={() => { onChange([...values, '']); }}>Add {title.replace(/s$/u, '').toLowerCase()}</button>
@@ -76,7 +77,7 @@ function ContactEditor({ title, values, onChange, staff }: {
           <label>Verified at (UTC)<input placeholder="2026-11-10T12:30:00Z" value={contact.provenance?.verifiedAt ?? ''} onChange={event => { update(index, { provenance: { source: contact.provenance?.source ?? '', sourceReference: contact.provenance?.sourceReference ?? null, verificationStatus: contact.provenance?.verificationStatus ?? 'unverified', verifiedBy: contact.provenance?.verifiedBy ?? null, verifiedAt: nullable(event.currentTarget.value) } }); }} /></label>
         </div>
       </details>
-      <button type="button" className="people-text-button" onClick={() => { onChange(values.filter((_, position) => position !== index)); }}>Remove</button>
+      <GhostIconButton type="button" className="people-text-button" icon="remove" label={`Remove ${title === 'Email addresses' ? 'email address' : 'telephone number'} ${contact.value || String(index + 1)}`} onClick={() => { onChange(values.filter((_, position) => position !== index)); }} />
     </div>)}
     <datalist id={staffId}>{staff.map(member => <option value={member.id} key={member.id}>{member.name}</option>)}</datalist>
     <button type="button" className="people-secondary" disabled={values.length >= 20} onClick={() => { onChange([...values, { value: '', label: null, preferred: false, provenance: null }]); }}>Add {title === 'Email addresses' ? 'email' : 'telephone'}</button>
@@ -95,7 +96,7 @@ function AddressEditor({ values, onChange }: { readonly values: readonly PostalA
         <label>Eircode or postal code<input value={address.postalCode ?? ''} onChange={event => { update(index, { postalCode: nullable(event.currentTarget.value) }); }} /></label>
         <label>Country code<input required maxLength={2} pattern="[A-Za-z]{2}" value={address.countryCode} onChange={event => { update(index, { countryCode: event.currentTarget.value.toUpperCase() }); }} /></label>
       </div>
-      <button type="button" className="people-text-button" onClick={() => { onChange(values.filter((_, position) => position !== index)); }}>Remove address</button>
+      <GhostIconButton type="button" className="people-text-button" icon="remove" label={`Remove postal address ${String(index + 1)}`} onClick={() => { onChange(values.filter((_, position) => position !== index)); }} />
     </div>)}
     <button type="button" className="people-secondary" disabled={values.length >= 20} onClick={() => { onChange([...values, { lines: [''], localityOrTownland: null, townOrCity: null, countyOrRegion: null, postalCode: null, countryCode: 'IE' }]); }}>Add address</button>
   </fieldset>;
@@ -119,7 +120,7 @@ function PartyPicker({ client, values, initial, peopleOnly, excludeId, onChange 
     } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); }
   };
   return <div className="people-picker">
-    {selected.length > 0 && <ul>{selected.map(record => <li key={record.id}><span><strong>{selectedName(record)}</strong><small>{record.kind.replaceAll('_', ' ')}</small></span><button type="button" className="people-text-button" onClick={() => { onChange(values.filter(id => id !== record.id)); }}>Remove</button></li>)}</ul>}
+    {selected.length > 0 && <ul>{selected.map(record => <li key={record.id}><span><strong>{selectedName(record)}</strong><small>{record.kind.replaceAll('_', ' ')}</small></span><GhostIconButton type="button" className="people-text-button" icon="remove" label={`Remove ${selectedName(record)}`} onClick={() => { onChange(values.filter(id => id !== record.id)); }} /></li>)}</ul>}
     <div className="people-search-row"><label>Find {peopleOnly ? 'a person' : 'a party'}<input type="search" value={query} onChange={event => { setQuery(event.currentTarget.value); }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); search().catch(() => undefined); } }} /></label><button type="button" className="people-secondary" disabled={busy} onClick={() => { search().catch(() => undefined); }}>Search</button></div>
     {failure && <p role="alert">{failure}</p>}
     {results.length > 0 && <ul className="people-candidates">{results.map(record => <li key={record.id}><button type="button" onClick={() => { onChange([...values, record.id]); setResults(current => current.filter(item => item.id !== record.id)); }}>{peopleRecordName(record)} <small>{record.kind.replaceAll('_', ' ')}</small></button></li>)}</ul>}
@@ -142,7 +143,7 @@ function PersonEditor({ data, setData, staff, documents, external, setExternal }
     <details className="people-advanced"><summary>Source, aliases and communication records</summary>
       <fieldset className="people-fieldset"><legend>Source and aliases</legend><label>Source<input value={data.source ?? ''} onChange={event => { patch({ source: nullable(event.currentTarget.value) }); }} /></label>
         <TextList title="Aliases" max={50} values={data.aliases} onChange={aliases => { patch({ aliases }); }} />
-        <fieldset className="people-fieldset"><legend>External source identifiers</legend>{external.map((row, index) => <div className="people-repeat" key={row.id}><label>Source name<input required maxLength={100} value={row.name} onChange={event => { setExternal(external.map((current, position) => position === index ? { ...current, name: event.currentTarget.value } : current)); }} /></label><label>External ID<input required maxLength={500} value={row.value} onChange={event => { setExternal(external.map((current, position) => position === index ? { ...current, value: event.currentTarget.value } : current)); }} /></label><button type="button" className="people-text-button" onClick={() => { setExternal(external.filter((_, position) => position !== index)); }}>Remove</button></div>)}<button type="button" className="people-secondary" disabled={external.length >= 100} onClick={() => { setExternal(appendExternalSourceRow(external)); }}>Add external identifier</button></fieldset>
+        <fieldset className="people-fieldset"><legend>External source identifiers</legend>{external.map((row, index) => <div className="people-repeat" key={row.id}><label>Source name<input required maxLength={100} value={row.name} onChange={event => { setExternal(external.map((current, position) => position === index ? { ...current, name: event.currentTarget.value } : current)); }} /></label><label>External ID<input required maxLength={500} value={row.value} onChange={event => { setExternal(external.map((current, position) => position === index ? { ...current, value: event.currentTarget.value } : current)); }} /></label><GhostIconButton type="button" className="people-text-button" icon="remove" label={`Remove external identifier ${row.name || String(index + 1)}`} onClick={() => { setExternal(external.filter((_, position) => position !== index)); }} /></div>)}<button type="button" className="people-secondary" disabled={external.length >= 100} onClick={() => { setExternal(appendExternalSourceRow(external)); }}>Add external identifier</button></fieldset>
       </fieldset>
       <TextList title="Objections" multiline values={data.objections} onChange={objections => { patch({ objections }); }} />
       <TextList title="Processing purposes" multiline values={data.processingPurposes} onChange={processingPurposes => { patch({ processingPurposes }); }} />

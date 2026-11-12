@@ -11,6 +11,7 @@ import {
 import { canCreateProperty } from '../../contracts/capabilities.js';
 import type { FeatureProps } from '../../contracts/application.js';
 import { ErrorNotice } from '../../shared/Status.js';
+import { GhostIconButton } from '../../shared/GhostIconButton.js';
 
 const categories: readonly [GuidedPropertyCategory, string][] = [
   ['residential', 'Residential'],
@@ -124,6 +125,6 @@ export function GuidedPropertiesPage(props: FeatureProps) {
       <div className="mk-panel-heading"><p>{page.properties.length} {page.properties.length === 1 ? 'property' : 'properties'}{filtered ? ' found' : ''}</p>{filtered ? <button className="mk-text-button" type="button" onClick={clearFilters}>Clear filters</button> : null}</div>
       <ul className="mk-list" aria-label="Properties">{page.properties.map(property => <PropertyCard key={property.id} property={property} organisationId={organisationId} onNavigate={props.onNavigate}/>)}</ul>
     </> : null}
-    {!pending && !failure && page && (previous.length > 0 || page.next) ? <nav className="mk-actions" aria-label="Property pages"><button className="mk-button mk-button--secondary" type="button" disabled={!previous.length} onClick={() => { const next = previous.at(-1); setPrevious(values => values.slice(0, -1)); setAfter(next); }}>Previous page</button><span>Page {previous.length + 1}</span><button className="mk-button mk-button--secondary" type="button" disabled={!page.next} onClick={() => { if (!page.next) return; setPrevious(values => [...values, after]); setAfter(page.next); }}>Next page</button></nav> : null}
+    {!pending && !failure && page && (previous.length > 0 || page.next) ? <nav className="mk-actions" aria-label="Property pages"><GhostIconButton type="button" icon="left" label="Previous page" disabled={!previous.length} onClick={() => { const next = previous.at(-1); setPrevious(values => values.slice(0, -1)); setAfter(next); }}/><span>Page {previous.length + 1}</span><GhostIconButton type="button" icon="right" label="Next page" disabled={!page.next} onClick={() => { if (!page.next) return; setPrevious(values => [...values, after]); setAfter(page.next); }}/></nav> : null}
   </section>;
 }

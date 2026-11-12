@@ -3,6 +3,7 @@ import type {
   CatalogueProperty,
   PropertyClient,
 } from "../../adapters/property-client.js";
+import { GhostIconButton } from "../../shared/GhostIconButton.js";
 import { safeHttpsUrl } from "./model.js";
 import { errorMessage, idempotencyKey, Status } from "./internal.js";
 
@@ -103,6 +104,7 @@ export function PhotosPanel({
     archivedPhoto: boolean,
   ) => {
     const url = safeHttpsUrl(photo.url);
+    const photoLabel = photo.roomLabel || `property photo ${String(index + 1)}`;
     return (
       <li key={photo.url} className="property-photo">
         <div>
@@ -141,26 +143,24 @@ export function PhotosPanel({
         <div className="photo-actions">
           {archivedPhoto ? null : (
             <>
-              <button
+              <GhostIconButton
                 type="button"
-                className="secondary"
+                icon="up"
+                label={`Move ${photoLabel} earlier`}
                 disabled={index === 0}
                 onClick={() => {
                   move(photo.url, -1);
                 }}
-              >
-                Move earlier
-              </button>
-              <button
+              />
+              <GhostIconButton
                 type="button"
-                className="secondary"
+                icon="down"
+                label={`Move ${photoLabel} later`}
                 disabled={index === active.length - 1}
                 onClick={() => {
                   move(photo.url, 1);
                 }}
-              >
-                Move later
-              </button>
+              />
             </>
           )}
           <button

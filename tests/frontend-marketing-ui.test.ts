@@ -322,7 +322,7 @@ describe('frontend marketing browser interactions', () => {
     const marketing = await pageWithHarness('marketing-job');
     try {
       await marketing.getByRole('button', { name: '3. Campaign' }).click();
-      const retry = marketing.getByRole('button', { name: 'Retry job' });
+      const retry = marketing.getByRole('button', { name: 'Retry Campaign generation' });
       await expect.poll(() => retry.count(), { timeout: 4_000 }).toBe(1);
       await retry.click();
       await expect.poll(async () => marketing.evaluate(() => (window as unknown as { MarketingHarness: { retryPaths: string[] } }).MarketingHarness.retryPaths.includes('/api/estate-agents/jobs/job-1/retry'))).toBe(true);
@@ -332,7 +332,7 @@ describe('frontend marketing browser interactions', () => {
 
     const brand = await pageWithHarness('brand-job');
     try {
-      const retry = brand.getByRole('button', { name: 'Retry job' });
+      const retry = brand.getByRole('button', { name: 'Retry brand analysis' });
       await expect.poll(() => retry.count(), { timeout: 4_000 }).toBe(1);
       await retry.click();
       await expect.poll(async () => brand.evaluate(() => (window as unknown as { MarketingHarness: { retryPaths: string[] } }).MarketingHarness.retryPaths.includes('/api/estate-agents/jobs/brand-job-1/retry'))).toBe(true);

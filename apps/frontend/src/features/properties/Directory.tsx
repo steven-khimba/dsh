@@ -5,6 +5,7 @@ import type {
   PropertyClient,
 } from "../../adapters/property-client.js";
 import type { FeatureProps } from "../../contracts/application.js";
+import { GhostIconButton } from "../../shared/GhostIconButton.js";
 import { humanise, propertyHash, safeHttpsUrl } from "./model.js";
 import { errorMessage, Status } from "./internal.js";
 
@@ -307,27 +308,25 @@ export function Directory({
           </div>
           <nav className="property-pagination" aria-label="Property pages">
             {cursors.length ? (
-              <button
+              <GhostIconButton
                 type="button"
-                className="secondary"
+                icon="left"
+                label="Previous page"
                 onClick={() => {
                   const previous = cursors.at(-1);
                   load(previous, cursors.slice(0, -1));
                 }}
-              >
-                Previous page
-              </button>
+              />
             ) : null}
             {page.next ? (
-              <button
+              <GhostIconButton
                 type="button"
-                className="secondary"
+                icon="right"
+                label="Next page"
                 onClick={() => {
                   load(page.next ?? undefined, [...cursors, after]);
                 }}
-              >
-                Next page
-              </button>
+              />
             ) : null}
           </nav>
         </>

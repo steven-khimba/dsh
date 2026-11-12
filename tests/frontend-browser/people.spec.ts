@@ -66,3 +66,31 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   expect(confirmKeys[1]).not.toBe('');
   expect(confirmKeys[1]).not.toBe(confirmKeys[0]);
 });
+
+test('relationship edit uses a named icon while the end action remains visible', async ({ page }) => {
+  await page.route('**/api/me', route => route.fulfill({ json: {
+    authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
+    organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }], crmScope: 'full', crmPeopleEnabled: true, agencyExperience: true,
+  } }));
+  await page.route('**/api/crm/operations/*', async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
+    let result: unknown;
+    if (operation === 'party.detail.get') result = { record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } }, linkedParties: [], archiveBlockedReason: null };
+    else if (operation === 'relationship.listFor') result = { records: [{
+      relationship: { id: 'relationship-1', revision: 2, data: { fromPartyId: 'person-1', targetKind: 'property', targetId: 'property-1', role: 'owner', effectiveFrom: '2026-01-01', effectiveTo: null, capacity: null, authorityEvidenceDocumentIds: [], ownershipShareBasisPoints: 5000 } },
+      party: { id: 'person-1', kind: 'person', name: 'Ada Lovelace' },
+      target: { id: 'property-1', kind: 'property', name: '12 Main Street' },
+    }] };
+    else if (operation === 'party.activity.list') result = { activities: [] };
+    else if (operation === 'role.badges') result = [];
+    else throw new Error(`Unexpected CRM operation ${operation}`);
+    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result } });
+  });
+
+  await page.goto('/account-proof#people/proof-org/person-1');
+  const edit = page.getByRole('button', { name: 'Edit relationship with 12 Main Street' });
+  await expect(edit).toBeVisible();
+  await expect(page.getByRole('button', { name: 'End', exact: true })).toBeVisible();
+  await edit.click();
+  await expect(page.getByRole('button', { name: 'Save relationship' })).toBeVisible();
+});

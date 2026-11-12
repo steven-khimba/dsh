@@ -173,6 +173,7 @@ test('appearance is persisted only after the server accepts the preference', asy
 });
 
 test('mobile pairing exposes a private link only after creation and copies or shares that exact link', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => {
     const calls: { copied?: string; shared?: ShareData } = {};
     Object.defineProperty(window, '__pairingCalls', { value: calls, configurable: true });
@@ -196,7 +197,22 @@ test('mobile pairing exposes a private link only after creation and copies or sh
   await expect(field).toHaveAttribute('readonly', '');
   await expect(page.getByText('It signs in as proof@example.test, so keep it private.')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Copy link' }).click();
+  const copy = page.getByRole('button', { name: 'Copy sign-in link' });
+  const copySize = await copy.boundingBox();
+  expect(copySize?.width).toBeGreaterThanOrEqual(44);
+  expect(copySize?.height).toBeGreaterThanOrEqual(44);
+  await field.focus();
+  await page.keyboard.press('Tab');
+  // WebKit may skip buttons during Tab navigation depending on platform settings.
+  await copy.focus();
+  await expect(copy).toBeFocused();
+  const tooltip = copy.locator('.ghost-icon-button__tooltip');
+  await expect(tooltip).toBeVisible();
+  const bounds = await tooltip.boundingBox();
+  expect(bounds?.x).toBeGreaterThanOrEqual(0);
+  expect((bounds?.x ?? 0) + (bounds?.width ?? 0)).toBeLessThanOrEqual(390);
+  await expectNoHorizontalOverflow(page, 'mobile sign-in link');
+  await copy.click();
   await expect(page.getByRole('status').filter({ hasText: 'Sign-in link copied.' })).toBeVisible();
   await page.getByRole('button', { name: 'Share to your phone' }).click();
   const calls = await page.evaluate(() => (window as unknown as { __pairingCalls: { copied?: string; shared?: ShareData } }).__pairingCalls);

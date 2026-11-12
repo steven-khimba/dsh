@@ -5,6 +5,7 @@ import type {
   PropertyClient,
   PropertyInstruction,
 } from "../../adapters/property-client.js";
+import { GhostIconButton } from "../../shared/GhostIconButton.js";
 import {
   humanise,
   isExactMarketingReviewRecord,
@@ -456,15 +457,14 @@ export function BrochurePanel({
                 ["queued", "rendering"].includes(
                   brochureString(brochure, "status"),
                 ) ? (
-                  <button
+                  <GhostIconButton
                     type="button"
-                    className="secondary"
+                    icon="refresh"
+                    label="Check brochure render status"
                     onClick={() => {
                       setRefresh((value) => value + 1);
                     }}
-                  >
-                    Check status
-                  </button>
+                  />
                 ) : null}
               </div>
             </article>

@@ -6,6 +6,7 @@ import type {
   PropertyWork,
   WorkCollection,
 } from "../../adapters/property-client.js";
+import { GhostIconButton } from "../../shared/GhostIconButton.js";
 import {
   canLoadPropertySourceMaterials,
   canReviewPropertyMarketing,
@@ -394,15 +395,14 @@ export function PropertyDetail({
                 <div className="property-section-heading">
                   <h2>Property facts</h2>
                   {property.editor && !property.archivedAt ? (
-                    <button
+                    <GhostIconButton
                       type="button"
-                      className="secondary"
+                      icon="edit"
+                      label="Edit property"
                       onClick={() => {
                         setEditing(true);
                       }}
-                    >
-                      Edit property
-                    </button>
+                    />
                   ) : null}
                 </div>
                 <Facts property={property} />

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { GhostIconButton } from './GhostIconButton.js';
 
 export interface DialogProps {
   readonly open: boolean;
@@ -24,7 +25,7 @@ export function Dialog({ open, title, children, onClose, busy = false, role = 'd
   return <dialog ref={ref} className="office-dialog" role={role} aria-labelledby={heading}
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <header className="dialog-heading"><h2 id={heading}>{title}</h2>
-      <button type="button" className="secondary" disabled={busy} onClick={onClose} aria-label={closeLabel}>Close</button>
+      <GhostIconButton type="button" icon="close" label={closeLabel} disabled={busy} onClick={onClose} />
     </header>
     {children}
   </dialog>;

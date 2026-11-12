@@ -542,3 +542,5 @@ label {
     max-width: none;
   }
 }
+
+.photo-actions .ghost-icon-button__tooltip { left:0; right:auto }

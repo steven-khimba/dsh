@@ -1,6 +1,7 @@
 import { Fragment, useState } from 'react';
 import type { EmailFolder, EmailFolderOperation, EmailFolderPreview } from '../../adapters/email-client.js';
 import { ConfirmDialog, Dialog } from '../../shared/Dialog.js';
+import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import type { EmailController } from './controller.js';
 
 const protectedFolder = /^(INBOX|Sent|Sent Messages|Sent Items|Deleted Messages|Deleted Items|Drafts|Junk|Trash|Archive|All Mail)$/iu;
@@ -61,7 +62,7 @@ export function MailFoldersDialog(props: {
         <label>New folder<div className="email-inline"><input value={newName} placeholder="e.g. Tenders" onChange={event => { setNewName(event.target.value); }} disabled={working} /><button type="button" className="primary" disabled={working || !newName.trim()} onClick={() => { run(create).catch(() => undefined); }}>Create</button></div></label>
         <ul className="email-folder-list">{props.folders.map(item => <li key={item.path}>
           {renamePath === item.path ? <><input aria-label={`New name for ${item.path}`} value={renameValue} onChange={event => { setRenameValue(event.target.value); }} disabled={working} /><div className="email-actions"><button type="button" className="primary" disabled={working || !renameValue.trim()} onClick={() => { run(rename).catch(() => undefined); }}>Save</button><button type="button" disabled={working} onClick={() => { setRenamePath(''); setRenameValue(''); }}>Cancel</button></div></>
-            : <><span title={item.path}>{item.path}</span>{isManagedSystemFolder(item) ? <small>System folder</small> : <div className="email-actions"><button type="button" disabled={working} onClick={() => { setRenamePath(item.path); setRenameValue(item.path); }}>Rename</button><button type="button" disabled={working} onClick={() => { run(() => request(item.path, 'purge')).catch(() => undefined); }}>Empty</button><button type="button" className="danger" disabled={working} onClick={() => { run(() => request(item.path, 'delete')).catch(() => undefined); }}>Delete</button></div>}</>}
+            : <><span title={item.path}>{item.path}</span>{isManagedSystemFolder(item) ? <small>System folder</small> : <div className="email-actions"><GhostIconButton type="button" icon="edit" label={`Rename folder ${item.path}`} disabled={working} onClick={() => { setRenamePath(item.path); setRenameValue(item.path); }} /><button type="button" disabled={working} onClick={() => { run(() => request(item.path, 'purge')).catch(() => undefined); }}>Empty</button><button type="button" className="danger" disabled={working} onClick={() => { run(() => request(item.path, 'delete')).catch(() => undefined); }}>Delete</button></div>}</>}
         </li>)}</ul>
       </div>
     </Dialog>

@@ -1,0 +1,67 @@
+import type { ButtonHTMLAttributes, ReactElement } from 'react';
+import './ghost-icon-button.css';
+
+export type GhostIcon =
+  | 'close'
+  | 'remove'
+  | 'up'
+  | 'down'
+  | 'left'
+  | 'right'
+  | 'refresh'
+  | 'copy'
+  | 'edit';
+
+export interface GhostIconButtonProps
+  extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label' | 'children'> {
+  readonly icon: GhostIcon;
+  readonly label: string;
+}
+
+function Icon({ name }: { readonly name: GhostIcon }): ReactElement {
+  const common = {
+    'aria-hidden': true,
+    className: 'ghost-icon-button__icon',
+    fill: 'none',
+    focusable: false,
+    stroke: 'currentColor',
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    strokeWidth: 1.8,
+    viewBox: '0 0 24 24',
+  };
+
+  switch (name) {
+    case 'close':
+      return <svg {...common}><path d="m6 6 12 12M18 6 6 18" /></svg>;
+    case 'remove':
+      return <svg {...common}><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg>;
+    case 'up':
+      return <svg {...common}><path d="m6 15 6-6 6 6" /></svg>;
+    case 'down':
+      return <svg {...common}><path d="m6 9 6 6 6-6" /></svg>;
+    case 'left':
+      return <svg {...common}><path d="m15 6-6 6 6 6" /></svg>;
+    case 'right':
+      return <svg {...common}><path d="m9 6 6 6-6 6" /></svg>;
+    case 'refresh':
+      return <svg {...common}><path d="M20 6v5h-5M4 18v-5h5m10.1-3A8 8 0 0 0 5.5 6.5L4 8m16 8-1.5 1.5A8 8 0 0 1 4.9 14" /></svg>;
+    case 'copy':
+      return <svg {...common}><rect x="8" y="8" width="11" height="11" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></svg>;
+    case 'edit':
+      return <svg {...common}><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4Z" /><path d="m13.5 6.5 4 4" /></svg>;
+  }
+}
+
+export function GhostIconButton({ icon, label, className, type = 'button', ...props }: GhostIconButtonProps): ReactElement {
+  return <button
+    {...props}
+    type={type}
+    className={['ghost-icon-button', className].filter(Boolean).join(' ')}
+    aria-label={label}
+    data-icon={icon}
+  >
+    <Icon name={icon} />
+    <span className="ghost-icon-button__tooltip" aria-hidden="true">{label}</span>
+  </button>;
+}

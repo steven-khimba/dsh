@@ -78,3 +78,6 @@
   .settings-member-list .settings-button { align-self:stretch }
   .settings-toast { bottom:86px }
 }
+
+.settings-mobile-link { display:flex; align-items:center; gap:4px }
+.settings-mobile-link input { flex:1; min-width:0 }
