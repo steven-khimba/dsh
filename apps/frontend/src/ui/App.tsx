@@ -25,14 +25,30 @@ type Host = ReturnType<typeof accountHost>;
 const plainClick = (event: MouseEvent<HTMLAnchorElement>) => !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
 
 function NativeDestination({ intent, ...props }: FeatureProps & { readonly intent: 'email' | 'schedule' }) {
+  const { onLaunch } = props;
   const [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>();
-  const open = () => {
-    if (busy) return;
+  const launching = useRef(false);
+  const automaticLaunch = useRef(false);
+  const open = useCallback(() => {
+    if (launching.current) return;
+    launching.current = true;
     setBusy(true); setFailure(undefined);
-    props.onLaunch({ intent }).catch((error: unknown) => { setFailure(errorMessage(error)); }).finally(() => { setBusy(false); });
-  };
+    onLaunch({ intent }).catch((error: unknown) => { setFailure(errorMessage(error)); }).finally(() => { launching.current = false; setBusy(false); });
+  }, [intent, onLaunch]);
+  useEffect(() => {
+    if (intent !== 'email' || !props.profile.modelConfigured || automaticLaunch.current) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active || automaticLaunch.current) return;
+      automaticLaunch.current = true;
+      open();
+    });
+    return () => { active = false; };
+  }, [intent, open, props.profile.modelConfigured]);
   return <><header className="page-heading"><h1>{intent === 'email' ? 'Email' : 'Scheduled tasks'}</h1><p>Private to you</p>
-    <button type="button" disabled={busy || !props.profile.modelConfigured} onClick={open}>{busy ? 'Opening…' : intent === 'email' ? 'Open email' : 'Manage scheduled tasks'}</button>
+    {intent === 'email' ? failure ? <button type="button" disabled={busy} onClick={open}>Try again</button>
+      : <p role="status">{props.profile.modelConfigured ? 'Opening email…' : 'Configure your workspace in Settings to open email.'}</p>
+      : <button type="button" disabled={busy || !props.profile.modelConfigured} onClick={open}>{busy ? 'Opening…' : 'Manage scheduled tasks'}</button>}
   </header>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}
     {intent === 'schedule' && props.profile.agencyExperience ? <ScheduleSummary {...props} /> : null}</>;
 }
@@ -92,8 +108,8 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
           : route.hash === '#properties'
             ? <GuidedPropertiesPage {...props} />
             : <MarketingPage {...props} />;
-      case 'email': return <NativeDestination {...props} intent="email" />;
-      case 'scheduled': return <NativeDestination {...props} intent="schedule" />;
+      case 'email': return <NativeDestination key="email" {...props} intent="email" />;
+      case 'scheduled': return <NativeDestination key="schedule" {...props} intent="schedule" />;
     }
   };
   return <div className={`app-shell${host.embedded ? ' embedded' : ''}`}>

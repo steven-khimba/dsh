@@ -34,6 +34,10 @@ export function accountHost() {
     },
     profileChanged() { bridge?.post({ type: 'dsh-office:profile-changed', value: 'updated' }); },
     async launch(client: OfficeClient, input: WorkspaceLaunch) {
+      if (embedded && bridge && input.intent === 'email') {
+        bridge.post({ type: 'dsh-office:section', value: 'email', destination: '#email' });
+        return;
+      }
       if (embedded && bridge && input.intent === 'new' && !input.sessionId) {
         bridge.post({ type: 'dsh-office:new-task', value: input.prompt ?? '' });
         return;
