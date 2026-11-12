@@ -27,8 +27,8 @@ jobs:
           python-version: '3.11'
       - run: npm ci
       - run: python3 -m pip install --requirement requirements-lint.txt
-      - run: npm run check
       - run: npx playwright install --with-deps chromium webkit
+      - run: npm run check
       - run: npm run test:frontend:browser
       - run: python3 -m pip install --requirement runtime/requirements.lock.txt
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-liberation
