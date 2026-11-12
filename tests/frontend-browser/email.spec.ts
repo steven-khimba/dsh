@@ -1,0 +1,36 @@
+import { expect, test, type Page } from '@playwright/test';
+
+async function openEditedDraft(page: Page): Promise<void> {
+  await page.goto('/email-proof');
+  await page.getByRole('button', { name: 'Open local drafts' }).click();
+  await page.getByRole('button', { name: /Saved subject/u }).click();
+  const message = page.getByLabel('Message');
+  await expect(message).toHaveValue('Saved text');
+  await message.fill('Unsaved changes');
+  await expect(page.getByText('Unsaved edits')).toBeVisible();
+}
+
+test('Inbox requires confirmation before discarding unsaved draft edits', async ({ page }) => {
+  await openEditedDraft(page);
+  page.once('dialog', dialog => { expect(dialog.message()).toBe('Discard unsaved edits and open the inbox?'); dialog.dismiss().catch(() => undefined); });
+  await page.getByRole('button', { name: 'Inbox' }).click();
+  await expect(page.getByLabel('Message')).toHaveValue('Unsaved changes');
+
+  page.once('dialog', dialog => { dialog.accept().catch(() => undefined); });
+  await page.getByRole('button', { name: 'Inbox' }).click();
+  await expect(page.getByRole('heading', { name: 'No mailbox connected' })).toBeVisible();
+});
+
+test('Compose does not create or adopt a draft until discard is confirmed', async ({ page }) => {
+  await openEditedDraft(page);
+  page.once('dialog', dialog => { expect(dialog.message()).toBe('Discard unsaved edits and create a new draft?'); dialog.dismiss().catch(() => undefined); });
+  await page.getByRole('button', { name: 'Compose' }).click();
+  await expect(page.getByLabel('Message')).toHaveValue('Unsaved changes');
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.createCalls ?? '0')).toBe('0');
+
+  page.once('dialog', dialog => { dialog.accept().catch(() => undefined); });
+  await page.getByRole('button', { name: 'Compose' }).click();
+  await expect(page.locator('.email-draft-editor').getByRole('heading', { name: 'Untitled draft' })).toBeVisible();
+  await expect(page.getByLabel('Message')).toHaveValue('');
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.createCalls)).toBe('1');
+});

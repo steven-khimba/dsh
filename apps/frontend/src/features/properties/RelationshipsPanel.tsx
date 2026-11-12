@@ -1,4 +1,4 @@
-import { useEffect, useState, type SubmitEvent } from "react";
+import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import type {
   CatalogueProperty,
   PropertyClient,
@@ -151,7 +151,10 @@ export function RelationshipsPanel({
   readonly readOnly: boolean;
 }) {
   const [records, setRecords] = useState<readonly RelationshipRecord[]>();
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
+  const [loadingMore, setLoadingMore] = useState(false);
+  const generation = useRef(0);
   const [linking, setLinking] = useState(false);
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<
@@ -162,26 +165,56 @@ export function RelationshipsPanel({
     readonly name: string;
   }>();
   const load = () => {
+    const requestGeneration = ++generation.current;
     setFailure("");
+    setLoadingMore(false);
     client
       .listRelationships(property.id)
       .then((page) => {
+        if (generation.current !== requestGeneration) return;
         setRecords(page.records);
+        setNextCursor(page.nextCursor);
       })
       .catch((error: unknown) => {
-        setFailure(errorMessage(error));
+        if (generation.current === requestGeneration)
+          setFailure(errorMessage(error));
       });
   };
   useEffect(() => {
+    const requestGeneration = ++generation.current;
     client
       .listRelationships(property.id)
       .then((page) => {
+        if (generation.current !== requestGeneration) return;
         setRecords(page.records);
+        setNextCursor(page.nextCursor);
       })
       .catch((error: unknown) => {
-        setFailure(errorMessage(error));
+        if (generation.current === requestGeneration)
+          setFailure(errorMessage(error));
       });
+    return () => {
+      generation.current += 1;
+    };
   }, [client, property.id]);
+  const loadMore = async () => {
+    if (!nextCursor || loadingMore) return;
+    const cursor = nextCursor;
+    const requestGeneration = generation.current;
+    setLoadingMore(true);
+    setFailure("");
+    try {
+      const page = await client.listRelationships(property.id, cursor);
+      if (generation.current !== requestGeneration) return;
+      setRecords((current) => [...(current ?? []), ...page.records]);
+      setNextCursor(page.nextCursor);
+    } catch (error) {
+      if (generation.current === requestGeneration)
+        setFailure(errorMessage(error));
+    } finally {
+      if (generation.current === requestGeneration) setLoadingMore(false);
+    }
+  };
   const end = async (item: RelationshipRecord) => {
     const data = {
       ...item.relationship.data,
@@ -365,11 +398,14 @@ export function RelationshipsPanel({
         </div>
       ) : null}
       {records === undefined ? (
-        <Status message="Loading relationships…" />
+        failure ? null : (
+          <Status message="Loading relationships…" />
+        )
       ) : records.length === 0 ? (
         <p>No people are linked to this property yet.</p>
       ) : (
-        <ul className="relationship-list">
+        <>
+          <ul className="relationship-list">
           {records.map((item) => {
             const data = item.relationship.data;
             return (
@@ -406,7 +442,22 @@ export function RelationshipsPanel({
               </li>
             );
           })}
-        </ul>
+          </ul>
+          {nextCursor ? (
+            <button
+              type="button"
+              className="secondary"
+              disabled={loadingMore}
+              onClick={() => {
+                loadMore().catch((error: unknown) => {
+                  setFailure(errorMessage(error));
+                });
+              }}
+            >
+              {loadingMore ? "Loading…" : "Load more people"}
+            </button>
+          ) : null}
+        </>
       )}
     </section>
   );

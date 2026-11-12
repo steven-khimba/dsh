@@ -1,4 +1,4 @@
-import { useEffect, useState, type SubmitEvent } from "react";
+import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import type {
   PropertyClient,
   PropertyInstruction,
@@ -132,22 +132,62 @@ export function WorkCollectionPanel({
 }) {
   const [page, setPage] = useState<WorkPage>();
   const [failure, setFailure] = useState("");
+  const [loadingMore, setLoadingMore] = useState(false);
+  const generation = useRef(0);
   const load = () => {
+    const requestGeneration = ++generation.current;
     setFailure("");
+    setLoadingMore(false);
     client
       .listWork(propertyId, collection, instructionId ?? undefined)
-      .then(setPage)
+      .then((value) => {
+        if (generation.current === requestGeneration) setPage(value);
+      })
       .catch((error: unknown) => {
-        setFailure(errorMessage(error));
+        if (generation.current === requestGeneration)
+          setFailure(errorMessage(error));
       });
   };
+  const loadMore = async () => {
+    if (!page?.next || loadingMore) return;
+    const cursor = page.next;
+    const requestGeneration = generation.current;
+    setLoadingMore(true);
+    setFailure("");
+    try {
+      const next = await client.listWork(
+        propertyId,
+        collection,
+        instructionId ?? undefined,
+        cursor,
+      );
+      if (generation.current !== requestGeneration) return;
+      setPage((current) =>
+        current?.next === cursor
+          ? { items: [...current.items, ...next.items], next: next.next }
+          : current,
+      );
+    } catch (error) {
+      if (generation.current === requestGeneration)
+        setFailure(errorMessage(error));
+    } finally {
+      if (generation.current === requestGeneration) setLoadingMore(false);
+    }
+  };
   useEffect(() => {
+    const requestGeneration = ++generation.current;
     client
       .listWork(propertyId, collection, instructionId ?? undefined)
-      .then(setPage)
+      .then((value) => {
+        if (generation.current === requestGeneration) setPage(value);
+      })
       .catch((error: unknown) => {
-        setFailure(errorMessage(error));
+        if (generation.current === requestGeneration)
+          setFailure(errorMessage(error));
       });
+    return () => {
+      generation.current += 1;
+    };
   }, [client, propertyId, instructionId, collection]);
   const transition = async (record: WorkRecord, status: string) => {
     try {
@@ -168,14 +208,16 @@ export function WorkCollectionPanel({
   return (
     <section className="property-panel">
       <h2>{heading}</h2>
-      {failure ? (
-        <Status message={failure} error />
-      ) : !page ? (
-        <Status message={`Loading ${heading.toLowerCase()}…`} />
+      {failure ? <Status message={failure} error /> : null}
+      {!page ? (
+        failure ? null : (
+          <Status message={`Loading ${heading.toLowerCase()}…`} />
+        )
       ) : page.items.length === 0 ? (
         <p>{propertyWorkEmptyMessage(collection, Boolean(instructionId))}</p>
       ) : (
-        <ul className="work-records">
+        <>
+          <ul className="work-records">
           {page.items.map((record) => {
             const currentStatus = stringValue(record.data, "status");
             const nextStatuses = allowedWorkStatusTransitions(
@@ -251,7 +293,22 @@ export function WorkCollectionPanel({
               </li>
             );
           })}
-        </ul>
+          </ul>
+          {page.next ? (
+            <button
+              type="button"
+              className="secondary"
+              disabled={loadingMore}
+              onClick={() => {
+                loadMore().catch((error: unknown) => {
+                  setFailure(errorMessage(error));
+                });
+              }}
+            >
+              {loadingMore ? "Loading…" : `Load more ${heading.toLowerCase()}`}
+            </button>
+          ) : null}
+        </>
       )}
     </section>
   );

@@ -467,31 +467,75 @@ export interface VoiceRecording {
 export async function startVoiceRecording(recoveryScope?: string, propertyId?: string): Promise<VoiceRecording> {
   if (typeof MediaRecorder === 'undefined') throw new MarketingClientError('Recording is unavailable in this browser. Upload a voice note instead.');
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  const recorder = new MediaRecorder(stream), chunks: Blob[] = [], draftId = crypto.randomUUID(), expiresAt = Date.now() + 20 * 60 * 1000;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    for (const track of stream.getTracks()) track.stop();
+  };
+  let recorder: MediaRecorder;
+  try { recorder = new MediaRecorder(stream); } catch (error) { close(); throw error; }
+  const chunks: Blob[] = [], draftId = crypto.randomUUID(), expiresAt = Date.now() + 20 * 60 * 1000;
   const type = recorder.mimeType || 'audio/webm', extension = type.includes('mp4') ? 'm4a' : type.includes('mpeg') ? 'mp3' : 'webm';
   const filename = `Voice note ${new Date().toISOString().slice(0, 19).replaceAll(':', '-')}.${extension}`;
   const recovery: VoiceRecordingDraft = { id: draftId, operationId: draftId, filename, contentType: type, voicePropertyId: propertyId ?? null };
-  let persistence = Promise.resolve(), index = 0, stopPromise: Promise<File> | undefined;
+  let persistence = Promise.resolve(), persistenceFailure: Error | undefined, terminalFailure: Error | undefined;
+  let index = 0, settled = false, errorFallback: ReturnType<typeof setTimeout> | undefined;
+  let resolveTerminal: (file: File) => void = () => undefined;
+  let rejectTerminal: (error: Error) => void = () => undefined;
+  const terminal = new Promise<File>((resolve, reject) => { resolveTerminal = resolve; rejectTerminal = reject; });
+  // A recorder may fail before the UI asks it to stop. Observe that rejection
+  // now while returning the original promise from stop() to surface it there.
+  void terminal.catch(() => undefined);
+  const failNow = (error: unknown) => {
+    close();
+    if (settled) return;
+    settled = true;
+    rejectTerminal(error instanceof Error ? error : new MarketingClientError('The recording could not be completed.'));
+  };
+  const finish = () => {
+    if (errorFallback !== undefined) { clearTimeout(errorFallback); errorFallback = undefined; }
+    close();
+    persistence
+      .then(() => {
+        if (settled) return;
+        const failure = terminalFailure ?? persistenceFailure;
+        settled = true;
+        if (failure) rejectTerminal(failure);
+        else resolveTerminal(new File(chunks, filename, { type }));
+      })
+      .catch(failNow);
+  };
   recorder.addEventListener('dataavailable', event => {
     if (!event.data.size) return;
     const current = index; index += 1; chunks.push(event.data);
-    if (recoveryScope) persistence = persistence.then(() => saveVoiceRecording(recoveryScope, recovery, { index: current, bytes: event.data.size, blob: event.data, local: true, synced: false }));
+    if (recoveryScope) {
+      persistence = persistence
+        .then(() => saveVoiceRecording(recoveryScope, recovery, { index: current, bytes: event.data.size, blob: event.data, local: true, synced: false }))
+        .catch((error: unknown) => { persistenceFailure ??= error instanceof Error ? error : new MarketingClientError('The recording could not be saved for recovery.'); });
+    }
   });
-  recorder.start(1_000);
-  const close = () => { for (const track of stream.getTracks()) track.stop(); };
+  recorder.addEventListener('stop', () => {
+    finish();
+  }, { once: true });
+  recorder.addEventListener('error', () => {
+    terminalFailure ??= new MarketingClientError('The recording could not be completed.');
+    close();
+    // The MediaRecorder contract emits final data and stop after error. Keep
+    // that recovery data, but do not leave callers pending if a browser omits stop.
+    errorFallback ??= setTimeout(finish, 1_000);
+  }, { once: true });
+  try { recorder.start(1_000); } catch (error) { failNow(error); throw error; }
   const stop = (): Promise<File> => {
-    if (stopPromise) return stopPromise;
-    stopPromise = new Promise<File>((resolve, reject) => {
-      recorder.addEventListener('stop', () => { close(); persistence.then(() => { resolve(new File(chunks, filename, { type })); }).catch((error: unknown) => { reject(error instanceof Error ? error : new MarketingClientError('The recording could not be saved for recovery.')); }); }, { once: true });
-      recorder.addEventListener('error', () => { close(); reject(new MarketingClientError('The recording could not be completed.')); }, { once: true });
-      if (recorder.state === 'inactive') close(); else recorder.stop();
-    });
-    return stopPromise;
+    if (recorder.state !== 'inactive') {
+      try { recorder.stop(); } catch (error) { failNow(error); }
+    }
+    return terminal;
   };
   return {
     draftId,
     expiresAt,
     stop,
-    cancel: () => { stop().catch(() => { close(); }); },
+    cancel: () => { const completion = stop(); close(); void completion.catch(() => undefined); },
   };
 }

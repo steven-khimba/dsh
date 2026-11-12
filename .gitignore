@@ -9,6 +9,7 @@ dist/
 .taste-skill/
 coverage/
 test-results/
+test-results-*/
 .playwright-cli/
 runtime/.dsh/
 *.log

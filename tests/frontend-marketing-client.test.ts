@@ -2,9 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OfficeClient } from '../apps/frontend/src/adapters/office-client.js';
 import { createMarketingClient, safeMarketingUrl, startVoiceRecording } from '../apps/frontend/src/adapters/marketing-client.js';
 
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 interface Call { readonly path: string; readonly init?: RequestInit }
+
+function recordedData(data: Blob): Event {
+  const event = new Event('dataavailable');
+  Object.defineProperty(event, 'data', { value: data });
+  return event;
+}
 
 function office(responses: readonly unknown[]) {
   const calls: Call[] = [];
@@ -206,5 +212,135 @@ describe('frontend marketing client', () => {
     const recording = await startVoiceRecording(undefined, 'property-1');
     recording.cancel();
     await vi.waitFor(() => { expect(track.stop).toHaveBeenCalledOnce(); });
+  });
+
+  it('returns buffered audio after the recorder stopped before the UI requested it', async () => {
+    const track = { stop: vi.fn() };
+    let finishRecorder: () => void = () => { throw new Error('Recorder was not constructed.'); };
+    class Recorder extends EventTarget {
+      state: RecordingState = 'inactive';
+      readonly mimeType = 'audio/webm';
+      constructor() { super(); finishRecorder = () => { this.finish(); }; }
+      start() { this.state = 'recording'; }
+      stop() { throw new Error('The inactive recorder must not be stopped again.'); }
+      finish() {
+        this.state = 'inactive';
+        this.dispatchEvent(recordedData(new Blob(['final audio'], { type: this.mimeType })));
+        this.dispatchEvent(new Event('stop'));
+      }
+    }
+    vi.stubGlobal('MediaRecorder', Recorder);
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } });
+
+    const recording = await startVoiceRecording(undefined, 'property-1');
+    finishRecorder();
+    const [first, repeated] = await Promise.all([recording.stop(), recording.stop()]);
+
+    expect(await first.text()).toBe('final audio');
+    expect(repeated).toBe(first);
+    expect(track.stop).toHaveBeenCalledOnce();
+  });
+
+  it('waits for final data and stop before surfacing a recorder error', async () => {
+    const track = { stop: vi.fn() };
+    let failRecorder: () => void = () => { throw new Error('Recorder was not constructed.'); };
+    class Recorder extends EventTarget {
+      state: RecordingState = 'inactive';
+      readonly mimeType = 'audio/webm';
+      constructor() { super(); failRecorder = () => { this.fail(); }; }
+      start() { this.state = 'recording'; }
+      stop() { throw new Error('The inactive recorder must not be stopped again.'); }
+      fail() {
+        this.state = 'inactive';
+        this.dispatchEvent(new Event('error'));
+        this.dispatchEvent(recordedData(new Blob(['recoverable final audio'], { type: this.mimeType })));
+        this.dispatchEvent(new Event('stop'));
+      }
+    }
+    vi.stubGlobal('MediaRecorder', Recorder);
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } });
+
+    const recording = await startVoiceRecording(undefined, 'property-1');
+    failRecorder();
+
+    await expect(recording.stop()).rejects.toThrow('The recording could not be completed.');
+    expect(track.stop).toHaveBeenCalledOnce();
+  });
+
+  it('settles an errored recorder when the browser omits its stop event', async () => {
+    vi.useFakeTimers();
+    const track = { stop: vi.fn() };
+    let failRecorder: () => void = () => { throw new Error('Recorder was not constructed.'); };
+    class Recorder extends EventTarget {
+      state: RecordingState = 'inactive';
+      readonly mimeType = 'audio/webm';
+      constructor() { super(); failRecorder = () => { this.state = 'inactive'; this.dispatchEvent(new Event('error')); }; }
+      start() { this.state = 'recording'; }
+      stop() { throw new Error('The inactive recorder must not be stopped again.'); }
+    }
+    vi.stubGlobal('MediaRecorder', Recorder);
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } });
+
+    const recording = await startVoiceRecording(undefined, 'property-1');
+    failRecorder();
+    const rejected = expect(recording.stop()).rejects.toThrow('The recording could not be completed.');
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await rejected;
+    expect(track.stop).toHaveBeenCalledOnce();
+  });
+
+  it('waits for a queued stop event after the recorder becomes inactive', async () => {
+    const track = { stop: vi.fn() };
+    let finishRecorder: () => void = () => { throw new Error('Recorder was not constructed.'); };
+    class Recorder extends EventTarget {
+      state: RecordingState = 'inactive';
+      readonly mimeType = 'audio/webm';
+      constructor() {
+        super();
+        finishRecorder = () => {
+          this.state = 'inactive';
+          queueMicrotask(() => {
+            this.dispatchEvent(recordedData(new Blob(['queued audio'], { type: this.mimeType })));
+            this.dispatchEvent(new Event('stop'));
+          });
+        };
+      }
+      start() { this.state = 'recording'; }
+      stop() { throw new Error('The inactive recorder must not be stopped again.'); }
+    }
+    vi.stubGlobal('MediaRecorder', Recorder);
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } });
+
+    const recording = await startVoiceRecording(undefined, 'property-1');
+    finishRecorder();
+    const file = await recording.stop();
+
+    expect(await file.text()).toBe('queued audio');
+    expect(track.stop).toHaveBeenCalledOnce();
+  });
+
+  it.each(['constructor', 'start'] as const)('releases the microphone when recorder %s fails', async failure => {
+    const track = { stop: vi.fn() };
+    class Recorder extends EventTarget {
+      state: RecordingState = 'inactive';
+      readonly mimeType = 'audio/webm';
+      constructor() {
+        super();
+        if (failure === 'constructor') throw new Error('Recorder construction failed.');
+      }
+      start() {
+        if (failure === 'start') throw new Error('Recorder start failed.');
+        this.state = 'recording';
+      }
+      stop() { this.state = 'inactive'; this.dispatchEvent(new Event('stop')); }
+    }
+    vi.stubGlobal('MediaRecorder', Recorder);
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } });
+
+    await expect(startVoiceRecording(undefined, 'property-1')).rejects.toThrow(failure === 'constructor'
+      ? 'Recorder construction failed.'
+      : 'Recorder start failed.');
+    expect(track.stop).toHaveBeenCalledOnce();
   });
 });

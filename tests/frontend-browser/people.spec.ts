@@ -95,3 +95,35 @@ test('relationship edit uses a named icon while the end action remains visible',
   await edit.click();
   await expect(page.getByRole('button', { name: 'Save relationship' })).toBeVisible();
 });
+
+test('a successful merge leaves the survivor ready for another search', async ({ page }) => {
+  const survivor = { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } };
+  const duplicate = { id: 'person-2', kind: 'person', revision: 1, name: 'Ada Byron', data: { displayName: 'Ada Byron', emails: [], telephones: [], addresses: [] } };
+  await page.route('**/api/me', route => route.fulfill({ json: {
+    authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
+    organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }], crmScope: 'full', crmPeopleEnabled: true, agencyExperience: true,
+  } }));
+  await page.route('**/api/crm/operations/*', async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
+    let result: unknown;
+    if (operation === 'party.detail.get') result = { record: survivor, linkedParties: [], archiveBlockedReason: null };
+    else if (operation === 'relationship.listFor') result = { records: [] };
+    else if (operation === 'party.activity.list') result = { activities: [] };
+    else if (operation === 'role.badges') result = [];
+    else if (operation === 'person.search') result = [duplicate];
+    else if (operation === 'person.merge.propose') result = { proposalId: 'proposal-1', preview: { survivor: { displayName: 'Ada Lovelace' }, merged: { displayName: 'Ada Byron' } } };
+    else if (operation === 'person.merge.confirm') result = { survivor };
+    else throw new Error(`Unexpected CRM operation ${operation}`);
+    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result } });
+  });
+
+  await page.goto('/account-proof#people/proof-org/person-1');
+  await page.getByText('Merge a duplicate person', { exact: true }).click();
+  await page.getByLabel('Search for the duplicate person').fill('Ada');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await page.getByRole('button', { name: 'Ada Byron' }).click();
+  await page.getByLabel(/I have checked both records/).check();
+  await page.getByRole('button', { name: 'Merge people' }).click();
+  await expect(page.getByLabel('Search for the duplicate person')).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Search', exact: true })).toBeEnabled();
+});

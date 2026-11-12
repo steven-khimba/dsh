@@ -936,6 +936,129 @@ test("a successful letting mutation resets once and refreshes work", async ({
   expect(transactionListReads).toBeGreaterThanOrEqual(2);
 });
 
+test("property-wide work and relationship pages remain reachable", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const selected = instruction("instruction-default");
+  const detail = property("property-paged", "Paged property");
+  const inconsistentProjection = {
+    ...detail,
+    editor: {
+      ...detail.editor,
+      instruction: instructionEditorProjection(selected),
+    },
+  };
+  const relationship = (id: string, partyId: string, name: string) => ({
+    relationship: {
+      id,
+      kind: "relationship",
+      revision: 1,
+      updatedAt: "2026-11-12T12:00:00.000Z",
+      data: {
+        role: "owner",
+        effectiveFrom: null,
+        effectiveTo: null,
+      },
+    },
+    party: { id: partyId, name, archivedAt: null },
+    target: null,
+  });
+  const task = (id: string, title: string) => ({
+    id,
+    kind: "task",
+    revision: 1,
+    updatedAt: "2026-11-12T12:00:00.000Z",
+    data: { title, status: "open", linkedRecordKind: "property" },
+  });
+  const taskRequests: Record<string, unknown>[] = [];
+  let taskPageAttempts = 0;
+
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    const body = route.request().postDataJSON() as {
+      input?: Record<string, unknown>;
+    };
+    if (operation === "property.work.get") {
+      await fulfilOperation(route, {
+        property: inconsistentProjection,
+        instructions: [selected],
+        selectedInstruction: null,
+        counts: { tasks: 2 },
+      });
+      return;
+    }
+    if (operation === "relationship.listFor") {
+      const after = body.input?.["after"];
+      await fulfilOperation(
+        route,
+        after === "relationship-next"
+          ? {
+              records: [relationship("relationship-2", "party-2", "Bob Owner")],
+              nextCursor: null,
+            }
+          : {
+              records: [relationship("relationship-1", "party-1", "Alice Owner")],
+              nextCursor: "relationship-next",
+            },
+      );
+      return;
+    }
+    if (operation === "property.work.list") {
+      if (body.input?.["collection"] === "tasks") {
+        taskRequests.push(body.input ?? {});
+        if (
+          body.input?.["after"] === "task-next" &&
+          taskPageAttempts++ === 0
+        ) {
+          await route.fulfill({
+            status: 500,
+            headers: { "x-office-organisation": "proof-org" },
+            json: { error: "The next page could not load." },
+          });
+          return;
+        }
+        await fulfilOperation(
+          route,
+          body.input?.["after"] === "task-next"
+            ? { items: [task("task-2", "Second page task")], next: null }
+            : { items: [task("task-1", "First page task")], next: "task-next" },
+        );
+      } else {
+        await fulfilOperation(route, { items: [], next: null });
+      }
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+
+  await page.goto("/account-proof#properties/proof-org/property-paged/overview");
+
+  await expect(page.getByLabel("Instruction")).toHaveValue("");
+  await expect(page.getByText("Alice Owner", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Load more people" }).click();
+  await expect(page.getByText("Bob Owner", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Create instruction" }).click();
+  await expect(page.getByLabel(/Bob Owner/)).toBeVisible();
+
+  await page.locator(".property-tabs button").filter({ hasText: "Work" }).click();
+  await expect(page.getByText("First page task", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Load more tasks" }).click();
+  await expect(page.getByText("First page task", { exact: true })).toBeVisible();
+  await expect(page.getByText("The next page could not load.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Load more tasks" })).toBeVisible();
+  await page.getByRole("button", { name: "Load more tasks" }).click();
+  await expect(page.getByText("Second page task", { exact: true })).toBeVisible();
+  expect(taskRequests.length).toBeGreaterThanOrEqual(3);
+  expect(taskRequests.every((input) => input["instructionId"] === undefined)).toBe(true);
+  expect(taskRequests.at(-1)?.["after"]).toBe("task-next");
+});
+
 test("equal-revision instructions never share property editor drafts", async ({
   page,
 }: {

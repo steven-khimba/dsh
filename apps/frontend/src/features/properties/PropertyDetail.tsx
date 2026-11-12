@@ -159,8 +159,9 @@ export function PropertyDetail({
       </>
     );
   if (!property) return <Status message="Loading property work…" />;
-  const selected =
-    work?.selectedInstruction ?? property.editor?.instruction ?? null;
+  const selected = work
+    ? work.selectedInstruction
+    : (property.editor?.instruction ?? null);
   const navigate = (
     section: PropertySection,
     instructionId: string | null = selected?.id ?? null,
@@ -464,6 +465,7 @@ export function PropertyDetail({
                 }}
               />
               <RelationshipsPanel
+                key={property.id}
                 client={client}
                 property={property}
                 readOnly={Boolean(property.archivedAt)}
@@ -509,7 +511,7 @@ export function PropertyDetail({
       ) : null}
       {activeCollections.map(([collection, heading]) => (
         <WorkCollectionPanel
-          key={`${collection}-${String(refresh)}`}
+          key={`${property.id}-${selected?.id ?? "all"}-${collection}-${String(refresh)}`}
           client={client}
           propertyId={property.id}
           instructionId={selected?.id ?? null}

@@ -1,4 +1,4 @@
-import { useState, type SubmitEvent } from "react";
+import { useRef, useState, type SubmitEvent } from "react";
 import type {
   CatalogueProperty,
   PropertyClient,
@@ -6,7 +6,11 @@ import type {
 } from "../../adapters/property-client.js";
 import { localDateTimeInputIso } from "../../shared/date-time.js";
 import { splitIds } from "./model.js";
-import { errorMessage, formText, idempotencyKey, Status } from "./internal.js";
+import { errorMessage, formText, Status } from "./internal.js";
+import {
+  preparePendingCreate,
+  type PendingCreate,
+} from "./pending-create.js";
 
 export function Composer({
   kind,
@@ -22,18 +26,21 @@ export function Composer({
   readonly onSaved: () => void;
 }) {
   const [feedback, setFeedback] = useState("");
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  const pending = useRef<PendingCreate | undefined>(undefined);
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (creatingRef.current) return;
     const form = event.currentTarget;
     const values = new FormData(form);
     const dueAt = formText(values, "dueAt");
     const selectedInstruction =
       formText(values, "destination") === "instruction" ? instruction : null;
-    try {
-      if (kind === "task")
-        await client.mutate(
-          "task.create",
-          {
+    const operation = kind === "task" ? "task.create" : "activity.create";
+    const input =
+      kind === "task"
+        ? {
             data: {
               title: formText(values, "title").trim(),
               description: formText(values, "description").trim() || null,
@@ -45,13 +52,8 @@ export function Composer({
                 : "property",
               linkedRecordId: selectedInstruction?.id ?? property.id,
             },
-          },
-          idempotencyKey("task"),
-        );
-      else
-        await client.mutate(
-          "activity.create",
-          {
+          }
+        : {
             data: {
               type: "saved_note",
               linkedRecordKind: selectedInstruction
@@ -63,15 +65,30 @@ export function Composer({
               sourceConversationId: null,
               explicitlySaved: true,
             },
-          },
-          idempotencyKey("activity"),
-        );
+          };
+    pending.current = preparePendingCreate(
+      pending.current,
+      kind,
+      { operation, input },
+      () => input,
+    );
+    creatingRef.current = true;
+    setCreating(true);
+    setFeedback("");
+    let saved = false;
+    try {
+      await client.mutate(operation, pending.current.input, pending.current.key);
+      pending.current = undefined;
+      saved = true;
       form.reset();
       setFeedback(kind === "task" ? "Task created." : "Shared note saved.");
-      onSaved();
     } catch (error) {
       setFeedback(errorMessage(error));
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
     }
+    if (saved) onSaved();
   };
   return (
     <details className="property-composer">
@@ -87,27 +104,42 @@ export function Composer({
           <>
             <label>
               Title
-              <input name="title" required maxLength={300} />
+              <input
+                name="title"
+                required
+                maxLength={300}
+                disabled={creating}
+              />
             </label>
             <label>
               Description
-              <textarea name="description" rows={3} />
+              <textarea name="description" rows={3} disabled={creating} />
             </label>
             <label>
               Due
-              <input name="dueAt" type="datetime-local" />
+              <input name="dueAt" type="datetime-local" disabled={creating} />
             </label>
           </>
         ) : (
           <label>
             Note
-            <textarea name="summary" required maxLength={2000} rows={4} />
+            <textarea
+              name="summary"
+              required
+              maxLength={2000}
+              rows={4}
+              disabled={creating}
+            />
           </label>
         )}
         {instruction ? (
           <label>
             Save against
-            <select name="destination" defaultValue="instruction">
+            <select
+              name="destination"
+              defaultValue="instruction"
+              disabled={creating}
+            >
               <option value="instruction">Current instruction</option>
               <option value="property">Property-wide</option>
             </select>
@@ -117,8 +149,14 @@ export function Composer({
           message={feedback}
           error={feedback !== "" && !feedback.endsWith(".")}
         />
-        <button type="submit">
-          {kind === "task" ? "Create task" : "Save note"}
+        <button type="submit" disabled={creating}>
+          {creating
+            ? kind === "task"
+              ? "Creating…"
+              : "Saving…"
+            : kind === "task"
+              ? "Create task"
+              : "Save note"}
         </button>
       </form>
     </details>
@@ -145,8 +183,12 @@ export function OfferComposer({
     readonly name: string;
   }>();
   const [feedback, setFeedback] = useState("");
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  const pending = useRef<PendingCreate | undefined>(undefined);
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (creatingRef.current) return;
     const form = event.currentTarget;
     if (!party) {
       setFeedback("Search for and select the offering party.");
@@ -196,15 +238,35 @@ export function OfferComposer({
         { state: "received", at: receivedAt, by: userId, reason: null },
       ],
     };
+    const input = { data };
+    pending.current = preparePendingCreate(
+      pending.current,
+      "offer",
+      input,
+      () => input,
+    );
+    creatingRef.current = true;
+    setCreating(true);
+    setFeedback("");
+    let saved = false;
     try {
-      await client.mutate("offer.create", { data }, idempotencyKey("offer"));
+      await client.mutate(
+        "offer.create",
+        pending.current.input,
+        pending.current.key,
+      );
+      pending.current = undefined;
+      saved = true;
       form.reset();
       setParty(undefined);
       setFeedback("Offer recorded.");
-      onSaved();
     } catch (error) {
       setFeedback(errorMessage(error));
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
     }
+    if (saved) onSaved();
   };
   if (instruction.serviceType !== "sale") return null;
   return (
@@ -217,6 +279,7 @@ export function OfferComposer({
             type="search"
             maxLength={200}
             value={query}
+            disabled={creating}
             onChange={(event) => {
               setQuery(event.target.value);
             }}
@@ -225,6 +288,7 @@ export function OfferComposer({
         <button
           type="button"
           className="secondary"
+          disabled={creating}
           onClick={() => {
             client
               .searchParties(query)
@@ -242,6 +306,7 @@ export function OfferComposer({
             className="secondary"
             aria-pressed={candidate.id === party?.id}
             key={candidate.id}
+            disabled={creating}
             onClick={() => {
               setParty(candidate);
             }}
@@ -259,31 +324,43 @@ export function OfferComposer({
       >
         <label>
           Amount (€)
-          <input name="amount" type="number" min="0" step="0.01" required />
+          <input
+            name="amount"
+            type="number"
+            min="0"
+            step="0.01"
+            required
+            disabled={creating}
+          />
         </label>
         <label>
           Received at
-          <input name="receivedAt" type="datetime-local" required />
+          <input
+            name="receivedAt"
+            type="datetime-local"
+            required
+            disabled={creating}
+          />
         </label>
         <label>
           Channel
-          <input name="channel" required maxLength={100} />
+          <input name="channel" required maxLength={100} disabled={creating} />
         </label>
         <label>
           Expires
-          <input name="expiresAt" type="datetime-local" />
+          <input name="expiresAt" type="datetime-local" disabled={creating} />
         </label>
         <label>
           Conditions
-          <textarea name="conditions" rows={3} />
+          <textarea name="conditions" rows={3} disabled={creating} />
         </label>
         <label>
           Evidence document IDs
-          <input name="evidence" />
+          <input name="evidence" disabled={creating} />
         </label>
         <label className="confirm-field">
-          <input type="checkbox" required />I confirm this offer and its terms
-          were received from the selected party.
+          <input type="checkbox" required disabled={creating} />I confirm this
+          offer and its terms were received from the selected party.
         </label>
         <Status
           message={
@@ -291,7 +368,9 @@ export function OfferComposer({
           }
           error={Boolean(feedback && !feedback.endsWith("recorded."))}
         />
-        <button type="submit">Record offer</button>
+        <button type="submit" disabled={creating}>
+          {creating ? "Recording…" : "Record offer"}
+        </button>
       </form>
     </details>
   );
@@ -307,8 +386,12 @@ export function LettingComposer({
   readonly onSaved: () => void;
 }) {
   const [feedback, setFeedback] = useState("");
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  const pending = useRef<PendingCreate | undefined>(undefined);
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (creatingRef.current) return;
     const form = event.currentTarget;
     const values = new FormData(form);
     const rent = Number(formText(values, "rent"));
@@ -320,34 +403,50 @@ export function LettingComposer({
       );
       return;
     }
+    const input = {
+      instructionId: instruction.id,
+      instructionExpectedRevision: instruction.revision,
+      acceptedOfferId: null,
+      acceptedOfferExpectedRevision: null,
+      landlordPartyIds: landlords,
+      tenantPartyIds: tenants,
+      guarantorPartyIds: splitIds(formText(values, "guarantors")),
+      agreedRentCents: Math.round(rent * 100),
+      rentFrequency: formText(values, "frequency"),
+      depositCents: formText(values, "deposit")
+        ? Math.round(Number(formText(values, "deposit")) * 100)
+        : null,
+      intendedCommencementDate: formText(values, "commencement") || null,
+      termDescription: formText(values, "term").trim() || null,
+      commercialTerms: null,
+    };
+    pending.current = preparePendingCreate(
+      pending.current,
+      "letting",
+      input,
+      () => input,
+    );
+    creatingRef.current = true;
+    setCreating(true);
+    setFeedback("");
+    let saved = false;
     try {
       await client.mutate(
         "letting.start",
-        {
-          instructionId: instruction.id,
-          instructionExpectedRevision: instruction.revision,
-          acceptedOfferId: null,
-          acceptedOfferExpectedRevision: null,
-          landlordPartyIds: landlords,
-          tenantPartyIds: tenants,
-          guarantorPartyIds: splitIds(formText(values, "guarantors")),
-          agreedRentCents: Math.round(rent * 100),
-          rentFrequency: formText(values, "frequency"),
-          depositCents: formText(values, "deposit")
-            ? Math.round(Number(formText(values, "deposit")) * 100)
-            : null,
-          intendedCommencementDate: formText(values, "commencement") || null,
-          termDescription: formText(values, "term").trim() || null,
-          commercialTerms: null,
-        },
-        idempotencyKey("letting"),
+        pending.current.input,
+        pending.current.key,
       );
+      pending.current = undefined;
+      saved = true;
       form.reset();
       setFeedback("Letting transaction started.");
-      onSaved();
     } catch (error) {
       setFeedback(errorMessage(error));
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
     }
+    if (saved) onSaved();
   };
   if (instruction.serviceType !== "letting") return null;
   return (
@@ -362,25 +461,33 @@ export function LettingComposer({
       >
         <label>
           Landlord People IDs
-          <input name="landlords" required />
+          <input name="landlords" required disabled={creating} />
         </label>
         <label>
           Tenant People IDs
-          <input name="tenants" required />
+          <input name="tenants" required disabled={creating} />
         </label>
         <label>
           Guarantor People IDs
-          <input name="guarantors" />
+          <input name="guarantors" disabled={creating} />
         </label>
         <label>
           Agreed rent (€)
-          <input name="rent" type="number" min="0" step="0.01" required />
+          <input
+            name="rent"
+            type="number"
+            min="0"
+            step="0.01"
+            required
+            disabled={creating}
+          />
         </label>
         <label>
           Rent frequency
           <select
             name="frequency"
             defaultValue={instruction.rentFrequency ?? "month"}
+            disabled={creating}
           >
             <option value="week">Weekly</option>
             <option value="month">Monthly</option>
@@ -390,25 +497,33 @@ export function LettingComposer({
         </label>
         <label>
           Deposit (€)
-          <input name="deposit" type="number" min="0" step="0.01" />
+          <input
+            name="deposit"
+            type="number"
+            min="0"
+            step="0.01"
+            disabled={creating}
+          />
         </label>
         <label>
           Intended commencement
-          <input name="commencement" type="date" />
+          <input name="commencement" type="date" disabled={creating} />
         </label>
         <label>
           Term information
-          <input name="term" maxLength={2000} />
+          <input name="term" maxLength={2000} disabled={creating} />
         </label>
         <label className="confirm-field">
-          <input type="checkbox" required />I confirm the parties and agreed
-          terms are accurate.
+          <input type="checkbox" required disabled={creating} />I confirm the
+          parties and agreed terms are accurate.
         </label>
         <Status
           message={feedback}
           error={Boolean(feedback && !feedback.endsWith("started."))}
         />
-        <button type="submit">Start letting transaction</button>
+        <button type="submit" disabled={creating}>
+          {creating ? "Starting…" : "Start letting transaction"}
+        </button>
       </form>
     </details>
   );

@@ -273,6 +273,7 @@ const ACCOUNT_PANELS = [
   { id: 'estate-properties', section: 'properties', label: 'Properties' },
   { id: 'estate-people', section: 'people', label: 'People' },
   { id: 'office-settings', section: 'settings', label: 'Settings' },
+  { id: 'office-agency-brand', section: 'agency-brand', label: 'Agency brand' },
   ...LEGACY_ACCOUNT_PANELS,
 ] as const;
 

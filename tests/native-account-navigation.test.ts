@@ -73,9 +73,18 @@ describe('native account navigation consolidation', () => {
     });
     expect(resolveAccountNavigation('scheduled', '#settings', allAccess)).toBeNull();
     expect(resolveAccountNavigation('agency-brand', '#agency-brand', { ...allAccess, agencyBrand: true })).toEqual({
-      panel: 'office-settings', section: 'settings', destination: '#agency-brand',
+      panel: 'office-agency-brand', section: 'agency-brand', destination: '#agency-brand',
     });
     expect(resolveAccountNavigation('agency-brand', '#agency-brand', { ...allAccess, agencyBrand: false })).toBeNull();
+    expect(resolveAccountNavigation('agency-brand', '#settings', { ...allAccess, agencyBrand: true })).toBeNull();
+  });
+
+  it('keeps Settings independent after Agency brand navigation', () => {
+    const brand = resolveAccountNavigation('agency-brand', '#agency-brand', { ...allAccess, agencyBrand: true });
+    const settings = resolveAccountNavigation('settings', '#settings', allAccess);
+    expect(settings).toEqual({ panel: 'office-settings', section: 'settings', destination: '#settings' });
+    expect(brand?.panel).not.toBe(settings?.panel);
+    expect(brand?.section).not.toBe(settings?.section);
   });
 
   it('keeps property creation and capability-gated records reachable', () => {

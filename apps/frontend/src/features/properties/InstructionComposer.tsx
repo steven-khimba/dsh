@@ -1,4 +1,4 @@
-import { useEffect, useState, type SubmitEvent } from "react";
+import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import type {
   CatalogueProperty,
   PropertyClient,
@@ -8,10 +8,13 @@ import { draftInstructionData, humanise } from "./model.js";
 import {
   errorMessage,
   formText,
-  idempotencyKey,
   Status,
   stringValue,
 } from "./internal.js";
+import {
+  preparePendingCreate,
+  type PendingCreate,
+} from "./pending-create.js";
 
 export function InstructionComposer({
   client,
@@ -27,14 +30,34 @@ export function InstructionComposer({
   const [open, setOpen] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [clients, setClients] = useState<readonly RelationshipRecord[]>([]);
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  const pending = useRef<PendingCreate | undefined>(undefined);
   useEffect(() => {
     if (!open) return;
-    client
-      .listRelationships(property.id)
-      .then((page) => {
+    let active = true;
+    const load = async () => {
+      const records: RelationshipRecord[] = [];
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await client.listRelationships(property.id, cursor);
+        records.push(...page.records);
+        cursor = page.nextCursor ?? undefined;
+        if (cursor) {
+          if (cursors.has(cursor))
+            throw new Error("The CRM repeated a relationship page cursor.");
+          cursors.add(cursor);
+        }
+      } while (cursor);
+      return records;
+    };
+    load()
+      .then((records) => {
+        if (!active) return;
         const today = new Date().toISOString().slice(0, 10);
         setClients(
-          page.records.filter((item) => {
+          records.filter((item) => {
             const role = item.relationship.data["role"];
             const from = item.relationship.data["effectiveFrom"];
             const to = item.relationship.data["effectiveTo"];
@@ -49,11 +72,15 @@ export function InstructionComposer({
         );
       })
       .catch((error: unknown) => {
-        setFeedback(errorMessage(error));
+        if (active) setFeedback(errorMessage(error));
       });
+    return () => {
+      active = false;
+    };
   }, [client, open, property.id]);
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (creatingRef.current) return;
     const values = new FormData(event.currentTarget);
     const serviceType = formText(values, "serviceType");
     const clientPartyIds = values
@@ -63,8 +90,7 @@ export function InstructionComposer({
       setFeedback("Enter at least one current client People ID.");
       return;
     }
-    const now = new Date().toISOString();
-    const data = draftInstructionData({
+    const intent = {
       propertyId: property.id,
       serviceType,
       saleMethod: formText(values, "saleMethod"),
@@ -72,20 +98,40 @@ export function InstructionComposer({
       assignedAgentId: userId,
       branchLabel: formText(values, "branchLabel"),
       agencyArrangement: formText(values, "agencyArrangement"),
-      createdAt: now,
-    });
+    };
+    pending.current = preparePendingCreate(
+      pending.current,
+      "instruction",
+      intent,
+      () => ({
+        kind: "instruction",
+        data: draftInstructionData({
+          ...intent,
+          createdAt: new Date().toISOString(),
+        }),
+      }),
+    );
+    creatingRef.current = true;
+    setCreating(true);
+    setFeedback("");
+    let createdId: string | undefined;
     try {
       const created = await client.mutate<{ readonly id?: string }>(
         "record.create",
-        { kind: "instruction", data },
-        idempotencyKey("instruction"),
+        pending.current.input,
+        pending.current.key,
       );
       if (!created.id)
         throw new Error("The CRM did not return the new instruction.");
-      onCreated(created.id);
+      createdId = created.id;
+      pending.current = undefined;
     } catch (error) {
       setFeedback(errorMessage(error));
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
     }
+    if (createdId) onCreated(createdId);
   };
   return (
     <div className="instruction-composer">
@@ -108,7 +154,7 @@ export function InstructionComposer({
         >
           <label>
             Service
-            <select name="serviceType" required>
+            <select name="serviceType" required disabled={creating}>
               <option value="">Choose service</option>
               <option value="sale">Sale</option>
               <option value="letting">Letting</option>
@@ -116,7 +162,7 @@ export function InstructionComposer({
           </label>
           <label>
             Sale method
-            <select name="saleMethod">
+            <select name="saleMethod" disabled={creating}>
               <option value="private_treaty">Private treaty</option>
               <option value="auction_external">External auction</option>
               <option value="tender_external">External tender</option>
@@ -124,7 +170,7 @@ export function InstructionComposer({
           </label>
           <label>
             Agency arrangement
-            <select name="agencyArrangement" required>
+            <select name="agencyArrangement" required disabled={creating}>
               <option value="sole">Sole agency</option>
               <option value="joint">Joint agency</option>
               <option value="multiple">Multiple agency</option>
@@ -139,6 +185,7 @@ export function InstructionComposer({
                     type="checkbox"
                     name="clientPartyId"
                     value={item.party.id}
+                    disabled={creating}
                   />
                   <span>
                     {item.party.name} ·{" "}
@@ -152,10 +199,12 @@ export function InstructionComposer({
           </fieldset>
           <label>
             Branch
-            <input name="branchLabel" maxLength={2000} />
+            <input name="branchLabel" maxLength={2000} disabled={creating} />
           </label>
           <Status message={feedback} error={Boolean(feedback)} />
-          <button type="submit">Create draft instruction</button>
+          <button type="submit" disabled={creating}>
+            {creating ? "Creating…" : "Create draft instruction"}
+          </button>
         </form>
       ) : null}
     </div>

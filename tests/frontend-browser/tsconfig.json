@@ -21,6 +21,8 @@
   },
   "include": [
     "../../playwright.frontend.config.ts",
-    "./**/*.ts"
+    "../../apps/frontend/src/styles.d.ts",
+    "./**/*.ts",
+    "./**/*.tsx"
   ]
 }

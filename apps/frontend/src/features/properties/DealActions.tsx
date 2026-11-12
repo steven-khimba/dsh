@@ -1,4 +1,4 @@
-import { useState, type SubmitEvent } from "react";
+import { useRef, useState, type SubmitEvent } from "react";
 import type {
   JsonRecord,
   PropertyClient,
@@ -13,11 +13,11 @@ import { humanise, splitIds } from "./model.js";
 import {
   errorMessage,
   formText,
-  idempotencyKey,
   jsonRecord,
   Status,
   stringValue,
 } from "./internal.js";
+import { preparePendingCreate, type PendingCreate } from "./pending-create.js";
 
 export function OfferActions({
   client,
@@ -31,14 +31,31 @@ export function OfferActions({
   readonly onSaved: () => void;
 }) {
   const [feedback, setFeedback] = useState("");
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const pending = useRef<PendingCreate | undefined>(undefined);
   const state = stringValue(record.data, "state");
   const run = async (operation: string, input: JsonRecord) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    pending.current = preparePendingCreate(
+      pending.current,
+      "offer",
+      { operation, input },
+      () => input,
+    );
+    const request = pending.current;
+    setBusy(true);
     try {
-      await client.mutate(operation, input, idempotencyKey("offer"));
+      await client.mutate(operation, request.input, request.key);
+      pending.current = undefined;
       setFeedback("Offer updated.");
       onSaved();
     } catch (error) {
       setFeedback(errorMessage(error));
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
     }
   };
   const nextStates: Readonly<Record<string, readonly string[]>> = {
@@ -129,7 +146,7 @@ export function OfferActions({
           <input type="checkbox" required />I confirm the selected client was
           notified outside CRM.
         </label>
-        <button type="submit">Record notification</button>
+        <button type="submit" disabled={busy}>Record notification</button>
       </form>
       <form
         onSubmit={(event) => {
@@ -153,7 +170,7 @@ export function OfferActions({
           <input type="checkbox" required />I confirm a written acknowledgement
           was sent.
         </label>
-        <button type="submit">Record acknowledgement</button>
+        <button type="submit" disabled={busy}>Record acknowledgement</button>
       </form>
       {["received", "communicated"].includes(state) ? (
         <form
@@ -238,7 +255,7 @@ export function OfferActions({
             <input type="checkbox" required />I confirm these revised terms were
             received.
           </label>
-          <button type="submit">Record amendment</button>
+          <button type="submit" disabled={busy}>Record amendment</button>
         </form>
       ) : null}
       {nextStates[state]?.length ? (
@@ -275,7 +292,7 @@ export function OfferActions({
             <input type="checkbox" required />I confirm notification and
             acknowledgement records are complete.
           </label>
-          <button type="submit">Change state</button>
+          <button type="submit" disabled={busy}>Change state</button>
         </form>
       ) : null}
       {state === "accepted" && instruction?.serviceType === "sale" ? (
@@ -334,7 +351,7 @@ export function OfferActions({
             <input type="checkbox" required />I confirm this accepted offer
             should open the sale transaction.
           </label>
-          <button type="submit">Start sale transaction</button>
+          <button type="submit" disabled={busy}>Start sale transaction</button>
         </form>
       ) : null}
     </details>
@@ -355,6 +372,9 @@ export function TransactionActions({
   const sale = record.kind === "sale_transaction";
   const current = stringValue(record.data, "stage");
   const [feedback, setFeedback] = useState("");
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const pending = useRef<PendingCreate | undefined>(undefined);
   const paths: Readonly<Record<string, readonly string[]>> = sale
     ? {
         sale_agreed: ["contracts_issued"],
@@ -370,6 +390,31 @@ export function TransactionActions({
       };
   const choices = paths[current] ?? [];
   if (!choices.length) return null;
+  const run = async (operation: string, input: JsonRecord) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    pending.current = preparePendingCreate(
+      pending.current,
+      sale ? "sale" : "letting",
+      { operation, input },
+      () => input,
+    );
+    const request = pending.current;
+    setBusy(true);
+    try {
+      await client.mutate(operation, request.input, request.key);
+      // The mutation is known to have committed. Clear its retry identity before
+      // refresh/navigation callbacks, which may fail independently.
+      pending.current = undefined;
+      setFeedback("Transaction updated.");
+      onSaved();
+    } catch (error) {
+      setFeedback(errorMessage(error));
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
@@ -417,17 +462,7 @@ export function TransactionActions({
           termDescription: term,
           handoverEvidenceDocumentIds: evidence,
         };
-    try {
-      await client.mutate(
-        sale ? "sale.progress" : "letting.progress",
-        input,
-        idempotencyKey(sale ? "sale" : "letting"),
-      );
-      setFeedback("Transaction updated.");
-      onSaved();
-    } catch (error) {
-      setFeedback(errorMessage(error));
-    }
+    await run(sale ? "sale.progress" : "letting.progress", input);
   };
   return (
     <details className="record-actions">
@@ -500,7 +535,7 @@ export function TransactionActions({
           message={feedback}
           error={Boolean(feedback && !feedback.endsWith("updated."))}
         />
-        <button type="submit">Save transaction progress</button>
+        <button type="submit" disabled={busy}>Save transaction progress</button>
       </form>
       {sale && current !== "completed" && instruction ? (
         <form
@@ -511,21 +546,14 @@ export function TransactionActions({
               new FormData(event.currentTarget),
               "reason",
             ).trim();
-            client
-              .mutate(
-                "sale.fall_through",
-                {
-                  id: record.id,
-                  expectedRevision: record.revision,
-                  instructionExpectedRevision: instruction.revision,
-                  reason,
-                },
-                idempotencyKey("sale"),
-              )
-              .then(onSaved)
-              .catch((error: unknown) => {
-                setFeedback(errorMessage(error));
-              });
+            run("sale.fall_through", {
+              id: record.id,
+              expectedRevision: record.revision,
+              instructionExpectedRevision: instruction.revision,
+              reason,
+            }).catch((error: unknown) => {
+              setFeedback(errorMessage(error));
+            });
           }}
         >
           <h3>Sale fell through</h3>
@@ -537,7 +565,7 @@ export function TransactionActions({
             <input type="checkbox" required />I confirm this instruction should
             return to marketing.
           </label>
-          <button type="submit" className="secondary">
+          <button type="submit" className="secondary" disabled={busy}>
             Record fall-through
           </button>
         </form>
