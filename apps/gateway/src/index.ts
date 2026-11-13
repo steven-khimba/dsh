@@ -124,7 +124,12 @@ app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
   if (c.env.ENVIRONMENT !== 'local' && url.protocol !== 'https:') return c.redirect(`https://${url.host}${url.pathname}${url.search}`, 308);
   const workspace = /^w-([a-f0-9]{32})\./.exec(url.hostname);
-  if (workspace && url.hostname === `w-${workspace[1]}.${c.env.WORKSPACE_DOMAIN}`) return c.env.SETUP_ONLY === 'true' ? c.json({ error: 'Workspace setup is in progress' }, 503) : workspaceRequest(c.req.raw, c.env, workspace[1]!);
+  if (workspace && url.hostname === `w-${workspace[1]}.${c.env.WORKSPACE_DOMAIN}`) {
+    if (c.env.SETUP_ONLY === 'true') return c.json({ error: 'Workspace setup is in progress' }, 503);
+    if (c.env.WORKSPACE_ROUTING !== 'shared') return workspaceRequest(c.req.raw, c.env, workspace[1]!);
+    if (!['GET', 'HEAD'].includes(c.req.method)) return c.json({ error: 'Open this workspace at the Reagent address before making changes.' }, 409);
+    return c.redirect(`${c.env.APP_ORIGIN}${url.pathname}${url.search}`, 308);
+  }
   if (url.origin !== c.env.APP_ORIGIN) return c.json({ error: 'Unknown host' }, 404);
   if (c.env.WORKSPACE_ROUTING === 'shared' && c.env.SETUP_ONLY !== 'true' && isSharedWorkspacePath(url.pathname)) {
     return workspaceRequest(c.req.raw, c.env);

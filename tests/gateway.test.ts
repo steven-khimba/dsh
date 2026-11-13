@@ -49,8 +49,30 @@ describe('gateway authorisation', () => {
       expect((await app.fetch(new Request('https://old.example.com/', { method }), env)).status).toBe(404);
     }
   });
+  it('redirects legacy workspace links to the shared Reagent host without opening a workspace', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const workspaceHost = `w-${'a'.repeat(32)}.${env.WORKSPACE_DOMAIN}`;
+    for (const method of ['GET', 'HEAD']) {
+      const response = await app.fetch(new Request(`https://${workspaceHost}/settings/profile?source=bookmark`, { method }), env);
+      expect(response.status).toBe(308);
+      expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/settings/profile?source=bookmark`);
+    }
+    expect(stub.fetch).not.toHaveBeenCalled();
+    expect(stub.initialise).not.toHaveBeenCalled();
+    expect(stub.launch).not.toHaveBeenCalled();
+  });
+  it('refuses mutations sent to a legacy workspace host in shared mode', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const workspaceHost = `w-${'a'.repeat(32)}.${env.WORKSPACE_DOMAIN}`;
+    const response = await app.fetch(new Request(`https://${workspaceHost}/api/workspace/stop`, { method: 'POST' }), env);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('Reagent address') });
+    expect(stub.stopWorkspace).not.toHaveBeenCalled();
+  });
   it('keeps setup-only publication closed even when credentials and a valid session exist', async () => {
-    const { env, stub } = await environment(); env.SETUP_ONLY = 'true';
+    const { env, stub } = await environment(); env.SETUP_ONLY = 'true'; env.WORKSPACE_ROUTING = 'shared';
     expect(await (await app.fetch(accountRequest('/api/me'),env)).json()).toMatchObject({ authenticated:false, loginConfigured:false, setupRequired:true });
     for(const path of ['/auth/login','/auth/callback','/connections','/api/files/secret','/api/workspace/launch'])expect((await app.fetch(accountRequest(path),env)).status).toBe(503);
     expect((await app.fetch(new Request(`https://w-${'a'.repeat(32)}.${env.WORKSPACE_DOMAIN}/`),env)).status).toBe(503);

@@ -20,7 +20,10 @@ export function requiredSecretNames(settings) {
 export function workerRoutes(originHostname, settings) {
   const routes=[{pattern:originHostname,custom_domain:true}];
   if (settings.legacyAppOrigin) routes.push({ pattern: new URL(settings.legacyAppOrigin).hostname, custom_domain: true });
-  if(settings.workspaceRouting !== 'shared' && (!settings.setupOnly||settings.workspaceRoutingEnabled))routes.push(
+  const attachWorkspaceRoutes = settings.workspaceRouting === 'shared'
+    ? settings.workspaceRoutingEnabled
+    : !settings.setupOnly || settings.workspaceRoutingEnabled;
+  if(attachWorkspaceRoutes)routes.push(
     {pattern:settings.workspaceDomain,custom_domain:true},
     {pattern:`*.${settings.workspaceDomain}/*`,zone_name:settings.zoneName}
   );
