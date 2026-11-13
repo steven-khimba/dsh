@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useOfficeClient } from '../adapters/use-office-client.js';
 import { accountHost } from '../adapters/account-host.js';
 import { installAppearance } from '../adapters/appearance.js';
+import { readOfficeProfileBootstrap } from '../adapters/profile-bootstrap.js';
 import { clearLocalDrafts, clearNativeComposerDrafts } from '../adapters/private-drafts.js';
 import { clearEstateVoiceLocal } from '../adapters/voice-storage.js';
 import { isOfficeProfile, type AuthenticatedOfficeProfile, type OfficeProfile } from '../contracts/account.js';
@@ -157,14 +158,14 @@ function WorkspaceEntry({ profile, host, reloadProfile }: {
 }
 
 export function App() {
-  const [profile, setProfile] = useState<OfficeProfile | null>(null), [failure, setFailure] = useState<string>(), [signingOut, setSigningOut] = useState(false), [selectingOrganisation, setSelectingOrganisation] = useState<string>();
   const host = useMemo(() => accountHost(), []), client = useOfficeClient();
+  const [profile, setProfile] = useState<OfficeProfile | null>(() => host.embedded ? readOfficeProfileBootstrap() : null), [failure, setFailure] = useState<string>(), [signingOut, setSigningOut] = useState(false), [selectingOrganisation, setSelectingOrganisation] = useState<string>();
   const routeLocation = useLocation();
   const requestedOrganisation = destinationOrganisation(routeLocation.pathname);
   const requestVersion = useRef(0);
   const profileRead = useRef<AbortController | undefined>(undefined);
   const organisationSelection = useRef<Promise<unknown> | undefined>(undefined);
-  const lastUserId = useRef<string | undefined>(undefined);
+  const lastUserId = useRef<string | undefined>(profile?.authenticated ? profile.user.id : undefined);
   const readProfile = useCallback(async () => {
     const version = ++requestVersion.current;
     profileRead.current?.abort();
@@ -253,7 +254,18 @@ export function App() {
       host.redirect(typeof result.url === 'string' ? result.url : '/account');
     }).catch((error: unknown) => { setFailure(errorMessage(error)); setSigningOut(false); });
   };
-  if (!profile) return <main id="main" className="centred"><h1>Opening DSH Office</h1>{failure ? <p role="alert">{failure} <button type="button" onClick={() => { reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); }}>Try again</button></p> : <p role="status">Loading your account…</p>}</main>;
+  if (!profile) {
+    if (host.embedded && !failure) {
+      const section = routeLocation.pathname.split('/').filter(Boolean)[0];
+      const headings: Readonly<Record<string, string>> = { today: 'Today', properties: 'Properties', people: 'People', settings: 'Settings', 'agency-brand': 'Agency brand', work: 'Work' };
+      return <div className="embedded-account"><main id="main" aria-busy="true">
+        {section && headings[section] ? <header className="page-heading"><h1>{headings[section]}</h1></header> : null}
+        <p className="visually-hidden" role="status">Loading your account…</p>
+        <div className="account-loading" aria-hidden="true"><div /><div /><div /></div>
+      </main></div>;
+    }
+    return <main id="main" className="centred"><h1>{failure ? 'Unable to open DSH Office' : 'Opening DSH Office'}</h1>{failure ? <p role="alert">{failure} <button type="button" onClick={() => { reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); }}>Try again</button></p> : <p role="status">Loading your account…</p>}</main>;
+  }
   if (!profile.authenticated || host.invitation) {
     const messages: Readonly<Record<string, string>> = { expired: 'Your Google sign-in attempt expired. Try again below.', cancelled: 'Google sign-in was cancelled.', invitation: 'Use the email address on your invitation.', retry: 'Google sign-in could not be completed. Try again.' };
     return <main id="main" className="centred"><p className="eyebrow">DSH Office</p><h1>Your private workspace</h1>{failure ? <p role="alert">{failure}</p> : null}{host.signInStatus && messages[host.signInStatus] ? <p role="status">{messages[host.signInStatus]}</p> : null}

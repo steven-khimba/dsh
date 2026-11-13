@@ -11,10 +11,30 @@
 .properties-heading {
   margin-bottom: 28px;
 }
+.properties-heading .property-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 0;
+}
+.properties-heading .property-actions > * {
+  white-space: nowrap;
+}
+.properties-heading h1 {
+  font-size: clamp(2rem, 3.2vw, 2.65rem);
+  line-height: 1.1;
+}
+.properties-heading > div:first-child {
+  min-width: 0;
+}
 .properties-heading > div > p:last-child,
 .property-hero p,
 .property-section-heading p {
   color: var(--muted);
+}
+.properties-heading > div > p:last-child {
+  max-width: 36rem;
+  line-height: 1.5;
 }
 button,
 .button {
@@ -23,7 +43,7 @@ button,
   border: 1px solid transparent;
   border-radius: 6px;
   background: var(--blue);
-  color: #fff;
+  color: var(--accent-label, #fff);
   font: inherit;
   font-weight: 650;
   cursor: pointer;
@@ -92,12 +112,18 @@ label {
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--surface);
   text-decoration: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease, translate 160ms ease;
+}
+.property-card:hover,
+.property-card:focus-visible {
+  border-color: color-mix(in srgb, var(--blue) 55%, var(--line));
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 7%, transparent);
 }
 .property-card:hover {
-  border-color: color-mix(in srgb, var(--blue) 55%, var(--line));
+  translate: 0 -2px;
 }
 .property-card__image {
   position: relative;
@@ -111,6 +137,10 @@ label {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  transition: scale 180ms ease;
+}
+.property-card:hover .property-card__image img {
+  scale: 1.025;
 }
 .property-card__image small {
   position: absolute;
@@ -130,10 +160,14 @@ label {
 }
 .property-card__body > strong {
   font-size: 1.05rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .property-card__body > span:not(.property-card__footer) {
   color: var(--muted);
   font-size: 0.82rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .property-card__type {
   text-transform: uppercase;
@@ -146,7 +180,7 @@ label {
   display: flex;
   justify-content: space-between;
   gap: 10px;
-  margin-top: 10px;
+  margin-top: auto;
   padding-top: 14px;
   border-top: 1px solid var(--line);
   font-size: 0.82rem;
@@ -166,18 +200,58 @@ label {
   display: grid;
   gap: 18px;
 }
+.property-detail > .text-button {
+  justify-self: start;
+}
 .property-hero {
-  align-items: end;
-  padding: 18px 0 26px;
+  align-items: flex-end;
+  padding: 8px 0 24px;
   border-bottom: 1px solid var(--line);
+}
+.property-hero > div:first-child {
+  flex: 1;
+  min-width: 0;
 }
 .property-hero > div:last-child {
   display: grid;
   justify-items: end;
-  gap: 5px;
+  flex: none;
+  gap: 8px;
 }
 .property-hero h1 {
-  font-size: clamp(2rem, 5vw, 3.5rem);
+  max-width: 24ch;
+  font-size: clamp(1.8rem, 3.2vw, 2.65rem);
+  line-height: 1.12;
+  letter-spacing: -0.035em;
+  overflow-wrap: anywhere;
+}
+.property-hero > div:first-child > p:last-child {
+  max-width: 62ch;
+  margin: 12px 0 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.property-hero > div:last-child > span {
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+.property-hero > div:last-child > strong {
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--blue) 12%, var(--surface));
+  color: var(--blue);
+  font-size: 0.75rem;
+}
+.property-hero > div:last-child > button {
+  white-space: nowrap;
+}
+.property-context > .property-section-heading {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.property-context > .property-section-heading > div {
+  flex: 1 1 100%;
 }
 .property-panel,
 .property-context,
@@ -185,7 +259,7 @@ label {
 .property-composer {
   padding: 22px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--surface);
 }
 .property-panel h2,
@@ -228,16 +302,19 @@ label {
   gap: 4px;
   overflow: auto;
   border-bottom: 1px solid var(--line);
+  scrollbar-width: thin;
 }
 .property-tabs button {
   border: 0;
-  border-radius: 5px 5px 0 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 6px 6px 0 0;
   background: transparent;
   color: var(--muted);
   white-space: nowrap;
 }
 .property-tabs button[aria-current="page"] {
   background: color-mix(in srgb, var(--blue) 11%, transparent);
+  border-bottom-color: var(--blue);
   color: var(--ink);
 }
 .property-context > label {
@@ -364,8 +441,10 @@ label {
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 6px;
+  transition: border-color 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
 }
-.property-photo > div:first-child {
+.property-photo-media {
+  position: relative;
   aspect-ratio: 4/3;
   overflow: hidden;
   border-radius: 4px;
@@ -375,6 +454,67 @@ label {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+.property-photo.is-dragging {
+  opacity: 0.62;
+}
+.property-photo.is-drag-target {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 28%, transparent);
+}
+.photo-drag-handle {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  display: grid;
+  width: 38px;
+  min-width: 38px;
+  min-height: 38px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / 0.45);
+  border-radius: 7px;
+  background: rgb(20 22 25 / 0.78);
+  color: #fff;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.photo-drag-handle:active {
+  cursor: grabbing;
+}
+.photo-drag-handle:focus-visible,
+.photo-check--overlay:has(input:focus-visible) {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+.photo-check--overlay {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid rgb(255 255 255 / 0.45);
+  border-radius: 7px;
+  background: rgb(20 22 25 / 0.82);
+  color: #fff;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+}
+.photo-check--overlay input {
+  accent-color: var(--blue);
+}
+.photo-check--overlay:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.7;
 }
 .photo-actions {
   display: flex;
@@ -491,7 +631,7 @@ label {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .property-photos {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .property-assist,
   .record-actions form,
@@ -512,6 +652,12 @@ label {
   }
   .property-grid {
     grid-template-columns: 1fr;
+  }
+  .property-photos {
+    grid-template-columns: 1fr;
+  }
+  .property-hero > div:last-child {
+    justify-items: start;
   }
   .property-card {
     grid-template-rows: 160px 1fr;
@@ -541,6 +687,13 @@ label {
     width: 100%;
     max-width: none;
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .property-card,
+  .property-card__image img { transition: none; }
+  .property-card:hover { translate: none; }
+  .property-card:hover .property-card__image img { scale: none; }
 }
 
 .photo-actions .ghost-icon-button__tooltip { left:0; right:auto }

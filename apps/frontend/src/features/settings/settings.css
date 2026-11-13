@@ -1,4 +1,5 @@
 .settings-page { display:grid; gap:16px }
+.settings-page > .page-heading { margin-bottom:8px }
 .settings-card { min-width:0; padding:22px; border:1px solid var(--line); border-radius:8px; background:var(--surface) }
 .settings-card>header { margin-bottom:18px }
 .settings-card h2,.settings-card h3 { margin:0 }
@@ -10,7 +11,7 @@
 .settings-row>div { min-width:0 }
 .settings-row p { margin:5px 0 0; font-size:.875rem }
 .settings-separated { margin-top:20px; padding-top:20px; border-top:1px solid var(--line) }
-.settings-button { min-height:44px; padding:0 16px; border:1px solid transparent; border-radius:6px; background:var(--blue); color:#fff; font:inherit; font-weight:650; cursor:pointer }
+.settings-button { min-height:44px; padding:0 16px; border:1px solid transparent; border-radius:8px; background:var(--blue); color:var(--accent-label); font:inherit; font-weight:650; cursor:pointer }
 .settings-button:hover:not(:disabled) { translate:0 -1px }
 .settings-button:active:not(:disabled) { translate:0 1px }
 .settings-button:disabled { cursor:not-allowed; opacity:.55 }
@@ -34,6 +35,9 @@
 .settings-connection details { font-size:.8rem }
 .settings-connection details ul { padding-left:20px; overflow-wrap:anywhere }
 .settings-details summary { min-height:44px; display:flex; align-items:center; font-weight:700; cursor:pointer }
+.settings-details summary::after { content:""; flex:none; width:8px; height:8px; margin:0 4px 4px auto; border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor; transform:rotate(45deg) }
+.settings-details[open] summary::after { margin-bottom:0; transform:rotate(225deg) }
+.settings-details summary:hover { color:var(--blue) }
 .settings-details>p { font-size:.875rem }
 .settings-setup { min-width:0 }
 .settings-setup code { overflow-wrap:anywhere }

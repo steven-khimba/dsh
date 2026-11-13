@@ -14,10 +14,10 @@
 .mk-tabs button { min-height:44px; padding:0 18px; border:0; border-right:1px solid var(--line); background:transparent; color:var(--muted); font:inherit; font-weight:650; white-space:nowrap; cursor:pointer }
 .mk-tabs button:last-child { border-right:0 }
 .mk-tabs button[aria-current="page"] { background:color-mix(in srgb,var(--blue) 10%,transparent); color:var(--ink) }
-.mk-button { min-height:44px; display:inline-flex; align-items:center; justify-content:center; padding:0 18px; border:1px solid var(--blue); border-radius:6px; background:var(--blue); color:#fff; font:inherit; font-weight:650; text-decoration:none; cursor:pointer }
+.mk-button { min-height:44px; display:inline-flex; align-items:center; justify-content:center; padding:0 18px; border:1px solid var(--blue); border-radius:8px; background:var(--blue); color:var(--accent-label); font:inherit; font-weight:650; text-decoration:none; cursor:pointer }
 .mk-button:hover:not(:disabled) { translate:0 -1px }.mk-button:active:not(:disabled) { translate:0 1px }
 .mk-button--secondary { border-color:var(--line); background:var(--surface); color:var(--ink) }
-.mk-button--danger { border-color:#a23434; background:#a23434 }
+.mk-button--danger { border-color:#a23434; background:#a23434; color:#fff }
 .mk-button:disabled,.mk-text-button:disabled { opacity:.5; cursor:not-allowed }
 .mk-text-button { min-height:44px; display:inline-flex; align-items:center; padding:0; border:0; background:transparent; color:var(--blue); font:inherit; font-weight:650; text-decoration:underline; text-underline-offset:3px; cursor:pointer }
 .mk-text-button--danger { color:#aa3939 }

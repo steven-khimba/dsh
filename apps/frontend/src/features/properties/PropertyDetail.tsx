@@ -209,7 +209,7 @@ export function PropertyDetail({
             {humanise(property.subtype ?? property.category ?? "Property")}
           </p>
           <h1>{property.title}</h1>
-          <p>{property.address}</p>
+          {property.address.trim() !== property.title.trim() ? <p>{property.address}</p> : null}
         </div>
         <div>
           <span>{property.priceDisplay ?? "Price on enquiry"}</span>

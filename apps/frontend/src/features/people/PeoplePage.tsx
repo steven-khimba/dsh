@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
 import { createPeopleClient, peopleRecordName, type GroupData, type OrganisationData, type PartyData, type PartyDetail, type PartyKind, type PartyRecord, type PersonData, type PostalAddress } from '../../adapters/people-client.js';
 import { PartyEditor } from './editors.js';
@@ -29,22 +29,29 @@ function Directory({ kind, setKind, client, organisationId, archivedOnly, setArc
   readonly kind: PartyKind; readonly setKind: (kind: PartyKind) => void; readonly client: ReturnType<typeof createPeopleClient>; readonly organisationId: string;
   readonly archivedOnly: boolean; readonly setArchivedOnly: (value: boolean) => void; readonly onNavigate: (hash: string) => void; readonly onCreate: () => void;
 }) {
-  const [query, setQuery] = useState(''); const [appliedQuery, setAppliedQuery] = useState(''); const [records, setRecords] = useState<readonly PartyRecord[]>([]);
-  const [cursor, setCursor] = useState<string>(); const [loading, setLoading] = useState(false); const [failure, setFailure] = useState<string>();
-  const load = async (after?: string) => {
-    setLoading(true); setFailure(undefined);
+  const [query, setQuery] = useState(''); const [appliedQuery, setAppliedQuery] = useState('');
+  const scope = `${kind}\u0000${kind === 'person' && archivedOnly ? 'archived' : 'current'}\u0000${appliedQuery}`;
+  const [page, setPage] = useState<{ readonly scope: string; readonly records: readonly PartyRecord[]; readonly cursor?: string; readonly loading: boolean; readonly failure?: string }>(() => ({ scope, records: [], loading: true }));
+  const request = useRef<{ readonly id: number; readonly controller: AbortController } | undefined>(undefined); const requestId = useRef(0);
+  const load = useCallback(async (after?: string) => {
+    request.current?.controller.abort();
+    const controller = new AbortController(); const id = requestId.current + 1; requestId.current = id; request.current = { id, controller };
+    setPage(current => ({ scope, records: after && current.scope === scope ? current.records : [], ...(after && current.scope === scope && current.cursor ? { cursor: current.cursor } : {}), loading: true }));
     try {
-      const page = await client.list(kind, { ...(appliedQuery ? { query: appliedQuery } : {}), ...(kind === 'person' && archivedOnly ? { archivedOnly: true } : {}), ...(after ? { after } : {}), limit: 24 });
-      setRecords(current => after ? [...current, ...page.records] : page.records); setCursor(page.nextCursor);
-    } catch (error) { setFailure(errorMessage(error)); } finally { setLoading(false); }
-  };
+      const result = await client.list(kind, { ...(appliedQuery ? { query: appliedQuery } : {}), ...(kind === 'person' && archivedOnly ? { archivedOnly: true } : {}), ...(after ? { after } : {}), limit: 24 }, controller.signal);
+      if (controller.signal.aborted || requestId.current !== id) return;
+      setPage(current => ({ scope, records: after && current.scope === scope ? [...current.records, ...result.records] : result.records, ...(result.nextCursor ? { cursor: result.nextCursor } : {}), loading: false }));
+    } catch (error) {
+      if (controller.signal.aborted || requestId.current !== id) return;
+      setPage(current => ({ scope, records: current.scope === scope ? current.records : [], ...(current.scope === scope && current.cursor ? { cursor: current.cursor } : {}), loading: false, failure: errorMessage(error) }));
+    }
+  }, [appliedQuery, archivedOnly, client, kind, scope]);
   useEffect(() => {
-    let active = true;
-    client.list(kind, { ...(appliedQuery ? { query: appliedQuery } : {}), ...(kind === 'person' && archivedOnly ? { archivedOnly: true } : {}), limit: 24 })
-      .then(page => { if (active) { setRecords(page.records); setCursor(page.nextCursor); setLoading(false); } })
-      .catch((error: unknown) => { if (active) { setFailure(errorMessage(error)); setLoading(false); } });
-    return () => { active = false; };
-  }, [client, kind, archivedOnly, appliedQuery]);
+    load().catch(() => undefined);
+    return () => { request.current?.controller.abort(); requestId.current += 1; };
+  }, [load]);
+  const currentPage: typeof page = page.scope === scope ? page : { scope, records: [], loading: true };
+  const { records, cursor, loading, failure } = currentPage;
   const metadata = (record: PartyRecord): string => {
     if (record.kind === 'party_group') { const data = record.data as GroupData; return `${purposeNames[data.purpose] ?? data.purpose} · ${String(data.memberPartyIds.length)} ${data.memberPartyIds.length === 1 ? 'member' : 'members'}`; }
     if (record.kind === 'organisation') { const data = record.data as OrganisationData; return [entityNames[data.entityType], preferred(data.emails), preferred(data.telephones), data.addresses[0]?.townOrCity].filter(Boolean).join(' · '); }
@@ -54,9 +61,9 @@ function Directory({ kind, setKind, client, organisationId, archivedOnly, setArc
     <header className="people-heading"><div><p className="eyebrow">Estate CRM</p><h1>{directory[kind].tab}</h1></div><button type="button" onClick={onCreate}>Add {directory[kind].singular}</button></header>
     <nav className="people-tabs" aria-label="People record types">{(Object.keys(directory) as PartyKind[]).map(value => <button type="button" aria-current={kind === value ? 'page' : undefined} key={value} onClick={() => { setKind(value); if (value !== 'person') setArchivedOnly(false); }}>{directory[value].tab}</button>)}</nav>
     <form className="people-directory-search" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); }}><label>Search {directory[kind].plural}<input type="search" maxLength={320} autoComplete="off" placeholder={kind === 'party_group' ? 'Group name' : 'Name, email, telephone or address'} value={query} onChange={event => { setQuery(event.currentTarget.value); }} /></label><button type="submit" className="people-secondary">Search</button>{kind === 'person' && <button type="button" className="people-secondary" aria-pressed={archivedOnly} onClick={() => { setArchivedOnly(!archivedOnly); }}>{archivedOnly ? 'Show current people' : 'Show archived people'}</button>}</form>
-    <p className="people-status" role="status">{loading && records.length === 0 ? `Loading ${directory[kind].plural}…` : appliedQuery ? `${String(records.length)} ${records.length === 1 ? directory[kind].singular : directory[kind].plural} shown.` : ''}</p>
+    <p className="people-status" role="status">{loading && records.length === 0 ? `Loading ${directory[kind].plural}…` : failure && records.length === 0 ? '' : appliedQuery ? `${String(records.length)} ${records.length === 1 ? directory[kind].singular : directory[kind].plural} shown.` : ''}</p>
     {failure && <p role="alert" className="people-error">{failure}</p>}
-    {!loading && records.length === 0 ? <p className="people-empty">{archivedOnly ? 'No archived people found.' : appliedQuery ? `No ${directory[kind].plural} match this search.` : `There are no ${directory[kind].plural} in this agency yet.`}</p> : <ul className="people-directory-list">{records.map(record => <li key={record.id}><button type="button" onClick={() => { onNavigate(peopleRecordHash(organisationId, record.id)); }}><span><strong>{peopleRecordName(record)}</strong>{metadata(record) && <small>{metadata(record)}</small>}</span><span aria-hidden="true">→</span></button></li>)}</ul>}
+    {!loading && !failure && records.length === 0 ? <p className="people-empty">{archivedOnly ? 'No archived people found.' : appliedQuery ? `No ${directory[kind].plural} match this search.` : `There are no ${directory[kind].plural} in this agency yet.`}</p> : <ul className="people-directory-list">{records.map(record => <li key={record.id}><button type="button" onClick={() => { onNavigate(peopleRecordHash(organisationId, record.id)); }}><span><strong>{peopleRecordName(record)}</strong>{metadata(record) && <small>{metadata(record)}</small>}</span><span aria-hidden="true">→</span></button></li>)}</ul>}
     {cursor && <button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Load more</button>}
   </>;
 }

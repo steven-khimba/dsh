@@ -1,4 +1,8 @@
-import { useRef, useState } from "react";
+import {
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import type {
   CatalogueProperty,
   PropertyClient,
@@ -30,6 +34,10 @@ export function PhotosPanel({
   );
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState("");
+  const [draggedPhoto, setDraggedPhoto] = useState<string>();
+  const [dragTarget, setDragTarget] = useState<string>();
+  const draggedPhotoRef = useRef<string | undefined>(undefined);
+  const dragTargetRef = useRef<string | undefined>(undefined);
   const pendingSave = useRef<{
     readonly signature: string;
     readonly key: string;
@@ -43,24 +51,66 @@ export function PhotosPanel({
       ),
     );
   };
-  const move = (url: string, change: -1 | 1) => {
+  const reorder = (url: string, targetUrl: string) => {
     setPhotos((current) => {
-      const index = current.findIndex((photo) => photo.url === url);
-      const target = index + change;
-      if (
-        index < 0 ||
-        target < 0 ||
-        target >= current.length ||
-        current[target]?.archived
-      )
-        return current;
-      const next = [...current];
-      const item = next[index];
+      const activePhotos = current.filter((photo) => !photo.archived);
+      const archivedPhotos = current.filter((photo) => photo.archived);
+      const from = activePhotos.findIndex((photo) => photo.url === url);
+      const target = activePhotos.findIndex((photo) => photo.url === targetUrl);
+      if (from < 0 || target < 0 || from === target) return current;
+      const next = [...activePhotos];
+      const [item] = next.splice(from, 1);
       if (!item) return current;
-      next.splice(index, 1);
       next.splice(target, 0, item);
-      return next;
+      return [...next, ...archivedPhotos];
     });
+  };
+  const move = (url: string, change: -1 | 1) => {
+    const index = active.findIndex((photo) => photo.url === url);
+    const target = active[index + change];
+    if (index < 0 || !target) return;
+    reorder(url, target.url);
+  };
+  const startDrag = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    photo: EditablePhoto,
+  ) => {
+    if (saving || photo.archived || event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    draggedPhotoRef.current = photo.url;
+    dragTargetRef.current = undefined;
+    setDraggedPhoto(photo.url);
+    setDragTarget(undefined);
+  };
+  const continueDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const source = draggedPhotoRef.current;
+    if (!source) return;
+    const element = document.elementFromPoint(event.clientX, event.clientY);
+    const target = element?.closest<HTMLElement>(
+      '[data-photo-url][data-photo-active="true"]',
+    )?.dataset["photoUrl"];
+    if (!target || target === source) {
+      dragTargetRef.current = undefined;
+      setDragTarget(undefined);
+      return;
+    }
+    dragTargetRef.current = target;
+    setDragTarget(target);
+  };
+  const finishDrag = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    apply: boolean,
+  ) => {
+    const source = draggedPhotoRef.current;
+    const target = dragTargetRef.current;
+    draggedPhotoRef.current = undefined;
+    dragTargetRef.current = undefined;
+    setDraggedPhoto(undefined);
+    setDragTarget(undefined);
+    if (event.currentTarget.hasPointerCapture(event.pointerId))
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    if (apply && source && target) reorder(source, target);
   };
   const save = async () => {
     setSaving(true);
@@ -106,15 +156,68 @@ export function PhotosPanel({
     const url = safeHttpsUrl(photo.url);
     const photoLabel = photo.roomLabel || `property photo ${String(index + 1)}`;
     return (
-      <li key={photo.url} className="property-photo">
-        <div>
+      <li
+        key={photo.url}
+        className={`property-photo${draggedPhoto === photo.url ? " is-dragging" : ""}${dragTarget === photo.url && draggedPhoto !== photo.url ? " is-drag-target" : ""}`}
+        data-photo-url={photo.url}
+        data-photo-active={archivedPhoto ? undefined : "true"}
+      >
+        <div className="property-photo-media">
           {url ? (
             <img
               src={url}
               alt={photo.roomLabel || `Property photo ${String(index + 1)}`}
+              draggable={false}
             />
           ) : (
             <span>Photo unavailable</span>
+          )}
+          {archivedPhoto ? null : (
+            <>
+              <button
+                type="button"
+                className="photo-drag-handle"
+                aria-label={`Drag ${photoLabel} to reorder`}
+                title="Drag to reorder"
+                disabled={saving}
+                onPointerDown={(event) => {
+                  startDrag(event, photo);
+                }}
+                onPointerMove={continueDrag}
+                onPointerUp={(event) => {
+                  finishDrag(event, true);
+                }}
+                onPointerCancel={(event) => {
+                  finishDrag(event, false);
+                }}
+                onLostPointerCapture={(event) => {
+                  finishDrag(event, false);
+                }}
+              >
+                <span aria-hidden="true">⠿</span>
+              </button>
+              <label
+                className="photo-check photo-check--overlay"
+                title={
+                  photo.brochureEligible
+                    ? "Include this photo in the brochure"
+                    : "This photo cannot be included in the brochure"
+                }
+              >
+                <input
+                  type="checkbox"
+                  aria-label={`Include ${photoLabel} in brochure`}
+                  checked={photo.includeInBrochure}
+                  disabled={!photo.brochureEligible || saving}
+                  onChange={(event) => {
+                    update(photo.url, {
+                      includeInBrochure: event.target.checked,
+                    });
+                  }}
+                />
+                <span>Brochure</span>
+              </label>
+            </>
           )}
         </div>
         <label>
@@ -127,19 +230,6 @@ export function PhotosPanel({
             }}
           />
         </label>
-        {archivedPhoto ? null : (
-          <label className="photo-check">
-            <input
-              type="checkbox"
-              checked={photo.includeInBrochure}
-              disabled={!photo.brochureEligible}
-              onChange={(event) => {
-                update(photo.url, { includeInBrochure: event.target.checked });
-              }}
-            />
-            Include in brochure
-          </label>
-        )}
         <div className="photo-actions">
           {archivedPhoto ? null : (
             <>

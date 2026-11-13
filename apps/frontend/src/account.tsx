@@ -4,6 +4,7 @@ import { createHashRouter, RouterProvider } from 'react-router-dom';
 import { App } from './ui/App.js';
 import { prepareAccountEntry } from './adapters/account-host.js';
 import { installAppearance } from './adapters/appearance.js';
+import '../public/paper-tokens.css';
 import './styles.css';
 
 const root = document.querySelector('#root');

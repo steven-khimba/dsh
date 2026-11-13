@@ -141,6 +141,77 @@ async function fulfilOperation(route: Route, result: unknown): Promise<void> {
   });
 }
 
+test("photo drag order and brochure selection are saved together", async ({ page }) => {
+  const imageUrls = ["front", "kitchen", "garden"].map(name => `https://photos.example.test/${name}.svg`);
+  const photos = imageUrls.map((url, index) => ({
+    url, roomLabel: ["Front", "Kitchen", "Garden"][index],
+    includeInBrochure: index !== 1, brochureEligible: true, archived: false,
+  }));
+  const archived = { url: "https://photos.example.test/old.svg", roomLabel: "Old", includeInBrochure: false, brochureEligible: true, archived: true };
+  const detail = { ...property("property-photos", "Photo property", 4), sourceMedia: photos, archivedPhotos: [archived] };
+  let saved: Record<string, unknown> | undefined;
+  await page.route("https://photos.example.test/**", route => route.fulfill({
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#6b8690"/><path d="M0 300L180 100 360 300 470 150 600 300V400H0Z" fill="#d9e2d5"/></svg>',
+  }));
+  await page.route("**/api/me", route => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
+    const body = route.request().postDataJSON() as { input?: Record<string, unknown> };
+    if (operation === "property.work.get") return fulfilOperation(route, { property: detail, instructions: [], selectedInstruction: null, counts: {} });
+    if (operation === "property.catalogue.get") return fulfilOperation(route, { property: detail });
+    if (operation === "property.catalogue.photos.save") { saved = body.input; return fulfilOperation(route, {}); }
+    if (operation === "relationship.listFor") return fulfilOperation(route, { records: [], nextCursor: null });
+    return fulfilOperation(route, {});
+  });
+  await page.goto("/account-proof#properties/proof-org/property-photos/overview");
+  const cards = page.locator(".property-photos").first().locator(".property-photo");
+  await expect(cards).toHaveCount(3);
+  const front = cards.filter({ has: page.getByAltText("Front") });
+  const checkbox = front.getByRole("checkbox", { name: /brochure/iu });
+  const photoBounds = await front.locator("img").boundingBox();
+  const checkboxBounds = await checkbox.boundingBox();
+  expect(photoBounds && checkboxBounds && checkboxBounds.x >= photoBounds.x && checkboxBounds.y >= photoBounds.y
+    && checkboxBounds.x + checkboxBounds.width <= photoBounds.x + photoBounds.width
+    && checkboxBounds.y + checkboxBounds.height <= photoBounds.y + photoBounds.height).toBe(true);
+  await checkbox.uncheck();
+  const handle = front.getByRole("button", { name: "Drag Front to reorder" });
+  const target = cards.filter({ has: page.getByAltText("Garden") });
+  await handle.scrollIntoViewIfNeeded();
+  const from = await handle.boundingBox();
+  const to = await target.locator(".property-photo-media").boundingBox();
+  if (!from || !to) throw new Error("Photo drag controls are not visible.");
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect(cards.first()).toHaveAttribute("data-photo-url", imageUrls[1] ?? "");
+  await expect(cards.nth(1)).toHaveAttribute("data-photo-url", imageUrls[2] ?? "");
+  await expect(cards.nth(2)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
+  await page.getByRole("button", { name: "Move Front earlier" }).click();
+  await expect(cards.nth(1)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
+  const gardenHandle = page.getByRole("button", { name: "Drag Garden to reorder" });
+  const gardenBox = await gardenHandle.boundingBox();
+  const frontBox = await front.locator(".property-photo-media").boundingBox();
+  if (!gardenBox || !frontBox) throw new Error("Photo drag controls are not visible.");
+  await page.mouse.move(gardenBox.x + gardenBox.width / 2, gardenBox.y + gardenBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(frontBox.x + frontBox.width / 2, frontBox.y + frontBox.height / 2, { steps: 5 });
+  await page.mouse.move(gardenBox.x + gardenBox.width / 2, gardenBox.y + gardenBox.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect(cards.nth(1)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
+  await expect(cards.nth(2)).toHaveAttribute("data-photo-url", imageUrls[2] ?? "");
+  if (process.env.DSH_PHOTO_SCREENSHOT) await page.screenshot({ path: process.env.DSH_PHOTO_SCREENSHOT });
+  await page.getByRole("button", { name: "Save photo settings" }).click();
+  await expect.poll(() => saved).toBeDefined();
+  expect(saved).toMatchObject({ id: "property-photos", expectedRevision: 4, photos: [
+    { url: imageUrls[1], includeInBrochure: false, archived: false },
+    { url: imageUrls[0], includeInBrochure: false, archived: false },
+    { url: imageUrls[2], includeInBrochure: true, archived: false },
+    { url: archived.url, includeInBrochure: false, archived: true },
+  ] });
+});
+
 test("guided property directory preserves search, workflow filters and cursor paging", async ({
   page,
 }: {

@@ -1,6 +1,55 @@
 import { expect } from '@playwright/test';
 import { test } from './embedded-office.js';
 
+test('directory changes hide stale records and ignore superseded responses', async ({ page }) => {
+  let releasePeople: (() => void) | undefined;
+  const peopleResponse = new Promise<void>(resolve => { releasePeople = resolve; });
+  let peopleStarted: (() => void) | undefined;
+  const peopleRequest = new Promise<void>(resolve => { peopleStarted = resolve; });
+
+  await page.route('**/api/me', route => route.fulfill({ json: {
+    authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
+    organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }], crmScope: 'full', crmPeopleEnabled: true, agencyExperience: true,
+  } }));
+  await page.route('**/api/crm/operations/*', async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
+    const body = route.request().postDataJSON() as { input: { query?: string; kind?: string } };
+    if (operation === 'person.directory.list') {
+      peopleStarted?.();
+      await peopleResponse;
+      await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: { records: [{
+        id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] },
+      }], nextCursor: null } } }).catch(() => undefined);
+      return;
+    }
+    if (operation === 'party.directory.list' && body.input.query === 'unavailable') {
+      await route.fulfill({ status: 503, json: { error: 'CRM unavailable' } });
+      return;
+    }
+    if (operation === 'party.directory.list' && body.input.kind === 'organisation') {
+      await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: { records: [{
+        id: 'organisation-1', kind: 'organisation', revision: 1, name: 'Proof Estates', data: { legalName: 'Proof Estates', entityType: 'company', emails: [], telephones: [], addresses: [] },
+      }], nextCursor: null } } });
+      return;
+    }
+    throw new Error(`Unexpected CRM operation ${operation}`);
+  });
+
+  await page.goto('/account-proof#people');
+  await peopleRequest;
+  await page.getByRole('button', { name: 'Organisations', exact: true }).click();
+  await expect(page.getByText('Proof Estates', { exact: true })).toBeVisible();
+  releasePeople?.();
+  await expect(page.getByText('Ada Lovelace', { exact: true })).toHaveCount(0);
+
+  await page.getByLabel('Search organisations').fill('unavailable');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.getByText('Proof Estates', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByText('Proof Estates', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('No organisations match this search.')).toHaveCount(0);
+});
+
 test('privacy review ignores stale proposals and scopes confirmation keys to one proposal', async ({ page }) => {
   let releaseDelete: (() => void) | undefined;
   const deleteResponse = new Promise<void>(resolve => { releaseDelete = resolve; });

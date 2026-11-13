@@ -13,15 +13,15 @@ import { getCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { auth, authenticated, organisationContext, readPrincipal, sessionCookie } from './auth.js';
-import { loginConfigured } from './oidc.js';
 import { email } from './email.js';
 import { connections } from './connections.js';
 import { membership, privateWorkspace, audit } from './db.js';
 import { boundedBody, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
 import { modelConfigured, modelConnection } from './model.js';
-import { officeLogo, officeLogoURL } from './office-logo.js';
+import { officeLogo } from './office-logo.js';
 import { handlePropertyResultRequest, propertyFiles, propertyResults } from './property-result-publication.js';
 import { userTheme, themeWorkspace } from './theme.js';
+import { accountProfile, agencyExperienceEnabled } from './account-profile.js';
 import { WORKSPACE_SAVE_INCOMPLETE } from './workspace.js';
 import { officePanelDocument } from './office-panel-document.js';
 import type { AppBindings, Env, WorkspaceRecord } from './types.js';
@@ -29,8 +29,6 @@ export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
 
 const app = new Hono<AppBindings>();
-const agencyExperienceEnabled = (env: Env, organisationId: string) =>
-  (env.ESTATE_GUIDED_ORGANISATIONS ?? '').split(',').some(id => id.trim() === organisationId);
 const estateWelcomeImage = '/images/estate-welcome.webp';
 const propertyContextId = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const accountLaunchSection = z.enum(['today', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand']);
@@ -143,25 +141,7 @@ app.route('/auth', auth);
 app.route('/connections', connections);
 app.get('/api/me', async c => {
   const p = await readPrincipal(c.env, getCookie(c, sessionCookie(c.env)));
-  const accountURL = c.env.WORKSPACE_ROUTING === 'shared' ? `${c.env.APP_ORIGIN}/account` : c.env.APP_ORIGIN;
-  const loginProviders = { google: loginConfigured(c.env), microsoft: false };
-  const login = { loginConfigured: loginProviders.google, loginProviders };
-  if (!p) return c.json({ authenticated: false, environment: c.env.ENVIRONMENT, accountURL, ...login });
-  const organisations = await c.env.DB.prepare(`SELECT o.id,o.name,m.role,e.enabled AS estate_enabled,l.version AS logo_version
-    FROM memberships m JOIN organisations o ON o.id=m.organisation_id
-    LEFT JOIN estate_settings e ON e.organisation_id=o.id
-    LEFT JOIN organisation_logos l ON l.organisation_id=o.id
-    WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`)
-    .bind(p.userId).all<{ id: string; name: string; role: string; estate_enabled: number | null; logo_version: string | null }>();
-  const selected = organisations.results.find(org => org.id === p.organisationId);
-  const agencyExperience = selected?.estate_enabled === 1 && agencyExperienceEnabled(c.env, selected.id);
-  const voiceEnabled = agencyExperience && await estateVoiceEnabled(c.env, selected.id);
-  return c.json({ authenticated: true, user: { id: p.userId, email: p.email, name: p.name }, organisationId: selected?.id ?? null,
-    organisations: organisations.results.map(({ id, name, role }) => ({ id, name, role })), estateAgents: { enabled: selected?.estate_enabled === 1, voiceEnabled },
-    agencyExperience,
-    officeLogoURL: selected?.logo_version ? officeLogoURL(selected.id, selected.logo_version) : null,
-    providers: { google: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET), microsoft: Boolean(c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET) },
-    modelConfigured: modelConfigured(c.env), theme: await userTheme(c.env, p.userId), accountURL, ...login, ...await getCrmAccess(c.env, p) });
+  return c.json(await accountProfile(c.env, p));
 });
 app.get('/office-panel', async c => {
   const p = await readPrincipal(c.env, getCookie(c, sessionCookie(c.env)));
@@ -171,14 +151,24 @@ app.get('/office-panel', async c => {
   if (requestedOrganisation !== undefined && requestedOrganisation !== p.organisationId) {
     throw new HTTPException(409, { message: 'This panel belongs to a different agency' });
   }
-  const workspace = await c.env.DB.prepare('SELECT id FROM workspaces WHERE organisation_id=? AND user_id=? AND deleted_at IS NULL')
-    .bind(p.organisationId, p.userId).first<{ id: string }>();
+  const [workspace, profile, documentResponse] = await Promise.all([
+    c.env.DB.prepare('SELECT id FROM workspaces WHERE organisation_id=? AND user_id=? AND deleted_at IS NULL')
+      .bind(p.organisationId, p.userId).first<{ id: string }>(),
+    // A profile read can fail independently of the authorised frame. In that
+    // case let the client perform its normal recoverable /api/me retry.
+    accountProfile(c.env, p).catch(() => null),
+    c.env.ASSETS.fetch(new Request(`${c.env.APP_ORIGIN}/`)),
+  ]);
   if (!workspace || workspace.id !== c.req.query('workspace') || !/^[a-f0-9]{32}$/.test(workspace.id)) {
     throw new HTTPException(404, { message: 'Workspace not found' });
   }
+  if (profile && (!profile.authenticated || profile.user.id !== p.userId || profile.organisationId !== p.organisationId)) {
+    throw new HTTPException(409, { message: 'This panel belongs to a different agency' });
+  }
   // Only the signed-in user's active workspace can frame this account view.
   c.set('officePanelAncestor', workspaceOrigin(c.env, workspace.id));
-  return officePanelDocument(await c.env.ASSETS.fetch(new Request(`${c.env.APP_ORIGIN}/`)), workspaceOrigin(c.env, workspace.id), { userId: p.userId, organisationId: p.organisationId! });
+  return officePanelDocument(documentResponse, workspaceOrigin(c.env, workspace.id),
+    { userId: p.userId, organisationId: p.organisationId! }, profile ?? undefined);
 });
 app.use('/api/*', authenticated);
 app.use('/api/*', (c, next) => {

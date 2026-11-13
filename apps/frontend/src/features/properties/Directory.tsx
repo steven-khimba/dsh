@@ -224,9 +224,7 @@ export function Directory({
         <div>
           <p className="eyebrow">Properties</p>
           <h1 id="properties-title">Property directory</h1>
-          <p>
-            Canonical property facts, instructions and agency work from CRM.
-          </p>
+          <p>Search your agency’s properties and manage their work.</p>
         </div>
         <div className="property-actions">
           {canCreate ? (

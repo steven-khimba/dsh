@@ -108,6 +108,87 @@ test('embedded account main uses the full iframe width without reserving a sideb
   expect(geometry.width).toBe(geometry.viewport);
 });
 
+test('Today remains readable in the selected light and dark appearances', async ({ page }) => {
+  let appearance: 'light' | 'dark' = 'light';
+  await page.route('**/api/me', route => route.fulfill({ json: profile({ theme: { appearance } }) }));
+  await routeToday(page, 'Theme proof property');
+  for (appearance of ['light', 'dark'] as const) {
+    await page.goto('/');
+    await page.evaluate(() => {
+      const frame = document.createElement('iframe');
+      frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
+      document.body.replaceChildren(frame);
+    });
+    const office = page.frameLocator('#office-panel-proof');
+    await expect(office.locator(`html[data-appearance="${appearance}"]`)).toBeAttached();
+    await expect(office.getByText('Theme proof property')).toBeVisible();
+    const contrast = await office.locator('.today-section').first().evaluate(element => {
+      const luminance = (colour: string) => {
+        const channels = colour.match(/[\d.]+/gu)?.slice(0, 3).map(Number) ?? [];
+        if (channels.length !== 3) throw new Error(`Invalid theme colour: ${colour}`);
+        const linear = channels.map(value => { const channel = value / 255; return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4; });
+        return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+      };
+      const heading = element.querySelector('h2');
+      if (!heading) throw new Error('Today section has no heading');
+      const colours = [luminance(getComputedStyle(heading).color), luminance(getComputedStyle(element).backgroundColor)].sort((a, b) => b - a);
+      return (colours[0]! + 0.05) / (colours[1]! + 0.05);
+    });
+    expect(contrast).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test('embedded account shows its destination while checking access', async ({ page }) => {
+  let releaseProfile: (() => void) | undefined;
+  const profileReady = new Promise<void>(resolve => { releaseProfile = resolve; });
+  await page.route('**/api/me', async route => {
+    await profileReady;
+    await route.fulfill({ json: profile() });
+  });
+  await routeToday(page, 'Embedded property');
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
+    document.body.replaceChildren(frame);
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  await expect(office.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+  await expect(office.getByRole('heading', { name: 'Opening DSH Office' })).toHaveCount(0);
+  await expect(office.locator('main')).toHaveAttribute('aria-busy', 'true');
+  await expect(office.getByText('Embedded property')).toHaveCount(0);
+  releaseProfile?.();
+  await expect(office.getByText('Embedded property')).toBeVisible();
+  await expect(office.locator('main')).not.toHaveAttribute('aria-busy', 'true');
+});
+
+test('a verified embedded profile renders content before its background refresh completes', async ({ page }) => {
+  let releaseProfile: (() => void) | undefined;
+  const profileReady = new Promise<void>(resolve => { releaseProfile = resolve; });
+  const encoded = Buffer.from(JSON.stringify(profile())).toString('base64url');
+  await page.route('**/office-panel*', async route => {
+    const response = await route.fetch();
+    const html = (await response.text()).replace('<html ', `<html data-office-profile="${encoded}" `);
+    await route.fulfill({ response, body: html });
+  });
+  await page.route('**/api/me', async route => {
+    await profileReady;
+    await route.fulfill({ json: profile({ organisations: [{ id: 'proof-org', name: 'Updated agency', role: 'owner' }] }) });
+  });
+  await routeToday(page, 'Embedded property');
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
+    document.body.replaceChildren(frame);
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  await expect(office.getByText('Embedded property')).toBeVisible();
+  await expect(office.getByText('Proof agency')).toBeVisible();
+  releaseProfile?.();
+  await expect(office.getByText('Updated agency')).toBeVisible();
+});
+
 test('an authorised People deep link selects its organisation before launching the exact record', async ({ page }) => {
   let activeOrganisation = 'org-a';
   let launchInput: unknown;

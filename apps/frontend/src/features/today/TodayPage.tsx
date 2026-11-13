@@ -5,11 +5,12 @@ import { isTodayResponse } from '../../contracts/account.js';
 import { propertyDraftInstruction } from '../../contracts/property-drafts.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
 import { errorMessage } from '../../shared/Status.js';
+import './today.css';
 
 const labels = {
   attention: ['Agency work', 'Shared with your agency', 'You’re up to date.'],
   work: ['Private to you', 'Recent chats and drafts', 'Your recent chats and private drafts will appear here.'],
-  schedule: ['Your scheduled work', 'Private to you', 'No tasks due in the next seven days.'],
+  schedule: ['Scheduled work', 'Private to you', 'No tasks due in the next seven days.'],
 } as const;
 
 export function displayTime(value: string | number | undefined, timeZone?: string): string {
@@ -98,11 +99,11 @@ function Section({ id, ...props }: FeatureProps & { readonly id: TodaySectionId 
     onLaunch(input).catch((error: unknown) => { setLaunchFailure(errorMessage(error)); }).finally(() => { setLaunching(false); });
   };
   const work = snapshot && id === 'work' && profile.organisationId ? continuedWork(snapshot, profile.organisationId) : [];
-  return <section ref={section} className="today-section" aria-labelledby={`today-${id}`} aria-busy={loading}>
+  return <section ref={section} className={`today-section today-section--${id}`} aria-labelledby={`today-${id}`} aria-busy={loading}>
     <header className="section-heading"><div><h2 id={`today-${id}`}>{labels[id][0]}</h2><p className="muted">{labels[id][1]}</p></div>
-      {id === 'attention' ? <a href="#properties/new" onClick={event => { event.preventDefault(); onNavigate('#properties/new'); }}>Add property</a>
-        : id === 'work' ? <button type="button" className="text-button" disabled={!profile.modelConfigured || launching} onClick={() => { launch({ intent: 'new' }); }}>New chat</button>
-          : <a href="#scheduled" onClick={event => { event.preventDefault(); onNavigate('#scheduled'); }}>View tasks</a>}
+      {id === 'attention' ? <a className="today-section__action" href="#properties/new" onClick={event => { event.preventDefault(); onNavigate('#properties/new'); }}>Add property</a>
+        : id === 'work' ? <button type="button" className="text-button today-section__action" disabled={!profile.modelConfigured || launching} onClick={() => { launch({ intent: 'new' }); }}>New chat</button>
+          : <a className="today-section__action" href="#scheduled" onClick={event => { event.preventDefault(); onNavigate('#scheduled'); }}>View tasks</a>}
     </header>
     {launchFailure ? <p role="alert" className="error-panel">{launchFailure}</p> : null}
     {failure ? <p role="status" className="error-panel">{failure}{snapshot ? ` Showing the last update. ${displayTime(snapshot.updatedAt)}` : ''} <button type="button" className="text-button" disabled={loading} onClick={() => { setLoading(true); setRefresh(value => value + 1); }}>Try again</button></p> : null}
@@ -123,9 +124,9 @@ function Section({ id, ...props }: FeatureProps & { readonly id: TodaySectionId 
 
 export function TodayPage(props: FeatureProps) {
   const organisation = props.profile.organisations.find(item => item.id === props.profile.organisationId);
-  return <><header className="page-heading"><h1>Today</h1><p>{organisation?.name}</p></header>
-    <div className="today-grid">{(['attention', 'work', 'schedule'] as const).map(id => <Section key={id} {...props} id={id} />)}</div>
-  </>;
+  return <div className="today-dashboard"><header className="page-heading today-heading"><h1>Today</h1><p>{organisation?.name}</p></header>
+    <div className="today-grid"><Section {...props} id="attention" /><div className="today-secondary"><Section {...props} id="work" /><Section {...props} id="schedule" /></div></div>
+  </div>;
 }
 
 export function ScheduleSummary(props: FeatureProps) { return <Section {...props} id="schedule" />; }

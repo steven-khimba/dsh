@@ -92,8 +92,9 @@ html[data-office-theme] body {
   --dsw-alias-scrollbar-hover-l2: var(--muted);
   --dsw-alias-toast-bg: var(--ink);
   --dsw-alias-toast-label: var(--canvas);
-  --dsw-alias-tooltip-bg: var(--ink);
-  --dsw-alias-tooltip-key-bg: color-mix(in srgb, var(--canvas) 16%, transparent);
+  --dsw-alias-tooltip-bg: #1d1d1f;
+  --dsw-alias-tooltip-label: #fff;
+  --dsw-alias-tooltip-key-bg: color-mix(in srgb, var(--dsw-alias-tooltip-bg), white 18%);
   --dsw-specific-sidebar-fill: var(--canvas);
   --dsw-specific-sidebar-nav-item-active: var(--accent-soft);
   --dsw-specific-sidebar-nav-item-active-accent: var(--accent-soft);
@@ -110,7 +111,17 @@ html[data-office-theme] body {
 }
 
 html[data-office-theme][data-appearance="light"] body { color-scheme: light; }
-html[data-office-theme][data-appearance="dark"] body { color-scheme: dark; }
+html[data-office-theme][data-appearance="dark"] body {
+  color-scheme: dark;
+  --dsw-alias-tooltip-bg: #38383a;
+}
+
+/* Wide chat tables remain scrollable without relying on hover. */
+body .md-table-wide[tabindex] {
+  overflow-x: auto !important;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
 
 body .dsh-office-wordmark {
   color: var(--ink);
@@ -156,7 +167,7 @@ body .dsh-office-starter:hover {
   body section[aria-label="Scheduled tasks"] button { min-height: 44px; }
 }
 
-/* Detailed per-response usage is available when the office Advanced panel is open. */
-body:has(.dsh-office-advanced:not([open])) button[aria-haspopup="dialog"]:has(>[data-icon="dsw-icon-database-outline-regular"]) {
+/* Keep detailed per-response usage out of the chat toolbar. */
+body button[aria-haspopup="dialog"]:has(>[data-icon="dsw-icon-database-outline-regular"]) {
   display: none;
 }

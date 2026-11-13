@@ -113,14 +113,7 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-office-starters{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:4px auto 2px;max-width:720px}
 .dsh-office-starter{appearance:none;border:.5px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-button-elevated-fill);color:var(--dsw-alias-label-secondary);cursor:pointer;padding:7px 12px;font:500 12px/18px var(--dsh-font-family-text,system-ui)}
 .dsh-office-starter:hover{border-color:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--office-accent,var(--dsw-alias-state-business-primary));background:var(--office-tint,var(--dsw-alias-interactive-bg-hover))}
-.dsh-office-starter:focus-visible,.dsh-office-advanced summary:focus-visible{outline:2px solid var(--office-accent,var(--dsw-focus-ring-color));outline-offset:2px}
-.dsh-office-advanced{position:relative;color:var(--dsw-alias-label-tertiary);font:11px/16px var(--dsh-font-family-text,system-ui)}
-.dsh-office-advanced summary{cursor:pointer;list-style:none;user-select:none;padding:2px 4px}
-.dsh-office-advanced summary::-webkit-details-marker{display:none}
-.dsh-office-advanced[open] summary{color:var(--dsw-alias-label-secondary)}
-.dsh-office-advanced-card{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);z-index:20;box-sizing:border-box;width:min(300px,calc(100vw - 80px));padding:12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-panel);color:var(--dsw-alias-label-secondary)}
-.dsh-office-advanced-card strong{display:block;margin-bottom:4px;color:var(--dsw-alias-label-primary);font-size:12px}
-.dsh-office-advanced-card p{margin:0}
+.dsh-office-starter:focus-visible{outline:2px solid var(--office-accent,var(--dsw-focus-ring-color));outline-offset:2px}
 [data-composer-dock] button[aria-label$="of context used" i],[data-composer-dock] button[aria-label^="Usage" i]{display:none!important}
 [data-office-draft-status]{box-sizing:border-box;display:block;width:100%;padding:4px 15px 0;color:var(--dsw-alias-label-secondary);font:12px/17px var(--dsh-font-family-text,system-ui)}
 /* Toolbar classes from the pinned Harness workspace browser. */
@@ -196,7 +189,7 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-office-profile{
   box-sizing:border-box;display:flex;align-items:center;gap:10px;width:100%;min-width:0;min-height:44px;
   padding:6px 10px;border:0;border-radius:14px;background:transparent;color:var(--dsw-alias-label-primary);
-  font:500 14px/20px var(--dsh-font-family-text,system-ui);text-align:start;cursor:pointer;
+  font:500 14px/20px var(--dsh-font-family-text,system-ui);text-align:start;text-decoration:none;cursor:pointer;
 }
 .dsh-office-profile-compact{justify-content:center;padding-inline:0}
 .dsh-office-profile-avatar{
@@ -204,43 +197,10 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
   background:var(--office-accent,#224d42);color:#fff;font-weight:600;
 }
 .dsh-office-profile-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dsh-office-profile-more,.dsh-office-account-chevron{flex:none;color:var(--dsw-alias-label-secondary)}
-.dsh-office-profile-more svg{stroke-width:3}
-.dsh-office-profile:hover,.dsh-office-account-action:hover{background:var(--dsw-alias-interactive-bg-hover)}
-.dsh-office-profile:focus-visible,.dsh-office-account-action:focus-visible{
+.dsh-office-profile-chevron{flex:none;color:var(--dsw-alias-label-secondary)}
+.dsh-office-profile:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-office-profile:focus-visible{
   outline:2px solid var(--dsw-focus-ring-color);outline-offset:-2px;
-}
-.dsh-office-account-sheet[role="dialog"]{
-  box-sizing:border-box;width:min(420px,100%);max-height:100%;padding:0;overflow:auto;border-radius:28px;
-  background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);
-}
-.dsh-office-account-sheet-content > div:has(> h2){
-  display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;gap:8px;padding:12px 16px;
-}
-.dsh-office-account-sheet-content h2{grid-column:2;text-align:center;font-size:17px;font-weight:600}
-.dsh-office-account-sheet-content > div > button{
-  width:44px;height:44px;border:1px solid var(--dsw-alias-border-l1);border-radius:50%;corner-shape:round;
-  color:var(--dsw-alias-label-primary);
-}
-.dsh-office-account-sheet-content > div:has(> .dsh-office-account-group){margin:0;padding:4px 16px 20px}
-.dsh-office-account-group{
-  margin:0 0 8px;padding-inline:12px;color:var(--dsw-alias-label-secondary);
-  font:400 13px/18px var(--dsh-font-family-text,system-ui);
-}
-.dsh-office-account-actions{overflow:hidden;border-radius:20px;background:var(--dsw-alias-bg-layer-1)}
-.dsh-office-account-action{
-  box-sizing:border-box;display:flex;align-items:center;gap:12px;position:relative;width:100%;min-height:52px;
-  padding:10px 14px;border:0;background:transparent;color:inherit;text-align:start;text-decoration:none;
-  font:500 16px/22px var(--dsh-font-family-text,system-ui);cursor:pointer;
-}
-.dsh-office-account-action + .dsh-office-account-action::before{
-  position:absolute;inset:0 14px auto 46px;border-top:1px solid var(--dsw-alias-border-l1);content:"";
-}
-.dsh-office-account-chevron{margin-inline-start:auto}
-@media (max-width:767px){
-  [role="presentation"]:has(> .dsh-office-account-sheet){padding:12px 0 0}
-  .dsh-office-account-sheet[role="dialog"]{align-self:end;width:100%;border-radius:28px 28px 0 0}
-  .dsh-office-account-sheet-content > div:has(> .dsh-office-account-group){padding-bottom:calc(20px + env(safe-area-inset-bottom))}
 }
 @media (max-width:620px){.dsh-office-hero-brand{white-space:normal;max-width:calc(100vw - 32px)}.dsh-office-hero-title{font-size:21px;min-width:0}.dsh-office-starters{display:grid;grid-template-columns:1fr 1fr;width:100%;max-width:100%;overflow:visible;padding:0;gap:8px}.dsh-office-starter{min-width:0;white-space:normal}}
 `;
@@ -449,57 +409,27 @@ moduleWindow.__ModuleLoader__.load({
     const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
     const TodayIcon = createIcon('M4 4h16v16H4z M8 8h8M8 12h8M8 16h4');
     const ChevronIcon = createIcon('m9 6 6 6-6 6');
-    const MoreIcon = createIcon('M5 12h.5m6.25 0h.5m6.25 0h.5');
 
     function AccountFooter(ctx: ClientContext): (props: Record<string, unknown>) => unknown {
       return function OfficeAccountFooter({ wide }: Record<string, unknown>): unknown {
         const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
-        const [open, setOpen] = React.useState(false);
         const name = typeof context?.accountName === 'string' ? context.accountName.trim() : '';
         const initial = Array.from(name)[0]?.toLocaleUpperCase();
-        const actions = [
-          { section: 'settings', panel: 'office-settings', label: 'Account settings', icon: ProfileIcon },
-        ];
-        const actionRows = actions.map(({ section, panel, label, icon }) => h(context ? 'a' : 'button', {
-          key: section,
-          ...(context ? { href: new URL(`#${section}`, context.accountURL).href } : { type: 'button' }),
-          className: 'dsh-office-account-action',
+        return h(context ? 'a' : 'button', {
+          ...(context ? { href: new URL('#settings', context.accountURL).href } : { type: 'button' }),
+          className: wide ? 'dsh-office-profile' : 'dsh-office-profile dsh-office-profile-compact',
+          'aria-label': name ? `${name}, Account settings` : 'Account settings',
+          title: wide ? name || 'Account settings' : 'Account settings',
           onClick: (event: MouseEvent) => {
             if (context && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
             event.preventDefault();
-            setOpen(false);
-            ctx.layout.selectPanel(panel);
+            publishPanelDestination('settings', '#settings');
+            ctx.layout.selectPanel('office-settings');
           },
         },
-          h(icon, { size: 20 }),
-          label,
-          h('span', { className: 'dsh-office-account-chevron' }, h(ChevronIcon, { size: 16 })),
-        ));
-
-        return h(React.Fragment, null,
-          h('button', {
-            type: 'button',
-            className: wide ? 'dsh-office-profile' : 'dsh-office-profile dsh-office-profile-compact',
-            'aria-haspopup': 'dialog',
-            'aria-label': name ? `${name}, Account` : 'Account',
-            title: wide ? name || undefined : 'Account',
-            onClick: () => setOpen(true),
-          },
-            h('span', { className: 'dsh-office-profile-avatar', 'aria-hidden': 'true' }, initial ?? h(ProfileIcon, { size: 18 })),
-            wide && h('span', { className: 'dsh-office-profile-name' }, name || 'Account'),
-            wide && h('span', { className: 'dsh-office-profile-more' }, h(MoreIcon, { size: 20 })),
-          ),
-          h(Modal, {
-            open,
-            title: 'Account',
-            closeLabel: 'Close account',
-            className: 'dsh-office-account-sheet',
-            contentClassName: 'dsh-office-account-sheet-content',
-            onClose: () => setOpen(false),
-          },
-            h('p', { className: 'dsh-office-account-group' }, 'Workspace'),
-            h('div', { className: 'dsh-office-account-actions' }, ...actionRows),
-          ),
+          h('span', { className: 'dsh-office-profile-avatar', 'aria-hidden': 'true' }, initial ?? h(ProfileIcon, { size: 18 })),
+          wide && h('span', { className: 'dsh-office-profile-name' }, name || 'Account'),
+          wide && h('span', { className: 'dsh-office-profile-chevron', 'aria-hidden': 'true' }, h(ChevronIcon, { size: 16 })),
         );
       };
     }
@@ -526,20 +456,6 @@ moduleWindow.__ModuleLoader__.load({
           }, starter.label)),
         );
       };
-    }
-
-    function Advanced(): unknown {
-      const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
-      return h('details', { className: 'dsh-office-advanced' },
-        h('summary', null, 'Advanced'),
-        h('div', { className: 'dsh-office-advanced-card' },
-          h('strong', null, 'Workspace controls'),
-          h('p', null, 'Model selection, workspace access, token usage and caching are managed automatically by DSH Office.'),
-          h('p', null, context?.capabilities
-            ? `Web search: ${context.capabilities.webSearch ? 'enabled' : 'not enabled'}. Web fetching: ${context.capabilities.webFetch ? 'enabled' : 'not enabled'}.`
-            : 'Checking available capabilities…'),
-        ),
-      );
     }
 
     const PeopleIcon = createIcon('M15.5 10a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0z M4.5 21a7.5 7.5 0 0 1 15 0 M17.5 5.5a2.5 2.5 0 0 1 0 5 M19 14.5a5 5 0 0 1 3 4.5');
@@ -1672,10 +1588,6 @@ moduleWindow.__ModuleLoader__.load({
         ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock', id: 'usage', order: 1, priority: -100,
         }, Empty));
-        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-          name: 'conversation.composer.dock', id: 'office-advanced', order: 100,
-        }, Advanced));
-
         const navigation = [
           { id: 'schedules', order: -80, label: 'Scheduled tasks', component: ScheduleIcon },
           { id: 'office-settings', order: -60, label: 'Settings', component: SettingsIcon },

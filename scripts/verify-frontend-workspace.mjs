@@ -263,6 +263,7 @@ try {
       userId: 'frontend-proof-user',
       organisationId: 'frontend-proof-org',
       agencyExperience: false,
+      crmPeopleEnabled: true,
       capabilities: { webSearch: false, webFetch: false },
       theme: { appearance: 'light' },
     }),
@@ -305,9 +306,115 @@ try {
     'The static account launch created an additional native conversation');
   assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path.endsWith('/messages')).length, 0,
     'The static account launch made a model request');
+
+  const accountSettings = page.getByRole('link', { name: 'Frontend verifier, Account settings', exact: true });
+  await accountSettings.waitFor({ state: 'visible' });
+  await accountSettings.click();
+  assert.equal(await page.getByRole('dialog', { name: 'Account', exact: true }).count(), 0,
+    'The account control opened an unnecessary dialog');
+  await waitFor('direct account settings navigation', async () => {
+    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    return src && new URL(src).hash === '#settings';
+  });
+
+  // The smoke bridge serves the native shell directly, without the gateway's
+  // HTML rewriter. Load the same Paper assets that production injects.
+  await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
+  await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
+  await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
+  // Harness keeps the expanded controls alive during its collapse animation.
+  await page.waitForTimeout(250);
+  const peopleButton = page.getByRole('button', { name: 'People', exact: true });
+  const screenshotDirectory = process.env.DSH_SIDEBAR_SCREENSHOT_DIR;
+  if (screenshotDirectory) await mkdir(screenshotDirectory, { recursive: true });
+  const contrast = (foreground, background) => {
+    const luminance = colour => {
+      const channels = colour.match(/[\d.]+/gu)?.slice(0, 3).map(Number);
+      assert.equal(channels?.length, 3, `Unsupported tooltip colour: ${colour}`);
+      const linear = channels.map(value => {
+        const component = value / 255;
+        return component <= 0.04045 ? component / 12.92 : ((component + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+    };
+    const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+    return (values[0] + 0.05) / (values[1] + 0.05);
+  };
+  for (const appearance of ['dark', 'light']) {
+    await page.evaluate(value => {
+      if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference(value);
+      else globalThis.document.documentElement.dataset.appearance = value;
+    }, appearance);
+    await peopleButton.hover();
+    const tooltip = page.getByRole('tooltip').filter({ hasText: 'People' });
+    await tooltip.waitFor({ state: 'visible', timeout: 5_000 });
+    const colours = await tooltip.evaluate(element => {
+      const style = globalThis.getComputedStyle(element);
+      return { foreground: style.color, background: style.backgroundColor };
+    });
+    assert.ok(contrast(colours.foreground, colours.background) >= 4.5,
+      `${appearance} sidebar tooltip has insufficient contrast: ${JSON.stringify(colours)}`);
+    if (screenshotDirectory) {
+      const bounds = await tooltip.boundingBox();
+      assert.ok(bounds, 'The visible sidebar tooltip has no bounds');
+      await page.screenshot({
+        path: resolve(screenshotDirectory, `sidebar-tooltip-${appearance}.png`),
+        clip: { x: 0, y: Math.max(0, Math.floor(bounds.y - 40)), width: 280, height: 100 },
+      });
+    }
+    await page.mouse.move(800, 100);
+    await tooltip.waitFor({ state: 'hidden' });
+  }
+  await accountSettings.click();
+  assert.equal(await page.getByRole('dialog', { name: 'Account', exact: true }).count(), 0,
+    'The collapsed account control opened an unnecessary dialog');
+  await waitFor('collapsed account settings navigation', async () => {
+    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    return src && new URL(src).hash === '#settings';
+  });
+  await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
+
   await page.getByRole('button', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Email', exact: true }).click();
   await page.getByRole('heading', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
+
+  // Email shares the native workspace's selected appearance, even when it
+  // differs from the operating system preference.
+  const emailScreenshots = process.env.DSH_EMAIL_SCREENSHOT_DIR;
+  if (emailScreenshots) await mkdir(emailScreenshots, { recursive: true });
+  for (const appearance of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: appearance === 'light' ? 'dark' : 'light', reducedMotion: 'reduce' });
+    await page.evaluate(value => {
+      if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference(value);
+      else globalThis.document.documentElement.dataset.appearance = value;
+    }, appearance);
+    const colours = await page.locator('.email-page').evaluate(element => {
+      const body = globalThis.getComputedStyle(globalThis.document.body);
+      const section = globalThis.getComputedStyle(element);
+      const button = element.querySelector('button.primary');
+      if (!button) throw new Error('The email compose button is missing');
+      const probe = globalThis.document.createElement('span');
+      probe.style.backgroundColor = 'var(--accent)';
+      element.append(probe);
+      const accent = globalThis.getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return { background: section.backgroundColor, workspace: body.backgroundColor, text: section.color, workspaceText: body.color, button: globalThis.getComputedStyle(button).backgroundColor, accent };
+    });
+    assert.equal(colours.background, colours.workspace, `${appearance} Email background does not match the workspace`);
+    assert.equal(colours.text, colours.workspaceText, `${appearance} Email text does not match the workspace`);
+    assert.equal(colours.button, colours.accent, `${appearance} Email compose button does not use the workspace accent`);
+    if (emailScreenshots) await page.screenshot({ path: resolve(emailScreenshots, `email-${appearance}.png`) });
+  }
+  if (emailScreenshots) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: resolve(emailScreenshots, 'email-mobile-dark.png') });
+    await page.setViewportSize({ width: 1440, height: 960 });
+  }
+  await page.emulateMedia({ colorScheme: null, reducedMotion: null });
+  await page.evaluate(() => {
+    if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference('light');
+    else globalThis.document.documentElement.dataset.appearance = 'light';
+  });
 
   const accounts = await emailAction(page, 'mailbox', { action: 'accounts' });
   assert.equal(accounts.defaultAccount, 'Estate agency demo');
@@ -342,6 +449,28 @@ try {
     await draftRow.click();
     const draftEditor = page.locator('section[aria-label="Draft editor"]');
     await draftEditor.getByRole('heading', { name: draft.subject, exact: true }).waitFor({ state: 'visible' });
+    if (emailScreenshots) {
+      await page.evaluate(() => {
+        if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference('dark');
+        else globalThis.document.documentElement.dataset.appearance = 'dark';
+      });
+      await page.screenshot({ path: resolve(emailScreenshots, 'email-draft-dark.png'), animations: 'disabled' });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(250);
+      const mobileOverflow = await page.locator('.email-page').evaluate(element => ({
+        width: element.clientWidth, scrollWidth: element.scrollWidth, right: element.getBoundingClientRect().right, viewport: globalThis.innerWidth,
+        overflowing: [...element.querySelectorAll('*')].filter(child => child.getBoundingClientRect().right > element.getBoundingClientRect().right + 1)
+          .slice(0, 8).map(child => ({ tag: child.tagName, className: child.className, width: child.getBoundingClientRect().width })),
+      }));
+      assert.ok(mobileOverflow.scrollWidth <= mobileOverflow.width + 1 && mobileOverflow.right <= mobileOverflow.viewport + 1, `Email draft overflows on mobile: ${JSON.stringify(mobileOverflow)}`);
+      await page.screenshot({ path: resolve(emailScreenshots, 'email-draft-mobile-dark.png'), animations: 'disabled' });
+      await page.setViewportSize({ width: 1440, height: 960 });
+      await page.evaluate(() => {
+        if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference('light');
+        else globalThis.document.documentElement.dataset.appearance = 'light';
+      });
+    }
 
     const emailFileInput = draftEditor.locator('input[type="file"]');
     await emailFileInput.setInputFiles(uploadFixture);
@@ -493,9 +622,23 @@ try {
   await sessionItem.click();
   const composer = page.getByRole('textbox').last();
   await composer.waitFor({ state: 'visible' });
-  await composer.fill('Verify the assembled workspace UI with one brief response.');
+  await composer.fill('Verify the assembled workspace UI with one brief response. SCROLL_TABLE_PROOF');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await page.getByText('The local integration test completed successfully.', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
+
+  const tableScroll = page.locator('.md-table-wide[tabindex]').last();
+  await tableScroll.waitFor({ state: 'visible' });
+  const tableGeometry = await tableScroll.evaluate(element => ({
+    overflow: globalThis.getComputedStyle(element).overflowX,
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+  }));
+  assert.equal(tableGeometry.overflow, 'auto', `Wide chat table cannot scroll without hover: ${JSON.stringify(tableGeometry)}`);
+  assert.ok(tableGeometry.scrollWidth > tableGeometry.clientWidth, `Chat table fixture did not overflow: ${JSON.stringify(tableGeometry)}`);
+  await tableScroll.focus();
+  await page.keyboard.press('ArrowRight');
+  await waitFor('keyboard scrolling of a wide chat table', async () => (await tableScroll.evaluate(element => element.scrollLeft)) > 0);
+  if (process.env.DSH_CHAT_SCREENSHOT) await page.screenshot({ path: resolve(process.env.DSH_CHAT_SCREENSHOT) });
 
   const goodResponse = page.getByRole('button', { name: 'Good response', exact: true });
   await goodResponse.last().click();

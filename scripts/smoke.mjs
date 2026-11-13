@@ -125,7 +125,8 @@ const fixture = createServer(async (req, res) => {
       result = { held: Boolean(stream) };
     }
     else if (url.pathname.endsWith('/messages')) {
-      const transcript = recoveryEnabled ? JSON.stringify(body?.messages ?? []) : '';
+      const messages = JSON.stringify(body?.messages ?? []);
+      const transcript = recoveryEnabled ? messages : '';
       const rateLimited = transcript.includes('RATE_LIMIT_STEER_RECOVERY');
       const rateLimitPostTool = rateLimited && transcript.includes('tool_result') && !transcript.includes('STEERED_OK');
       if (recoveryEnabled) recoveryState.modelRequests++;
@@ -216,10 +217,13 @@ const fixture = createServer(async (req, res) => {
         toolResponse(res, 'Create the recovery marker once', `printf '${marker}\\n' >> ${JSON.stringify(markerPath)}`);
         return;
       }
+      const fixtureText = messages.includes('SCROLL_TABLE_PROOF')
+        ? `The local integration test completed successfully.\n\n| Property | Type | Beds | Baths | Price | Area | County | Town | Status | Stage | Agent | Final column |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| Example | House | 3 | 2 | 450000 | 110 | Kildare | Maynooth | For sale | Review | Agent | Table end |`
+        : 'The local integration test completed successfully.';
       const events = [
         ['message_start',{type:'message_start',message:{id:'msg_fixture',type:'message',role:'assistant',model:'deepseek-flash',content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:1,output_tokens:0}}}],
         ['content_block_start',{type:'content_block_start',index:0,content_block:{type:'text',text:''}}],
-        ['content_block_delta',{type:'content_block_delta',index:0,delta:{type:'text_delta',text:'The local integration test completed successfully.'}}],
+        ['content_block_delta',{type:'content_block_delta',index:0,delta:{type:'text_delta',text:fixtureText}}],
         ['content_block_stop',{type:'content_block_stop',index:0}],
         ['message_delta',{type:'message_delta',delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:8}}],
         ['message_stop',{type:'message_stop'}],

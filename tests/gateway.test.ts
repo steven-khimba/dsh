@@ -1,10 +1,11 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { buildFrontend } from '../scripts/build-frontend.mjs';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
 import { WorkspaceSaveIncompleteError } from '../apps/gateway/src/workspace.js';
 import { environment, accountRequest } from './helpers.js';
 import { hash } from '../apps/gateway/src/security.js';
+import { parseOfficeProfileBootstrap } from '../apps/frontend/src/adapters/profile-bootstrap.js';
 describe('gateway authorisation', () => {
   it('caches the public estate illustration on the shared host without caching account responses', async () => {
     const { env, stub } = await environment();
@@ -253,8 +254,19 @@ describe('gateway authorisation', () => {
     db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)').run(workspace, 'org-a', 'alice', 1);
     const path = `/office-panel?workspace=${workspace}`;
     const panel = await app.fetch(accountRequest(path), env);
-    expect(await panel.text()).toContain('data-office-user-id="alice" data-office-organisation-id="org-a"');
+    const panelHTML = await panel.text();
+    expect(panelHTML).toContain('data-office-user-id="alice" data-office-organisation-id="org-a"');
+    const encodedProfile = /data-office-profile="([A-Za-z0-9_-]+)"/u.exec(panelHTML)?.[1];
+    expect(parseOfficeProfileBootstrap(encodedProfile, 'alice', 'org-a')).toMatchObject({
+      authenticated: true, user: { id: 'alice' }, organisationId: 'org-a',
+      organisations: [{ id: 'org-a' }],
+    });
     expect(panel.headers.get('content-security-policy')).toContain(`frame-ancestors https://w-${workspace}.${env.WORKSPACE_DOMAIN};`);
+
+    db.raw.prepare("UPDATE organisations SET name='Refreshed agency' WHERE id='org-a'").run();
+    expect(await (await app.fetch(accountRequest('/api/me'), env)).json()).toMatchObject({
+      organisationId: 'org-a', organisations: [{ id: 'org-a', name: 'Refreshed agency' }],
+    });
 
     const unauthenticated = await app.fetch(new Request(`${env.APP_ORIGIN}${path}`), env);
     const anotherUser = await app.fetch(accountRequest(path, 'GET', undefined, 'bob'), env);
@@ -264,6 +276,22 @@ describe('gateway authorisation', () => {
     for (const response of [unauthenticated, anotherUser, accountPage]) {
       expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none';");
     }
+  });
+  it('keeps an authorised panel recoverable when profile bootstrap fails', async () => {
+    const { env, db } = await environment();
+    env.ASSETS.fetch = async () => new Response('<html><body>account ui</body></html>');
+    const workspace = 'a'.repeat(32);
+    db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)').run(workspace, 'org-a', 'alice', 1);
+    const prepare = env.DB.prepare.bind(env.DB);
+    const failure = vi.spyOn(env.DB, 'prepare').mockImplementation(query => {
+      if (query.includes('SELECT o.id,o.name,m.role,e.enabled')) throw new Error('Profile temporarily unavailable');
+      return prepare(query);
+    });
+    const panel = await app.fetch(accountRequest(`/office-panel?workspace=${workspace}`), env);
+    expect(panel.status).toBe(200);
+    expect(await panel.text()).not.toContain('data-office-profile=');
+    failure.mockRestore();
+    expect(await (await app.fetch(accountRequest('/api/me'), env)).json()).toMatchObject({ authenticated: true, organisationId: 'org-a' });
   });
   it('refuses spoofed hosts and cross-origin mutations', async () => {
     const { env, stub } = await environment(); expect((await app.fetch(new Request('https://evil.test/api/me'),env)).status).toBe(404);
