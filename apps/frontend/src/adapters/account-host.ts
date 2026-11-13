@@ -1,7 +1,7 @@
 import { createOfficeFrameBridge, trustedOfficeParentMessage } from './frame-bridge.js';
 import type { WorkspaceLaunch } from '../contracts/application.js';
 import type { OfficeClient } from './office-client.js';
-import { isPanelActive, setPanelActive } from './panel-activity.js';
+import { isPanelActive, panelActivityVersion, setPanelActive } from './panel-activity.js';
 
 const initialURL = new URL(location.href);
 
@@ -23,6 +23,7 @@ export function accountHost() {
   const bridge = embedded && parentOrigin ? createOfficeFrameBridge({ target: window.parent, targetOrigin: parentOrigin }) : undefined;
   const trustedParentOrigin = embedded && parentOrigin ? new URL(parentOrigin).origin : undefined;
   setPanelActive(!embedded);
+  let launchVersion = 0;
   const redirect = (value: string, replace = false) => {
     const url = new URL(value, location.origin);
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('The workspace returned an invalid destination.');
@@ -66,6 +67,9 @@ export function accountHost() {
     },
     async launch(client: OfficeClient, input: WorkspaceLaunch) {
       if (input.intent === 'account') throw new Error('Account destinations must be opened from the signed-in entry.');
+      const requestVersion = ++launchVersion;
+      const activityVersion = panelActivityVersion();
+      const destination = currentAccountDestination();
       if (embedded && (input.intent === 'email' || input.intent === 'schedule')) {
         if (!bridge) throw new Error('This panel needs to be reopened from your workspace.');
         const section = input.intent === 'schedule' ? 'scheduled' : 'email';
@@ -79,6 +83,13 @@ export function accountHost() {
       const result = await client.request<{ url: string }>('/api/workspace/launch', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
       });
+      if (embedded && (!isPanelActive() || panelActivityVersion() !== activityVersion
+        || requestVersion !== launchVersion || currentAccountDestination() !== destination)) {
+        // The server may have opened the runtime and issued a short-lived entry
+        // ticket. Do not consume it or repeat the request automatically after
+        // the user has chosen another screen.
+        throw new DOMException('The selected screen changed before the workspace opened. Open the conversation again when you are ready.', 'AbortError');
+      }
       if (typeof result.url !== 'string') throw new Error('The workspace did not return a destination.');
       redirect(result.url);
     },
@@ -97,6 +108,7 @@ export function accountHost() {
     },
     linkChat(propertyId: string, instructionId?: string): boolean {
       if (!bridge) return false;
+      launchVersion += 1;
       bridge.post({ type: 'dsh-office:link-private-chat', value: { propertyId, ...(instructionId ? { instructionId } : {}), requestId: crypto.randomUUID() } });
       return true;
     },

@@ -19,7 +19,9 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
   const panelActive = usePanelActive();
   const service = useMemo(() => createWorkspaceClient(props.client), [props.client]);
   const [workspace, setWorkspace] = useState<WorkspaceSummary>();
-  const [failure, setFailure] = useState<string>();
+  const [loadFailure, setLoadFailure] = useState<string>();
+  const [actionFailure, setActionFailure] = useState<string>();
+  const failure = actionFailure ?? loadFailure;
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const [remove, setRemove] = useState<WorkspaceFile>();
@@ -30,11 +32,11 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
     if (document.visibilityState !== 'visible') return;
     lastRefreshAt.current = Date.now();
     const abort = new AbortController();
-    service.load(abort.signal).then(value => { if (!abort.signal.aborted) { setWorkspace(value); setFailure(undefined); } })
+    service.load(abort.signal).then(value => { if (!abort.signal.aborted) { setWorkspace(value); setLoadFailure(undefined); } })
         .catch((error: unknown) => {
           if (abort.signal.aborted) return;
           if (error instanceof OfficeRequestError && [401, 403, 409].includes(error.status)) setWorkspace(undefined);
-          setFailure(errorMessage(error));
+          setLoadFailure(errorMessage(error));
         });
     return () => { abort.abort(); };
   }, [service, revision, busy, remove]);
@@ -55,9 +57,9 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
   }, [panelActive]);
   const action = (operation: () => Promise<void>) => {
     if (busy) return;
-    setBusy(true); setFailure(undefined);
+    setBusy(true); setActionFailure(undefined);
     operation().then(() => { setRemove(undefined); setRevision(value => value + 1); })
-      .catch((error: unknown) => { setFailure(errorMessage(error)); }).finally(() => { setBusy(false); });
+      .catch((error: unknown) => { setActionFailure(errorMessage(error)); }).finally(() => { setBusy(false); });
   };
   const files = workspace?.files ?? [];
   const renderFiles = (items: readonly WorkspaceFile[], allowDelete = false) => items.length ? <ul className="work-list">{items.map(file => <li key={file.id}>
@@ -69,7 +71,7 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
       {props.filesOnly ? <div className="actions"><button type="button" className="secondary" onClick={() => { props.onNavigate(props.profile.agencyExperience ? '#today' : '#work'); }}>Back to {props.profile.agencyExperience ? 'Today' : 'Work'}</button><label className="button secondary">Upload file<input className="visually-hidden" type="file" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) action(() => service.upload(file)); event.target.value = ''; }} /></label></div>
         : <button type="button" disabled={!props.profile.modelConfigured || busy} onClick={() => { action(() => props.onLaunch({ intent: 'new' })); }}>New task</button>}
     </header>
-    {failure ? <p role="alert" className="error-panel">{failure} <button type="button" className="text-button" onClick={() => { setRevision(value => value + 1); }}>Try again</button></p> : null}
+    {failure ? <p role="alert" className="error-panel">{failure} {!actionFailure ? <button type="button" className="text-button" onClick={() => { setRevision(value => value + 1); }}>Try again</button> : null}</p> : null}
     {!workspace && !failure ? <p role="status">Loading your saved work…</p> : null}
     {!props.filesOnly ? <>
       <div className="workspace-state" role="status"><span>{workspace?.running ? 'Working' : workspace?.runtime === 'starting' || workspace?.runtime === 'scheduling' ? 'Starting' : 'Idle'}</span>{workspace?.running ? <button type="button" className="text-button" disabled={busy} onClick={() => { action(() => service.stop()); }}>Stop task</button> : null}</div>

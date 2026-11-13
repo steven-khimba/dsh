@@ -128,7 +128,8 @@ app.use('*', async (c, next) => {
     if (c.env.SETUP_ONLY === 'true') return c.json({ error: 'Workspace setup is in progress' }, 503);
     if (c.env.WORKSPACE_ROUTING !== 'shared') return workspaceRequest(c.req.raw, c.env, workspace[1]!);
     if (!['GET', 'HEAD'].includes(c.req.method)) return c.json({ error: 'Open this workspace at the Reagent address before making changes.' }, 409);
-    return c.redirect(`${c.env.APP_ORIGIN}${url.pathname}${url.search}`, 308);
+    return legacyWorkspaceAccountEntry(url, c.env)
+      ?? c.json({ error: 'This old workspace link is not a recognised Reagent screen.' }, 404);
   }
   if (url.origin !== c.env.APP_ORIGIN) return c.json({ error: 'Unknown host' }, 404);
   if (c.env.WORKSPACE_ROUTING === 'shared' && c.env.SETUP_ONLY !== 'true' && isSharedWorkspacePath(url.pathname)) {
@@ -362,7 +363,8 @@ app.post('/api/invitations', async c => {
   const token = randomToken(); const id = crypto.randomUUID();
   await c.env.DB.prepare('INSERT INTO invitations(id,organisation_id,email,role,token_hash,created_by,expires_at) VALUES(?,?,?,?,?,?,?)').bind(id, p.organisationId, email, input.role, await hash(token), p.userId, now() + 7 * 86400).run();
   await audit(c.env, 'invitation.created', 'success', p, id);
-  return c.json({ url: `${c.env.APP_ORIGIN}/?invite=${token}`, expiresInDays: 7 });
+  const invitationPath = c.env.WORKSPACE_ROUTING === 'shared' ? '/account' : '/';
+  return c.json({ url: `${c.env.APP_ORIGIN}${invitationPath}?invite=${token}`, expiresInDays: 7 });
 });
 app.delete('/api/members/:id', async c => {
   const p = c.get('principal'); await membership(c.env, p, ['owner', 'admin']);
@@ -418,7 +420,7 @@ const sharedAccountPaths = [
 ];
 
 const sharedAccountWorkspacePaths = new Set([
-  '/api/workspace', '/api/workspace/launch', '/api/workspace/stop',
+  '/api/workspace', '/api/workspace/launch', '/api/workspace/stop', '/api/workspace/upload',
 ]);
 
 function isSharedWorkspacePath(pathname: string): boolean {
@@ -436,14 +438,30 @@ function workspaceCookie(env: Env, token: string): string {
   return `${name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800${env.ENVIRONMENT === 'local' ? '' : '; Secure'}`;
 }
 
-function sharedAccountEntry(url: URL, env: Env): Response {
+function accountScreen(screen: string | null | undefined): string | undefined {
+  if (!screen) return undefined;
+  const section = accountLaunchSection.safeParse(screen.split('/')[0]).data;
+  if (!section) return undefined;
+  if (accountLaunchDestination(section, `#${screen}`)) return screen;
+  return accountLaunchDestination(section, `#${section}`) ? section : undefined;
+}
+
+function sharedAccountEntry(url: URL, env: Env, preferredScreen?: string): Response {
   const target = new URL(`/account${url.search}`, env.APP_ORIGIN);
-  const screen = url.searchParams.get('screen');
-  const section = accountLaunchSection.safeParse(screen?.split('/')[0]).data;
-  if (screen && section && accountLaunchDestination(section, `#${screen}`)) target.hash = screen;
+  const screen = accountScreen(preferredScreen) ?? accountScreen(url.searchParams.get('screen'));
+  if (screen) target.hash = screen;
   return new Response(null, { status: 303, headers: {
     location: target.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
   } });
+}
+
+function legacyWorkspaceAccountEntry(url: URL, env: Env): Response | undefined {
+  if (url.pathname === '/' || url.pathname === '/index.html') return sharedAccountEntry(url, env);
+  let path: string;
+  try { path = decodeURIComponent(url.pathname).replace(/^\/+|\/+$/gu, ''); }
+  catch { return undefined; }
+  const screen = accountScreen(path);
+  return screen ? sharedAccountEntry(url, env, screen) : undefined;
 }
 
 async function openSharedWorkspace(request: Request, env: Env): Promise<Response> {
@@ -499,11 +517,15 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   }
   if (url.pathname.startsWith('/__bridge') || url.pathname.startsWith('/__office')) return new Response('Open your workspace from DSH Office.', { status: 401 });
   if (!cookie) {
-    if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) return openSharedWorkspace(request, env);
+    if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) {
+      return url.searchParams.has('screen') ? sharedAccountEntry(url, env) : openSharedWorkspace(request, env);
+    }
     return new Response('Open your workspace from DSH Office.', { status: 401 });
   }
   if (!workspaceId && !sharedAccountToken) {
-    if (request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) return openSharedWorkspace(request, env);
+    if (request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) {
+      return url.searchParams.has('screen') ? sharedAccountEntry(url, env) : openSharedWorkspace(request, env);
+    }
     return new Response('Sign in to open this workspace.', { status: 401 });
   }
   const query = `SELECT w.*,s.token_hash AS session_hash,ws.token_hash AS workspace_grant_hash FROM workspace_sessions ws JOIN sessions s ON s.token_hash=ws.session_hash
@@ -516,7 +538,9 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     ? await statement.bind(await hash(cookie), workspaceId, now(), now()).first<WorkspaceRecord & { session_hash: string; workspace_grant_hash: string }>()
     : await statement.bind(await hash(cookie), await hash(sharedAccountToken!), now(), now()).first<WorkspaceRecord & { session_hash: string; workspace_grant_hash: string }>();
   if (!allowed) {
-    if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) return openSharedWorkspace(request, env);
+    if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) {
+      return url.searchParams.has('screen') ? sharedAccountEntry(url, env) : openSharedWorkspace(request, env);
+    }
     return new Response('Your workspace session expired. Sign in again.', { status: 401 });
   }
   workspaceId = allowed.id;

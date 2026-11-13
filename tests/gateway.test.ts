@@ -49,15 +49,32 @@ describe('gateway authorisation', () => {
       expect((await app.fetch(new Request('https://old.example.com/', { method }), env)).status).toBe(404);
     }
   });
-  it('redirects legacy workspace links to the shared Reagent host without opening a workspace', async () => {
+  it('hands recognised legacy workspace screens to the account entry without opening a workspace', async () => {
     const { env, stub } = await environment();
     env.WORKSPACE_ROUTING = 'shared';
     const workspaceHost = `w-${'a'.repeat(32)}.${env.WORKSPACE_DOMAIN}`;
     for (const method of ['GET', 'HEAD']) {
-      const response = await app.fetch(new Request(`https://${workspaceHost}/settings/profile?source=bookmark`, { method }), env);
-      expect(response.status).toBe(308);
-      expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/settings/profile?source=bookmark`);
+      const response = await app.fetch(new Request(`https://${workspaceHost}/settings/profile?source=bookmark&screen=people`, {
+        method, headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+      }), env);
+      expect(response.status).toBe(303);
+      expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/account?source=bookmark&screen=people#settings`);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      const account = await app.fetch(new Request(response.headers.get('location')!, {
+        headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+      }), env);
+      expect(await account.text()).toBe('account ui');
     }
+    const property = await app.fetch(new Request(
+      `https://${workspaceHost}/properties/org-a/property-1/activity?source=bookmark`,
+    ), env);
+    expect(property.headers.get('location')).toBe(
+      `${env.APP_ORIGIN}/account?source=bookmark#properties/org-a/property-1/activity`,
+    );
+    const nonUi = await app.fetch(new Request(`https://${workspaceHost}/api/remote.mux`), env);
+    expect(nonUi.status).toBe(404);
+    expect(nonUi.headers.get('location')).toBeNull();
     expect(stub.fetch).not.toHaveBeenCalled();
     expect(stub.initialise).not.toHaveBeenCalled();
     expect(stub.launch).not.toHaveBeenCalled();
@@ -80,8 +97,8 @@ describe('gateway authorisation', () => {
     expect((await app.fetch(new Request(`${env.APP_ORIGIN}/`),env)).status).toBe(200);
     expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/health`),env)).json()).toMatchObject({ status:'ok',setupRequired:true });
   });
-  it('keeps file mutations scoped to the signed-in private workspace', async () => {
-    const { env, stub } = await environment();
+  it.each(['subdomain', 'shared'] as const)('keeps file mutations scoped to the signed-in private workspace in %s routing', async routing => {
+    const { env, stub } = await environment(); env.WORKSPACE_ROUTING = routing;
     const upload = accountRequest('/api/workspace/upload', 'POST', undefined);
     upload.headers.set('content-type', 'text/plain');
     upload.headers.set('x-filename', encodeURIComponent('source notes.txt'));
@@ -89,6 +106,7 @@ describe('gateway authorisation', () => {
     expect(await (await app.fetch(request, env)).json()).toMatchObject({ id: 'artifact', filename: 'source notes.txt' });
     expect(stub.initialise).toHaveBeenCalledWith(expect.any(String));
     expect(stub.putArtifact).toHaveBeenCalledWith('source notes.txt', new TextEncoder().encode('private source'), 'text/plain', 'source');
+    expect(stub.fetch).not.toHaveBeenCalled();
 
     const deletion = accountRequest('/api/files/old-file', 'DELETE');
     deletion.headers.set('x-file-version', '7');
@@ -122,9 +140,9 @@ describe('gateway authorisation', () => {
     }
     expect((await app.fetch(new Request(`${env.APP_ORIGIN}/api/email/mock/inbox`), env)).status).toBe(401);
 
-    const entry = await app.fetch(accountRequest('/?screen=properties'), env);
+    const entry = await app.fetch(accountRequest('/'), env);
     expect(entry.status).toBe(303);
-    expect(entry.headers.get('location')).toBe('/?screen=properties');
+    expect(entry.headers.get('location')).toBe('/');
     expect(entry.headers.get('set-cookie')).toContain('__Host-office_workspace=');
     expect(stub.initialise).toHaveBeenCalledOnce();
     expect(stub.launch).toHaveBeenCalledOnce();
@@ -175,6 +193,60 @@ describe('gateway authorisation', () => {
     expect(stub.initialise).not.toHaveBeenCalled();
     expect(stub.launch).not.toHaveBeenCalled();
     expect(stub.fetch).not.toHaveBeenCalled();
+  });
+  it.each(['none', 'same-site'])('retains a requested screen through account launch when a shared grant is absent (%s)', async site => {
+    const { env, db, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const screen = 'calendar/day/2026-11-13';
+    const entry = accountRequest(`/?screen=${encodeURIComponent(screen)}`);
+    entry.headers.set('sec-fetch-site', site);
+    entry.headers.set('sec-fetch-mode', 'navigate');
+    entry.headers.set('sec-fetch-dest', 'document');
+    const response = await app.fetch(entry, env);
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/account?screen=${encodeURIComponent(screen)}#${screen}`);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(stub.initialise).not.toHaveBeenCalled();
+    expect(stub.launch).not.toHaveBeenCalled();
+    expect(await (await app.fetch(new Request(response.headers.get('location')!), env)).text()).toBe('account ui');
+
+    const launch = await app.fetch(accountRequest('/api/workspace/launch', 'POST', {
+      intent: 'account', section: 'calendar', destination: `#${screen}`,
+    }), env);
+    expect(launch.status).toBe(200);
+    expect(JSON.parse(String(db.raw.prepare('SELECT launch_intent FROM workspace_tickets ORDER BY rowid DESC').get()?.launch_intent)))
+      .toEqual({ intent: 'account', section: 'calendar', destination: `#${screen}` });
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM workspace_sessions').get()).toEqual({ count: 0 });
+    expect(stub.launch).toHaveBeenCalledOnce();
+  });
+  it('retains a requested screen through account launch when a shared grant has expired', async () => {
+    const { env, db, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const initial = await app.fetch(accountRequest('/'), env);
+    const workspaceCookie = initial.headers.get('set-cookie')!.split(';')[0]!;
+    db.raw.prepare('UPDATE workspace_sessions SET expires_at=0').run();
+    stub.initialise.mockClear();
+    stub.launch.mockClear();
+
+    const screen = 'calendar/week/2026-11-13';
+    const request = new Request(`${env.APP_ORIGIN}/?screen=${encodeURIComponent(screen)}`, { headers: {
+      cookie: `__Host-office_session=alice; ${workspaceCookie}`,
+      'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document',
+    } });
+    const response = await app.fetch(request, env);
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/account?screen=${encodeURIComponent(screen)}#${screen}`);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(stub.initialise).not.toHaveBeenCalled();
+    expect(stub.launch).not.toHaveBeenCalled();
+
+    const launch = await app.fetch(accountRequest('/api/workspace/launch', 'POST', {
+      intent: 'account', section: 'calendar', destination: `#${screen}`,
+    }), env);
+    expect(launch.status).toBe(200);
+    expect(JSON.parse(String(db.raw.prepare('SELECT launch_intent FROM workspace_tickets ORDER BY rowid DESC').get()?.launch_intent)))
+      .toEqual({ intent: 'account', section: 'calendar', destination: `#${screen}` });
+    expect(stub.launch).toHaveBeenCalledOnce();
   });
   it('consumes shared-host launch tickets without exposing a workspace identifier in the hostname', async () => {
     const { env, stub } = await environment();
@@ -476,10 +548,34 @@ describe('gateway authorisation', () => {
     const entered = await app.fetch(new Request(url),env); const cookie = entered.headers.get('set-cookie')!.split(';')[0]!;
     const response = await app.fetch(new Request(`https://w-${'b'.repeat(32)}.${env.WORKSPACE_DOMAIN}/`,{headers:{cookie}}),env); expect(response.status).toBe(401);
   });
-  it('creates an invitation link without sending email and restricts invitation roles', async () => {
-    const { env, db } = await environment(); const response = await app.fetch(accountRequest('/api/invitations','POST',{email:'colleague@example.com',role:'member'}),env);
+  it('creates routing-mode-safe invitation links without opening a shared workspace', async () => {
+    const { env, db, stub } = await environment();
+    const response = await app.fetch(accountRequest('/api/invitations','POST',{email:'colleague@example.com',role:'member'}),env);
     expect(response.status).toBe(200); const {url} = await response.json() as {url:string}; const token = new URL(url).searchParams.get('invite')!;
+    expect(url).toBe(`${env.APP_ORIGIN}/?invite=${token}`);
     const row = db.raw.prepare('SELECT token_hash FROM invitations').get(); expect(row?.token_hash).toBe(await hash(token)); expect(row?.token_hash).not.toBe(token);
+
+    env.WORKSPACE_ROUTING = 'shared';
+    const sharedResponse = await app.fetch(accountRequest('/api/invitations','POST',{email:'shared@example.com',role:'member'}),env);
+    const {url:sharedUrl} = await sharedResponse.json() as {url:string};
+    const sharedInvitation = new URL(sharedUrl);
+    expect(sharedInvitation.origin).toBe(env.APP_ORIGIN); expect(sharedInvitation.pathname).toBe('/account');
+    expect(sharedInvitation.searchParams.get('invite')).toBeTruthy();
+    const noGrant = await app.fetch(new Request(sharedUrl, { headers: {
+      cookie: '__Host-office_session=alice', 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document',
+    } }), env);
+    expect(noGrant.status).toBe(200); expect(await noGrant.text()).toBe('account ui');
+    expect(stub.launch).not.toHaveBeenCalled();
+
+    const entry = await app.fetch(accountRequest('/'), env);
+    const workspaceCookie = entry.headers.get('set-cookie')!.split(';')[0]!;
+    stub.initialise.mockClear(); stub.launch.mockClear();
+    const withGrant = await app.fetch(new Request(sharedUrl, { headers: {
+      cookie: `__Host-office_session=alice; ${workspaceCookie}`,
+      'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document',
+    } }), env);
+    expect(withGrant.status).toBe(200); expect(await withGrant.text()).toBe('account ui');
+    expect(stub.initialise).not.toHaveBeenCalled(); expect(stub.launch).not.toHaveBeenCalled();
     expect((await app.fetch(accountRequest('/api/invitations','POST',{email:'c@example.com',role:'owner'}),env)).status).toBe(400);
   });
   it('does not let invitations change active members but permits inactive-member reactivation', async () => {

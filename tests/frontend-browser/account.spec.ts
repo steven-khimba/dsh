@@ -245,6 +245,62 @@ test('a verified embedded profile renders content before its background refresh 
   await expect(office.getByText('Updated agency')).toBeVisible();
 });
 
+test('a successful profile downgrade removes privileged controls and disabled destinations from a retained panel', async ({ page }) => {
+  let currentProfile = profile({ crmScope: 'full', crmPeopleEnabled: true });
+  let profileReads = 0;
+  await page.route('**/api/me', route => {
+    profileReads += 1;
+    return route.fulfill({ json: currentProfile });
+  });
+  await page.route('**/connections', route => route.fulfill({
+    headers: { 'x-office-organisation': 'proof-org' }, json: { connections: [] },
+  }));
+  await page.route('**/api/workspace', route => route.fulfill({
+    headers: { 'x-office-organisation': 'proof-org' }, json: { conversations: [] },
+  }));
+  await page.route('**/api/members', route => route.fulfill({
+    headers: { 'x-office-organisation': 'proof-org' }, json: { organisationId: 'proof-org', members: [] },
+  }));
+  await routeToday(page, 'Downgraded account property');
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.id = 'office-panel-proof';
+    frame.src = '/office-panel#settings';
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready') {
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+      }
+    });
+    document.body.replaceChildren(frame);
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  await expect(office.getByRole('heading', { name: 'Your team' })).toBeVisible();
+  await expect(office.getByRole('heading', { name: 'Office logo' })).toBeVisible();
+
+  const reads = profileReads;
+  currentProfile = profile({
+    organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'member' }],
+    crmScope: null,
+    crmPeopleEnabled: false,
+  });
+  await page.evaluate(() => {
+    const frame = document.querySelector<HTMLIFrameElement>('#office-panel-proof');
+    if (!frame) throw new Error('Account panel missing');
+    frame.contentWindow?.postMessage({ type: 'dsh-office:refresh-profile' }, location.origin);
+  });
+  await expect.poll(() => profileReads).toBe(reads + 1);
+  await expect(office.getByRole('heading', { name: 'Your team' })).toHaveCount(0);
+  await expect(office.getByRole('heading', { name: 'Office logo' })).toHaveCount(0);
+
+  await office.locator('html').evaluate(() => { location.hash = '#people'; });
+  await expect.poll(() => office.locator('html').evaluate(() => location.hash)).toBe('#/today');
+  await expect(office.getByRole('heading', { name: 'People', exact: true })).toHaveCount(0);
+  await expect(office.getByText('Downgraded account property')).toBeVisible();
+});
+
 test('Today keeps a same-account snapshot visible while its return refresh is pending', async ({ page }) => {
   let holdAttention = false;
   let releaseAttention: (() => void) | undefined;

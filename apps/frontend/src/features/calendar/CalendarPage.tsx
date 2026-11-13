@@ -242,12 +242,15 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   const [editor, setEditor] = useState<EditorState>();
   const [editorReturnFocus, setEditorReturnFocus] = useState<HTMLElement>();
   const eventsAbort = useRef<AbortController | undefined>(undefined);
+  const sourcesInitialised = useRef(false);
   const sourcesRevoked = useRef(false);
   const clearRevokedAccess = useCallback((reason: unknown) => {
     if (!(reason instanceof OfficeRequestError)
       || !([401, 403].includes(reason.status) || reason.code === 'organisation_changed')) return;
+    sourcesInitialised.current = false;
     sourcesRevoked.current = true;
-    setEvents([]); setSources([]); setVisible(new Set()); setEditor(undefined);
+    eventsAbort.current?.abort();
+    setLoading(false); setEvents([]); setSources([]); setVisible(new Set()); setEditor(undefined);
   }, []);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const { start: rangeStart, end: rangeEnd } = visibleRange(view, month, selected);
@@ -273,9 +276,10 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
 
   useEffect(() => {
     if (!client) return;
+    sourcesInitialised.current = false;
     const abort = new AbortController();
     Promise.resolve().then(() => { if (!abort.signal.aborted) { setLoading(true); setError(''); } return client.sources(abort.signal); })
-      .then(value => { if (!abort.signal.aborted) { sourcesRevoked.current = false; setSources(value); setVisible(new Set(value.map(source => source.id))); } })
+      .then(value => { if (!abort.signal.aborted) { sourcesInitialised.current = true; sourcesRevoked.current = false; setSources(value); setVisible(new Set(value.map(source => source.id))); } })
       .catch((reason: unknown) => { if (!abort.signal.aborted) { clearRevokedAccess(reason); setError(reason instanceof Error ? reason.message : 'Calendars could not load.'); } })
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => { abort.abort(); eventsAbort.current?.abort(); };
@@ -288,9 +292,10 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
     eventsAbort.current = abort;
     setLoading(true); setError('');
     try {
-      if (sourcesRevoked.current) {
+      if (!sourcesInitialised.current || sourcesRevoked.current) {
         const allowedSources = await client.sources(abort.signal);
         if (!abort.signal.aborted) {
+          sourcesInitialised.current = true;
           sourcesRevoked.current = false;
           setSources(allowedSources); setVisible(new Set(allowedSources.map(source => source.id)));
         }
@@ -370,14 +375,14 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
     if (!client || !editor || sourceById.get(editor.event?.calendarId ?? fields.calendarId)?.readOnly) return;
     setBusy(true); setError('');
     try { if (editor.event) await client.update(editor.event.id, editor.event.revision, fields); else await client.create(fields); closeEditor(); await refresh(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : 'The event could not be saved.'); }
+    catch (reason) { clearRevokedAccess(reason); setError(reason instanceof Error ? reason.message : 'The event could not be saved.'); }
     finally { setBusy(false); }
   };
   const remove = async () => {
     if (!client || !editor?.event || sourceById.get(editor.event.calendarId)?.readOnly) return;
     setBusy(true); setError('');
     try { await client.delete(editor.event.id, editor.event.revision); closeEditor(); await refresh(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : 'The event could not be deleted.'); }
+    catch (reason) { clearRevokedAccess(reason); setError(reason instanceof Error ? reason.message : 'The event could not be deleted.'); }
     finally { setBusy(false); }
   };
   const editorReadOnly = editor?.event ? sourceById.get(editor.event.calendarId)?.readOnly === true : false;

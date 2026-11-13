@@ -259,6 +259,9 @@ const ACCOUNT_PANELS = [
 ] as const;
 
 const PROPERTY_WORK_TAB_ID = '@dsh-office/property-work';
+const EMPTY_ACCOUNT_SESSION_LIST: ReturnType<ClientContext['sessions']['list']['getSnapshot']> = { phase: 'idle', byId: {} };
+const subscribeEmptyAccountSessions = (_listener: () => void): (() => void) => () => undefined;
+const getEmptyAccountSessions = (): typeof EMPTY_ACCOUNT_SESSION_LIST => EMPTY_ACCOUNT_SESSION_LIST;
 
 type PropertySessionBinding = PropertyWorkBinding;
 
@@ -583,8 +586,18 @@ moduleWindow.__ModuleLoader__.load({
     function AccountPanel(ctx: ClientContext, panelId: string, section: string, label: string): () => unknown {
       return function OfficeAccountPanel(): unknown {
         const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
-        const sessions = React.useSyncExternalStore(ctx.sessions.list.subscribe, ctx.sessions.list.getSnapshot, ctx.sessions.list.getSnapshot);
-        const panelInfo = React.useSyncExternalStore(ctx.layout.panelInfo.subscribe, ctx.layout.panelInfo.getSnapshot, ctx.layout.panelInfo.getSnapshot);
+        const panelSelectionGeneration = React.useRef(0);
+        const observedActivePanelId = React.useRef<string | null | undefined>(undefined);
+        if (observedActivePanelId.current === undefined) observedActivePanelId.current = ctx.layout.panelInfo.getSnapshot().activePanelId;
+        const subscribePanelInfo = React.useMemo(() => (listener: () => void) => ctx.layout.panelInfo.subscribe(() => {
+          const activePanelId = ctx.layout.panelInfo.getSnapshot().activePanelId;
+          if (observedActivePanelId.current !== activePanelId) {
+            observedActivePanelId.current = activePanelId;
+            panelSelectionGeneration.current += 1;
+          }
+          listener();
+        }), [ctx]);
+        const panelInfo = React.useSyncExternalStore(subscribePanelInfo, ctx.layout.panelInfo.getSnapshot, ctx.layout.panelInfo.getSnapshot);
         const panelActive = panelInfo.activePanelId === panelId;
         const frame = React.useRef<HTMLIFrameElement | null>(null);
         const wasActive = React.useRef(panelActive);
@@ -603,7 +616,14 @@ moduleWindow.__ModuleLoader__.load({
         const [propertyChatsLoading, setPropertyChatsLoading] = React.useState(false);
         const [propertyChatsBusy, setPropertyChatsBusy] = React.useState(false);
         const [pendingPropertySession, setPendingPropertySession] = React.useState('');
+        const [readySession, setReadySession] = React.useState<{ readonly action: 'link' | 'start' | 'resume'; readonly sessionId: string } | null>(null);
         const propertyChatStartAbort = React.useRef<AbortController | null>(null);
+        const watchSessions = panelActive && section === 'properties' && linkRequest !== null;
+        const sessions = React.useSyncExternalStore(
+          watchSessions ? ctx.sessions.list.subscribe : subscribeEmptyAccountSessions,
+          watchSessions ? ctx.sessions.list.getSnapshot : getEmptyAccountSessions,
+          watchSessions ? ctx.sessions.list.getSnapshot : getEmptyAccountSessions,
+        );
         const accountOrigin = context?.accountURL;
         React.useEffect(() => {
           if (accountOrigin === undefined) return;
@@ -698,15 +718,18 @@ moduleWindow.__ModuleLoader__.load({
               }
             }
             if (data?.type === 'dsh-office:new-task' && typeof data.value === 'string' && data.value.length <= 4000) {
+              if (ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
               ctx.uiWorkspace.startSession(undefined, { prompt: data.value, whenDraftExists: 'replace' });
             }
             if ((data?.type === 'dsh-office:link-private-chat' || data?.type === 'dsh-office:new-property-chat')
               && section === 'properties') {
+              if (ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
               const value = parsePropertyBridgeRequest(data.value, linkRequestIds.current);
               if (!value) return;
               linkRequestIds.current = [...linkRequestIds.current.slice(-31), value.requestId];
               if (data.type === 'dsh-office:new-property-chat') {
                 propertyChatStartAbort.current?.abort();
+                setReadySession(null);
                 setAssistantRequest(value);
                 setPropertyChats([]);
                 setPropertyChatsStatus('Loading private chats…');
@@ -715,6 +738,7 @@ moduleWindow.__ModuleLoader__.load({
                 setPendingPropertySession('');
                 return;
               }
+              setReadySession(null);
               setLinkRequest(value);
               setSelectedSessionId('');
               setLinkConfirmed(false);
@@ -770,8 +794,51 @@ moduleWindow.__ModuleLoader__.load({
           .filter((entry): entry is [string, NonNullable<typeof entry[1]>] => Boolean(entry[1]) && entry[1]?.blank !== true && entry[1]?.origin !== 'subagent')
           .sort((left, right) => right[1].updatedAt - left[1].updatedAt);
         const selectedSession = selectedSessionId ? sessions.byId[selectedSessionId] : undefined;
+        const completePrivateChat = (action: 'link' | 'start' | 'resume', sessionId: string, selectionGeneration: number) => {
+          const mayNavigate = ctx.layout.panelInfo.getSnapshot().activePanelId === panelId
+            && panelSelectionGeneration.current === selectionGeneration;
+          if (!mayNavigate) {
+            setReadySession({ action, sessionId });
+            if (action === 'link') setLinkStatus('Private chat linked. Open it when you’re ready.');
+            else setPropertyChatsStatus('Private chat ready. Open it when you’re ready.');
+            return;
+          }
+          setReadySession(null);
+          if (action === 'link') {
+            setLinkRequest(null);
+            setSelectedSessionId('');
+            setLinkConfirmed(false);
+            setLinkStatus('');
+            setLinkError(false);
+          } else {
+            setAssistantRequest(null);
+            setPropertyChats([]);
+            setPropertyChatsStatus('');
+            setPendingPropertySession('');
+          }
+          ctx.uiWorkspace.openSession(sessionId);
+        };
+        const openReadySession = () => {
+          if (!readySession || ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
+          const completed = readySession;
+          setReadySession(null);
+          if (completed.action === 'link') {
+            setLinkRequest(null);
+            setSelectedSessionId('');
+            setLinkConfirmed(false);
+            setLinkStatus('');
+            setLinkError(false);
+          } else {
+            setAssistantRequest(null);
+            setPropertyChats([]);
+            setPropertyChatsStatus('');
+            setPendingPropertySession('');
+          }
+          ctx.uiWorkspace.openSession(completed.sessionId);
+        };
         const closeLink = () => {
           if (linking) return;
+          setReadySession(null);
           setLinkRequest(null);
           setSelectedSessionId('');
           setLinkConfirmed(false);
@@ -779,7 +846,9 @@ moduleWindow.__ModuleLoader__.load({
           setLinkError(false);
         };
         const linkPrivateChat = async () => {
-          if (!linkRequest || !selectedSessionId || !linkConfirmed || linking) return;
+          if (!linkRequest || !selectedSessionId || !linkConfirmed || linking || readySession
+            || ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
+          const selectionGeneration = panelSelectionGeneration.current;
           setLinking(true);
           setLinkStatus('Checking the private chat…');
           setLinkError(false);
@@ -824,12 +893,7 @@ moduleWindow.__ModuleLoader__.load({
                 || (value.instructionRevision ?? 0) <= 0)) {
               throw new Error('The private chat link could not be verified.');
             }
-            setLinkRequest(null);
-            setSelectedSessionId('');
-            setLinkConfirmed(false);
-            setLinkStatus('');
-            setLinkError(false);
-            ctx.uiWorkspace.openSession(selectedSessionId);
+            completePrivateChat('link', selectedSessionId, selectionGeneration);
           } catch (error) {
             setLinkStatus(error instanceof Error ? error.message : 'The private chat could not be linked.');
             setLinkError(true);
@@ -839,6 +903,7 @@ moduleWindow.__ModuleLoader__.load({
         };
         const closePropertyChats = () => {
           propertyChatStartAbort.current?.abort();
+          setReadySession(null);
           setAssistantRequest(null);
           setPropertyChats([]);
           setPropertyChatsStatus('');
@@ -847,7 +912,9 @@ moduleWindow.__ModuleLoader__.load({
           setPendingPropertySession('');
         };
         const startPropertyChat = async () => {
-          if (!assistantRequest || !context || propertyChatsBusy || propertyChatsLoading) return;
+          if (!assistantRequest || !context || propertyChatsBusy || propertyChatsLoading || readySession
+            || ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
+          const selectionGeneration = panelSelectionGeneration.current;
           setPropertyChatsBusy(true);
           setPropertyChatsError(false);
           setPropertyChatsStatus('Checking the private workspace…');
@@ -900,11 +967,7 @@ moduleWindow.__ModuleLoader__.load({
                 || (value.instructionRevision ?? 0) <= 0)) {
               throw new Error('The private property chat could not be verified.');
             }
-            setAssistantRequest(null);
-            setPropertyChats([]);
-            setPropertyChatsStatus('');
-            setPendingPropertySession('');
-            ctx.uiWorkspace.openSession(sessionId);
+            completePrivateChat('start', sessionId, selectionGeneration);
           } catch (error) {
             if (controller.signal.aborted && !timedOut) return;
             setPropertyChatsStatus(error instanceof Error ? error.message : 'The private property chat could not be started.');
@@ -917,7 +980,9 @@ moduleWindow.__ModuleLoader__.load({
           }
         };
         const resumePropertyChat = async (chat: PropertySessionListEntry) => {
-          if (!assistantRequest || propertyChatsBusy) return;
+          if (!assistantRequest || propertyChatsBusy || readySession
+            || ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
+          const selectionGeneration = panelSelectionGeneration.current;
           setPropertyChatsBusy(true);
           setPropertyChatsError(false);
           setPropertyChatsStatus('Opening the private chat…');
@@ -935,10 +1000,7 @@ moduleWindow.__ModuleLoader__.load({
             if (!ctx.sessions.list.getSnapshot().byId[chat.sessionId]) {
               throw new Error('That private chat is no longer available.');
             }
-            setAssistantRequest(null);
-            setPropertyChats([]);
-            setPropertyChatsStatus('');
-            ctx.uiWorkspace.openSession(chat.sessionId);
+            completePrivateChat('resume', chat.sessionId, selectionGeneration);
           } catch (error) {
             setPropertyChatsStatus(error instanceof Error ? error.message : 'The private chat could not be opened.');
             setPropertyChatsError(true);
@@ -953,7 +1015,15 @@ moduleWindow.__ModuleLoader__.load({
         url.hash = externalDestination;
         return h(React.Fragment, null,
           h('iframe', {
-            key: JSON.stringify([context.userId, context.organisationId, context.workspaceId]),
+            key: JSON.stringify([
+              context.userId,
+              context.organisationId,
+              context.workspaceId,
+              context.crmScope ?? null,
+              context.crmPeopleEnabled === true,
+              context.estateAgents?.enabled === true,
+              context.agencyExperience === true,
+            ]),
             ref: frame, className: 'dsh-office-account-panel', title: label, src: url.href,
             'data-office-section': section,
             onLoad: () => {
@@ -969,7 +1039,7 @@ moduleWindow.__ModuleLoader__.load({
             ...(section === 'properties' && context.estateAgents?.voiceEnabled ? { allow: 'microphone' } : {}),
           }),
           h(Modal, {
-            open: linkRequest !== null,
+            open: panelActive && linkRequest !== null,
             title: 'Link an existing private chat',
             closeLabel: 'Close chat linking',
             contentClassName: 'dsh-property-link',
@@ -983,7 +1053,7 @@ moduleWindow.__ModuleLoader__.load({
                     h('input', {
                       type: 'radio', name: 'property-private-chat', value: sessionId,
                       checked: selectedSessionId === sessionId,
-                      disabled: linking || session.running === true,
+                      disabled: linking || Boolean(readySession) || session.running === true,
                       onChange: () => { setSelectedSessionId(sessionId); setLinkConfirmed(false); setLinkStatus(''); },
                     }),
                     h('span', { className: 'dsh-property-link__session' },
@@ -995,7 +1065,7 @@ moduleWindow.__ModuleLoader__.load({
               : h('p', { role: 'status' }, 'There are no existing private chats to link.'),
             h('label', { className: 'dsh-property-link__confirm' },
               h('input', {
-                type: 'checkbox', checked: linkConfirmed, disabled: !selectedSessionId || selectedSession?.running === true || linking,
+                type: 'checkbox', checked: linkConfirmed, disabled: !selectedSessionId || selectedSession?.running === true || linking || Boolean(readySession),
                 onChange: (event: Event) => setLinkConfirmed((event.currentTarget as HTMLInputElement).checked),
               }),
               h('span', null, 'Only new messages and results will be linked. Earlier messages remain private and are not treated as property work.'),
@@ -1006,14 +1076,16 @@ moduleWindow.__ModuleLoader__.load({
             }, linkStatus),
             h('div', { className: 'dsh-property-link__actions' },
               h('button', { type: 'button', disabled: linking, onClick: closeLink }, 'Cancel'),
-              h('button', {
-                type: 'button', disabled: !selectedSessionId || !linkConfirmed || selectedSession?.running === true || linking,
-                onClick: () => linkPrivateChat().catch(() => undefined),
-              }, linking ? 'Linking…' : 'Link private chat'),
+              readySession?.action === 'link'
+                ? h('button', { type: 'button', disabled: linking, onClick: openReadySession }, 'Open chat')
+                : h('button', {
+                  type: 'button', disabled: !selectedSessionId || !linkConfirmed || selectedSession?.running === true || linking,
+                  onClick: () => linkPrivateChat().catch(() => undefined),
+                }, linking ? 'Linking…' : 'Link private chat'),
             ),
           ),
           h(Modal, {
-            open: assistantRequest !== null,
+            open: panelActive && assistantRequest !== null,
             title: 'Private property chats',
             closeLabel: 'Close private property chats',
             contentClassName: 'dsh-property-chats',
@@ -1024,12 +1096,14 @@ moduleWindow.__ModuleLoader__.load({
               : 'Start fresh or return to a private chat for this property.'),
             h('button', {
               type: 'button', className: 'dsh-property-chats__new', disabled: propertyChatsBusy || propertyChatsLoading,
-              onClick: () => startPropertyChat().catch(() => undefined),
-            }, propertyChatsBusy && pendingPropertySession ? 'Starting…' : 'Start new private chat'),
+              onClick: readySession && readySession.action !== 'link'
+                ? openReadySession : () => startPropertyChat().catch(() => undefined),
+            }, readySession && readySession.action !== 'link'
+              ? 'Open chat' : propertyChatsBusy && pendingPropertySession ? 'Starting…' : 'Start new private chat'),
             propertyChats.length > 0 && h('ul', { className: 'dsh-property-chats__list', 'aria-label': 'Existing private property chats' },
               ...propertyChats.map(chat => h('li', { key: chat.sessionId },
                 h('button', {
-                  type: 'button', disabled: propertyChatsBusy,
+                  type: 'button', disabled: propertyChatsBusy || Boolean(readySession),
                   onClick: () => resumePropertyChat(chat).catch(() => undefined),
                 },
                   h('strong', null, chat.title),
@@ -1413,7 +1487,7 @@ moduleWindow.__ModuleLoader__.load({
           }),
         ),
         h(Modal, {
-          open: fileReviewOpen,
+          open: fileReviewOpen && tab.visible,
           title: 'Review a private file',
           closeLabel: 'Close private file review',
           contentClassName: 'dsh-property-file-review',

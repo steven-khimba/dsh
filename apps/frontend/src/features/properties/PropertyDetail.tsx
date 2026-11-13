@@ -51,6 +51,14 @@ const collections: Readonly<
   activity: [["activities", "Activity"]],
 };
 
+function isAccessLoss(error: unknown): boolean {
+  return (
+    error instanceof OfficeRequestError &&
+    ([401, 403].includes(error.status) ||
+      error.code === "organisation_changed")
+  );
+}
+
 function Facts({ property }: { readonly property: CatalogueProperty }) {
   const facts: readonly [string, ReactNode][] = [
     ["Status", humanise(property.status ?? "Unspecified")],
@@ -94,12 +102,14 @@ export function PropertyDetail({
   client,
   preview,
   onDataChanged,
+  onAccessLost,
 }: {
   readonly props: PropertiesPageProps;
   readonly route: PropertyRoute;
   readonly client: PropertyClient;
   readonly preview?: CatalogueProperty;
   readonly onDataChanged: () => void;
+  readonly onAccessLost: () => void;
 }) {
   const [loaded, setLoaded] = useState<{
     readonly client: PropertyClient;
@@ -161,12 +171,10 @@ export function PropertyDetail({
             ? undefined
             : current,
         );
-        if (
-          error instanceof OfficeRequestError &&
-          ([401, 403].includes(error.status) ||
-            error.code === "organisation_changed")
-        )
+        if (isAccessLoss(error)) {
           setLoaded(undefined);
+          onAccessLost();
+        }
         setFailureState({ client, message: errorMessage(error) });
       });
     return () => {
@@ -178,6 +186,7 @@ export function PropertyDetail({
     route.instructionId,
     props.profile.crmScope,
     refresh,
+    onAccessLost,
   ]);
   const current = loaded?.client === client ? loaded : undefined;
   const failure = failureState?.client === client ? failureState.message : "";
@@ -198,9 +207,20 @@ export function PropertyDetail({
     instructionState?.key === instructionKey
       ? (instructionState.failure ?? "")
       : "";
-  const validatedInstruction = selected ? (actionInstruction ?? null) : null;
+  const requiresInstructionHydration = props.profile.crmScope === "full";
+  const validatedInstruction = selected
+    ? requiresInstructionHydration
+      ? (actionInstruction ?? null)
+      : selected
+    : null;
   useEffect(() => {
-    if (!instructionKey || !current?.authoritative || !selected) return;
+    if (
+      !requiresInstructionHydration ||
+      !instructionKey ||
+      !current?.authoritative ||
+      !selected
+    )
+      return;
     const controller = new AbortController();
     client
       .loadSelectedInstruction(current.property.id, selected, controller.signal)
@@ -209,16 +229,29 @@ export function PropertyDetail({
           setInstructionState({ key: instructionKey, value });
       })
       .catch((error: unknown) => {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
+          if (isAccessLoss(error)) {
+            setLoaded(undefined);
+            setFailureState({ client, message: errorMessage(error) });
+            onAccessLost();
+          }
           setInstructionState({
             key: instructionKey,
             failure: errorMessage(error),
           });
+        }
       });
     return () => {
       controller.abort();
     };
-  }, [client, current, instructionKey, selected]);
+  }, [
+    client,
+    current,
+    instructionKey,
+    onAccessLost,
+    requiresInstructionHydration,
+    selected,
+  ]);
   const updateProperty = (updated: CatalogueProperty) => {
     setLoaded((value) => value?.client === client
       ? { ...value, property: updated, authoritative: true }
@@ -246,6 +279,12 @@ export function PropertyDetail({
             />
           </div>
         </header>
+        {failure ? (
+          <button type="button" className="secondary" onClick={() => {
+            setFailureState({ client, message: "" });
+            setRefresh((value) => value + 1);
+          }}>Try again</button>
+        ) : null}
       </article>
     );
   if (!current.authoritative)
@@ -293,6 +332,11 @@ export function PropertyDetail({
   const source = safeHttpsUrl(property.sourceUrl);
   const refreshData = () => {
     onDataChanged();
+    setFailureState({ client, message: "" });
+    setRefresh((value) => value + 1);
+  };
+  const retryInstructionControls = () => {
+    setInstructionState(undefined);
     setFailureState({ client, message: "" });
     setRefresh((value) => value + 1);
   };
@@ -438,7 +482,16 @@ export function PropertyDetail({
         <Status message="Loading instruction controls…" />
       ) : null}
       {instructionFailure ? (
-        <Status message={instructionFailure} error />
+        <div>
+          <Status message={instructionFailure} error />
+          <button
+            type="button"
+            className="secondary"
+            onClick={retryInstructionControls}
+          >
+            Retry instruction controls
+          </button>
+        </div>
       ) : null}
       {work ||
       (!property.archivedAt &&
@@ -620,12 +673,15 @@ export function PropertyDetail({
                   refreshData();
                 }}
               />
-              <RelationshipsPanel
-                key={property.id}
-                client={client}
-                property={property}
-                readOnly={Boolean(property.archivedAt)}
-              />
+              {props.profile.crmScope === "full" ||
+              props.profile.crmPeopleEnabled === true ? (
+                <RelationshipsPanel
+                  key={property.id}
+                  client={client}
+                  property={property}
+                  readOnly={Boolean(property.archivedAt)}
+                />
+              ) : null}
             </>
           )}
         </>

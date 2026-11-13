@@ -1,5 +1,11 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, type ReactNode } from 'react';
 import { GhostIconButton } from './GhostIconButton.js';
+
+const DialogActivityContext = createContext(true);
+
+export function DialogActivityProvider({ active, children }: { readonly active: boolean; readonly children: ReactNode }) {
+  return <DialogActivityContext.Provider value={active}>{children}</DialogActivityContext.Provider>;
+}
 
 export interface DialogProps {
   readonly open: boolean;
@@ -15,13 +21,14 @@ export interface DialogProps {
 export function Dialog({ open, title, children, onClose, busy = false, role = 'dialog', closeLabel = `Close ${title}` }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const heading = useId();
+  const active = useContext(DialogActivityContext);
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    if (!open && dialog.open) dialog.close();
+    if (open && active && !dialog.open) dialog.showModal();
+    if ((!open || !active) && dialog.open) dialog.close();
     return () => { if (dialog.open) dialog.close(); };
-  }, [open]);
+  }, [active, open]);
   return <dialog ref={ref} className="office-dialog" role={role} aria-labelledby={heading}
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <header className="dialog-heading"><h2 id={heading}>{title}</h2>

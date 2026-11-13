@@ -37,12 +37,18 @@ function attachCrm(env:object){
   }} as Fetcher;
 }
 async function environment(){const result=await baseEnvironment();attachCrm(result.env);return result;}
+const actionUrlCases=[
+  {routing:'subdomain' as const,expected:'https://office.example.com/#properties'},
+  {routing:'shared' as const,expected:'https://office.example.com/account#properties'},
+];
 
 describe('estate agents private-workspace bridge',()=>{
-  it('returns an actionable Properties link when the plugin is disabled',async()=>{
-    const {env}=await environment(),response=await call(env,'/estate-agents/properties');
+  it.each(actionUrlCases)('returns an actionable Properties link when the plugin is disabled ($routing)',async({routing,expected})=>{
+    const {env}=await environment();
+    env.WORKSPACE_ROUTING=routing;
+    const response=await call(env,'/estate-agents/properties');
     expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({error:'Estate Agents is not enabled for this agency. Enable it in Properties before creating a brochure.',code:'estate_not_enabled',actionUrl:'https://office.example.com/#properties'});
+    expect(await response.json()).toEqual({error:'Estate Agents is not enabled for this agency. Enable it in Properties before creating a brochure.',code:'estate_not_enabled',actionUrl:expected});
   });
 
   it('lists only safe metadata and reveals facts only for the selected authorised property',async()=>{
@@ -85,12 +91,13 @@ describe('estate agents private-workspace bridge',()=>{
     expect(db.raw.prepare("SELECT status FROM estate_brand_versions WHERE id='b1'").get()).toEqual({status:'active'});
   });
 
-  it('directs campaign creation to the property page and exposes no approval or activation operation',async()=>{
+  it.each(actionUrlCases)('directs campaign creation to the property page and exposes no approval or activation operation ($routing)',async({routing,expected})=>{
     const {env,db}=await environment();enable(db);property(env,'p1','confirmed');brand(db);
+    env.WORKSPACE_ROUTING=routing;
     const enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
     const response=await call(env,'/estate-agents/properties/p1/campaigns','POST',{revision:2,idempotencyKey:'brochure-request-1'});
     expect(response.status).toBe(403);
-    expect(await response.json()).toMatchObject({code:'property_page_required',actionUrl:'https://office.example.com/#properties'});
+    expect(await response.json()).toMatchObject({code:'property_page_required',actionUrl:expected});
     expect(enqueue).not.toHaveBeenCalled();
     expect(db.raw.prepare("SELECT COUNT(*) AS count FROM estate_campaigns WHERE property_id='p1'").get()).toEqual({count:0});
     expect((await call(env,'/estate-agents/campaigns/c1/approve','POST',{revision:1})).status).toBe(403);

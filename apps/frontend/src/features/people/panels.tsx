@@ -11,6 +11,7 @@ const allRoles = Object.keys(roleNames);
 const activityNames: Readonly<Record<string, string>> = { saved_note: 'Shared note', call: 'Call', enquiry_event: 'Enquiry', viewing_event: 'Viewing', offer_event: 'Offer', task_event: 'Task', record_change: 'Record change' };
 const nullable = (value: string): string | null => value.trim() || null;
 const candidateName = (record: PartyRecord | LinkedRecord): string => record.kind !== 'property' && 'revision' in record ? peopleRecordName(record) : record.name;
+interface ReadFailure { readonly message: string; readonly after?: string }
 
 function RelationshipForm({ initial, targetKind, onSave, onCancel }: { readonly initial?: RelationshipRecord; readonly targetKind: string; readonly onSave: (data: RelationshipData) => Promise<void>; readonly onCancel: () => void }) {
   const seed: RelationshipData = initial?.data ?? { fromPartyId: '', targetKind, targetId: '', role: '', effectiveFrom: null, effectiveTo: null, capacity: null, authorityEvidenceDocumentIds: [], ownershipShareBasisPoints: null };
@@ -39,18 +40,18 @@ function RelationshipForm({ initial, targetKind, onSave, onCancel }: { readonly 
 
 export function RelationshipsPanel({ client, record, organisationId, onNavigate, onChanged, canEditRestricted }: { readonly client: PeopleClient; readonly record: PartyRecord; readonly organisationId: string; readonly onNavigate: (hash: string) => void; readonly onChanged: () => Promise<void>; readonly canEditRestricted: boolean }) {
   const [items, setItems] = useState<readonly RelationshipItem[]>([]); const [cursor, setCursor] = useState<string>();
-  const [loading, setLoading] = useState(true); const [failure, setFailure] = useState<string>(); const [editing, setEditing] = useState<RelationshipItem>();
+  const [loading, setLoading] = useState(true); const [failure, setFailure] = useState<string>(); const [readFailure, setReadFailure] = useState<ReadFailure>(); const [editing, setEditing] = useState<RelationshipItem>();
   const [adding, setAdding] = useState(false); const [targetKind, setTargetKind] = useState<'party' | 'property'>('property'); const [query, setQuery] = useState(''); const [candidates, setCandidates] = useState<readonly (PartyRecord | LinkedRecord)[]>([]); const [selected, setSelected] = useState<PartyRecord | LinkedRecord>();
   const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined);
   const load = async (after?: string) => {
-    setLoading(true); setFailure(undefined);
+    setLoading(true); setReadFailure(undefined);
     try { const page = await client.listRelationships(record.kind, record.id, after); setItems(current => after ? [...current, ...page.records] : page.records); setCursor(page.nextCursor); }
-    catch (error) { setFailure(errorMessage(error)); } finally { setLoading(false); }
+    catch (error) { setReadFailure({ message: errorMessage(error), ...(after === undefined ? {} : { after }) }); } finally { setLoading(false); }
   };
   useEffect(() => {
     let active = true;
-    client.listRelationships(record.kind, record.id).then(page => { if (active) { setItems(page.records); setCursor(page.nextCursor); setLoading(false); } })
-      .catch((error: unknown) => { if (active) { setFailure(errorMessage(error)); setLoading(false); } });
+    client.listRelationships(record.kind, record.id).then(page => { if (active) { setItems(page.records); setCursor(page.nextCursor); setReadFailure(undefined); setLoading(false); } })
+      .catch((error: unknown) => { if (active) { setReadFailure({ message: errorMessage(error) }); setLoading(false); } });
     return () => { active = false; };
   }, [client, record.id, record.kind]);
   const counterpart = (item: RelationshipItem): LinkedRecord => item.relationship.data.fromPartyId === record.id ? item.target : item.party;
@@ -77,29 +78,30 @@ export function RelationshipsPanel({ client, record, organisationId, onNavigate,
   };
   return <section className="panel people-section"><header><div><h2>Relationships</h2><p>Properties and parties connected with this record.</p></div>{!record.archivedAt && <button type="button" className="people-secondary" onClick={() => { setAdding(true); }}>Add relationship</button>}</header>
     {failure && <p role="alert" className="people-error">{failure}</p>}
+    {readFailure ? <><p role="alert" className="people-error">{readFailure.message}</p><button type="button" className="people-secondary" disabled={loading} onClick={() => { load(readFailure.after).catch(() => undefined); }}>Try again</button></> : null}
     {adding && <div className="people-linker"><div className="people-grid"><label>Link to<select value={targetKind} onChange={event => { setTargetKind(event.currentTarget.value as 'party' | 'property'); setCandidates([]); setSelected(undefined); }}><option value="property">Property</option><option value="party">Person, organisation or group</option></select></label><label>Search<input type="search" value={query} onChange={event => { setQuery(event.currentTarget.value); }} /></label></div><div className="people-actions"><button type="button" className="people-secondary" onClick={() => { search().catch(() => undefined); }}>Search</button><button type="button" className="people-text-button" onClick={() => { setAdding(false); }}>Cancel</button></div>
       {!selected && candidates.length > 0 && <ul className="people-candidates">{candidates.filter(item => item.id !== record.id).map(item => <li key={item.id}><button type="button" onClick={() => { setSelected(item); }}>{candidateName(item)}</button></li>)}</ul>}
       {selected && <><p>Linking <strong>{candidateName(selected)}</strong></p><RelationshipForm targetKind={targetKind} onSave={create} onCancel={() => { setSelected(undefined); }} /></>}
     </div>}
-    {loading && items.length === 0 ? <p role="status">Loading relationships…</p> : items.length === 0 ? <p>No relationships are recorded yet.</p> : <ul className="people-relationship-list">{items.map(item => { const other = counterpart(item); const href = linkedRecordHash(organisationId, other); const restricted = item.relationship.data.targetKind !== 'party' && item.relationship.data.targetKind !== 'property'; const editable = !record.archivedAt && (!restricted || canEditRestricted); return <li key={item.relationship.id}>{editing?.relationship.id === item.relationship.id ? <RelationshipForm initial={item.relationship} targetKind={item.relationship.data.targetKind} onSave={data => saveExisting(item, data)} onCancel={() => { setEditing(undefined); }} /> : <><div>{href === undefined ? <span className="people-record-label">{other.name || 'Untitled record'}</span> : <button type="button" className="people-record-link" onClick={() => { onNavigate(href); }}>{other.name || 'Untitled record'}</button>}<small>{[roleNames[item.relationship.data.role] ?? item.relationship.data.role, item.relationship.data.capacity, item.relationship.data.effectiveFrom || item.relationship.data.effectiveTo ? `${item.relationship.data.effectiveFrom ?? 'Beginning'} – ${item.relationship.data.effectiveTo ?? 'current'}` : null, item.relationship.data.ownershipShareBasisPoints === null ? null : `${String(item.relationship.data.ownershipShareBasisPoints / 100)}% ownership`].filter(Boolean).join(' · ')}</small></div>{editable && <div className="people-row-actions"><GhostIconButton type="button" className="people-text-button" icon="edit" label={`Edit relationship with ${other.name || 'untitled record'}`} onClick={() => { setEditing(item); }} />{!item.relationship.data.effectiveTo && <button type="button" className="people-text-button" onClick={() => { end(item).catch(() => undefined); }}>End</button>}</div>}</>}</li>; })}</ul>}
-    {cursor && <button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Load more relationships</button>}
+    {loading && items.length === 0 ? <p role="status">Loading relationships…</p> : !readFailure && items.length === 0 ? <p>No relationships are recorded yet.</p> : items.length > 0 ? <ul className="people-relationship-list">{items.map(item => { const other = counterpart(item); const href = linkedRecordHash(organisationId, other); const restricted = item.relationship.data.targetKind !== 'party' && item.relationship.data.targetKind !== 'property'; const editable = !record.archivedAt && (!restricted || canEditRestricted); return <li key={item.relationship.id}>{editing?.relationship.id === item.relationship.id ? <RelationshipForm initial={item.relationship} targetKind={item.relationship.data.targetKind} onSave={data => saveExisting(item, data)} onCancel={() => { setEditing(undefined); }} /> : <><div>{href === undefined ? <span className="people-record-label">{other.name || 'Untitled record'}</span> : <button type="button" className="people-record-link" onClick={() => { onNavigate(href); }}>{other.name || 'Untitled record'}</button>}<small>{[roleNames[item.relationship.data.role] ?? item.relationship.data.role, item.relationship.data.capacity, item.relationship.data.effectiveFrom || item.relationship.data.effectiveTo ? `${item.relationship.data.effectiveFrom ?? 'Beginning'} – ${item.relationship.data.effectiveTo ?? 'current'}` : null, item.relationship.data.ownershipShareBasisPoints === null ? null : `${String(item.relationship.data.ownershipShareBasisPoints / 100)}% ownership`].filter(Boolean).join(' · ')}</small></div>{editable && <div className="people-row-actions"><GhostIconButton type="button" className="people-text-button" icon="edit" label={`Edit relationship with ${other.name || 'untitled record'}`} onClick={() => { setEditing(item); }} />{!item.relationship.data.effectiveTo && <button type="button" className="people-text-button" onClick={() => { end(item).catch(() => undefined); }}>End</button>}</div>}</>}</li>; })}</ul> : null}
+    {cursor && !readFailure && <button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Load more relationships</button>}
   </section>;
 }
 
 export function ActivityPanel({ client, record }: { readonly client: PeopleClient; readonly record: PartyRecord }) {
   const [activities, setActivities] = useState<readonly ActivityItem[]>([]); const [cursor, setCursor] = useState<string>(); const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false); const [failure, setFailure] = useState<string>(); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined);
-  const load = async (after?: string) => { setBusy(true); try { const page = await client.listActivity(record, after); setActivities(current => after ? [...current, ...page.activities] : page.activities); setCursor(page.next); } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };
+  const [busy, setBusy] = useState(!record.archivedAt); const [failure, setFailure] = useState<string>(); const [readFailure, setReadFailure] = useState<ReadFailure>(); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined);
+  const load = async (after?: string) => { setBusy(true); setReadFailure(undefined); try { const page = await client.listActivity(record, after); setActivities(current => after ? [...current, ...page.activities] : page.activities); setCursor(page.next); } catch (error) { setReadFailure({ message: errorMessage(error), ...(after === undefined ? {} : { after }) }); } finally { setBusy(false); } };
   useEffect(() => {
     if (record.archivedAt) return;
     let active = true;
-    client.listActivity(record).then(page => { if (active) { setActivities(page.activities); setCursor(page.next); setBusy(false); } })
-      .catch((error: unknown) => { if (active) { setFailure(errorMessage(error)); setBusy(false); } });
+    client.listActivity(record).then(page => { if (active) { setActivities(page.activities); setCursor(page.next); setReadFailure(undefined); setBusy(false); } })
+      .catch((error: unknown) => { if (active) { setReadFailure({ message: errorMessage(error) }); setBusy(false); } });
     return () => { active = false; };
   }, [client, record]);
   const save = async () => { const text = note.trim(); if (!text) return; setBusy(true); setFailure(undefined); pending.current = idempotencyFor(pending.current, { text, revision: record.revision }); try { await client.addNote(record, text, pending.current.key); pending.current = undefined; setNote(''); await load(); } catch (error) { setFailure(errorMessage(error)); setBusy(false); } };
   return <section className="panel people-section"><h2>Shared notes and activity</h2><p>This timeline is shared with everyone in your agency who can access this People record.</p>
-    {record.archivedAt ? <p>Shared activity is unavailable for an archived People record.</p> : <><form onSubmit={event => { event.preventDefault(); save().catch(() => undefined); }}><label>Add a note to the shared record<textarea rows={3} maxLength={2000} required value={note} onChange={event => { setNote(event.currentTarget.value); }} /></label><button type="submit" disabled={busy}>Save to shared record</button></form>{failure && <p role="alert" className="people-error">{failure}</p>}{activities.length === 0 && busy ? <p role="status">Loading shared activity…</p> : activities.length === 0 ? <p>No shared notes or activity yet.</p> : <ol className="people-timeline">{activities.map(item => <li key={item.id}><div><strong>{activityNames[item.type] ?? 'Activity'}</strong><time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString('en-IE')}</time></div><p>{item.summary}</p>{item.createdBy && <small>Recorded by {item.createdBy}</small>}</li>)}</ol>}{cursor && <button type="button" className="people-secondary" disabled={busy} onClick={() => { load(cursor).catch(() => undefined); }}>Load earlier activity</button>}</>}
+    {record.archivedAt ? <p>Shared activity is unavailable for an archived People record.</p> : <><form onSubmit={event => { event.preventDefault(); save().catch(() => undefined); }}><label>Add a note to the shared record<textarea rows={3} maxLength={2000} required value={note} onChange={event => { setNote(event.currentTarget.value); }} /></label><button type="submit" disabled={busy}>Save to shared record</button></form>{failure && <p role="alert" className="people-error">{failure}</p>}{readFailure ? <><p role="alert" className="people-error">{readFailure.message}</p><button type="button" className="people-secondary" disabled={busy} onClick={() => { load(readFailure.after).catch(() => undefined); }}>Try again</button></> : null}{activities.length === 0 && busy ? <p role="status">Loading shared activity…</p> : !readFailure && activities.length === 0 ? <p>No shared notes or activity yet.</p> : activities.length > 0 ? <ol className="people-timeline">{activities.map(item => <li key={item.id}><div><strong>{activityNames[item.type] ?? 'Activity'}</strong><time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString('en-IE')}</time></div><p>{item.summary}</p>{item.createdBy && <small>Recorded by {item.createdBy}</small>}</li>)}</ol> : null}{cursor && !readFailure && <button type="button" className="people-secondary" disabled={busy} onClick={() => { load(cursor).catch(() => undefined); }}>Load earlier activity</button>}</>}
   </section>;
 }
 
@@ -119,12 +121,44 @@ export function MergePanel({ client, survivor, onMerged }: { readonly client: Pe
 const privacyNames: Readonly<Record<string, string>> = { export: 'Export personal data', anonymise: 'Anonymise record', delete: 'Delete record' };
 function download(file: { readonly filename: string; readonly contentType: string; readonly contentBase64: string }) { const bytes = Uint8Array.from(atob(file.contentBase64), character => character.charCodeAt(0)); const url = URL.createObjectURL(new Blob([bytes], { type: file.contentType })); const anchor = document.createElement('a'); anchor.href = url; anchor.download = file.filename; anchor.click(); URL.revokeObjectURL(url); }
 
-export function PrivacyPanel({ client, record, onRedacted }: { readonly client: PeopleClient; readonly record: PartyRecord; readonly onRedacted: () => void }) {
+export interface PrivacyOutcome {
+  readonly operation: string;
+  readonly receipt: PrivacyReceipt;
+}
+
+export function PrivacyOutcomePanel({ client, outcome, onUpdated }: {
+  readonly client: PeopleClient;
+  readonly outcome: PrivacyOutcome;
+  readonly onUpdated: (outcome: PrivacyOutcome) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const refresh = async () => {
+    setBusy(true); setFailure(undefined);
+    try { onUpdated({ ...outcome, receipt: await client.privacyStatus(outcome.receipt.operationId) }); }
+    catch (error) { setFailure(errorMessage(error)); }
+    finally { setBusy(false); }
+  };
+  return <section className="panel people-section people-review" aria-live="polite">
+    <h2>{privacyNames[outcome.operation] ?? 'Privacy operation'}</h2>
+    <p>Privacy operation {outcome.receipt.status.replaceAll('_', ' ')}.</p>
+    {outcome.receipt.restrictions.map((item, index) => <p key={String(index)}>{item.reason}</p>)}
+    {outcome.receipt.result?.exportDocuments?.map(file => <button type="button" className="people-secondary" key={file.id} onClick={() => { client.documentContent(file.id).then(download).catch((error: unknown) => { setFailure(errorMessage(error)); }); }}>Download {file.filename}</button>)}
+    {outcome.receipt.status.startsWith('pending_') ? <GhostIconButton type="button" icon="refresh" label="Check privacy operation status" disabled={busy} onClick={() => { refresh().catch(() => undefined); }} /> : null}
+    {failure ? <p role="alert" className="people-error">{failure}</p> : null}
+  </section>;
+}
+
+export function PrivacyPanel({ client, record, onReceipt }: {
+  readonly client: PeopleClient;
+  readonly record: PartyRecord;
+  readonly onReceipt: (outcome: PrivacyOutcome) => void;
+}) {
   const [operation, setOperation] = useState('export'); const [reason, setReason] = useState('');
   const [review, setReview] = useState<{ readonly proposalId: string; readonly input: { readonly operation: string; readonly subjectKind: PartyRecord['kind']; readonly subjectId: string; readonly reason: string } }>();
-  const [receipt, setReceipt] = useState<PrivacyReceipt>(); const [busy, setBusy] = useState(false); const [confirming, setConfirming] = useState(false); const [failure, setFailure] = useState<string>();
+  const [busy, setBusy] = useState(false); const [confirming, setConfirming] = useState(false); const [failure, setFailure] = useState<string>();
   const proposePending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined); const confirmKey = useRef<string | undefined>(undefined); const generation = useRef(0);
-  const clearReview = () => { generation.current += 1; setReview(undefined); setReceipt(undefined); confirmKey.current = undefined; };
+  const clearReview = () => { generation.current += 1; setReview(undefined); confirmKey.current = undefined; };
   const propose = async () => {
     const input = { operation, subjectKind: record.kind, subjectId: record.id, reason: reason.trim() }; if (!input.reason) return;
     const requestGeneration = ++generation.current; setBusy(true); setFailure(undefined); proposePending.current = idempotencyFor(proposePending.current, input);
@@ -135,17 +169,18 @@ export function PrivacyPanel({ client, record, onRedacted }: { readonly client: 
     } catch (error) { if (requestGeneration === generation.current) setFailure(errorMessage(error)); }
     finally { setBusy(false); }
   };
-  const showReceipt = (value: PrivacyReceipt, reviewedOperation: string) => { setReceipt(value); if (reviewedOperation !== 'export' && (value.status === 'pending_purge' || value.status === 'completed')) onRedacted(); };
   const confirm = async () => {
     if (!review) return; setBusy(true); setConfirming(true); confirmKey.current ??= crypto.randomUUID();
-    try { showReceipt(await client.confirmPrivacy(review.proposalId, confirmKey.current), review.input.operation); }
+    try {
+      const receipt = await client.confirmPrivacy(review.proposalId, confirmKey.current);
+      onReceipt({ operation: review.input.operation, receipt });
+      setReview(undefined); confirmKey.current = undefined;
+    }
     catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(false); setConfirming(false); }
   };
-  const refresh = async () => { if (!receipt || !review) return; setBusy(true); try { showReceipt(await client.privacyStatus(receipt.operationId), review.input.operation); } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };
   return <details className="panel people-section"><summary>Privacy operations</summary><form onSubmit={event => { event.preventDefault(); propose().catch(() => undefined); }}><div className="people-grid"><label>Operation<select disabled={confirming} value={operation} onChange={event => { setOperation(event.currentTarget.value); clearReview(); }}><option value="export">Export personal data</option><option value="anonymise">Anonymise record</option><option value="delete">Delete record</option></select></label><label>Reason for the audit record<input disabled={confirming} required maxLength={500} value={reason} onChange={event => { setReason(event.currentTarget.value); clearReview(); }} /></label></div><button type="submit" className="people-secondary" disabled={busy}>Review privacy operation</button></form>
-    {review && !receipt && <div className="people-review"><h3>{privacyNames[review.input.operation]}</h3><p>{review.input.reason}</p><div className="people-actions"><button type="button" className="people-danger" disabled={busy} onClick={() => { confirm().catch(() => undefined); }}>Confirm {privacyNames[review.input.operation]?.toLowerCase()}</button><button type="button" className="people-secondary" disabled={confirming} onClick={clearReview}>Cancel</button></div></div>}
-    {receipt && <div className="people-review"><p>Privacy operation {receipt.status.replaceAll('_', ' ')}.</p>{receipt.restrictions.map((item, index) => <p key={String(index)}>{item.reason}</p>)}{receipt.result?.exportDocuments?.map(file => <button type="button" className="people-secondary" key={file.id} onClick={() => { client.documentContent(file.id).then(download).catch((error: unknown) => { setFailure(errorMessage(error)); }); }}>Download {file.filename}</button>)}{receipt.status.startsWith('pending_') && <GhostIconButton type="button" icon="refresh" label="Check privacy operation status" disabled={busy} onClick={() => { refresh().catch(() => undefined); }} />}</div>}
+    {review ? <div className="people-review"><h3>{privacyNames[review.input.operation]}</h3><p>{review.input.reason}</p><div className="people-actions"><button type="button" className="people-danger" disabled={busy} onClick={() => { confirm().catch(() => undefined); }}>Confirm {privacyNames[review.input.operation]?.toLowerCase()}</button><button type="button" className="people-secondary" disabled={confirming} onClick={clearReview}>Cancel</button></div></div> : null}
     {failure && <p role="alert" className="people-error">{failure}</p>}
   </details>;
 }

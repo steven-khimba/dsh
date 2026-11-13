@@ -188,6 +188,7 @@ export function Directory({
   refreshToken = 0,
   onOpen,
   onPrefetch,
+  onAccessLost,
 }: {
   readonly client: PropertyClient;
   readonly organisationId: string;
@@ -198,6 +199,7 @@ export function Directory({
   readonly refreshToken?: number;
   readonly onOpen?: (property: CatalogueProperty, href: string) => void;
   readonly onPrefetch?: (property: CatalogueProperty) => void;
+  readonly onAccessLost?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
@@ -266,6 +268,7 @@ export function Directory({
           completedLoad.current = { client, key: loadKey };
           const accessLost = error instanceof OfficeRequestError &&
             ([401, 403].includes(error.status) || error.code === "organisation_changed");
+          if (accessLost) onAccessLost?.();
           setCatalogue((current) => ({
             client,
             scope,
@@ -286,6 +289,7 @@ export function Directory({
     appliedQuery,
     archivedOnly,
     client,
+    onAccessLost,
     refresh,
     refreshToken,
     scope,

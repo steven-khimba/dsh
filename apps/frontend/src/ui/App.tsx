@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { OfficeRequestError } from '../adapters/office-client.js';
 import { useOfficeClient } from '../adapters/use-office-client.js';
 import { accountHost } from '../adapters/account-host.js';
 import { installAppearance } from '../adapters/appearance.js';
@@ -23,6 +24,11 @@ const AgencyBrandPage = lazy(async () => ({ default: (await import('../features/
 const CreatePropertyPage = lazy(async () => ({ default: (await import('../features/marketing/index.js')).CreatePropertyPage }));
 
 type Host = ReturnType<typeof accountHost>;
+
+function profileFailureRequiresSuspension(error: unknown): boolean {
+  return error instanceof OfficeRequestError
+    && ([401, 403].includes(error.status) || error.code === 'organisation_changed');
+}
 
 const sectionTitles: Record<AccountSection, string> = {
   calendar: 'Calendar', today: 'Today', work: 'Your work', properties: 'Properties', people: 'People',
@@ -240,7 +246,14 @@ export function App() {
     }
     setProfile(current => current && JSON.stringify(current) === JSON.stringify(value) ? current : value); setFailure(undefined);
   }, [host]);
-  const reloadProfile = useCallback(async () => { const result = await readProfile(); if (result) applyProfile(result); }, [applyProfile, readProfile]);
+  const handleProfileReadFailure = useCallback((error: unknown) => {
+    setFailure(errorMessage(error));
+    if (profileFailureRequiresSuspension(error)) setProfile(current => current?.authenticated ? null : current);
+  }, []);
+  const reloadProfile = useCallback(async () => {
+    try { const result = await readProfile(); if (result) applyProfile(result); }
+    catch (error) { handleProfileReadFailure(error); throw error; }
+  }, [applyProfile, handleProfileReadFailure, readProfile]);
   const selectOrganisation = useCallback(async (organisationId: string) => {
     if (selectingOrganisation) return;
     setSelectingOrganisation(organisationId); setFailure(undefined);
@@ -260,9 +273,9 @@ export function App() {
   }, [client, reloadProfile, selectingOrganisation]);
   useEffect(() => {
     let active = true;
-    readProfile().then(value => { if (active && value) applyProfile(value); }).catch((error: unknown) => { if (active) setFailure(errorMessage(error)); });
+    readProfile().then(value => { if (active && value) applyProfile(value); }).catch((error: unknown) => { if (active) handleProfileReadFailure(error); });
     return () => { active = false; profileRead.current?.abort(); };
-  }, [readProfile, applyProfile]);
+  }, [readProfile, applyProfile, handleProfileReadFailure]);
   useEffect(() => {
     if (!host.embedded) {
       const refresh = () => { if (!signingOut && document.visibilityState === 'visible') reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); };

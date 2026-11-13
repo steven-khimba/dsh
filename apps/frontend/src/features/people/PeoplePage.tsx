@@ -3,7 +3,7 @@ import type { FeatureProps } from '../../contracts/application.js';
 import { createPeopleClient, peopleRecordName, type GroupData, type OrganisationData, type PartyData, type PartyDetail, type PartyKind, type PartyRecord, type PersonData, type PostalAddress } from '../../adapters/people-client.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
 import { PartyEditor } from './editors.js';
-import { ActivityPanel, MergePanel, PrivacyPanel, RelationshipsPanel } from './panels.js';
+import { ActivityPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, type PrivacyOutcome } from './panels.js';
 import { canManagePeople, errorMessage, idempotencyFor, linkedRecordHash, localDateToday, parsePeopleRoute, peopleRecordHash } from './model.js';
 import './people.css';
 
@@ -22,6 +22,15 @@ const recordScopeKey = (userId: string, organisationId: string, recordId: string
 const detailAccessLost = (error: unknown): boolean => error instanceof OfficeRequestError && ([401, 403].includes(error.status) || error.code === 'organisation_changed');
 const dataSavingEnabled = (): boolean => (navigator as Navigator & { readonly connection?: { readonly saveData?: boolean } }).connection?.saveData === true;
 
+function committedRecordProblem(record: PartyRecord, expected: { readonly id?: string; readonly kind: PartyKind; readonly minimumRevision?: number }): string | undefined {
+  if (!record.id || record.kind !== expected.kind || expected.id !== undefined && record.id !== expected.id
+    || !Number.isInteger(record.revision) || record.revision <= 0
+    || expected.minimumRevision !== undefined && record.revision < expected.minimumRevision) {
+    return 'The CRM returned a different or older People record after saving.';
+  }
+  return undefined;
+}
+
 function preferred(values: readonly { readonly value: string; readonly preferred: boolean }[]): string | undefined {
   return values.find(value => value.preferred)?.value ?? values[0]?.value;
 }
@@ -30,36 +39,45 @@ function addressText(address: PostalAddress): string {
   return [...address.lines, address.localityOrTownland, address.townOrCity, address.countyOrRegion, address.postalCode, address.countryCode].filter(Boolean).join(', ');
 }
 
-function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArchivedOnly, active, refreshToken, onOpen, onCreate }: {
+function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArchivedOnly, active, refreshToken, onOpen, onCreate, onAccessLost }: {
   readonly kind: PartyKind; readonly setKind: (kind: PartyKind) => void; readonly client: ReturnType<typeof createPeopleClient>;
   readonly scopeIdentity: string;
   readonly archivedOnly: boolean; readonly setArchivedOnly: (value: boolean) => void; readonly active: boolean; readonly refreshToken: number;
-  readonly onOpen: (record: PartyRecord) => void; readonly onCreate: () => void;
+  readonly onOpen: (record: PartyRecord) => void; readonly onCreate: () => void; readonly onAccessLost: () => void;
 }) {
   const [query, setQuery] = useState(''); const [appliedQuery, setAppliedQuery] = useState('');
-  const scope = `${scopeIdentity}\u0000${kind}\u0000${kind === 'person' && archivedOnly ? 'archived' : 'current'}\u0000${appliedQuery}`;
+  const scope = `${scopeIdentity}\u0000${kind}\u0000${kind === 'person' && archivedOnly ? 'archived' : 'current'}\u0000${appliedQuery}\u0000${String(refreshToken)}`;
   const [page, setPage] = useState<{ readonly scope: string; readonly records: readonly PartyRecord[]; readonly cursor?: string; readonly loading: boolean; readonly failure?: string }>(() => ({ scope, records: [], loading: true }));
-  const request = useRef<{ readonly id: number; readonly controller: AbortController } | undefined>(undefined); const requestId = useRef(0); const loadedRequest = useRef<string | undefined>(undefined);
-  const requestScope = `${scope}\u0000${String(refreshToken)}`;
+  const request = useRef<{ readonly id: number; readonly controller: AbortController; readonly scope: string; readonly after?: string } | undefined>(undefined); const requestId = useRef(0); const loadedRequest = useRef<string | undefined>(undefined);
+  const requestScope = scope;
   const load = useCallback(async (after?: string) => {
     request.current?.controller.abort();
-    const controller = new AbortController(); const id = requestId.current + 1; requestId.current = id; request.current = { id, controller };
+    const controller = new AbortController(); const id = requestId.current + 1; requestId.current = id; request.current = { id, controller, scope: requestScope, ...(after === undefined ? {} : { after }) };
     setPage(current => ({ scope, records: after && current.scope === scope ? current.records : [], ...(after && current.scope === scope && current.cursor ? { cursor: current.cursor } : {}), loading: true }));
     try {
       const result = await client.list(kind, { ...(appliedQuery ? { query: appliedQuery } : {}), ...(kind === 'person' && archivedOnly ? { archivedOnly: true } : {}), ...(after ? { after } : {}), limit: 24 }, controller.signal);
       if (controller.signal.aborted || requestId.current !== id) return;
+      request.current = undefined;
       setPage(current => ({ scope, records: after && current.scope === scope ? [...current.records, ...result.records] : result.records, ...(result.nextCursor ? { cursor: result.nextCursor } : {}), loading: false }));
       loadedRequest.current = requestScope;
     } catch (error) {
       if (controller.signal.aborted || requestId.current !== id) return;
-      setPage(current => ({ scope, records: current.scope === scope ? current.records : [], ...(current.scope === scope && current.cursor ? { cursor: current.cursor } : {}), loading: false, failure: errorMessage(error) }));
+      request.current = undefined;
+      const accessLost = detailAccessLost(error);
+      setPage(current => ({ scope, records: !accessLost && current.scope === scope ? current.records : [], ...(!accessLost && current.scope === scope && current.cursor ? { cursor: current.cursor } : {}), loading: false, failure: errorMessage(error) }));
+      if (accessLost) onAccessLost();
       loadedRequest.current = requestScope;
     }
-  }, [appliedQuery, archivedOnly, client, kind, requestScope, scope]);
+  }, [appliedQuery, archivedOnly, client, kind, onAccessLost, requestScope, scope]);
   useEffect(() => {
     if (!active) {
       request.current?.controller.abort(); requestId.current += 1;
       return;
+    }
+    const interrupted = request.current;
+    if (interrupted?.scope === requestScope && interrupted.controller.signal.aborted) {
+      load(interrupted.after).catch(() => undefined);
+      return () => { request.current?.controller.abort(); requestId.current += 1; };
     }
     if (loadedRequest.current === requestScope) return;
     load().catch(() => undefined);
@@ -77,7 +95,7 @@ function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArch
     <nav className="people-tabs" aria-label="People record types">{(Object.keys(directory) as PartyKind[]).map(value => <button type="button" aria-current={kind === value ? 'page' : undefined} key={value} onClick={() => { setKind(value); if (value !== 'person') setArchivedOnly(false); }}>{directory[value].tab}</button>)}</nav>
     <form className="people-directory-search" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); }}><label>Search {directory[kind].plural}<input type="search" maxLength={320} autoComplete="off" placeholder={kind === 'party_group' ? 'Group name' : 'Name, email, telephone or address'} value={query} onChange={event => { setQuery(event.currentTarget.value); }} /></label><button type="submit" className="people-secondary">Search</button>{kind === 'person' && <button type="button" className="people-secondary" aria-pressed={archivedOnly} onClick={() => { setArchivedOnly(!archivedOnly); }}>{archivedOnly ? 'Show current people' : 'Show archived people'}</button>}</form>
     <p className="people-status" role="status">{loading && records.length === 0 ? `Loading ${directory[kind].plural}…` : failure && records.length === 0 ? '' : appliedQuery ? `${String(records.length)} ${records.length === 1 ? directory[kind].singular : directory[kind].plural} shown.` : ''}</p>
-    {failure && <p role="alert" className="people-error">{failure}</p>}
+    {failure ? <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Try again</button></> : null}
     {!loading && !failure && records.length === 0 ? <p className="people-empty">{archivedOnly ? 'No archived people found.' : appliedQuery ? `No ${directory[kind].plural} match this search.` : `There are no ${directory[kind].plural} in this agency yet.`}</p> : <ul className="people-directory-list">{records.map(record => <li key={record.id}><button type="button" onPointerEnter={() => { if (!dataSavingEnabled()) client.prefetchDetail(record.id); }} onFocus={() => { if (!dataSavingEnabled()) client.prefetchDetail(record.id); }} onClick={() => { onOpen(record); }}><span><strong>{peopleRecordName(record)}</strong>{metadata(record) && <small>{metadata(record)}</small>}</span><span aria-hidden="true">→</span></button></li>)}</ul>}
     {cursor && <button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Load more</button>}
   </>;
@@ -97,14 +115,15 @@ function Summary({ detail, organisationId }: { readonly detail: PartyDetail; rea
 function ContactRoles({ client, record }: { readonly client: ReturnType<typeof createPeopleClient>; readonly record: PartyRecord }) {
   const [badges, setBadges] = useState<readonly string[]>();
   const [failure, setFailure] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    client.roleBadges(record.id, localDateToday(), controller.signal).then(setBadges).catch((error: unknown) => {
+    client.roleBadges(record.id, localDateToday(), controller.signal).then(value => { setBadges(value); setFailure(undefined); }).catch((error: unknown) => {
       if (!controller.signal.aborted) setFailure(errorMessage(error));
     });
     return () => { controller.abort(); };
-  }, [client, record.id, record.revision]);
-  if (failure) return <p role="alert" className="people-error">{failure}</p>;
+  }, [attempt, client, record.id, record.revision]);
+  if (failure) return <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" onClick={() => { setBadges(undefined); setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button></>;
   if (!badges) return <p role="status" className="people-status">Loading contact roles…</p>;
   return badges.length > 0
     ? <div className="people-badges" aria-label="Current roles">{badges.map(role => <span key={role}>{roleNames[role] ?? role}</span>)}</div>
@@ -112,15 +131,15 @@ function ContactRoles({ client, record }: { readonly client: ReturnType<typeof c
 }
 
 function DeferredSection({ label, children }: { readonly label: string; readonly children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return <details className="panel people-section people-deferred" open={open} onToggle={event => { setOpen(event.currentTarget.open); }}>
+  const [open, setOpen] = useState(false); const [mounted, setMounted] = useState(false);
+  return <details className="panel people-section people-deferred" open={open} onToggle={event => { const next = event.currentTarget.open; setOpen(next); if (next) setMounted(true); }}>
     <summary>{label}</summary>
-    {open ? children : null}
+    {mounted ? children : null}
   </details>;
 }
 
-function RecordView({ props, client, detail, onBack, onEdit, onReload }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly onBack: () => void; readonly onEdit: () => void; readonly onReload: (committed?: PartyRecord) => Promise<void> }) {
-  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [moreOpen, setMoreOpen] = useState(false); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile);
+function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacyReceipt }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly onBack: () => void; readonly onEdit: () => void; readonly onReload: (committed?: PartyRecord) => Promise<void>; readonly onPrivacyReceipt: (outcome: PrivacyOutcome) => void }) {
+  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [moreOpen, setMoreOpen] = useState(false); const [moreMounted, setMoreMounted] = useState(false); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile);
   const archive = async () => {
     if (record.kind !== 'person' || detail.archiveBlockedReason !== null || !window.confirm('Archive this person? The record moves to the archive and its history stays in CRM.')) return;
     setArchiving(true); setFailure(undefined); archiveKey.current ??= crypto.randomUUID();
@@ -133,12 +152,12 @@ function RecordView({ props, client, detail, onBack, onEdit, onReload }: { reado
     {record.kind === 'person' ? <DeferredSection label="Contact roles"><ContactRoles client={client} record={record} /></DeferredSection> : null}
     <DeferredSection label="Relationships"><RelationshipsPanel client={client} record={record} organisationId={organisationId} onNavigate={props.onNavigate} onChanged={onReload} canEditRestricted={props.profile.crmScope === 'full'} /></DeferredSection>
     <DeferredSection label="Shared notes and activity"><ActivityPanel client={client} record={record} /></DeferredSection>
-    {(management || (record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined)) ? <details className="panel people-section people-more-actions" open={moreOpen} onToggle={event => { setMoreOpen(event.currentTarget.open); }}>
+    {(management || (record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined)) ? <details className="panel people-section people-more-actions" open={moreOpen} onToggle={event => { const next = event.currentTarget.open; setMoreOpen(next); if (next) setMoreMounted(true); }}>
       <summary>More actions</summary>
-      {moreOpen ? <>
-        {record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined ? <div className="people-archive"><button type="button" className="people-secondary" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive person</button>{detail.archiveBlockedReason ? <p>{detail.archiveBlockedReason}</p> : null}</div> : null}
-        {management && record.kind === 'person' && !record.archivedAt ? <MergePanel client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /> : null}
-        {management ? <PrivacyPanel client={client} record={record} onRedacted={() => { onReload().catch(() => undefined); }} /> : null}
+      {moreMounted ? <>
+        {record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined ? <div key="archive" className="people-archive"><button type="button" className="people-secondary" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive person</button>{detail.archiveBlockedReason ? <p>{detail.archiveBlockedReason}</p> : null}</div> : null}
+        {management && record.kind === 'person' && !record.archivedAt ? <MergePanel key="merge" client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /> : null}
+        {management ? <PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} /> : null}
       </> : null}
     </details> : null}
   </>;
@@ -146,9 +165,12 @@ function RecordView({ props, client, detail, onBack, onEdit, onReload }: { reado
 
 export function PeoplePage(props: FeatureProps) {
   const client = useMemo(() => createPeopleClient(props.client), [props.client]); const route = parsePeopleRoute(props.hash);
-  const [kind, setKind] = useState<PartyKind>('person'); const [archivedOnly, setArchivedOnly] = useState(false); const [detail, setDetail] = useState<{ readonly scope: string; readonly value: PartyDetail }>(); const [preview, setPreview] = useState<{ readonly scope: string; readonly record: PartyRecord }>(); const [editing, setEditing] = useState<{ readonly scope: string; readonly kind: PartyKind; readonly detail?: PartyDetail }>(); const [failure, setFailure] = useState<{ readonly scope: string; readonly message: string }>(); const [attempt, setAttempt] = useState(0); const [directoryRefresh, setDirectoryRefresh] = useState(0); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined); const directoryScroll = useRef<number | undefined>(undefined);
+  const [kind, setKind] = useState<PartyKind>('person'); const [archivedOnly, setArchivedOnly] = useState(false); const [detail, setDetail] = useState<{ readonly scope: string; readonly value: PartyDetail }>(); const [preview, setPreview] = useState<{ readonly scope: string; readonly record: PartyRecord }>(); const [editing, setEditing] = useState<{ readonly scope: string; readonly kind: PartyKind; readonly detail?: PartyDetail }>(); const [failure, setFailure] = useState<{ readonly scope: string; readonly message: string }>(); const [privacyOutcome, setPrivacyOutcome] = useState<{ readonly scope: string; readonly value: PrivacyOutcome }>(); const [attempt, setAttempt] = useState(0); const [directoryRefresh, setDirectoryRefresh] = useState(0); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined); const directoryScroll = useRef<number | undefined>(undefined); const revisionFloor = useRef<{ readonly scope: string; readonly record: PartyRecord } | undefined>(undefined);
   const organisationId = props.profile.organisationId;
   const userId = props.profile.user.id;
+  const handleDirectoryAccessLost = useCallback(() => {
+    client.cancelPrefetches(); setDetail(undefined); setPreview(undefined);
+  }, [client, setDetail, setPreview]);
   useEffect(() => () => { client.cancelPrefetches(); }, [client]);
   useEffect(() => {
     const currentRoute = parsePeopleRoute(props.hash);
@@ -157,14 +179,19 @@ export function PeoplePage(props: FeatureProps) {
     const scope = recordScopeKey(userId, organisationId, currentRoute.id);
     client.detail(currentRoute.id, controller.signal).then(value => {
       if (!controller.signal.aborted) {
+        const floor = revisionFloor.current?.scope === scope ? revisionFloor.current.record : undefined;
+        const problem = floor ? committedRecordProblem(value.record, { id: floor.id, kind: floor.kind, minimumRevision: floor.revision }) : undefined;
+        if (problem) throw new Error(problem);
+        if (revisionFloor.current?.scope === scope) revisionFloor.current = undefined;
         setDetail({ scope, value }); setKind(value.record.kind);
         setPreview(current => current?.scope === scope ? undefined : current);
         setFailure(current => current?.scope === scope ? undefined : current);
       }
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) {
-        if (detailAccessLost(error)) setDetail(current => current?.scope === scope ? undefined : current);
-        setPreview(current => current?.scope === scope ? undefined : current);
+        const accessLost = detailAccessLost(error);
+        if (accessLost) { setDetail(current => current?.scope === scope ? undefined : current); client.cancelPrefetches(); }
+        setPreview(current => current?.scope === scope || accessLost ? undefined : current);
         setFailure({ scope, message: errorMessage(error) });
       }
     });
@@ -176,7 +203,15 @@ export function PeoplePage(props: FeatureProps) {
   const currentEditing = editing?.scope === pageScope ? editing : undefined;
   const currentDetail = detail && detail.scope === recordScope ? detail.value : undefined;
   const currentPreview = preview && preview.scope === recordScope ? preview.record : undefined;
+  const currentPrivacyOutcome = privacyOutcome && privacyOutcome.scope === recordScope ? privacyOutcome.value : undefined;
   const directoryActive = route.screen === 'directory' && currentEditing === undefined;
+  const handlePrivacyOutcome = useCallback((outcome: PrivacyOutcome) => {
+    if (!recordScope) return;
+    setPrivacyOutcome({ scope: recordScope, value: outcome });
+    if (outcome.operation !== 'export' && (outcome.receipt.status === 'pending_purge' || outcome.receipt.status === 'completed')) {
+      client.cancelPrefetches(); setDirectoryRefresh(value => value + 1); setDetail(current => current?.scope === recordScope ? undefined : current); setPreview(current => current?.scope === recordScope ? undefined : current); setFailure(current => current?.scope === recordScope ? undefined : current); setAttempt(value => value + 1);
+    }
+  }, [client, recordScope, setAttempt, setDetail, setDirectoryRefresh, setFailure, setPreview, setPrivacyOutcome]);
   useLayoutEffect(() => {
     if (!directoryActive || directoryScroll.current === undefined) return;
     const top = directoryScroll.current;
@@ -190,10 +225,27 @@ export function PeoplePage(props: FeatureProps) {
     if (editor.kind === 'party_group' && (data as GroupData).memberPartyIds.length === 0) throw new Error('Add at least one group member.');
     const record = editor.detail?.record; const input = { ...(record ? { id: record.id, expectedRevision: record.revision } : {}), data };
     pending.current = idempotencyFor(pending.current, input);
-    const saved = await client.save(editor.kind, input, pending.current.key); pending.current = undefined; setEditing(undefined); setDirectoryRefresh(value => value + 1);
-    if (record) setDetail(current => current?.scope === editor.scope ? undefined : current);
+    const saved = await client.save(editor.kind, input, pending.current.key);
+    const problem = committedRecordProblem(saved, { ...(record ? { id: record.id, minimumRevision: record.revision } : {}), kind: editor.kind });
+    if (problem) throw new Error(problem);
+    const scope = recordScopeKey(userId, organisationId, saved.id);
+    revisionFloor.current = { scope, record: saved };
+    pending.current = undefined; setEditing(undefined); setDirectoryRefresh(value => value + 1);
+    if (record) { setDetail(current => current?.scope === editor.scope ? undefined : current); setPreview(current => current?.scope === editor.scope ? undefined : current); setFailure(current => current?.scope === editor.scope ? undefined : current); }
     props.onNavigate(peopleRecordHash(organisationId, saved.id));
-    if (record) { setDetail({ scope: recordScopeKey(userId, organisationId, saved.id), value: await client.detail(saved.id) }); }
+    if (record) {
+      try {
+        const value = await client.detail(saved.id);
+        const refreshProblem = committedRecordProblem(value.record, { id: saved.id, kind: saved.kind, minimumRevision: saved.revision });
+        if (refreshProblem) throw new Error(refreshProblem);
+        revisionFloor.current = undefined;
+        setDetail({ scope, value }); setFailure(current => current?.scope === scope ? undefined : current);
+      } catch (error) {
+        if (detailAccessLost(error)) client.cancelPrefetches();
+        setDetail(current => current?.scope === scope ? undefined : current); setPreview(current => current?.scope === scope ? undefined : current);
+        setFailure({ scope, message: errorMessage(error) });
+      }
+    }
   };
   const recordFailure = failure && failure.scope === recordScope ? failure.message : undefined;
   const editorContent = currentEditing ? <><header className="people-heading"><div><p className="eyebrow">Estate CRM</p><h1>{currentEditing.detail ? `Edit ${peopleRecordName(currentEditing.detail.record)}` : `Add ${directory[currentEditing.kind].singular}`}</h1></div></header><PartyEditor client={client} kind={currentEditing.kind} {...(currentEditing.detail === undefined ? {} : { record: currentEditing.detail.record })} linkedParties={currentEditing.detail?.linkedParties ?? []} onSave={data => save(currentEditing, data)} onCancel={() => { setEditing(undefined); }} /></> : null;
@@ -220,18 +272,24 @@ export function PeoplePage(props: FeatureProps) {
           setFailure({ scope: pageScope, message });
           throw new Error(message);
         }
+        if (committed) revisionFloor.current = { scope: pageScope, record: committed };
         setDetail(current => current?.scope === pageScope
           ? committed ? { scope: pageScope, value: { ...current.value, record: committed } } : undefined
           : current);
         try {
-          const value = await client.detail(currentDetail.record.id); setDetail({ scope: pageScope, value }); setFailure(current => current?.scope === pageScope ? undefined : current);
+          const value = await client.detail(currentDetail.record.id);
+          const refreshProblem = committedRecordProblem(value.record, { id: currentDetail.record.id, kind: currentDetail.record.kind, minimumRevision: committed?.revision ?? currentDetail.record.revision });
+          if (refreshProblem) throw new Error(refreshProblem);
+          if (revisionFloor.current?.scope === pageScope) revisionFloor.current = undefined;
+          setDetail({ scope: pageScope, value }); setFailure(current => current?.scope === pageScope ? undefined : current);
         } catch (error) {
-          if (committed || detailAccessLost(error)) setDetail(current => current?.scope === pageScope ? undefined : current);
+          if (committed || detailAccessLost(error)) { setDetail(current => current?.scope === pageScope ? undefined : current); setPreview(current => current?.scope === pageScope ? undefined : current); }
+          if (detailAccessLost(error)) client.cancelPrefetches();
           setFailure({ scope: pageScope, message: errorMessage(error) });
           throw error;
         }
       };
-      recordContent = <RecordView props={props} client={client} detail={currentDetail} onBack={() => { setDetail(current => current?.scope === pageScope ? undefined : current); props.onNavigate('#people'); }} onEdit={() => { setEditing({ scope: pageScope, kind: currentDetail.record.kind, detail: currentDetail }); }} onReload={reload} />;
+      recordContent = <RecordView props={props} client={client} detail={currentDetail} onBack={() => { setDetail(current => current?.scope === pageScope ? undefined : current); props.onNavigate('#people'); }} onEdit={() => { setEditing({ scope: pageScope, kind: currentDetail.record.kind, detail: currentDetail }); }} onReload={reload} onPrivacyReceipt={handlePrivacyOutcome} />;
     }
   }
   return <>
@@ -244,9 +302,10 @@ export function PeoplePage(props: FeatureProps) {
         setPreview({ scope, record });
         client.prefetchDetail(record.id);
         props.onNavigate(peopleRecordHash(organisationId, record.id));
-      }} onCreate={() => { directoryScroll.current = window.scrollY; setEditing({ scope: directoryScope, kind }); }} />
+      }} onCreate={() => { directoryScroll.current = window.scrollY; setEditing({ scope: directoryScope, kind }); }} onAccessLost={handleDirectoryAccessLost} />
     </div>
     {editorContent}
     {recordContent}
+    {currentPrivacyOutcome ? <PrivacyOutcomePanel client={client} outcome={currentPrivacyOutcome} onUpdated={handlePrivacyOutcome} /> : null}
   </>;
 }

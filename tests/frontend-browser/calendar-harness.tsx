@@ -28,22 +28,41 @@ const nextEvent = (id: string, fields: CalendarEventFields, revision: number): C
 });
 const root = document.querySelector('#root');
 if (!(root instanceof HTMLElement)) throw new Error('Calendar proof root is missing.');
+const search = new URLSearchParams(location.search);
+const revokeMutation = (operation: 'create' | 'update' | 'delete') => {
+  if (search.get('revoke-mutation') !== operation || document.documentElement.dataset.calendarMutationRevoked === '1') return;
+  document.documentElement.dataset.calendarMutationRevoked = '1';
+  throw new OfficeRequestError('Calendar access was revoked.', 403);
+};
 const officeClient: OfficeClient = {
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     init.signal?.throwIfAborted();
     const url = new URL(path, location.origin);
     const method = init.method ?? 'GET';
-    if (url.pathname === '/api/calendar-mock/sources' && method === 'GET') return { sources } as T;
+    if (url.pathname === '/api/calendar-mock/sources' && method === 'GET') {
+      document.documentElement.dataset.calendarSourceReads = String(Number(document.documentElement.dataset.calendarSourceReads ?? '0') + 1);
+      if (search.has('source-bootstrap-fails-once') && document.documentElement.dataset.calendarSourceReads === '1')
+        throw new OfficeRequestError('Calendar sources are temporarily unavailable.', 503);
+      return { sources } as T;
+    }
     if (url.pathname === '/api/calendar-mock/events' && method === 'GET') {
       document.documentElement.dataset.calendarReads = String(Number(document.documentElement.dataset.calendarReads ?? '0') + 1);
-      if (new URLSearchParams(location.search).has('revoke-access') && Number(document.documentElement.dataset.calendarReads) > 1)
+      if (search.has('revoke-access') && Number(document.documentElement.dataset.calendarReads) > 1)
         throw new OfficeRequestError('Calendar access was revoked.', 403);
+      if (search.has('event-refresh-fails-once') && Number(document.documentElement.dataset.calendarReads) > 1
+        && document.documentElement.dataset.calendarEventRefreshFailed !== '1') {
+        document.documentElement.dataset.calendarEventRefreshFailed = '1';
+        throw new OfficeRequestError('Calendar events are temporarily unavailable.', 500);
+      }
+      if (search.has('slow-stale-read') && Number(document.documentElement.dataset.calendarReads) > 1)
+        await new Promise(resolve => { window.setTimeout(resolve, 250); });
       const selected = new Set(url.searchParams.getAll('calendar'));
       const start = url.searchParams.get('start') ?? '';
       const end = url.searchParams.get('end') ?? '';
       return { events: events.filter(event => (selected.size === 0 || selected.has(event.calendarId)) && event.start < end && event.end > start) } as T;
     }
     if (url.pathname === '/api/calendar-mock/events' && method === 'POST') {
+      revokeMutation('create');
       const fields = JSON.parse(String(init.body)) as CalendarEventFields;
       if (sources.find(source => source.id === fields.calendarId)?.readOnly !== false) throw new Error('This calendar is read-only.');
       const event = nextEvent(`event-${String(++eventSequence)}`, fields, 1);
@@ -59,8 +78,9 @@ const officeClient: OfficeClient = {
     if (method === 'GET') return { event: current } as T;
     if (sources.find(source => source.id === current.calendarId)?.readOnly !== false) throw new Error('This calendar is read-only.');
     const body = JSON.parse(String(init.body)) as CalendarEventFields & { readonly expectedRevision: number };
-    if (new URLSearchParams(location.search).has('conflict') || current.revision !== body.expectedRevision) throw new Error('This event changed elsewhere. Refresh and try again.');
+    if (search.has('conflict') || current.revision !== body.expectedRevision) throw new Error('This event changed elsewhere. Refresh and try again.');
     if (method === 'PATCH') {
+      revokeMutation('update');
       const { expectedRevision: _expectedRevision, ...fields } = body;
       if (sources.find(source => source.id === fields.calendarId)?.readOnly !== false) throw new Error('This calendar is read-only.');
       const event = { ...nextEvent(id, fields, current.revision + 1), createdAt: current.createdAt };
@@ -68,6 +88,7 @@ const officeClient: OfficeClient = {
       return { event } as T;
     }
     if (method === 'DELETE') {
+      revokeMutation('delete');
       events = events.filter(event => event.id !== id);
       return {} as T;
     }

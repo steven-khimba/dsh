@@ -123,7 +123,10 @@ failed CRM reads cannot turn them into an editable fallback. Selected instructio
 details retain their property, identity and revision validation before dependent
 work controls become available. People contact roles, relationships and shared
 notes/activity are loaded when their section is opened; advanced record actions
-remain available through More actions.
+remain available through More actions. Once opened, these sections retain their
+workflow state when collapsed so an in-flight mutation cannot lose its result or
+idempotency key. Privacy receipts remain record-scoped outside the detail view
+so clearing redacted personal data does not discard the operation outcome.
 
 Independent screen data must settle independently. Inbox startup does not await
 Drafts, Settings connections do not await workspace or team responses, and closed
@@ -159,6 +162,10 @@ removes email account configuration, recipient rules and mail-task screens. The
 rewrite owns one small email controller and typed adapter for the existing
 mailbox and draft endpoints, retaining their request headers, revisions,
 attachments, preview/confirmation and uncertain-result handling.
+Native Email dialogs release the browser's modal layer while their retained tab
+is hidden and restore the existing form when the tab becomes active again.
+Native property-chat and private-file dialogs likewise follow their owning
+panel or sidebar tab visibility without discarding pending workflow state.
 
 Backend support is not UI scope. In particular, the rewrite must not expose the
 hidden account, rules or task actions or substitute the gateway provider API for
