@@ -31,6 +31,16 @@
 }
 .today-dashboard .today-section__action:not(:disabled):hover { background: var(--soft, color-mix(in srgb, var(--ink) 5%, var(--surface))); }
 .today-dashboard .today-section .work-list { margin: 0; padding: 0; list-style: none; }
+.today-dashboard .today-loading > div { display: grid; gap: 10px; padding: 5px 0; }
+.today-dashboard .today-loading > div > span {
+  display: block;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--soft, color-mix(in srgb, var(--ink) 6%, var(--surface)));
+}
+.today-dashboard .today-loading > div > span:nth-child(2) { width: 76%; }
+.today-dashboard .today-loading > div > span:nth-child(3) { width: 52%; }
 .today-dashboard .today-section .work-list > li { display: block; min-width: 0; padding: 0; border-top: 1px solid var(--line); }
 .today-dashboard .today-section .work-list > li > a,
 .today-dashboard .today-section .work-list > li > .row-button {

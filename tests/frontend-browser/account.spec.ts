@@ -189,6 +189,53 @@ test('a verified embedded profile renders content before its background refresh 
   await expect(office.getByText('Updated agency')).toBeVisible();
 });
 
+test('Today keeps a same-account snapshot visible while its return refresh is pending', async ({ page }) => {
+  let holdAttention = false;
+  let releaseAttention: (() => void) | undefined;
+  const attentionReleased = new Promise<void>(resolve => { releaseAttention = resolve; });
+  let markRefreshStarted: (() => void) | undefined;
+  const refreshStarted = new Promise<void>(resolve => { markRefreshStarted = resolve; });
+  await page.route('**/api/me', route => route.fulfill({ json: profile() }));
+  await page.route('**/api/workspace', route => route.fulfill({
+    headers: { 'x-office-organisation': 'proof-org' },
+    json: { runtime: 'stopped', run: null, conversations: [], artifacts: [] },
+  }));
+  await page.route('**/api/today?*', async route => {
+    const section = new URL(route.request().url()).searchParams.get('section');
+    if (section === 'attention' && holdAttention) {
+      markRefreshStarted?.();
+      await attentionReleased;
+    }
+    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: {
+      section,
+      updatedAt: '2026-11-13T09:00:00.000Z',
+      items: section === 'attention'
+        ? [{ propertyId: 'property-proof', address: holdAttention ? 'Refreshed property' : 'Cached property', action: 'Review details', stage: 'details' }]
+        : [],
+    } });
+  });
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
+    document.body.replaceChildren(frame);
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  await expect(office.getByText('Cached property')).toBeVisible();
+  await office.locator('html').evaluate(() => { location.hash = '#settings'; });
+  await expect(office.getByRole('heading', { name: 'Account and workspace settings' })).toBeVisible();
+
+  holdAttention = true;
+  await office.locator('html').evaluate(() => { location.hash = '#today'; });
+  await refreshStarted;
+  await expect(office.getByText('Cached property')).toBeVisible();
+  await expect(office.locator('.today-section--attention')).toHaveAttribute('aria-busy', 'true');
+
+  releaseAttention?.();
+  await expect(office.getByText('Refreshed property')).toBeVisible();
+  await expect(office.getByText('Cached property')).toHaveCount(0);
+});
+
 test('an authorised People deep link selects its organisation before launching the exact record', async ({ page }) => {
   let activeOrganisation = 'org-a';
   let launchInput: unknown;

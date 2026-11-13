@@ -55,13 +55,14 @@ export function PropertiesPage(props: PropertiesPageProps) {
     );
   return route ? (
     <PropertyDetail
-      key={propertyResourceKey(route)}
+      key={JSON.stringify([props.profile.user.id, propertyResourceKey(route)])}
       props={props}
       route={route}
       client={client}
     />
   ) : (
     <Directory
+      key={JSON.stringify([props.profile.user.id, organisationId, "directory"])}
       client={client}
       organisationId={organisationId}
       onNavigate={props.onNavigate}

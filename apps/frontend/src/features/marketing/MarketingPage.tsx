@@ -156,7 +156,7 @@ function CampaignDownloads({ campaign }: { readonly campaign: EstateCampaign }) 
 }
 
 export function MarketingPage(props: FeatureProps) {
-  const propertyId = marketingPropertyId(props.hash), requestedTab = marketingPropertyTab(props.hash), client = useMemo(() => createMarketingClient(props.client), [props.client]), [detail, setDetail] = useState<PropertyMarketingDetail>(), [activeBrandId, setActiveBrandId] = useState<string | null>(), [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>(), [tabState, setTabState] = useState<{ readonly hash: string; readonly tab: MarketingTab }>(() => ({ hash: props.hash, tab: requestedTab })), generation = useRef(0), loadAbort = useRef<AbortController | undefined>(undefined);
+  const propertyId = marketingPropertyId(props.hash), requestedTab = marketingPropertyTab(props.hash), organisationId = props.profile.organisationId ?? '', detailScope = JSON.stringify([props.profile.user.id, organisationId, propertyId ?? '']), client = useMemo(() => createMarketingClient(props.client), [props.client]), [detail, setDetail] = useState<PropertyMarketingDetail>(), [loadedScope, setLoadedScope] = useState<string>(), [activeBrandId, setActiveBrandId] = useState<string | null>(), [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>(), [failureScope, setFailureScope] = useState<string>(), [tabState, setTabState] = useState<{ readonly hash: string; readonly tab: MarketingTab }>(() => ({ hash: props.hash, tab: requestedTab })), generation = useRef(0), loadAbort = useRef<AbortController | undefined>(undefined);
   if (tabState.hash !== props.hash) setTabState({ hash: props.hash, tab: requestedTab });
   const tab = tabState.hash === props.hash ? tabState.tab : requestedTab;
   const invalidateLoad = () => { generation.current += 1; loadAbort.current?.abort(); loadAbort.current = undefined; };
@@ -167,32 +167,36 @@ export function MarketingPage(props: FeatureProps) {
     loadAbort.current = controller;
     try {
       const [value, status] = await Promise.all([client.property(propertyId, undefined, controller.signal), client.status(controller.signal)]);
-      if (current === generation.current) { setDetail(value); setActiveBrandId(status.activeBrandId); setFailure(undefined); }
+      if (current === generation.current) { setDetail(value); setLoadedScope(detailScope); setActiveBrandId(status.activeBrandId); setFailure(undefined); setFailureScope(undefined); }
     } catch (error) {
-      if (current === generation.current && !controller.signal.aborted) setFailure(message(error));
+      if (current === generation.current && !controller.signal.aborted) { setFailure(message(error)); setFailureScope(detailScope); }
     } finally {
       if (loadAbort.current === controller) loadAbort.current = undefined;
     }
-  }, [client, propertyId]);
+  }, [client, detailScope, propertyId]);
   useEffect(() => { queueMicrotask(() => { load().catch(() => undefined); }); return () => { generation.current += 1; loadAbort.current?.abort(); loadAbort.current = undefined; }; }, [load]);
   useEffect(() => { const activeJobs = detail?.jobs.filter(item => isActiveJob(item.status)) ?? []; if (!activeJobs.length) return; const timer = setTimeout(() => { load().catch(() => undefined); }, 2_000); return () => { clearTimeout(timer); }; }, [detail?.jobs, load]);
   const onCampaign = (campaign: EstateCampaign) => { invalidateLoad(); setDetail(current => current?.property.id === campaign.propertyId ? { ...current, campaigns: [campaign, ...current.campaigns.filter(item => item.id !== campaign.id)] } : current); };
   const onJob = (job: EstateJob) => { invalidateLoad(); if (job.status === 'succeeded') queueMicrotask(() => { load().catch(() => undefined); }); else setDetail(current => current ? { ...current, jobs: [job, ...current.jobs.filter(item => item.id !== job.id)] } : current); };
-  if (!propertyId) return <section className="mk-page"><h1>Property marketing</h1><Status error>Open marketing from a property record.</Status></section>;
-  if (failure && !detail) return <section className="mk-page"><h1>Property marketing</h1><Status error>{failure}</Status><button className="mk-button" type="button" onClick={() => { load().catch(() => undefined); }}>Try again</button></section>;
-  if (!detail || detail.property.id !== propertyId) return <section className="mk-page"><h1>Opening property marketing</h1><p role="status">Loading sources, facts and campaign history…</p></section>;
-  const confirm = async (facts: Readonly<Record<string, unknown>>) => { setBusy(true); setFailure(undefined); try { await client.confirmFacts(detail.property.id, detail.property.revision, facts, createMarketingOperationId()); await load(); } catch (error) { setFailure(message(error)); } finally { setBusy(false); } };
+  const currentDetail = loadedScope === detailScope && detail?.property.id === propertyId ? detail : undefined;
+  const currentFailure = failureScope === detailScope ? failure : undefined;
+  const loadingHeader = <header className="mk-page-heading"><div><p className="mk-eyebrow">Property marketing</p><h1>Property marketing</h1><p>Source-backed details, agency-branded previews and approved exports.</p></div></header>;
+  if (!propertyId) return <section className="mk-page">{loadingHeader}<Status error>Open marketing from a property record.</Status></section>;
+  if (currentFailure && !currentDetail) return <section className="mk-page">{loadingHeader}<Status error>{currentFailure}</Status><button className="mk-button" type="button" onClick={() => { load().catch(() => undefined); }}>Try again</button></section>;
+  if (!currentDetail) return <section className="mk-page" aria-busy="true">{loadingHeader}<nav className="mk-tabs" aria-label="Marketing workflow"><button type="button" disabled aria-current={requestedTab === 'sources' ? 'page' : undefined}>1. Sources</button><button type="button" disabled aria-current={requestedTab === 'facts' ? 'page' : undefined}>2. Fact review</button><button type="button" disabled aria-current={requestedTab === 'campaign' ? 'page' : undefined}>3. Campaign</button></nav><section className="mk-panel"><h2>{requestedTab === 'sources' ? 'Property sources' : requestedTab === 'facts' ? 'Fact review' : 'Campaign'}</h2><p role="status">Loading sources, facts and campaign history…</p></section></section>;
+  const detailValue = currentDetail;
+  const confirm = async (facts: Readonly<Record<string, unknown>>) => { setBusy(true); setFailure(undefined); try { await client.confirmFacts(detailValue.property.id, detailValue.property.revision, facts, createMarketingOperationId()); await load(); } catch (error) { setFailure(message(error)); } finally { setBusy(false); } };
   const loadOlder = async () => {
-    const cursor = detail.campaignPage.nextCursor;
+    const cursor = detailValue.campaignPage.nextCursor;
     if (cursor === null) return;
     setBusy(true); setFailure(undefined);
     try {
-      const page = await client.property(detail.property.id, cursor);
+      const page = await client.property(detailValue.property.id, cursor);
       setDetail(current => current?.property.id === page.property.id ? { ...current, campaigns: [...current.campaigns, ...page.campaigns.filter(campaign => !current.campaigns.some(existing => existing.id === campaign.id))], campaignPage: page.campaignPage } : current);
     } catch (error) { setFailure(message(error)); } finally { setBusy(false); }
   };
-  const scope = voiceStorageScope(props.profile.organisationId ?? '', props.profile.user.id, detail.property.id);
+  const scope = voiceStorageScope(props.profile.organisationId ?? '', props.profile.user.id, detailValue.property.id);
   const draftContext: MarketingDraftContext = { office: props.client, identity: { organisationId: props.profile.organisationId ?? '', userId: props.profile.user.id } };
   const selectTab = (next: MarketingTab) => { setTabState({ hash: props.hash, tab: next }); };
-  return <section className="mk-page"><header className="mk-page-heading"><div><p className="mk-eyebrow">Property marketing</p><h1>{detail.property.address}</h1><p>Source-backed details, agency-branded previews and approved exports.</p></div><span className={`mk-badge mk-badge--${detail.property.factsStatus === 'confirmed' ? 'good' : 'neutral'}`}>Revision {detail.property.revision}</span></header><Status error>{failure}</Status><nav className="mk-tabs" aria-label="Marketing workflow"><button type="button" aria-current={tab === 'sources' ? 'page' : undefined} onClick={() => { selectTab('sources'); }}>1. Sources</button><button type="button" aria-current={tab === 'facts' ? 'page' : undefined} onClick={() => { selectTab('facts'); }}>2. Fact review</button><button type="button" aria-current={tab === 'campaign' ? 'page' : undefined} onClick={() => { selectTab('campaign'); }}>3. Campaign</button></nav>{tab === 'sources' ? <Sources detail={detail} client={client} voiceEnabled={props.profile.agencyExperience === true && props.profile.estateAgents?.voiceEnabled === true} voiceScope={scope} draftContext={draftContext} busy={busy} onBusy={setBusy} onReload={load} onJob={onJob}/> : tab === 'facts' ? <FactEditor key={`${detail.property.id}:${String(detail.property.revision)}`} detail={detail} busy={busy} onConfirm={confirm}/> : <CampaignEditor key={detail.property.id} detail={detail} client={client} brandActive={Boolean(activeBrandId)} busy={busy} onBusy={setBusy} onReload={load} onLoadOlder={loadOlder} onCampaign={onCampaign} onJob={onJob} onNavigate={props.onNavigate}/>}</section>;
+  return <section className="mk-page"><header className="mk-page-heading"><div><p className="mk-eyebrow">Property marketing</p><h1>{detailValue.property.address}</h1><p>Source-backed details, agency-branded previews and approved exports.</p></div><span className={`mk-badge mk-badge--${detailValue.property.factsStatus === 'confirmed' ? 'good' : 'neutral'}`}>Revision {detailValue.property.revision}</span></header><Status error>{failure}</Status><nav className="mk-tabs" aria-label="Marketing workflow"><button type="button" aria-current={tab === 'sources' ? 'page' : undefined} onClick={() => { selectTab('sources'); }}>1. Sources</button><button type="button" aria-current={tab === 'facts' ? 'page' : undefined} onClick={() => { selectTab('facts'); }}>2. Fact review</button><button type="button" aria-current={tab === 'campaign' ? 'page' : undefined} onClick={() => { selectTab('campaign'); }}>3. Campaign</button></nav>{tab === 'sources' ? <Sources detail={detailValue} client={client} voiceEnabled={props.profile.agencyExperience === true && props.profile.estateAgents?.voiceEnabled === true} voiceScope={scope} draftContext={draftContext} busy={busy} onBusy={setBusy} onReload={load} onJob={onJob}/> : tab === 'facts' ? <FactEditor key={`${detailValue.property.id}:${String(detailValue.property.revision)}`} detail={detailValue} busy={busy} onConfirm={confirm}/> : <CampaignEditor key={detailValue.property.id} detail={detailValue} client={client} brandActive={Boolean(activeBrandId)} busy={busy} onBusy={setBusy} onReload={load} onLoadOlder={loadOlder} onCampaign={onCampaign} onJob={onJob} onNavigate={props.onNavigate}/>}</section>;
 }

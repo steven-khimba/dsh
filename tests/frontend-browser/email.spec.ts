@@ -1,5 +1,18 @@
 import { expect, test, type Page } from '@playwright/test';
 
+test('Email keeps its page structure visible while the runtime starts', async ({ page }) => {
+  await page.goto('/email-proof?slow=1');
+
+  await expect(page.getByRole('heading', { name: 'Email' })).toBeVisible();
+  await expect(page.getByText('Loading your email…')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Inbox' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Drafts' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Compose' })).toBeDisabled();
+
+  await expect(page.getByRole('heading', { name: 'No mailbox connected' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Compose' })).toBeEnabled();
+});
+
 async function openEditedDraft(page: Page): Promise<void> {
   await page.goto('/email-proof');
   await page.getByRole('button', { name: 'Open local drafts' }).click();

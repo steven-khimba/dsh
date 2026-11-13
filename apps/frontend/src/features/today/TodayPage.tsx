@@ -3,7 +3,7 @@ import type { FeatureProps } from '../../contracts/application.js';
 import type { TodayAttentionItem, TodayResponse, TodaySectionId, TodayWorkItem } from '../../contracts/account.js';
 import { isTodayResponse } from '../../contracts/account.js';
 import { propertyDraftInstruction } from '../../contracts/property-drafts.js';
-import { OfficeRequestError } from '../../adapters/office-client.js';
+import { OfficeRequestError, type OfficeClient } from '../../adapters/office-client.js';
 import { errorMessage } from '../../shared/Status.js';
 import './today.css';
 
@@ -12,6 +12,39 @@ const labels = {
   work: ['Private to you', 'Recent chats and drafts', 'Your recent chats and private drafts will appear here.'],
   schedule: ['Scheduled work', 'Private to you', 'No tasks due in the next seven days.'],
 } as const;
+
+const TODAY_CACHE_TTL_MS = 60_000;
+interface TodayCacheEntry {
+  readonly scope: string;
+  readonly response: TodayResponse;
+  readonly savedAt: number;
+}
+
+// The organisation-scoped client owns this cache. The WeakMap keeps private
+// summaries out of browser storage and makes them unreachable when sign-out or
+// an organisation change replaces and disposes that client.
+const todayCache = new WeakMap<OfficeClient, Map<TodaySectionId, TodayCacheEntry>>();
+
+function cacheScope(props: FeatureProps): string {
+  return JSON.stringify([props.profile.user.id, props.profile.organisationId]);
+}
+
+function cachedToday(client: OfficeClient, scope: string, id: TodaySectionId): TodayResponse | undefined {
+  const entries = todayCache.get(client);
+  const entry = entries?.get(id);
+  if (!entry) return undefined;
+  if (entry.scope !== scope || Date.now() - entry.savedAt > TODAY_CACHE_TTL_MS) {
+    entries?.delete(id);
+    return undefined;
+  }
+  return entry.response;
+}
+
+function rememberToday(client: OfficeClient, scope: string, response: TodayResponse): void {
+  const entries = todayCache.get(client) ?? new Map<TodaySectionId, TodayCacheEntry>();
+  entries.set(response.section, { scope, response, savedAt: Date.now() });
+  todayCache.set(client, entries);
+}
 
 export function displayTime(value: string | number | undefined, timeZone?: string): string {
   if (value === undefined) return '';
@@ -68,10 +101,19 @@ export function continuedWork(response: TodayResponse, organisationId: string): 
 }
 
 function Section({ id, ...props }: FeatureProps & { readonly id: TodaySectionId }) {
-  const [snapshot, setSnapshot] = useState<TodayResponse>();
-  const [failure, setFailure] = useState<string>();
+  const scope = cacheScope(props);
+  const [snapshotState, setSnapshotState] = useState<{ readonly scope: string; readonly response: TodayResponse } | undefined>(() => {
+    const response = cachedToday(props.client, scope, id);
+    return response ? { scope, response } : undefined;
+  });
+  // Profile changes can arrive before React replaces the organisation-scoped
+  // client. Never render a prior identity's snapshot during that transition.
+  const snapshot = snapshotState?.scope === scope ? snapshotState.response : undefined;
+  const [failureState, setFailureState] = useState<{ readonly scope: string; readonly message: string }>();
+  const failure = failureState?.scope === scope ? failureState.message : undefined;
   const [refresh, setRefresh] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [loadingState, setLoadingState] = useState({ scope, value: true });
+  const loading = loadingState.scope === scope ? loadingState.value : true;
   const [launching, setLaunching] = useState(false);
   const [launchFailure, setLaunchFailure] = useState<string>();
   const section = useRef<HTMLElement>(null);
@@ -80,14 +122,17 @@ function Section({ id, ...props }: FeatureProps & { readonly id: TodaySectionId 
     const abort = new AbortController();
     client.request<unknown>(`/api/today?section=${id}`, { signal: abort.signal }).then(value => {
       if (!isTodayResponse(value, id)) throw new Error('The Today response could not be read.');
-      if (!abort.signal.aborted) { setSnapshot(value); setFailure(undefined); }
+      if (!abort.signal.aborted) { rememberToday(client, scope, value); setSnapshotState({ scope, response: value }); setFailureState(undefined); }
     }).catch((error: unknown) => {
       if (abort.signal.aborted) return;
-      if (error instanceof OfficeRequestError && ([401, 403, 404].includes(error.status) || error.code === 'organisation_changed')) setSnapshot(undefined);
-      setFailure(errorMessage(error));
-    }).finally(() => { if (!abort.signal.aborted) setLoading(false); });
+      if (error instanceof OfficeRequestError && ([401, 403, 404].includes(error.status) || error.code === 'organisation_changed')) {
+        todayCache.delete(client);
+        setSnapshotState(undefined);
+      }
+      setFailureState({ scope, message: errorMessage(error) });
+    }).finally(() => { if (!abort.signal.aborted) setLoadingState({ scope, value: false }); });
     return () => { abort.abort(); };
-  }, [client, id, refresh]);
+  }, [client, id, refresh, scope]);
   useEffect(() => {
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible' && !section.current?.contains(document.activeElement) && !launching) setRefresh(value => value + 1);
@@ -106,8 +151,8 @@ function Section({ id, ...props }: FeatureProps & { readonly id: TodaySectionId 
           : <a className="today-section__action" href="#scheduled" onClick={event => { event.preventDefault(); onNavigate('#scheduled'); }}>View tasks</a>}
     </header>
     {launchFailure ? <p role="alert" className="error-panel">{launchFailure}</p> : null}
-    {failure ? <p role="status" className="error-panel">{failure}{snapshot ? ` Showing the last update. ${displayTime(snapshot.updatedAt)}` : ''} <button type="button" className="text-button" disabled={loading} onClick={() => { setLoading(true); setRefresh(value => value + 1); }}>Try again</button></p> : null}
-    {!snapshot && loading ? <p role="status">Loading…</p> : null}
+    {failure ? <p role="status" className="error-panel">{failure}{snapshot ? ` Showing the last update. ${displayTime(snapshot.updatedAt)}` : ''} <button type="button" className="text-button" disabled={loading} onClick={() => { setLoadingState({ scope, value: true }); setRefresh(value => value + 1); }}>Try again</button></p> : null}
+    {!snapshot && loading ? <div className="today-loading" role="status"><span className="visually-hidden">Loading {labels[id][0].toLowerCase()}…</span><div aria-hidden="true"><span /><span /><span /></div></div> : null}
     {snapshot && (id === 'work' ? work.length === 0 : snapshot.items.length === 0) ? <p className="muted">{labels[id][2]}</p> : null}
     <ul className="work-list">{id === 'work' ? work.map(item => <li key={item.id}>
       {item.href ? <a href={item.href} onClick={event => { event.preventDefault(); if (item.href) onNavigate(item.href); }}><strong>{item.title}</strong><span>Private draft · {displayTime(item.updatedAt)}</span></a>

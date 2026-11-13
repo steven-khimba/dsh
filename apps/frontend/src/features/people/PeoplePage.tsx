@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
 import { createPeopleClient, peopleRecordName, type GroupData, type OrganisationData, type PartyData, type PartyDetail, type PartyKind, type PartyRecord, type PersonData, type PostalAddress } from '../../adapters/people-client.js';
+import { OfficeRequestError } from '../../adapters/office-client.js';
 import { PartyEditor } from './editors.js';
 import { ActivityPanel, MergePanel, PrivacyPanel, RelationshipsPanel } from './panels.js';
 import { canManagePeople, errorMessage, idempotencyFor, linkedRecordHash, localDateToday, parsePeopleRoute, peopleRecordHash } from './model.js';
@@ -16,6 +17,9 @@ const purposeNames: Readonly<Record<string, string>> = { purchasers: 'Purchasers
 const channelNames: Readonly<Record<string, string>> = { email: 'Email', telephone: 'Telephone', post: 'Post', none: 'None' };
 const roleNames: Readonly<Record<string, string>> = { buyer: 'Buyer', landlord: 'Landlord', renter: 'Renter', seller: 'Seller' };
 const typeName = (kind: PartyKind): string => directory[kind].singular;
+const directoryScopeKey = (userId: string, organisationId: string): string => JSON.stringify([userId, organisationId, 'directory']);
+const recordScopeKey = (userId: string, organisationId: string, recordId: string): string => JSON.stringify([userId, organisationId, 'record', recordId]);
+const detailAccessLost = (error: unknown): boolean => error instanceof OfficeRequestError && ([401, 403].includes(error.status) || error.code === 'organisation_changed');
 
 function preferred(values: readonly { readonly value: string; readonly preferred: boolean }[]): string | undefined {
   return values.find(value => value.preferred)?.value ?? values[0]?.value;
@@ -101,29 +105,59 @@ function RecordView({ props, client, detail, onEdit, onReload }: { readonly prop
 
 export function PeoplePage(props: FeatureProps) {
   const client = useMemo(() => createPeopleClient(props.client), [props.client]); const route = parsePeopleRoute(props.hash);
-  const [kind, setKind] = useState<PartyKind>('person'); const [archivedOnly, setArchivedOnly] = useState(false); const [detail, setDetail] = useState<PartyDetail>(); const [editing, setEditing] = useState<{ readonly kind: PartyKind; readonly detail?: PartyDetail }>(); const [failure, setFailure] = useState<string>(); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined);
+  const [kind, setKind] = useState<PartyKind>('person'); const [archivedOnly, setArchivedOnly] = useState(false); const [detail, setDetail] = useState<{ readonly scope: string; readonly value: PartyDetail }>(); const [editing, setEditing] = useState<{ readonly scope: string; readonly kind: PartyKind; readonly detail?: PartyDetail }>(); const [failure, setFailure] = useState<{ readonly scope: string; readonly message: string }>(); const [attempt, setAttempt] = useState(0); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined);
   const organisationId = props.profile.organisationId;
+  const userId = props.profile.user.id;
   useEffect(() => {
     const currentRoute = parsePeopleRoute(props.hash);
     if (currentRoute.screen !== 'record' || !organisationId || currentRoute.organisationId !== organisationId) return;
-    let active = true;
-    client.detail(currentRoute.id).then(value => { if (active) { setDetail(value); setKind(value.record.kind); } })
-      .catch((error: unknown) => { if (active) setFailure(errorMessage(error)); });
-    return () => { active = false; };
-  }, [client, props.hash, organisationId]);
+    const controller = new AbortController();
+    const scope = recordScopeKey(userId, organisationId, currentRoute.id);
+    client.detail(currentRoute.id, controller.signal).then(value => {
+      if (!controller.signal.aborted) {
+        setDetail({ scope, value }); setKind(value.record.kind);
+        setFailure(current => current?.scope === scope ? undefined : current);
+      }
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        if (detailAccessLost(error)) setDetail(current => current?.scope === scope ? undefined : current);
+        setFailure({ scope, message: errorMessage(error) });
+      }
+    });
+    return () => { controller.abort(); };
+  }, [attempt, client, props.hash, organisationId, userId]);
   if (!(props.profile.crmPeopleEnabled === true || props.profile.crmScope === 'full')) return <section className="panel"><h1>People</h1><p>People is not enabled for this agency.</p><button type="button" onClick={() => { props.onNavigate('#properties'); }}>Back to Properties</button></section>;
   if (!organisationId) return <section className="panel"><h1>People</h1><p>Choose an organisation to open People.</p></section>;
   if (route.screen === 'record' && route.organisationId !== organisationId) return <section className="panel"><h1>People</h1><p role="alert">This People link belongs to a different organisation.</p><button type="button" onClick={() => { props.onNavigate('#people'); }}>Back to People</button></section>;
-  const save = async (editor: { readonly kind: PartyKind; readonly detail?: PartyDetail }, data: PartyData) => {
+  const directoryScope = directoryScopeKey(userId, organisationId);
+  const recordScope = route.screen === 'record' ? recordScopeKey(userId, organisationId, route.id) : undefined;
+  const pageScope = recordScope ?? directoryScope;
+  const currentEditing = editing?.scope === pageScope ? editing : undefined;
+  const currentDetail = detail && detail.scope === recordScope ? detail.value : undefined;
+  const save = async (editor: { readonly scope: string; readonly kind: PartyKind; readonly detail?: PartyDetail }, data: PartyData) => {
     if (editor.kind === 'party_group' && (data as GroupData).memberPartyIds.length === 0) throw new Error('Add at least one group member.');
     const record = editor.detail?.record; const input = { ...(record ? { id: record.id, expectedRevision: record.revision } : {}), data };
     pending.current = idempotencyFor(pending.current, input);
     const saved = await client.save(editor.kind, input, pending.current.key); pending.current = undefined; setEditing(undefined);
     props.onNavigate(peopleRecordHash(organisationId, saved.id));
-    if (record) { setDetail(await client.detail(saved.id)); }
+    if (record) { setDetail({ scope: recordScopeKey(userId, organisationId, saved.id), value: await client.detail(saved.id) }); }
   };
-  if (editing) return <><header className="people-heading"><div><p className="eyebrow">Estate CRM</p><h1>{editing.detail ? `Edit ${peopleRecordName(editing.detail.record)}` : `Add ${directory[editing.kind].singular}`}</h1></div></header><PartyEditor client={client} kind={editing.kind} {...(editing.detail === undefined ? {} : { record: editing.detail.record })} linkedParties={editing.detail?.linkedParties ?? []} onSave={data => save(editing, data)} onCancel={() => { setEditing(undefined); }} /></>;
-  if (route.screen === 'directory') return <Directory kind={kind} setKind={setKind} client={client} organisationId={organisationId} archivedOnly={archivedOnly} setArchivedOnly={setArchivedOnly} onNavigate={props.onNavigate} onCreate={() => { setEditing({ kind }); }} />;
-  if (!detail || detail.record.id !== route.id) return <><header className="people-heading"><h1>People</h1></header>{failure ? <p role="alert" className="people-error">{failure}</p> : <p role="status">Loading record…</p>}{failure && <button type="button" className="people-secondary" onClick={() => { props.onNavigate('#people'); }}>Back to People</button>}</>;
-  return <RecordView props={props} client={client} detail={detail} onEdit={() => { setEditing({ kind: detail.record.kind, detail }); }} onReload={async () => { const value = await client.detail(detail.record.id); setDetail(value); }} />;
+  if (currentEditing) return <><header className="people-heading"><div><p className="eyebrow">Estate CRM</p><h1>{currentEditing.detail ? `Edit ${peopleRecordName(currentEditing.detail.record)}` : `Add ${directory[currentEditing.kind].singular}`}</h1></div></header><PartyEditor client={client} kind={currentEditing.kind} {...(currentEditing.detail === undefined ? {} : { record: currentEditing.detail.record })} linkedParties={currentEditing.detail?.linkedParties ?? []} onSave={data => save(currentEditing, data)} onCancel={() => { setEditing(undefined); }} /></>;
+  if (route.screen === 'directory') return <Directory kind={kind} setKind={setKind} client={client} organisationId={organisationId} archivedOnly={archivedOnly} setArchivedOnly={setArchivedOnly} onNavigate={props.onNavigate} onCreate={() => { setEditing({ scope: directoryScope, kind }); }} />;
+  const recordFailure = failure && failure.scope === recordScope ? failure.message : undefined;
+  if (!currentDetail) return <>
+    <header className="people-heading"><div><button type="button" className="people-back" onClick={() => { props.onNavigate('#people'); }}>← All people</button><h1>People record</h1></div></header>
+    {recordFailure
+      ? <><p role="alert" className="people-error">{recordFailure}</p><button type="button" className="people-secondary" onClick={() => { setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button></>
+      : <section className="panel people-summary" aria-busy="true"><h2>Contact details</h2><p role="status" className="people-status">Retrieving the latest details…</p></section>}
+  </>;
+  return <RecordView props={props} client={client} detail={currentDetail} onEdit={() => { setEditing({ scope: pageScope, kind: currentDetail.record.kind, detail: currentDetail }); }} onReload={async () => {
+    try {
+      const value = await client.detail(currentDetail.record.id); setDetail({ scope: pageScope, value }); setFailure(current => current?.scope === pageScope ? undefined : current);
+    } catch (error) {
+      if (detailAccessLost(error)) setDetail(current => current?.scope === pageScope ? undefined : current);
+      setFailure({ scope: pageScope, message: errorMessage(error) });
+      throw error;
+    }
+  }} />;
 }

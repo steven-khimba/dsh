@@ -141,6 +141,75 @@ async function fulfilOperation(route: Route, result: unknown): Promise<void> {
   });
 }
 
+test("property directory keeps its structure and only preserves results for the same scope", async ({ page }) => {
+  let stage: "initial" | "refresh" = "initial";
+  let releaseRefresh: (() => void) | undefined;
+  let releaseSearch: (() => void) | undefined;
+  const refreshStarted = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+  const searchStarted = new Promise<void>((resolve) => { releaseSearch = resolve; });
+  let pendingRefresh: Route | undefined;
+  let pendingSearch: Route | undefined;
+  let matchingSearches = 0;
+  await page.route("**/api/me", route => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
+    if (operation !== "property.catalogue.list") return fulfilOperation(route, {});
+    const body = route.request().postDataJSON() as { input?: { query?: string } };
+    if (body.input?.query === "Property B") {
+      matchingSearches += 1;
+      if (matchingSearches > 1) {
+        await route.fulfill({
+          status: 403,
+          headers: { "x-office-organisation": "proof-org" },
+          json: { error: { code: "organisation_changed", message: "Property access was removed." } },
+        });
+        return;
+      }
+      pendingSearch = route;
+      releaseSearch?.();
+      return;
+    }
+    if (stage === "initial") {
+      await fulfilOperation(route, { properties: [property("property-a", "Property A")], next: null });
+      return;
+    }
+    pendingRefresh = route;
+    releaseRefresh?.();
+  });
+
+  await page.goto("/account-proof#properties");
+  await expect(page.getByRole("heading", { name: "Property directory" })).toBeVisible();
+  await expect(page.getByLabel("Search properties")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Property A/ })).toBeVisible();
+
+  stage = "refresh";
+  await page.getByRole("button", { name: "Search" }).click();
+  await refreshStarted;
+  await expect(page.getByText("Updating properties…")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Property A/ })).toBeVisible();
+  await pendingRefresh?.fulfill({
+    headers: { "x-office-organisation": "proof-org" },
+    json: { result: { properties: [property("property-a", "Property A")], next: null } },
+  });
+  await expect(page.getByText("Updating properties…")).toHaveCount(0);
+
+  await page.getByLabel("Search properties").fill("Property B");
+  await page.getByRole("button", { name: "Search" }).click();
+  await searchStarted;
+  await expect(page.getByRole("heading", { name: "Property directory" })).toBeVisible();
+  await expect(page.getByText("Loading properties…")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Property A/ })).toHaveCount(0);
+  await pendingSearch?.fulfill({
+    headers: { "x-office-organisation": "proof-org" },
+    json: { result: { properties: [property("property-b", "Property B")], next: null } },
+  });
+  await expect(page.getByRole("link", { name: /Property B/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "Search" }).click();
+  await expect(page.getByText("Property access was removed.")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Property B/ })).toHaveCount(0);
+});
+
 test("photo drag order and brochure selection are saved together", async ({ page }) => {
   const imageUrls = ["front", "kitchen", "garden"].map(name => `https://photos.example.test/${name}.svg`);
   const photos = imageUrls.map((url, index) => ({
@@ -530,6 +599,7 @@ test("property navigation cannot carry A editor state into B", async ({
     location.hash = "#properties/proof-org/property-b/overview";
   });
   await bRequested;
+  await expect(page.getByRole("heading", { name: "Property details" })).toBeVisible();
   await expect(page.getByText("Loading property work…")).toBeVisible();
   await expect(page.getByText("A unsaved secret")).toHaveCount(0);
   await deferredB?.fulfill({

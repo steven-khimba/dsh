@@ -23,6 +23,17 @@ const CreatePropertyPage = lazy(async () => ({ default: (await import('../featur
 
 type Host = ReturnType<typeof accountHost>;
 
+const sectionTitles: Record<AccountSection, string> = {
+  today: 'Today', work: 'Your work', properties: 'Properties', people: 'People',
+  email: 'Email', scheduled: 'Scheduled tasks', settings: 'Settings', 'agency-brand': 'Agency brand',
+};
+
+function PageLoading({ section }: { readonly section: AccountSection }) {
+  return <section aria-busy="true"><header className="page-heading"><h1>{sectionTitles[section]}</h1></header>
+    <p role="status">Loading…</p>
+  </section>;
+}
+
 function NativeDestination({ intent, onLaunch }: FeatureProps & { readonly intent: 'email' | 'schedule' }) {
   const opened = useRef(false);
   const [failure, setFailure] = useState<string>();
@@ -104,7 +115,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
   };
   return <div className="embedded-account">
     <a className="skip-link" href="#main" onClick={event => { event.preventDefault(); document.querySelector<HTMLElement>('#main')?.focus(); }}>Skip to content</a>
-    <main id="main" tabIndex={-1} aria-busy={signingOut}>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}<Suspense fallback={<p role="status">Opening page…</p>}>{page()}</Suspense></main>
+    <main id="main" tabIndex={-1} aria-busy={signingOut}>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}<Suspense fallback={<PageLoading section={route.section} />}>{page()}</Suspense></main>
   </div>;
 }
 

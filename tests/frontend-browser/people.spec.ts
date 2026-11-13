@@ -1,6 +1,69 @@
 import { expect } from '@playwright/test';
 import { test } from './embedded-office.js';
 
+test('record loading keeps navigation and the record structure available', async ({ page }) => {
+  let releaseDetail: (() => void) | undefined;
+  const detailResponse = new Promise<void>(resolve => { releaseDetail = resolve; });
+
+  await page.route('**/api/me', route => route.fulfill({ json: {
+    authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
+    organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }], crmScope: 'full', crmPeopleEnabled: true, agencyExperience: true,
+  } }));
+  await page.route('**/api/crm/operations/*', async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
+    let result: unknown;
+    if (operation === 'party.detail.get') {
+      await detailResponse;
+      result = {
+        record: { id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } },
+        linkedParties: [], archiveBlockedReason: null,
+      };
+    } else if (operation === 'relationship.listFor') result = { records: [] };
+    else if (operation === 'party.activity.list') result = { activities: [] };
+    else if (operation === 'role.badges') result = [];
+    else throw new Error(`Unexpected CRM operation ${operation}`);
+    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result } }).catch(() => undefined);
+  });
+
+  await page.goto('/account-proof#people/proof-org/person-1');
+  await expect(page.getByRole('button', { name: 'All people' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'People record' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Contact details' })).toBeVisible();
+  await expect(page.getByText('Retrieving the latest details…')).toBeVisible();
+  releaseDetail?.();
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+});
+
+test('a record retry clears its scoped error after loading succeeds', async ({ page }) => {
+  let allowDetail = false;
+  await page.route('**/api/me', route => route.fulfill({ json: {
+    authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
+    organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }], crmScope: 'full', crmPeopleEnabled: true, agencyExperience: true,
+  } }));
+  await page.route('**/api/crm/operations/*', async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
+    let result: unknown;
+    if (operation === 'party.detail.get') {
+      if (!allowDetail) { await route.fulfill({ status: 503, json: { error: 'CRM unavailable' } }).catch(() => undefined); return; }
+      result = {
+        record: { id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } },
+        linkedParties: [], archiveBlockedReason: null,
+      };
+    } else if (operation === 'relationship.listFor') result = { records: [] };
+    else if (operation === 'party.activity.list') result = { activities: [] };
+    else if (operation === 'role.badges') result = [];
+    else throw new Error(`Unexpected CRM operation ${operation}`);
+    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result } });
+  });
+
+  await page.goto('/account-proof#people/proof-org/person-1');
+  await expect(page.getByRole('alert')).toContainText('CRM unavailable');
+  allowDetail = true;
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+});
+
 test('directory changes hide stale records and ignore superseded responses', async ({ page }) => {
   let releasePeople: (() => void) | undefined;
   const peopleResponse = new Promise<void>(resolve => { releasePeople = resolve; });

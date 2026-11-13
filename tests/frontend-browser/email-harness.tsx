@@ -15,8 +15,12 @@ let createCalls = 0;
 const list = (): EmailDraftList => ({
   drafts, accounts: [], attachmentLimits: {}, writable: true, schedulerActive: false,
 });
+const bootstrapDelay = new URLSearchParams(location.search).get('slow') === '1' ? 2_000 : 0;
 const controller = {
-  async bootstrap() { return { accounts: { accounts: [], defaultAccount: '' }, drafts: list() }; },
+  async bootstrap() {
+    if (bootstrapDelay > 0) await new Promise(resolve => { setTimeout(resolve, bootstrapDelay); });
+    return { accounts: { accounts: [], defaultAccount: '' }, drafts: list() };
+  },
   async listDrafts() { return list(); },
   async getDraft(id: string) {
     const draft = drafts.find(value => value.id === id);

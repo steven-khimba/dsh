@@ -71,12 +71,13 @@ export function EmailPage({ organisationId, createController = createEmailContro
   const reportDraftDirty = useCallback((value: boolean) => { setDraftDirty(value); }, []);
   const reportDraftBusy = useCallback((value: boolean) => { setDraftBusy(value); }, []);
 
-  if (loading) return <section className="email-page"><p role="status">Loading email…</p></section>;
-  if (!controller || !drafts) return <section className="email-page"><h2>Email unavailable</h2><p role="alert">{error || 'The email runtime is unavailable.'}</p></section>;
-  return <section className="email-page" aria-labelledby="email-title">
-    <header className="email-page__header"><div><p className="email-eyebrow">Private workspace</p><h2 id="email-title">Email</h2></div><div className="email-actions"><button type="button" disabled={composing || draftBusy} onClick={openInbox}>Inbox</button><button type="button" disabled={composing || draftBusy} onClick={() => { setTab('drafts'); }}>Drafts</button><button type="button" className="primary" disabled={composing || draftBusy} onClick={() => { compose().catch(() => undefined); }}>{composing ? 'Creating…' : 'Compose'}</button></div></header>
+  const actionsDisabled = loading || !controller || !drafts || composing || draftBusy;
+  return <section className="email-page" aria-labelledby="email-title" aria-busy={loading}>
+    <header className="email-page__header"><div><p className="email-eyebrow">Private workspace</p><h2 id="email-title">Email</h2></div><div className="email-actions"><button type="button" disabled={actionsDisabled} onClick={openInbox}>Inbox</button><button type="button" disabled={actionsDisabled} onClick={() => { setTab('drafts'); }}>Drafts</button><button type="button" className="primary" disabled={actionsDisabled} onClick={() => { compose().catch(() => undefined); }}>{composing ? 'Creating…' : 'Compose'}</button></div></header>
     {error ? <p className="email-alert error" role="alert">{error}</p> : null}
-    {tab === 'mailbox' ? accounts.length === 0
+    {loading ? <div className="email-empty"><p role="status">Loading your email…</p></div>
+      : !controller || !drafts ? <div className="email-empty"><h3>Email unavailable</h3>{error ? null : <p>The email runtime is unavailable.</p>}</div>
+      : tab === 'mailbox' ? accounts.length === 0
       ? <div className="email-empty"><h3>No mailbox connected</h3><p>Add and test an email account in the existing plugin configuration. Local drafts remain available.</p><button type="button" onClick={() => { setTab('drafts'); }}>Open local drafts</button></div>
       : <MailboxView controller={controller} accounts={accounts} defaultAccount={defaultAccount} onDraft={openDraft} />
       : <DraftsView controller={controller} initial={drafts} transitioning={composing} onDirtyChange={reportDraftDirty} onBusyChange={reportDraftBusy} {...(requestedDraft === undefined ? {} : { requestedDraft })} />}

@@ -6,6 +6,7 @@ import type {
   PropertyWork,
   WorkCollection,
 } from "../../adapters/property-client.js";
+import { OfficeRequestError } from "../../adapters/office-client.js";
 import { GhostIconButton } from "../../shared/GhostIconButton.js";
 import {
   canLoadPropertySourceMaterials,
@@ -96,9 +97,15 @@ export function PropertyDetail({
   readonly route: PropertyRoute;
   readonly client: PropertyClient;
 }) {
-  const [work, setWork] = useState<PropertyWork>();
-  const [property, setProperty] = useState<CatalogueProperty>();
-  const [failure, setFailure] = useState("");
+  const [loaded, setLoaded] = useState<{
+    readonly client: PropertyClient;
+    readonly property: CatalogueProperty;
+    readonly work?: PropertyWork;
+  }>();
+  const [failureState, setFailureState] = useState<{
+    readonly client: PropertyClient;
+    readonly message: string;
+  }>();
   const [editing, setEditing] = useState(false);
   const [showBrochure, setShowBrochure] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -120,18 +127,22 @@ export function PropertyDetail({
             throw new Error(
               "The CRM returned property work for a different record.",
             );
-          setWork(value);
-          setProperty(value.property);
+          setLoaded({ client, work: value, property: value.property });
         } else {
           if (value.id !== route.propertyId)
             throw new Error(
               "The CRM returned details for a different property.",
             );
-          setProperty(value);
+          setLoaded({ client, property: value });
         }
+        setFailureState({ client, message: "" });
       })
       .catch((error: unknown) => {
-        if (active) setFailure(errorMessage(error));
+        if (!active) return;
+        if (error instanceof OfficeRequestError &&
+          ([401, 403].includes(error.status) || error.code === "organisation_changed"))
+          setLoaded(undefined);
+        setFailureState({ client, message: errorMessage(error) });
       });
     return () => {
       active = false;
@@ -143,9 +154,18 @@ export function PropertyDetail({
     props.profile.crmScope,
     refresh,
   ]);
-  if (failure)
+  const current = loaded?.client === client ? loaded : undefined;
+  const failure = failureState?.client === client ? failureState.message : "";
+  const property = current?.property;
+  const work = current?.work;
+  const updateProperty = (updated: CatalogueProperty) => {
+    setLoaded((value) => value?.client === client
+      ? { ...value, property: updated }
+      : { client, property: updated });
+  };
+  if (!property)
     return (
-      <>
+      <article className="property-detail" aria-busy={!failure}>
         <button
           type="button"
           className="text-button"
@@ -155,10 +175,18 @@ export function PropertyDetail({
         >
           ← Back to properties
         </button>
-        <Status message={failure} error />
-      </>
+        <header className="property-hero">
+          <div>
+            <p className="eyebrow">Properties</p>
+            <h1>Property details</h1>
+            <Status
+              message={failure || "Loading property work…"}
+              error={Boolean(failure)}
+            />
+          </div>
+        </header>
+      </article>
     );
-  if (!property) return <Status message="Loading property work…" />;
   const selected = work
     ? work.selectedInstruction
     : (property.editor?.instruction ?? null);
@@ -172,6 +200,7 @@ export function PropertyDetail({
   };
   const source = safeHttpsUrl(property.sourceUrl);
   const refreshData = () => {
+    setFailureState({ client, message: "" });
     setRefresh((value) => value + 1);
   };
   const archive = async () => {
@@ -185,7 +214,7 @@ export function PropertyDetail({
       );
       refreshData();
     } catch (error) {
-      setFailure(errorMessage(error));
+      setFailureState({ client, message: errorMessage(error) });
     }
   };
   const activeCollections =
@@ -203,6 +232,7 @@ export function PropertyDetail({
       >
         ← Back to properties
       </button>
+      {failure ? <Status message={failure} error /> : null}
       <header className="property-hero">
         <div>
           <p className="eyebrow">
@@ -248,7 +278,7 @@ export function PropertyDetail({
                     ...(selected ? { instructionId: selected.id } : {}),
                   })
                   .catch((error: unknown) => {
-                    setFailure(errorMessage(error));
+                    setFailureState({ client, message: errorMessage(error) });
                   });
               }}
             >
@@ -264,7 +294,7 @@ export function PropertyDetail({
                     ...(selected ? { instructionId: selected.id } : {}),
                   })
                   .catch((error: unknown) => {
-                    setFailure(errorMessage(error));
+                    setFailureState({ client, message: errorMessage(error) });
                   });
               }}
             >
@@ -382,7 +412,7 @@ export function PropertyDetail({
               userId={props.profile.user.id}
               organisationId={route.organisationId}
               onSaved={(updated) => {
-                setProperty(updated);
+                updateProperty(updated);
                 setEditing(false);
                 refreshData();
               }}
@@ -442,7 +472,7 @@ export function PropertyDetail({
                         disabled={Boolean(property.archiveBlockedReason)}
                         onClick={() => {
                           archive().catch((error: unknown) => {
-                            setFailure(errorMessage(error));
+                            setFailureState({ client, message: errorMessage(error) });
                           });
                         }}
                       >
@@ -460,7 +490,7 @@ export function PropertyDetail({
                 property={property}
                 client={client}
                 onSaved={(updated) => {
-                  setProperty(updated);
+                  updateProperty(updated);
                   refreshData();
                 }}
               />
