@@ -435,6 +435,108 @@ describe('native retained account panel actions', () => {
     expect(iframeKey({ ...context, agencyExperience: false })).not.toBe(authorisedKey);
   });
 
+  it('reveals an account iframe only after the matching authority-scoped document has loaded', async () => {
+    const createAccountPanel = await loadActualAccountPanel();
+    let activePanelId = 'estate-properties';
+    let context: Record<string, unknown> = {
+      accountURL: 'https://account.example.test',
+      accountName: 'Proof agency',
+      workspaceId: 'workspace-1',
+      userId: 'proof-user',
+      organisationId: 'proof-org',
+      crmScope: 'full',
+      crmPeopleEnabled: true,
+      estateAgents: { enabled: true, voiceEnabled: true },
+      agencyExperience: true,
+      theme: { appearance: 'light' },
+    };
+    let stateCursor = 0;
+    let refCursor = 0;
+    const states: unknown[] = [];
+    const refs: Array<{ current: unknown }> = [];
+    let iframeProps: Record<string, unknown> | undefined;
+    const React = {
+      Fragment: 'fragment',
+      useSyncExternalStore: (_subscribe: (listener: () => void) => () => void, getSnapshot: () => unknown) => getSnapshot(),
+      useRef: <T>(value: T) => {
+        const index = refCursor++;
+        if (!refs[index]) refs[index] = { current: value };
+        return refs[index] as { current: T };
+      },
+      useMemo: <T>(factory: () => T) => factory(),
+      useState: <T>(value: T | (() => T)): [T, (next: T | ((current: T) => T)) => void] => {
+        const index = stateCursor++;
+        if (!(index in states)) states[index] = typeof value === 'function' ? (value as () => T)() : value;
+        return [states[index] as T, next => {
+          states[index] = typeof next === 'function' ? (next as (current: T) => T)(states[index] as T) : next;
+        }];
+      },
+      useEffect: () => undefined,
+    };
+    const emptySessions = { phase: 'idle', byId: {} };
+    const AccountPanel = createAccountPanel({
+      React,
+      contextStore: { subscribe: () => () => undefined, getSnapshot: () => context },
+      panelDestinations: new Map(),
+      subscribeEmptyAccountSessions: () => () => undefined,
+      getEmptyAccountSessions: () => emptySessions,
+      profileRefreshListeners: new Set(),
+      panelDestinationListeners: new Map(),
+      pendingExternalDestinations: new Map(),
+      h: (type: unknown, props: Record<string, unknown> | null) => {
+        if (type === 'iframe' && props) iframeProps = props;
+        return undefined;
+      },
+      Modal: 'modal',
+      URL,
+    });
+    const component = AccountPanel({
+      layout: {
+        panelInfo: {
+          subscribe: () => () => undefined,
+          getSnapshot: () => ({ activePanelId }),
+        },
+      },
+      sessions: { list: { subscribe: () => () => undefined, getSnapshot: () => emptySessions } },
+    }, 'estate-properties', 'properties', 'Properties');
+    const render = () => {
+      stateCursor = 0;
+      refCursor = 0;
+      iframeProps = undefined;
+      component();
+      if (!iframeProps) throw new Error('Account iframe was not rendered');
+      return iframeProps;
+    };
+
+    const initial = render();
+    const initialKey = initial['key'];
+    expect(initial['style']).toEqual({ opacity: 0, visibility: 'hidden' });
+    (initial['onLoad'] as () => void)();
+    expect(render()['style']).toEqual({ opacity: 1, visibility: 'visible' });
+
+    activePanelId = 'office-today';
+    expect(render()['style']).toEqual({ opacity: 1, visibility: 'visible' });
+    activePanelId = 'estate-properties';
+    context = {
+      ...context,
+      accountName: 'Renamed agency',
+      estateAgents: { enabled: true, voiceEnabled: false },
+      theme: { appearance: 'dark' },
+    };
+    const equivalent = render();
+    expect(equivalent['key']).toBe(initialKey);
+    expect(equivalent['style']).toEqual({ opacity: 1, visibility: 'visible' });
+
+    context = { ...context, crmScope: 'catalogue_demo' };
+    const downgraded = render();
+    expect(downgraded['key']).not.toBe(initialKey);
+    expect(downgraded['style']).toEqual({ opacity: 0, visibility: 'hidden' });
+    (initial['onLoad'] as () => void)();
+    expect(render()['style']).toEqual({ opacity: 0, visibility: 'hidden' });
+    (downgraded['onLoad'] as () => void)();
+    expect(render()['style']).toEqual({ opacity: 1, visibility: 'visible' });
+  });
+
   it('hides native chat portals with Properties and reopens them with the same pending workflow state', async () => {
     const createAccountPanel = await loadActualAccountPanel();
     for (const dialog of ['link', 'property'] as const) {

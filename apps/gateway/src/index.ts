@@ -25,6 +25,7 @@ import { userTheme, themeWorkspace } from './theme.js';
 import { accountProfile, agencyExperienceEnabled } from './account-profile.js';
 import { WORKSPACE_SAVE_INCOMPLETE } from './workspace.js';
 import { officePanelDocument } from './office-panel-document.js';
+import { criticalAppearanceCspSource } from './critical-appearance.js';
 import type { AppBindings, Env, WorkspaceRecord } from './types.js';
 export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
@@ -140,7 +141,7 @@ app.use('*', async (c, next) => {
   const publicIllustration = url.pathname === estateWelcomeImage && [200, 304].includes(c.res.status);
   c.header('Cache-Control', publicIllustration ? 'public, max-age=86400' : 'no-store');
   const ancestor = c.get('officePanelAncestor') ?? "'none'";
-  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
+  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self' ${criticalAppearanceCspSource}; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
 });
 app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.2', setupRequired: c.env.SETUP_ONLY === 'true' }));

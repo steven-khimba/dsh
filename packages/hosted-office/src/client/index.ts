@@ -125,7 +125,7 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 /* Toolbar classes from the pinned Harness workspace browser. */
 .bhn1Oq_sectionHeader,.bhn1Oq_rail > .bhn1Oq_search{display:none!important}
 .dsh-office-panel-message{box-sizing:border-box;display:grid;place-items:center;width:100%;height:100%;padding:32px;color:var(--dsw-alias-label-secondary);font:14px/20px var(--dsh-font-family-text,system-ui)}
-.dsh-office-account-panel{display:block;width:100%;height:100%;border:0}
+.dsh-office-account-panel{display:block;width:100%;height:100%;border:0;background:var(--dsw-alias-bg-base);color-scheme:inherit}
 .dsh-property-work{box-sizing:border-box;display:grid;grid-template-rows:auto minmax(0,1fr);width:100%;height:100%;min-width:0;min-height:0;background:var(--dsw-alias-bg-base)}
 .dsh-property-work__frame{display:block;width:100%;height:100%;min-width:0;min-height:0;border:0;background:var(--dsw-alias-bg-base)}
 .dsh-property-work__state{box-sizing:border-box;display:grid;place-items:center;align-content:center;gap:10px;width:100%;height:100%;padding:28px;text-align:center;color:var(--dsw-alias-label-secondary);font:14px/20px var(--dsh-font-family-text,system-ui)}
@@ -601,6 +601,7 @@ moduleWindow.__ModuleLoader__.load({
         const panelActive = panelInfo.activePanelId === panelId;
         const frame = React.useRef<HTMLIFrameElement | null>(null);
         const wasActive = React.useRef(panelActive);
+        const [loadedFrameKey, setLoadedFrameKey] = React.useState('');
         const [externalDestination, setExternalDestination] = React.useState(() => panelDestinations.get(section) ?? section);
         const linkRequestIds = React.useRef<string[]>([]);
         const [linkRequest, setLinkRequest] = React.useState<PropertyBridgeRequest | null>(null);
@@ -1013,20 +1014,25 @@ moduleWindow.__ModuleLoader__.load({
         url.searchParams.set('workspace', context.workspaceId);
         if (context.agencyExperience && context.organisationId) url.searchParams.set('organisation', context.organisationId);
         url.hash = externalDestination;
+        const frameKey = JSON.stringify([
+          context.userId,
+          context.organisationId,
+          context.workspaceId,
+          context.crmScope ?? null,
+          context.crmPeopleEnabled === true,
+          context.estateAgents?.enabled === true,
+          context.agencyExperience === true,
+        ]);
+
         return h(React.Fragment, null,
           h('iframe', {
-            key: JSON.stringify([
-              context.userId,
-              context.organisationId,
-              context.workspaceId,
-              context.crmScope ?? null,
-              context.crmPeopleEnabled === true,
-              context.estateAgents?.enabled === true,
-              context.agencyExperience === true,
-            ]),
+            key: frameKey,
+            // Do not expose the browser's blank child canvas before its themed document loads.
+            style: { opacity: loadedFrameKey === frameKey ? 1 : 0, visibility: loadedFrameKey === frameKey ? 'visible' : 'hidden' },
             ref: frame, className: 'dsh-office-account-panel', title: label, src: url.href,
             'data-office-section': section,
             onLoad: () => {
+              setLoadedFrameKey(frameKey);
               const expected = pendingExternalDestinations.get(section);
               if (expected !== undefined && frame.current && new URL(frame.current.src).hash === expected) {
                 pendingExternalDestinations.delete(section);

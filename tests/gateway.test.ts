@@ -378,6 +378,7 @@ describe('gateway authorisation', () => {
       organisations: [{ id: 'org-a' }],
     });
     expect(panel.headers.get('content-security-policy')).toContain(`frame-ancestors https://w-${workspace}.${env.WORKSPACE_DOMAIN};`);
+    expect(panel.headers.get('content-security-policy')).toContain("style-src 'self' 'sha256-diXFayxDGCv0DZ6u8PkV3IjpeX5V7jx4CQuxFFa6GsM='");
 
     db.raw.prepare("UPDATE organisations SET name='Refreshed agency' WHERE id='org-a'").run();
     expect(await (await app.fetch(accountRequest('/api/me'), env)).json()).toMatchObject({

@@ -83,7 +83,14 @@ The account origin is the authentication, invitation/recovery and workspace
 launch boundary. After authentication, the workspace is the only top-level
 application shell. Account-owned Today, CRM and settings screens run inside its
 `/office-panel` frame; they do not render a second signed-in sidebar or mobile
-navigation bar. The frame bridge uses a closed set of named messages for
+navigation bar.
+The account document and native shell include a static, opaque first-paint canvas
+before external assets. Validated profile appearance primes embedded frames;
+system appearance follows the browser media preference. The account CSP permits
+only the exact critical stylesheet hash, which tests verify against both source
+and HTML bytes. New native account frames remain invisible until their matching
+load event; retained frames stay visible immediately on subsequent tab changes.
+ The frame bridge uses a closed set of named messages for
 section/destination changes, appearance, sign-out cleanup and property-chat
 launch or binding. Both sides validate the expected origin and window source
 and send to an explicit target origin. It is not a generic RPC transport.

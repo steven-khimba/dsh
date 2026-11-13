@@ -41,15 +41,16 @@ describe('office appearance preferences', () => {
     const attributes: Record<string, string> = {};
     const head: string[] = [];
     class Rewriter {
-      handlers = new Map<string, { element(element: { setAttribute(name: string, value: string): void; append?(html: string): void; prepend?(html: string): void }): void }>();
-      on(selector: string, handler: { element(element: { setAttribute(name: string, value: string): void; append?(html: string): void; prepend?(html: string): void }): void }) {
+      handlers = new Map<string, { element(element: { setAttribute(name: string, value: string): void; removeAttribute(name: string): void; append?(html: string): void; prepend?(html: string): void }): void }>();
+      on(selector: string, handler: { element(element: { setAttribute(name: string, value: string): void; removeAttribute(name: string): void; append?(html: string): void; prepend?(html: string): void }): void }) {
         this.handlers.set(selector, handler);
         return this;
       }
       transform(response: Response) {
-        this.handlers.get('html')?.element({ setAttribute: (name, value) => { attributes[name] = value; } });
+        this.handlers.get('html')?.element({ setAttribute: (name, value) => { attributes[name] = value; }, removeAttribute: name => { delete attributes[name]; } });
         this.handlers.get('head')?.element({
           setAttribute: () => undefined,
+          removeAttribute: () => undefined,
           append: html => head.push(html),
           prepend: html => head.unshift(html),
         });
@@ -60,10 +61,32 @@ describe('office appearance preferences', () => {
     const response = themeWorkspace(new Response('<!doctype html>', { headers: { 'content-length': '15' } }),
       'dark', '/workspace/office-theme.css', '/office-storage-guard.js');
     expect(response.headers.has('content-length')).toBe(false);
-    expect(attributes).toEqual({ 'data-office-theme': 'dsh', 'data-appearance-preference': 'dark' });
+    expect(attributes).toEqual({ 'data-office-theme': 'dsh', 'data-appearance-preference': 'dark', 'data-appearance': 'dark' });
+    expect(head.join('')).toContain('<style data-office-first-paint>');
+    expect(head.join('').indexOf('<style data-office-first-paint>')).toBeLessThan(head.join('').indexOf('<script src="/workspace/appearance.js">'));
     expect(head.join('')).toContain('<script src="/office-storage-guard.js"></script>');
     expect(head.join('')).toContain('<script src="/workspace/appearance.js"></script>');
     expect(head.join('')).toContain('<link rel="stylesheet" href="/workspace/paper-tokens.css">');
     expect(head.join('')).toContain('<link rel="stylesheet" href="/workspace/office-theme.css">');
+  });
+  it('uses media preference for the native system first paint without a stale explicit appearance', () => {
+    const attributes: Record<string, string> = { 'data-appearance': 'dark' };
+    const head: string[] = [];
+    class Rewriter {
+      handlers = new Map<string, { element(element: any): void }>();
+      on(selector: string, handler: { element(element: any): void }) { this.handlers.set(selector, handler); return this; }
+      transform(response: Response) {
+        this.handlers.get('html')?.element({
+          setAttribute: (name: string, value: string) => { attributes[name] = value; },
+          removeAttribute: (name: string) => { delete attributes[name]; },
+        });
+        this.handlers.get('head')?.element({ prepend: (html: string) => head.unshift(html), append: (html: string) => head.push(html) });
+        return response;
+      }
+    }
+    vi.stubGlobal('HTMLRewriter', Rewriter);
+    themeWorkspace(new Response('<html><head></head></html>'), 'system');
+    expect(attributes).toEqual({ 'data-office-theme': 'dsh', 'data-appearance-preference': 'system' });
+    expect(head.join('')).toContain('@media(prefers-color-scheme:dark){:root:not([data-appearance]){background:#111214}}');
   });
 });
