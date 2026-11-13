@@ -1,4 +1,5 @@
 export type OfficeFrameMessage =
+  | { readonly type: 'dsh-office:signout-ready' }
   | { readonly type: 'dsh-office:section'; readonly value: string; readonly destination?: string }
   | { readonly type: 'dsh-office:destination'; readonly value: string; readonly destination: string }
   | { readonly type: 'dsh-office:new-task'; readonly value: string }

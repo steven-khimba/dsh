@@ -497,7 +497,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   if (url.pathname === '/office-context' && request.method === 'GET') {
     const [estate, profile, theme, crmAccess] = await Promise.all([
       env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?').bind(allowed.organisation_id).first<{ enabled: number }>(),
-      env.DB.prepare('SELECT name FROM users WHERE id=?').bind(allowed.user_id).first<{ name: string }>(),
+      env.DB.prepare('SELECT name,email FROM users WHERE id=?').bind(allowed.user_id).first<{ name: string; email: string }>(),
       userTheme(env, allowed.user_id),
       getCrmAccess(env, { userId: allowed.user_id, organisationId: allowed.organisation_id }),
     ]);
@@ -505,7 +505,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     const accountURL = env.WORKSPACE_ROUTING === 'shared' ? `${env.APP_ORIGIN}/account` : env.APP_ORIGIN;
     const agencyExperience = estate?.enabled === 1 && agencyExperienceEnabled(env, allowed.organisation_id);
     const voiceEnabled = agencyExperience && await estateVoiceEnabled(env, allowed.organisation_id);
-    return Response.json({ accountURL, workspaceId, userId: allowed.user_id, organisationId: allowed.organisation_id, agencyExperience, accountName: profile?.name, theme, ...crmAccess, estateAgents: { enabled: estate?.enabled === 1, voiceEnabled }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
+    return Response.json({ accountURL, workspaceId, userId: allowed.user_id, organisationId: allowed.organisation_id, agencyExperience, accountName: profile?.name, accountEmail: profile?.email, theme, ...crmAccess, estateAgents: { enabled: estate?.enabled === 1, voiceEnabled }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
   }
   const propertyBindingPath = /^\/sessions\/([^/]+)\/property-binding$/u.exec(url.pathname);
   if (propertyBindingPath) {

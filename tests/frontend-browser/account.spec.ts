@@ -441,3 +441,76 @@ for (const { destination, section } of [
     .some(message => message.type === 'dsh-office:section' && message.value === expected), section)).toBe(true);
   expect(launches).toBe(0);
 });
+
+test('embedded account accepts sign-out requests only from its authorised parent', async ({ page }) => {
+  let logoutCalls = 0;
+  let releaseProfile: (() => void) | undefined;
+  const profileReleased = new Promise<void>(resolve => { releaseProfile = resolve; });
+  let markLogoutStarted: (() => void) | undefined;
+  const logoutStarted = new Promise<void>(resolve => { markLogoutStarted = resolve; });
+  let releaseLogout: (() => void) | undefined;
+  const logoutReleased = new Promise<void>(resolve => { releaseLogout = resolve; });
+  await page.route('**/api/me', async route => {
+    await profileReleased;
+    await route.fulfill({ json: profile() }).catch(() => undefined);
+  });
+  await page.route('**/auth/logout', async route => {
+    logoutCalls += 1;
+    markLogoutStarted?.();
+    await logoutReleased;
+    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { url: '/account-proof' } }).catch(() => undefined);
+  });
+  await page.goto('/');
+  await page.evaluate(() => {
+    const state = window as unknown as { signoutReady: number };
+    state.signoutReady = 0;
+    const frame = document.createElement('iframe');
+    frame.id = 'office-panel-proof';
+    frame.src = '/office-panel#settings';
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const data = event.data as { type?: unknown; value?: unknown } | null;
+      if (data?.type === 'dsh-office:signout-ready') state.signoutReady += 1;
+      if (data?.type === 'dsh-office:signed-out' && typeof data.value === 'string') {
+        frame.contentWindow?.postMessage({ type: 'dsh-office:signed-out-ack', value: data.value }, location.origin);
+      }
+    });
+    document.body.append(frame);
+  });
+  await page.evaluate(() => {
+    const frame = document.querySelector<HTMLIFrameElement>('#office-panel-proof');
+    frame?.contentWindow?.postMessage({ type: 'dsh-office:request-signout' }, location.origin);
+  });
+  await page.waitForTimeout(50);
+  expect(logoutCalls).toBe(0);
+  expect(await page.evaluate(() => (window as unknown as { signoutReady: number }).signoutReady)).toBe(0);
+  releaseProfile?.();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { signoutReady: number }).signoutReady)).toBeGreaterThan(0);
+  const account = page.frameLocator('#office-panel-proof');
+  await account.locator('html').evaluate(element => {
+    const parent = (element.ownerDocument.defaultView as Window).parent;
+    dispatchEvent(new MessageEvent('message', {
+      data: { type: 'dsh-office:request-signout' }, origin: 'https://attacker.example', source: parent,
+    }));
+    dispatchEvent(new MessageEvent('message', {
+      data: { type: 'dsh-office:request-signout' }, origin: location.origin, source: null,
+    }));
+  });
+  await page.waitForTimeout(50);
+  expect(logoutCalls).toBe(0);
+
+  const readyBeforePing = await page.evaluate(() => (window as unknown as { signoutReady: number }).signoutReady);
+  await page.evaluate(() => {
+    const frame = document.querySelector<HTMLIFrameElement>('#office-panel-proof');
+    frame?.contentWindow?.postMessage({ type: 'dsh-office:signout-ping' }, location.origin);
+  });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { signoutReady: number }).signoutReady)).toBeGreaterThan(readyBeforePing);
+  await page.evaluate(() => {
+    const frame = document.querySelector<HTMLIFrameElement>('#office-panel-proof');
+    frame?.contentWindow?.postMessage({ type: 'dsh-office:request-signout' }, location.origin);
+  });
+  await logoutStarted;
+  expect(logoutCalls).toBe(1);
+  releaseLogout?.();
+  await expect(page).toHaveURL(/\/account-proof$/u);
+});

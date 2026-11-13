@@ -48,6 +48,7 @@ interface ClientModuleLoader {
 interface OfficeContext {
   accountURL: string;
   accountName?: string;
+  accountEmail?: string;
   workspaceId: string;
   userId?: string;
   organisationId?: string;
@@ -93,6 +94,7 @@ interface ReactModule {
   useLayoutEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
   useRef<T>(value: T): { current: T };
   useMemo<T>(factory: () => T, dependencies: readonly unknown[]): T;
+  useId(): string;
   useState<T>(value: T | (() => T)): [T, (value: T | ((current: T) => T)) => void];
   useSyncExternalStore<T>(
     subscribe: (listener: () => void) => () => void,
@@ -202,6 +204,20 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-office-profile:focus-visible{
   outline:2px solid var(--dsw-focus-ring-color);outline-offset:-2px;
 }
+.dsh-account-menu{position:fixed;inset:auto;box-sizing:border-box;margin:0;width:min(320px,calc(100vw - 24px));padding:0;overflow:auto;border:1px solid var(--dsw-alias-border-l3);border-radius:14px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 8px 30px rgb(0 0 0 / .18);font:14px/20px var(--dsh-font-family-text,system-ui)}
+.dsh-account-menu__identity{display:flex;align-items:center;gap:12px;padding:16px;border-bottom:1px solid var(--dsw-alias-border-l3)}
+.dsh-account-menu__identity .dsh-office-profile-avatar{width:40px;height:40px;font-size:16px}
+.dsh-account-menu__identity-text{display:grid;gap:2px;min-width:0}
+.dsh-account-menu__identity-text strong,.dsh-account-menu__identity-text span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-account-menu__identity-text strong{font-size:14px;font-weight:650}
+.dsh-account-menu__identity-text span{color:var(--dsw-alias-label-secondary);font-size:12px}
+.dsh-account-menu__group{padding:6px}
+.dsh-account-menu__group+.dsh-account-menu__group{border-top:1px solid var(--dsw-alias-border-l3)}
+.dsh-account-menu__item{box-sizing:border-box;display:flex;align-items:center;gap:12px;width:100%;min-height:42px;padding:9px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:500 14px/20px var(--dsh-font-family-text,system-ui);text-align:left;cursor:pointer}
+.dsh-account-menu__item:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-account-menu__item:focus-visible{outline:2px solid var(--dsw-focus-ring-color);outline-offset:-2px}
+.dsh-account-menu__item-label{flex:1}
+.dsh-account-menu__item-chevron{color:var(--dsw-alias-label-secondary)}
 @media (max-width:620px){.dsh-office-hero-brand{white-space:normal;max-width:calc(100vw - 32px)}.dsh-office-hero-title{font-size:21px;min-width:0}.dsh-office-starters{display:grid;grid-template-columns:1fr 1fr;width:100%;max-width:100%;overflow:visible;padding:0;gap:8px}.dsh-office-starter{min-width:0;white-space:normal}}
 `;
 
@@ -291,6 +307,8 @@ moduleWindow.__ModuleLoader__.load({
     };
     const h = React.createElement;
     let officeContext: OfficeContext | null = null;
+    let pendingSignOut = false;
+    let pendingSignOutTimer: number | undefined;
     const panelDestinations = new Map<string, string>();
     const panelDestinationListeners = new Map<string, Set<(destination: string) => void>>();
     const registeredAccountPanels = new Set<string>();
@@ -407,6 +425,7 @@ moduleWindow.__ModuleLoader__.load({
     const ScheduleIcon = createIcon('M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4 M16 2.5v4 M4 9h16 M8 13h3 M8 16.5h7');
     const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
     const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
+    const SignOutIcon = createIcon('M10 4H5v16h5 M14 8l4 4-4 4 M8 12h10');
     const TodayIcon = createIcon('M4 4h16v16H4z M8 8h8M8 12h8M8 16h4');
     const ChevronIcon = createIcon('m9 6 6 6-6 6');
 
@@ -414,23 +433,76 @@ moduleWindow.__ModuleLoader__.load({
       return function OfficeAccountFooter({ wide }: Record<string, unknown>): unknown {
         const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
         const name = typeof context?.accountName === 'string' ? context.accountName.trim() : '';
+        const email = typeof context?.accountEmail === 'string' ? context.accountEmail.trim() : '';
         const initial = Array.from(name)[0]?.toLocaleUpperCase();
-        return h(context ? 'a' : 'button', {
-          ...(context ? { href: new URL('#settings', context.accountURL).href } : { type: 'button' }),
+        const menuId = React.useId();
+        const trigger = React.useRef<HTMLButtonElement | null>(null);
+        const menu = React.useRef<HTMLDivElement | null>(null);
+        const [open, setOpen] = React.useState(false);
+        React.useEffect(() => {
+          const element = menu.current;
+          if (!element) return;
+          const onToggle = (event: Event) => {
+            const shown = (event as ToggleEvent).newState === 'open';
+            setOpen(shown);
+            if (shown) element.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+          };
+          element.addEventListener('toggle', onToggle);
+          return () => { element.removeEventListener('toggle', onToggle); };
+        }, []);
+        const positionMenu = () => {
+          if (!trigger.current || !menu.current) return;
+          const rect = trigger.current.getBoundingClientRect();
+          const width = Math.min(320, window.innerWidth - 24);
+          menu.current.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`;
+          menu.current.style.bottom = `${Math.max(12, window.innerHeight - rect.top + 8)}px`;
+          menu.current.style.maxHeight = `${Math.max(80, rect.top - 16)}px`;
+        };
+        const closeMenu = () => { if (menu.current?.matches(':popover-open')) menu.current.hidePopover(); };
+        const openSettings = () => {
+          closeMenu();
+          publishPanelDestination('settings', '#settings');
+          ctx.layout.selectPanel('office-settings');
+        };
+        return h(React.Fragment, null, h('button', {
+          type: 'button',
           className: wide ? 'dsh-office-profile' : 'dsh-office-profile dsh-office-profile-compact',
-          'aria-label': name ? `${name}, Account settings` : 'Account settings',
-          title: wide ? name || 'Account settings' : 'Account settings',
-          onClick: (event: MouseEvent) => {
-            if (context && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
-            event.preventDefault();
-            publishPanelDestination('settings', '#settings');
-            ctx.layout.selectPanel('office-settings');
-          },
+          'aria-label': name ? `${name}, account menu` : 'Account menu',
+          'aria-haspopup': 'menu', 'aria-expanded': open,
+          popoverTarget: menuId, ref: trigger,
+          title: wide ? name || 'Account' : 'Account',
+          onClick: positionMenu,
         },
           h('span', { className: 'dsh-office-profile-avatar', 'aria-hidden': 'true' }, initial ?? h(ProfileIcon, { size: 18 })),
           wide && h('span', { className: 'dsh-office-profile-name' }, name || 'Account'),
           wide && h('span', { className: 'dsh-office-profile-chevron', 'aria-hidden': 'true' }, h(ChevronIcon, { size: 16 })),
-        );
+        ), h('div', { id: menuId, ref: menu, popover: 'auto', role: 'menu', 'aria-label': 'Account', className: 'dsh-account-menu', onKeyDown: (event: KeyboardEvent) => {
+          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+          const items = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+          if (!items.length) return;
+          event.preventDefault();
+          const current = items.indexOf(document.activeElement as HTMLButtonElement);
+          const index = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+            : event.key === 'ArrowDown' ? (current + 1) % items.length : (current + items.length - 1) % items.length;
+          items[index]?.focus();
+        } },
+          h('div', { className: 'dsh-account-menu__identity' },
+            h('span', { className: 'dsh-office-profile-avatar', 'aria-hidden': 'true' }, initial ?? h(ProfileIcon, { size: 20 })),
+            h('div', { className: 'dsh-account-menu__identity-text' }, h('strong', null, name || 'Account'), email && h('span', null, email)),
+          ),
+          h('div', { className: 'dsh-account-menu__group' }, h('button', { type: 'button', role: 'menuitem', className: 'dsh-account-menu__item', onClick: openSettings },
+            h(SettingsIcon, { size: 18 }), h('span', { className: 'dsh-account-menu__item-label' }, 'Account settings'), h('span', { className: 'dsh-account-menu__item-chevron', 'aria-hidden': 'true' }, h(ChevronIcon, { size: 16 })),
+          )),
+          h('div', { className: 'dsh-account-menu__group' }, h('button', { type: 'button', role: 'menuitem', className: 'dsh-account-menu__item', disabled: !context, onClick: () => {
+            if (!context) return;
+            pendingSignOut = true;
+            if (pendingSignOutTimer !== undefined) window.clearTimeout(pendingSignOutTimer);
+            pendingSignOutTimer = window.setTimeout(() => { pendingSignOut = false; pendingSignOutTimer = undefined; }, 10_000);
+            openSettings();
+            const frame = document.querySelector<HTMLIFrameElement>('iframe.dsh-office-account-panel');
+            frame?.contentWindow?.postMessage({ type: 'dsh-office:signout-ping' }, new URL(context.accountURL).origin);
+          } }, h(SignOutIcon, { size: 18 }), h('span', { className: 'dsh-account-menu__item-label' }, 'Sign out'))),
+        ));
       };
     }
 
@@ -498,6 +570,13 @@ moduleWindow.__ModuleLoader__.load({
             const panelWindow = frame.current?.contentWindow;
             if (event.origin !== origin || !panelWindow || event.source !== panelWindow) return;
             const data = event.data as { type?: unknown; value?: unknown; destination?: unknown } | null;
+            if (data?.type === 'dsh-office:signout-ready' && pendingSignOut) {
+              pendingSignOut = false;
+              if (pendingSignOutTimer !== undefined) window.clearTimeout(pendingSignOutTimer);
+              pendingSignOutTimer = undefined;
+              panelWindow.postMessage({ type: 'dsh-office:request-signout' }, origin);
+              return;
+            }
             if (data?.type === 'dsh-office:signed-out' && typeof data.value === 'string' && context?.userId) {
               const nonce = data.value;
               if (!/^[a-f0-9-]{36}$/u.test(nonce)) return;

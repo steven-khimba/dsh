@@ -119,7 +119,7 @@ describe('gateway authorisation', () => {
 
     const sharedCookies = `__Host-office_session=alice; ${workspaceCookie}`;
     const context = await app.fetch(new Request(`${env.APP_ORIGIN}/office-context`, { headers: { cookie: sharedCookies } }), env);
-    expect(await context.json()).toMatchObject({ accountURL: `${env.APP_ORIGIN}/account`, accountName: 'alice', workspaceId: expect.any(String) });
+    expect(await context.json()).toMatchObject({ accountURL: `${env.APP_ORIGIN}/account`, accountName: 'alice', accountEmail: 'alice@example.com', workspaceId: expect.any(String) });
     const guard = await app.fetch(new Request(`${env.APP_ORIGIN}/office-storage-guard.js`, { headers: { cookie: sharedCookies } }), env);
     expect(guard.headers.get('content-type')).toContain('text/javascript');
     expect(await guard.text()).toContain("startsWith('dsh.')");

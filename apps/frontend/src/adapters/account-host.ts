@@ -20,6 +20,7 @@ export function accountHost() {
   const embedded = location.pathname === '/office-panel' && window.parent !== window;
   const parentOrigin = document.documentElement.dataset['officeParentOrigin'];
   const bridge = embedded && parentOrigin ? createOfficeFrameBridge({ target: window.parent, targetOrigin: parentOrigin }) : undefined;
+  const trustedParentOrigin = embedded && parentOrigin ? new URL(parentOrigin).origin : undefined;
   const redirect = (value: string, replace = false) => {
     const url = new URL(value, location.origin);
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('The workspace returned an invalid destination.');
@@ -38,6 +39,19 @@ export function accountHost() {
       bridge?.post({ type: changePanel ? 'dsh-office:section' : 'dsh-office:destination', value: section, destination: hash });
     },
     profileChanged() { bridge?.post({ type: 'dsh-office:profile-changed', value: 'updated' }); },
+    onSignOutRequest(listener: () => void): () => void {
+      if (!embedded || !bridge || !trustedParentOrigin) return () => undefined;
+      const ready = () => { bridge.post({ type: 'dsh-office:signout-ready' }); };
+      const receive = (event: MessageEvent<unknown>) => {
+        if (event.source !== window.parent || event.origin !== trustedParentOrigin) return;
+        const data = event.data as { readonly type?: unknown } | null;
+        if (data?.type === 'dsh-office:signout-ping') ready();
+        else if (data?.type === 'dsh-office:request-signout') listener();
+      };
+      window.addEventListener('message', receive);
+      ready();
+      return () => { window.removeEventListener('message', receive); };
+    },
     async launch(client: OfficeClient, input: WorkspaceLaunch) {
       if (input.intent === 'account') throw new Error('Account destinations must be opened from the signed-in entry.');
       if (embedded && (input.intent === 'email' || input.intent === 'schedule')) {

@@ -259,6 +259,7 @@ try {
     body: JSON.stringify({
       accountURL: `${runtimeBase}/account`,
       accountName: 'Frontend verifier',
+      accountEmail: 'verifier@example.test',
       workspaceId: 'frontend-proof-workspace',
       userId: 'frontend-proof-user',
       organisationId: 'frontend-proof-org',
@@ -285,7 +286,7 @@ try {
   await context.route('**/office-panel*', route => route.fulfill({
     status: 200,
     contentType: 'text/html',
-    body: '<!doctype html><html><body><main><h1>Account destination</h1><output id="destination"></output></main><script>document.querySelector("#destination").textContent=location.hash;</script></body></html>',
+    body: '<!doctype html><html><body><main><h1>Account destination</h1><output id="destination"></output></main><script>document.querySelector("#destination").textContent=location.hash;addEventListener("message",e=>{if(e.source!==parent||e.origin!==location.origin)return;if(e.data?.type==="dsh-office:signout-ping")parent.postMessage({type:"dsh-office:signout-ready"},location.origin);if(e.data?.type==="dsh-office:request-signout")parent.postMessage({type:"test:signout-request"},location.origin)});parent.postMessage({type:"dsh-office:signout-ready"},location.origin);</script></body></html>',
   }));
 
   await page.goto(runtimeBase, { waitUntil: 'domcontentloaded' });
@@ -307,26 +308,50 @@ try {
   assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path.endsWith('/messages')).length, 0,
     'The static account launch made a model request');
 
-  const accountSettings = page.getByRole('link', { name: 'Frontend verifier, Account settings', exact: true });
-  await accountSettings.waitFor({ state: 'visible' });
-  await accountSettings.click();
-  assert.equal(await page.getByRole('dialog', { name: 'Account', exact: true }).count(), 0,
-    'The account control opened an unnecessary dialog');
-  await waitFor('direct account settings navigation', async () => {
-    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
-    return src && new URL(src).hash === '#settings';
-  });
-
   // The smoke bridge serves the native shell directly, without the gateway's
   // HTML rewriter. Load the same Paper assets that production injects.
   await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
   await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
+  const accountSettings = page.getByRole('button', { name: 'Frontend verifier, account menu', exact: true });
+  await accountSettings.waitFor({ state: 'visible' });
+  await accountSettings.click();
+  assert.equal(await page.getByRole('dialog', { name: 'Account', exact: true }).count(), 0,
+    'The account control opened a centred dialog');
+  const accountMenu = page.getByRole('menu', { name: 'Account', exact: true });
+  await accountMenu.waitFor({ state: 'visible' });
+  assert.equal(await accountMenu.getByText('verifier@example.test', { exact: true }).count(), 1, 'The account menu did not show the current identity');
+  const menuBounds = await accountMenu.boundingBox();
+  const avatarBounds = await accountSettings.boundingBox();
+  assert(menuBounds && avatarBounds && menuBounds.y + menuBounds.height <= avatarBounds.y + 1, 'The account menu was not anchored above the avatar');
+  assert.equal(await accountSettings.getAttribute('aria-expanded'), 'true', 'The account menu did not expose its open state');
+  const screenshotDirectory = process.env.DSH_SIDEBAR_SCREENSHOT_DIR;
+  if (screenshotDirectory) {
+    await mkdir(screenshotDirectory, { recursive: true });
+    await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-light.png') });
+    await page.evaluate(() => { if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference('dark'); else globalThis.document.documentElement.dataset.appearance = 'dark'; });
+    await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-dark.png') });
+    await page.evaluate(() => { if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference('light'); else globalThis.document.documentElement.dataset.appearance = 'light'; });
+  }
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await accountMenu.getByRole('menuitem', { name: 'Sign out' }).evaluate(element => globalThis.document.activeElement === element), true, 'Arrow keys did not move through the account menu');
+  await page.keyboard.press('Escape');
+  await accountMenu.waitFor({ state: 'hidden' });
+  await waitFor('account menu accessibility state after Escape', async () => await accountSettings.getAttribute('aria-expanded') === 'false');
+  await accountSettings.click();
+  await accountMenu.getByRole('menuitem', { name: 'Account settings' }).click();
+  await waitFor('direct account settings navigation', async () => {
+    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    return src && new URL(src).hash === '#settings';
+  });
+  await page.evaluate(() => { globalThis.addEventListener('message', event => { if (event.data?.type === 'test:signout-request') globalThis.document.documentElement.dataset.signoutRequest = 'received'; }); });
+  await accountSettings.click();
+  await accountMenu.getByRole('menuitem', { name: 'Sign out' }).click();
+  await waitFor('account sign-out request', () => page.evaluate(() => globalThis.document.documentElement.dataset.signoutRequest === 'received'));
+
   await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
   // Harness keeps the expanded controls alive during its collapse animation.
   await page.waitForTimeout(250);
   const peopleButton = page.getByRole('button', { name: 'People', exact: true });
-  const screenshotDirectory = process.env.DSH_SIDEBAR_SCREENSHOT_DIR;
-  if (screenshotDirectory) await mkdir(screenshotDirectory, { recursive: true });
   const contrast = (foreground, background) => {
     const luminance = colour => {
       const channels = colour.match(/[\d.]+/gu)?.slice(0, 3).map(Number);
@@ -367,11 +392,36 @@ try {
   }
   await accountSettings.click();
   assert.equal(await page.getByRole('dialog', { name: 'Account', exact: true }).count(), 0,
-    'The collapsed account control opened an unnecessary dialog');
+    'The collapsed account control opened a centred dialog');
+  await accountMenu.waitFor({ state: 'visible' });
+  const compactMenuBounds = await accountMenu.boundingBox();
+  const compactAvatarBounds = await accountSettings.boundingBox();
+  assert(compactMenuBounds && compactAvatarBounds && compactMenuBounds.y + compactMenuBounds.height <= compactAvatarBounds.y + 1,
+    'The compact account menu was not anchored above the avatar');
+  if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-compact.png') });
+  await accountMenu.getByRole('menuitem', { name: 'Account settings' }).click();
   await waitFor('collapsed account settings navigation', async () => {
     const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
     return src && new URL(src).hash === '#settings';
   });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(400);
+  if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-mobile-before.png') });
+  const mobileAvatar = await accountSettings.count() ? await accountSettings.boundingBox() : null;
+  if (!mobileAvatar || mobileAvatar.x + mobileAvatar.width <= 0 || mobileAvatar.x >= 390) {
+    await page.locator('[data-sidebar-opener]').first().click();
+    await accountSettings.waitFor({ state: 'visible' });
+  }
+  await waitFor('closed account menu before mobile test', async () => await accountSettings.getAttribute('aria-expanded') === 'false', 5_000);
+  await accountSettings.click();
+  await accountMenu.waitFor({ state: 'visible' });
+  const mobileMenuBounds = await accountMenu.boundingBox();
+  assert(mobileMenuBounds && mobileMenuBounds.x >= 0 && mobileMenuBounds.x + mobileMenuBounds.width <= 390 && mobileMenuBounds.y >= 0,
+    'The account menu overflows the mobile viewport');
+  if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-mobile.png') });
+  await page.keyboard.press('Escape');
+  await accountMenu.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1440, height: 960 });
   await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
 
   await page.getByRole('button', { name: 'Email', exact: true }).waitFor({ state: 'visible' });

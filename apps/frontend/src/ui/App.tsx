@@ -255,7 +255,7 @@ export function App() {
     return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); clearInterval(timer); };
   }, [reloadProfile, signingOut]);
   useEffect(() => { if (profile?.authenticated) installAppearance().setPreference(profile.theme?.appearance ?? 'system'); }, [profile]);
-  const signOut = () => {
+  const signOut = useCallback(() => {
     if (signingOut) return;
     setSigningOut(true); setFailure(undefined);
     const userId = profile?.authenticated ? profile.user.id : undefined;
@@ -264,7 +264,11 @@ export function App() {
       await Promise.allSettled([...(userId ? [clearLocalDrafts({ userId }), clearEstateVoiceLocal(undefined, userId)] : []), host.clearParent()]);
       host.redirect(typeof result.url === 'string' ? result.url : '/account');
     }).catch((error: unknown) => { setFailure(errorMessage(error)); setSigningOut(false); });
-  };
+  }, [client, host, profile, signingOut]);
+  useEffect(() => {
+    if (!profile?.authenticated || !profile.user.id) return undefined;
+    return host.onSignOutRequest(signOut);
+  }, [host, profile, signOut]);
   if (!profile) {
     if (host.embedded && !failure) {
       const section = routeLocation.pathname.split('/').filter(Boolean)[0];
