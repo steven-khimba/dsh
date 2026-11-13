@@ -1,3 +1,4 @@
+// Navigation glyphs adapted from Lucide (ISC): /office-assets/lucide-license.txt
 import { applyNativeScheduleBridge } from './schedule-ux-bridge.js';
 import { createOfficeSchedulePage } from './schedule-page.js';
 import type { OfficeWorkspaceContext, WorkspaceProfileSource } from '../../../../apps/frontend/src/contracts/workspace-host.js';
@@ -457,27 +458,29 @@ moduleWindow.__ModuleLoader__.load({
     }
 
     function createIcon(path: string): (props: Record<string, unknown>) => unknown {
-      return function OfficeNavigationIcon({ size = 18 }: Record<string, unknown>): unknown {
+      return function OfficeNavigationIcon({ size = 20 }: Record<string, unknown>): unknown {
         return h('svg', {
           width: size,
           height: size,
           viewBox: '0 0 24 24',
           fill: 'none',
           stroke: 'currentColor',
-          strokeWidth: 1.8,
+          strokeWidth: 1.75,
           strokeLinecap: 'round',
           strokeLinejoin: 'round',
           'aria-hidden': 'true',
+          focusable: 'false',
+          style: { flexShrink: 0 },
         }, h('path', { d: path }));
       };
     }
 
-    const CalendarIcon = createIcon('M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4 M16 2.5v4 M4 9h16 M8 13h.01 M12 13h.01 M16 13h.01 M8 17h.01 M12 17h.01 M16 17h.01');
-    const ScheduleIcon = createIcon('M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4 M16 2.5v4 M4 9h16 M8 13h3 M8 16.5h7');
+    const CalendarIcon = createIcon('M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M3 10h18 M8 14h.01 M12 14h.01 M16 14h.01 M8 18h.01 M12 18h.01 M16 18h.01');
+    const ScheduleIcon = createIcon('M13 5h8 M13 12h8 M13 19h8 M3 17l2 2 4-4 M3 7l2 2 4-4');
     const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
     const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
     const SignOutIcon = createIcon('M10 4H5v16h5 M14 8l4 4-4 4 M8 12h10');
-    const TodayIcon = createIcon('M4 4h16v16H4z M8 8h8M8 12h8M8 16h4');
+    const TodayIcon = createIcon('M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M12 2v2 M12 20v2 M4.93 4.93l1.41 1.41 M17.66 17.66l1.41 1.41 M2 12h2 M20 12h2 M6.34 17.66l-1.41 1.41 M19.07 4.93l-1.41 1.41');
     const ChevronIcon = createIcon('m9 6 6 6-6 6');
 
     function AccountFooter(ctx: ClientContext): (props: Record<string, unknown>) => unknown {
@@ -581,7 +584,7 @@ moduleWindow.__ModuleLoader__.load({
       };
     }
 
-    const PeopleIcon = createIcon('M15.5 10a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0z M4.5 21a7.5 7.5 0 0 1 15 0 M17.5 5.5a2.5 2.5 0 0 1 0 5 M19 14.5a5 5 0 0 1 3 4.5');
+    const PeopleIcon = createIcon('M18 21a8 8 0 0 0-16 0 M15 8a5 5 0 1 1-10 0 5 5 0 0 1 10 0z M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3');
 
     function AccountPanel(ctx: ClientContext, panelId: string, section: string, label: string): () => unknown {
       return function OfficeAccountPanel(): unknown {
