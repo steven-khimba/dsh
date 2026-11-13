@@ -29,6 +29,19 @@ class WorkspaceUnavailableError extends Error {}
 class WorkspaceAccessRevokedError extends Error {}
 
 const MAX_ANTHROPIC_SSE_FRAME_CHARS = 4 * 1024 * 1024;
+const WORKSPACE_INITIAL_READY_TIMEOUT_MS = 120_000;
+type WorkspaceReadyFailure = 'native_exit' | 'missing_launch_token' | 'auth_exchange_failed' | 'timeout' | 'upstream_refused';
+
+async function classifyWorkspaceReadyFailure(response: Response): Promise<WorkspaceReadyFailure> {
+  if (response.status === 408 || response.status === 504) return 'timeout';
+  let body: string;
+  try { body = new TextDecoder().decode(await boundedBody(response, 256)); }
+  catch { return 'upstream_refused'; }
+  if (/^Harness exited \(-?\d+\)$/u.test(body)) return 'native_exit';
+  if (body === 'Native runtime did not provide a launch token') return 'missing_launch_token';
+  if (body === 'Native authentication exchange failed') return 'auth_exchange_failed';
+  return 'upstream_refused';
+}
 
 /** Observe a native Anthropic-compatible stream without changing provider bytes. */
 function observeAnthropicSse(source: ReadableStream<Uint8Array>, onDiagnostic: (diagnostic: Readonly<ModelStreamDiagnostic>) => void): ReadableStream<Uint8Array> {
@@ -373,8 +386,28 @@ export class Workspace extends Container<Env> {
         OFFICE_PUBLIC_URL: origin, OFFICE_ACCOUNT_URL: accountURL, OFFICE_GATEWAY: 'http://office.internal',
         OFFICE_MAX_FILE_BYTES: this.env.MAX_FILE_BYTES, OFFICE_MODEL: this.env.DEEPSEEK_MODEL,
       } } });
-      const ready = await this.containerFetch('http://container/__bridge/ready', { signal: AbortSignal.timeout(60000) }, 8080);
-      if (!ready.ok) throw new Error('Harness runtime did not become ready');
+      let ready: Response;
+      try {
+        // The configured start above already established the instance and port.
+        // A direct request preserves the bridge response instead of allowing
+        // Container.containerFetch() to perform another start and translate its
+        // failure into a synthetic response.
+        ready = await this.checkpointRuntime('http://container/__bridge/ready', {
+          signal: AbortSignal.timeout(WORKSPACE_INITIAL_READY_TIMEOUT_MS),
+        });
+      } catch (error) {
+        const reason: WorkspaceReadyFailure = error instanceof DOMException && error.name === 'TimeoutError'
+          ? 'timeout'
+          : 'upstream_refused';
+        console.error(JSON.stringify({ event: 'workspace_runtime_not_ready', status: null, reason }));
+        throw error;
+      }
+      if (!ready.ok) {
+        const status = ready.status;
+        const reason = await classifyWorkspaceReadyFailure(ready);
+        console.error(JSON.stringify({ event: 'workspace_runtime_not_ready', status, reason }));
+        throw new Error('Harness runtime did not become ready');
+      }
       await this.ctx.storage.delete('initialising');
     } catch (error) {
       await this.discardFailedRuntime();
