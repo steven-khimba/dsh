@@ -122,9 +122,9 @@ describe('gateway authorisation', () => {
     }
     expect((await app.fetch(new Request(`${env.APP_ORIGIN}/api/email/mock/inbox`), env)).status).toBe(401);
 
-    const entry = await app.fetch(accountRequest('/'), env);
+    const entry = await app.fetch(accountRequest('/?screen=properties'), env);
     expect(entry.status).toBe(303);
-    expect(entry.headers.get('location')).toBe('/');
+    expect(entry.headers.get('location')).toBe('/?screen=properties');
     expect(entry.headers.get('set-cookie')).toContain('__Host-office_workspace=');
     expect(stub.initialise).toHaveBeenCalledOnce();
     expect(stub.launch).toHaveBeenCalledOnce();
@@ -140,6 +140,12 @@ describe('gateway authorisation', () => {
     expect(forwarded.headers.get('cookie')).toBeNull();
 
     const sharedCookies = `__Host-office_session=alice; ${workspaceCookie}`;
+    for (const path of ['/', '/office-context']) {
+      const externalFetch = await app.fetch(new Request(`${env.APP_ORIGIN}${path}`, { headers: {
+        cookie: sharedCookies, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty',
+      } }), env);
+      expect(externalFetch.status).toBe(403);
+    }
     const context = await app.fetch(new Request(`${env.APP_ORIGIN}/office-context`, { headers: { cookie: sharedCookies } }), env);
     expect(await context.json()).toMatchObject({ accountURL: `${env.APP_ORIGIN}/account`, accountName: 'alice', accountEmail: 'alice@example.com', workspaceId: expect.any(String) });
     const guard = await app.fetch(new Request(`${env.APP_ORIGIN}/office-storage-guard.js`, { headers: { cookie: sharedCookies } }), env);
@@ -153,6 +159,22 @@ describe('gateway authorisation', () => {
     expect(mismatchedLogin.status).toBe(303);
     expect(mismatchedLogin.headers.get('set-cookie')).toContain('__Host-office_workspace=');
     expect(db.raw.prepare('SELECT user_id FROM workspaces ORDER BY user_id').all()).toEqual([{ user_id: 'alice' }, { user_id: 'bob' }]);
+  });
+  it('routes external shared-host document links through the account page without opening private data', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    for (const cookie of ['', '__Host-office_session=alice']) {
+      const response = await app.fetch(new Request(`${env.APP_ORIGIN}/?screen=properties`, { headers: {
+        cookie, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document',
+      } }), env);
+      expect(response.status).toBe(303);
+      expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/account?screen=properties#properties`);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('set-cookie')).toBeNull();
+    }
+    expect(stub.initialise).not.toHaveBeenCalled();
+    expect(stub.launch).not.toHaveBeenCalled();
+    expect(stub.fetch).not.toHaveBeenCalled();
   });
   it('consumes shared-host launch tickets without exposing a workspace identifier in the hostname', async () => {
     const { env, stub } = await environment();

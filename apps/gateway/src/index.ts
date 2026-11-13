@@ -436,18 +436,28 @@ function workspaceCookie(env: Env, token: string): string {
   return `${name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800${env.ENVIRONMENT === 'local' ? '' : '; Secure'}`;
 }
 
+function sharedAccountEntry(url: URL, env: Env): Response {
+  const target = new URL(`/account${url.search}`, env.APP_ORIGIN);
+  const screen = url.searchParams.get('screen');
+  const section = accountLaunchSection.safeParse(screen?.split('/')[0]).data;
+  if (screen && section && accountLaunchDestination(section, `#${screen}`)) target.hash = screen;
+  return new Response(null, { status: 303, headers: {
+    location: target.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+  } });
+}
+
 async function openSharedWorkspace(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const accountToken = requestCookie(request, sessionCookie(env));
   const principal = await readPrincipal(env, accountToken);
   if (!principal?.organisationId) {
-    return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
+    return sharedAccountEntry(url, env);
   }
   const organisation = await env.DB.prepare(`SELECT e.enabled FROM memberships m
     JOIN organisations o ON o.id=m.organisation_id LEFT JOIN estate_settings e ON e.organisation_id=o.id
     WHERE m.user_id=? AND o.id=? AND m.status='active' AND o.deleted_at IS NULL`)
     .bind(principal.userId, principal.organisationId).first<{ enabled: number | null }>();
-  if (!organisation) return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
+  if (!organisation) return sharedAccountEntry(url, env);
   const workspace = await privateWorkspace(env, principal);
   const stub = env.WORKSPACES.getByName(workspace.id);
   await stub.initialise(workspace.id);
@@ -460,12 +470,21 @@ async function openSharedWorkspace(request: Request, env: Env): Promise<Response
   await env.DB.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)')
     .bind(await hash(token), workspace.id, principal.sessionHash, now() + 8 * 3600, launchIntent).run();
   return new Response(null, { status: 303, headers: {
-    location: '/', 'set-cookie': workspaceCookie(env, token), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+    location: `/${url.search}`, 'set-cookie': workspaceCookie(env, token), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
   } });
 }
 
 async function workspaceRequest(request: Request, env: Env, workspaceId?: string, local = false): Promise<Response> {
   const url = new URL(request.url); const cookieName = env.ENVIRONMENT === 'local' ? 'office_workspace' : '__Host-office_workspace';
+  // External document navigations must establish a same-site account page
+  // before entering the private shell. Redirect chains retain cross-site
+  // fetch metadata even after a shared-host workspace grant is issued.
+  if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)
+    && request.headers.get('sec-fetch-site') === 'cross-site'
+    && request.headers.get('sec-fetch-mode') === 'navigate'
+    && request.headers.get('sec-fetch-dest') === 'document') {
+    return sharedAccountEntry(url, env);
+  }
   const cookie = requestCookie(request, cookieName);
   const sharedAccountToken = workspaceId ? undefined : requestCookie(request, sessionCookie(env));
   if (url.pathname === '/__office/enter') {
