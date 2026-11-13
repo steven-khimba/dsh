@@ -80,84 +80,64 @@ export function scheduleEmptyKey(filter: ScheduleStatusFilter, search: string): 
 
 export const OFFICE_SCHEDULE_PAGE_STYLE = `
 .office-schedule {
-  --schedule-content: 1100px;
-  box-sizing: border-box;
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-base);
+  --schedule-content: 1120px;
+  box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr);
+  width: 100%; height: 100%; min-width: 0; min-height: 0;
+  color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base);
   font-family: var(--dsh-font-family-text, system-ui, sans-serif);
 }
 .office-schedule *, .office-schedule *::before, .office-schedule *::after { box-sizing: border-box; }
-.office-schedule__header,
-.office-schedule__toolbar,
-.office-schedule__list-inner { width: min(100%, var(--schedule-content)); margin-inline: auto; }
-.office-schedule__header {
-  display: flex; align-items: end; justify-content: space-between; gap: 24px;
-  padding: 28px 32px 20px;
-}
-.office-schedule__header h1 { margin: 0; font-size: 26px; line-height: 1.2; letter-spacing: -.025em; }
-.office-schedule__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.office-schedule button, .office-schedule input { font: inherit; }
-.office-schedule__button {
-  min-height: 38px; padding: 8px 13px; border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 9px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base);
-  font-size: 13px; font-weight: 600; cursor: pointer;
-}
-.office-schedule__button:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.office-schedule__button--primary {
-  border-color: transparent; color: var(--accent-label, #fff);
-  background: var(--office-accent, var(--dsw-alias-state-business-primary));
-}
-.office-schedule__button--primary:hover { filter: brightness(.96); }
-.office-schedule__button--danger { color: var(--dsw-alias-state-error, #b42318); }
-.office-schedule__button:disabled, .office-schedule__button[aria-disabled="true"] { opacity: .55; cursor: default; }
-.office-schedule__toolbar {
-  display: grid; grid-template-columns:minmax(0, auto) minmax(220px, 1fr) auto; gap: 16px; align-items: center;
-  padding: 0 32px 18px;
-}
-.office-schedule__filters { display: flex; gap: 3px; padding: 3px; border-radius: 10px; background: var(--dsw-alias-bg-layer-2); }
-.office-schedule__filter {
-  min-height: 32px; padding: 5px 10px; border: 0; border-radius: 7px; color: var(--dsw-alias-label-secondary);
-  background: transparent; font-size: 12px; font-weight: 600; cursor: pointer;
-}
-.office-schedule__filter[aria-pressed="true"] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); box-shadow: 0 1px 2px rgb(0 0 0 / 8%); }
-.office-schedule__search { position: relative; min-width: 0; }
-.office-schedule__search input {
-  width: 100%; min-height: 38px; padding: 8px 38px 8px 12px; border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 9px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base);
-}
-.office-schedule__search-clear {
-  position: absolute; inset: 4px 4px 4px auto; width: 30px; border: 0; border-radius: 7px;
-  color: var(--dsw-alias-label-secondary); background: transparent; cursor: pointer;
-}
-.office-schedule__body { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; border-top: 1px solid var(--dsw-alias-border-l3); }
+.office-schedule__header, .office-schedule__toolbar, .office-schedule__list-inner { width: min(100%, var(--schedule-content)); margin-inline: auto; }
+.office-schedule__header { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 42px 40px 32px; }
+.office-schedule__heading { min-width: 0; }
+.office-schedule__header h1 { margin: 0; font-size: 32px; line-height: 1.16; letter-spacing: -.035em; }
+.office-schedule__intro { margin: 9px 0 0; color: var(--dsw-alias-label-secondary); font-size: 14px; line-height: 1.5; }
+.office-schedule__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.office-schedule button, .office-schedule input { font-family: inherit; }
+.office-schedule__button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 9px 15px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font-size: 13px; font-weight: 600; cursor: pointer; transition: background .16s, border-color .16s, transform .16s; }
+.office-schedule__button:hover { background: var(--dsw-alias-interactive-bg-hover); transform: translateY(-1px); }
+.office-schedule__button:active { transform: translateY(0); }
+.office-schedule__button--primary { border-color: transparent; color: var(--accent-label, #fff); background: var(--office-accent, var(--dsw-alias-state-business-primary)); }
+.office-schedule__button--primary:hover { background: var(--office-accent-hover, var(--office-accent, var(--dsw-alias-state-business-primary))); }
+.office-schedule__button--danger { color: var(--dsw-alias-state-error-primary, #b42318); }
+.office-schedule__button:disabled, .office-schedule__button[aria-disabled="true"] { opacity: .55; cursor: default; transform: none; }
+.office-schedule__icon { display: block; flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.office-schedule__toolbar { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; padding: 0 40px; }
+.office-schedule__filters { display: flex; gap: 24px; min-width: 0; overflow-x: auto; }
+.office-schedule__filter { position: relative; min-height: 48px; padding: 0 1px; border: 0; color: var(--dsw-alias-label-secondary); background: transparent; font-size: 13px; font-weight: 550; white-space: nowrap; cursor: pointer; }
+.office-schedule__filter:hover, .office-schedule__filter[aria-pressed="true"] { color: var(--dsw-alias-label-primary); }
+.office-schedule__filter[aria-pressed="true"]::after { content: ''; position: absolute; right: 0; bottom: 0; left: 0; height: 2px; border-radius: 2px; background: var(--office-accent, var(--dsw-alias-state-business-primary)); }
+.office-schedule__search { position: relative; width: min(100%, 250px); min-width: 0; }
+.office-schedule__search > .office-schedule__icon { position: absolute; top: 50%; left: 12px; color: var(--dsw-alias-label-secondary); transform: translateY(-50%); pointer-events: none; }
+.office-schedule__search input { width: 100%; min-height: 40px; padding: 8px 36px 8px 38px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font-size: 13px; }
+.office-schedule__search input::placeholder { color: var(--dsw-alias-label-secondary); opacity: 1; }
+.office-schedule__search-clear { position: absolute; inset: 4px 4px 4px auto; width: 32px; border: 0; border-radius: 7px; color: var(--dsw-alias-label-secondary); background: transparent; cursor: pointer; }
+.office-schedule__body { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; border-top: 1px solid var(--dsw-alias-border-l2); }
 .office-schedule__body--detail { grid-template-columns: minmax(360px, 1fr) minmax(420px, 46%); }
 .office-schedule__list-pane { min-width: 0; min-height: 0; overflow: auto; }
-.office-schedule__list-inner { padding: 24px 32px 48px; }
-.office-schedule__feedback { display: grid; justify-items: start; gap: 12px; padding: 48px 4px; color: var(--dsw-alias-label-secondary); }
+.office-schedule__list-inner { padding: 24px 40px 48px; }
+.office-schedule__feedback { display: grid; justify-items: center; text-align: center; gap: 10px; padding: clamp(54px, 11vh, 110px) 20px; color: var(--dsw-alias-label-secondary); }
 .office-schedule__feedback p { margin: 0; }
-.office-schedule__rows { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.office-schedule__row {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: start;
-  width: 100%; min-height: 76px; padding: 14px 15px; border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 11px; text-align: left; color: inherit; background: var(--dsw-alias-bg-base); cursor: pointer;
-}
-.office-schedule__row:hover { border-color: var(--dsw-alias-border-l2); background: var(--dsw-alias-interactive-bg-hover); }
+.office-schedule__empty-icon { display: grid; place-items: center; width: 68px; height: 68px; margin-bottom: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 20px; color: var(--office-accent, var(--dsw-alias-state-business-primary)); background: var(--dsw-alias-bg-layer-1); }
+.office-schedule__empty-icon .office-schedule__icon { width: 29px; height: 29px; stroke-width: 1.3; }
+.office-schedule__feedback .office-schedule__empty-title { color: var(--dsw-alias-label-primary); font-size: 16px; font-weight: 650; line-height: 1.4; }
+.office-schedule__empty-description { max-width: 340px; font-size: 13px; line-height: 1.6; }
+.office-schedule__feedback .office-schedule__button { margin-top: 10px; }
+.office-schedule__rows { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.office-schedule__row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 16px; align-items: center; width: 100%; min-height: 92px; padding: 17px 20px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; text-align: left; color: inherit; background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)); cursor: pointer; transition: border-color .16s, background .16s, transform .16s; }
+.office-schedule__row:hover { border-color: var(--dsw-alias-border-l3); background: var(--dsw-alias-interactive-bg-hover); transform: translateY(-2px); }
 .office-schedule__row[aria-expanded="true"] { border-color: var(--office-accent, var(--dsw-alias-state-business-primary)); box-shadow: 0 0 0 1px var(--office-accent, var(--dsw-alias-state-business-primary)); }
-.office-schedule__status { width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
-.office-schedule__status--active { background: var(--dsw-alias-state-success, #2e8b57); }
-.office-schedule__status--paused { background: var(--dsw-alias-state-warning, #b7791f); }
+.office-schedule__row-icon { position: relative; display: grid; place-items: center; width: 42px; height: 42px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; color: var(--dsw-alias-label-secondary); }
+.office-schedule__row-icon .office-schedule__icon { width: 20px; height: 20px; }
+.office-schedule__status { position: absolute; right: -2px; bottom: -2px; width: 9px; height: 9px; border: 2px solid var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)); border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
+.office-schedule__status--active { background: var(--dsw-alias-state-success-primary, #2e8b57); }
+.office-schedule__status--paused { background: var(--dsw-alias-state-warn-primary, #b7791f); }
 .office-schedule__row-copy { min-width: 0; }
 .office-schedule__row-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 650; }
-.office-schedule__row-prompt { display: block; overflow: hidden; margin-top: 3px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
-.office-schedule__row-meta { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 8px; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
-.office-schedule__next { display: grid; justify-items: end; gap: 3px; color: var(--dsw-alias-label-secondary); font-size: 11px; white-space: nowrap; }
-.office-schedule__next-relative { color: var(--dsw-alias-label-tertiary); }
+.office-schedule__row-prompt { display: block; overflow: hidden; margin-top: 4px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.office-schedule__row-meta { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; }
+.office-schedule__next { display: grid; justify-items: end; gap: 4px; color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: nowrap; }
+.office-schedule__next-relative { color: var(--dsw-alias-label-secondary); font-size: 11px; }
 .office-schedule :where(button, input):focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--office-accent)); outline-offset: 2px; }
 .office-schedule__dialog-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 24px; background: rgb(0 0 0 / 35%); }
 .office-schedule__dialog { width: min(100%, 440px); padding: 22px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 13px; background: var(--dsw-alias-bg-base); box-shadow: 0 20px 60px rgb(0 0 0 / 24%); }
@@ -167,26 +147,33 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 @media (max-width: 900px) {
   .office-schedule__body--detail { grid-template-columns: minmax(0, 1fr); }
   .office-schedule__body--detail .office-schedule__list-pane { display: none; }
-  .office-schedule__toolbar { grid-template-columns: 1fr auto; }
-  .office-schedule__filters { grid-column: 1 / -1; overflow-x: auto; }
 }
-@media (max-width: 620px) {
-  .office-schedule__header { align-items: stretch; padding: 20px 16px 16px; }
-  .office-schedule__header h1 { font-size: 22px; }
-  .office-schedule__actions { display: grid; grid-template-columns: 1fr 1fr; }
-  .office-schedule__toolbar { padding: 0 16px 14px; gap: 10px; }
-  .office-schedule__list-inner { padding: 16px 16px 40px; }
-  .office-schedule__clear { grid-column: 1 / -1; }
-  .office-schedule__row { grid-template-columns: auto minmax(0, 1fr); }
+@media (max-width: 700px) {
+  .office-schedule__header { align-items: flex-start; flex-direction: column; gap: 18px; padding: 26px 20px 20px; }
+  .office-schedule__header h1 { font-size: 26px; }
+  .office-schedule__actions { justify-content: flex-start; }
+  .office-schedule__toolbar { gap: 10px; padding: 0 20px 14px; }
+  .office-schedule__filters { width: 100%; gap: 16px; }
+  .office-schedule__search { width: 100%; }
+  .office-schedule__list-inner { padding: 16px 20px 40px; }
+  .office-schedule__clear { width: 100%; }
+  .office-schedule__row { grid-template-columns: auto minmax(0, 1fr); gap: 12px; padding: 15px; }
   .office-schedule__next { grid-column: 2; justify-items: start; }
 }
-@media (pointer: coarse) {
-  .office-schedule :where(button, input) { min-height: 44px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .office-schedule *, .office-schedule *::before, .office-schedule *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
-}
+@media (pointer: coarse) { .office-schedule :where(button, input) { min-height: 44px; } }
+@media (prefers-reduced-motion: reduce) { .office-schedule *, .office-schedule *::before, .office-schedule *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }
 `;
+
+function scheduleIcon(React: ReactPageApi, name: 'calendar' | 'search' | 'plus' | 'chat'): unknown {
+  const paths = {
+    calendar: ['M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v13a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V6A1.5 1.5 0 0 1 5 4.5Z', 'M7.5 2.5v4M16.5 2.5v4M3.5 9h17', 'M8 13h3M8 16.5h6'],
+    search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14ZM16 16l4 4'],
+    plus: ['M12 5v14M5 12h14'],
+    chat: ['M5 4.5h14A1.5 1.5 0 0 1 20.5 6v10a1.5 1.5 0 0 1-1.5 1.5h-8L6 21v-3.5H5A1.5 1.5 0 0 1 3.5 16V6A1.5 1.5 0 0 1 5 4.5Z', 'M8 9h8M8 13h5'],
+  };
+  return React.createElement('svg', { className: 'office-schedule__icon', viewBox: '0 0 24 24', 'aria-hidden': 'true' },
+    ...paths[name].map((d, index) => React.createElement('path', { key: index, d })));
+}
 
 const STATUS_FILTERS: readonly ScheduleStatusFilter[] = ['active', 'paused', 'ended', 'all'];
 
@@ -289,18 +276,21 @@ export function createOfficeSchedulePage(
     },
     React.createElement('style', null, OFFICE_SCHEDULE_PAGE_STYLE),
     React.createElement('header', { className: 'office-schedule__header' },
-      React.createElement('h1', { ref: heading, tabIndex: -1 }, t('title')),
+      React.createElement('div', { className: 'office-schedule__heading' },
+        React.createElement('h1', { ref: heading, tabIndex: -1 }, t('title')),
+        React.createElement('p', { className: 'office-schedule__intro' }, t('host.intro')),
+      ),
       React.createElement('div', { className: 'office-schedule__actions' },
         React.createElement('button', {
           className: 'office-schedule__button',
           type: 'button',
           onClick: props.onNewTask,
-        }, t('host.chatCreate')),
+        }, scheduleIcon(React, 'chat'), t('host.chatCreate')),
         React.createElement('button', {
           className: 'office-schedule__button office-schedule__button--primary',
           type: 'button',
           onClick: (event: ButtonEvent) => openManual(event.currentTarget),
-        }, t('host.manualCreate')),
+        }, scheduleIcon(React, 'plus'), t('host.manualCreate')),
       ),
     ),
     React.createElement('div', { className: 'office-schedule__toolbar' },
@@ -315,6 +305,7 @@ export function createOfficeSchedulePage(
         onClick: () => setFilter(value),
       }, filterLabel(value, t)))),
       React.createElement('div', { className: 'office-schedule__search' },
+        scheduleIcon(React, 'search'),
         React.createElement('input', {
           type: 'search',
           'aria-label': t('search.label'),
@@ -362,12 +353,14 @@ export function createOfficeSchedulePage(
             className: 'office-schedule__feedback',
             role: 'status',
           },
-          React.createElement('p', null, t(scheduleEmptyKey(filter, search))),
+          React.createElement('span', { className: 'office-schedule__empty-icon', 'aria-hidden': 'true' }, scheduleIcon(React, search.trim() === '' ? 'calendar' : 'search')),
+          React.createElement('p', { className: 'office-schedule__empty-title' }, t(scheduleEmptyKey(filter, search))),
+          React.createElement('p', { className: 'office-schedule__empty-description' }, t(search.trim() === '' ? 'host.emptyDescription' : 'host.searchDescription')),
           React.createElement('button', {
             className: 'office-schedule__button',
             type: 'button',
             onClick: (event: ButtonEvent) => openManual(event.currentTarget),
-          }, t('empty.action'))) : null,
+          }, scheduleIcon(React, 'plus'), t('empty.action'))) : null,
           React.createElement('ul', {
             className: 'office-schedule__rows',
             'aria-label': t('list.label'),
@@ -389,10 +382,10 @@ export function createOfficeSchedulePage(
                   detail.props.onTabChange('rule');
                 },
               },
-              React.createElement('span', {
-                className: `office-schedule__status office-schedule__status--${record.status}`,
-                'aria-hidden': 'true',
-              }),
+              React.createElement('span', { className: 'office-schedule__row-icon', 'aria-hidden': 'true' },
+                scheduleIcon(React, 'calendar'),
+                React.createElement('span', { className: `office-schedule__status office-schedule__status--${record.status}` }),
+              ),
               React.createElement('span', { className: 'office-schedule__row-copy' },
                 React.createElement('span', { className: 'office-schedule__row-title' }, nativeView.taskName(record)),
                 React.createElement('span', { className: 'office-schedule__row-prompt' }, record.prompt),
