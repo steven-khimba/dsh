@@ -97,6 +97,7 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 .office-schedule__button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 9px 15px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font-size: 13px; font-weight: 600; cursor: pointer; transition: background .16s, border-color .16s, transform .16s; }
 .office-schedule__button:hover { background: var(--dsw-alias-interactive-bg-hover); transform: translateY(-1px); }
 .office-schedule__button:active { transform: translateY(0); }
+.office-schedule__button--ghost { border-color: transparent; background: transparent; }
 .office-schedule__button--primary { border-color: transparent; color: var(--accent-label, #fff); background: var(--office-accent, var(--dsw-alias-state-business-primary)); }
 .office-schedule__button--primary:hover { background: var(--office-accent-hover, var(--office-accent, var(--dsw-alias-state-business-primary))); }
 .office-schedule__button--danger { color: var(--dsw-alias-state-error-primary, #b42318); }
@@ -164,9 +165,11 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 @media (prefers-reduced-motion: reduce) { .office-schedule *, .office-schedule *::before, .office-schedule *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }
 `;
 
-function scheduleIcon(React: ReactPageApi, name: 'calendar' | 'search' | 'plus' | 'chat'): unknown {
+function scheduleIcon(React: ReactPageApi, name: 'calendar' | 'search' | 'plus' | 'chat' | 'refresh' | 'trash'): unknown {
   const paths = {
     calendar: ['M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v13a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V6A1.5 1.5 0 0 1 5 4.5Z', 'M7.5 2.5v4M16.5 2.5v4M3.5 9h17', 'M8 13h3M8 16.5h6'],
+    refresh: ['M20 7v5h-5M4 17v-5h5', 'M6.1 6.1A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.9 5.9'],
+    trash: ['M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7'],
     search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14ZM16 16l4 4'],
     plus: ['M12 5v14M5 12h14'],
     chat: ['M5 4.5h14A1.5 1.5 0 0 1 20.5 6v10a1.5 1.5 0 0 1-1.5 1.5h-8L6 21v-3.5H5A1.5 1.5 0 0 1 3.5 16V6A1.5 1.5 0 0 1 5 4.5Z', 'M8 9h8M8 13h5'],
@@ -282,7 +285,7 @@ export function createOfficeSchedulePage(
       ),
       React.createElement('div', { className: 'office-schedule__actions' },
         React.createElement('button', {
-          className: 'office-schedule__button',
+          className: 'office-schedule__button office-schedule__button--ghost',
           type: 'button',
           onClick: props.onNewTask,
         }, scheduleIcon(React, 'chat'), t('host.chatCreate')),
@@ -321,14 +324,14 @@ export function createOfficeSchedulePage(
         }, '×'),
       ),
       filter !== 'active' && endedCount > 0 ? React.createElement('button', {
-        className: 'office-schedule__button office-schedule__button--danger office-schedule__clear',
+        className: 'office-schedule__button office-schedule__button--ghost office-schedule__button--danger office-schedule__clear',
         type: 'button',
         disabled: clearing || catalog.status !== 'ready',
         onClick: (event: ButtonEvent) => {
           returnFocus.current = event.currentTarget;
           setClearConfirm(true);
         },
-      }, t(clearing ? 'clear.pending' : 'clear.action')) : null,
+      }, scheduleIcon(React, 'trash'), t(clearing ? 'clear.pending' : 'clear.action')) : null,
     ),
     React.createElement('div', {
       className: `office-schedule__body${detailVisible ? ' office-schedule__body--detail' : ''}`,
@@ -345,10 +348,10 @@ export function createOfficeSchedulePage(
           },
           React.createElement('p', null, t('list.error')),
           React.createElement('button', {
-            className: 'office-schedule__button',
+            className: 'office-schedule__button office-schedule__button--ghost',
             type: 'button',
             onClick: () => { props.onRetry().catch(() => undefined); },
-          }, t('list.retry'))) : null,
+          }, scheduleIcon(React, 'refresh'), t('list.retry'))) : null,
           catalog.status === 'ready' && rows.length === 0 ? React.createElement('div', {
             className: 'office-schedule__feedback',
             role: 'status',

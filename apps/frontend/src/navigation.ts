@@ -1,4 +1,4 @@
-export type AccountSection = 'today' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand';
+export type AccountSection = 'today' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar';
 export interface AccountLocation { readonly section: AccountSection; readonly hash: string; readonly redirected: boolean }
 export interface AccountAccess { readonly agencyExperience: boolean; readonly peopleEnabled: boolean; readonly crmScope?: 'full' | 'catalogue_demo' | null; readonly estateEnabled?: boolean }
 
@@ -38,6 +38,7 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
   if (hash === '#properties') return { section: 'properties', hash, redirected: false };
   if (propertiesEnabled && (hash === '#properties/new' || property.test(hash))) return { section: 'properties', hash, redirected: false };
   if (hash === '#people' || person.test(hash)) return access.peopleEnabled ? { section: 'people', hash, redirected: false } : { section: home, hash: `#${home}`, redirected: true };
+  if (hash === '#calendar') return { section: 'calendar', hash, redirected: false };
   if (hash === '#email') return { section: 'email', hash, redirected: false };
   if (hash === '#scheduled') return { section: 'scheduled', hash, redirected: false };
   if (hash === '#settings') return { section: 'settings', hash, redirected: false };

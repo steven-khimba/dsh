@@ -35,6 +35,15 @@ const emailBuild = await build({
 const emailScript = emailBuild.outputFiles.find(file => file.path.endsWith('.js'))?.text;
 const emailStyle = emailBuild.outputFiles.find(file => file.path.endsWith('.css'))?.text;
 if (!emailScript || !emailStyle) throw new Error('Email browser proof output is incomplete.');
+const calendarBuild = await build({
+  entryPoints: [fileURLToPath(new URL('./calendar-harness.tsx', import.meta.url))],
+  bundle: true, platform: 'browser', format: 'esm', target: 'es2022',
+  outfile: 'calendar-proof.js', write: false,
+  define: { 'process.env.NODE_ENV': '"development"' },
+});
+const calendarScript = calendarBuild.outputFiles.find(file => file.path.endsWith('.js'))?.text;
+const calendarStyle = calendarBuild.outputFiles.find(file => file.path.endsWith('.css'))?.text;
+if (!calendarScript || !calendarStyle) throw new Error('Calendar browser proof output is incomplete.');
 const dealActionsBuild = await build({
   entryPoints: [fileURLToPath(new URL('./deal-actions-harness.tsx', import.meta.url))],
   bundle: true, platform: 'browser', format: 'esm', target: 'es2022',
@@ -77,6 +86,16 @@ const server = createServer((request, response) => {
   if (pathname === '/email-proof.js' || pathname === '/email-proof.css') {
     response.writeHead(200, { 'content-type': pathname.endsWith('.js') ? 'text/javascript' : 'text/css' });
     response.end(pathname.endsWith('.js') ? emailScript : emailStyle);
+    return;
+  }
+  if (pathname === '/calendar-proof') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end('<!doctype html><html lang="en" data-appearance="light" data-office-theme><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Calendar proof</title><link rel="stylesheet" href="/calendar-proof.css"></head><body><div id="root"></div><script type="module" src="/calendar-proof.js"></script></body></html>');
+    return;
+  }
+  if (pathname === '/calendar-proof.js' || pathname === '/calendar-proof.css') {
+    response.writeHead(200, { 'content-type': pathname.endsWith('.js') ? 'text/javascript' : 'text/css' });
+    response.end(pathname.endsWith('.js') ? calendarScript : calendarStyle);
     return;
   }
   if (pathname === '/deal-actions-proof') {

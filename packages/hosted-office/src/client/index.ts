@@ -245,6 +245,7 @@ const STARTERS = [
 ] as const;
 
 const ACCOUNT_PANELS = [
+  { id: 'office-calendar', section: 'calendar', label: 'Calendar' },
   { id: 'office-today', section: 'today', label: 'Today' },
   { id: 'estate-properties', section: 'properties', label: 'Properties' },
   { id: 'estate-people', section: 'people', label: 'People' },
@@ -422,6 +423,7 @@ moduleWindow.__ModuleLoader__.load({
       };
     }
 
+    const CalendarIcon = createIcon('M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4 M16 2.5v4 M4 9h16 M8 13h.01 M12 13h.01 M16 13h.01 M8 17h.01 M12 17h.01 M16 17h.01');
     const ScheduleIcon = createIcon('M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4 M16 2.5v4 M4 9h16 M8 13h3 M8 16.5h7');
     const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
     const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
@@ -1668,8 +1670,8 @@ moduleWindow.__ModuleLoader__.load({
           name: 'conversation.composer.dock', id: 'usage', order: 1, priority: -100,
         }, Empty));
         const navigation = [
+          { id: 'office-calendar', order: -81, label: 'Calendar', component: CalendarIcon },
           { id: 'schedules', order: -80, label: 'Scheduled tasks', component: ScheduleIcon },
-          { id: 'office-settings', order: -60, label: 'Settings', component: SettingsIcon },
         ];
         ctx.effect(() => {
           let removePeopleNavigation: (() => void) | undefined;

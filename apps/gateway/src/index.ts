@@ -14,6 +14,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { auth, authenticated, organisationContext, readPrincipal, sessionCookie } from './auth.js';
 import { email } from './email.js';
+import { mockCalendar } from './calendar-mock.js';
 import { connections } from './connections.js';
 import { membership, privateWorkspace, audit } from './db.js';
 import { boundedBody, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
@@ -31,7 +32,7 @@ export { GrantVault } from './vault.js';
 const app = new Hono<AppBindings>();
 const estateWelcomeImage = '/images/estate-welcome.webp';
 const propertyContextId = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
-const accountLaunchSection = z.enum(['today', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand']);
+const accountLaunchSection = z.enum(['today', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand', 'calendar']);
 type AccountLaunchSection = z.infer<typeof accountLaunchSection>;
 const accountEntityId = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
 const accountPropertyDestination = new RegExp(
@@ -55,7 +56,7 @@ function accountLaunchDestination(section: AccountLaunchSection, destination: st
     return match?.[1] ? { organisationId: match[1] } : null;
   }
   const exact: Partial<Record<AccountLaunchSection, string>> = {
-    email: '#email', scheduled: '#scheduled', settings: '#settings', 'agency-brand': '#agency-brand',
+    calendar: '#calendar', email: '#email', scheduled: '#scheduled', settings: '#settings', 'agency-brand': '#agency-brand',
   };
   return destination === exact[section] ? {} : null;
 }
@@ -178,6 +179,7 @@ app.use('/api/*', (c, next) => {
 app.route('/api/estate-agents', estateAgents);
 app.route('/api/drafts', drafts);
 app.route('/api/email', email);
+app.route('/api/calendar-mock', mockCalendar);
 app.route('/api/crm', crmAccountRoutes);
 app.route('/api/property-results', propertyResults);
 app.route('/api/property-files', propertyFiles);
@@ -399,7 +401,7 @@ const sharedAccountPaths = [
   '/api/crm',
   estateWelcomeImage, '/mobile-login', '/mobile-login.html', '/office-assets',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents',
-  '/api/today', '/api/drafts', '/api/email', '/api/files', '/api/property-results', '/api/property-files',
+  '/api/today', '/api/drafts', '/api/calendar-mock', '/api/email', '/api/files', '/api/property-results', '/api/property-files',
   '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo',
 ];
 

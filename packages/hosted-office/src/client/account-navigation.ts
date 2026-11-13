@@ -1,6 +1,6 @@
 export interface AccountNavigationTarget {
-  panel: 'dsh-email.workbench' | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings' | 'office-agency-brand' | 'schedules';
-  section: 'email' | 'today' | 'properties' | 'people' | 'settings' | 'agency-brand' | 'scheduled';
+  panel: 'dsh-email.workbench' | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings' | 'office-agency-brand' | 'schedules' | 'office-calendar';
+  section: 'email' | 'today' | 'properties' | 'people' | 'settings' | 'agency-brand' | 'scheduled' | 'calendar';
   destination: string;
 }
 
@@ -23,6 +23,7 @@ export const LEGACY_ACCOUNT_PANELS = [
 ] as const;
 
 const PANELS = {
+  calendar: 'office-calendar',
   email: 'dsh-email.workbench',
   today: 'office-today',
   properties: 'estate-properties',

@@ -3,6 +3,11 @@ import { resolveAccountLocation } from "../apps/frontend/src/navigation.js";
 
 const access = { agencyExperience: true, peopleEnabled: true, crmScope: "full" as const };
 describe("frontend account navigation", () => {
+  it("opens the authorised private calendar for agency and general workspaces", () => {
+    for (const value of [access, { agencyExperience: false, peopleEnabled: false }]) {
+      expect(resolveAccountLocation("#calendar", value)).toEqual({ section: "calendar", hash: "#calendar", redirected: false });
+    }
+  });
   it("keeps canonical record links", () => {
     expect(
       resolveAccountLocation(

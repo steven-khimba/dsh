@@ -13,6 +13,7 @@ import { TodayPage } from '../features/today/TodayPage.js';
 import { WorkPage } from '../features/work/WorkPage.js';
 import { errorMessage } from '../shared/Status.js';
 
+const CalendarPage = lazy(async () => ({ default: (await import('../features/calendar/index.js')).CalendarPage }));
 const SettingsPage = lazy(async () => ({ default: (await import('../features/settings/index.js')).SettingsPage }));
 const PeoplePage = lazy(async () => ({ default: (await import('../features/people/index.js')).PeoplePage }));
 const PropertiesPage = lazy(async () => ({ default: (await import('../features/properties/index.js')).PropertiesPage }));
@@ -24,7 +25,7 @@ const CreatePropertyPage = lazy(async () => ({ default: (await import('../featur
 type Host = ReturnType<typeof accountHost>;
 
 const sectionTitles: Record<AccountSection, string> = {
-  today: 'Today', work: 'Your work', properties: 'Properties', people: 'People',
+  calendar: 'Calendar', today: 'Today', work: 'Your work', properties: 'Properties', people: 'People',
   email: 'Email', scheduled: 'Scheduled tasks', settings: 'Settings', 'agency-brand': 'Agency brand',
 };
 
@@ -97,6 +98,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
     if (!organisation) return <><header className="page-heading"><h1>{profile.organisations.length ? 'Choose an organisation' : 'An invitation is required'}</h1></header>
       {profile.organisations.length ? <ul className="work-list">{profile.organisations.map(item => <li key={item.id}><button type="button" onClick={() => { selectOrganisation(item.id); }}>{item.name}</button></li>)}</ul> : <p>Open the invitation from your organisation to join its workspace.</p>}</>;
     switch (route.section) {
+      case 'calendar': return <CalendarPage {...props} />;
       case 'today': return <TodayPage {...props} />;
       case 'work': return <WorkPage {...props} filesOnly={route.hash === '#work/files'} />;
       case 'settings': return <SettingsPage {...props} onSignOut={signOut} signingOut={signingOut} />;
@@ -115,7 +117,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
   };
   return <div className="embedded-account">
     <a className="skip-link" href="#main" onClick={event => { event.preventDefault(); document.querySelector<HTMLElement>('#main')?.focus(); }}>Skip to content</a>
-    <main id="main" tabIndex={-1} aria-busy={signingOut}>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}<Suspense fallback={<PageLoading section={route.section} />}>{page()}</Suspense></main>
+    <main id="main" className={route.section === 'calendar' ? 'calendar-main' : undefined} tabIndex={-1} aria-busy={signingOut}>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}<Suspense fallback={<PageLoading section={route.section} />}>{page()}</Suspense></main>
   </div>;
 }
 
@@ -272,7 +274,7 @@ export function App() {
   if (!profile) {
     if (host.embedded && !failure) {
       const section = routeLocation.pathname.split('/').filter(Boolean)[0];
-      const headings: Readonly<Record<string, string>> = { today: 'Today', properties: 'Properties', people: 'People', settings: 'Settings', 'agency-brand': 'Agency brand', work: 'Work' };
+      const headings: Readonly<Record<string, string>> = { calendar: 'Calendar', today: 'Today', properties: 'Properties', people: 'People', settings: 'Settings', 'agency-brand': 'Agency brand', work: 'Work' };
       return <div className="embedded-account"><main id="main" aria-busy="true">
         {section && headings[section] ? <header className="page-heading"><h1>{headings[section]}</h1></header> : null}
         <p className="visually-hidden" role="status">Loading your account…</p>

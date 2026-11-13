@@ -117,6 +117,26 @@ Backend support is not UI scope. In particular, the rewrite must not expose the
 hidden account, rules or task actions or substitute the gateway provider API for
 the hosted demo workbench.
 
+### Calendar
+
+The Calendar screen is account-owned and runs inside `/office-panel`. Its typed
+adapter binds every request to the selected organisation and validates the echoed
+organisation response. The authenticated `/api/calendar-mock` route resolves the
+signed-in user's private workspace and forwards to its Durable Object; the UI
+does not keep a second editable event store. Hosted-agent `calendar_*` tools use
+the same internal owner, so UI and agent writes share event revisions and surface
+conflicts instead of overwriting one another. The owner returns a server-managed
+per-user source preset with a `readOnly` flag. It filters event reads to those
+sources and rejects UI or agent creates, updates, moves and deletes that exceed
+the same source access.
+
+The current Google and Outlook sources are explicitly synthetic and all events
+are mock data. This integration makes no provider call and grants no provider or
+CRM permission. A future connected-calendar adapter must preserve the existing
+provider scopes and CRM proposal/confirmation rules rather than reusing mock
+write authority for real events. Provider sharing and the DSH source preset are
+separate controls; effective connected-calendar access is their intersection.
+
 ## Enforcement and release gates
 
 Standard TypeScript, ESLint, React Hooks and accessibility rules enforce code

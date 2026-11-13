@@ -1,0 +1,353 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type SyntheticEvent } from 'react';
+import { createCalendarClient, type CalendarClient, type CalendarEvent, type CalendarEventFields, type CalendarSource } from '../../adapters/calendar-client.js';
+import type { OfficeClient } from '../../adapters/office-client.js';
+import type { FeatureProps } from '../../contracts/application.js';
+import { GhostIconButton } from '../../shared/GhostIconButton.js';
+import './calendar.css';
+
+export type CalendarPageProps = FeatureProps & {
+  readonly createClient?: (client: Pick<OfficeClient, 'request'>) => CalendarClient;
+};
+
+type EditorState = { readonly event?: CalendarEvent; readonly date: Date; readonly timeSelected?: boolean };
+type CalendarView = 'month' | 'week' | 'day';
+type TimedSegment = {
+  readonly event: CalendarEvent;
+  readonly startsBefore: boolean;
+  readonly endsAfter: boolean;
+  readonly top: number;
+  readonly height: number;
+  readonly column: number;
+  readonly columns: number;
+};
+
+const dateKey = (date: Date) => `${String(date.getFullYear())}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+const formText = (values: FormData, key: string) => {
+  const value = values.get(key);
+  return typeof value === 'string' ? value : '';
+};
+const sameDay = (left: Date, right: Date) => dateKey(left) === dateKey(right);
+const monthTitle = (date: Date) => new Intl.DateTimeFormat('en-IE', { month: 'long', year: 'numeric' }).format(date);
+const dayTitle = (date: Date) => new Intl.DateTimeFormat('en-IE', { weekday: 'long', day: 'numeric', month: 'long' }).format(date);
+const eventTime = (event: CalendarEvent) => event.allDay ? 'All day' : new Intl.DateTimeFormat('en-IE', { hour: '2-digit', minute: '2-digit' }).format(new Date(event.start));
+const localValue = (iso: string) => {
+  const date = new Date(iso), offset = date.getTimezoneOffset() * 60_000;
+  return new Date(date.getTime() - offset).toISOString().slice(0, 16);
+};
+const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+const addDays = (date: Date, amount: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + amount);
+const startOfWeek = (date: Date) => addDays(startOfDay(date), -((date.getDay() + 6) % 7));
+const startOfGrid = (month: Date) => {
+  return startOfWeek(new Date(month.getFullYear(), month.getMonth(), 1));
+};
+export function calendarRange(month: Date) {
+  const start = startOfGrid(month), end = addDays(start, 42);
+  return { start: start.toISOString(), end: end.toISOString() };
+}
+export function monthDays(month: Date): readonly Date[] {
+  const start = startOfGrid(month);
+  return Array.from({ length: 42 }, (_, index) => addDays(start, index));
+}
+
+function visibleRange(view: CalendarView, month: Date, selected: Date) {
+  if (view === 'month') return calendarRange(month);
+  const start = view === 'week' ? startOfWeek(selected) : startOfDay(selected);
+  return { start: start.toISOString(), end: addDays(start, view === 'week' ? 7 : 1).toISOString() };
+}
+
+function weekTitle(date: Date) {
+  const start = startOfWeek(date), end = addDays(start, 6);
+  const withYear = new Intl.DateTimeFormat('en-IE', { day: 'numeric', month: 'long', year: 'numeric' });
+  if (start.getFullYear() !== end.getFullYear()) return `${withYear.format(start)}–${withYear.format(end)}`;
+  if (start.getMonth() !== end.getMonth()) {
+    return `${new Intl.DateTimeFormat('en-IE', { day: 'numeric', month: 'long' }).format(start)}–${withYear.format(end)}`;
+  }
+  return `${String(start.getDate())}–${withYear.format(end)}`;
+}
+
+export function layoutTimedEvents(day: Date, events: readonly CalendarEvent[]): readonly TimedSegment[] {
+  const dayStart = startOfDay(day), dayEnd = addDays(dayStart, 1);
+  const raw = events.filter(event => !event.allDay && new Date(event.start) < dayEnd && new Date(event.end) > dayStart)
+    .map(event => {
+      const start = new Date(event.start), end = new Date(event.end);
+      const startMinute = start < dayStart ? 0 : start.getHours() * 60 + start.getMinutes() + start.getSeconds() / 60;
+      const rawEndMinute = end >= dayEnd ? 1440 : end.getHours() * 60 + end.getMinutes() + end.getSeconds() / 60;
+      return { event, start: startMinute, end: Math.max(startMinute + 1, rawEndMinute) };
+    })
+    .filter(item => item.end > item.start && item.start < 1440)
+    .toSorted((left, right) => left.start - right.start || left.end - right.end);
+  const groups: Array<typeof raw> = [];
+  let groupEnd = 0;
+  for (const item of raw) {
+    if (groups.length === 0 || item.start >= groupEnd) groups.push([item]);
+    else groups.at(-1)?.push(item);
+    groupEnd = groups.at(-1)?.length === 1 ? item.end : Math.max(groupEnd, item.end);
+  }
+  return groups.flatMap(group => {
+    const columnEnds: number[] = [];
+    const assigned = group.map(item => {
+      let column = columnEnds.findIndex(end => end <= item.start);
+      if (column === -1) column = columnEnds.length;
+      columnEnds[column] = item.end;
+      return { ...item, column };
+    });
+    const columns = Math.max(1, columnEnds.length);
+    return assigned.map(item => ({
+      event: item.event,
+      startsBefore: new Date(item.event.start) < dayStart,
+      endsAfter: new Date(item.event.end) > dayEnd,
+      top: (item.start / 1440) * 100,
+      height: ((Math.min(1440, item.end) - item.start) / 1440) * 100,
+      column: item.column,
+      columns,
+    }));
+  });
+}
+
+function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, onClose, onSave, onDelete }: {
+  readonly state: EditorState; readonly sources: readonly CalendarSource[]; readonly timeZone: string; readonly busy: boolean; readonly readOnly: boolean;
+  readonly requestError: string;
+  readonly onClose: () => void; readonly onSave: (fields: CalendarEventFields) => Promise<void>; readonly onDelete: (() => Promise<void>) | undefined;
+}) {
+  const event = state.event;
+  const dialogRef = useRef<HTMLElement>(null);
+  const closeRef = useRef(onClose);
+  const [validation, setValidation] = useState('');
+  const suggestedStart = !state.timeSelected && state.date.getHours() === 0 && state.date.getMinutes() === 0
+    ? new Date(state.date.getFullYear(), state.date.getMonth(), state.date.getDate(), 9)
+    : state.date;
+  const initialStart = event ? localValue(event.start) : localValue(suggestedStart.toISOString());
+  const initialEnd = event ? localValue(event.end) : localValue(new Date(suggestedStart.getTime() + 30 * 60_000).toISOString());
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
+  useEffect(() => { if (readOnly) dialogRef.current?.querySelector<HTMLButtonElement>('button')?.focus(); }, [readOnly]);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const onKeyDown = (keyboardEvent: KeyboardEvent) => {
+      if (keyboardEvent.key === 'Escape' && !busy) { keyboardEvent.preventDefault(); closeRef.current(); return; }
+      if (keyboardEvent.key !== 'Tab' || !dialog) return;
+      const focusable = [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')];
+      if (focusable.length === 0) return;
+      const activeIndex = focusable.findIndex(element => element === document.activeElement);
+      const nextIndex = activeIndex === -1
+        ? (keyboardEvent.shiftKey ? focusable.length - 1 : 0)
+        : (activeIndex + (keyboardEvent.shiftKey ? -1 : 1) + focusable.length) % focusable.length;
+      keyboardEvent.preventDefault();
+      focusable[nextIndex]?.focus();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => { document.removeEventListener('keydown', onKeyDown); };
+  }, [busy]);
+  const submit = (formEvent: SyntheticEvent<HTMLFormElement>) => {
+    formEvent.preventDefault();
+    if (readOnly) return;
+    const values = new FormData(formEvent.currentTarget);
+    const allDay = values.get('allDay') === 'on';
+    const startInput = formText(values, 'start');
+    const endInput = formText(values, 'end');
+    const start = new Date(allDay ? `${startInput.slice(0, 10)}T00:00:00` : startInput);
+    const end = new Date(allDay ? `${endInput.slice(0, 10)}T23:59:59` : endInput);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) { setValidation('Enter a valid start and end time.'); return; }
+    if (end <= start) { setValidation('The end time must be after the start time.'); return; }
+    setValidation('');
+    const fields: CalendarEventFields = {
+      calendarId: formText(values, 'calendarId'), title: formText(values, 'title').trim(), allDay,
+      start: start.toISOString(), end: end.toISOString(),
+      location: formText(values, 'location').trim(), notes: formText(values, 'notes').trim(),
+    };
+    onSave(fields).catch(() => undefined);
+  };
+  return <div className="calendar-dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+    <section ref={dialogRef} className="calendar-dialog" role="dialog" aria-modal="true" aria-labelledby="calendar-editor-title" aria-describedby={validation || requestError ? 'calendar-editor-error' : undefined}>
+      <header><div><p>{readOnly ? 'Read-only calendar' : event ? 'Calendar event' : 'New calendar event'}</p><h2 id="calendar-editor-title">{readOnly ? 'Event details' : event ? 'Edit event' : 'Add event'}</h2></div><GhostIconButton icon="close" label="Close event editor" onClick={onClose} disabled={busy} /></header>
+      <form onSubmit={submit}>
+        <label>Title<input name="title" required autoFocus={!readOnly} disabled={readOnly} defaultValue={event?.title ?? ''} /></label>
+        <label>Calendar<select name="calendarId" required disabled={readOnly} defaultValue={event?.calendarId ?? sources[0]?.id}>{sources.map(source => <option key={source.id} value={source.id}>{source.name} · {source.account}</option>)}</select></label>
+        <div className="calendar-dialog__dates"><label>Starts<input name="start" type="datetime-local" required disabled={readOnly} defaultValue={initialStart} /></label><label>Ends<input name="end" type="datetime-local" required disabled={readOnly} defaultValue={initialEnd} /></label></div>
+        <label className="calendar-check"><input name="allDay" type="checkbox" disabled={readOnly} defaultChecked={event?.allDay} /><span>All-day event</span></label>
+        <p className="calendar-time-zone">Times use {timeZone}.{readOnly ? ' This calendar can be viewed but not changed.' : ''}</p>
+        <label>Location<input name="location" disabled={readOnly} defaultValue={event?.location ?? ''} /></label>
+        <label>Notes<textarea name="notes" rows={3} disabled={readOnly} defaultValue={event?.notes ?? ''} /></label>
+        {validation || requestError ? <p id="calendar-editor-error" className="calendar-dialog__error" role="alert">{validation || requestError}</p> : null}
+        <footer>{!readOnly && onDelete ? <button type="button" className="calendar-button danger ghost" disabled={busy} onClick={() => { onDelete().catch(() => undefined); }}>Delete event</button> : <span />}
+          <div>{readOnly ? <button type="button" className="calendar-button primary" onClick={onClose}>Close</button> : <><button type="button" className="calendar-button ghost" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="calendar-button primary" disabled={busy}>{busy ? 'Saving…' : 'Save event'}</button></>}</div></footer>
+      </form>
+    </section>
+  </div>;
+}
+
+function TimelineView({ view, selected, eventsByDay, sourceById, canWrite, onSelect, onOpen }: {
+  readonly view: Exclude<CalendarView, 'month'>;
+  readonly selected: Date;
+  readonly eventsByDay: ReadonlyMap<string, readonly CalendarEvent[]>;
+  readonly sourceById: ReadonlyMap<string, CalendarSource>;
+  readonly canWrite: boolean;
+  readonly onSelect: (date: Date) => void;
+  readonly onOpen: (state: EditorState, trigger?: HTMLElement) => void;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const days = useMemo(() => {
+    const start = view === 'week' ? startOfWeek(selected) : startOfDay(selected);
+    return Array.from({ length: view === 'week' ? 7 : 1 }, (_, index) => addDays(start, index));
+  }, [selected, view]);
+  const firstDayKey = dateKey(days[0] ?? selected);
+  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 7 * 56; }, [firstDayKey, view]);
+  return <div className={`calendar-timeline calendar-timeline--${view}`} aria-label={`${view === 'week' ? 'Week' : 'Day'} view`} style={{ '--calendar-days': String(days.length) } as CSSProperties}>
+    <div className="calendar-timeline__header">
+      <span aria-hidden="true" />
+      {days.map(day => <button type="button" key={dateKey(day)} className={sameDay(day, selected) ? 'selected' : ''} aria-label={`Select ${dayTitle(day)}`} onClick={() => { onSelect(day); }} onDoubleClick={mouseEvent => { if (canWrite) onOpen({ date: day }, mouseEvent.currentTarget); }}><span>{new Intl.DateTimeFormat('en-IE', { weekday: 'short' }).format(day)}</span><strong className={sameDay(day, new Date()) ? 'today' : ''}>{day.getDate()}</strong></button>)}
+      <span className="calendar-all-day-label">All day</span>
+      {days.map(day => <div className="calendar-all-day" key={`all-${dateKey(day)}`}>{(eventsByDay.get(dateKey(day)) ?? []).filter(event => event.allDay).map(event => {
+        const source = sourceById.get(event.calendarId), dayStart = startOfDay(day), dayEnd = addDays(dayStart, 1);
+        return <button type="button" key={event.id} className={[new Date(event.start) < dayStart && 'starts-before', new Date(event.end) > dayEnd && 'ends-after'].filter(Boolean).join(' ')} style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties} onClick={clickEvent => { onOpen({ event, date: new Date(event.start) }, clickEvent.currentTarget); }} title={`${event.title} · ${source?.name ?? 'Calendar'}`}>{event.title}</button>;
+      })}</div>)}
+    </div>
+    <div ref={scrollRef} className="calendar-timeline__scroll">
+      <div className="calendar-timeline__body">
+        <div className="calendar-time-rail" aria-hidden="true">{Array.from({ length: 24 }, (_, hour) => <span key={hour} style={{ top: `${String((hour / 24) * 100)}%` }}>{String(hour).padStart(2, '0')}:00</span>)}</div>
+        {days.map(day => <div key={dateKey(day)} className={['calendar-time-day', sameDay(day, new Date()) && 'today'].filter(Boolean).join(' ')} onDoubleClick={mouseEvent => {
+          if (!canWrite || mouseEvent.target !== mouseEvent.currentTarget) return;
+          const bounds = mouseEvent.currentTarget.getBoundingClientRect();
+          const minutes = Math.min(23 * 60 + 30, Math.max(0, Math.round((((mouseEvent.clientY - bounds.top) / bounds.height) * 24 * 60) / 30) * 30));
+          onOpen({ date: new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.min(23, Math.floor(minutes / 60)), minutes % 60), timeSelected: true });
+        }}>{layoutTimedEvents(day, eventsByDay.get(dateKey(day)) ?? []).map(segment => {
+          const source = sourceById.get(segment.event.calendarId);
+          const style = {
+            '--calendar-color': source?.color ?? 'var(--accent)',
+            top: `${String(segment.top)}%`, height: `${String(segment.height)}%`,
+            left: `calc(${String((segment.column / segment.columns) * 100)}% + 2px)`, width: `calc(${String(100 / segment.columns)}% - 4px)`,
+          } as CSSProperties;
+          return <button type="button" key={segment.event.id} className={['calendar-timed-event', segment.height <= (45 / 1440) * 100 && 'compact', segment.startsBefore && 'starts-before', segment.endsAfter && 'ends-after'].filter(Boolean).join(' ')} style={style} onClick={clickEvent => { onOpen({ event: segment.event, date: new Date(segment.event.start) }, clickEvent.currentTarget); }} title={`${eventTime(segment.event)} · ${segment.event.title}`}><time>{segment.startsBefore ? '↥ ' : ''}{eventTime(segment.event)}</time><strong>{segment.event.title}</strong>{view === 'day' && segment.event.location ? <small>{segment.event.location}</small> : null}</button>;
+        })}</div>)}
+      </div>
+    </div>
+  </div>;
+}
+
+export function CalendarPage({ client: officeClient, profile, createClient = createCalendarClient }: CalendarPageProps) {
+  const owner = profile.organisationId;
+  const client = useMemo(() => owner ? createClient(officeClient) : undefined, [createClient, officeClient, owner]);
+  const [sources, setSources] = useState<readonly CalendarSource[]>([]);
+  const [events, setEvents] = useState<readonly CalendarEvent[]>([]);
+  const [visible, setVisible] = useState<ReadonlySet<string>>(new Set());
+  const [view, setView] = useState<CalendarView>('month');
+  const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const [selected, setSelected] = useState(() => new Date());
+  const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [editor, setEditor] = useState<EditorState>();
+  const [editorReturnFocus, setEditorReturnFocus] = useState<HTMLElement>();
+  const eventsAbort = useRef<AbortController | undefined>(undefined);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const range = useMemo(() => visibleRange(view, month, selected), [month, selected, view]);
+
+  useEffect(() => {
+    if (!client) return;
+    const abort = new AbortController();
+    Promise.resolve().then(() => { if (!abort.signal.aborted) { setLoading(true); setError(''); } return client.sources(abort.signal); })
+      .then(value => { if (!abort.signal.aborted) { setSources(value); setVisible(new Set(value.map(source => source.id))); } })
+      .catch((reason: unknown) => { if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : 'Calendars could not load.'); })
+      .finally(() => { if (!abort.signal.aborted) setLoading(false); });
+    return () => { abort.abort(); eventsAbort.current?.abort(); };
+  }, [client]);
+
+  const refresh = useCallback(async () => {
+    if (!client) return;
+    eventsAbort.current?.abort();
+    const abort = new AbortController();
+    eventsAbort.current = abort;
+    setLoading(true); setError('');
+    try { const nextEvents = await client.events({ ...range, calendars: [...visible] }, abort.signal); if (!abort.signal.aborted) setEvents(nextEvents); }
+    catch (reason) { if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : 'Events could not load.'); }
+    finally { if (!abort.signal.aborted) setLoading(false); }
+  }, [client, range, visible]);
+  useEffect(() => { if (client && sources.length > 0) Promise.resolve().then(refresh).catch(() => undefined); }, [client, refresh, sources.length]);
+  useEffect(() => {
+    const onFocus = () => { if (!document.hidden) refresh().catch(() => undefined); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => { window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onFocus); };
+  }, [refresh]);
+
+  const days = useMemo(() => monthDays(month), [month]);
+  const mobileDays = useMemo(() => Array.from({ length: 7 }, (_, index) => addDays(selected, index - 3)), [selected]);
+  const sourceById = useMemo(() => new Map(sources.map(source => [source.id, source])), [sources]);
+  const writableSources = useMemo(() => sources.filter(source => !source.readOnly), [sources]);
+  const eventsByDay = useMemo(() => {
+    const map = new Map<string, CalendarEvent[]>();
+    for (const item of events) {
+      const cursor = startOfDay(new Date(item.start));
+      const last = startOfDay(new Date(new Date(item.end).getTime() - 1));
+      for (let offset = 0; offset < 43; offset += 1) {
+        if (cursor > last) break;
+        const key = dateKey(cursor);
+        map.set(key, [...(map.get(key) ?? []), item]);
+        cursor.setDate(cursor.getDate() + 1);
+      }
+    }
+    return map;
+  }, [events]);
+  const selectedEvents = (eventsByDay.get(dateKey(selected)) ?? []).toSorted((a, b) => a.start.localeCompare(b.start));
+  const periodTitle = view === 'month' ? monthTitle(month) : view === 'week' ? weekTitle(selected) : dayTitle(selected);
+  const periodName = view === 'month' ? 'month' : view;
+  const setDate = (date: Date) => { setSelected(date); setMonth(new Date(date.getFullYear(), date.getMonth(), 1)); };
+  const move = (delta: number) => {
+    if (view === 'month') {
+      setMonth(current => { const next = new Date(current.getFullYear(), current.getMonth() + delta, 1); setSelected(next); return next; });
+      return;
+    }
+    setDate(addDays(selected, delta * (view === 'week' ? 7 : 1)));
+  };
+  const today = () => { setDate(new Date()); };
+  const changeView = (next: CalendarView) => { setView(next); if (next === 'month') setMonth(new Date(selected.getFullYear(), selected.getMonth(), 1)); };
+  const toggleSource = (id: string) => { setVisible(current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; }); };
+  const openEditor = (state: EditorState, trigger?: HTMLElement) => {
+    setEditorReturnFocus(trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : undefined));
+    setError('');
+    setEditor(state);
+  };
+  const closeEditor = () => {
+    const returnTarget = editorReturnFocus;
+    setEditor(undefined);
+    window.requestAnimationFrame(() => { if (returnTarget?.isConnected) returnTarget.focus(); });
+  };
+  const save = async (fields: CalendarEventFields) => {
+    if (!client || !editor || sourceById.get(editor.event?.calendarId ?? fields.calendarId)?.readOnly) return;
+    setBusy(true); setError('');
+    try { if (editor.event) await client.update(editor.event.id, editor.event.revision, fields); else await client.create(fields); closeEditor(); await refresh(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The event could not be saved.'); }
+    finally { setBusy(false); }
+  };
+  const remove = async () => {
+    if (!client || !editor?.event || sourceById.get(editor.event.calendarId)?.readOnly) return;
+    setBusy(true); setError('');
+    try { await client.delete(editor.event.id, editor.event.revision); closeEditor(); await refresh(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The event could not be deleted.'); }
+    finally { setBusy(false); }
+  };
+  const editorReadOnly = editor?.event ? sourceById.get(editor.event.calendarId)?.readOnly === true : false;
+  const canWrite = writableSources.length > 0;
+
+  return <section className="calendar-page" aria-labelledby="calendar-title" aria-busy={owner ? loading : false}>
+    <header className="calendar-header"><div><p>Private workspace · Mock data</p><h1 id="calendar-title">Calendar</h1></div><button type="button" className="calendar-button primary" onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }} disabled={!client || !canWrite}>Add event</button></header>
+    <div className="calendar-toolbar">
+      <div className="calendar-toolbar__period"><GhostIconButton icon="left" label={`Previous ${periodName}`} onClick={() => { move(-1); }} /><button type="button" className="calendar-button ghost" onClick={today}>Today</button><GhostIconButton icon="right" label={`Next ${periodName}`} onClick={() => { move(1); }} /><h2>{periodTitle}</h2></div>
+      <div className="calendar-toolbar__actions"><div className="calendar-view-switcher" role="group" aria-label="Calendar view">{(['month', 'week', 'day'] as const).map(option => <button type="button" key={option} aria-pressed={view === option} onClick={() => { changeView(option); }}>{option[0]?.toUpperCase()}{option.slice(1)}</button>)}</div><GhostIconButton icon="refresh" label="Refresh events" onClick={() => { refresh().catch(() => undefined); }} disabled={loading || !client} /></div>
+    </div>
+    {!owner || error ? <p className="calendar-alert" role="alert">{owner ? error : 'Choose an organisation to open the calendar.'}</p> : null}
+    <div className={`calendar-layout calendar-layout--${view}`}>
+      <aside className="calendar-sources" aria-label="Calendars"><h2>Calendars</h2>{sources.map(source => <label key={source.id}><input type="checkbox" checked={visible.has(source.id)} onChange={() => { toggleSource(source.id); }} /><span className="calendar-source-dot" style={{ '--calendar-color': source.color } as CSSProperties} /><span><strong><span>{source.name}</span>{source.readOnly ? <em>Read only</em> : null}</strong><small>{source.provider === 'google' ? 'Google' : 'Outlook'} · {source.account}</small></span></label>)}<p>Connections are mocked for now.</p></aside>
+      {view === 'month' ? <div className="calendar-month" aria-label="Month view">
+        <div className="calendar-weekdays" aria-hidden="true">{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => <span key={day}>{day}</span>)}</div>
+        <div className="calendar-grid">{days.map(day => {
+          const dayEvents = eventsByDay.get(dateKey(day)) ?? [];
+          return <button type="button" key={dateKey(day)} className={['calendar-day', day.getMonth() !== month.getMonth() && 'outside', sameDay(day, new Date()) && 'today', sameDay(day, selected) && 'selected'].filter(Boolean).join(' ')} aria-label={`${dayTitle(day)}, ${String(dayEvents.length)} events`} aria-pressed={sameDay(day, selected)} onClick={() => { setDate(day); }} onDoubleClick={mouseEvent => { if (canWrite) { setDate(day); openEditor({ date: day }, mouseEvent.currentTarget); } }}><time dateTime={dateKey(day)}>{day.getDate()}</time><span className="calendar-day__events">{dayEvents.slice(0, 2).map(item => <span key={item.id} style={{ '--calendar-color': sourceById.get(item.calendarId)?.color ?? 'var(--accent)' } as CSSProperties}>{eventTime(item)} {item.title}</span>)}{dayEvents.length > 2 ? <small>+{String(dayEvents.length - 2)} more</small> : null}</span></button>;
+        })}</div>
+      </div> : <TimelineView view={view} selected={selected} eventsByDay={eventsByDay} sourceById={sourceById} canWrite={canWrite} onSelect={setDate} onOpen={openEditor} />}
+      <div className="calendar-mobile-days" aria-label="Choose a day">{mobileDays.map(day => {
+        const count = eventsByDay.get(dateKey(day))?.length ?? 0;
+        return <button type="button" key={dateKey(day)} className={sameDay(day, selected) ? 'selected' : ''} aria-label={`${dayTitle(day)}, ${String(count)} events`} aria-pressed={sameDay(day, selected)} onClick={() => { setDate(day); }}><span>{new Intl.DateTimeFormat('en-IE', { weekday: 'short' }).format(day).slice(0, 2)}</span><strong>{day.getDate()}</strong>{count > 0 ? <i aria-hidden="true" /> : null}</button>;
+      })}</div>
+      <aside className="calendar-agenda" aria-labelledby="calendar-agenda-title"><div><p>Selected day</p><h2 id="calendar-agenda-title">{dayTitle(selected)}</h2></div>{loading ? <p role="status">Loading events…</p> : selectedEvents.length === 0 ? <div className="calendar-agenda__empty"><p>No events</p><button type="button" className="calendar-button ghost" disabled={!canWrite} onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }}>Add an event</button></div> : <ol>{selectedEvents.map(item => { const source = sourceById.get(item.calendarId); return <li key={item.id}><button type="button" onClick={clickEvent => { openEditor({ event: item, date: new Date(item.start) }, clickEvent.currentTarget); }}><span className="calendar-agenda__time">{eventTime(item)}</span><strong>{item.title}</strong>{item.location ? <small>{item.location}</small> : null}<span className="calendar-agenda__source" style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties}>{source?.name}{source?.readOnly ? ' · Read only' : ''}</span></button></li>; })}</ol>}</aside>
+    </div>
+    {editor ? <EventEditor state={editor} sources={editorReadOnly ? sources.filter(source => source.id === editor.event?.calendarId) : writableSources} timeZone={timeZone} busy={busy} readOnly={editorReadOnly} requestError={error} onClose={() => { if (!busy) closeEditor(); }} onSave={save} onDelete={editor.event && !editorReadOnly ? remove : undefined} /> : null}
+  </section>;
+}

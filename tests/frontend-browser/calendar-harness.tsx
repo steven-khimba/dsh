@@ -1,0 +1,90 @@
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { CalendarEvent, CalendarEventFields, CalendarSource } from '../../apps/frontend/src/adapters/calendar-client.js';
+import type { OfficeClient } from '../../apps/frontend/src/adapters/office-client.js';
+import type { AuthenticatedOfficeProfile } from '../../apps/frontend/src/contracts/account.js';
+import { CalendarPage } from '../../apps/frontend/src/features/calendar/CalendarPage.js';
+import '../../apps/frontend/public/paper-tokens.css';
+import '../../apps/frontend/src/styles.css';
+
+const now = new Date();
+const dayAt = (dayOffset: number, hour: number, minute = 0) =>
+  new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset, hour, minute).toISOString();
+const timestamp = dayAt(-2, 12);
+const sources: readonly CalendarSource[] = [
+  { id: 'google-work', name: 'Work', provider: 'google', account: 'agent@example.test', color: '#247a52', readOnly: false, mock: true },
+  { id: 'outlook-viewings', name: 'Viewings', provider: 'outlook', account: 'office@example.test', color: '#b45a26', readOnly: false, mock: true },
+  { id: 'outlook-team', name: 'Team', provider: 'outlook', account: 'team@example.test', color: '#4263a8', readOnly: true, mock: true },
+];
+let events: CalendarEvent[] = [
+  { id: 'event-briefing', calendarId: 'google-work', title: 'Morning briefing', start: dayAt(0, 9), end: dayAt(0, 9, 30), allDay: false, location: 'Office', revision: 1, createdAt: timestamp, updatedAt: timestamp, mock: true },
+  { id: 'event-viewing', calendarId: 'outlook-viewings', title: 'Property viewing', start: dayAt(0, 9, 15), end: dayAt(0, 10, 15), allDay: false, location: 'Willow Park', revision: 1, createdAt: timestamp, updatedAt: timestamp, mock: true },
+  { id: 'event-team-leave', calendarId: 'outlook-team', title: 'Team leave', start: dayAt(0, 0), end: dayAt(1, 0), allDay: true, location: '', revision: 1, createdAt: timestamp, updatedAt: timestamp, mock: true },
+  { id: 'event-handover', calendarId: 'google-work', title: 'Overnight handover', start: dayAt(0, 23), end: dayAt(1, 1), allDay: false, location: 'Online', revision: 1, createdAt: timestamp, updatedAt: timestamp, mock: true },
+];
+let eventSequence = events.length;
+const nextEvent = (id: string, fields: CalendarEventFields, revision: number): CalendarEvent => ({
+  id, ...fields, allDay: fields.allDay ?? false, revision, createdAt: timestamp, updatedAt: new Date().toISOString(), mock: true,
+});
+const root = document.querySelector('#root');
+if (!(root instanceof HTMLElement)) throw new Error('Calendar proof root is missing.');
+const officeClient: OfficeClient = {
+  async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    init.signal?.throwIfAborted();
+    const url = new URL(path, location.origin);
+    const method = init.method ?? 'GET';
+    if (url.pathname === '/api/calendar-mock/sources' && method === 'GET') return { sources } as T;
+    if (url.pathname === '/api/calendar-mock/events' && method === 'GET') {
+      const selected = new Set(url.searchParams.getAll('calendar'));
+      const start = url.searchParams.get('start') ?? '';
+      const end = url.searchParams.get('end') ?? '';
+      return { events: events.filter(event => (selected.size === 0 || selected.has(event.calendarId)) && event.start < end && event.end > start) } as T;
+    }
+    if (url.pathname === '/api/calendar-mock/events' && method === 'POST') {
+      const fields = JSON.parse(String(init.body)) as CalendarEventFields;
+      if (sources.find(source => source.id === fields.calendarId)?.readOnly !== false) throw new Error('This calendar is read-only.');
+      const event = nextEvent(`event-${String(++eventSequence)}`, fields, 1);
+      events = [...events, event];
+      document.documentElement.dataset.calendarMutations = String(Number(document.documentElement.dataset.calendarMutations ?? '0') + 1);
+      return { event } as T;
+    }
+    const match = /^\/api\/calendar-mock\/events\/([^/]+)$/u.exec(url.pathname);
+    if (!match) throw new Error(`Unexpected calendar request: ${method} ${url.pathname}`);
+    const id = decodeURIComponent(match[1] ?? '');
+    const current = events.find(event => event.id === id);
+    if (!current) throw new Error('Event not found.');
+    if (method === 'GET') return { event: current } as T;
+    if (sources.find(source => source.id === current.calendarId)?.readOnly !== false) throw new Error('This calendar is read-only.');
+    const body = JSON.parse(String(init.body)) as CalendarEventFields & { readonly expectedRevision: number };
+    if (new URLSearchParams(location.search).has('conflict') || current.revision !== body.expectedRevision) throw new Error('This event changed elsewhere. Refresh and try again.');
+    if (method === 'PATCH') {
+      const { expectedRevision: _expectedRevision, ...fields } = body;
+      if (sources.find(source => source.id === fields.calendarId)?.readOnly !== false) throw new Error('This calendar is read-only.');
+      const event = { ...nextEvent(id, fields, current.revision + 1), createdAt: current.createdAt };
+      events = events.map(item => item.id === id ? event : item);
+      return { event } as T;
+    }
+    if (method === 'DELETE') {
+      events = events.filter(event => event.id !== id);
+      return {} as T;
+    }
+    throw new Error(`Unexpected calendar request method: ${method}`);
+  },
+  cancelPending() {},
+  dispose() {},
+};
+const profile: AuthenticatedOfficeProfile = {
+  authenticated: true,
+  user: { id: 'proof-user', email: 'agent@example.test', name: 'Proof agent' },
+  organisationId: 'proof-org',
+  organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }],
+};
+createRoot(root).render(<StrictMode><div className="embedded-account"><main id="main" className="calendar-main"><CalendarPage
+    client={officeClient}
+    profile={profile}
+    hash="#calendar"
+    onNavigate={() => undefined}
+    onLaunch={async () => undefined}
+    onProfileChange={async () => undefined}
+    onLinkChat={async () => undefined}
+  /></main></div></StrictMode>);

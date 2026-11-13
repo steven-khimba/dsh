@@ -312,6 +312,13 @@ try {
   // HTML rewriter. Load the same Paper assets that production injects.
   await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
   await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
+  assert.equal(await page.getByRole('navigation', { name: 'Global panels' }).getByRole('button', { name: 'Settings', exact: true }).count(), 0,
+    'Settings must only be available through the account menu');
+  await page.getByRole('navigation', { name: 'Global panels' }).getByRole('button', { name: 'Calendar', exact: true }).click();
+  await waitFor('private calendar panel navigation', async () => {
+    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    return src && new URL(src).hash === '#calendar';
+  });
   const accountSettings = page.getByRole('button', { name: 'Frontend verifier, account menu', exact: true });
   await accountSettings.waitFor({ state: 'visible' });
   await accountSettings.click();

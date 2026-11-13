@@ -18,6 +18,7 @@ import { runLeaseRetryDelay, shouldEndRunLease, shouldRetryRunLeaseCheckpoint } 
 import { installHostedEmail } from './hosted-email.js';
 import { installExactPresent } from './present.js';
 import { TraceCorrelation } from './trace-correlation.js';
+import { installMockCalendar } from './mock-calendar.js';
 export const name = 'hosted-office';
 export const inject = ['storage'];
 const SHUTDOWN_TIMEOUT_MS = 50_000;
@@ -62,6 +63,7 @@ export async function apply(ctx: Context) {
       return persistence.flush({ signal });
     };
     installExactPresent(ctx, flushPersistence);
+    installMockCalendar(ctx);
     const queueRunOperation = (sessionId: string, operation: (signal: AbortSignal) => Promise<void>) => {
       const signal = runtimeOperations.signal;
       const current = (runOperations.get(sessionId) ?? Promise.resolve()).catch(() => {}).then(() => operation(signal));

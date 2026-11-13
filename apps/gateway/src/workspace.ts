@@ -12,6 +12,7 @@ import { nextScheduleWakeAt, todayScheduleItems } from './workspace-schedule.js'
 import { handleEstateRuntimeRequest } from './estate-runtime-bridge.js';
 import { CurrentPropertyWorkUnavailable, currentPropertyWorkModelContext, handleCrmRuntimeRequest } from './crm-integration.js';
 import { estateDemoMail } from './email-mock.js';
+import { DEFAULT_MOCK_CALENDAR_PRESET, handleMockCalendarRequest, MOCK_CALENDAR_STORAGE_KEY } from './calendar-mock.js';
 export { ContainerProxy };
 
 interface Artifact extends Record<string, SqlStorageValue> { id: string; filename: string; key: string; bytes: number; content_type: string; digest: string; status: string; kind: string; created_at: number; created_at_ms: number | null; }
@@ -905,6 +906,11 @@ export class Workspace extends Container<Env> {
     if (!object) return new Response('File could not be restored', { status: 503 });
     return privateFileResponse(object.body, row, 'attachment');
   }
+  async calendarRequest(request: Request): Promise<Response> {
+    await this.record();
+    // Source visibility and write access are selected here, on the trusted server side.
+    return handleMockCalendarRequest(request, this.ctx.storage, DEFAULT_MOCK_CALENDAR_PRESET);
+  }
   async deleteArtifact(id: string, version: number): Promise<boolean> {
     await this.record();
     const row = this.ctx.storage.sql.exec<ArtifactHead>('SELECT *,rowid AS version FROM office_artifacts WHERE id=? AND status=?', id, 'ready').toArray()[0];
@@ -990,6 +996,7 @@ export class Workspace extends Container<Env> {
     // Keep the D1 row addressable until every local and R2 deletion succeeds,
     // allowing this exact Durable Object to be resumed by the scheduled sweep.
     await this.env.DB.prepare('UPDATE workspaces SET deleted_at=COALESCE(deleted_at,?) WHERE id=?').bind(now(), workspaceId).run();
+    await this.ctx.storage.delete(MOCK_CALENDAR_STORAGE_KEY);
     await this.ctx.storage.put('deleted', true);
     await this.ctx.storage.put('deletionComplete', true);
     await this.ctx.storage.delete('deletionPending');
@@ -1014,6 +1021,12 @@ export class Workspace extends Container<Env> {
       if (this.stopping) return new Response('Workspace is stopping', { status: 409 });
       this.renewActivityTimeout();
       return estateDemoMail(request);
+    }
+    if (path === '/calendar-mock' || path.startsWith('/calendar-mock/')) {
+      if (!await this.runtimeAuthorised(epoch)) return new Response('Workspace access is unavailable', { status: 403 });
+      if (this.stopping) return new Response('Workspace is stopping', { status: 409 });
+      this.renewActivityTimeout();
+      return this.calendarRequest(request);
     }
     if (this.stopping && (path === '/run/start' || path.startsWith('/mcp/') || path.startsWith('/estate-agents/') || path.startsWith('/crm/v1/') || path.endsWith('/messages'))) return new Response('Workspace is stopping', { status: 409 });
     // Actual task activity keeps the runtime alive; account status polling does not.

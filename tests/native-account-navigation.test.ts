@@ -67,6 +67,12 @@ describe('native account navigation consolidation', () => {
     });
   });
 
+  it('opens the private calendar in its owned panel', () => {
+    expect(resolveAccountNavigation('calendar', '#calendar', allAccess)).toEqual({
+      panel: 'office-calendar', section: 'calendar', destination: '#calendar',
+    });
+  });
+
   it('maps scheduled tasks and agency brand to their single owned panels', () => {
     expect(resolveAccountNavigation('scheduled', '#scheduled', allAccess)).toEqual({
       panel: 'schedules', section: 'scheduled', destination: '#scheduled',

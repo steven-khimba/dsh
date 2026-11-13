@@ -31,6 +31,26 @@ explicitly approved CRM records, and survive deletion of the private conversatio
 Publication records exact source bytes and identity and does not make private
 runtime storage available to other agency members.
 
+The mock calendar belongs to that same individual organisation-scoped workspace.
+Its synthetic events are stored in the existing Workspace Durable Object
+key-value store; no database table or provider record is created. Its readable
+source list and each source's read-only flag are a server-managed preset for that
+private user and organisation workspace, not mutable event data. Persisted legacy
+source metadata is reconciled to that preset without changing event revisions.
+The authenticated account UI and hosted-agent `calendar_*` tools call the same
+Workspace owner and enforce the same source access. Events use revision
+compare-and-swap for update and deletion, list queries require a bounded range,
+and the store has an explicit 20-event limit. Workspace deletion removes the mock
+calendar key before deletion is reported complete.
+
+Mock source labels are presentation fixtures, not proof of a Google or Microsoft
+connection and not authority to access either provider. A future connected-calendar
+adapter may use provider sharing settings as its underlying authority, but its
+effective access must be the stricter of provider permission and the DSH per-user
+preset. The preset is an allowlist/filter, never a provider permission grant.
+Connected support must also retain CRM appointment confirmation boundaries; this
+mock owner must not become a fallback or second master for real provider events.
+
 The private trace archive is a derived, immutable copy of new runtime activity.
 It carries the organisation, workspace and session identities of its source, but
 it does not make the conversation shared or create another editable conversation
