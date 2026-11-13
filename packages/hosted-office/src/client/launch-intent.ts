@@ -193,7 +193,7 @@ export interface LaunchWorkspace {
 }
 
 export interface LaunchContext {
-  layout: { selectPanel(id: string): void };
+  layout: { selectPanel(id: string | null): void };
   sessions: {
     list: SnapshotStore<{ phase: string; byId: Record<string, LaunchSession | undefined> }>;
     refresh(): Promise<void>;
@@ -228,7 +228,8 @@ interface LaunchLockManager {
 }
 
 export interface LaunchIntentRestore {
-  readonly completion: Promise<void>;
+  /** Resolves true when this page load consumed an explicit server launch. */
+  readonly completion: Promise<boolean>;
   readonly signal: AbortSignal;
   dispose(): void;
 }
@@ -510,6 +511,7 @@ export function beginLaunchIntentRestore(
   const controller = new AbortController();
   const completion = (async () => {
     let expected = await readLaunchIntent(controller.signal);
+    const hadIntent = Boolean(expected.intent && expected.receipt);
     while (expected.intent && expected.receipt) {
       // Hydration and session refresh happen before locking. A tab that never
       // becomes ready cannot starve another healthy tab, while schedule and
@@ -527,9 +529,10 @@ export function beginLaunchIntentRestore(
       };
       if (locks === undefined) await consume();
       else await locks.request('dsh-office-launch-intent', { signal: controller.signal }, consume);
-      if (!replacement) return;
+      if (!replacement) return hadIntent;
       expected = replacement;
     }
+    return hadIntent;
   })();
   return {
     completion,

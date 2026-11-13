@@ -319,6 +319,51 @@ try {
     const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
     return src && new URL(src).hash === '#calendar';
   });
+  await waitFor('calendar screen in workspace URL', () => new URL(page.url()).searchParams.get('screen') === 'calendar');
+  const createsBeforeCalendarReload = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await waitFor('calendar restored after refresh', async () => {
+    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    return src && new URL(src).hash === '#calendar';
+  });
+  assert.equal(new URL(page.url()).searchParams.get('screen'), 'calendar');
+  // Harness reserves one empty, unretained composer session during startup.
+  // Restoring an Office screen must not create anything beyond that baseline.
+  assert.ok(browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length <= createsBeforeCalendarReload + 1,
+    'Refreshing an account screen created conversations beyond the native bootstrap');
+  assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path.endsWith('/messages')).length, 0,
+    'Refreshing an account screen made a model request');
+  await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
+  await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
+  await page.getByRole('button', { name: 'People', exact: true }).click();
+  await waitFor('People panel before nested navigation', async () => {
+    const src = await accountFrame.getAttribute('src');
+    return src && new URL(src).hash === '#people';
+  });
+  await accountFrame.contentFrame().locator('body').evaluate(() => {
+    globalThis.parent.postMessage({ type: 'dsh-office:destination', value: 'people', destination: '#people/proof-org/person-1' }, globalThis.location.origin);
+  });
+  await waitFor('nested People screen in workspace URL', () => new URL(page.url()).searchParams.get('screen') === 'people/proof-org/person-1');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await waitFor('nested People screen restored after refresh', async () => {
+    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    return src && new URL(src).hash === '#people/proof-org/person-1';
+  });
+  await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
+  await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
+  await page.getByRole('button', { name: 'Calendar', exact: true }).click();
+  await waitFor('calendar screen before account menu proof', () => new URL(page.url()).searchParams.get('screen') === 'calendar');
+  await accountFrame.contentFrame().locator('body').evaluate(() => {
+    globalThis.parent.postMessage({ type: 'dsh-office:destination', value: 'calendar', destination: '#calendar/week/2026-11-13' }, globalThis.location.origin);
+  });
+  await waitFor('calendar view and date in workspace URL', () => new URL(page.url()).searchParams.get('screen') === 'calendar/week/2026-11-13');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await waitFor('calendar view and date restored after refresh', async () => {
+    const src = await accountFrame.getAttribute('src');
+    return src && new URL(src).hash === '#calendar/week/2026-11-13';
+  });
+  await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
+  await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
   const accountSettings = page.getByRole('button', { name: 'Frontend verifier, account menu', exact: true });
   await accountSettings.waitFor({ state: 'visible' });
   await accountSettings.click();
@@ -326,6 +371,7 @@ try {
     'The account control opened a centred dialog');
   const accountMenu = page.getByRole('menu', { name: 'Account', exact: true });
   await accountMenu.waitFor({ state: 'visible' });
+  await waitFor('account menu native toggle state', async () => await accountSettings.getAttribute('aria-expanded') === 'true');
   assert.equal(await accountMenu.getByText('verifier@example.test', { exact: true }).count(), 1, 'The account menu did not show the current identity');
   const menuBounds = await accountMenu.boundingBox();
   const avatarBounds = await accountSettings.boundingBox();
@@ -349,6 +395,17 @@ try {
   await waitFor('direct account settings navigation', async () => {
     const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
     return src && new URL(src).hash === '#settings';
+  });
+  await waitFor('settings screen in workspace URL', () => new URL(page.url()).searchParams.get('screen') === 'settings');
+  await page.goBack();
+  await waitFor('browser Back restores Calendar', async () => {
+    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    return src && new URL(src).hash === '#calendar/week/2026-11-13' && new URL(page.url()).searchParams.get('screen') === 'calendar/week/2026-11-13';
+  });
+  await page.goForward();
+  await waitFor('browser Forward restores Settings', async () => {
+    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    return src && new URL(src).hash === '#settings' && new URL(page.url()).searchParams.get('screen') === 'settings';
   });
   await page.evaluate(() => { globalThis.addEventListener('message', event => { if (event.data?.type === 'test:signout-request') globalThis.document.documentElement.dataset.signoutRequest = 'received'; }); });
   await accountSettings.click();
@@ -637,6 +694,12 @@ try {
   const scheduleMarkup = await scheduleButton.evaluate(element => element.outerHTML);
   assert.equal(await scheduleHeading.count(), 1, `Scheduled tasks view did not mount:\n${(await page.locator('body').innerText()).slice(0, 4_000)}\nButton: ${scheduleMarkup}\nPage errors: ${pageErrors.join(' | ')}\nConsole: ${consoleMessages.join(' | ')}`);
 
+  await waitFor('native schedule screen in workspace URL', () => new URL(page.url()).searchParams.get('screen') === 'scheduled');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('heading', { name: 'Scheduled tasks', exact: true }).waitFor({ state: 'visible' });
+  assert.equal(new URL(page.url()).searchParams.get('screen'), 'scheduled', 'Refreshing lost the native scheduled-task screen');
+  await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
+  await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
   await page.getByRole('button', { name: 'Set up manually', exact: true }).click();
   const createTaskPanel = page.locator('aside[aria-label="Set up manually"]');
   await createTaskPanel.getByRole('textbox', { name: 'Task name', exact: true }).fill('Frontend schedule proof');
@@ -841,15 +904,22 @@ try {
   });
   await reorderSecond.row.click();
   await page.getByRole('textbox').last().waitFor({ state: 'visible' });
+  await waitFor('native chat clears account URL', () => !new URL(page.url()).searchParams.has('screen'));
   const sessionCreatesBeforeSavedLayoutLaunch = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length;
   const modelRequestsBeforeSavedLayoutLaunch = browserRequests.filter(request => request.method === 'POST' && request.path.endsWith('/messages')).length;
   launchReceipt = 'frontend-proof-saved-session-launch';
   launchAcknowledged = false;
+  await page.evaluate(() => {
+    const url = new URL(globalThis.location.href);
+    url.searchParams.set('screen', 'calendar');
+    globalThis.history.replaceState(globalThis.history.state, '', url);
+  });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await accountFrame.waitFor({ state: 'visible' });
   const savedLayoutFrameSource = await accountFrame.getAttribute('src');
   assert(savedLayoutFrameSource, 'The saved-session account destination panel had no source URL');
   assert.equal(new URL(savedLayoutFrameSource).hash, '#work/files', 'A persisted native session overrode the exact account destination');
+  assert.equal(new URL(page.url()).searchParams.get('screen'), 'work/files', 'A stale URL overrode the explicit server launch');
   await accountFrame.contentFrame().getByText('#work/files', { exact: true }).waitFor({ state: 'visible' });
   assert.equal(launchAcknowledged, true, 'The account launch over a persisted native session was not acknowledged');
   assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length, sessionCreatesBeforeSavedLayoutLaunch,

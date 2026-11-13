@@ -38,7 +38,17 @@ const propertyDestination = new RegExp(
   'u',
 );
 const peopleDestination = new RegExp(`^#people/${identifier}/${identifier}$`, 'u');
+const calendarDestination = /^#calendar(?:\/(?:month|week|day)\/(\d{4}-\d{2}-\d{2}))?$/u;
 const propertyAliases: Readonly<Record<string, string>> = { details: 'overview', assets: 'documents', campaign: 'marketing', history: 'activity' };
+
+function validCalendarDestination(destination: string): boolean {
+  const match = calendarDestination.exec(destination);
+  if (!match) return false;
+  const date = match[1];
+  if (!date) return true;
+  const parsed = new Date(`${date}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === date;
+}
 
 function canonicalPropertyDestination(destination: string): string | undefined {
   const candidate = destination.replace(/^#(?:catalogue|legacy-properties)(?=\/|$)/u, '#properties');
@@ -123,6 +133,9 @@ export function resolveAccountNavigation(
     canonicalDestination = canonicalPropertyDestination(destination) ?? '#properties';
   } else if (canonicalSection === 'people' && typeof destination === 'string'
     && (destination === '#people' || peopleDestination.test(destination))) {
+    canonicalDestination = destination;
+  } else if (canonicalSection === 'calendar' && typeof destination === 'string'
+    && validCalendarDestination(destination)) {
     canonicalDestination = destination;
   }
 

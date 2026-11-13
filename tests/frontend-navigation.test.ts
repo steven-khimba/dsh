@@ -6,6 +6,13 @@ describe("frontend account navigation", () => {
   it("opens the authorised private calendar for agency and general workspaces", () => {
     for (const value of [access, { agencyExperience: false, peopleEnabled: false }]) {
       expect(resolveAccountLocation("#calendar", value)).toEqual({ section: "calendar", hash: "#calendar", redirected: false });
+      expect(resolveAccountLocation("#calendar/week/2026-11-13", value)).toEqual({ section: "calendar", hash: "#calendar/week/2026-11-13", redirected: false });
+    }
+  });
+
+  it("rejects malformed calendar view and date routes", () => {
+    for (const hash of ["#calendar/year/2026-11-13", "#calendar/day/2026-02-30", "#calendar/week/today"]) {
+      expect(resolveAccountLocation(hash, access)).toEqual({ section: "today", hash: "#today", redirected: true });
     }
   });
   it("keeps canonical record links", () => {

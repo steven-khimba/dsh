@@ -55,8 +55,15 @@ function accountLaunchDestination(section: AccountLaunchSection, destination: st
     const match = accountPeopleDestination.exec(destination);
     return match?.[1] ? { organisationId: match[1] } : null;
   }
+  if (section === 'calendar') {
+    if (destination === '#calendar') return {};
+    const match = /^#calendar\/(?:month|week|day)\/(\d{4}-\d{2}-\d{2})$/u.exec(destination);
+    if (!match?.[1]) return null;
+    const date = new Date(`${match[1]}T00:00:00Z`);
+    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === match[1] ? {} : null;
+  }
   const exact: Partial<Record<AccountLaunchSection, string>> = {
-    calendar: '#calendar', email: '#email', scheduled: '#scheduled', settings: '#settings', 'agency-brand': '#agency-brand',
+    email: '#email', scheduled: '#scheduled', settings: '#settings', 'agency-brand': '#agency-brand',
   };
   return destination === exact[section] ? {} : null;
 }

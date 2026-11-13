@@ -35,6 +35,7 @@ import {
   type PropertyWorkBinding,
   type PropertyWorkSidebarController,
 } from './property-work-sidebar.js';
+import { parseWorkspaceScreen, workspacePanelDestination, workspaceScreenHref } from './workspace-route.js';
 
 type ModuleRequire = (id: string) => Record<string, unknown>;
 
@@ -63,6 +64,9 @@ interface OfficeContext {
 }
 
 interface ClientContext extends LaunchContext {
+  layout: LaunchContext['layout'] & {
+    panelInfo: SnapshotStore<{ activePanelId: string | null }>;
+  };
   get(name: 'workspaces'): LaunchContext['workspaces'];
   effect(effect: () => void | (() => void), label?: string): void;
   theme: NativeThemeRuntime;
@@ -312,9 +316,11 @@ moduleWindow.__ModuleLoader__.load({
     let pendingSignOutTimer: number | undefined;
     const panelDestinations = new Map<string, string>();
     const panelDestinationListeners = new Map<string, Set<(destination: string) => void>>();
+    const pendingExternalDestinations = new Map<string, string>();
     const registeredAccountPanels = new Set<string>();
     const accountPanelRegistrationListeners = new Set<() => void>();
     const contextListeners = new Set<() => void>();
+    let routeDestinationChanged: ((destination: string) => void) | undefined;
 
     const contextStore: SnapshotStore<OfficeContext | null> = {
       getSnapshot: () => officeContext,
@@ -326,6 +332,7 @@ moduleWindow.__ModuleLoader__.load({
 
     function publishContext(next: OfficeContext): void {
       officeContext = next;
+      if (!panelDestinations.has('today')) panelDestinations.set('today', next.agencyExperience === true ? '#today' : '#work');
       document.documentElement.dataset.officeTheme = 'dsh';
       if (moduleWindow.officeAppearance) moduleWindow.officeAppearance.setPreference(next.theme.appearance);
       else document.documentElement.dataset.appearancePreference = next.theme.appearance;
@@ -335,6 +342,7 @@ moduleWindow.__ModuleLoader__.load({
     function publishPanelDestination(section: string, destination: string): void {
       panelDestinations.set(section, destination);
       for (const listener of panelDestinationListeners.get(section) ?? []) listener(destination);
+      routeDestinationChanged?.(destination);
     }
 
     async function waitForOfficeContext(signal: AbortSignal): Promise<OfficeContext> {
@@ -382,6 +390,39 @@ moduleWindow.__ModuleLoader__.load({
         finish();
       });
       signal.throwIfAborted();
+    }
+
+    async function openAccountDestination(
+      ctx: ClientContext,
+      section: unknown,
+      destination: unknown,
+      signal: AbortSignal,
+      beforeSelect?: () => void,
+    ): Promise<void> {
+      const current = await waitForOfficeContext(signal);
+      const target = resolveAccountNavigation(section, destination, {
+        properties: current.crmScope != null || current.estateAgents?.enabled === true,
+        propertiesRoot: true,
+        people: canAccessPeople(current),
+        today: current.agencyExperience === true,
+        work: current.agencyExperience !== true,
+        agencyBrand: current.agencyExperience === true || current.estateAgents?.enabled === true,
+      });
+      if (!target || target.destination !== destination) throw new Error('The account destination is unavailable.');
+      if (target.panel !== 'schedules' && target.panel !== 'dsh-email.workbench') {
+        await waitForAccountPanel(target.panel, signal);
+      }
+      signal.throwIfAborted();
+      if (target.panel !== 'schedules') {
+        if (target.panel !== 'dsh-email.workbench'
+          && target.destination !== `#${target.section}`
+          && panelDestinations.get(target.section) !== target.destination) {
+          pendingExternalDestinations.set(target.section, target.destination);
+        }
+        publishPanelDestination(target.section, target.destination);
+      }
+      beforeSelect?.();
+      ctx.layout.selectPanel(target.panel);
     }
 
     function OfficeMark({ size = 24 }: { size?: number }): unknown {
@@ -534,7 +575,7 @@ moduleWindow.__ModuleLoader__.load({
 
     const PeopleIcon = createIcon('M15.5 10a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0z M4.5 21a7.5 7.5 0 0 1 15 0 M17.5 5.5a2.5 2.5 0 0 1 0 5 M19 14.5a5 5 0 0 1 3 4.5');
 
-    function AccountPanel(ctx: ClientContext, section: string, label: string): () => unknown {
+    function AccountPanel(ctx: ClientContext, panelId: string, section: string, label: string): () => unknown {
       return function OfficeAccountPanel(): unknown {
         const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
         const sessions = React.useSyncExternalStore(ctx.sessions.list.subscribe, ctx.sessions.list.getSnapshot, ctx.sessions.list.getSnapshot);
@@ -597,6 +638,12 @@ moduleWindow.__ModuleLoader__.load({
               return;
             }
             if (data?.type === 'dsh-office:section' || data?.type === 'dsh-office:destination') {
+              // Kept-mounted account frames can finish old navigation after the
+              // user has moved on. Only the visible source may steer the shell.
+              if (ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
+              const pendingDestination = pendingExternalDestinations.get(section);
+              if (pendingDestination !== undefined && data.destination !== pendingDestination) return;
+              if (pendingDestination !== undefined) pendingExternalDestinations.delete(section);
               if (data.value === 'scheduled') {
                 if (data.type === 'dsh-office:section') ctx.layout.selectPanel('schedules');
                 return;
@@ -611,7 +658,7 @@ moduleWindow.__ModuleLoader__.load({
                 agencyBrand: current?.agencyExperience === true || current?.estateAgents?.enabled === true,
               });
               if (target) {
-                panelDestinations.set(target.section, target.destination);
+                publishPanelDestination(target.section, target.destination);
                 if (data.type === 'dsh-office:section') ctx.layout.selectPanel(target.panel);
               }
             }
@@ -872,6 +919,12 @@ moduleWindow.__ModuleLoader__.load({
         return h(React.Fragment, null,
           h('iframe', {
             ref: frame, className: 'dsh-office-account-panel', title: label, src: url.href,
+            onLoad: () => {
+              const expected = pendingExternalDestinations.get(section);
+              if (expected !== undefined && frame.current && new URL(frame.current.src).hash === expected) {
+                pendingExternalDestinations.delete(section);
+              }
+            },
             ...(section === 'properties' && context.estateAgents?.voiceEnabled ? { allow: 'microphone' } : {}),
           }),
           h(Modal, {
@@ -1574,29 +1627,111 @@ moduleWindow.__ModuleLoader__.load({
             conversation: ctx.conversation,
             accountNavigation: {
               async open(section, destination, signal) {
-                const current = await waitForOfficeContext(signal);
-                const target = resolveAccountNavigation(section, destination, {
-                  properties: current.crmScope != null || current.estateAgents?.enabled === true,
-                  propertiesRoot: true,
-                  people: canAccessPeople(current),
-                  today: current.agencyExperience === true,
-                  work: current.agencyExperience !== true,
-                  agencyBrand: current.agencyExperience === true || current.estateAgents?.enabled === true,
-                });
-                if (!target || target.destination !== destination) throw new Error('The account destination is unavailable.');
-                if (target.panel !== 'schedules' && target.panel !== 'dsh-email.workbench') {
-                  await waitForAccountPanel(target.panel, signal);
-                }
-                signal.throwIfAborted();
-                if (target.panel !== 'schedules') publishPanelDestination(target.section, target.destination);
-                ctx.layout.selectPanel(target.panel);
+                await openAccountDestination(ctx, section, destination, signal);
               },
             },
           });
-          void restore.completion.catch((error: unknown) => {
+          let disposed = false;
+          let applyingLocation = false;
+          let locationNavigation: AbortController | undefined;
+          let unsubscribePanel: (() => void) | undefined;
+
+          const writeLocation = (destination: string | null, mode: 'push' | 'replace') => {
+            const next = workspaceScreenHref(location.href, destination);
+            const current = `${location.pathname}${location.search}${location.hash}`;
+            if (next === current) return;
+            if (mode === 'push') history.pushState(history.state as unknown, '', next);
+            else history.replaceState(history.state as unknown, '', next);
+          };
+          const selectedDestination = () => workspacePanelDestination(
+            ctx.layout.panelInfo.getSnapshot().activePanelId,
+            panelDestinations,
+          );
+          const syncSelectedPanel = (mode: 'push' | 'replace') => {
+            if (disposed || applyingLocation) return;
+            const destination = selectedDestination();
+            if (destination !== undefined) writeLocation(destination, mode);
+          };
+          const restoreLocation = async (source: 'startup' | 'history') => {
+            locationNavigation?.abort();
+            const parsed = parseWorkspaceScreen(location.href);
+            if (!parsed.route) {
+              applyingLocation = true;
+              try {
+                // On startup Harness owns native Conversation restoration. A
+                // history navigation back from a screen only reveals it.
+                if (source === 'history') ctx.layout.selectPanel(null);
+                if (parsed.present) writeLocation(null, 'replace');
+              } finally {
+                applyingLocation = false;
+              }
+              return;
+            }
+            const controller = new AbortController();
+            locationNavigation = controller;
+            let supersededByUser = false;
+            let selectingLocation = false;
+            const unsubscribeSupersession = ctx.layout.panelInfo.subscribe(() => {
+              if (selectingLocation || controller.signal.aborted) return;
+              supersededByUser = true;
+              controller.abort();
+            });
+            applyingLocation = true;
+            try {
+              try {
+                await openAccountDestination(
+                  ctx,
+                  parsed.route.section,
+                  parsed.route.destination,
+                  controller.signal,
+                  () => { selectingLocation = true; },
+                );
+              } catch (error) {
+                if (controller.signal.aborted && !supersededByUser) return;
+                if (!supersededByUser) {
+                  writeLocation(null, 'replace');
+                  selectingLocation = true;
+                  ctx.layout.selectPanel(null);
+                  if (!(error instanceof Error && error.message === 'The account destination is unavailable.')) throw error;
+                }
+              }
+              if (!supersededByUser) writeLocation(parsed.route.destination, 'replace');
+            } finally {
+              if (locationNavigation === controller) {
+                locationNavigation = undefined;
+                applyingLocation = false;
+              }
+              unsubscribeSupersession();
+            }
+            if (supersededByUser) syncSelectedPanel('push');
+          };
+          const onPopState = () => { void restoreLocation('history').catch((error: unknown) => {
+            if (!disposed) console.warn('[hosted-office] Could not restore the workspace screen.', error);
+          }); };
+
+          void restore.completion.then(async hadIntent => {
+            if (disposed) return;
+            if (hadIntent) syncSelectedPanel('replace');
+            else await restoreLocation('startup');
+            if (disposed) return;
+            unsubscribePanel = ctx.layout.panelInfo.subscribe(() => syncSelectedPanel('push'));
+            routeDestinationChanged = destination => {
+              if (applyingLocation) return;
+              const active = ctx.layout.panelInfo.getSnapshot().activePanelId;
+              if (workspacePanelDestination(active, panelDestinations) === destination) writeLocation(destination, 'push');
+            };
+            window.addEventListener('popstate', onPopState);
+          }).catch((error: unknown) => {
             if (!restore.signal.aborted) console.warn('[hosted-office] Could not restore the workspace launch. Reload to retry.', error);
           });
-          return () => restore.dispose();
+          return () => {
+            disposed = true;
+            restore.dispose();
+            locationNavigation?.abort();
+            unsubscribePanel?.();
+            routeDestinationChanged = undefined;
+            window.removeEventListener('popstate', onPopState);
+          };
         }, 'hosted-office: launch intent');
 
         ctx.effect(() => ctx.sidebarRightTabs.register({
@@ -1718,7 +1853,7 @@ moduleWindow.__ModuleLoader__.load({
         for (const panel of ACCOUNT_PANELS) {
           const component = 'redirect' in panel
             ? PanelRedirect(ctx, panel.redirect, panel.section, panel.label, 'destination' in panel ? panel.destination : undefined)
-            : AccountPanel(ctx, panel.section, panel.label);
+            : AccountPanel(ctx, panel.id, panel.section, panel.label);
           ctx.slots.inject('main', () => {
             const remove = ctx.slots.register({ name: 'main', key: panel.id }, component);
             registeredAccountPanels.add(panel.id);

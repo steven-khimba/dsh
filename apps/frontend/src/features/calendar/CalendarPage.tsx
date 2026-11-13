@@ -3,6 +3,7 @@ import { createCalendarClient, type CalendarClient, type CalendarEvent, type Cal
 import type { OfficeClient } from '../../adapters/office-client.js';
 import type { FeatureProps } from '../../contracts/application.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
+import { calendarRouteHash, parseCalendarRoute, type CalendarView } from './route.js';
 import './calendar.css';
 
 export type CalendarPageProps = FeatureProps & {
@@ -10,7 +11,6 @@ export type CalendarPageProps = FeatureProps & {
 };
 
 type EditorState = { readonly event?: CalendarEvent; readonly date: Date; readonly timeSelected?: boolean };
-type CalendarView = 'month' | 'week' | 'day';
 type TimedSegment = {
   readonly event: CalendarEvent;
   readonly startsBefore: boolean;
@@ -223,21 +223,41 @@ function TimelineView({ view, selected, eventsByDay, sourceById, canWrite, onSel
   </div>;
 }
 
-export function CalendarPage({ client: officeClient, profile, createClient = createCalendarClient }: CalendarPageProps) {
+export function CalendarPage({ client: officeClient, profile, hash, onNavigate, createClient = createCalendarClient }: CalendarPageProps) {
   const owner = profile.organisationId;
   const client = useMemo(() => owner ? createClient(officeClient) : undefined, [createClient, officeClient, owner]);
+  const [initialState] = useState<{ readonly view: CalendarView; readonly date: Date }>(() => {
+    const route = parseCalendarRoute(hash);
+    return { view: route?.view ?? 'month', date: route?.date ?? new Date() };
+  });
   const [sources, setSources] = useState<readonly CalendarSource[]>([]);
   const [events, setEvents] = useState<readonly CalendarEvent[]>([]);
   const [visible, setVisible] = useState<ReadonlySet<string>>(new Set());
-  const [view, setView] = useState<CalendarView>('month');
-  const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
-  const [selected, setSelected] = useState(() => new Date());
+  const [view, setView] = useState<CalendarView>(initialState.view);
+  const [month, setMonth] = useState(() => new Date(initialState.date.getFullYear(), initialState.date.getMonth(), 1));
+  const [selected, setSelected] = useState(initialState.date);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [editor, setEditor] = useState<EditorState>();
   const [editorReturnFocus, setEditorReturnFocus] = useState<HTMLElement>();
   const eventsAbort = useRef<AbortController | undefined>(undefined);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const range = useMemo(() => visibleRange(view, month, selected), [month, selected, view]);
+
+  useEffect(() => {
+    const route = parseCalendarRoute(hash);
+    const nextDate = route?.date ?? (hash === '#calendar' ? new Date() : undefined);
+    if (!nextDate) return undefined;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      const nextView = route?.view ?? 'month';
+      setView(nextView);
+      setSelected(current => sameDay(current, nextDate) ? current : nextDate);
+      setMonth(current => current.getFullYear() === nextDate.getFullYear() && current.getMonth() === nextDate.getMonth()
+        ? current : new Date(nextDate.getFullYear(), nextDate.getMonth(), 1));
+    });
+    return () => { active = false; };
+  }, [hash]);
 
   useEffect(() => {
     if (!client) return;
@@ -288,16 +308,22 @@ export function CalendarPage({ client: officeClient, profile, createClient = cre
   const selectedEvents = (eventsByDay.get(dateKey(selected)) ?? []).toSorted((a, b) => a.start.localeCompare(b.start));
   const periodTitle = view === 'month' ? monthTitle(month) : view === 'week' ? weekTitle(selected) : dayTitle(selected);
   const periodName = view === 'month' ? 'month' : view;
-  const setDate = (date: Date) => { setSelected(date); setMonth(new Date(date.getFullYear(), date.getMonth(), 1)); };
+  const navigateCalendar = (nextView: CalendarView, date: Date) => {
+    setView(nextView);
+    setSelected(date);
+    setMonth(new Date(date.getFullYear(), date.getMonth(), 1));
+    onNavigate(calendarRouteHash(nextView, date));
+  };
+  const setDate = (date: Date) => { navigateCalendar(view, date); };
   const move = (delta: number) => {
     if (view === 'month') {
-      setMonth(current => { const next = new Date(current.getFullYear(), current.getMonth() + delta, 1); setSelected(next); return next; });
+      navigateCalendar(view, new Date(month.getFullYear(), month.getMonth() + delta, 1));
       return;
     }
-    setDate(addDays(selected, delta * (view === 'week' ? 7 : 1)));
+    navigateCalendar(view, addDays(selected, delta * (view === 'week' ? 7 : 1)));
   };
-  const today = () => { setDate(new Date()); };
-  const changeView = (next: CalendarView) => { setView(next); if (next === 'month') setMonth(new Date(selected.getFullYear(), selected.getMonth(), 1)); };
+  const today = () => { navigateCalendar(view, new Date()); };
+  const changeView = (next: CalendarView) => { navigateCalendar(next, selected); };
   const toggleSource = (id: string) => { setVisible(current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; }); };
   const openEditor = (state: EditorState, trigger?: HTMLElement) => {
     setEditorReturnFocus(trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : undefined));

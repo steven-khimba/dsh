@@ -1,4 +1,4 @@
-import { StrictMode } from 'react';
+import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { CalendarEvent, CalendarEventFields, CalendarSource } from '../../apps/frontend/src/adapters/calendar-client.js';
 import type { OfficeClient } from '../../apps/frontend/src/adapters/office-client.js';
@@ -79,12 +79,28 @@ const profile: AuthenticatedOfficeProfile = {
   organisationId: 'proof-org',
   organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }],
 };
-createRoot(root).render(<StrictMode><div className="embedded-account"><main id="main" className="calendar-main"><CalendarPage
-    client={officeClient}
-    profile={profile}
-    hash="#calendar"
-    onNavigate={() => undefined}
-    onLaunch={async () => undefined}
-    onProfileChange={async () => undefined}
-    onLinkChat={async () => undefined}
-  /></main></div></StrictMode>);
+function CalendarProof() {
+  const [hash, setHash] = useState(() => location.hash || '#calendar');
+  useEffect(() => {
+    const syncHash = () => { setHash(location.hash || '#calendar'); };
+    window.addEventListener('hashchange', syncHash);
+    window.addEventListener('popstate', syncHash);
+    return () => { window.removeEventListener('hashchange', syncHash); window.removeEventListener('popstate', syncHash); };
+  }, []);
+  const navigate = useCallback((nextHash: string) => {
+    if (nextHash === hash) return;
+    history.pushState(null, '', `${location.pathname}${location.search}${nextHash}`);
+    setHash(nextHash);
+  }, [hash]);
+  return <div className="embedded-account"><main id="main" className="calendar-main"><CalendarPage
+      client={officeClient}
+      profile={profile}
+      hash={hash}
+      onNavigate={navigate}
+      onLaunch={async () => undefined}
+      onProfileChange={async () => undefined}
+      onLinkChat={async () => undefined}
+    /></main></div>;
+}
+
+createRoot(root).render(<StrictMode><CalendarProof /></StrictMode>);

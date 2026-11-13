@@ -96,6 +96,18 @@ instruction and People deep links. Compatibility links and saved-layout panel
 identities must canonicalise into those owned destinations; they must not
 restore duplicate panels, routes or shells.
 
+### Workspace URL state
+
+The workspace records the active Office screen in its `screen` query parameter,
+for example `?screen=calendar/week/2026-11-13` or a canonical property/People
+record path. Other query parameters and native chat URL state remain owned by
+Harness. Returning to a conversation removes only the Office screen parameter.
+Refresh and browser history restore authorised routes after native startup and
+launch-intent handling; a new explicit server launch takes precedence. Embedded
+screen messages update the URL only for the current, trusted active panel.
+Calendar routes retain the selected month/week/day and date. No prompts or form
+drafts are encoded in navigation URLs, and no browser storage is added.
+
 ### Schedules
 
 The native schedule client creates one catalogue manager shared by the main

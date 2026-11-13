@@ -109,6 +109,16 @@ describe('office launch destinations', () => {
     expect(stub.hasSession).not.toHaveBeenCalled();
     expect(stub.bindPropertySession).not.toHaveBeenCalled();
   });
+  it('carries a calendar view and date through an account launch', async () => {
+    const { env } = await environment();
+    const intent = { intent: 'account', section: 'calendar', destination: '#calendar/week/2026-11-13' };
+    const { origin, cookie } = await enter(env, intent);
+    const response = await app.fetch(new Request(`${origin}/office-launch-intent`, { method: 'POST', headers: { cookie, origin } }), env);
+    expect(await response.json()).toMatchObject({ intent });
+    for (const destination of ['#calendar/week/2026-02-31', '#calendar/year/2026-11-13', '#calendar/day/../../settings']) {
+      expect((await app.fetch(accountRequest('/api/workspace/launch', 'POST', { intent: 'account', section: 'calendar', destination }), env)).status).toBe(400);
+    }
+  });
   it('fences entity destinations to the active workspace organisation even when another membership exists', async () => {
     const { env, db, stub } = await environment();
     const input = { intent: 'account', section: 'people', destination: '#people/org-b/person-1' };

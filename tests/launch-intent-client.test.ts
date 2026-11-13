@@ -228,7 +228,7 @@ describe('restoring a workspace launch in the browser', () => {
     const launch = { intent: { intent }, receipt: 'panel-receipt' };
     fetch.mockResolvedValueOnce(Response.json(launch));
     fetch.mockResolvedValueOnce(Response.json(launch));
-    await beginLaunchIntentRestore(ctx, receipts, undefined).completion;
+    await expect(beginLaunchIntentRestore(ctx, receipts, undefined).completion).resolves.toBe(true);
     expect(ctx.layout.selectPanel).toHaveBeenCalledExactlyOnceWith(panel);
     expect(fetch.mock.calls[2]?.[1]).toMatchObject({ method: 'DELETE' });
     expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
@@ -312,7 +312,7 @@ describe('restoring a workspace launch in the browser', () => {
   it('leaves the workspace open for an empty launch', async () => {
     const { ctx, fetch, receipts } = fixture();
     fetch.mockResolvedValueOnce(Response.json({ intent: null }));
-    await beginLaunchIntentRestore(ctx, receipts, undefined).completion;
+    await expect(beginLaunchIntentRestore(ctx, receipts, undefined).completion).resolves.toBe(false);
     expect(ctx.layout.selectPanel).not.toHaveBeenCalled();
     expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
   });

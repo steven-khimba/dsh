@@ -128,6 +128,32 @@ test('Calendar navigates week and day views and returns to today', async ({ page
   }
 });
 
+test('Calendar restores its dated view after refresh and browser navigation', async ({ page }) => {
+  const today = new Date();
+  const initial = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7);
+  const initialKey = `${String(initial.getFullYear()).padStart(4, '0')}-${String(initial.getMonth() + 1).padStart(2, '0')}-${String(initial.getDate()).padStart(2, '0')}`;
+  await page.goto(`/calendar-proof#calendar/week/${initialKey}`);
+  const viewPicker = page.getByRole('group', { name: 'Calendar view' });
+  await expect(viewPicker.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel('Week view')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Next week' }).click();
+  const nextWeekUrl = page.url();
+  expect(nextWeekUrl).toMatch(/#calendar\/week\/\d{4}-\d{2}-\d{2}$/u);
+  expect(nextWeekUrl).not.toContain(initialKey);
+  await page.reload();
+  await expect(viewPicker.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveURL(nextWeekUrl);
+
+  await viewPicker.getByRole('button', { name: 'Day', exact: true }).click();
+  await expect(page).toHaveURL(/#calendar\/day\/\d{4}-\d{2}-\d{2}$/u);
+  await page.goBack();
+  await expect(viewPicker.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveURL(nextWeekUrl);
+  await page.goForward();
+  await expect(viewPicker.getByRole('button', { name: 'Day', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});
+
 test('Calendar separates overlapping events and keeps all-day events in their own lane', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto('/calendar-proof');

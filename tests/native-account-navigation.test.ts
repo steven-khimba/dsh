@@ -71,6 +71,13 @@ describe('native account navigation consolidation', () => {
     expect(resolveAccountNavigation('calendar', '#calendar', allAccess)).toEqual({
       panel: 'office-calendar', section: 'calendar', destination: '#calendar',
     });
+    for (const view of ['month', 'week', 'day']) {
+      expect(resolveAccountNavigation('calendar', `#calendar/${view}/2026-11-13`, allAccess)).toEqual({
+        panel: 'office-calendar', section: 'calendar', destination: `#calendar/${view}/2026-11-13`,
+      });
+    }
+    expect(resolveAccountNavigation('calendar', '#calendar/week/2026-02-30', allAccess)?.destination).toBe('#calendar');
+    expect(resolveAccountNavigation('calendar', '#calendar/agenda/2026-11-13', allAccess)?.destination).toBe('#calendar');
   });
 
   it('maps scheduled tasks and agency brand to their single owned panels', () => {
