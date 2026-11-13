@@ -1,6 +1,7 @@
-import { createOfficeFrameBridge } from './frame-bridge.js';
+import { createOfficeFrameBridge, trustedOfficeParentMessage } from './frame-bridge.js';
 import type { WorkspaceLaunch } from '../contracts/application.js';
 import type { OfficeClient } from './office-client.js';
+import { isPanelActive, setPanelActive } from './panel-activity.js';
 
 const initialURL = new URL(location.href);
 
@@ -21,6 +22,7 @@ export function accountHost() {
   const parentOrigin = document.documentElement.dataset['officeParentOrigin'];
   const bridge = embedded && parentOrigin ? createOfficeFrameBridge({ target: window.parent, targetOrigin: parentOrigin }) : undefined;
   const trustedParentOrigin = embedded && parentOrigin ? new URL(parentOrigin).origin : undefined;
+  setPanelActive(!embedded);
   const redirect = (value: string, replace = false) => {
     const url = new URL(value, location.origin);
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('The workspace returned an invalid destination.');
@@ -39,14 +41,24 @@ export function accountHost() {
       bridge?.post({ type: changePanel ? 'dsh-office:section' : 'dsh-office:destination', value: section, destination: hash });
     },
     profileChanged() { bridge?.post({ type: 'dsh-office:profile-changed', value: 'updated' }); },
+    onProfileRefresh(listener: () => void): () => void {
+      if (!embedded || !bridge || !trustedParentOrigin) return () => undefined;
+      const receive = (event: MessageEvent<unknown>) => {
+        const message = trustedOfficeParentMessage(event, { source: window.parent, origin: trustedParentOrigin });
+        if (message?.type === 'dsh-office:panel-activity') setPanelActive(message.active);
+        else if (message?.type === 'dsh-office:refresh-profile' && isPanelActive()) listener();
+      };
+      window.addEventListener('message', receive);
+      bridge.post({ type: 'dsh-office:panel-ready' });
+      return () => { window.removeEventListener('message', receive); };
+    },
     onSignOutRequest(listener: () => void): () => void {
       if (!embedded || !bridge || !trustedParentOrigin) return () => undefined;
       const ready = () => { bridge.post({ type: 'dsh-office:signout-ready' }); };
       const receive = (event: MessageEvent<unknown>) => {
-        if (event.source !== window.parent || event.origin !== trustedParentOrigin) return;
-        const data = event.data as { readonly type?: unknown } | null;
-        if (data?.type === 'dsh-office:signout-ping') ready();
-        else if (data?.type === 'dsh-office:request-signout') listener();
+        const message = trustedOfficeParentMessage(event, { source: window.parent, origin: trustedParentOrigin });
+        if (message?.type === 'dsh-office:signout-ping') ready();
+        else if (message?.type === 'dsh-office:request-signout') listener();
       };
       window.addEventListener('message', receive);
       ready();

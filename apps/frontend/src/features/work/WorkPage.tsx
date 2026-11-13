@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
 import { createWorkspaceClient, type WorkspaceFile, type WorkspaceSummary } from '../../adapters/workspace-client.js';
 import { ConfirmDialog } from '../../shared/Dialog.js';
 import { errorMessage } from '../../shared/Status.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
+import { usePanelActive } from '../../adapters/panel-activity.js';
 
 const starters = [
   ['Create a document', 'Draft a polished document. Ask me what it is for and who will read it before writing.'],
@@ -15,32 +16,43 @@ const sourceExtensions = new Set(['py', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 
 export function isDeliverable(file: WorkspaceFile): boolean { return file.kind === 'generated' && !sourceExtensions.has(file.filename.split('.').at(-1)?.toLowerCase() ?? ''); }
 
 export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean }) {
+  const panelActive = usePanelActive();
   const service = useMemo(() => createWorkspaceClient(props.client), [props.client]);
   const [workspace, setWorkspace] = useState<WorkspaceSummary>();
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const [remove, setRemove] = useState<WorkspaceFile>();
+  const lastRefreshAt = useRef(0);
+  const wasPanelActive = useRef(panelActive);
   useEffect(() => {
     if (busy || remove) return;
-    let active: AbortController | undefined;
-    const refresh = () => {
-      if (document.visibilityState !== 'visible') return;
-      active?.abort();
-      const abort = new AbortController(); active = abort;
-      service.load(abort.signal).then(value => { if (!abort.signal.aborted) { setWorkspace(value); setFailure(undefined); } })
+    if (document.visibilityState !== 'visible') return;
+    lastRefreshAt.current = Date.now();
+    const abort = new AbortController();
+    service.load(abort.signal).then(value => { if (!abort.signal.aborted) { setWorkspace(value); setFailure(undefined); } })
         .catch((error: unknown) => {
           if (abort.signal.aborted) return;
           if (error instanceof OfficeRequestError && [401, 403, 409].includes(error.status)) setWorkspace(undefined);
           setFailure(errorMessage(error));
         });
-    };
-    refresh();
+    return () => { abort.abort(); };
+  }, [service, revision, busy, remove]);
+  useEffect(() => {
+    if (!panelActive || busy || remove) return;
+    const refresh = () => { if (document.visibilityState === 'visible') setRevision(value => value + 1); };
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
     const timer = setInterval(refresh, 15_000);
-    return () => { active?.abort(); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); clearInterval(timer); };
-  }, [service, revision, busy, remove]);
+    return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); clearInterval(timer); };
+  }, [panelActive, busy, remove]);
+  useEffect(() => {
+    if (panelActive && !wasPanelActive.current
+      && (lastRefreshAt.current === 0 || Date.now() - lastRefreshAt.current >= 15_000)) {
+      setRevision(value => value + 1);
+    }
+    wasPanelActive.current = panelActive;
+  }, [panelActive]);
   const action = (operation: () => Promise<void>) => {
     if (busy) return;
     setBusy(true); setFailure(undefined);

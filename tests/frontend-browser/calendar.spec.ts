@@ -1,5 +1,37 @@
 import { expect, test } from '@playwright/test';
 
+test('revoked access clears retained events and closes the event editor', async ({ page }) => {
+  await page.goto('/calendar-proof?revoke-access=1');
+  await expect(page.getByText('Morning briefing', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /Morning briefing/u }).last().click();
+  await expect(page.getByRole('dialog', { name: 'Edit event' })).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByRole('alert')).toContainText('Calendar access was revoked.');
+  await expect(page.getByText('Morning briefing', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add event', exact: true }).first()).toBeDisabled();
+});
+
+test('selecting days within a loaded calendar interval updates the agenda without fetching again', async ({ page }) => {
+  await page.goto('/calendar-proof');
+  await expect(page.getByText('Morning briefing', { exact: true })).toBeVisible();
+  const initialReads = await page.evaluate(() => Number(document.documentElement.dataset.calendarReads));
+  const currentMonth = page.locator('.calendar-day:not(.outside)');
+  await currentMonth.nth(1).click();
+  await currentMonth.nth(4).click();
+  await currentMonth.nth(7).click();
+  await expect(currentMonth.nth(7)).toHaveAttribute('aria-pressed', 'true');
+  expect(await page.evaluate(() => Number(document.documentElement.dataset.calendarReads))).toBe(initialReads);
+
+  await page.getByRole('button', { name: 'Next month', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => Number(document.documentElement.dataset.calendarReads))).toBe(initialReads + 1);
+  await page.getByRole('button', { name: 'Week', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => Number(document.documentElement.dataset.calendarReads))).toBe(initialReads + 2);
+  const weekReads = await page.evaluate(() => Number(document.documentElement.dataset.calendarReads));
+  await page.getByRole('button', { name: 'Day', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => Number(document.documentElement.dataset.calendarReads))).toBe(weekReads + 1);
+});
+
 test('Calendar combines sources and supports event creation and filtering', async ({ page }, testInfo) => {
   await page.goto('/calendar-proof');
   await expect(page.getByRole('heading', { name: 'Calendar', exact: true })).toBeVisible();

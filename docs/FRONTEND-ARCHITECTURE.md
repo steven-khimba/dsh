@@ -96,6 +96,41 @@ instruction and People deep links. Compatibility links and saved-layout panel
 identities must canonicalise into those owned destinations; they must not
 restore duplicate panels, routes or shells.
 
+The shell retains visited Office tabs in memory so returning preserves their
+document, scroll position and unfinished input. Native conversation lifecycle
+remains owned by Harness. Hovering or focusing a sidebar destination may warm
+only the read-only Today, Properties, People and Calendar screens; data-saving
+mode disables that speculative work. Warming never selects a tab or changes the
+workspace URL. Hidden frames cannot steer navigation. Account frames are replaced
+when user, organisation or workspace identity changes, and all existing request
+authorisation, response identity and revision checks remain in force. This adds
+no persistent cache or secondary entity owner.
+
+Panel activity is explicit: the workspace sends a closed, source- and
+origin-validated activity message to each embedded account view. CSS visibility
+is not used as a substitute because a hidden iframe can still report its
+document as visible. The workspace owns the periodic account-context cadence and
+requests profile revalidation only from the selected account panel. Hidden
+Today and Work screens keep their state but stop their polling and focus work;
+a hover-preloaded screen may perform its initial read. Context or identity
+changes retain the existing fail-closed session and organisation boundaries.
+
+Properties and People retain their directory while a record is open, including
+search, filters, loaded pages and scroll position. Record hover/focus may start a
+bounded, short-lived, single-use read prefetch through the organisation-bound
+adapter. Writes invalidate those reads. List summaries are read-only previews;
+failed CRM reads cannot turn them into an editable fallback. Selected instruction
+details retain their property, identity and revision validation before dependent
+work controls become available. People contact roles, relationships and shared
+notes/activity are loaded when their section is opened; advanced record actions
+remain available through More actions.
+
+Independent screen data must settle independently. Inbox startup does not await
+Drafts, Settings connections do not await workspace or team responses, and closed
+brochure settings do not fetch their editor data. Calendar requests are keyed by
+the actual date interval and selected sources, so selecting another day in an
+already loaded interval updates the agenda locally.
+
 ### Workspace URL state
 
 The workspace records the active Office screen in its `screen` query parameter,

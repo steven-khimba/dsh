@@ -15,13 +15,23 @@ let createCalls = 0;
 const list = (): EmailDraftList => ({
   drafts, accounts: [], attachmentLimits: {}, writable: true, schedulerActive: false,
 });
-const bootstrapDelay = new URLSearchParams(location.search).get('slow') === '1' ? 2_000 : 0;
+const parameters = new URLSearchParams(location.search);
+const accountsDelay = parameters.get('slow') === '1' ? 2_000 : 0;
+const draftsMode = parameters.get('drafts');
 const controller = {
+  async accounts() {
+    if (accountsDelay > 0) await new Promise(resolve => { setTimeout(resolve, accountsDelay); });
+    return { accounts: [], defaultAccount: '' };
+  },
   async bootstrap() {
-    if (bootstrapDelay > 0) await new Promise(resolve => { setTimeout(resolve, bootstrapDelay); });
+    if (accountsDelay > 0) await new Promise(resolve => { setTimeout(resolve, accountsDelay); });
     return { accounts: { accounts: [], defaultAccount: '' }, drafts: list() };
   },
-  async listDrafts() { return list(); },
+  async listDrafts() {
+    if (draftsMode === 'slow') await new Promise(resolve => { setTimeout(resolve, 2_000); });
+    if (draftsMode === 'fail') throw new Error('Draft store unavailable.');
+    return list();
+  },
   async getDraft(id: string) {
     const draft = drafts.find(value => value.id === id);
     if (!draft) throw new Error('Draft not found.');

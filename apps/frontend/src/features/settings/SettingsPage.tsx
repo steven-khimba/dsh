@@ -82,7 +82,8 @@ export function SettingsPage({ client, profile, onNavigate, onLaunch, onProfileC
   const [conversations, setConversations] = useState<readonly WorkspaceConversation[]>([]);
   const [historyAvailable, setHistoryAvailable] = useState(true);
   const [members, setMembers] = useState<readonly OfficeMember[]>([]);
-  const [brochure, setBrochure] = useState<VersionedBrochureStyle>();
+  const [brochureState, setBrochureState] = useState<{ readonly organisationId: string; readonly value: VersionedBrochureStyle }>();
+  const [brochureRequestedOrganisation, setBrochureRequestedOrganisation] = useState<string>();
   const [mobile, setMobile] = useState<MobileLink>();
   const [invite, setInvite] = useState<InviteResult>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
@@ -90,6 +91,12 @@ export function SettingsPage({ client, profile, onNavigate, onLaunch, onProfileC
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState<string>();
   const [error, setError] = useState<string>();
+  const brochureRequest = useRef<{ readonly organisationId: string; readonly promise: Promise<void> } | null>(null);
+  const settingsScope = useRef(profile.organisationId);
+  const brochure = brochureState?.organisationId === profile.organisationId ? brochureState.value : undefined;
+  const brochureRequested = brochureRequestedOrganisation === profile.organisationId;
+
+  useEffect(() => { settingsScope.current = profile.organisationId; }, [profile.organisationId]);
 
   const run = useCallback(async (key: string, action: () => Promise<void>) => {
     if (organisationTransition.current && key !== 'organisation') return;
@@ -121,23 +128,32 @@ export function SettingsPage({ client, profile, onNavigate, onLaunch, onProfileC
     try { const result = await settings.loadWorkspace(); setConversations(result.conversations); setHistoryAvailable(true); }
     catch { setHistoryAvailable(false); }
   }, [settings]);
+  const loadBrochure = useCallback(() => {
+    if (brochure) return;
+    const organisationId = profile.organisationId;
+    if (!organisationId) return;
+    if (brochureRequest.current?.organisationId === organisationId) return;
+    setBrochureRequestedOrganisation(organisationId);
+    const request = settings.loadBrochureStyle().then(value => {
+      if (settingsScope.current === organisationId) setBrochureState({ organisationId, value });
+    }).catch((error: unknown) => {
+      if (settingsScope.current === organisationId) setError(errorMessage(error));
+    }).finally(() => {
+      if (brochureRequest.current?.promise === request) brochureRequest.current = null;
+    });
+    brochureRequest.current = { organisationId, promise: request };
+  }, [brochure, profile.organisationId, settings]);
 
   useEffect(() => {
     let current = true;
-    consume(Promise.allSettled([settings.loadConnections(), settings.loadWorkspace(), elevated && profile.organisationId ? settings.listMembers(profile.organisationId) : Promise.resolve([])]).then(([connectionResult, workspaceResult, memberResult]) => {
-      if (!current) return;
-      if (connectionResult.status === 'fulfilled') setConnections(connectionResult.value); else setError(errorMessage(connectionResult.reason));
-      if (workspaceResult.status === 'fulfilled') setConversations(workspaceResult.value.conversations); else setHistoryAvailable(false);
-      if (memberResult.status === 'fulfilled') setMembers(memberResult.value.filter(member => member.status === 'active')); else if (elevated) setError(errorMessage(memberResult.reason));
-    }));
+    consume(settings.loadConnections().then(value => { if (current) setConnections(value); }).catch((error: unknown) => { if (current) setError(errorMessage(error)); }));
+    consume(settings.loadWorkspace().then(value => { if (current) { setConversations(value.conversations); setHistoryAvailable(true); } }).catch(() => { if (current) setHistoryAvailable(false); }));
+    if (elevated && profile.organisationId) {
+      consume(settings.listMembers(profile.organisationId).then(value => { if (current) setMembers(value.filter(member => member.status === 'active')); })
+        .catch((error: unknown) => { if (current) setError(errorMessage(error)); }));
+    }
     return () => { current = false; };
   }, [elevated, profile.organisationId, settings]);
-  useEffect(() => {
-    if (role !== 'owner' || !profile.crmScope) return;
-    let current = true; consume(settings.loadBrochureStyle().then(value => { if (current) setBrochure(value); }).catch((error: unknown) => { if (current) setError(errorMessage(error)); }));
-    return () => { current = false; };
-  }, [profile.crmScope, role, settings]);
-
   if (!organisation) return <header className="page-heading"><p className="eyebrow">Settings</p><h1>Choose an organisation</h1><p>Select an organisation from your account menu before changing settings.</p></header>;
   const appearance = profile.theme?.appearance ?? 'system';
   const connection = (provider: ConnectionProvider) => connections.find(item => item.provider === provider && item.status !== 'disconnected');
@@ -146,7 +162,7 @@ export function SettingsPage({ client, profile, onNavigate, onLaunch, onProfileC
     <header className="page-heading"><p className="eyebrow">Settings</p><h1>Account and workspace settings</h1><p>Manage your organisation, team and saved data.</p></header>
     {onSignOut ? <SettingsPanel title="Your account"><div className="settings-row"><p className="settings-account">{profile.user.email}</p><button type="button" className="settings-button quiet" disabled={signingOut} onClick={onSignOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div></SettingsPanel> : null}
     {profile.organisations.length > 1 ? <SettingsPanel title="Organisation"><label className="settings-select">Organisation<select value={organisation.id} disabled={busy.has('organisation')} onChange={event => { selectOrganisation(event.target.value); }}>{profile.organisations.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label></SettingsPanel> : null}
-    {role === 'owner' && profile.crmScope ? <details className="settings-card settings-details"><summary>Brochure style</summary><p>This style applies to every property brochure preview in this workspace.</p>{brochure ? <BrochureStyleEditor key={brochure.revision} value={brochure} busy={busy.has('brochure')} onSave={value => run('brochure', async () => { const saved = await settings.saveBrochureStyle(value); setBrochure(saved); setNotice('Brochure style saved.'); })} /> : <p role="status">Loading brochure style…</p>}</details> : null}
+    {role === 'owner' && profile.crmScope ? <details className="settings-card settings-details" onToggle={event => { if (event.currentTarget.open) loadBrochure(); }}><summary>Brochure style</summary><p>This style applies to every property brochure preview in this workspace.</p>{brochure ? <BrochureStyleEditor key={brochure.revision} value={brochure} busy={busy.has('brochure')} onSave={value => run('brochure', async () => { const saved = await settings.saveBrochureStyle(value); setBrochureState({ organisationId: organisation.id, value: saved }); setNotice('Brochure style saved.'); })} /> : brochureRequested ? <p role="status">Loading brochure style…</p> : null}</details> : null}
     {profile.agencyExperience ? <SettingsPanel title="Agency settings" description="Manage the brand used in your agency’s marketing packs."><div className="settings-actions"><button type="button" className="settings-button quiet" onClick={() => { onNavigate('#agency-brand'); }}>Agency brand</button></div>{elevated ? <div className="settings-row settings-separated"><div><h3>Voice notes</h3><p>{profile.estateAgents?.voiceEnabled ? 'Agents can record or upload notes and transcribe them.' : 'Enable recording and transcription for your agency.'}</p></div><button type="button" className="settings-button quiet" disabled={busy.has('voice')} onClick={() => { consume(run('voice', async () => { const enabled = await settings.setVoiceEnabled(!profile.estateAgents?.voiceEnabled); await onProfileChange(); setNotice(enabled ? 'Voice notes enabled.' : 'Voice notes disabled.'); })); }}>{profile.estateAgents?.voiceEnabled ? 'Disable voice notes' : 'Enable voice notes'}</button></div> : null}</SettingsPanel> : null}
     {elevated ? <SettingsPanel title="Office logo" description="Use a PNG, JPEG or WebP image up to 2 MB."><div className="settings-logo-control">{profile.officeLogoURL ? <img src={profile.officeLogoURL} alt={`${organisation.name} office logo`} /> : <p>No office logo is saved.</p>}<label className="settings-button quiet">Choose logo<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy.has('office-logo')} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (!file) return; consume(run('office-logo', async () => { if (file.size > 2 * 1024 * 1024) throw new Error('Choose a logo up to 2 MB.'); await settings.saveOfficeLogo(file); await onProfileChange(); setNotice('Office logo saved.'); })); }} /></label>{profile.officeLogoURL ? <button type="button" className="settings-button text danger-text" disabled={busy.has('office-logo')} onClick={() => { consume(run('office-logo', async () => { if (!await confirm('Remove office logo?', 'The organisation wordmark will be shown instead.', 'Remove logo')) return; await settings.removeOfficeLogo(); await onProfileChange(); setNotice('Office logo removed.'); })); }}>Remove logo</button> : null}</div></SettingsPanel> : null}
     <SettingsPanel title="Appearance"><div className="settings-row"><div><label htmlFor="appearance-mode">Colour scheme</label><p>Paper, in light or dark. System follows your device.</p></div><select id="appearance-mode" value={appearance} disabled={busy.has('appearance')} onChange={event => { const value = event.target.value as Appearance; consume(run('appearance', async () => { await settings.saveAppearance(value); await onProfileChange(); setNotice('Appearance saved.'); })); }}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></SettingsPanel>

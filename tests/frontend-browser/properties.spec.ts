@@ -210,6 +210,222 @@ test("property directory keeps its structure and only preserves results for the 
   await expect(page.getByRole("link", { name: /Property B/ })).toHaveCount(0);
 });
 
+test("opening a prefetched property preserves directory search, results and scroll", async ({ page }) => {
+  const records = Array.from({ length: 24 }, (_, index) =>
+    property(`property-${String(index + 1)}`, `Property ${String(index + 1)}`),
+  );
+  const opened = records.at(-1)!;
+  let listReads = 0;
+  const workReads = new Map<string, number>();
+  let releaseWork: (() => void) | undefined;
+  const workResponse = new Promise<void>((resolve) => {
+    releaseWork = resolve;
+  });
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    if (operation === "property.catalogue.list") {
+      listReads += 1;
+      await fulfilOperation(route, { properties: records, next: null });
+      return;
+    }
+    if (operation === "property.work.get") {
+      const body = route.request().postDataJSON() as {
+        input?: { propertyId?: string };
+      };
+      const propertyId = body.input?.propertyId ?? "";
+      workReads.set(propertyId, (workReads.get(propertyId) ?? 0) + 1);
+      if (propertyId === opened.id) await workResponse;
+      await fulfilOperation(route, {
+        property: records.find((record) => record.id === propertyId) ?? opened,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      });
+      return;
+    }
+    if (operation === "relationship.listFor") {
+      await fulfilOperation(route, { records: [], nextCursor: null });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+
+  await page.goto("/account-proof#properties");
+  await page.getByLabel("Search properties").fill("kept search");
+  const link = page.getByRole("link", { name: /Property 24/ });
+  await expect(link).toBeVisible();
+  const settledListReads = listReads;
+  await link.scrollIntoViewIfNeeded();
+  const directoryScroll = await page.evaluate(() => window.scrollY);
+  expect(directoryScroll).toBeGreaterThan(0);
+  await link.hover();
+  await expect.poll(() => workReads.get(opened.id)).toBe(1);
+  await link.click();
+  await expect(page.getByRole("heading", { name: "Property 24" })).toBeVisible();
+  await expect(
+    page.getByText("Retrieving the latest property details…"),
+  ).toBeVisible();
+  releaseWork?.();
+  await expect(
+    page.getByText("Retrieving the latest property details…"),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Back to properties" }).click();
+  await expect(page.getByLabel("Search properties")).toHaveValue("kept search");
+  await expect(page.getByRole("link", { name: /Property 24/ })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(directoryScroll - 2);
+  expect(listReads).toBe(settledListReads);
+  expect(workReads.get(opened.id)).toBe(1);
+});
+
+test("a failed prefetched property revalidation never enables the list preview", async ({ page }) => {
+  const preview = property("property-preview", "Preview only");
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    if (operation === "property.catalogue.list") {
+      await fulfilOperation(route, { properties: [preview], next: null });
+      return;
+    }
+    if (operation === "property.work.get") {
+      await route.fulfill({
+        status: 503,
+        headers: { "x-office-organisation": "proof-org" },
+        json: { error: "CRM unavailable" },
+      });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+
+  await page.goto("/account-proof#properties");
+  const link = page.getByRole("link", { name: /Preview only/ });
+  await link.click();
+  await expect(page.getByText("CRM unavailable")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Preview only" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Edit property" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Archive property" })).toHaveCount(0);
+});
+
+test("instruction mutations stay hidden until the selected instruction validates", async ({ page }) => {
+  const selected = instruction("instruction-guarded", "sale");
+  const base = property("property-guarded", "Guarded property", 3);
+  const detail = {
+    ...base,
+    editor: {
+      ...base.editor,
+      instruction: instructionEditorProjection(selected),
+    },
+  };
+  let releaseInstruction: (() => void) | undefined;
+  const instructionResponse = new Promise<void>((resolve) => {
+    releaseInstruction = resolve;
+  });
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    if (operation === "property.work.get") {
+      await fulfilOperation(route, {
+        property: detail,
+        instructions: [selected],
+        selectedInstruction: selected,
+        counts: {},
+      });
+      return;
+    }
+    if (operation === "instruction.get") {
+      await instructionResponse;
+      await fulfilOperation(route, {
+        ...instructionRecord(selected, base.id),
+        revision: selected.revision + 1,
+      });
+      return;
+    }
+    if (operation === "property.work.list") {
+      await fulfilOperation(route, { items: [], next: null });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+
+  await page.goto(
+    "/account-proof#properties/proof-org/property-guarded/instructions/instruction-guarded/work",
+  );
+  await expect(page.getByRole("heading", { name: "Guarded property" })).toBeVisible();
+  await expect(page.getByText("Loading instruction controls…")).toBeVisible();
+  await expect(page.getByText("Create task", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Record offer", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Start letting transaction", { exact: true })).toHaveCount(0);
+  releaseInstruction?.();
+  await expect(
+    page.getByText("The CRM returned an invalid selected instruction."),
+  ).toBeVisible();
+  await expect(page.getByText("Create task", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Record offer", { exact: true })).toHaveCount(0);
+});
+
+test("a detail mutation refreshes the retained directory before return", async ({ page }) => {
+  const current = property("property-archive", "Archive me", 2);
+  let archived = false;
+  let listReads = 0;
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    if (operation === "property.catalogue.list") {
+      listReads += 1;
+      await fulfilOperation(route, {
+        properties: archived ? [] : [current],
+        next: null,
+      });
+      return;
+    }
+    if (operation === "property.work.get") {
+      await fulfilOperation(route, {
+        property: archived
+          ? { ...current, archivedAt: "2026-11-13T12:00:00.000Z" }
+          : current,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      });
+      return;
+    }
+    if (operation === "property.archive") {
+      archived = true;
+      await fulfilOperation(route, {});
+      return;
+    }
+    if (operation === "relationship.listFor") {
+      await fulfilOperation(route, { records: [], nextCursor: null });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+  page.on("dialog", (dialog) => {
+    dialog.accept().catch(() => undefined);
+  });
+
+  await page.goto("/account-proof#properties");
+  await expect(page.getByRole("link", { name: /Archive me/ })).toBeVisible();
+  const initialListReads = listReads;
+  await page.getByRole("link", { name: /Archive me/ }).click();
+  await page.getByText("More actions", { exact: true }).click();
+  await page.getByRole("button", { name: "Archive property" }).click();
+  await expect.poll(() => archived).toBe(true);
+  await page.getByRole("button", { name: "Back to properties" }).click();
+  await expect.poll(() => listReads).toBe(initialListReads + 1);
+  await expect(page.getByRole("link", { name: /Archive me/ })).toHaveCount(0);
+  await expect(page.getByText("No properties are available yet.")).toBeVisible();
+});
+
 test("photo drag order and brochure selection are saved together", async ({ page }) => {
   const imageUrls = ["front", "kitchen", "garden"].map(name => `https://photos.example.test/${name}.svg`);
   const photos = imageUrls.map((url, index) => ({

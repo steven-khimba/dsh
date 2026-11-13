@@ -332,9 +332,20 @@ export interface PropertyClient {
     readonly archivedOnly?: boolean;
     readonly after?: string;
     readonly limit: number;
-  }): Promise<CataloguePage>;
+  }, signal?: AbortSignal): Promise<CataloguePage>;
   get(propertyId: string): Promise<CatalogueProperty>;
   getWork(propertyId: string, instructionId?: string): Promise<PropertyWork>;
+  prefetch(
+    propertyId: string,
+    includeWork: boolean,
+    instructionId?: string,
+  ): void;
+  cancelPrefetches(): void;
+  loadSelectedInstruction(
+    propertyId: string,
+    instruction: PropertyInstruction,
+    signal?: AbortSignal,
+  ): Promise<PropertyInstruction>;
   listWork(
     propertyId: string,
     collection: WorkCollection,
@@ -466,12 +477,14 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
     name: string,
     input: JsonRecord,
     idempotencyKey?: string,
+    signal?: AbortSignal,
   ): Promise<unknown> => {
     const body = await client.request<unknown>(
       `/api/crm/operations/${encodeURIComponent(name)}`,
       {
         method: "POST",
         headers: { "content-type": "application/json" },
+        ...(signal ? { signal } : {}),
         body: JSON.stringify({
           input,
           ...(idempotencyKey ? { idempotencyKey } : {}),
@@ -483,9 +496,174 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
       throw new Error("The CRM returned an invalid operation response.");
     return envelope["result"];
   };
+
+  type PrefetchedValue = CatalogueProperty | PropertyWork;
+  interface PrefetchEntry {
+    readonly controller: AbortController;
+    readonly promise: Promise<PrefetchedValue>;
+    readonly expiresAt: number;
+  }
+  const prefetched = new Map<string, PrefetchEntry>();
+  const inFlight = new Map<string, Promise<PrefetchedValue>>();
+  const inFlightControllers = new Map<string, AbortController>();
+  let activePrefetches = 0;
+  const catalogueKey = (propertyId: string) => `catalogue:${propertyId}`;
+  const workKey = (propertyId: string, instructionId?: string) =>
+    `work:${propertyId}:${instructionId ?? ""}`;
+  const clearPrefetches = () => {
+    for (const controller of inFlightControllers.values()) controller.abort();
+    prefetched.clear();
+    inFlight.clear();
+    inFlightControllers.clear();
+  };
+  const trackFlight = (
+    key: string,
+    controller: AbortController,
+    promise: Promise<PrefetchedValue>,
+  ) => {
+    inFlight.set(key, promise);
+    inFlightControllers.set(key, controller);
+    promise.finally(() => {
+      if (inFlight.get(key) === promise) inFlight.delete(key);
+      if (inFlightControllers.get(key) === controller)
+        inFlightControllers.delete(key);
+    }).catch(() => undefined);
+  };
+  const discardFlight = (key: string, controller: AbortController) => {
+    if (inFlightControllers.get(key) === controller) {
+      inFlight.delete(key);
+      inFlightControllers.delete(key);
+    }
+    controller.abort();
+  };
+  const remember = (
+    key: string,
+    load: (signal: AbortSignal) => Promise<PrefetchedValue>,
+  ) => {
+    const existing = prefetched.get(key);
+    if (existing) {
+      if (existing.expiresAt <= Date.now()) {
+        prefetched.delete(key);
+        discardFlight(key, existing.controller);
+      } else {
+        prefetched.delete(key);
+        prefetched.set(key, existing);
+        return;
+      }
+    }
+    if (activePrefetches >= 2) return;
+    if (inFlight.has(key)) return;
+    const controller = new AbortController();
+    activePrefetches += 1;
+    const promise = load(controller.signal).finally(() => {
+      activePrefetches -= 1;
+    });
+    const entry = {
+      controller,
+      promise,
+      expiresAt: Date.now() + 15_000,
+    };
+    trackFlight(key, controller, promise);
+    prefetched.set(key, entry);
+    promise.catch(() => {
+      if (prefetched.get(key) === entry) prefetched.delete(key);
+    });
+    while (prefetched.size > 8) {
+      const oldest = prefetched.entries().next().value;
+      if (!oldest) break;
+      prefetched.delete(oldest[0]);
+      discardFlight(oldest[0], oldest[1].controller);
+    }
+  };
+  const consume = <T extends PrefetchedValue>(
+    key: string,
+    load: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> => {
+    const entry = prefetched.get(key);
+    if (entry) {
+      prefetched.delete(key);
+      if (entry.expiresAt > Date.now()) return entry.promise as Promise<T>;
+      discardFlight(key, entry.controller);
+    }
+    const existing = inFlight.get(key);
+    if (existing) return existing as Promise<T>;
+    const controller = new AbortController();
+    const promise = load(controller.signal);
+    trackFlight(key, controller, promise);
+    return promise;
+  };
+  const loadCatalogue = async (
+    propertyId: string,
+    signal?: AbortSignal,
+  ): Promise<CatalogueProperty> => {
+    const result = object(
+      await operation(
+        "property.catalogue.get",
+        {
+          id: propertyId,
+          includeArchivedPhotos: true,
+          includeEditor: true,
+        },
+        undefined,
+        signal,
+      ),
+    );
+    if (!result || result["property"] === undefined)
+      throw new Error("The CRM returned no property details.");
+    const property = parseCatalogueProperty(result["property"]);
+    if (property.id !== propertyId)
+      throw new Error("The CRM returned details for a different property.");
+    return property;
+  };
+  const loadWork = async (
+    propertyId: string,
+    instructionId?: string,
+    signal?: AbortSignal,
+  ): Promise<PropertyWork> => {
+    const result = object(
+      await operation(
+        "property.work.get",
+        { propertyId, ...(instructionId ? { instructionId } : {}) },
+        undefined,
+        signal,
+      ),
+    );
+    if (!result || result["property"] === undefined)
+      throw new Error("The CRM returned no property work.");
+    const property = parseCatalogueProperty(result["property"]);
+    if (property.id !== propertyId)
+      throw new Error("The CRM returned property work for a different record.");
+    const instructions = Array.isArray(result["instructions"])
+      ? result["instructions"].map(parseInstruction)
+      : [];
+    const selected =
+      result["selectedInstruction"] === null ||
+      result["selectedInstruction"] === undefined
+        ? null
+        : parseInstruction(result["selectedInstruction"]);
+    if (instructionId && selected?.id !== instructionId)
+      throw new Error("The CRM returned property work for a different instruction.");
+    const countsValue = object(result["counts"]) ?? {};
+    const counts: Partial<Record<WorkCollection, number>> = {};
+    for (const collection of [
+      "tasks",
+      "enquiries",
+      "viewings",
+      "offers",
+      "transactions",
+      "documents",
+      "activities",
+    ] as const) {
+      const count = number(countsValue[collection]);
+      if (count !== null) counts[collection] = count;
+    }
+    return { property, instructions, selectedInstruction: selected, counts };
+  };
   return {
-    async list(input) {
-      const result = object(await operation("property.catalogue.list", input));
+    async list(input, signal) {
+      const result = object(
+        await operation("property.catalogue.list", input, undefined, signal),
+      );
       if (!result || !Array.isArray(result["properties"]))
         throw new Error("The CRM returned an invalid property catalogue.");
       return {
@@ -494,87 +672,57 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
       };
     },
     async get(propertyId) {
-      const result = object(
-        await operation("property.catalogue.get", {
-          id: propertyId,
-          includeArchivedPhotos: true,
-          includeEditor: true,
-        }),
+      return consume(catalogueKey(propertyId), (signal) =>
+        loadCatalogue(propertyId, signal),
       );
-      if (!result || result["property"] === undefined)
-        throw new Error("The CRM returned no property details.");
-      return parseCatalogueProperty(result["property"]);
     },
     async getWork(propertyId, instructionId) {
-      const result = object(
-        await operation("property.work.get", {
-          propertyId,
-          ...(instructionId ? { instructionId } : {}),
-        }),
+      return consume(workKey(propertyId, instructionId), (signal) =>
+        loadWork(propertyId, instructionId, signal),
       );
-      if (!result || result["property"] === undefined)
-        throw new Error("The CRM returned no property work.");
-      const instructions = Array.isArray(result["instructions"])
-        ? result["instructions"].map(parseInstruction)
-        : [];
-      let selected =
-        result["selectedInstruction"] === null ||
-        result["selectedInstruction"] === undefined
-          ? null
-          : parseInstruction(result["selectedInstruction"]);
-      if (selected) {
-        const selectedRevision = selected.revision;
-        const fullValue = object(
-          await operation("instruction.get", { id: selected.id }),
+    },
+    prefetch(propertyId, includeWork, instructionId) {
+      if (includeWork) {
+        remember(workKey(propertyId, instructionId), (signal) =>
+          loadWork(propertyId, instructionId, signal),
         );
-        if (
-          !fullValue ||
-          fullValue["kind"] !== "instruction" ||
-          fullValue["id"] !== selected.id ||
-          fullValue["archivedAt"] !== null ||
-          fullValue["revision"] !== selectedRevision
-        )
-          throw new Error("The CRM returned an invalid selected instruction.");
-        const full = parseInstruction(fullValue);
-        const clientPartyIds = full.data["clientPartyIds"];
-        const representativePartyIds =
-          full.data["authorisedRepresentativePartyIds"];
-        if (
-          full.data["propertyId"] !== propertyId ||
-          !Array.isArray(clientPartyIds) ||
-          !clientPartyIds.every((value) => typeof value === "string") ||
-          !Array.isArray(representativePartyIds) ||
-          !representativePartyIds.every((value) => typeof value === "string")
-        )
-          throw new Error(
-            "The CRM returned invalid selected instruction details.",
-          );
-        selected = {
-          ...selected,
-          ...full,
-          priceDisplay: selected.priceDisplay,
-        };
+      } else {
+        remember(catalogueKey(propertyId), (signal) =>
+          loadCatalogue(propertyId, signal),
+        );
       }
-      const countsValue = object(result["counts"]) ?? {};
-      const counts: Partial<Record<WorkCollection, number>> = {};
-      for (const collection of [
-        "tasks",
-        "enquiries",
-        "viewings",
-        "offers",
-        "transactions",
-        "documents",
-        "activities",
-      ] as const) {
-        const count = number(countsValue[collection]);
-        if (count !== null) counts[collection] = count;
-      }
-      return {
-        property: parseCatalogueProperty(result["property"]),
-        instructions,
-        selectedInstruction: selected,
-        counts,
-      };
+    },
+    cancelPrefetches: clearPrefetches,
+    async loadSelectedInstruction(propertyId, instruction, signal) {
+      const fullValue = object(
+        await operation(
+          "instruction.get",
+          { id: instruction.id },
+          undefined,
+          signal,
+        ),
+      );
+      if (
+        !fullValue ||
+        fullValue["kind"] !== "instruction" ||
+        fullValue["id"] !== instruction.id ||
+        fullValue["archivedAt"] !== null ||
+        fullValue["revision"] !== instruction.revision
+      )
+        throw new Error("The CRM returned an invalid selected instruction.");
+      const full = parseInstruction(fullValue);
+      const clientPartyIds = full.data["clientPartyIds"];
+      const representativePartyIds =
+        full.data["authorisedRepresentativePartyIds"];
+      if (
+        full.data["propertyId"] !== propertyId ||
+        !Array.isArray(clientPartyIds) ||
+        !clientPartyIds.every((value) => typeof value === "string") ||
+        !Array.isArray(representativePartyIds) ||
+        !representativePartyIds.every((value) => typeof value === "string")
+      )
+        throw new Error("The CRM returned invalid selected instruction details.");
+      return { ...instruction, ...full, priceDisplay: instruction.priceDisplay };
     },
     async listWork(propertyId, collection, instructionId, after) {
       const result = object(
@@ -644,6 +792,7 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
       input: JsonRecord,
       idempotencyKey?: string,
     ): Promise<T> {
+      clearPrefetches();
       return (await operation(name, input, idempotencyKey)) as T;
     },
     draft(input) {
@@ -671,6 +820,7 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
     },
     prepareDemoCatalogue,
     async createBrochure(propertyId, input, idempotencyKey) {
+      clearPrefetches();
       const body = await client.request<unknown>(
         `/api/crm/properties/${encodeURIComponent(propertyId)}/brochures`,
         {
@@ -717,6 +867,7 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
     input: JsonRecord,
     idempotencyKey: string,
   ): Promise<unknown> {
+    clearPrefetches();
     const body = await client.request<unknown>(path, {
       method: "POST",
       headers: { "content-type": "application/json" },

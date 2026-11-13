@@ -92,16 +92,23 @@ export function PropertyDetail({
   props,
   route,
   client,
+  preview,
+  onDataChanged,
 }: {
   readonly props: PropertiesPageProps;
   readonly route: PropertyRoute;
   readonly client: PropertyClient;
+  readonly preview?: CatalogueProperty;
+  readonly onDataChanged: () => void;
 }) {
   const [loaded, setLoaded] = useState<{
     readonly client: PropertyClient;
     readonly property: CatalogueProperty;
     readonly work?: PropertyWork;
-  }>();
+    readonly authoritative: boolean;
+  } | undefined>(() => preview
+    ? { client, property: preview, authoritative: false }
+    : undefined);
   const [failureState, setFailureState] = useState<{
     readonly client: PropertyClient;
     readonly message: string;
@@ -109,6 +116,11 @@ export function PropertyDetail({
   const [editing, setEditing] = useState(false);
   const [showBrochure, setShowBrochure] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [instructionState, setInstructionState] = useState<{
+    readonly key: string;
+    readonly value?: PropertyWork["selectedInstruction"];
+    readonly failure?: string;
+  }>();
   useEffect(() => {
     let active = true;
     const request =
@@ -127,20 +139,33 @@ export function PropertyDetail({
             throw new Error(
               "The CRM returned property work for a different record.",
             );
-          setLoaded({ client, work: value, property: value.property });
+          setLoaded({
+            client,
+            work: value,
+            property: value.property,
+            authoritative: true,
+          });
         } else {
           if (value.id !== route.propertyId)
             throw new Error(
               "The CRM returned details for a different property.",
             );
-          setLoaded({ client, property: value });
+          setLoaded({ client, property: value, authoritative: true });
         }
         setFailureState({ client, message: "" });
       })
       .catch((error: unknown) => {
         if (!active) return;
-        if (error instanceof OfficeRequestError &&
-          ([401, 403].includes(error.status) || error.code === "organisation_changed"))
+        setLoaded((current) =>
+          current?.client === client && !current.authoritative
+            ? undefined
+            : current,
+        );
+        if (
+          error instanceof OfficeRequestError &&
+          ([401, 403].includes(error.status) ||
+            error.code === "organisation_changed")
+        )
           setLoaded(undefined);
         setFailureState({ client, message: errorMessage(error) });
       });
@@ -158,10 +183,46 @@ export function PropertyDetail({
   const failure = failureState?.client === client ? failureState.message : "";
   const property = current?.property;
   const work = current?.work;
+  const selected = work
+    ? work.selectedInstruction
+    : (property?.editor?.instruction ?? null);
+  const instructionKey =
+    current?.authoritative && selected
+      ? JSON.stringify([current.property.id, selected.id, selected.revision])
+      : null;
+  const actionInstruction =
+    instructionState?.key === instructionKey
+      ? instructionState.value
+      : undefined;
+  const instructionFailure =
+    instructionState?.key === instructionKey
+      ? (instructionState.failure ?? "")
+      : "";
+  const validatedInstruction = selected ? (actionInstruction ?? null) : null;
+  useEffect(() => {
+    if (!instructionKey || !current?.authoritative || !selected) return;
+    const controller = new AbortController();
+    client
+      .loadSelectedInstruction(current.property.id, selected, controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted)
+          setInstructionState({ key: instructionKey, value });
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted)
+          setInstructionState({
+            key: instructionKey,
+            failure: errorMessage(error),
+          });
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [client, current, instructionKey, selected]);
   const updateProperty = (updated: CatalogueProperty) => {
     setLoaded((value) => value?.client === client
-      ? { ...value, property: updated }
-      : { client, property: updated });
+      ? { ...value, property: updated, authoritative: true }
+      : { client, property: updated, authoritative: true });
   };
   if (!property)
     return (
@@ -187,9 +248,40 @@ export function PropertyDetail({
         </header>
       </article>
     );
-  const selected = work
-    ? work.selectedInstruction
-    : (property.editor?.instruction ?? null);
+  if (!current.authoritative)
+    return (
+      <article className="property-detail" aria-busy="true">
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => {
+            props.onNavigate("#properties");
+          }}
+        >
+          ← Back to properties
+        </button>
+        <header className="property-hero">
+          <div>
+            <p className="eyebrow">
+              {humanise(property.subtype ?? property.category ?? "Property")}
+            </p>
+            <h1>{property.title}</h1>
+            {property.address.trim() !== property.title.trim() ? (
+              <p>{property.address}</p>
+            ) : null}
+          </div>
+          <div>
+            <span>{property.priceDisplay ?? "Price on enquiry"}</span>
+            <strong>{humanise(property.status ?? "Property")}</strong>
+          </div>
+        </header>
+        <Status message="Retrieving the latest property details…" />
+        <section className="property-panel">
+          <h2>Property facts</h2>
+          <Facts property={property} />
+        </section>
+      </article>
+    );
   const navigate = (
     section: PropertySection,
     instructionId: string | null = selected?.id ?? null,
@@ -200,6 +292,7 @@ export function PropertyDetail({
   };
   const source = safeHttpsUrl(property.sourceUrl);
   const refreshData = () => {
+    onDataChanged();
     setFailureState({ client, message: "" });
     setRefresh((value) => value + 1);
   };
@@ -270,12 +363,15 @@ export function PropertyDetail({
             </div>
             <button
               type="button"
+              disabled={Boolean(selected && !validatedInstruction)}
               onClick={() => {
                 props
                   .onLaunch({
                     intent: "property",
                     propertyId: property.id,
-                    ...(selected ? { instructionId: selected.id } : {}),
+                    ...(validatedInstruction
+                      ? { instructionId: validatedInstruction.id }
+                      : {}),
                   })
                   .catch((error: unknown) => {
                     setFailureState({ client, message: errorMessage(error) });
@@ -283,22 +379,6 @@ export function PropertyDetail({
               }}
             >
               Ask assistant
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => {
-                props
-                  .onLinkChat({
-                    propertyId: property.id,
-                    ...(selected ? { instructionId: selected.id } : {}),
-                  })
-                  .catch((error: unknown) => {
-                    setFailureState({ client, message: errorMessage(error) });
-                  });
-              }}
-            >
-              Link existing private chat
             </button>
           </div>
           {work.instructions.length ? (
@@ -346,12 +426,75 @@ export function PropertyDetail({
             property={property}
             userId={props.profile.user.id}
             onCreated={(id) => {
+              onDataChanged();
               props.onNavigate(
                 propertyHash(route.organisationId, property.id, id),
               );
             }}
           />
         </section>
+      ) : null}
+      {selected && !validatedInstruction && !instructionFailure ? (
+        <Status message="Loading instruction controls…" />
+      ) : null}
+      {instructionFailure ? (
+        <Status message={instructionFailure} error />
+      ) : null}
+      {work ||
+      (!property.archivedAt &&
+        property.archiveBlockedReason !== undefined) ? (
+        <details className="property-panel property-more-actions">
+          <summary>More actions</summary>
+          <div className="property-actions">
+            {work ? (
+              <button
+                type="button"
+                className="secondary"
+                disabled={Boolean(selected && !validatedInstruction)}
+                onClick={() => {
+                  props
+                    .onLinkChat({
+                      propertyId: property.id,
+                      ...(validatedInstruction
+                        ? { instructionId: validatedInstruction.id }
+                        : {}),
+                    })
+                    .catch((error: unknown) => {
+                      setFailureState({
+                        client,
+                        message: errorMessage(error),
+                      });
+                    });
+                }}
+              >
+                Link existing private chat
+              </button>
+            ) : null}
+            {!property.archivedAt &&
+            property.archiveBlockedReason !== undefined ? (
+              <span>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={Boolean(property.archiveBlockedReason)}
+                  onClick={() => {
+                    archive().catch((error: unknown) => {
+                      setFailureState({
+                        client,
+                        message: errorMessage(error),
+                      });
+                    });
+                  }}
+                >
+                  Archive property
+                </button>
+                {property.archiveBlockedReason ? (
+                  <small>{property.archiveBlockedReason}</small>
+                ) : null}
+              </span>
+            ) : null}
+          </div>
+        </details>
       ) : null}
       <nav className="property-tabs" aria-label="Property work">
         {sections.map((section) => (
@@ -388,11 +531,12 @@ export function PropertyDetail({
       </nav>
       {route.section !== "marketing" &&
       (showBrochure ||
-        (props.profile.crmScope !== "full" && route.section === "overview")) ? (
+        (props.profile.crmScope !== "full" && route.section === "overview")) &&
+      (!selected || validatedInstruction) ? (
         <BrochurePanel
           client={client}
           property={property}
-          instruction={selected}
+          instruction={validatedInstruction}
           organisationId={route.organisationId}
           catalogueOnly={props.profile.crmScope !== "full"}
         />
@@ -425,7 +569,9 @@ export function PropertyDetail({
               <section className="property-panel">
                 <div className="property-section-heading">
                   <h2>Property facts</h2>
-                  {property.editor && !property.archivedAt ? (
+                  {property.editor &&
+                  !property.archivedAt &&
+                  (!selected || validatedInstruction) ? (
                     <GhostIconButton
                       type="button"
                       icon="edit"
@@ -463,26 +609,6 @@ export function PropertyDetail({
                       Open source listing
                     </a>
                   ) : null}
-                  {!property.archivedAt &&
-                  property.archiveBlockedReason !== undefined ? (
-                    <span>
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={Boolean(property.archiveBlockedReason)}
-                        onClick={() => {
-                          archive().catch((error: unknown) => {
-                            setFailureState({ client, message: errorMessage(error) });
-                          });
-                        }}
-                      >
-                        Archive property
-                      </button>
-                      {property.archiveBlockedReason ? (
-                        <small>{property.archiveBlockedReason}</small>
-                      ) : null}
-                    </span>
-                  ) : null}
                 </div>
               </section>
               <PhotosPanel
@@ -506,38 +632,42 @@ export function PropertyDetail({
       ) : null}
       {route.section === "work" ? (
         <>
-          <Composer
-            kind="task"
-            client={client}
-            property={property}
-            instruction={selected}
-            onSaved={refreshData}
-          />
-          {selected ? (
+          {!selected || validatedInstruction ? (
+            <Composer
+              kind="task"
+              client={client}
+              property={property}
+              instruction={validatedInstruction}
+              onSaved={refreshData}
+            />
+          ) : null}
+          {validatedInstruction ? (
             <OfferComposer
               client={client}
-              instruction={selected}
+              instruction={validatedInstruction}
               userId={props.profile.user.id}
               onSaved={refreshData}
             />
           ) : null}
-          {selected ? (
+          {validatedInstruction ? (
             <LettingComposer
               client={client}
-              instruction={selected}
+              instruction={validatedInstruction}
               onSaved={refreshData}
             />
           ) : null}
         </>
       ) : null}
       {route.section === "activity" ? (
-        <Composer
-          kind="activity"
-          client={client}
-          property={property}
-          instruction={selected}
-          onSaved={refreshData}
-        />
+        !selected || validatedInstruction ? (
+          <Composer
+            kind="activity"
+            client={client}
+            property={property}
+            instruction={validatedInstruction}
+            onSaved={refreshData}
+          />
+        ) : null
       ) : null}
       {activeCollections.map(([collection, heading]) => (
         <WorkCollectionPanel
@@ -545,7 +675,7 @@ export function PropertyDetail({
           client={client}
           propertyId={property.id}
           instructionId={selected?.id ?? null}
-          instruction={selected}
+          instruction={validatedInstruction}
           collection={collection}
           heading={heading}
           onSaved={refreshData}
@@ -568,19 +698,23 @@ export function PropertyDetail({
             </section>
           ) : null}
           {canReviewPropertyMarketing(props.profile.crmScope, property) ? (
-            <BrochureReviews
+            !selected || validatedInstruction ? (
+              <BrochureReviews
+                client={client}
+                property={property}
+                preferredInstruction={validatedInstruction}
+              />
+            ) : null
+          ) : null}
+          {!selected || validatedInstruction ? (
+            <BrochurePanel
               client={client}
               property={property}
-              preferredInstruction={selected}
+              instruction={validatedInstruction}
+              organisationId={route.organisationId}
+              catalogueOnly={props.profile.crmScope !== "full"}
             />
           ) : null}
-          <BrochurePanel
-            client={client}
-            property={property}
-            instruction={selected}
-            organisationId={route.organisationId}
-            catalogueOnly={props.profile.crmScope !== "full"}
-          />
         </>
       ) : null}
     </article>

@@ -194,7 +194,7 @@ describe("frontend property client", () => {
     );
   });
 
-  it("passes property and instruction scope to work reads", async () => {
+  it("loads property work first and validates selected instruction details lazily", async () => {
     const { request, officeClient } = office(undefined);
     request.mockImplementation(async (path) => {
       if (path.endsWith("property.work.get"))
@@ -209,16 +209,10 @@ describe("frontend property client", () => {
       return { result: fullInstruction };
     });
     const client = createPropertyClient(officeClient);
-    await expect(
-      client.getWork("property-1", "instruction-1"),
-    ).resolves.toMatchObject({
+    const work = await client.getWork("property-1", "instruction-1");
+    expect(work).toMatchObject({
       selectedInstruction: {
         id: "instruction-1",
-        amountCents: 50_000_000,
-        data: {
-          clientPartyIds: ["client-1"],
-          authorisedRepresentativePartyIds: ["representative-1"],
-        },
       },
       counts: { tasks: 2 },
     });
@@ -230,6 +224,22 @@ describe("frontend property client", () => {
         }),
       }),
     );
+    expect(
+      request.mock.calls.some(([path]) => path.endsWith("instruction.get")),
+    ).toBe(false);
+    await expect(
+      client.loadSelectedInstruction(
+        "property-1",
+        work.selectedInstruction!,
+      ),
+    ).resolves.toMatchObject({
+      id: "instruction-1",
+      amountCents: 50_000_000,
+      data: {
+        clientPartyIds: ["client-1"],
+        authorisedRepresentativePartyIds: ["representative-1"],
+      },
+    });
     expect(request).toHaveBeenCalledWith(
       "/api/crm/operations/instruction.get",
       expect.objectContaining({
@@ -254,12 +264,114 @@ describe("frontend property client", () => {
           }
         : { result: { ...fullInstruction, revision: 3 } },
     );
+    const client = createPropertyClient(officeClient);
+    const work = await client.getWork("property-1", "instruction-1");
     await expect(
-      createPropertyClient(officeClient).getWork(
+      client.loadSelectedInstruction(
         "property-1",
-        "instruction-1",
+        work.selectedInstruction!,
       ),
     ).rejects.toThrow("invalid selected instruction");
+  });
+
+  it("consumes a bounded speculative work read instead of requesting it twice", async () => {
+    const { request, officeClient } = office({
+      result: {
+        property,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      },
+    });
+    const client = createPropertyClient(officeClient);
+    client.prefetch("property-1", true);
+    await expect(client.getWork("property-1")).resolves.toMatchObject({
+      property: { id: "property-1" },
+    });
+    expect(
+      request.mock.calls.filter(([path]) => path.endsWith("property.work.get")),
+    ).toHaveLength(1);
+  });
+
+  it("shares an exact in-flight property read but never caches a completed normal read", async () => {
+    const { request, officeClient } = office(undefined);
+    let release: ((value: unknown) => void) | undefined;
+    request.mockImplementation(
+      () =>
+        new Promise<unknown>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const client = createPropertyClient(officeClient);
+    client.prefetch("property-1", true);
+    const first = client.getWork("property-1");
+    const second = client.getWork("property-1");
+    expect(request).toHaveBeenCalledTimes(1);
+    release?.({
+      result: {
+        property,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      },
+    });
+    await expect(Promise.all([first, second])).resolves.toHaveLength(2);
+
+    request.mockResolvedValue({
+      result: {
+        property,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      },
+    });
+    await client.getWork("property-1");
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("expires speculative work and invalidates it before a write", async () => {
+    const { request, officeClient } = office({
+      result: {
+        property,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      },
+    });
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const client = createPropertyClient(officeClient);
+    client.prefetch("property-1", true);
+    now.mockReturnValue(16_001);
+    await client.getWork("property-1");
+    expect(
+      request.mock.calls.filter(([path]) => path.endsWith("property.work.get")),
+    ).toHaveLength(2);
+
+    client.prefetch("property-1", true);
+    await client.mutate("property.catalogue.edit", {
+      id: "property-1",
+      expectedRevision: 3,
+      changes: { title: "Updated" },
+    });
+    await client.getWork("property-1");
+    expect(
+      request.mock.calls.filter(([path]) => path.endsWith("property.work.get")),
+    ).toHaveLength(4);
+    now.mockRestore();
+  });
+
+  it("rejects work returned for another property", async () => {
+    const { officeClient } = office({
+      result: {
+        property: { ...property, id: "property-2" },
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      },
+    });
+    await expect(
+      createPropertyClient(officeClient).getWork("property-1"),
+    ).rejects.toThrow("different record");
   });
 
   it("rejects an editor instruction that omits projected price fields", async () => {

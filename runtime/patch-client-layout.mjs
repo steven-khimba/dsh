@@ -50,6 +50,19 @@ export async function patchClientLayout(path = new URL(import.meta.resolve('@dee
   else if (!bundle.includes(centerAfter) && !bundle.includes(compactCenterAfter)) {
     throw new Error('Harness client layout changed. Review the property work split-view hook.');
   }
+
+  // Harness normally replaces the whole main-slot subtree for every panel
+  // selection. That tears down an Office iframe (and its loaded account data)
+  // on every tab change. Retain only the small, owned panel set after its first
+  // visit. Hidden inert panels retain their DOM, component state and account
+  // transport; hover and keyboard intent can warm the four read-only panels.
+  // Conversation and all non-Office panels keep Harness's normal lifecycle.
+  const mainPanelBefore = 'function MainPanel({usePanelInfo,renderSlot}){const panelId=usePanelInfo(info=>info.activePanelId);return(0,react_jsx_runtime.jsx)(`div`,{className:AppFrame_module_css_default.mainPanel,"data-global-panel":panelId!==null||void 0,children:renderSlot(`main`,{},{entryKey:panelId??`conversation`})})}';
+  const mainPanelAfter = 'const DSH_RETAINED_MAIN_PANELS=new Set([`office-today`,`estate-properties`,`estate-people`,`office-calendar`,`office-settings`,`office-agency-brand`,`dsh-email.workbench`,`schedules`]),DSH_WARM_MAIN_PANELS=new Set([`office-today`,`estate-properties`,`estate-people`,`office-calendar`]);function MainPanel({usePanelInfo,renderSlot}){const panelId=usePanelInfo(info=>info.activePanelId);const retained=DSH_RETAINED_MAIN_PANELS.has(panelId);const[visited,setVisited]=(0,react.useState)(()=>retained?[panelId]:[]);(0,react.useLayoutEffect)(()=>{if(retained&&!visited.includes(panelId))setVisited(previous=>previous.includes(panelId)?previous:[...previous,panelId])},[panelId,retained,visited]);(0,react.useEffect)(()=>{const warm=event=>{const id=event.detail;if(typeof id===`string`&&DSH_WARM_MAIN_PANELS.has(id))setVisited(previous=>previous.includes(id)?previous:[...previous,id])};window.addEventListener(`dsh-office:preload-panel`,warm);return()=>window.removeEventListener(`dsh-office:preload-panel`,warm)},[]);const panels=retained&&!visited.includes(panelId)?[...visited,panelId]:visited;return(0,react_jsx_runtime.jsx)(`div`,{className:AppFrame_module_css_default.mainPanel,"data-global-panel":panelId!==null||void 0,children:(0,react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment,{children:[...panels.map(id=>(0,react_jsx_runtime.jsx)(`div`,{hidden:id!==panelId,inert:id===panelId?void 0:``,"aria-hidden":id===panelId?void 0:true,style:id===panelId?{display:`flex`,flex:1,minWidth:0,minHeight:0}:{display:`none`},children:renderSlot(`main`,{},{entryKey:id})},id)),!retained&&renderSlot(`main`,{},{entryKey:panelId??`conversation`})]})})}';
+  if (bundle.includes(mainPanelBefore)) bundle = bundle.replace(mainPanelBefore, mainPanelAfter);
+  else if (!bundle.includes(mainPanelAfter)) {
+    throw new Error('Harness main panel changed. Review the retained Office panel patch.');
+  }
   new Script(bundle, { filename: String(path) });
   if (bundle !== original) await writeFile(path, bundle);
 }

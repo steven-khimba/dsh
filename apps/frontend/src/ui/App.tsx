@@ -80,8 +80,19 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
   }, [host, navigate, route.hash, route.redirected, route.section]);
   const onNavigate = useCallback((hash: string) => {
     if (hash === route.hash) return;
+    const destination = resolveAccountLocation(hash, {
+      agencyExperience: profile.agencyExperience === true,
+      peopleEnabled: profile.crmPeopleEnabled === true || profile.crmScope === 'full',
+      ...(profile.crmScope === undefined ? {} : { crmScope: profile.crmScope }),
+      estateEnabled: profile.estateAgents?.enabled === true,
+    });
+    if (destination.section !== route.section) {
+      // The shell owns the destination tab. Preserve this tab's view and input.
+      host.navigateSection(destination.section, destination.hash, true);
+      return;
+    }
     Promise.resolve(navigate(hash.replace(/^#\/?/u, '/'))).then(() => { document.querySelector<HTMLElement>('#main')?.focus(); }).catch((error: unknown) => { setFailure(errorMessage(error)); });
-  }, [navigate, route.hash]);
+  }, [host, navigate, profile, route.hash, route.section]);
   const onLaunch = useCallback(async (input: WorkspaceLaunch) => { await host.launch(client, input); }, [client, host]);
   const onLinkChat = useCallback(async (context: { readonly propertyId: string; readonly instructionId?: string }) => {
     if (!host.linkChat(context.propertyId, context.instructionId)) await host.launch(client, { intent: 'property', ...context });
@@ -174,7 +185,10 @@ export function App() {
   const host = useMemo(() => accountHost(), []), client = useOfficeClient();
   const [profile, setProfile] = useState<OfficeProfile | null>(() => host.embedded ? readOfficeProfileBootstrap() : null), [failure, setFailure] = useState<string>(), [signingOut, setSigningOut] = useState(false), [selectingOrganisation, setSelectingOrganisation] = useState<string>();
   const routeLocation = useLocation();
-  const requestedOrganisation = destinationOrganisation(routeLocation.pathname);
+  // Embedded routes stay in the organisation already bound to this frame.
+  // A record URL must not recreate its profile loader and account transport,
+  // which would discard directory state and abort a warmed record request.
+  const requestedOrganisation = host.embedded ? undefined : destinationOrganisation(routeLocation.pathname);
   const requestVersion = useRef(0);
   const profileRead = useRef<AbortController | undefined>(undefined);
   const organisationSelection = useRef<Promise<unknown> | undefined>(undefined);
@@ -250,12 +264,17 @@ export function App() {
     return () => { active = false; profileRead.current?.abort(); };
   }, [readProfile, applyProfile]);
   useEffect(() => {
-    const refresh = () => { if (!signingOut && document.visibilityState === 'visible') reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); };
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
-    const timer = setInterval(refresh, 30_000);
-    return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); clearInterval(timer); };
-  }, [reloadProfile, signingOut]);
+    if (!host.embedded) {
+      const refresh = () => { if (!signingOut && document.visibilityState === 'visible') reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); };
+      window.addEventListener('focus', refresh);
+      document.addEventListener('visibilitychange', refresh);
+      const timer = setInterval(refresh, 30_000);
+      return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); clearInterval(timer); };
+    }
+    return host.onProfileRefresh(() => {
+      if (!signingOut) reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); });
+    });
+  }, [host, reloadProfile, signingOut]);
   useEffect(() => { if (profile?.authenticated) installAppearance().setPreference(profile.theme?.appearance ?? 'system'); }, [profile]);
   const signOut = useCallback(() => {
     if (signingOut) return;

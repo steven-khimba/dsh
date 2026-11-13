@@ -11,10 +11,38 @@ async function routeToday(page: Page, item = 'Proof property'): Promise<void> {
     const section = new URL(route.request().url()).searchParams.get('section');
     return route.fulfill({ headers: { 'x-office-organisation': route.request().headers()['x-office-organisation'] ?? 'proof-org' }, json: {
       section, updatedAt: '2026-11-12T12:00:00.000Z', items: section === 'attention'
-        ? [{ propertyId: `property-${item}`, address: item, action: 'Review details', stage: 'details' }] : [],
+        ? [{ propertyId: 'property-proof', address: item, action: 'Review details', stage: 'details' }] : [],
     } });
   });
 }
+
+test('cross-tab links ask the shell to navigate while preserving the source screen', async ({ page }) => {
+  await page.route('**/api/me', route => route.fulfill({ json: profile({ crmScope: 'full' }) }));
+  await routeToday(page);
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    }); frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
+    document.body.replaceChildren(frame);
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { type?: string; destination?: string };
+      if (message.type === 'dsh-office:section') document.documentElement.dataset.tabDestination = message.destination;
+    });
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  await expect(office.getByText('Proof property', { exact: true })).toBeVisible();
+  await office.getByText('Proof property', { exact: true }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.tabDestination)).toBe('#properties/proof-org/property-proof/overview');
+  await expect(office.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+  expect(await office.locator('main').evaluate(() => location.hash)).toBe('#today');
+});
 
 test('standalone entry canonicalises a saved link and launches the workspace once under StrictMode', async ({ page }) => {
   let launches = 0;
@@ -96,6 +124,13 @@ test('embedded account main uses the full iframe width without reserving a sideb
   await page.goto('/');
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
     frame.style.width = '720px'; frame.style.height = '700px'; frame.style.border = '0';
     document.body.replaceChildren(frame);
@@ -116,6 +151,13 @@ test('Today remains readable in the selected light and dark appearances', async 
     await page.goto('/');
     await page.evaluate(() => {
       const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
       frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
       document.body.replaceChildren(frame);
     });
@@ -149,6 +191,13 @@ test('embedded account shows its destination while checking access', async ({ pa
   await page.goto('/');
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
     document.body.replaceChildren(frame);
   });
@@ -179,6 +228,13 @@ test('a verified embedded profile renders content before its background refresh 
   await page.goto('/');
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
     document.body.replaceChildren(frame);
   });
@@ -217,6 +273,13 @@ test('Today keeps a same-account snapshot visible while its return refresh is pe
   await page.goto('/');
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
     document.body.replaceChildren(frame);
   });
@@ -315,6 +378,13 @@ test('Work refreshes once when visible and suspends refresh during a mutation', 
   await page.goto('/');
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof'; frame.src = '/office-panel#work';
     document.body.replaceChildren(frame);
   });
@@ -364,6 +434,13 @@ test('All files keeps complete work, source upload and confirmed deletion reacha
   await page.goto('/');
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof'; frame.src = '/office-panel#work/files';
     document.body.replaceChildren(frame);
   });
@@ -434,6 +511,13 @@ for (const { destination, section } of [
     state.emailMessages = [];
     addEventListener('message', event => { state.emailMessages.push(event.data); });
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.src = `/office-panel#${value}`;
     document.body.append(frame);
   }, destination);
@@ -465,6 +549,13 @@ test('embedded account accepts sign-out requests only from its authorised parent
     const state = window as unknown as { signoutReady: number };
     state.signoutReady = 0;
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof';
     frame.src = '/office-panel#settings';
     addEventListener('message', event => {

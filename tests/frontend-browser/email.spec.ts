@@ -13,6 +13,20 @@ test('Email keeps its page structure visible while the runtime starts', async ({
   await expect(page.getByRole('button', { name: 'Compose' })).toBeEnabled();
 });
 
+test('slow and failing Drafts stay local and do not block Inbox startup', async ({ page }) => {
+  await page.goto('/email-proof?drafts=slow');
+  await expect(page.getByRole('heading', { name: 'No mailbox connected' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Inbox' })).toBeEnabled();
+
+  await page.goto('/email-proof?drafts=fail');
+  await expect(page.getByRole('heading', { name: 'No mailbox connected' })).toBeVisible();
+  await page.getByRole('button', { name: 'Open local drafts' }).click();
+  await expect(page.getByRole('heading', { name: 'Drafts unavailable' })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText('Draft store unavailable.');
+  await page.getByRole('button', { name: 'Inbox' }).click();
+  await expect(page.getByRole('heading', { name: 'No mailbox connected' })).toBeVisible();
+});
+
 async function openEditedDraft(page: Page): Promise<void> {
   await page.goto('/email-proof');
   await page.getByRole('button', { name: 'Open local drafts' }).click();

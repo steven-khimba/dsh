@@ -601,6 +601,16 @@ label {
   cursor: pointer;
   font-weight: 650;
 }
+.property-more-actions > summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.property-more-actions small {
+  display: block;
+  max-width: 30rem;
+  margin-top: 6px;
+  color: var(--muted);
+}
 .record-actions h3,
 .record-actions .property-status,
 .record-actions .confirm-field,

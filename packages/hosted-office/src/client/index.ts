@@ -320,6 +320,7 @@ moduleWindow.__ModuleLoader__.load({
     const registeredAccountPanels = new Set<string>();
     const accountPanelRegistrationListeners = new Set<() => void>();
     const contextListeners = new Set<() => void>();
+    const profileRefreshListeners = new Set<() => void>();
     let routeDestinationChanged: ((destination: string) => void) | undefined;
 
     const contextStore: SnapshotStore<OfficeContext | null> = {
@@ -337,6 +338,10 @@ moduleWindow.__ModuleLoader__.load({
       if (moduleWindow.officeAppearance) moduleWindow.officeAppearance.setPreference(next.theme.appearance);
       else document.documentElement.dataset.appearancePreference = next.theme.appearance;
       for (const listener of contextListeners) listener();
+    }
+
+    function publishProfileRefresh(): void {
+      for (const listener of profileRefreshListeners) listener();
     }
 
     function publishPanelDestination(section: string, destination: string): void {
@@ -542,7 +547,7 @@ moduleWindow.__ModuleLoader__.load({
             if (pendingSignOutTimer !== undefined) window.clearTimeout(pendingSignOutTimer);
             pendingSignOutTimer = window.setTimeout(() => { pendingSignOut = false; pendingSignOutTimer = undefined; }, 10_000);
             openSettings();
-            const frame = document.querySelector<HTMLIFrameElement>('iframe.dsh-office-account-panel');
+            const frame = document.querySelector<HTMLIFrameElement>('iframe.dsh-office-account-panel[data-office-section="settings"]');
             frame?.contentWindow?.postMessage({ type: 'dsh-office:signout-ping' }, new URL(context.accountURL).origin);
           } }, h(SignOutIcon, { size: 18 }), h('span', { className: 'dsh-account-menu__item-label' }, 'Sign out'))),
         ));
@@ -579,7 +584,10 @@ moduleWindow.__ModuleLoader__.load({
       return function OfficeAccountPanel(): unknown {
         const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
         const sessions = React.useSyncExternalStore(ctx.sessions.list.subscribe, ctx.sessions.list.getSnapshot, ctx.sessions.list.getSnapshot);
+        const panelInfo = React.useSyncExternalStore(ctx.layout.panelInfo.subscribe, ctx.layout.panelInfo.getSnapshot, ctx.layout.panelInfo.getSnapshot);
+        const panelActive = panelInfo.activePanelId === panelId;
         const frame = React.useRef<HTMLIFrameElement | null>(null);
+        const wasActive = React.useRef(panelActive);
         const [externalDestination, setExternalDestination] = React.useState(() => panelDestinations.get(section) ?? section);
         const linkRequestIds = React.useRef<string[]>([]);
         const [linkRequest, setLinkRequest] = React.useState<PropertyBridgeRequest | null>(null);
@@ -598,6 +606,26 @@ moduleWindow.__ModuleLoader__.load({
         const propertyChatStartAbort = React.useRef<AbortController | null>(null);
         const accountOrigin = context?.accountURL;
         React.useEffect(() => {
+          if (accountOrigin === undefined) return;
+          const origin = new URL(accountOrigin).origin;
+          const panelWindow = frame.current?.contentWindow;
+          panelWindow?.postMessage({ type: 'dsh-office:panel-activity', active: panelActive }, origin);
+          if (panelActive && !wasActive.current) {
+            panelWindow?.postMessage({ type: 'dsh-office:refresh-profile' }, origin);
+          }
+          wasActive.current = panelActive;
+        }, [accountOrigin, panelActive]);
+        React.useEffect(() => {
+          if (accountOrigin === undefined) return;
+          const origin = new URL(accountOrigin).origin;
+          const refresh = () => {
+            if (!panelActive) return;
+            frame.current?.contentWindow?.postMessage({ type: 'dsh-office:refresh-profile' }, origin);
+          };
+          profileRefreshListeners.add(refresh);
+          return () => { profileRefreshListeners.delete(refresh); };
+        }, [accountOrigin, panelActive]);
+        React.useEffect(() => {
           const listeners = panelDestinationListeners.get(section) ?? new Set<(destination: string) => void>();
           listeners.add(setExternalDestination);
           panelDestinationListeners.set(section, listeners);
@@ -613,7 +641,14 @@ moduleWindow.__ModuleLoader__.load({
             const panelWindow = frame.current?.contentWindow;
             if (event.origin !== origin || !panelWindow || event.source !== panelWindow) return;
             const data = event.data as { type?: unknown; value?: unknown; destination?: unknown } | null;
-            if (data?.type === 'dsh-office:signout-ready' && pendingSignOut) {
+            if (data?.type === 'dsh-office:panel-ready') {
+              panelWindow.postMessage({
+                type: 'dsh-office:panel-activity',
+                active: ctx.layout.panelInfo.getSnapshot().activePanelId === panelId,
+              }, origin);
+              return;
+            }
+            if (data?.type === 'dsh-office:signout-ready' && pendingSignOut && section === 'settings') {
               pendingSignOut = false;
               if (pendingSignOutTimer !== undefined) window.clearTimeout(pendingSignOutTimer);
               pendingSignOutTimer = undefined;
@@ -918,12 +953,18 @@ moduleWindow.__ModuleLoader__.load({
         url.hash = externalDestination;
         return h(React.Fragment, null,
           h('iframe', {
+            key: JSON.stringify([context.userId, context.organisationId, context.workspaceId]),
             ref: frame, className: 'dsh-office-account-panel', title: label, src: url.href,
+            'data-office-section': section,
             onLoad: () => {
               const expected = pendingExternalDestinations.get(section);
               if (expected !== undefined && frame.current && new URL(frame.current.src).hash === expected) {
                 pendingExternalDestinations.delete(section);
               }
+              frame.current?.contentWindow?.postMessage(
+                { type: 'dsh-office:panel-activity', active: panelActive },
+                new URL(context.accountURL).origin,
+              );
             },
             ...(section === 'properties' && context.estateAgents?.voiceEnabled ? { allow: 'microphone' } : {}),
           }),
@@ -1576,15 +1617,21 @@ moduleWindow.__ModuleLoader__.load({
                 headers: { accept: 'application/json' },
                 signal: request.signal,
               });
-              if (!response.ok) return;
+              if (!response.ok) {
+                if ([401, 403, 409].includes(response.status)) location.reload();
+                return;
+              }
               const value = await response.json() as Partial<OfficeContext>;
               if (typeof value.accountURL !== 'string' || typeof value.workspaceId !== 'string'
                 || !isAppearance(value.theme?.appearance)) return;
-              if (officeContext && officeContext.workspaceId !== value.workspaceId) {
+              if (officeContext && (officeContext.workspaceId !== value.workspaceId
+                || officeContext.userId !== value.userId
+                || officeContext.organisationId !== value.organisationId)) {
                 location.reload();
                 return;
               }
               publishContext(value as OfficeContext);
+              publishProfileRefresh();
             } catch (error) {
               if (!(error instanceof DOMException && error.name === 'AbortError')) console.warn('[hosted-office] Could not refresh office context.');
             } finally {

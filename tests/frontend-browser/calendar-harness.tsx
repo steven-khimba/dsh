@@ -1,7 +1,7 @@
 import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { CalendarEvent, CalendarEventFields, CalendarSource } from '../../apps/frontend/src/adapters/calendar-client.js';
-import type { OfficeClient } from '../../apps/frontend/src/adapters/office-client.js';
+import { OfficeRequestError, type OfficeClient } from '../../apps/frontend/src/adapters/office-client.js';
 import type { AuthenticatedOfficeProfile } from '../../apps/frontend/src/contracts/account.js';
 import { CalendarPage } from '../../apps/frontend/src/features/calendar/CalendarPage.js';
 import '../../apps/frontend/public/paper-tokens.css';
@@ -35,6 +35,9 @@ const officeClient: OfficeClient = {
     const method = init.method ?? 'GET';
     if (url.pathname === '/api/calendar-mock/sources' && method === 'GET') return { sources } as T;
     if (url.pathname === '/api/calendar-mock/events' && method === 'GET') {
+      document.documentElement.dataset.calendarReads = String(Number(document.documentElement.dataset.calendarReads ?? '0') + 1);
+      if (new URLSearchParams(location.search).has('revoke-access') && Number(document.documentElement.dataset.calendarReads) > 1)
+        throw new OfficeRequestError('Calendar access was revoked.', 403);
       const selected = new Set(url.searchParams.getAll('calendar'));
       const start = url.searchParams.get('start') ?? '';
       const end = url.searchParams.get('end') ?? '';

@@ -20,6 +20,13 @@ async function openOfficePanel(page: Page, destination: string): Promise<void> {
     const frame = document.createElement('iframe');
     frame.id = frameSelector.slice(1);
     frame.title = 'DSH Office';
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.src = `/office-panel?workspace=0123456789abcdef0123456789abcdef&organisation=proof-org${hash}`;
     frame.style.width = '100vw';
     frame.style.height = '100vh';

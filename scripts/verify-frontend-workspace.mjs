@@ -291,7 +291,7 @@ try {
 
   await page.goto(runtimeBase, { waitUntil: 'domcontentloaded' });
   await page.getByRole('treeitem').filter({ hasText: 'My workspace' }).waitFor({ state: 'visible' });
-  const accountFrame = page.locator('iframe.dsh-office-account-panel');
+  const accountFrame = page.locator('iframe.dsh-office-account-panel:visible');
   await accountFrame.waitFor({ state: 'visible' }).catch(async error => {
     throw new Error(`The initial account destination did not open: ${error instanceof Error ? error.message : String(error)}\n${(await page.locator('body').innerText()).slice(0, 4_000)}\nConsole: ${consoleMessages.join(' | ')}\nRequests: ${JSON.stringify(browserRequests.slice(-30))}`);
   });
@@ -314,16 +314,49 @@ try {
   await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
   assert.equal(await page.getByRole('navigation', { name: 'Global panels' }).getByRole('button', { name: 'Settings', exact: true }).count(), 0,
     'Settings must only be available through the account menu');
+  const firstTab = await accountFrame.elementHandle();
+  assert(firstTab, 'The first Office tab was not attached');
+  const firstTabDocument = await firstTab.contentFrame();
+  assert(firstTabDocument, 'The first Office tab had no document');
+  await firstTabDocument.evaluate(() => {
+    globalThis.document.documentElement.dataset.retentionProof = 'original-document';
+    const input = globalThis.document.createElement('input');
+    input.id = 'tab-draft-proof'; input.value = 'Unfinished tab input';
+    globalThis.document.body.append(input);
+    globalThis.document.body.style.minHeight = '3000px';
+    globalThis.scrollTo(0, 500);
+  });
+  const firstTabScroll = await firstTabDocument.evaluate(() => globalThis.scrollY);
+  const calendarButton = page.getByRole('navigation', { name: 'Global panels' }).getByRole('button', { name: 'Calendar', exact: true });
+  const urlBeforePrefetch = page.url();
+  await calendarButton.hover();
+  const warmCalendar = page.locator('iframe.dsh-office-account-panel[data-office-section="calendar"]');
+  await warmCalendar.waitFor({ state: 'attached' });
+  await warmCalendar.contentFrame().locator('h1').waitFor({ state: 'attached' });
+  assert.equal(await warmCalendar.isVisible(), false, 'Hover selected the prefetched tab');
+  assert.equal(page.url(), urlBeforePrefetch, 'Hover changed workspace history');
+  const calendarLoadsBeforeSelection = browserRequests.filter(request => request.path === '/office-panel').length;
   await page.getByRole('navigation', { name: 'Global panels' }).getByRole('button', { name: 'Calendar', exact: true }).click();
   await waitFor('private calendar panel navigation', async () => {
-    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    const src = await page.locator('iframe.dsh-office-account-panel:visible').getAttribute('src');
     return src && new URL(src).hash === '#calendar';
   });
   await waitFor('calendar screen in workspace URL', () => new URL(page.url()).searchParams.get('screen') === 'calendar');
+  assert.equal(browserRequests.filter(request => request.path === '/office-panel').length, calendarLoadsBeforeSelection,
+    'Selecting a warm tab reloaded its document');
+  await page.goBack();
+  await firstTab.waitForElementState('visible');
+  assert.equal(await firstTabDocument.evaluate(() => globalThis.document.documentElement.dataset.retentionProof), 'original-document',
+    'Returning to an Office tab replaced its document');
+  assert.equal(await firstTabDocument.locator('#tab-draft-proof').inputValue(), 'Unfinished tab input');
+  assert.equal(await firstTabDocument.evaluate(() => globalThis.scrollY), firstTabScroll, 'Returning reset the tab scroll position');
+  await page.goForward();
+  await warmCalendar.waitFor({ state: 'visible' });
+  console.log('Office navigation: hover prefetch, document reuse, input and scroll retention passed.');
   const createsBeforeCalendarReload = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length;
   await page.reload({ waitUntil: 'domcontentloaded' });
   await waitFor('calendar restored after refresh', async () => {
-    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    const src = await page.locator('iframe.dsh-office-account-panel:visible').getAttribute('src');
     return src && new URL(src).hash === '#calendar';
   });
   assert.equal(new URL(page.url()).searchParams.get('screen'), 'calendar');
@@ -346,7 +379,7 @@ try {
   await waitFor('nested People screen in workspace URL', () => new URL(page.url()).searchParams.get('screen') === 'people/proof-org/person-1');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await waitFor('nested People screen restored after refresh', async () => {
-    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    const src = await page.locator('iframe.dsh-office-account-panel:visible').getAttribute('src');
     return src && new URL(src).hash === '#people/proof-org/person-1';
   });
   await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
@@ -393,18 +426,18 @@ try {
   await accountSettings.click();
   await accountMenu.getByRole('menuitem', { name: 'Account settings' }).click();
   await waitFor('direct account settings navigation', async () => {
-    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    const src = await page.locator('iframe.dsh-office-account-panel:visible').getAttribute('src');
     return src && new URL(src).hash === '#settings';
   });
   await waitFor('settings screen in workspace URL', () => new URL(page.url()).searchParams.get('screen') === 'settings');
   await page.goBack();
   await waitFor('browser Back restores Calendar', async () => {
-    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    const src = await page.locator('iframe.dsh-office-account-panel:visible').getAttribute('src');
     return src && new URL(src).hash === '#calendar/week/2026-11-13' && new URL(page.url()).searchParams.get('screen') === 'calendar/week/2026-11-13';
   });
   await page.goForward();
   await waitFor('browser Forward restores Settings', async () => {
-    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    const src = await page.locator('iframe.dsh-office-account-panel:visible').getAttribute('src');
     return src && new URL(src).hash === '#settings' && new URL(page.url()).searchParams.get('screen') === 'settings';
   });
   await page.evaluate(() => { globalThis.addEventListener('message', event => { if (event.data?.type === 'test:signout-request') globalThis.document.documentElement.dataset.signoutRequest = 'received'; }); });
@@ -465,7 +498,7 @@ try {
   if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-compact.png') });
   await accountMenu.getByRole('menuitem', { name: 'Account settings' }).click();
   await waitFor('collapsed account settings navigation', async () => {
-    const src = await page.locator('iframe.dsh-office-account-panel').getAttribute('src');
+    const src = await page.locator('iframe.dsh-office-account-panel:visible').getAttribute('src');
     return src && new URL(src).hash === '#settings';
   });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1077,6 +1110,7 @@ try {
     clientBundleSHA256,
     policyEnabled,
     assembledHarness: true,
+    navigation: { hoverPrefetch: true, warmTabDocumentReused: true, inputRetained: true, scrollRetained: true },
     ownedModule: '@dsh-office/frontend',
     sharedReactRuntime: true,
     stagingValidated: false,
