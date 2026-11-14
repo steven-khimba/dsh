@@ -134,6 +134,7 @@ export function WorkCollectionPanel({
   const [failure, setFailure] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
   const generation = useRef(0);
+  const canMutate = instructionId === null || instruction !== null;
   const load = () => {
     const requestGeneration = ++generation.current;
     setFailure("");
@@ -230,7 +231,7 @@ export function WorkCollectionPanel({
                   <strong>{recordTitle(record)}</strong>
                   <small>{recordMeta(record)}</small>
                 </span>
-                {nextStatuses.length ? (
+                {canMutate && nextStatuses.length ? (
                   <select
                     aria-label={`Status for ${recordTitle(record)}`}
                     value={currentStatus}
@@ -256,7 +257,7 @@ export function WorkCollectionPanel({
                 ["proposed", "scheduled"].includes(currentStatus) ? (
                   <small>Calendar booking changes are unavailable here.</small>
                 ) : null}
-                {record.kind === "offer" ? (
+                {record.kind === "offer" && canMutate ? (
                   <OfferActions
                     client={client}
                     record={record}
@@ -267,7 +268,7 @@ export function WorkCollectionPanel({
                     }}
                   />
                 ) : null}
-                {record.kind === "task" ? (
+                {record.kind === "task" && canMutate ? (
                   <TaskEditor
                     client={client}
                     record={record}
@@ -279,7 +280,7 @@ export function WorkCollectionPanel({
                 ) : null}
                 {["sale_transaction", "letting_transaction"].includes(
                   record.kind,
-                ) ? (
+                ) && canMutate ? (
                   <TransactionActions
                     client={client}
                     record={record}

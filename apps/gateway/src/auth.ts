@@ -41,7 +41,6 @@ async function prewarmWorkspace(env: Env, principal: Principal): Promise<void> {
     console.warn(JSON.stringify({ event: 'workspace_prewarm_enqueue_failed', category: error instanceof Error ? error.name : 'Unknown' }));
   }
 }
-
 export async function readPrincipal(env: Env, token: string | undefined, checkCrmMembership = false): Promise<Principal | null> {
   if (!token) return null;
   const sessionHash = await hash(token);

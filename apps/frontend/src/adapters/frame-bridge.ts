@@ -1,11 +1,35 @@
 export type OfficeFrameMessage =
   | { readonly type: 'dsh-office:signout-ready' }
+  | { readonly type: 'dsh-office:panel-ready' }
   | { readonly type: 'dsh-office:section'; readonly value: string; readonly destination?: string }
   | { readonly type: 'dsh-office:destination'; readonly value: string; readonly destination: string }
   | { readonly type: 'dsh-office:new-task'; readonly value: string }
   | { readonly type: 'dsh-office:signed-out'; readonly value: string }
   | { readonly type: 'dsh-office:profile-changed' | 'dsh-office:appearance-changed'; readonly value: string }
   | { readonly type: 'dsh-office:link-private-chat'; readonly value: { readonly propertyId: string; readonly instructionId?: string; readonly requestId: string } };
+
+export type OfficeParentMessage =
+  | { readonly type: 'dsh-office:panel-activity'; readonly active: boolean }
+  | { readonly type: 'dsh-office:refresh-profile' }
+  | { readonly type: 'dsh-office:signout-ping' }
+  | { readonly type: 'dsh-office:request-signout' };
+
+/** Parse only the closed parent-to-account protocol after binding source and origin. */
+export function trustedOfficeParentMessage(
+  event: MessageEvent<unknown>,
+  options: { readonly source: Window; readonly origin: string },
+): OfficeParentMessage | undefined {
+  if (event.source !== options.source || event.origin !== options.origin) return undefined;
+  if (typeof event.data !== 'object' || event.data === null || Array.isArray(event.data)) return undefined;
+  const data = event.data as { readonly type?: unknown; readonly active?: unknown };
+  if (data.type === 'dsh-office:panel-activity') {
+    return typeof data.active === 'boolean' ? { type: data.type, active: data.active } : undefined;
+  }
+  if (data.type === 'dsh-office:refresh-profile'
+    || data.type === 'dsh-office:signout-ping'
+    || data.type === 'dsh-office:request-signout') return { type: data.type };
+  return undefined;
+}
 
 export function createOfficeFrameBridge(options: {
   readonly target: Window;

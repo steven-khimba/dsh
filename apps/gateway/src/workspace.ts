@@ -31,6 +31,41 @@ class WorkspaceAccessRevokedError extends Error {}
 const MAX_ANTHROPIC_SSE_FRAME_CHARS = 4 * 1024 * 1024;
 const WORKSPACE_INITIAL_READY_TIMEOUT_MS = 120_000;
 type WorkspaceReadyFailure = 'native_exit' | 'missing_launch_token' | 'auth_exchange_failed' | 'timeout' | 'upstream_refused';
+type WorkspaceStartupMode = 'cold' | 'warm' | 'unknown';
+type WorkspaceStartupPhase = 'preparation' | 'container' | 'native_ready';
+
+class WorkspaceStartupTiming {
+  private readonly startedAt = performance.now();
+  private phaseStartedAt = this.startedAt;
+  private phase: WorkspaceStartupPhase = 'preparation';
+  private mode: WorkspaceStartupMode = 'unknown';
+  private readonly durations: Record<WorkspaceStartupPhase, number> = {
+    preparation: 0, container: 0, native_ready: 0,
+  };
+
+  setMode(mode: Exclude<WorkspaceStartupMode, 'unknown'>): void { this.mode = mode; }
+
+  advance(phase: WorkspaceStartupPhase): void {
+    const at = performance.now();
+    this.durations[this.phase] += Math.max(0, at - this.phaseStartedAt);
+    this.phase = phase;
+    this.phaseStartedAt = at;
+  }
+
+  terminal(outcome: 'success' | 'failure', error?: unknown): Record<string, unknown> {
+    const finishedAt = performance.now();
+    this.durations[this.phase] += Math.max(0, finishedAt - this.phaseStartedAt);
+    const preparationMs = Math.round(this.durations.preparation);
+    const containerMs = Math.round(this.durations.container);
+    const nativeReadyMs = Math.round(this.durations.native_ready);
+    return {
+      event: 'workspace_start_terminal', outcome, mode: this.mode,
+      totalMs: preparationMs + containerMs + nativeReadyMs,
+      preparationMs, containerMs, nativeReadyMs,
+      ...(outcome === 'failure' ? { category: error instanceof Error ? error.name : 'Unknown' } : {}),
+    };
+  }
+}
 
 async function classifyWorkspaceReadyFailure(response: Response): Promise<WorkspaceReadyFailure> {
   if (response.status === 408 || response.status === 504) return 'timeout';
@@ -391,13 +426,22 @@ export class Workspace extends Container<Env> {
     if (this.stopping) await this.stopping;
     if (this.deleting) throw new Error('Workspace is unavailable');
     if (this.starting) return this.starting;
-    this.starting = this.startRuntime().catch((error: unknown) => {
-      console.error(JSON.stringify({ event: 'workspace_start_failed', category: error instanceof Error ? error.name : 'Unknown', frames: error instanceof Error ? error.stack?.split('\n').slice(1, 7) : [] }));
+    const timing = new WorkspaceStartupTiming();
+    this.starting = this.startRuntime(timing).then(() => {
+      console.info(JSON.stringify(timing.terminal('success')));
+    }, (error: unknown) => {
+      console.error(JSON.stringify(timing.terminal('failure', error)));
       throw error;
     }).finally(() => { this.starting = undefined; });
     return this.starting;
   }
-  private async startRuntime(): Promise<void> {
+  /** Start the native runtime under this Durable Object's lifetime without blocking the caller. */
+  async warm(): Promise<void> {
+    // launch() owns coalescing and terminal diagnostics. Keep its rejection
+    // contained here so waitUntil does not add another failure report.
+    this.ctx.waitUntil(this.launch().catch(() => undefined));
+  }
+  private async startRuntime(timing: WorkspaceStartupTiming): Promise<void> {
     const workspace = await this.record();
     // Container state can remain healthy briefly after the physical instance
     // has exited. Drain the SDK's pending onStop before trusting that state or
@@ -417,6 +461,8 @@ export class Workspace extends Container<Env> {
         await this.destroy();
         await super.stop();
       } else {
+        timing.setMode('warm');
+        timing.advance('native_ready');
         let ready: Response;
         try {
           ready = await this.checkpointRuntime('http://container/__bridge/ready', { signal: AbortSignal.timeout(60000) });
@@ -440,6 +486,7 @@ export class Workspace extends Container<Env> {
     // beginning of the next start. Drain it before assigning the replacement
     // epoch, otherwise the old onStop deletes the new runtime's fence.
     const epoch = randomToken();
+    timing.setMode('cold');
     this.bootstrappingEpoch = epoch;
     try {
       await this.ctx.storage.put('epoch', epoch);
@@ -459,10 +506,12 @@ export class Workspace extends Container<Env> {
       const shared = this.env.WORKSPACE_ROUTING === 'shared';
       const origin = shared ? this.env.APP_ORIGIN : this.env.ENVIRONMENT === 'local' ? `http://w-${workspace.id}.localhost:8787` : `https://w-${workspace.id}.${this.env.WORKSPACE_DOMAIN}`;
       const accountURL = shared ? `${this.env.APP_ORIGIN}/account` : this.env.APP_ORIGIN;
+      timing.advance('container');
       await this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: {
         OFFICE_PUBLIC_URL: origin, OFFICE_ACCOUNT_URL: accountURL, OFFICE_GATEWAY: 'http://office.internal',
         OFFICE_MAX_FILE_BYTES: this.env.MAX_FILE_BYTES, OFFICE_MODEL: this.env.DEEPSEEK_MODEL,
       } } });
+      timing.advance('native_ready');
       let ready: Response;
       try {
         // The configured start above already established the instance and port.

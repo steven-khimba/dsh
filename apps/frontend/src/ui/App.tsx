@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { OfficeRequestError } from '../adapters/office-client.js';
 import { useOfficeClient } from '../adapters/use-office-client.js';
 import { accountHost } from '../adapters/account-host.js';
 import { installAppearance } from '../adapters/appearance.js';
@@ -23,6 +24,11 @@ const AgencyBrandPage = lazy(async () => ({ default: (await import('../features/
 const CreatePropertyPage = lazy(async () => ({ default: (await import('../features/marketing/CreatePropertyPage.js')).CreatePropertyPage }));
 
 type Host = ReturnType<typeof accountHost>;
+
+function profileFailureRequiresSuspension(error: unknown): boolean {
+  return error instanceof OfficeRequestError
+    && ([401, 403].includes(error.status) || error.code === 'organisation_changed');
+}
 
 const sectionTitles: Record<AccountSection, string> = {
   calendar: 'Calendar', today: 'Today', work: 'Your work', properties: 'Properties', people: 'People',
@@ -185,7 +191,10 @@ export function App() {
   const host = useMemo(() => accountHost(), []), client = useOfficeClient();
   const [profile, setProfile] = useState<OfficeProfile | null>(() => host.embedded ? readOfficeProfileBootstrap() : null), [failure, setFailure] = useState<string>(), [signingOut, setSigningOut] = useState(false), [selectingOrganisation, setSelectingOrganisation] = useState<string>();
   const routeLocation = useLocation();
-  const requestedOrganisation = destinationOrganisation(routeLocation.pathname);
+  // Embedded routes stay in the organisation already bound to this frame.
+  // A record URL must not recreate its profile loader and account transport,
+  // which would discard directory state and abort a warmed record request.
+  const requestedOrganisation = host.embedded ? undefined : destinationOrganisation(routeLocation.pathname);
   const requestVersion = useRef(0);
   const profileRead = useRef<AbortController | undefined>(undefined);
   const organisationSelection = useRef<Promise<unknown> | undefined>(undefined);
@@ -237,7 +246,14 @@ export function App() {
     }
     setProfile(current => current && JSON.stringify(current) === JSON.stringify(value) ? current : value); setFailure(undefined);
   }, [host]);
-  const reloadProfile = useCallback(async () => { const result = await readProfile(); if (result) applyProfile(result); }, [applyProfile, readProfile]);
+  const handleProfileReadFailure = useCallback((error: unknown) => {
+    setFailure(errorMessage(error));
+    if (profileFailureRequiresSuspension(error)) setProfile(current => current?.authenticated ? null : current);
+  }, []);
+  const reloadProfile = useCallback(async () => {
+    try { const result = await readProfile(); if (result) applyProfile(result); }
+    catch (error) { handleProfileReadFailure(error); throw error; }
+  }, [applyProfile, handleProfileReadFailure, readProfile]);
   const selectOrganisation = useCallback(async (organisationId: string) => {
     if (selectingOrganisation) return;
     setSelectingOrganisation(organisationId); setFailure(undefined);
@@ -257,16 +273,21 @@ export function App() {
   }, [client, reloadProfile, selectingOrganisation]);
   useEffect(() => {
     let active = true;
-    readProfile().then(value => { if (active && value) applyProfile(value); }).catch((error: unknown) => { if (active) setFailure(errorMessage(error)); });
+    readProfile().then(value => { if (active && value) applyProfile(value); }).catch((error: unknown) => { if (active) handleProfileReadFailure(error); });
     return () => { active = false; profileRead.current?.abort(); };
-  }, [readProfile, applyProfile]);
+  }, [readProfile, applyProfile, handleProfileReadFailure]);
   useEffect(() => {
-    const refresh = () => { if (!signingOut && document.visibilityState === 'visible') reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); };
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
-    const timer = setInterval(refresh, 30_000);
-    return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); clearInterval(timer); };
-  }, [reloadProfile, signingOut]);
+    if (!host.embedded) {
+      const refresh = () => { if (!signingOut && document.visibilityState === 'visible') reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); };
+      window.addEventListener('focus', refresh);
+      document.addEventListener('visibilitychange', refresh);
+      const timer = setInterval(refresh, 30_000);
+      return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); clearInterval(timer); };
+    }
+    return host.onProfileRefresh(() => {
+      if (!signingOut) reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); });
+    });
+  }, [host, reloadProfile, signingOut]);
   useEffect(() => { if (profile?.authenticated) installAppearance().setPreference(profile.theme?.appearance ?? 'system'); }, [profile]);
   const signOut = useCallback(() => {
     if (signingOut) return;

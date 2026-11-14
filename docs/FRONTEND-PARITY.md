@@ -47,6 +47,13 @@ Files and Chats are not agency top-level navigation. Current file downloads,
 attachments, deliverables and conversation history remain available through
 their owned contexts.
 
+Performance changes preserve the capabilities above: directories retain their
+state on record navigation; secondary record data is available through explicit
+expanders; archive, merge and private-chat linking remain reachable through More
+actions with their existing role and confirmation gates. Background refresh is
+limited to the selected account panel, and slow optional data must not block
+otherwise usable Inbox, Calendar or Settings content.
+
 ## Explicit exclusions
 
 The user explicitly retired the legacy full-CRM Staff review/admin panel on

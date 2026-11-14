@@ -1,0 +1,9 @@
+DROP TRIGGER estate_campaigns_migration_pause_insert;
+DROP TRIGGER estate_campaigns_migration_pause_update;
+DROP TRIGGER estate_campaigns_migration_pause_delete;
+DROP TRIGGER estate_campaign_files_migration_pause_insert;
+DROP TRIGGER estate_campaign_files_migration_pause_update;
+DROP TRIGGER estate_campaign_files_migration_pause_delete;
+DROP TRIGGER estate_campaign_approvals_migration_pause_insert;
+DROP TRIGGER estate_campaign_approvals_migration_pause_update;
+DROP TRIGGER estate_campaign_approvals_migration_pause_delete;

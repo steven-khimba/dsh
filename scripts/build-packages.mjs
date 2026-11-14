@@ -8,6 +8,7 @@ import { patchPanelPrefetch } from '../runtime/patch-panel-prefetch.mjs';
 import { patchPresentedResults } from '../runtime/patch-presented-results.mjs';
 import { transformScheduleViewClient } from '../runtime/patch-schedule-view.mjs';
 import { buildFrontend } from './build-frontend.mjs';
+import { exportWorkspaceShell } from './export-workspace-shell.mjs';
 
 export function assertSuccessfulCompile(result, target) {
   if (result.error) throw new Error(`${target} compiler failed to start.`, { cause: result.error });
@@ -54,6 +55,7 @@ export async function buildPackages() {
   // Keep their licence notices and the build audit's workspace banner inline.
   const client = await transform(assembled, { minify: true, platform: 'browser', target: 'es2023', legalComments: 'inline' });
   await writeFile(clientEntry, client.code);
+  await exportWorkspaceShell();
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await buildPackages();

@@ -32,7 +32,7 @@ interface EstateDto {
   files?:EstateDto[];
   job?:EstateDto;
 }
-const actionUrl=(env:Env)=>`${env.APP_ORIGIN.replace(/\/$/u,'')}/#properties`;
+const actionUrl=(env:Env)=>`${env.APP_ORIGIN.replace(/\/$/u,'')}${env.WORKSPACE_ROUTING==='shared'?'/account':'/'}#properties`;
 const principal=(workspace:WorkspaceRecord):Principal=>({userId:workspace.user_id,organisationId:workspace.organisation_id,email:'',name:'',sessionHash:''});
 const jsonResponse=(body:unknown,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store'}});
 

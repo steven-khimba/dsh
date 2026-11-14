@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createOfficeFrameBridge } from '../apps/frontend/src/adapters/frame-bridge.js';
+import { createOfficeFrameBridge, trustedOfficeParentMessage } from '../apps/frontend/src/adapters/frame-bridge.js';
 
 type MessageListener = (event: MessageEvent) => void;
 
@@ -21,6 +21,8 @@ describe('frontend frame bridge', () => {
     const bridge = createOfficeFrameBridge({ target: harness.target, targetOrigin: 'https://workspace.example/path', events: harness.events as never });
     bridge.post({ type: 'dsh-office:section', value: 'today' });
     expect(harness.target.postMessage).toHaveBeenCalledWith({ type: 'dsh-office:section', value: 'today' }, 'https://workspace.example');
+    bridge.post({ type: 'dsh-office:panel-ready' });
+    expect(harness.target.postMessage).toHaveBeenLastCalledWith({ type: 'dsh-office:panel-ready' }, 'https://workspace.example');
   });
 
   it('accepts an acknowledgement only from the bound window and origin', async () => {
@@ -33,5 +35,28 @@ describe('frontend frame bridge', () => {
     await vi.advanceTimersByTimeAsync(20);
     await expect(acknowledgement).resolves.toBe(false);
     vi.useRealTimers();
+  });
+
+  it('accepts only narrow parent messages from the bound window and origin', () => {
+    const source = {} as Window;
+    const options = { source, origin: 'https://workspace.example' };
+    expect(trustedOfficeParentMessage({
+      data: { type: 'dsh-office:panel-activity', active: true }, origin: options.origin, source,
+    } as MessageEvent, options)).toEqual({ type: 'dsh-office:panel-activity', active: true });
+    expect(trustedOfficeParentMessage({
+      data: { type: 'dsh-office:panel-activity', active: 'true' }, origin: options.origin, source,
+    } as MessageEvent, options)).toBeUndefined();
+    expect(trustedOfficeParentMessage({
+      data: 'dsh-office:refresh-profile', origin: options.origin, source,
+    } as MessageEvent, options)).toBeUndefined();
+    expect(trustedOfficeParentMessage({
+      data: { type: 'dsh-office:panel-activity', active: true }, origin: 'https://attacker.example', source,
+    } as MessageEvent, options)).toBeUndefined();
+    expect(trustedOfficeParentMessage({
+      data: { type: 'dsh-office:refresh-profile' }, origin: options.origin, source: {} as Window,
+    } as MessageEvent, options)).toBeUndefined();
+    expect(trustedOfficeParentMessage({
+      data: { type: 'dsh-office:generic-rpc', method: 'fetch' }, origin: options.origin, source,
+    } as MessageEvent, options)).toBeUndefined();
   });
 });

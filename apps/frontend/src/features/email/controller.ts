@@ -6,6 +6,7 @@ export interface EmailBootstrap {
 }
 
 export interface EmailController {
+  accounts(signal?: AbortSignal): ReturnType<EmailClient['accounts']>;
   bootstrap(signal?: AbortSignal): Promise<EmailBootstrap>;
   folders(account: string, signal?: AbortSignal): Promise<readonly EmailFolder[]>;
   createFolder(account: string, path: string, signal?: AbortSignal): Promise<EmailFolderResult>;
@@ -70,12 +71,19 @@ export function createEmailController(options: {
     controller.abort('email-preview-cleanup-complete');
     retired.dispose();
   };
+  const accounts = (signal?: AbortSignal) => {
+    available();
+    return client.accounts(signalFor(signal));
+  };
+  const listDrafts = (signal?: AbortSignal) => {
+    available();
+    return client.listDrafts(signalFor(signal));
+  };
   return {
+    accounts,
     async bootstrap(signal) {
-      available();
-      const current = signalFor(signal);
-      const [accounts, drafts] = await Promise.all([client.accounts(current), client.listDrafts(current)]);
-      return { accounts, drafts };
+      const [accountList, drafts] = await Promise.all([accounts(signal), listDrafts(signal)]);
+      return { accounts: accountList, drafts };
     },
     async folders(account, signal) {
       available();
@@ -133,10 +141,7 @@ export function createEmailController(options: {
       available();
       return client.undoTrash({ account, folder, receipt }, signalFor(signal));
     },
-    listDrafts(signal) {
-      available();
-      return client.listDrafts(signalFor(signal));
-    },
+    listDrafts,
     createDraft(fields, signal) {
       available();
       return client.createDraft(fields, signalFor(signal));

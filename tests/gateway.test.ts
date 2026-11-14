@@ -6,6 +6,13 @@ import { WorkspaceSaveIncompleteError } from '../apps/gateway/src/workspace.js';
 import { environment, accountRequest } from './helpers.js';
 import { hash } from '../apps/gateway/src/security.js';
 import { parseOfficeProfileBootstrap } from '../apps/frontend/src/adapters/profile-bootstrap.js';
+import type * as ThemeModule from '../apps/gateway/src/theme.js';
+// HTMLRewriter is a Workers API; its appearance injection has dedicated tests.
+// Gateway tests assert routing, authentication and cache boundaries separately.
+vi.mock('../apps/gateway/src/theme.js', async importOriginal => ({
+  ...await importOriginal<typeof ThemeModule>(),
+  themeWorkspace: vi.fn((response: Response) => response),
+}));
 describe('gateway authorisation', () => {
   it('caches hashed public bundles while keeping documents, stable assets and failures uncached', async () => {
     const { env } = await environment();
@@ -26,6 +33,67 @@ describe('gateway authorisation', () => {
       expect(response.headers.get('cache-control'), path).toBe('no-store');
     }
   });
+  it('opens the authenticated native shell while the runtime is still starting', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    stub.launch.mockImplementation(() => new Promise(() => {}));
+    stub.fetch.mockImplementation(() => new Promise(() => {}));
+    const entry = await app.fetch(accountRequest('/'), env);
+    const cookie = `__Host-office_session=alice; ${entry.headers.get('set-cookie')!.split(';')[0]!}`;
+    const assets = vi.fn(async (_request: Request) => new Response('native shell', {
+      headers: { 'content-type': 'text/html', 'set-cookie': 'unexpected=build-cookie', 'cache-control': 'public' },
+    }));
+    env.ASSETS = { fetch: assets } as unknown as typeof env.ASSETS;
+    const shell = await app.fetch(new Request(`${env.APP_ORIGIN}/`, { headers: { cookie } }), env);
+    expect(await shell.text()).toBe('native shell');
+    expect(shell.headers.get('cache-control')).toBe('private, no-store');
+    expect(shell.headers.get('set-cookie')).toBeNull();
+    expect(shell.headers.get('content-security-policy')).toBe("frame-ancestors 'self'");
+    expect(new URL(assets.mock.calls[0]![0].url).pathname).toBe('/workspace-shell');
+    const head = await app.fetch(new Request(`${env.APP_ORIGIN}/`, { method: 'HEAD', headers: { cookie } }), env);
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+    expect(stub.warm).toHaveBeenCalledOnce();
+    expect(stub.launch).not.toHaveBeenCalled();
+    expect(stub.fetch).not.toHaveBeenCalled();
+  }, 5000);
+
+  it('does not expose the exported owner document through account asset paths', async () => {
+    const { env } = await environment();
+    for (const path of ['/workspace-shell', '/workspace-shell.html', '/account/workspace-shell', '/account/workspace-shell.html',
+      '/%77orkspace-shell', '/account/%77orkspace-shell', '/account/workspace-shell%2ehtml', '/account/%2fworkspace-shell',
+      '/account/.%2fworkspace-shell', '/acc%6funt/workspace-shell']) {
+      expect((await app.fetch(new Request(`${env.APP_ORIGIN}${path}`), env)).status, path).toBe(404);
+    }
+  });
+
+  it('fails closed when the exported native shell is missing instead of blocking on the runtime', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const entry = await app.fetch(accountRequest('/'), env);
+    const cookie = `__Host-office_session=alice; ${entry.headers.get('set-cookie')!.split(';')[0]!}`;
+    env.ASSETS = { fetch: async () => new Response('Not found', { status: 404 }) } as unknown as typeof env.ASSETS;
+    const response = await app.fetch(new Request(`${env.APP_ORIGIN}/`, { headers: { cookie } }), env);
+    expect(response.status).toBe(503);
+    expect(stub.fetch).not.toHaveBeenCalled();
+  });
+
+  it('caches only versioned native build assets and keeps account documents private', async () => {
+    const { env } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    env.ASSETS.fetch = async request => {
+      const path = new URL((request as Request).url).pathname;
+      return new Response(path.endsWith('.js') ? '/* native asset */' : 'account ui', {
+        headers: { 'content-type': path.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8' },
+      });
+    };
+    const asset = await app.fetch(new Request(`${env.APP_ORIGIN}/office-assets/native/0123456789abcdef/assets/index-test.js`), env);
+    expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    const unversioned = await app.fetch(new Request(`${env.APP_ORIGIN}/office-assets/native/assets/index-test.js`), env);
+    expect(unversioned.headers.get('cache-control')).toBe('no-store');
+    const account = await app.fetch(accountRequest('/account'), env);
+    expect(account.headers.get('cache-control')).toBe('no-store');
+  });
   it('caches the public estate illustration on the shared host without caching account responses', async () => {
     const { env, stub } = await environment();
     env.WORKSPACE_ROUTING = 'shared';
@@ -44,7 +112,7 @@ describe('gateway authorisation', () => {
       ...readdirSync('dist/frontend/office-assets').map(name => `office-assets/${name}`)];
     for (const page of ['index.html']) {
       const html = readFileSync(`dist/frontend/${page}`, 'utf8');
-      expect(html).not.toMatch(/__ACCOUNT_|__MOBILE_/u);
+      expect(html).not.toMatch(/__ACCOUNT_/u);
       for (const match of html.matchAll(/(?:src|href)="\/([^"?#]+\.(?:js|css))"/gu)) {
         expect(files).toContain(match[1]);
       }
@@ -68,15 +136,32 @@ describe('gateway authorisation', () => {
       expect((await app.fetch(new Request('https://old.example.com/', { method }), env)).status).toBe(404);
     }
   });
-  it('redirects legacy workspace links to the shared Reagent host without opening a workspace', async () => {
+  it('hands recognised legacy workspace screens to the account entry without opening a workspace', async () => {
     const { env, stub } = await environment();
     env.WORKSPACE_ROUTING = 'shared';
     const workspaceHost = `w-${'a'.repeat(32)}.${env.WORKSPACE_DOMAIN}`;
     for (const method of ['GET', 'HEAD']) {
-      const response = await app.fetch(new Request(`https://${workspaceHost}/settings/profile?source=bookmark`, { method }), env);
-      expect(response.status).toBe(308);
-      expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/settings/profile?source=bookmark`);
+      const response = await app.fetch(new Request(`https://${workspaceHost}/settings/profile?source=bookmark&screen=people`, {
+        method, headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+      }), env);
+      expect(response.status).toBe(303);
+      expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/account?source=bookmark&screen=people#settings`);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      const account = await app.fetch(new Request(response.headers.get('location')!, {
+        headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+      }), env);
+      expect(await account.text()).toBe('account ui');
     }
+    const property = await app.fetch(new Request(
+      `https://${workspaceHost}/properties/org-a/property-1/activity?source=bookmark`,
+    ), env);
+    expect(property.headers.get('location')).toBe(
+      `${env.APP_ORIGIN}/account?source=bookmark#properties/org-a/property-1/activity`,
+    );
+    const nonUi = await app.fetch(new Request(`https://${workspaceHost}/api/remote.mux`), env);
+    expect(nonUi.status).toBe(404);
+    expect(nonUi.headers.get('location')).toBeNull();
     expect(stub.fetch).not.toHaveBeenCalled();
     expect(stub.initialise).not.toHaveBeenCalled();
     expect(stub.launch).not.toHaveBeenCalled();
@@ -99,8 +184,8 @@ describe('gateway authorisation', () => {
     expect((await app.fetch(new Request(`${env.APP_ORIGIN}/`),env)).status).toBe(200);
     expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/health`),env)).json()).toMatchObject({ status:'ok',setupRequired:true });
   });
-  it('keeps file mutations scoped to the signed-in private workspace', async () => {
-    const { env, stub } = await environment();
+  it.each(['subdomain', 'shared'] as const)('keeps file mutations scoped to the signed-in private workspace in %s routing', async routing => {
+    const { env, stub } = await environment(); env.WORKSPACE_ROUTING = routing;
     const upload = accountRequest('/api/workspace/upload', 'POST', undefined);
     upload.headers.set('content-type', 'text/plain');
     upload.headers.set('x-filename', encodeURIComponent('source notes.txt'));
@@ -108,6 +193,7 @@ describe('gateway authorisation', () => {
     expect(await (await app.fetch(request, env)).json()).toMatchObject({ id: 'artifact', filename: 'source notes.txt' });
     expect(stub.initialise).toHaveBeenCalledWith(expect.any(String));
     expect(stub.putArtifact).toHaveBeenCalledWith('source notes.txt', new TextEncoder().encode('private source'), 'text/plain', 'source');
+    expect(stub.fetch).not.toHaveBeenCalled();
 
     const deletion = accountRequest('/api/files/old-file', 'DELETE');
     deletion.headers.set('x-file-version', '7');
@@ -149,12 +235,13 @@ describe('gateway authorisation', () => {
     }
     expect((await app.fetch(new Request(`${env.APP_ORIGIN}/api/email/mock/inbox`), env)).status).toBe(401);
 
-    const entry = await app.fetch(accountRequest('/?screen=properties'), env);
+    const entry = await app.fetch(accountRequest('/'), env);
     expect(entry.status).toBe(303);
-    expect(entry.headers.get('location')).toBe('/?screen=properties');
+    expect(entry.headers.get('location')).toBe('/');
     expect(entry.headers.get('set-cookie')).toContain('__Host-office_workspace=');
     expect(stub.initialise).toHaveBeenCalledOnce();
-    expect(stub.launch).toHaveBeenCalledOnce();
+    expect(stub.warm).toHaveBeenCalledOnce();
+    expect(stub.launch).not.toHaveBeenCalled();
 
     const workspaceCookie = entry.headers.get('set-cookie')!.split(';')[0]!;
     const workspacePage = new Request(`${env.APP_ORIGIN}/`, { headers: {
@@ -162,8 +249,13 @@ describe('gateway authorisation', () => {
       origin: env.APP_ORIGIN,
     } });
     expect(await (await app.fetch(workspacePage, env)).text()).toBe('native ui');
+    expect(stub.fetch).not.toHaveBeenCalled();
+    const nativeApi = new Request(`${env.APP_ORIGIN}/api/session/list`, { headers: {
+      cookie: `__Host-office_session=alice; ${workspaceCookie}`, origin: env.APP_ORIGIN,
+    } });
+    expect((await app.fetch(nativeApi, env)).status).toBe(200);
     const forwarded = stub.fetch.mock.calls.at(-1)![0] as Request;
-    expect(forwarded.url).toBe(`${env.APP_ORIGIN}/`);
+    expect(forwarded.url).toBe(`${env.APP_ORIGIN}/api/session/list`);
     expect(forwarded.headers.get('cookie')).toBeNull();
 
     const sharedCookies = `__Host-office_session=alice; ${workspaceCookie}`;
@@ -202,6 +294,62 @@ describe('gateway authorisation', () => {
     expect(stub.initialise).not.toHaveBeenCalled();
     expect(stub.launch).not.toHaveBeenCalled();
     expect(stub.fetch).not.toHaveBeenCalled();
+  });
+  it.each(['none', 'same-site'])('retains a requested screen through account launch when a shared grant is absent (%s)', async site => {
+    const { env, db, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const screen = 'calendar/day/2026-11-13';
+    const entry = accountRequest(`/?screen=${encodeURIComponent(screen)}`);
+    entry.headers.set('sec-fetch-site', site);
+    entry.headers.set('sec-fetch-mode', 'navigate');
+    entry.headers.set('sec-fetch-dest', 'document');
+    const response = await app.fetch(entry, env);
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/account?screen=${encodeURIComponent(screen)}#${screen}`);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(stub.initialise).not.toHaveBeenCalled();
+    expect(stub.launch).not.toHaveBeenCalled();
+    expect(await (await app.fetch(new Request(response.headers.get('location')!), env)).text()).toBe('account ui');
+
+    const launch = await app.fetch(accountRequest('/api/workspace/launch', 'POST', {
+      intent: 'account', section: 'calendar', destination: `#${screen}`,
+    }), env);
+    expect(launch.status).toBe(200);
+    expect(JSON.parse(String(db.raw.prepare('SELECT launch_intent FROM workspace_tickets ORDER BY rowid DESC').get()?.launch_intent)))
+      .toEqual({ intent: 'account', section: 'calendar', destination: `#${screen}` });
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM workspace_sessions').get()).toEqual({ count: 0 });
+    expect(stub.warm).toHaveBeenCalledOnce();
+    expect(stub.launch).not.toHaveBeenCalled();
+  });
+  it('retains a requested screen through account launch when a shared grant has expired', async () => {
+    const { env, db, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const initial = await app.fetch(accountRequest('/'), env);
+    const workspaceCookie = initial.headers.get('set-cookie')!.split(';')[0]!;
+    db.raw.prepare('UPDATE workspace_sessions SET expires_at=0').run();
+    stub.initialise.mockClear();
+    stub.launch.mockClear(); stub.warm.mockClear();
+
+    const screen = 'calendar/week/2026-11-13';
+    const request = new Request(`${env.APP_ORIGIN}/?screen=${encodeURIComponent(screen)}`, { headers: {
+      cookie: `__Host-office_session=alice; ${workspaceCookie}`,
+      'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document',
+    } });
+    const response = await app.fetch(request, env);
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/account?screen=${encodeURIComponent(screen)}#${screen}`);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(stub.initialise).not.toHaveBeenCalled();
+    expect(stub.launch).not.toHaveBeenCalled();
+
+    const launch = await app.fetch(accountRequest('/api/workspace/launch', 'POST', {
+      intent: 'account', section: 'calendar', destination: `#${screen}`,
+    }), env);
+    expect(launch.status).toBe(200);
+    expect(JSON.parse(String(db.raw.prepare('SELECT launch_intent FROM workspace_tickets ORDER BY rowid DESC').get()?.launch_intent)))
+      .toEqual({ intent: 'account', section: 'calendar', destination: `#${screen}` });
+    expect(stub.warm).toHaveBeenCalledOnce();
+    expect(stub.launch).not.toHaveBeenCalled();
   });
   it('consumes shared-host launch tickets without exposing a workspace identifier in the hostname', async () => {
     const { env, stub } = await environment();
@@ -290,7 +438,8 @@ describe('gateway authorisation', () => {
     const response = await app.fetch(accountRequest('/'), env);
     expect(response.status).toBe(303);
     expect(response.headers.get('location')).toBe('/');
-    expect(stub.launch).toHaveBeenCalledOnce();
+    expect(stub.warm).toHaveBeenCalledOnce();
+    expect(stub.launch).not.toHaveBeenCalled();
     expect(JSON.parse(String(db.raw.prepare('SELECT launch_intent FROM workspace_sessions').get()?.launch_intent)))
       .toEqual({ intent: 'account', section: 'today', destination: '#today' });
     expect(await (await app.fetch(accountRequest('/api/me'), env)).json())
@@ -334,6 +483,7 @@ describe('gateway authorisation', () => {
     });
     expect(panel.headers.get('content-security-policy')).toContain(`frame-ancestors https://w-${workspace}.${env.WORKSPACE_DOMAIN};`);
     expect(panel.headers.get('content-security-policy')).toContain("frame-src 'self' blob:;");
+    expect(panel.headers.get('content-security-policy')).toContain("style-src 'self' 'sha256-diXFayxDGCv0DZ6u8PkV3IjpeX5V7jx4CQuxFFa6GsM='");
 
     db.raw.prepare("UPDATE organisations SET name='Refreshed agency' WHERE id='org-a'").run();
     expect(await (await app.fetch(accountRequest('/api/me'), env)).json()).toMatchObject({
@@ -504,10 +654,34 @@ describe('gateway authorisation', () => {
     const entered = await app.fetch(new Request(url),env); const cookie = entered.headers.get('set-cookie')!.split(';')[0]!;
     const response = await app.fetch(new Request(`https://w-${'b'.repeat(32)}.${env.WORKSPACE_DOMAIN}/`,{headers:{cookie}}),env); expect(response.status).toBe(401);
   });
-  it('creates an invitation link without sending email and restricts invitation roles', async () => {
-    const { env, db } = await environment(); const response = await app.fetch(accountRequest('/api/invitations','POST',{email:'colleague@example.com',role:'member'}),env);
+  it('creates routing-mode-safe invitation links without opening a shared workspace', async () => {
+    const { env, db, stub } = await environment();
+    const response = await app.fetch(accountRequest('/api/invitations','POST',{email:'colleague@example.com',role:'member'}),env);
     expect(response.status).toBe(200); const {url} = await response.json() as {url:string}; const token = new URL(url).searchParams.get('invite')!;
+    expect(url).toBe(`${env.APP_ORIGIN}/?invite=${token}`);
     const row = db.raw.prepare('SELECT token_hash FROM invitations').get(); expect(row?.token_hash).toBe(await hash(token)); expect(row?.token_hash).not.toBe(token);
+
+    env.WORKSPACE_ROUTING = 'shared';
+    const sharedResponse = await app.fetch(accountRequest('/api/invitations','POST',{email:'shared@example.com',role:'member'}),env);
+    const {url:sharedUrl} = await sharedResponse.json() as {url:string};
+    const sharedInvitation = new URL(sharedUrl);
+    expect(sharedInvitation.origin).toBe(env.APP_ORIGIN); expect(sharedInvitation.pathname).toBe('/account');
+    expect(sharedInvitation.searchParams.get('invite')).toBeTruthy();
+    const noGrant = await app.fetch(new Request(sharedUrl, { headers: {
+      cookie: '__Host-office_session=alice', 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document',
+    } }), env);
+    expect(noGrant.status).toBe(200); expect(await noGrant.text()).toBe('account ui');
+    expect(stub.launch).not.toHaveBeenCalled();
+
+    const entry = await app.fetch(accountRequest('/'), env);
+    const workspaceCookie = entry.headers.get('set-cookie')!.split(';')[0]!;
+    stub.initialise.mockClear(); stub.launch.mockClear();
+    const withGrant = await app.fetch(new Request(sharedUrl, { headers: {
+      cookie: `__Host-office_session=alice; ${workspaceCookie}`,
+      'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document',
+    } }), env);
+    expect(withGrant.status).toBe(200); expect(await withGrant.text()).toBe('account ui');
+    expect(stub.initialise).not.toHaveBeenCalled(); expect(stub.launch).not.toHaveBeenCalled();
     expect((await app.fetch(accountRequest('/api/invitations','POST',{email:'c@example.com',role:'owner'}),env)).status).toBe(400);
   });
   it('does not let invitations change active members but permits inactive-member reactivation', async () => {

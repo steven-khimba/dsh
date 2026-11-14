@@ -24,6 +24,27 @@ new store. The ownership inventory cannot grant approval by itself.
 
 ## New approvals
 
+### 2026-11-14 — Production campaign constraint migration
+
+Exact user approval: **“Approve the three migration tables”**, responding to the
+request for the temporary production D1 migration-helper tables
+`estate_campaigns_rebuild`, `estate_campaign_files_rebuild` and
+`estate_campaign_approvals_rebuild`.
+
+DSH Marketing owns these helpers. They may be used only to copy the existing
+campaign, campaign-file and campaign-approval records while changing
+`estate_campaigns` from `UNIQUE (property_id, version)` to
+`UNIQUE (organisation_id, property_id, version)`. The file and approval helpers
+must mirror their current foreign-key relationships to the campaign helper. They
+may exist only during the migration and must be renamed to the existing canonical
+table names before completion; they add no durable entity or data owner.
+
+The approval also covers dropping and recreating the existing
+`estate_campaigns`, `estate_campaign_files` and `estate_campaign_approvals`
+definitions within that migration transaction and recreating the existing
+`estate_campaign_storage_quota` trigger. It requires preservation checks, a
+campaign-write pause and a recovery bookmark. No other table is included.
+
 ### 2026-11-12 — CRM property-work release
 
 Exact user approval: **“i approve them”**, responding to the request for

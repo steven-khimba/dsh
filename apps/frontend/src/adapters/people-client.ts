@@ -155,6 +155,8 @@ export interface PrivacyReceipt {
 export interface PeopleClient {
   list(kind: PartyKind, input: { readonly query?: string; readonly archivedOnly?: boolean; readonly after?: string; readonly limit: number }, signal?: AbortSignal): Promise<DirectoryPage>;
   detail(id: string, signal?: AbortSignal): Promise<PartyDetail>;
+  prefetchDetail(id: string): void;
+  cancelPrefetches(): void;
   searchParties(query: string, limit: number, signal?: AbortSignal): Promise<readonly PartyRecord[]>;
   searchPeople(query: string, limit: number, signal?: AbortSignal): Promise<readonly PartyRecord[]>;
   save(kind: PartyKind, input: { readonly id?: string; readonly expectedRevision?: number; readonly data: PartyData }, idempotencyKey: string, signal?: AbortSignal): Promise<PartyRecord>;
@@ -389,6 +391,31 @@ async function operation(client: OfficeClient, name: string, input: Readonly<Rec
 }
 
 export function createPeopleClient(client: OfficeClient): PeopleClient {
+  interface PrefetchEntry {
+    readonly controller: AbortController;
+    readonly promise: Promise<PartyDetail>;
+    readonly startedAt: number;
+  }
+  const prefetchTtlMs = 12_000;
+  const prefetched = new Map<string, PrefetchEntry>();
+  let activePrefetches = 0;
+  const clearPrefetches = () => {
+    for (const entry of prefetched.values()) entry.controller.abort();
+    prefetched.clear();
+  };
+  const loadDetail = async (id: string, signal?: AbortSignal): Promise<PartyDetail> => {
+    const result = object(await operation(client, 'party.detail.get', { id }, undefined, signal));
+    const record = parseParty(result['record'], true);
+    if (record.id !== id) throw new Error('The CRM returned details for a different People record.');
+    const blocked = result['archiveBlockedReason'];
+    return { record, linkedParties: Array.isArray(result['linkedParties']) ? result['linkedParties'].map(linked) : [],
+      ...(blocked === undefined ? {} : { archiveBlockedReason: nullableString(blocked) }) };
+  };
+  const write = async <T>(request: () => Promise<T>): Promise<T> => {
+    clearPrefetches();
+    try { return await request(); }
+    finally { clearPrefetches(); }
+  };
   return {
     async list(kind, input, signal) {
       const name = kind === 'person' ? 'person.directory.list' : 'party.directory.list';
@@ -398,10 +425,50 @@ export function createPeopleClient(client: OfficeClient): PeopleClient {
       return { records, ...(nextCursor === undefined ? {} : { nextCursor }) };
     },
     async detail(id, signal) {
-      const result = object(await operation(client, 'party.detail.get', { id }, undefined, signal));
-      const blocked = result['archiveBlockedReason'];
-      return { record: parseParty(result['record'], true), linkedParties: Array.isArray(result['linkedParties']) ? result['linkedParties'].map(linked) : [],
-        ...(blocked === undefined ? {} : { archiveBlockedReason: nullableString(blocked) }) };
+      const entry = prefetched.get(id);
+      if (!entry) return await loadDetail(id, signal);
+      prefetched.delete(id);
+      if (Date.now() - entry.startedAt >= prefetchTtlMs) {
+        entry.controller.abort('prefetch-expired');
+        return await loadDetail(id, signal);
+      }
+      if (signal?.aborted) {
+        entry.controller.abort(signal.reason);
+        signal.throwIfAborted();
+      }
+      const abort = () => { entry.controller.abort(signal?.reason); };
+      signal?.addEventListener('abort', abort, { once: true });
+      try { return await entry.promise; }
+      finally { signal?.removeEventListener('abort', abort); }
+    },
+    prefetchDetail(id) {
+      const existing = prefetched.get(id);
+      if (existing) {
+        if (Date.now() - existing.startedAt >= prefetchTtlMs) {
+          prefetched.delete(id);
+          existing.controller.abort('prefetch-expired');
+        } else {
+          prefetched.delete(id);
+          prefetched.set(id, existing);
+          return;
+        }
+      }
+      if (activePrefetches >= 2) return;
+      const controller = new AbortController();
+      activePrefetches += 1;
+      const promise = loadDetail(id, controller.signal).finally(() => { activePrefetches -= 1; });
+      const entry = { controller, promise, startedAt: Date.now() };
+      prefetched.set(id, entry);
+      promise.catch(() => { if (prefetched.get(id) === entry) prefetched.delete(id); });
+      while (prefetched.size > 8) {
+        const oldest = prefetched.entries().next().value;
+        if (!oldest) break;
+        prefetched.delete(oldest[0]);
+        oldest[1].controller.abort('prefetch-evicted');
+      }
+    },
+    cancelPrefetches() {
+      clearPrefetches();
     },
     async searchParties(query, limit, signal) {
       const result = await operation(client, 'party.search', { query, limit }, undefined, signal);
@@ -411,8 +478,8 @@ export function createPeopleClient(client: OfficeClient): PeopleClient {
       const result = await operation(client, 'person.search', { query, limit }, undefined, signal);
       return Array.isArray(result) ? result.map(value => parseParty(value)) : [];
     },
-    save: async (kind, input, key, signal) => parseParty(await operation(client, `${kind}.${input.id === undefined ? 'create' : 'update'}`, { ...input }, key, signal), true),
-    archivePerson: async (id, expectedRevision, key, signal) => parseParty(await operation(client, 'person.archive', { id, expectedRevision }, key, signal), true),
+    save: async (kind, input, key, signal) => await write(async () => parseParty(await operation(client, `${kind}.${input.id === undefined ? 'create' : 'update'}`, { ...input }, key, signal), true)),
+    archivePerson: async (id, expectedRevision, key, signal) => await write(async () => parseParty(await operation(client, 'person.archive', { id, expectedRevision }, key, signal), true)),
     async staff(signal) {
       const response = object(await client.request<unknown>('/api/crm/staff', signal === undefined ? {} : { signal }));
       return Array.isArray(response['staff']) ? response['staff'].map(value => {
@@ -437,7 +504,7 @@ export function createPeopleClient(client: OfficeClient): PeopleClient {
     async saveRelationship(input, key, signal) {
       const restricted = input.data.targetKind !== 'party' && input.data.targetKind !== 'property';
       const operationName = input.id === undefined ? 'relationship.people.create' : restricted ? 'relationship.update' : 'relationship.people.update';
-      await operation(client, operationName, { ...input }, key, signal);
+      await write(async () => { await operation(client, operationName, { ...input }, key, signal); });
     },
     async listActivity(record, after, signal) {
       const result = object(await operation(client, 'party.activity.list', { targetKind: record.kind, targetId: record.id, targetRevision: record.revision, limit: 25, ...(after === undefined ? {} : { after }) }, undefined, signal));
@@ -449,13 +516,13 @@ export function createPeopleClient(client: OfficeClient): PeopleClient {
       const next = optionalString(result['next']);
       return { activities, ...(next === undefined ? {} : { next }) };
     },
-    async addNote(record, text, key, signal) { await operation(client, 'party.note.create', { targetKind: record.kind, targetId: record.id, targetRevision: record.revision, text }, key, signal); },
+    async addNote(record, text, key, signal) { await write(async () => { await operation(client, 'party.note.create', { targetKind: record.kind, targetId: record.id, targetRevision: record.revision, text }, key, signal); }); },
     async roleBadges(id, onDate, signal) {
       const result = await operation(client, 'role.badges', { partyId: id, onDate }, undefined, signal);
       return strings(result);
     },
     async proposeMerge(survivor, merged, key, signal) {
-      const proposal = object(await operation(client, 'person.merge.propose', { survivorId: survivor.id, mergedId: merged.id, survivorRevision: survivor.revision, mergedRevision: merged.revision }, key, signal));
+      const proposal = object(await write(async () => await operation(client, 'person.merge.propose', { survivorId: survivor.id, mergedId: merged.id, survivorRevision: survivor.revision, mergedRevision: merged.revision }, key, signal)));
       const preview = object(proposal['preview']);
       const affectedCount = ['affectedRecords', 'affectedDocuments', 'affectedComplianceRecords', 'affectedLedgerMatters', 'affectedIntegrationReviews']
         .reduce((total, field) => total + (Array.isArray(preview[field]) ? preview[field].length : 0), 0);
@@ -469,15 +536,15 @@ export function createPeopleClient(client: OfficeClient): PeopleClient {
       return { proposalId, preview: { survivor: { displayName: string(survivorPreview['displayName']) }, merged: { displayName: string(mergedPreview['displayName']) }, affectedCount, ...(result === undefined ? {} : { result }) }, ...(expiresAt === undefined ? {} : { expiresAt }) };
     },
     async confirmMerge(proposalId, key, signal) {
-      const result = object(await operation(client, 'person.merge.confirm', { proposalId }, key, signal));
+      const result = object(await write(async () => await operation(client, 'person.merge.confirm', { proposalId }, key, signal)));
       return { survivor: parseParty(result['survivor'], true) };
     },
     async proposePrivacy(input, key, signal) {
-      const result = object(await operation(client, 'privacy_operation.propose', { ...input }, key, signal));
+      const result = object(await write(async () => await operation(client, 'privacy_operation.propose', { ...input }, key, signal)));
       const proposalId = string(result['proposalId']); if (!proposalId) throw new Error('The CRM returned an incomplete privacy proposal.');
       return { proposalId };
     },
-    confirmPrivacy: async (proposalId, key, signal) => parsePrivacyReceipt(await operation(client, 'privacy_operation.confirm', { proposalId }, key, signal)),
+    confirmPrivacy: async (proposalId, key, signal) => await write(async () => parsePrivacyReceipt(await operation(client, 'privacy_operation.confirm', { proposalId }, key, signal))),
     privacyStatus: async (operationId, signal) => parsePrivacyReceipt(await operation(client, 'privacy_operation.status', { operationId }, undefined, signal)),
     async documentContent(documentId, signal) {
       const result = object(await operation(client, 'document.content', { documentId }, undefined, signal));

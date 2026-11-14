@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { createPeopleClient, type OrganisationData, type RelationshipData } from '../apps/frontend/src/adapters/people-client.js';
-import type { OfficeClient } from '../apps/frontend/src/adapters/office-client.js';
+import { describe, expect, it, vi } from 'vitest';
+import { createPeopleClient, type OrganisationData, type PersonData, type RelationshipData } from '../apps/frontend/src/adapters/people-client.js';
+import { OfficeRequestError, type OfficeClient } from '../apps/frontend/src/adapters/office-client.js';
 
 interface CapturedRequest { readonly path: string; readonly init?: RequestInit }
 
@@ -19,7 +19,6 @@ function officeResponding(values: readonly unknown[]): { readonly client: Office
   return { client, requests };
 }
 
-const person = { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } };
 const completePersonData = {
   displayName: 'Ada Lovelace', givenName: 'Ada', familyName: 'Lovelace', assignedStaffId: null, preferredChannel: 'email',
   emails: [{ value: 'ada@example.test', label: 'Work', preferred: true, provenance: {
@@ -28,8 +27,107 @@ const completePersonData = {
   source: 'Referral', aliases: ['Augusta Ada King'], externalSourceIds: { legacy: 'ada-1' }, objections: ['No post'],
   processingPurposes: ['Sales'], consentEvidenceDocumentIds: ['document-1'],
 };
+const personData: PersonData = {
+  displayName: 'Ada Lovelace', givenName: 'Ada', familyName: 'Lovelace', assignedStaffId: null,
+  preferredChannel: null, emails: [], telephones: [], addresses: [], source: null, aliases: [],
+  externalSourceIds: {}, objections: [], processingPurposes: [], consentEvidenceDocumentIds: [],
+};
+const person = { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: personData };
 
 describe('frontend People client', () => {
+  it('reuses one bounded prefetched detail read and consumes it once', async () => {
+    let detailRequests = 0;
+    const detail = { record: person, linkedParties: [], archiveBlockedReason: null };
+    const client: OfficeClient = {
+      async request<T>(path: string): Promise<T> {
+        if (path.endsWith('/party.detail.get')) {
+          detailRequests += 1;
+          return { result: detail } as T;
+        }
+        throw new Error(`Unexpected request ${path}`);
+      },
+      cancelPending() { /* owned by the application client */ },
+      dispose() { /* owned by the application client */ },
+    };
+    const people = createPeopleClient(client);
+    people.prefetchDetail('person-1');
+    people.prefetchDetail('person-1');
+    await expect(people.detail('person-1')).resolves.toMatchObject({ record: { id: 'person-1' } });
+    expect(detailRequests).toBe(1);
+    await people.detail('person-1');
+    expect(detailRequests).toBe(2);
+  });
+
+  it('expires a prefetched detail twelve seconds after the request starts', async () => {
+    let detailRequests = 0;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    const client: OfficeClient = {
+      async request<T>(): Promise<T> {
+        detailRequests += 1;
+        return { result: { record: person, linkedParties: [], archiveBlockedReason: null } } as T;
+      },
+      cancelPending() { /* owned by the application client */ },
+      dispose() { /* owned by the application client */ },
+    };
+    try {
+      const people = createPeopleClient(client);
+      people.prefetchDetail('person-1');
+      now.mockReturnValue(13_000);
+      await people.detail('person-1');
+      expect(detailRequests).toBe(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('rejects a detail response for a different record', async () => {
+    const office = officeResponding([{ result: { record: { ...person, id: 'person-2' }, linkedParties: [] } }]);
+    await expect(createPeopleClient(office.client).detail('person-1')).rejects.toThrow('different People record');
+  });
+
+  it('discards an unauthorised failed prefetch instead of using it as a fallback', async () => {
+    let requests = 0;
+    const client: OfficeClient = {
+      async request<T>(): Promise<T> {
+        requests += 1;
+        if (requests === 1) throw new OfficeRequestError('Access denied.', 403);
+        return { result: { record: person, linkedParties: [], archiveBlockedReason: null } } as T;
+      },
+      cancelPending() { /* owned by the application client */ },
+      dispose() { /* owned by the application client */ },
+    };
+    const people = createPeopleClient(client);
+    people.prefetchDetail('person-1');
+    await expect(people.detail('person-1')).rejects.toThrow('Access denied');
+    await expect(people.detail('person-1')).resolves.toMatchObject({ record: { id: 'person-1' } });
+    expect(requests).toBe(2);
+  });
+
+  it('limits speculative detail concurrency and cancels it before a write', async () => {
+    const signals: AbortSignal[] = [];
+    const client: OfficeClient = {
+      async request<T>(path: string, init?: RequestInit): Promise<T> {
+        if (path.endsWith('/party.detail.get')) {
+          if (init?.signal) signals.push(init.signal);
+          return new Promise<T>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => { reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
+          });
+        }
+        if (path.endsWith('/person.update')) return { result: person } as T;
+        throw new Error(`Unexpected request ${path}`);
+      },
+      cancelPending() { /* owned by the application client */ },
+      dispose() { /* owned by the application client */ },
+    };
+    const people = createPeopleClient(client);
+    people.prefetchDetail('person-1');
+    people.prefetchDetail('person-2');
+    people.prefetchDetail('person-3');
+    expect(signals).toHaveLength(2);
+    await people.save('person', { id: 'person-1', expectedRevision: 4, data: person.data }, 'save-key');
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+  });
+
   it('keeps directory reads on the CRM operation gateway and validates records', async () => {
     const office = officeResponding([{ result: { records: [person], nextCursor: 'next-1' } }]);
     const page = await createPeopleClient(office.client).list('person', { query: 'Ada', archivedOnly: true, limit: 24 });

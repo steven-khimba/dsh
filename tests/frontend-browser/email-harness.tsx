@@ -1,8 +1,9 @@
-import { StrictMode } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { EmailDraft, EmailDraftList } from '../../apps/frontend/src/adapters/email-client.js';
 import type { EmailController } from '../../apps/frontend/src/features/email/controller.js';
 import { EmailPage } from '../../apps/frontend/src/features/email/EmailPage.js';
+import { Dialog, DialogActivityProvider } from '../../apps/frontend/src/shared/Dialog.js';
 
 const timestamp = '2026-11-12T12:00:00.000Z';
 const storedDraft: EmailDraft = {
@@ -15,13 +16,25 @@ let createCalls = 0;
 const list = (): EmailDraftList => ({
   drafts, accounts: [], attachmentLimits: {}, writable: true, schedulerActive: false,
 });
-const bootstrapDelay = new URLSearchParams(location.search).get('slow') === '1' ? 2_000 : 0;
+const parameters = new URLSearchParams(location.search);
+const accountsDelay = parameters.get('slow') === '1' ? 2_000 : 0;
+const draftsMode = parameters.get('drafts');
 const controller = {
+  async accounts() {
+    if (accountsDelay > 0) await new Promise(resolve => { setTimeout(resolve, accountsDelay); });
+    if (parameters.has('accounts-fail') && document.documentElement.dataset.accountsRecovered !== '1') throw new Error('Mailbox service unavailable.');
+    return { accounts: [], defaultAccount: '' };
+  },
   async bootstrap() {
-    if (bootstrapDelay > 0) await new Promise(resolve => { setTimeout(resolve, bootstrapDelay); });
+    if (accountsDelay > 0) await new Promise(resolve => { setTimeout(resolve, accountsDelay); });
     return { accounts: { accounts: [], defaultAccount: '' }, drafts: list() };
   },
-  async listDrafts() { return list(); },
+  async listDrafts() {
+    document.documentElement.dataset.draftReads = String(Number(document.documentElement.dataset.draftReads ?? '0') + 1);
+    if (draftsMode === 'slow') await new Promise(resolve => { setTimeout(resolve, 2_000); });
+    if (draftsMode === 'fail') throw new Error('Draft store unavailable.');
+    return list();
+  },
   async getDraft(id: string) {
     const draft = drafts.find(value => value.id === id);
     if (!draft) throw new Error('Draft not found.');
@@ -37,9 +50,44 @@ const controller = {
     document.documentElement.dataset.createCalls = String(createCalls);
     return draft;
   },
-  async close() {},
+  async deleteDraft(id: string, revision: number) {
+    const draft = drafts.find(value => value.id === id);
+    if (!draft || draft.revision !== revision) throw new Error('Draft changed.');
+    drafts = drafts.filter(value => value.id !== id);
+  },
+  async close() { document.documentElement.dataset.controllerCloses = String(Number(document.documentElement.dataset.controllerCloses ?? '0') + 1); },
 } as unknown as EmailController;
 const factory = () => controller;
 const root = document.querySelector('#root');
 if (!(root instanceof HTMLElement)) throw new Error('Email proof root is missing.');
-createRoot(root).render(<StrictMode><EmailPage organisationId="proof-org" createController={factory} /></StrictMode>);
+
+function RetainedDialogProof() {
+  const [active, setActive] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [backgroundActions, setBackgroundActions] = useState(0);
+  useEffect(() => {
+    const sync = () => { setActive(location.hash === '#email'); };
+    window.addEventListener('popstate', sync);
+    if (!location.hash) {
+      history.replaceState(null, '', `${location.pathname}${location.search}#background`);
+      history.pushState(null, '', `${location.pathname}${location.search}#email`);
+    }
+    sync();
+    return () => { window.removeEventListener('popstate', sync); };
+  }, []);
+  return <DialogActivityProvider active={active}>
+    <main>
+      <button type="button" onClick={() => { setBackgroundActions(value => value + 1); }}>Use background panel</button>
+      <output aria-label="Background actions">{backgroundActions}</output>
+      <div hidden={!active} inert={!active}>
+        <Dialog open title="Retained email draft" onClose={() => undefined}>
+          <label>Draft message<textarea value={draft} onChange={event => { setDraft(event.currentTarget.value); }} /></label>
+        </Dialog>
+      </div>
+    </main>
+  </DialogActivityProvider>;
+}
+
+createRoot(root).render(<StrictMode>{parameters.has('retained-dialog')
+  ? <RetainedDialogProof />
+  : <EmailPage organisationId="proof-org" createController={factory} />}</StrictMode>);

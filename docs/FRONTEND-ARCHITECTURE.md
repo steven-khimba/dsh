@@ -18,7 +18,7 @@ The rewrite has one DSH-owned source package and two browser entry points:
 Both outputs are built by the repository's esbuild pipeline. The Worker serves
 `dist/frontend`; hashed modules live under the reserved `/office-assets/`
 namespace. Stable native theme assets and existing brochure fonts live in
-`apps/frontend/public`. Workspace factories and build metadata remain outside
+`apps/frontend/public`. Intermediate workspace factories and build metadata remain outside
 the published tree in `dist/frontend-build`. The build audit rejects retired
 entry points, missing document assets and duplicated workspace React/router
 code. The old `apps/gateway/public` implementation has been removed. The workspace
@@ -90,7 +90,14 @@ The account origin is the authentication, invitation/recovery and workspace
 launch boundary. After authentication, the workspace is the only top-level
 application shell. Account-owned Today, CRM and settings screens run inside its
 `/office-panel` frame; they do not render a second signed-in sidebar or mobile
-navigation bar. The frame bridge uses a closed set of named messages for
+navigation bar.
+The account document and native shell include a static, opaque first-paint canvas
+before external assets. Validated profile appearance primes embedded frames;
+system appearance follows the browser media preference. The account CSP permits
+only the exact critical stylesheet hash, which tests verify against both source
+and HTML bytes. New native account frames remain invisible until their matching
+load event; retained frames stay visible immediately on subsequent tab changes.
+ The frame bridge uses a closed set of named messages for
 section/destination changes, appearance, sign-out cleanup and property-chat
 launch or binding. Both sides validate the expected origin and window source
 and send to an explicit target origin. It is not a generic RPC transport.
@@ -112,6 +119,53 @@ workspace URL. Hidden frames cannot steer navigation. Account frames are replace
 when user, organisation or workspace identity changes, and all existing request
 authorisation, response identity and revision checks remain in force. This adds
 no persistent cache or secondary entity owner.
+
+Panel activity is explicit: the workspace sends a closed, source- and
+origin-validated activity message to each embedded account view. CSS visibility
+is not used as a substitute because a hidden iframe can still report its
+document as visible. The workspace owns the periodic account-context cadence and
+requests profile revalidation only from the selected account panel. Hidden
+Today and Work screens keep their state but stop their polling and focus work;
+a hover-preloaded screen may perform its initial read. Context or identity
+changes retain the existing fail-closed session and organisation boundaries.
+
+Properties and People retain their directory while a record is open, including
+search, filters, loaded pages and scroll position. Record hover/focus may start a
+bounded, short-lived, single-use read prefetch through the organisation-bound
+adapter. Writes invalidate those reads. List summaries are read-only previews;
+failed CRM reads cannot turn them into an editable fallback. Selected instruction
+details retain their property, identity and revision validation before dependent
+work controls become available. People contact roles, relationships and shared
+notes/activity are loaded when their section is opened; advanced record actions
+remain available through More actions. Once opened, these sections retain their
+workflow state when collapsed so an in-flight mutation cannot lose its result or
+idempotency key. Privacy receipts remain record-scoped outside the detail view
+so clearing redacted personal data does not discard the operation outcome.
+
+Independent screen data must settle independently. Inbox startup does not await
+Drafts, Settings connections do not await workspace or team responses, and closed
+brochure settings do not fetch their editor data. Calendar requests are keyed by
+the actual date interval and selected sources, so selecting another day in an
+already loaded interval updates the agenda locally.
+
+### Native shell startup
+
+The build exports the existing pinned Harness web document and its client graph
+from the same hosted profile used by the runtime. This changes delivery, not
+the frontend, React runtime, navigation or conversation controller. The gateway
+serves the document only after validating the workspace grant, account identity,
+organisation membership and request origin. Its versioned code assets contain
+no customer state and may be cached publicly; the personalised document remains
+private and uncached.
+
+Account entry asks the owning Workspace Durable Object to warm its runtime and
+issues the launch grant without waiting for native readiness. The Durable Object
+owns that background work and coalesces concurrent launches. Native RPC and
+WebSocket traffic retain their readiness barrier, authorisation and browser
+operation policy. Account-owned screens can render while native stores hydrate;
+chat and mutating launches still wait for authoritative state. The export holds
+no property, People, account or conversation data. An absent export fails closed
+instead of falling back to a blocking native document request.
 
 ### Workspace URL state
 
@@ -141,6 +195,10 @@ removes email account configuration, recipient rules and mail-task screens. The
 rewrite owns one small email controller and typed adapter for the existing
 mailbox and draft endpoints, retaining their request headers, revisions,
 attachments, preview/confirmation and uncertain-result handling.
+Native Email dialogs release the browser's modal layer while their retained tab
+is hidden and restore the existing form when the tab becomes active again.
+Native property-chat and private-file dialogs likewise follow their owning
+panel or sidebar tab visibility without discarding pending workflow state.
 
 Backend support is not UI scope. In particular, the rewrite must not expose the
 hidden account, rules or task actions or substitute the gateway provider API for

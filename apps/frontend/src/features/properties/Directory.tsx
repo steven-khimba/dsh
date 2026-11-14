@@ -6,18 +6,29 @@ import type {
 } from "../../adapters/property-client.js";
 import { OfficeRequestError } from "../../adapters/office-client.js";
 import type { FeatureProps } from "../../contracts/application.js";
-import { GhostIconButton } from "../../shared/GhostIconButton.js";
+import { GhostIconButton, GhostIconLink } from "../../shared/GhostIconButton.js";
 import { humanise, propertyHash, safeHttpsUrl } from "./model.js";
 import { errorMessage, Status } from "./internal.js";
+
+function speculativeReadsAllowed(): boolean {
+  const connection = (
+    navigator as Navigator & {
+      readonly connection?: { readonly saveData?: boolean };
+    }
+  ).connection;
+  return connection?.saveData !== true;
+}
 
 function PropertyCard({
   property,
   organisationId,
-  onNavigate,
+  onOpen,
+  onPrefetch,
 }: {
   readonly property: CatalogueProperty;
   readonly organisationId: string;
-  readonly onNavigate: FeatureProps["onNavigate"];
+  readonly onOpen: (property: CatalogueProperty, href: string) => void;
+  readonly onPrefetch: (property: CatalogueProperty) => void;
 }) {
   const image = safeHttpsUrl(property.primaryImageUrl);
   const href = propertyHash(organisationId, property.id);
@@ -25,9 +36,15 @@ function PropertyCard({
     <a
       className="property-card"
       href={href}
+      onPointerEnter={() => {
+        if (speculativeReadsAllowed()) onPrefetch(property);
+      }}
+      onFocus={() => {
+        if (speculativeReadsAllowed()) onPrefetch(property);
+      }}
       onClick={(event) => {
         event.preventDefault();
-        onNavigate(href);
+        onOpen(property, href);
       }}
     >
       <span className="property-card__image">
@@ -64,11 +81,21 @@ export function Directory({
   organisationId,
   onNavigate,
   canCreate,
+  active = true,
+  refreshToken = 0,
+  onOpen,
+  onPrefetch,
+  onAccessLost,
 }: {
   readonly client: PropertyClient;
   readonly organisationId: string;
   readonly onNavigate: FeatureProps["onNavigate"];
   readonly canCreate: boolean;
+  readonly active?: boolean;
+  readonly refreshToken?: number;
+  readonly onOpen?: (property: CatalogueProperty, href: string) => void;
+  readonly onPrefetch?: (property: CatalogueProperty) => void;
+  readonly onAccessLost?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
@@ -77,6 +104,10 @@ export function Directory({
   const [after, setAfter] = useState<string>();
   const [refresh, setRefresh] = useState(0);
   const requestVersion = useRef(0);
+  const completedLoad = useRef<{
+    readonly client: PropertyClient;
+    readonly key: string;
+  } | undefined>(undefined);
   const scope = JSON.stringify([
     organisationId,
     archivedOnly,
@@ -106,23 +137,34 @@ export function Directory({
     setCursors(nextCursors);
   };
   useEffect(() => {
+    if (!active) return;
+    const loadKey = `${scope}\u0000${String(refresh)}\u0000${String(refreshToken)}`;
+    if (
+      completedLoad.current?.client === client &&
+      completedLoad.current.key === loadKey
+    )
+      return;
     const version = ++requestVersion.current;
-    let active = true;
+    const controller = new AbortController();
     client
       .list({
         limit: 24,
         ...(appliedQuery ? { query: appliedQuery } : {}),
         ...(archivedOnly ? { archivedOnly: true } : {}),
         ...(after ? { after } : {}),
-      })
+      }, controller.signal)
       .then((value) => {
-        if (active && version === requestVersion.current)
+        if (!controller.signal.aborted && version === requestVersion.current) {
+          completedLoad.current = { client, key: loadKey };
           setCatalogue({ client, scope, page: value, loading: false, failure: "" });
+        }
       })
       .catch((error: unknown) => {
-        if (active && version === requestVersion.current) {
+        if (!controller.signal.aborted && version === requestVersion.current) {
+          completedLoad.current = { client, key: loadKey };
           const accessLost = error instanceof OfficeRequestError &&
             ([401, 403].includes(error.status) || error.code === "organisation_changed");
+          if (accessLost) onAccessLost?.();
           setCatalogue((current) => ({
             client,
             scope,
@@ -135,9 +177,19 @@ export function Directory({
         }
       });
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [after, appliedQuery, archivedOnly, client, refresh, scope]);
+  }, [
+    active,
+    after,
+    appliedQuery,
+    archivedOnly,
+    client,
+    onAccessLost,
+    refresh,
+    refreshToken,
+    scope,
+  ]);
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const nextQuery = query.trim();
@@ -177,7 +229,7 @@ export function Directory({
             setCursors([]);
           }}
         />
-        {canCreate ? <GhostIconButton icon="add" label="Add property" onClick={() => { onNavigate("#properties/new"); }} /> : null}
+        {canCreate ? <GhostIconLink icon="add" label="Add property" href="#properties/new" onClick={(event) => { event.preventDefault(); onNavigate("#properties/new"); }} /> : null}
       </form>
       {visible.failure ? <Status message={visible.failure} error /> : null}
       {visible.loading && page ? <Status message="Updating properties…" /> : null}
@@ -201,7 +253,13 @@ export function Directory({
                 key={property.id}
                 property={property}
                 organisationId={organisationId}
-                onNavigate={onNavigate}
+                onOpen={(property, href) => {
+                  if (onOpen) onOpen(property, href);
+                  else onNavigate(href);
+                }}
+                onPrefetch={(property) => {
+                  onPrefetch?.(property);
+                }}
               />
             ))}
           </div>

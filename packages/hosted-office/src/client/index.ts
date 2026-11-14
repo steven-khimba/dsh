@@ -1,3 +1,4 @@
+// Navigation glyphs adapted from Lucide (ISC): /office-assets/lucide-license.txt
 import { applyNativeScheduleBridge } from './schedule-ux-bridge.js';
 import { createOfficeSchedulePage } from './schedule-page.js';
 import type { OfficeWorkspaceContext, WorkspaceProfileSource } from '../../../../apps/frontend/src/contracts/workspace-host.js';
@@ -65,6 +66,9 @@ interface OfficeContext {
 }
 
 interface ClientContext extends LaunchContext {
+  connection: {
+    generation: SnapshotStore<unknown | undefined>;
+  };
   layout: LaunchContext['layout'] & {
     panelInfo: SnapshotStore<{ activePanelId: string | null }>;
   };
@@ -123,10 +127,14 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-office-starter:focus-visible{outline:2px solid var(--office-accent,var(--dsw-focus-ring-color));outline-offset:2px}
 [data-composer-dock] button[aria-label$="of context used" i],[data-composer-dock] button[aria-label^="Usage" i]{display:none!important}
 [data-office-draft-status]{box-sizing:border-box;display:block;width:100%;padding:4px 15px 0;color:var(--dsw-alias-label-secondary);font:12px/17px var(--dsh-font-family-text,system-ui)}
+.dsh-office-startup-status{box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:8px;min-height:32px;padding:6px 12px;border-top:.5px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary);font:12px/18px var(--dsh-font-family-text,system-ui)}
+.dsh-office-startup-status::before{content:"";box-sizing:border-box;width:10px;height:10px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;animation:dsh-office-startup-spin .8s linear infinite}
+@keyframes dsh-office-startup-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.dsh-office-startup-status::before{animation:none;border-right-color:currentColor;opacity:.65}}
 /* Toolbar classes from the pinned Harness workspace browser. */
 .bhn1Oq_sectionHeader,.bhn1Oq_rail > .bhn1Oq_search{display:none!important}
 .dsh-office-panel-message{box-sizing:border-box;display:grid;place-items:center;width:100%;height:100%;padding:32px;color:var(--dsw-alias-label-secondary);font:14px/20px var(--dsh-font-family-text,system-ui)}
-.dsh-office-account-panel{display:block;width:100%;height:100%;border:0}
+.dsh-office-account-panel{display:block;width:100%;height:100%;border:0;background:var(--dsw-alias-bg-base);color-scheme:inherit}
 .dsh-property-work{box-sizing:border-box;display:grid;grid-template-rows:auto minmax(0,1fr);width:100%;height:100%;min-width:0;min-height:0;background:var(--dsw-alias-bg-base)}
 .dsh-property-work__frame{display:block;width:100%;height:100%;min-width:0;min-height:0;border:0;background:var(--dsw-alias-bg-base)}
 .dsh-property-work__state{box-sizing:border-box;display:grid;place-items:center;align-content:center;gap:10px;width:100%;height:100%;padding:28px;text-align:center;color:var(--dsw-alias-label-secondary);font:14px/20px var(--dsh-font-family-text,system-ui)}
@@ -260,6 +268,9 @@ const ACCOUNT_PANELS = [
 ] as const;
 
 const PROPERTY_WORK_TAB_ID = '@dsh-office/property-work';
+const EMPTY_ACCOUNT_SESSION_LIST: ReturnType<ClientContext['sessions']['list']['getSnapshot']> = { phase: 'idle', byId: {} };
+const subscribeEmptyAccountSessions = (_listener: () => void): (() => void) => () => undefined;
+const getEmptyAccountSessions = (): typeof EMPTY_ACCOUNT_SESSION_LIST => EMPTY_ACCOUNT_SESSION_LIST;
 
 type PropertySessionBinding = PropertyWorkBinding;
 
@@ -321,6 +332,7 @@ moduleWindow.__ModuleLoader__.load({
     const registeredAccountPanels = new Set<string>();
     const accountPanelRegistrationListeners = new Set<() => void>();
     const contextListeners = new Set<() => void>();
+    const profileRefreshListeners = new Set<() => void>();
     let routeDestinationChanged: ((destination: string) => void) | undefined;
 
     const contextStore: SnapshotStore<OfficeContext | null> = {
@@ -338,6 +350,10 @@ moduleWindow.__ModuleLoader__.load({
       if (moduleWindow.officeAppearance) moduleWindow.officeAppearance.setPreference(next.theme.appearance);
       else document.documentElement.dataset.appearancePreference = next.theme.appearance;
       for (const listener of contextListeners) listener();
+    }
+
+    function publishProfileRefresh(): void {
+      for (const listener of profileRefreshListeners) listener();
     }
 
     function publishPanelDestination(section: string, destination: string): void {
@@ -452,27 +468,29 @@ moduleWindow.__ModuleLoader__.load({
     }
 
     function createIcon(path: string): (props: Record<string, unknown>) => unknown {
-      return function OfficeNavigationIcon({ size = 18 }: Record<string, unknown>): unknown {
+      return function OfficeNavigationIcon({ size = 20 }: Record<string, unknown>): unknown {
         return h('svg', {
           width: size,
           height: size,
           viewBox: '0 0 24 24',
           fill: 'none',
           stroke: 'currentColor',
-          strokeWidth: 1.8,
+          strokeWidth: 1.75,
           strokeLinecap: 'round',
           strokeLinejoin: 'round',
           'aria-hidden': 'true',
+          focusable: 'false',
+          style: { flexShrink: 0 },
         }, h('path', { d: path }));
       };
     }
 
-    const CalendarIcon = createIcon('M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4 M16 2.5v4 M4 9h16 M8 13h.01 M12 13h.01 M16 13h.01 M8 17h.01 M12 17h.01 M16 17h.01');
-    const ScheduleIcon = createIcon('M5 4.5h14a1 1 0 0 1 1 1v14H4v-14a1 1 0 0 1 1-1z M8 2.5v4 M16 2.5v4 M4 9h16 M8 13h3 M8 16.5h7');
+    const CalendarIcon = createIcon('M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M3 10h18 M8 14h.01 M12 14h.01 M16 14h.01 M8 18h.01 M12 18h.01 M16 18h.01');
+    const ScheduleIcon = createIcon('M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z M12 6v6l4 2');
     const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
     const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
     const SignOutIcon = createIcon('M10 4H5v16h5 M14 8l4 4-4 4 M8 12h10');
-    const TodayIcon = createIcon('M4 4h16v16H4z M8 8h8M8 12h8M8 16h4');
+    const TodayIcon = createIcon('M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M12 2v2 M12 20v2 M4.93 4.93l1.41 1.41 M17.66 17.66l1.41 1.41 M2 12h2 M20 12h2 M6.34 17.66l-1.41 1.41 M19.07 4.93l-1.41 1.41');
     const ChevronIcon = createIcon('m9 6 6 6-6 6');
 
     function AccountFooter(ctx: ClientContext): (props: Record<string, unknown>) => unknown {
@@ -576,13 +594,27 @@ moduleWindow.__ModuleLoader__.load({
       };
     }
 
-    const PeopleIcon = createIcon('M15.5 10a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0z M4.5 21a7.5 7.5 0 0 1 15 0 M17.5 5.5a2.5 2.5 0 0 1 0 5 M19 14.5a5 5 0 0 1 3 4.5');
+    const PeopleIcon = createIcon('M18 21a8 8 0 0 0-16 0 M15 8a5 5 0 1 1-10 0 5 5 0 0 1 10 0z M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3');
 
     function AccountPanel(ctx: ClientContext, panelId: string, section: string, label: string): () => unknown {
       return function OfficeAccountPanel(): unknown {
         const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
-        const sessions = React.useSyncExternalStore(ctx.sessions.list.subscribe, ctx.sessions.list.getSnapshot, ctx.sessions.list.getSnapshot);
+        const panelSelectionGeneration = React.useRef(0);
+        const observedActivePanelId = React.useRef<string | null | undefined>(undefined);
+        if (observedActivePanelId.current === undefined) observedActivePanelId.current = ctx.layout.panelInfo.getSnapshot().activePanelId;
+        const subscribePanelInfo = React.useMemo(() => (listener: () => void) => ctx.layout.panelInfo.subscribe(() => {
+          const activePanelId = ctx.layout.panelInfo.getSnapshot().activePanelId;
+          if (observedActivePanelId.current !== activePanelId) {
+            observedActivePanelId.current = activePanelId;
+            panelSelectionGeneration.current += 1;
+          }
+          listener();
+        }), [ctx]);
+        const panelInfo = React.useSyncExternalStore(subscribePanelInfo, ctx.layout.panelInfo.getSnapshot, ctx.layout.panelInfo.getSnapshot);
+        const panelActive = panelInfo.activePanelId === panelId;
         const frame = React.useRef<HTMLIFrameElement | null>(null);
+        const wasActive = React.useRef(panelActive);
+        const [loadedFrameKey, setLoadedFrameKey] = React.useState('');
         const [externalDestination, setExternalDestination] = React.useState(() => panelDestinations.get(section) ?? section);
         const linkRequestIds = React.useRef<string[]>([]);
         const [linkRequest, setLinkRequest] = React.useState<PropertyBridgeRequest | null>(null);
@@ -598,8 +630,35 @@ moduleWindow.__ModuleLoader__.load({
         const [propertyChatsLoading, setPropertyChatsLoading] = React.useState(false);
         const [propertyChatsBusy, setPropertyChatsBusy] = React.useState(false);
         const [pendingPropertySession, setPendingPropertySession] = React.useState('');
+        const [readySession, setReadySession] = React.useState<{ readonly action: 'link' | 'start' | 'resume'; readonly sessionId: string } | null>(null);
         const propertyChatStartAbort = React.useRef<AbortController | null>(null);
+        const watchSessions = panelActive && section === 'properties' && linkRequest !== null;
+        const sessions = React.useSyncExternalStore(
+          watchSessions ? ctx.sessions.list.subscribe : subscribeEmptyAccountSessions,
+          watchSessions ? ctx.sessions.list.getSnapshot : getEmptyAccountSessions,
+          watchSessions ? ctx.sessions.list.getSnapshot : getEmptyAccountSessions,
+        );
         const accountOrigin = context?.accountURL;
+        React.useEffect(() => {
+          if (accountOrigin === undefined) return;
+          const origin = new URL(accountOrigin).origin;
+          const panelWindow = frame.current?.contentWindow;
+          panelWindow?.postMessage({ type: 'dsh-office:panel-activity', active: panelActive }, origin);
+          if (panelActive && !wasActive.current) {
+            panelWindow?.postMessage({ type: 'dsh-office:refresh-profile' }, origin);
+          }
+          wasActive.current = panelActive;
+        }, [accountOrigin, panelActive]);
+        React.useEffect(() => {
+          if (accountOrigin === undefined) return;
+          const origin = new URL(accountOrigin).origin;
+          const refresh = () => {
+            if (!panelActive) return;
+            frame.current?.contentWindow?.postMessage({ type: 'dsh-office:refresh-profile' }, origin);
+          };
+          profileRefreshListeners.add(refresh);
+          return () => { profileRefreshListeners.delete(refresh); };
+        }, [accountOrigin, panelActive]);
         React.useEffect(() => {
           const listeners = panelDestinationListeners.get(section) ?? new Set<(destination: string) => void>();
           listeners.add(setExternalDestination);
@@ -616,6 +675,13 @@ moduleWindow.__ModuleLoader__.load({
             const panelWindow = frame.current?.contentWindow;
             if (event.origin !== origin || !panelWindow || event.source !== panelWindow) return;
             const data = event.data as { type?: unknown; value?: unknown; destination?: unknown } | null;
+            if (data?.type === 'dsh-office:panel-ready') {
+              panelWindow.postMessage({
+                type: 'dsh-office:panel-activity',
+                active: ctx.layout.panelInfo.getSnapshot().activePanelId === panelId,
+              }, origin);
+              return;
+            }
             if (data?.type === 'dsh-office:signout-ready' && pendingSignOut && section === 'settings') {
               pendingSignOut = false;
               if (pendingSignOutTimer !== undefined) window.clearTimeout(pendingSignOutTimer);
@@ -667,15 +733,18 @@ moduleWindow.__ModuleLoader__.load({
               }
             }
             if (data?.type === 'dsh-office:new-task' && typeof data.value === 'string' && data.value.length <= 4000) {
+              if (ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
               ctx.uiWorkspace.startSession(undefined, { prompt: data.value, whenDraftExists: 'replace' });
             }
             if ((data?.type === 'dsh-office:link-private-chat' || data?.type === 'dsh-office:new-property-chat')
               && section === 'properties') {
+              if (ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
               const value = parsePropertyBridgeRequest(data.value, linkRequestIds.current);
               if (!value) return;
               linkRequestIds.current = [...linkRequestIds.current.slice(-31), value.requestId];
               if (data.type === 'dsh-office:new-property-chat') {
                 propertyChatStartAbort.current?.abort();
+                setReadySession(null);
                 setAssistantRequest(value);
                 setPropertyChats([]);
                 setPropertyChatsStatus('Loading private chats…');
@@ -684,6 +753,7 @@ moduleWindow.__ModuleLoader__.load({
                 setPendingPropertySession('');
                 return;
               }
+              setReadySession(null);
               setLinkRequest(value);
               setSelectedSessionId('');
               setLinkConfirmed(false);
@@ -739,8 +809,51 @@ moduleWindow.__ModuleLoader__.load({
           .filter((entry): entry is [string, NonNullable<typeof entry[1]>] => Boolean(entry[1]) && entry[1]?.blank !== true && entry[1]?.origin !== 'subagent')
           .sort((left, right) => right[1].updatedAt - left[1].updatedAt);
         const selectedSession = selectedSessionId ? sessions.byId[selectedSessionId] : undefined;
+        const completePrivateChat = (action: 'link' | 'start' | 'resume', sessionId: string, selectionGeneration: number) => {
+          const mayNavigate = ctx.layout.panelInfo.getSnapshot().activePanelId === panelId
+            && panelSelectionGeneration.current === selectionGeneration;
+          if (!mayNavigate) {
+            setReadySession({ action, sessionId });
+            if (action === 'link') setLinkStatus('Private chat linked. Open it when you’re ready.');
+            else setPropertyChatsStatus('Private chat ready. Open it when you’re ready.');
+            return;
+          }
+          setReadySession(null);
+          if (action === 'link') {
+            setLinkRequest(null);
+            setSelectedSessionId('');
+            setLinkConfirmed(false);
+            setLinkStatus('');
+            setLinkError(false);
+          } else {
+            setAssistantRequest(null);
+            setPropertyChats([]);
+            setPropertyChatsStatus('');
+            setPendingPropertySession('');
+          }
+          ctx.uiWorkspace.openSession(sessionId);
+        };
+        const openReadySession = () => {
+          if (!readySession || ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
+          const completed = readySession;
+          setReadySession(null);
+          if (completed.action === 'link') {
+            setLinkRequest(null);
+            setSelectedSessionId('');
+            setLinkConfirmed(false);
+            setLinkStatus('');
+            setLinkError(false);
+          } else {
+            setAssistantRequest(null);
+            setPropertyChats([]);
+            setPropertyChatsStatus('');
+            setPendingPropertySession('');
+          }
+          ctx.uiWorkspace.openSession(completed.sessionId);
+        };
         const closeLink = () => {
           if (linking) return;
+          setReadySession(null);
           setLinkRequest(null);
           setSelectedSessionId('');
           setLinkConfirmed(false);
@@ -748,7 +861,9 @@ moduleWindow.__ModuleLoader__.load({
           setLinkError(false);
         };
         const linkPrivateChat = async () => {
-          if (!linkRequest || !selectedSessionId || !linkConfirmed || linking) return;
+          if (!linkRequest || !selectedSessionId || !linkConfirmed || linking || readySession
+            || ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
+          const selectionGeneration = panelSelectionGeneration.current;
           setLinking(true);
           setLinkStatus('Checking the private chat…');
           setLinkError(false);
@@ -793,12 +908,7 @@ moduleWindow.__ModuleLoader__.load({
                 || (value.instructionRevision ?? 0) <= 0)) {
               throw new Error('The private chat link could not be verified.');
             }
-            setLinkRequest(null);
-            setSelectedSessionId('');
-            setLinkConfirmed(false);
-            setLinkStatus('');
-            setLinkError(false);
-            ctx.uiWorkspace.openSession(selectedSessionId);
+            completePrivateChat('link', selectedSessionId, selectionGeneration);
           } catch (error) {
             setLinkStatus(error instanceof Error ? error.message : 'The private chat could not be linked.');
             setLinkError(true);
@@ -808,6 +918,7 @@ moduleWindow.__ModuleLoader__.load({
         };
         const closePropertyChats = () => {
           propertyChatStartAbort.current?.abort();
+          setReadySession(null);
           setAssistantRequest(null);
           setPropertyChats([]);
           setPropertyChatsStatus('');
@@ -816,7 +927,9 @@ moduleWindow.__ModuleLoader__.load({
           setPendingPropertySession('');
         };
         const startPropertyChat = async () => {
-          if (!assistantRequest || !context || propertyChatsBusy || propertyChatsLoading) return;
+          if (!assistantRequest || !context || propertyChatsBusy || propertyChatsLoading || readySession
+            || ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
+          const selectionGeneration = panelSelectionGeneration.current;
           setPropertyChatsBusy(true);
           setPropertyChatsError(false);
           setPropertyChatsStatus('Checking the private workspace…');
@@ -869,11 +982,7 @@ moduleWindow.__ModuleLoader__.load({
                 || (value.instructionRevision ?? 0) <= 0)) {
               throw new Error('The private property chat could not be verified.');
             }
-            setAssistantRequest(null);
-            setPropertyChats([]);
-            setPropertyChatsStatus('');
-            setPendingPropertySession('');
-            ctx.uiWorkspace.openSession(sessionId);
+            completePrivateChat('start', sessionId, selectionGeneration);
           } catch (error) {
             if (controller.signal.aborted && !timedOut) return;
             setPropertyChatsStatus(error instanceof Error ? error.message : 'The private property chat could not be started.');
@@ -886,7 +995,9 @@ moduleWindow.__ModuleLoader__.load({
           }
         };
         const resumePropertyChat = async (chat: PropertySessionListEntry) => {
-          if (!assistantRequest || propertyChatsBusy) return;
+          if (!assistantRequest || propertyChatsBusy || readySession
+            || ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
+          const selectionGeneration = panelSelectionGeneration.current;
           setPropertyChatsBusy(true);
           setPropertyChatsError(false);
           setPropertyChatsStatus('Opening the private chat…');
@@ -904,10 +1015,7 @@ moduleWindow.__ModuleLoader__.load({
             if (!ctx.sessions.list.getSnapshot().byId[chat.sessionId]) {
               throw new Error('That private chat is no longer available.');
             }
-            setAssistantRequest(null);
-            setPropertyChats([]);
-            setPropertyChatsStatus('');
-            ctx.uiWorkspace.openSession(chat.sessionId);
+            completePrivateChat('resume', chat.sessionId, selectionGeneration);
           } catch (error) {
             setPropertyChatsStatus(error instanceof Error ? error.message : 'The private chat could not be opened.');
             setPropertyChatsError(true);
@@ -920,21 +1028,38 @@ moduleWindow.__ModuleLoader__.load({
         url.searchParams.set('workspace', context.workspaceId);
         if (context.agencyExperience && context.organisationId) url.searchParams.set('organisation', context.organisationId);
         url.hash = externalDestination;
+        const frameKey = JSON.stringify([
+          context.userId,
+          context.organisationId,
+          context.workspaceId,
+          context.crmScope ?? null,
+          context.crmPeopleEnabled === true,
+          context.estateAgents?.enabled === true,
+          context.agencyExperience === true,
+        ]);
+
         return h(React.Fragment, null,
           h('iframe', {
-            key: JSON.stringify([context.userId, context.organisationId, context.workspaceId]),
+            key: frameKey,
+            // Do not expose the browser's blank child canvas before its themed document loads.
+            style: { opacity: loadedFrameKey === frameKey ? 1 : 0, visibility: loadedFrameKey === frameKey ? 'visible' : 'hidden' },
             ref: frame, className: 'dsh-office-account-panel', title: label, src: url.href,
             'data-office-section': section,
             onLoad: () => {
+              setLoadedFrameKey(frameKey);
               const expected = pendingExternalDestinations.get(section);
               if (expected !== undefined && frame.current && new URL(frame.current.src).hash === expected) {
                 pendingExternalDestinations.delete(section);
               }
+              frame.current?.contentWindow?.postMessage(
+                { type: 'dsh-office:panel-activity', active: panelActive },
+                new URL(context.accountURL).origin,
+              );
             },
             ...(section === 'properties' && context.estateAgents?.voiceEnabled ? { allow: 'microphone' } : {}),
           }),
           h(Modal, {
-            open: linkRequest !== null,
+            open: panelActive && linkRequest !== null,
             title: 'Link an existing private chat',
             closeLabel: 'Close chat linking',
             contentClassName: 'dsh-property-link',
@@ -948,7 +1073,7 @@ moduleWindow.__ModuleLoader__.load({
                     h('input', {
                       type: 'radio', name: 'property-private-chat', value: sessionId,
                       checked: selectedSessionId === sessionId,
-                      disabled: linking || session.running === true,
+                      disabled: linking || Boolean(readySession) || session.running === true,
                       onChange: () => { setSelectedSessionId(sessionId); setLinkConfirmed(false); setLinkStatus(''); },
                     }),
                     h('span', { className: 'dsh-property-link__session' },
@@ -960,7 +1085,7 @@ moduleWindow.__ModuleLoader__.load({
               : h('p', { role: 'status' }, 'There are no existing private chats to link.'),
             h('label', { className: 'dsh-property-link__confirm' },
               h('input', {
-                type: 'checkbox', checked: linkConfirmed, disabled: !selectedSessionId || selectedSession?.running === true || linking,
+                type: 'checkbox', checked: linkConfirmed, disabled: !selectedSessionId || selectedSession?.running === true || linking || Boolean(readySession),
                 onChange: (event: Event) => setLinkConfirmed((event.currentTarget as HTMLInputElement).checked),
               }),
               h('span', null, 'Only new messages and results will be linked. Earlier messages remain private and are not treated as property work.'),
@@ -971,14 +1096,16 @@ moduleWindow.__ModuleLoader__.load({
             }, linkStatus),
             h('div', { className: 'dsh-property-link__actions' },
               h('button', { type: 'button', disabled: linking, onClick: closeLink }, 'Cancel'),
-              h('button', {
-                type: 'button', disabled: !selectedSessionId || !linkConfirmed || selectedSession?.running === true || linking,
-                onClick: () => linkPrivateChat().catch(() => undefined),
-              }, linking ? 'Linking…' : 'Link private chat'),
+              readySession?.action === 'link'
+                ? h('button', { type: 'button', disabled: linking, onClick: openReadySession }, 'Open chat')
+                : h('button', {
+                  type: 'button', disabled: !selectedSessionId || !linkConfirmed || selectedSession?.running === true || linking,
+                  onClick: () => linkPrivateChat().catch(() => undefined),
+                }, linking ? 'Linking…' : 'Link private chat'),
             ),
           ),
           h(Modal, {
-            open: assistantRequest !== null,
+            open: panelActive && assistantRequest !== null,
             title: 'Private property chats',
             closeLabel: 'Close private property chats',
             contentClassName: 'dsh-property-chats',
@@ -989,12 +1116,14 @@ moduleWindow.__ModuleLoader__.load({
               : 'Start fresh or return to a private chat for this property.'),
             h('button', {
               type: 'button', className: 'dsh-property-chats__new', disabled: propertyChatsBusy || propertyChatsLoading,
-              onClick: () => startPropertyChat().catch(() => undefined),
-            }, propertyChatsBusy && pendingPropertySession ? 'Starting…' : 'Start new private chat'),
+              onClick: readySession && readySession.action !== 'link'
+                ? openReadySession : () => startPropertyChat().catch(() => undefined),
+            }, readySession && readySession.action !== 'link'
+              ? 'Open chat' : propertyChatsBusy && pendingPropertySession ? 'Starting…' : 'Start new private chat'),
             propertyChats.length > 0 && h('ul', { className: 'dsh-property-chats__list', 'aria-label': 'Existing private property chats' },
               ...propertyChats.map(chat => h('li', { key: chat.sessionId },
                 h('button', {
-                  type: 'button', disabled: propertyChatsBusy,
+                  type: 'button', disabled: propertyChatsBusy || Boolean(readySession),
                   onClick: () => resumePropertyChat(chat).catch(() => undefined),
                 },
                   h('strong', null, chat.title),
@@ -1378,7 +1507,7 @@ moduleWindow.__ModuleLoader__.load({
           }),
         ),
         h(Modal, {
-          open: fileReviewOpen,
+          open: fileReviewOpen && tab.visible,
           title: 'Review a private file',
           closeLabel: 'Close private file review',
           contentClassName: 'dsh-property-file-review',
@@ -1475,6 +1604,24 @@ moduleWindow.__ModuleLoader__.load({
       };
     }
 
+    function WorkspaceStartupStatus(ctx: ClientContext): () => unknown {
+      return function OfficeWorkspaceStartupStatus(): unknown {
+        const generation = React.useSyncExternalStore(
+          ctx.connection.generation.subscribe,
+          ctx.connection.generation.getSnapshot,
+          ctx.connection.generation.getSnapshot,
+        );
+        // Connection recovery remains automatic and authoritative. This slot
+        // only makes the real native readiness boundary visible to the user.
+        if (generation !== undefined) return null;
+        return h('div', {
+          className: 'dsh-office-startup-status',
+          role: 'status',
+          'aria-live': 'polite',
+        }, 'Connecting to your workspace…');
+      };
+    }
+
     function installStyles(): () => void {
       const previous = document.getElementById(STYLE_ID);
       if (previous !== null) return () => undefined;
@@ -1547,7 +1694,7 @@ moduleWindow.__ModuleLoader__.load({
       inject: Array.from(new Set([
         ...(nativeSchedule.inject ?? []),
         ...(nativeDeliverables.inject ?? []),
-        'slots', 'layout', 'sessions', 'theme', 'uiWorkspace', 'workspaces', 'sidebarRight', 'sidebarRightTabs',
+        'slots', 'connection', 'layout', 'sessions', 'theme', 'uiWorkspace', 'workspaces', 'sidebarRight', 'sidebarRightTabs',
       ])),
       apply(ctx: ClientContext) {
         try {
@@ -1557,6 +1704,10 @@ moduleWindow.__ModuleLoader__.load({
         ctx.effect(installStyles, 'hosted-office: client styles');
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
+        ctx.slots.inject('shell.bottom', () => ctx.slots.register(
+          { name: 'shell.bottom' },
+          WorkspaceStartupStatus(ctx),
+        ));
         ctx.effect(() => installNativeDraftRecovery(ctx, () => draftIdentity(officeContext), contextStore.subscribe), 'hosted-office: private drafts');
         ctx.effect(() => installNativeAppearanceBridge({
           theme: ctx.theme,
@@ -1587,15 +1738,21 @@ moduleWindow.__ModuleLoader__.load({
                 headers: { accept: 'application/json' },
                 signal: request.signal,
               });
-              if (!response.ok) return;
+              if (!response.ok) {
+                if ([401, 403, 409].includes(response.status)) location.reload();
+                return;
+              }
               const value = await response.json() as Partial<OfficeContext>;
               if (typeof value.accountURL !== 'string' || typeof value.workspaceId !== 'string'
                 || !isAppearance(value.theme?.appearance)) return;
-              if (officeContext && officeContext.workspaceId !== value.workspaceId) {
+              if (officeContext && (officeContext.workspaceId !== value.workspaceId
+                || officeContext.userId !== value.userId
+                || officeContext.organisationId !== value.organisationId)) {
                 location.reload();
                 return;
               }
               publishContext(value as OfficeContext);
+              publishProfileRefresh();
             } catch (error) {
               if (!(error instanceof DOMException && error.name === 'AbortError')) console.warn('[hosted-office] Could not refresh office context.');
             } finally {

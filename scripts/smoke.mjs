@@ -82,7 +82,7 @@ const fixture = createServer(async (req, res) => {
       res.end(await response.text()); return;
     }
     if (url.pathname === '/files' && req.method === 'GET') result = [...files.values()].reverse().map(({ body: _body, ...r }) => r);
-    else if (url.pathname === '/files' && req.method === 'POST') { const id = crypto.randomUUID(); const filename = decodeURIComponent(req.headers['x-filename']); const digest = createHash('sha256').update(bytes).digest('hex'); result = { id, filename, bytes: bytes.length, digest, kind: req.headers['x-file-kind'], version: ++fileVersion }; files.set(id, { ...result, body: bytes }); }
+    else if (url.pathname === '/files' && req.method === 'POST') { const id = crypto.randomUUID(); const filename = decodeURIComponent(req.headers['x-filename']); const contentType = req.headers['content-type'] ?? 'application/octet-stream'; const digest = createHash('sha256').update(bytes).digest('hex'); result = { id, filename, bytes: bytes.length, digest, contentType, kind: req.headers['x-file-kind'], version: ++fileVersion }; files.set(id, { ...result, body: bytes }); }
     else if (url.pathname.startsWith('/files/') && req.method === 'DELETE') {
       const id = url.pathname.slice(7);
       const target = files.get(id);

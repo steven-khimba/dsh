@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
 import type { TodayAttentionItem, TodayResponse, TodaySectionId, TodayWorkItem } from '../../contracts/account.js';
 import { isTodayResponse } from '../../contracts/account.js';
 import { propertyDraftInstruction } from '../../contracts/property-drafts.js';
 import { OfficeRequestError, type OfficeClient } from '../../adapters/office-client.js';
+import { usePanelActive } from '../../adapters/panel-activity.js';
 import { errorMessage } from '../../shared/Status.js';
 import { encodeEntityRouteSegment } from '../../contracts/entity-route.js';
 import './today.css';
@@ -15,6 +16,7 @@ const labels = {
 } as const;
 
 const TODAY_CACHE_TTL_MS = 60_000;
+const todaySectionIds = ['attention', 'work', 'schedule'] as const satisfies readonly TodaySectionId[];
 interface TodayCacheEntry {
   readonly scope: string;
   readonly response: TodayResponse;
@@ -101,7 +103,7 @@ export function continuedWork(response: TodayResponse, organisationId: string): 
   return [...chats.values(), ...drafts].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 5);
 }
 
-function Section({ id, ...props }: FeatureProps & { readonly id: TodaySectionId }) {
+function Section({ id, refreshToken = 0, ...props }: FeatureProps & { readonly id: TodaySectionId; readonly refreshToken?: number }) {
   const scope = cacheScope(props);
   const [snapshotState, setSnapshotState] = useState<{ readonly scope: string; readonly response: TodayResponse } | undefined>(() => {
     const response = cachedToday(props.client, scope, id);
@@ -117,7 +119,6 @@ function Section({ id, ...props }: FeatureProps & { readonly id: TodaySectionId 
   const loading = loadingState.scope === scope ? loadingState.value : true;
   const [launching, setLaunching] = useState(false);
   const [launchFailure, setLaunchFailure] = useState<string>();
-  const section = useRef<HTMLElement>(null);
   const { client, profile, onNavigate, onLaunch } = props;
   useEffect(() => {
     const abort = new AbortController();
@@ -133,19 +134,13 @@ function Section({ id, ...props }: FeatureProps & { readonly id: TodaySectionId 
       setFailureState({ scope, message: errorMessage(error) });
     }).finally(() => { if (!abort.signal.aborted) setLoadingState({ scope, value: false }); });
     return () => { abort.abort(); };
-  }, [client, id, refresh, scope]);
-  useEffect(() => {
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible' && !section.current?.contains(document.activeElement) && !launching) setRefresh(value => value + 1);
-    }, 30_000);
-    return () => { clearInterval(timer); };
-  }, [launching]);
+  }, [client, id, refresh, refreshToken, scope]);
   const launch = (input: Parameters<FeatureProps['onLaunch']>[0]) => {
     setLaunching(true); setLaunchFailure(undefined);
     onLaunch(input).catch((error: unknown) => { setLaunchFailure(errorMessage(error)); }).finally(() => { setLaunching(false); });
   };
   const work = snapshot && id === 'work' && profile.organisationId ? continuedWork(snapshot, profile.organisationId) : [];
-  return <section ref={section} className={`today-section today-section--${id}`} aria-labelledby={`today-${id}`} aria-busy={loading}>
+  return <section className={`today-section today-section--${id}`} aria-labelledby={`today-${id}`} aria-busy={loading}>
     <header className="section-heading"><div><h2 id={`today-${id}`}>{labels[id][0]}</h2><p className="muted">{labels[id][1]}</p></div>
       {id === 'attention' ? <a className="today-section__action" href="#properties/new" onClick={event => { event.preventDefault(); onNavigate('#properties/new'); }}>Add property</a>
         : id === 'work' ? <button type="button" className="text-button today-section__action" disabled={!profile.modelConfigured || launching} onClick={() => { launch({ intent: 'new' }); }}>New chat</button>
@@ -172,9 +167,41 @@ function Section({ id, ...props }: FeatureProps & { readonly id: TodaySectionId 
 }
 
 export function TodayPage(props: FeatureProps) {
+  const panelActive = usePanelActive();
+  const dashboard = useRef<HTMLDivElement>(null);
+  const [refreshTokens, setRefreshTokens] = useState<Record<TodaySectionId, number>>({ attention: 0, work: 0, schedule: 0 });
+  const lastRefreshAt = useRef(0);
+  const refreshUnfocusedSections = useCallback(() => {
+    const focusedElement = document.activeElement;
+    const focusedSection = todaySectionIds.find(id => dashboard.current?.querySelector(`.today-section--${id}`)?.contains(focusedElement));
+    setRefreshTokens(current => ({
+      attention: current.attention + (focusedSection === 'attention' ? 0 : 1),
+      work: current.work + (focusedSection === 'work' ? 0 : 1),
+      schedule: current.schedule + (focusedSection === 'schedule' ? 0 : 1),
+    }));
+  }, []);
+  useEffect(() => {
+    if (!panelActive) return;
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      lastRefreshAt.current = Date.now();
+      refreshUnfocusedSections();
+    };
+    const timer = setInterval(refresh, 30_000);
+    return () => { clearInterval(timer); };
+  }, [panelActive, refreshUnfocusedSections]);
+  useEffect(() => {
+    lastRefreshAt.current = Date.now();
+  }, []);
+  useEffect(() => {
+    if (panelActive && Date.now() - lastRefreshAt.current >= 30_000) {
+      lastRefreshAt.current = Date.now();
+      refreshUnfocusedSections();
+    }
+  }, [panelActive, refreshUnfocusedSections]);
   const organisation = props.profile.organisations.find(item => item.id === props.profile.organisationId);
-  return <div className="today-dashboard"><header className="page-heading today-heading"><h1>Today</h1><p>{organisation?.name}</p></header>
-    <div className="today-grid"><Section {...props} id="attention" /><div className="today-secondary"><Section {...props} id="work" /><Section {...props} id="schedule" /></div></div>
+  return <div ref={dashboard} className="today-dashboard"><header className="page-heading today-heading"><h1>Today</h1><p>{organisation?.name}</p></header>
+    <div className="today-grid"><Section {...props} id="attention" refreshToken={refreshTokens.attention} /><div className="today-secondary"><Section {...props} id="work" refreshToken={refreshTokens.work} /><Section {...props} id="schedule" refreshToken={refreshTokens.schedule} /></div></div>
   </div>;
 }
 

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type SyntheticEvent } from 'react';
 import { createCalendarClient, type CalendarClient, type CalendarEvent, type CalendarEventFields, type CalendarSource } from '../../adapters/calendar-client.js';
-import type { OfficeClient } from '../../adapters/office-client.js';
+import { OfficeRequestError, type OfficeClient } from '../../adapters/office-client.js';
 import type { FeatureProps } from '../../contracts/application.js';
+import { usePanelActive } from '../../adapters/panel-activity.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { localDateTimeInputIso, localDateTimeInputValue } from '../../shared/date-time.js';
 import { calendarRouteHash, parseCalendarRoute, type CalendarView } from './route.js';
@@ -328,6 +329,7 @@ function TimelineView({ view, selected, eventsByDay, sourceById, canWrite, onSel
 }
 
 export function CalendarPage({ client: officeClient, profile, hash, onNavigate, createClient = createCalendarClient }: CalendarPageProps) {
+  const panelActive = usePanelActive();
   const owner = profile.organisationId;
   const client = useMemo(() => owner ? createClient(officeClient) : undefined, [createClient, officeClient, owner]);
   const [initialState] = useState<{ readonly view: CalendarView; readonly date: Date }>(() => {
@@ -344,8 +346,21 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   const [editor, setEditor] = useState<EditorState>();
   const [editorReturnFocus, setEditorReturnFocus] = useState<HTMLElement>();
   const eventsAbort = useRef<AbortController | undefined>(undefined);
+  const sourcesInitialised = useRef(false);
+  const sourcesRevoked = useRef(false);
+  const clearRevokedAccess = useCallback((reason: unknown) => {
+    if (!(reason instanceof OfficeRequestError)
+      || !([401, 403].includes(reason.status) || reason.code === 'organisation_changed')) return;
+    sourcesInitialised.current = false;
+    sourcesRevoked.current = true;
+    eventsAbort.current?.abort();
+    setLoading(false); setEvents([]); setSources([]); setVisible(new Set()); setEditor(undefined);
+  }, []);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const range = useMemo(() => visibleRange(view, month, selected), [month, selected, view]);
+  const { start: rangeStart, end: rangeEnd } = visibleRange(view, month, selected);
+  // Selecting another day inside the loaded month/week changes the agenda,
+  // not the queried interval. Keep the request identity tied to that interval.
+  const range = useMemo(() => ({ start: rangeStart, end: rangeEnd }), [rangeStart, rangeEnd]);
 
   useEffect(() => {
     const route = parseCalendarRoute(hash);
@@ -365,13 +380,14 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
 
   useEffect(() => {
     if (!client) return;
+    sourcesInitialised.current = false;
     const abort = new AbortController();
     Promise.resolve().then(() => { if (!abort.signal.aborted) { setLoading(true); setError(''); } return client.sources(abort.signal); })
-      .then(value => { if (!abort.signal.aborted) { setSources(value); setVisible(new Set(value.map(source => source.id))); } })
-      .catch((reason: unknown) => { if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : 'Calendars could not load.'); })
+      .then(value => { if (!abort.signal.aborted) { sourcesInitialised.current = true; sourcesRevoked.current = false; setSources(value); setVisible(new Set(value.map(source => source.id))); } })
+      .catch((reason: unknown) => { if (!abort.signal.aborted) { clearRevokedAccess(reason); setError(reason instanceof Error ? reason.message : 'Calendars could not load.'); } })
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => { abort.abort(); eventsAbort.current?.abort(); };
-  }, [client]);
+  }, [clearRevokedAccess, client]);
 
   const refresh = useCallback(async () => {
     if (!client) return;
@@ -380,19 +396,35 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
     eventsAbort.current = abort;
     setLoading(true); setError('');
     try {
+      if (!sourcesInitialised.current || sourcesRevoked.current) {
+        const allowedSources = await client.sources(abort.signal);
+        if (!abort.signal.aborted) {
+          sourcesInitialised.current = true;
+          sourcesRevoked.current = false;
+          setSources(allowedSources); setVisible(new Set(allowedSources.map(source => source.id)));
+        }
+        return;
+      }
       const nextEvents = await client.events({ ...calendarFetchRange(range), calendars: [...visible] }, abort.signal);
       if (!abort.signal.aborted) setEvents(calendarEventsInRange(nextEvents, range));
     }
-    catch (reason) { if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : 'Events could not load.'); }
+    catch (reason) { if (!abort.signal.aborted) { clearRevokedAccess(reason); setError(reason instanceof Error ? reason.message : 'Events could not load.'); } }
     finally { if (!abort.signal.aborted) setLoading(false); }
-  }, [client, range, visible]);
+  }, [clearRevokedAccess, client, range, visible]);
   useEffect(() => { if (client && sources.length > 0) Promise.resolve().then(refresh).catch(() => undefined); }, [client, refresh, sources.length]);
   useEffect(() => {
+    if (!panelActive) return;
     const onFocus = () => { if (!document.hidden) refresh().catch(() => undefined); };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
     return () => { window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onFocus); };
-  }, [refresh]);
+  }, [panelActive, refresh]);
+  const previouslyActive = useRef(panelActive);
+  useEffect(() => {
+    const activated = panelActive && !previouslyActive.current;
+    previouslyActive.current = panelActive;
+    if (activated && (sources.length > 0 || sourcesRevoked.current)) refresh().catch(() => undefined);
+  }, [panelActive, refresh, sources.length]);
 
   const days = useMemo(() => monthDays(month), [month]);
   const mobileDays = useMemo(() => Array.from({ length: 7 }, (_, index) => addDays(selected, index - 3)), [selected]);
@@ -417,7 +449,8 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   const navigateCalendar = (nextView: CalendarView, date: Date) => {
     setView(nextView);
     setSelected(date);
-    setMonth(new Date(date.getFullYear(), date.getMonth(), 1));
+    setMonth(current => current.getFullYear() === date.getFullYear() && current.getMonth() === date.getMonth()
+      ? current : new Date(date.getFullYear(), date.getMonth(), 1));
     onNavigate(calendarRouteHash(nextView, date));
   };
   const setDate = (date: Date) => { navigateCalendar(view, date); };
@@ -445,14 +478,14 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
     if (!client || !editor || sourceById.get(editor.event?.calendarId ?? fields.calendarId)?.readOnly) return;
     setBusy(true); setError('');
     try { if (editor.event) await client.update(editor.event.id, editor.event.revision, fields); else await client.create(fields); closeEditor(); await refresh(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : 'The event could not be saved.'); }
+    catch (reason) { clearRevokedAccess(reason); setError(reason instanceof Error ? reason.message : 'The event could not be saved.'); }
     finally { setBusy(false); }
   };
   const remove = async () => {
     if (!client || !editor?.event || sourceById.get(editor.event.calendarId)?.readOnly) return;
     setBusy(true); setError('');
     try { await client.delete(editor.event.id, editor.event.revision); closeEditor(); await refresh(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : 'The event could not be deleted.'); }
+    catch (reason) { clearRevokedAccess(reason); setError(reason instanceof Error ? reason.message : 'The event could not be deleted.'); }
     finally { setBusy(false); }
   };
   const editorReadOnly = editor?.event ? sourceById.get(editor.event.calendarId)?.readOnly === true : false;
@@ -478,7 +511,7 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
         const count = eventsByDay.get(dateKey(day))?.length ?? 0;
         return <button type="button" key={dateKey(day)} className={sameDay(day, selected) ? 'selected' : ''} aria-label={`${dayTitle(day)}, ${String(count)} events`} aria-pressed={sameDay(day, selected)} onClick={() => { setDate(day); }}><span>{new Intl.DateTimeFormat('en-IE', { weekday: 'short' }).format(day).slice(0, 2)}</span><strong>{day.getDate()}</strong>{count > 0 ? <i aria-hidden="true" /> : null}</button>;
       })}</div>
-      <aside className="calendar-agenda" aria-labelledby="calendar-agenda-title"><div><p>Selected day</p><h2 id="calendar-agenda-title">{dayTitle(selected)}</h2></div>{loading ? <p role="status">Loading events…</p> : selectedEvents.length === 0 ? <div className="calendar-agenda__empty"><p>No events</p><button type="button" className="calendar-button ghost" disabled={!canWrite} onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }}>Add an event</button></div> : <ol>{selectedEvents.map(item => { const source = sourceById.get(item.calendarId); return <li key={item.id}><button type="button" onClick={clickEvent => { openEditor({ event: item, date: new Date(item.start) }, clickEvent.currentTarget); }}><span className="calendar-agenda__time">{eventTime(item)}</span><strong>{item.title}</strong>{item.location ? <small>{item.location}</small> : null}<span className="calendar-agenda__source" style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties}>{source?.name}{source?.readOnly ? ' · Read only' : ''}</span></button></li>; })}</ol>}</aside>
+      <aside className="calendar-agenda" aria-labelledby="calendar-agenda-title"><div><p>Selected day</p><h2 id="calendar-agenda-title">{dayTitle(selected)}</h2></div>{loading && selectedEvents.length === 0 ? <p role="status">Loading events…</p> : selectedEvents.length === 0 ? <div className="calendar-agenda__empty"><p>No events</p><button type="button" className="calendar-button ghost" disabled={!canWrite} onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }}>Add an event</button></div> : <ol>{selectedEvents.map(item => { const source = sourceById.get(item.calendarId); return <li key={item.id}><button type="button" onClick={clickEvent => { openEditor({ event: item, date: new Date(item.start) }, clickEvent.currentTarget); }}><span className="calendar-agenda__time">{eventTime(item)}</span><strong>{item.title}</strong>{item.location ? <small>{item.location}</small> : null}<span className="calendar-agenda__source" style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties}>{source?.name}{source?.readOnly ? ' · Read only' : ''}</span></button></li>; })}</ol>}</aside>
     </div>
     {editor ? <EventEditor state={editor} sources={editorReadOnly ? sources.filter(source => source.id === editor.event?.calendarId) : writableSources} timeZone={timeZone} busy={busy} readOnly={editorReadOnly} requestError={error} onClose={() => { if (!busy) closeEditor(); }} onSave={save} onDelete={editor.event && !editorReadOnly ? remove : undefined} /> : null}
   </section>;

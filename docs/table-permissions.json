@@ -27,5 +27,24 @@
     "google_login_transfers", "login_identities_google_only"
   ],
   "baselineDynamicDeclarations": [],
-  "approvals": []
+  "approvals": [
+    {
+      "name": "estate_campaigns_rebuild",
+      "purpose": "Temporarily preserve DSH Marketing campaign records while rebuilding the production campaign version constraint; renamed to the existing estate_campaigns table before migration completion.",
+      "approvedAt": "2026-11-14",
+      "userApproval": "Approve the three migration tables"
+    },
+    {
+      "name": "estate_campaign_files_rebuild",
+      "purpose": "Temporarily preserve DSH Marketing campaign-file records and their campaign relationship during the production campaign constraint rebuild; renamed to the existing estate_campaign_files table before migration completion.",
+      "approvedAt": "2026-11-14",
+      "userApproval": "Approve the three migration tables"
+    },
+    {
+      "name": "estate_campaign_approvals_rebuild",
+      "purpose": "Temporarily preserve DSH Marketing campaign-approval records and their campaign relationship during the production campaign constraint rebuild; renamed to the existing estate_campaign_approvals table before migration completion.",
+      "approvedAt": "2026-11-14",
+      "userApproval": "Approve the three migration tables"
+    }
+  ]
 }

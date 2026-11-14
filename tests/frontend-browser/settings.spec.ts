@@ -249,6 +249,25 @@ test('office logo upload and brochure style save preserve type, organisation and
   await expect(page.getByRole('status').filter({ hasText: 'Brochure style saved.' })).toBeVisible();
 });
 
+test('a failed lazy brochure read stops loading and can be retried in place', async ({ page }) => {
+  await routeSettings(page, () => profile('owner'));
+  let reads = 0;
+  await page.route('**/api/crm/brochure-style', route => {
+    reads += 1;
+    if (reads === 1) return route.fulfill({ status: 503, headers: organisationHeader, json: { error: 'Style service unavailable.' } });
+    return scoped(route, { revision: 7, style: { name: 'Recovered style', colour: '#155ea8', priceColour: '#006385', textColour: '#363b38', logo: null } });
+  });
+  await page.goto('/account-proof#/settings');
+  expect(reads).toBe(0);
+  await page.getByText('Brochure style', { exact: true }).click();
+  const panel = page.locator('details').filter({ has: page.locator('summary').getByText('Brochure style', { exact: true }) });
+  await expect(panel.getByRole('alert')).toHaveText('Style service unavailable.');
+  await expect(panel.getByText('Loading brochure style…')).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(page.getByLabel('Brand name')).toHaveValue('Recovered style');
+  expect(reads).toBe(2);
+});
+
 test('organisation transition leaves the old panel and reopens settings in the selected workspace', async ({ page }) => {
   let serverOrganisation = 'proof-org';
   let releaseProfile: (() => void) | undefined;
@@ -318,7 +337,7 @@ test('organisation transition leaves the old panel and reopens settings in the s
 
   // Exercise the handler even if a script bypasses the inert interaction lock.
   await settingsPage.evaluate(element => { element.removeAttribute('inert'); });
-  await page.getByRole('button', { name: 'Save brochure style' }).evaluate(element => { (element as HTMLButtonElement).click(); });
+  await page.getByRole('button', { name: 'Save brochure style', includeHidden: true }).evaluate(element => { (element as HTMLButtonElement).click(); });
   await page.waitForTimeout(100);
   expect(brochureWrites).toEqual([]);
 

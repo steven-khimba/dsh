@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactElement } from 'react';
+import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactElement } from 'react';
 import './ghost-icon-button.css';
 
 export type GhostIcon =
@@ -17,6 +17,12 @@ export type GhostIcon =
 
 export interface GhostIconButtonProps
   extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label' | 'children'> {
+  readonly icon: GhostIcon;
+  readonly label: string;
+}
+
+export interface GhostIconLinkProps
+  extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'aria-label' | 'children'> {
   readonly icon: GhostIcon;
   readonly label: string;
 }
@@ -73,4 +79,16 @@ export function GhostIconButton({ icon, label, className, type = 'button', ...pr
     <Icon name={icon} />
     <span className="ghost-icon-button__tooltip" aria-hidden="true">{label}</span>
   </button>;
+}
+
+export function GhostIconLink({ icon, label, className, ...props }: GhostIconLinkProps): ReactElement {
+  return <a
+    {...props}
+    className={['ghost-icon-button', className].filter(Boolean).join(' ')}
+    aria-label={label}
+    data-icon={icon}
+  >
+    <Icon name={icon} />
+    <span className="ghost-icon-button__tooltip" aria-hidden="true">{label}</span>
+  </a>;
 }

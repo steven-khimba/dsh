@@ -1,8 +1,29 @@
 # Deployment and operation
 
+## Workspace startup
+
+The gateway serves the built native Harness interface after workspace-session
+authorisation, while the existing Workspace Durable Object starts its runtime
+in the background. The single native shell shows connection progress; account
+screens do not wait for chat/session hydration. Native APIs and conversations
+retain their readiness and authorisation barriers. The five-minute idle timeout
+is unchanged.
+
+The package build exports the pinned hosted-profile client graph and versioned
+static assets together with the account frontend. Do not deploy a hand-copied
+native shell or mix assets from another runtime/profile build. The build audit
+checks the export; its metadata stays in `dist/frontend-build`. A missing shell
+returns a 503 instead of silently reverting to the slow document path.
+
+Each shared native startup attempt logs one metadata-only
+`workspace_start_terminal` event, including `outcome`, cold/warm `mode`,
+`totalMs`, `preparationMs`, `containerMs` and `nativeReadyMs`. Concurrent callers
+share that attempt and diagnostic. Failure records add the error category only;
+they exclude credentials, identities, content and raw error messages.
+
 ## Required configuration
 
-Use a separate staging environment before enabling a customer beta. Copy `deployment.example.json` to `deployment.staging.json` and supply the Cloudflare account ID, zone, account origin, workspace domain, D1 database ID, Google login client ID and selected model provider. Office connector client IDs are optional and separate from Google sign-in. The account host and wildcard workspace host must be different in the default `subdomain` routing mode. Set `workspaceRouting: "shared"` to serve private workspaces at the account origin, with account controls at `/account`. New shared-mode installations attach only the account custom domain and select the workspace from the authenticated user and organisation. When migrating an existing subdomain installation, keep `workspaceRoutingEnabled: true` so old workspace bookmarks remain attached and redirect GET and HEAD requests to the account origin; mutations sent to an old host are rejected. The settings files are ignored by Git.
+Use a separate staging environment before enabling a customer beta. Copy `deployment.example.json` to `deployment.staging.json` and supply the Cloudflare account ID, zone, account origin, workspace domain, D1 database ID, Google login client ID and selected model provider. Office connector client IDs are optional and separate from Google sign-in. The account host and wildcard workspace host must be different in the default `subdomain` routing mode. Set `workspaceRouting: "shared"` to serve private workspaces at the account origin, with account controls at `/account`. New shared-mode installations attach only the account custom domain and select the workspace from the authenticated user and organisation. When migrating an existing subdomain installation, keep `workspaceRoutingEnabled: true` so recognised old workspace UI bookmarks remain attached and enter through the account origin. Unrelated legacy API and asset paths are rejected, as are mutations sent to an old host. The settings files are ignored by Git.
 
 To publish the account page before provider setup, set `setupOnly: true` in the deployment settings. By default this deploys the actual Worker and container with only the account custom-domain route. The gateway blocks every authentication, connection, workspace and private-data route, including requests carrying an existing session. `/health` reports `setupRequired: true`. Only a valid encryption key is required in this mode; blank provider secrets are omitted from the upload. This is a closed setup deployment, not a usable customer beta.
 
@@ -43,9 +64,13 @@ Use `production` for a fresh production database. The command targets the databa
 
 Campaign versions are unique within an organisation and CRM property. A D1 database created from the current schema therefore has `UNIQUE (organisation_id, property_id, version)` on `estate_campaigns`. An older database with `UNIQUE (property_id, version)` is incompatible: SQLite implements that table constraint with an automatic index which cannot be dropped or changed in place. Deployment preflight must report a different definition for `estate_campaigns` and stop before uploading the Worker. Do not add a second index, edit `sqlite_schema`, or claim the application-only change has upgraded an existing database; the obsolete automatic index would still reject otherwise valid cross-agency versions.
 
-An in-place table rebuild would require a temporary or replacement table and is not authorised by the table-approval policy. A possible alternative is a rehearsed blue/green D1 replacement using the existing schema names: quiesce all HTTP and scheduled writes on the schema-compatible deployed release, confirm no Estate job is queued, retrying or running, export a consistent data-only snapshot, initialise a replacement D1 database from the current schema, import the snapshot, and point an otherwise unchanged deployment configuration at the replacement database. Check the table-approval policy and obtain any required explicit approvals before provisioning; this description does not authorise new tables. Reuse the existing private R2 bucket and Durable Object namespaces so asset objects and private workspace history are not moved. This repository does not perform that cutover automatically, and changing `db/schema.sql` does not prove that any deployed D1 database was upgraded.
+The approved production operation rebuilds the three campaign tables in place. The exact helper names and scope are recorded in [TABLE-APPROVALS.md](TABLE-APPROVALS.md). Do not use Wrangler's migration registry: it would add an unapproved `d1_migrations` table.
 
-Rehearse the complete export/import against staging at production data volume before scheduling the write freeze. Before rebinding, compare every table's row count and critical ID sets, run foreign-key and integrity checks, verify campaign/file/approval/history relationships, sample every referenced R2 storage class, and let the generated deployment configuration pass its normal schema check. Keep the source D1 database and the pre-cutover configuration unchanged for recovery, but do not treat rebinding it as a lossless rollback after writes reopen: new writes exist only in the replacement database. Perform signed-in acceptance while writes remain closed, record the cutover receipts, and reopen traffic only after deciding that rollback would require another controlled data reconciliation.
+Before the rebuild, execute `db/operations/pause-estate-campaign-writes.sql` as one remote D1 batch. Its nine `BEFORE INSERT`, `UPDATE` and `DELETE` triggers block writes to campaigns, campaign files and approvals even from an HTTP request or Durable Object alarm that began before the pause. Record the IDs of currently enabled Estate agencies, set their `estate_settings.enabled` values to `0`, and confirm no Estate job is queued, retrying or running. Do not rely on disabling settings alone: an already-authorised request may have passed that check.
+
+Run `npm run db:upgrade:campaign-version-scope -- --apply --maintenance-gate-confirmed`. The operator refuses unless all nine write guards exist, every Estate agency is disabled, no active job exists, no helper remains and the old constraint is present. It obtains and prints a fresh Time Travel bookmark, submits the rebuild as one D1 batch, then checks campaign/file/approval counts, helper removal, both storage-quota triggers, all nine write guards, foreign keys, integrity and the new constraint. The batch copies the two child tables before dropping them, avoiding `ON DELETE CASCADE` data loss, and leaves the write guards installed on the renamed canonical tables.
+
+Let the normal deployment schema check pass, deploy the exact pushed release and complete signed-in campaign acceptance while writes remain paused. Then execute `db/operations/resume-estate-campaign-writes.sql` as one D1 batch and restore only the agency IDs that were enabled before the pause. Retain the Time Travel bookmark and count receipts with the release evidence. If migration or acceptance does not verify, keep the guards and agencies disabled while deciding whether to restore the bookmark; do not accept new writes first.
 
 ## Guided agency workspace pilot
 

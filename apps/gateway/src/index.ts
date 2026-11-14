@@ -25,6 +25,7 @@ import { userTheme, themeWorkspace } from './theme.js';
 import { accountProfile, agencyExperienceEnabled } from './account-profile.js';
 import { WORKSPACE_SAVE_INCOMPLETE } from './workspace.js';
 import { officePanelDocument } from './office-panel-document.js';
+import { criticalAppearanceCspSource } from './critical-appearance.js';
 import type { AppBindings, Env, WorkspaceRecord } from './types.js';
 export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
@@ -147,9 +148,13 @@ app.use('*', async (c, next) => {
     if (c.env.SETUP_ONLY === 'true') return c.json({ error: 'Workspace setup is in progress' }, 503);
     if (c.env.WORKSPACE_ROUTING !== 'shared') return workspaceRequest(c.req.raw, c.env, workspace[1]!);
     if (!['GET', 'HEAD'].includes(c.req.method)) return c.json({ error: 'Open this workspace at the Reagent address before making changes.' }, 409);
-    return c.redirect(`${c.env.APP_ORIGIN}${url.pathname}${url.search}`, 308);
+    return legacyWorkspaceAccountEntry(url, c.env)
+      ?? c.json({ error: 'This old workspace link is not a recognised Reagent screen.' }, 404);
   }
   if (url.origin !== c.env.APP_ORIGIN) return c.json({ error: 'Unknown host' }, 404);
+  // ASSETS decodes URL paths before lookup. Keep the build-only owner document
+  // inaccessible through both literal and encoded account asset aliases.
+  if (isWorkspaceShellAsset(url.pathname)) return c.notFound();
   if (c.env.WORKSPACE_ROUTING === 'shared' && c.env.SETUP_ONLY !== 'true' && isSharedWorkspacePath(url.pathname)) {
     return workspaceRequest(c.req.raw, c.env);
   }
@@ -158,13 +163,17 @@ app.use('*', async (c, next) => {
   const publicIllustration = url.pathname === estateWelcomeImage && [200, 304].includes(c.res.status);
   // Only content-addressed build output is immutable. Check the response type
   // too: a missing asset can fall through to the static host's HTML document.
-  const immutableAsset = /^\/office-assets\/[\w-]+-[A-Z0-9]{8}\.(?:js|css)$/u.test(url.pathname)
+  const contentType = c.res.headers.get('content-type') ?? '';
+  const accountBuildAsset = /^\/office-assets\/[\w-]+-[A-Z0-9]{8}\.(?:js|css)$/u.test(url.pathname)
     && [200, 304].includes(c.res.status)
-    && /^(?:text\/(?:javascript|css)|application\/javascript)(?:;|$)/u.test(c.res.headers.get('content-type') ?? '');
-  c.header('Cache-Control', immutableAsset ? 'public, max-age=31536000, immutable' : publicIllustration ? 'public, max-age=86400' : 'no-store');
+    && /^(?:text\/(?:javascript|css)|application\/javascript)(?:;|$)/u.test(contentType);
+  const nativeBuildAsset = /^\/office-assets\/native\/[a-f0-9]{16,64}\//u.test(url.pathname)
+    && [200, 304].includes(c.res.status)
+    && !/^text\/html(?:;|$)/u.test(contentType);
+  c.header('Cache-Control', accountBuildAsset || nativeBuildAsset ? 'public, max-age=31536000, immutable' : publicIllustration ? 'public, max-age=86400' : 'no-store');
   const ancestor = c.get('officePanelAncestor') ?? "'none'";
   const frameSources = c.get('officePanelAncestor') ? "'self' blob:" : "'self'";
-  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-src ${frameSources}; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
+  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self' ${criticalAppearanceCspSource}; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-src ${frameSources}; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
 });
 app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.2', setupRequired: c.env.SETUP_ONLY === 'true' }));
@@ -322,7 +331,10 @@ app.post('/api/workspace/launch', async c => {
   const launchIntent = verified ? {
     intent: 'property' as const, ...verified, ...(input.prompt ? { prompt: input.prompt } : {}),
   } : input;
-  await stub.launch();
+  // Account screens are gateway-owned and can open while the native Host boots.
+  // Task launches still wait: their native mutation must not race readiness.
+  if (input.intent === 'account') await stub.warm();
+  else await stub.launch();
   const ticket = randomToken();
   await c.env.DB.prepare('INSERT INTO workspace_tickets(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)')
     .bind(await hash(ticket), w.id, p.sessionHash, now() + 60, Object.keys(launchIntent).length ? JSON.stringify(launchIntent) : null).run();
@@ -388,7 +400,8 @@ app.post('/api/invitations', async c => {
   const token = randomToken(); const id = crypto.randomUUID();
   await c.env.DB.prepare('INSERT INTO invitations(id,organisation_id,email,role,token_hash,created_by,expires_at) VALUES(?,?,?,?,?,?,?)').bind(id, p.organisationId, email, input.role, await hash(token), p.userId, now() + 7 * 86400).run();
   await audit(c.env, 'invitation.created', 'success', p, id);
-  return c.json({ url: `${c.env.APP_ORIGIN}/?invite=${token}`, expiresInDays: 7 });
+  const invitationPath = c.env.WORKSPACE_ROUTING === 'shared' ? '/account' : '/';
+  return c.json({ url: `${c.env.APP_ORIGIN}${invitationPath}?invite=${token}`, expiresInDays: 7 });
 });
 app.delete('/api/members/:id', async c => {
   const p = c.get('principal'); await membership(c.env, p, ['owner', 'admin']);
@@ -426,6 +439,14 @@ app.get('/account/*', c => {
 });
 app.get('*', c => c.env.ASSETS.fetch(c.req.raw));
 
+function isWorkspaceShellAsset(pathname: string): boolean {
+  try {
+    const decoded = new URL(decodeURIComponent(pathname), 'https://internal.invalid').pathname
+      .replace(/\/+/gu, '/').replace(/^\/account(?=\/)/u, '');
+    return /^\/workspace-shell(?:\.html)?\/?$/u.test(decoded);
+  } catch { return true; }
+}
+
 function workspaceOrigin(env: Env, id: string): string {
   if (env.WORKSPACE_ROUTING === 'shared') return env.APP_ORIGIN;
   return env.ENVIRONMENT === 'local' ? `http://w-${id}.localhost:8787` : `https://w-${id}.${env.WORKSPACE_DOMAIN}`;
@@ -444,7 +465,7 @@ const sharedAccountPaths = [
 ];
 
 const sharedAccountWorkspacePaths = new Set([
-  '/api/workspace', '/api/workspace/launch', '/api/workspace/stop',
+  '/api/workspace', '/api/workspace/launch', '/api/workspace/stop', '/api/workspace/upload',
 ]);
 
 function isSharedWorkspacePath(pathname: string): boolean {
@@ -462,16 +483,31 @@ function workspaceCookie(env: Env, token: string): string {
   return `${name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800${env.ENVIRONMENT === 'local' ? '' : '; Secure'}`;
 }
 
-function sharedAccountEntry(url: URL, env: Env): Response {
+function accountScreen(screen: string | null | undefined): string | undefined {
+  if (!screen) return undefined;
+  const section = accountLaunchSection.safeParse(screen.split('/')[0]).data;
+  if (!section) return undefined;
+  if (accountLaunchDestination(section, `#${screen}`)) return screen;
+  return accountLaunchDestination(section, `#${section}`) ? section : undefined;
+}
+
+function sharedAccountEntry(url: URL, env: Env, preferredScreen?: string): Response {
   const target = new URL(`/account${url.search}`, env.APP_ORIGIN);
-  const screen = url.searchParams.get('screen');
-  const section = accountLaunchSection.safeParse(screen?.split('/')[0]).data;
-  if (screen && section && accountLaunchDestination(section, `#${screen}`)) target.hash = screen;
+  const screen = accountScreen(preferredScreen) ?? accountScreen(url.searchParams.get('screen'));
+  if (screen) target.hash = screen;
   return new Response(null, { status: 303, headers: {
     location: target.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
   } });
 }
 
+function legacyWorkspaceAccountEntry(url: URL, env: Env): Response | undefined {
+  if (url.pathname === '/' || url.pathname === '/index.html') return sharedAccountEntry(url, env);
+  let path: string;
+  try { path = decodeURIComponent(url.pathname).replace(/^\/+|\/+$/gu, ''); }
+  catch { return undefined; }
+  const screen = accountScreen(path);
+  return screen ? sharedAccountEntry(url, env, screen) : undefined;
+}
 async function openSharedWorkspace(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const accountToken = requestCookie(request, sessionCookie(env));
@@ -487,7 +523,7 @@ async function openSharedWorkspace(request: Request, env: Env): Promise<Response
   const workspace = await privateWorkspace(env, principal);
   const stub = env.WORKSPACES.getByName(workspace.id);
   await stub.initialise(workspace.id);
-  await stub.launch();
+  await stub.warm();
   const token = randomToken();
   const crmAccess = await getCrmAccess(env, { userId: principal.userId, organisationId: principal.organisationId });
   const agencyExperience = organisation.enabled === 1 && agencyExperienceEnabled(env, principal.organisationId);
@@ -544,11 +580,15 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   }
   if (url.pathname.startsWith('/__bridge') || url.pathname.startsWith('/__office')) return new Response('Open your workspace from DSH Office.', { status: 401 });
   if (!cookie) {
-    if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) return openSharedWorkspace(request, env);
+    if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) {
+      return url.searchParams.has('screen') ? sharedAccountEntry(url, env) : openSharedWorkspace(request, env);
+    }
     return new Response('Open your workspace from DSH Office.', { status: 401 });
   }
   if (!workspaceId && !sharedAccountToken) {
-    if (request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) return openSharedWorkspace(request, env);
+    if (request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) {
+      return url.searchParams.has('screen') ? sharedAccountEntry(url, env) : openSharedWorkspace(request, env);
+    }
     return new Response('Sign in to open this workspace.', { status: 401 });
   }
   const query = `SELECT w.*,s.token_hash AS session_hash,ws.token_hash AS workspace_grant_hash FROM workspace_sessions ws JOIN sessions s ON s.token_hash=ws.session_hash
@@ -561,7 +601,9 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     ? await statement.bind(await hash(cookie), workspaceId, now(), now()).first<WorkspaceRecord & { session_hash: string; workspace_grant_hash: string }>()
     : await statement.bind(await hash(cookie), await hash(sharedAccountToken!), now(), now()).first<WorkspaceRecord & { session_hash: string; workspace_grant_hash: string }>();
   if (!allowed) {
-    if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) return openSharedWorkspace(request, env);
+    if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) {
+      return url.searchParams.has('screen') ? sharedAccountEntry(url, env) : openSharedWorkspace(request, env);
+    }
     return new Response('Your workspace session expired. Sign in again.', { status: 401 });
   }
   workspaceId = allowed.id;
@@ -758,8 +800,32 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     }
     return new Response(null, { status: 405, headers: { ...headers, allow: 'POST, DELETE' } });
   }
-  if (['/office-theme.css', '/appearance.js', '/paper-tokens.css'].includes(url.pathname) && ['GET', 'HEAD'].includes(request.method)) {
+  if ((['/office-theme.css', '/appearance.js', '/paper-tokens.css'].includes(url.pathname)
+    || /^\/office-assets\/native\/[a-f0-9]{16,64}\//u.test(url.pathname)) && ['GET', 'HEAD'].includes(request.method)) {
     return env.ASSETS.fetch(new Request(`${env.APP_ORIGIN}${url.pathname}`, { method: request.method }));
+  }
+  if (['GET', 'HEAD'].includes(request.method) && ['/', '/index.html'].includes(url.pathname)) {
+    // This is the same pinned Harness client served by the Container, exported
+    // at build time. Only its static document moves to the edge; native RPC,
+    // chat, transport recovery and all mutable state retain their owners.
+    const [shell, theme] = await Promise.all([
+      env.ASSETS.fetch(new Request(`${env.APP_ORIGIN}/workspace-shell`)),
+      userTheme(env, allowed.user_id),
+    ]);
+    if (!shell.ok || !shell.headers.get('content-type')?.includes('text/html')) {
+      throw new HTTPException(503, { message: 'The workspace interface is unavailable. Please reload to retry.' });
+    }
+    const shellHeaders = new Headers(shell.headers);
+    shellHeaders.delete('set-cookie');
+    shellHeaders.delete('content-length');
+    shellHeaders.set('cache-control', 'private, no-store');
+    shellHeaders.set('referrer-policy', 'no-referrer');
+    shellHeaders.set('x-content-type-options', 'nosniff');
+    shellHeaders.set('content-security-policy', "frame-ancestors 'self'");
+    const response = themeWorkspace(new Response(shell.body, { headers: shellHeaders }), theme.appearance,
+      local ? '/workspace/office-theme.css' : '/office-theme.css',
+      env.WORKSPACE_ROUTING === 'shared' ? '/office-storage-guard.js' : undefined);
+    return request.method === 'HEAD' ? new Response(null, { headers: response.headers }) : response;
   }
   const headers = new Headers(request.headers); headers.delete('cookie'); headers.delete('authorization');
   for (const name of [...headers.keys()]) if (name.startsWith('x-office-') || name.startsWith('cf-access-')) headers.delete(name);
@@ -771,12 +837,6 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   const outgoing = new Headers(upstream.headers); outgoing.delete('set-cookie'); outgoing.set('cache-control', 'private, no-store'); outgoing.set('referrer-policy', 'no-referrer'); outgoing.set('x-content-type-options', 'nosniff');
   if(!outgoing.has('content-security-policy'))outgoing.set('content-security-policy',"frame-ancestors 'self'");
   const response = new Response(upstream.body, { status: upstream.status, headers: outgoing });
-  if (request.method === 'GET' && ['/', '/index.html'].includes(url.pathname) && upstream.status === 200 && outgoing.get('content-type')?.includes('text/html')) {
-    const theme = await userTheme(env, allowed.user_id);
-    const guard = env.WORKSPACE_ROUTING === 'shared' ? '/office-storage-guard.js' : undefined;
-    return themeWorkspace(response, theme.appearance,
-      local ? '/workspace/office-theme.css' : '/office-theme.css', guard);
-  }
   return response;
 }
 async function runMaintenancePhase(name: string, operation: () => Promise<unknown>, failures: unknown[]): Promise<void> {

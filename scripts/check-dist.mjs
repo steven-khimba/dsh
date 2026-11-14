@@ -1,4 +1,5 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDirectExecution } from './guard-filesystem.mjs';
@@ -56,7 +57,7 @@ export async function auditDist(root) {
   return errors;
 }
 
-/** The account Worker publishes only this owned build, never source or workspace factories. */
+/** Publish the owned account build and audited native shell; keep intermediate factories and metadata private. */
 export async function auditFrontend(root) {
   const errors = [];
   try {
@@ -83,6 +84,42 @@ export async function auditFrontend(root) {
     if (workspaceInputs.some(path => /(?:^|\/)react(?:-dom|-router(?:-dom)?)?\//u.test(path))) errors.push('Workspace bundle duplicates React or the account router.');
     for (const bundle of [metadata.account, metadata.workspace]) {
       if (Object.keys(bundle.inputs).some(path => path.startsWith('apps/gateway/public/'))) errors.push('A frontend bundle imports retired presentation.');
+    }
+    const shellManifest = JSON.parse(await readFile(join(root, 'dist/frontend-build/workspace-shell.json'), 'utf8'));
+    const shell = await readFile(join(publicRoot, 'workspace-shell.html'), 'utf8');
+    if (shellManifest.shell !== '/workspace-shell') errors.push('Native workspace shell manifest has an invalid shell route.');
+    if (typeof shellManifest.assetPrefix !== 'string' || !/^\/office-assets\/native\/[a-f0-9]{20}$/u.test(shellManifest.assetPrefix)) {
+      errors.push('Native workspace shell manifest has an invalid immutable prefix.');
+    }
+    if (createHash('sha256').update(shell).digest('hex') !== shellManifest.shellSha256) errors.push('Native workspace shell digest does not match its manifest.');
+    if (!shell.includes('<base href="/">') || !shell.includes('data-dsh-static-transport') || !shell.includes('"generationReadyTimeoutMs":150000')
+      || /(?:src|href)="plugins\//u.test(shell)) {
+      errors.push('Native workspace shell has an invalid root, plugin route, or cold-start recovery contract.');
+    }
+    if (!shellManifest.entries?.includes('@dsh-office/hosted-office')
+      || !shellManifest.entries?.includes('@deepseek-ai/dsh-client-ui-directory-picker-browse')
+      || shellManifest.entries?.includes('@deepseek-ai/dsh-client-ui-directory-picker-native')) {
+      errors.push('Native workspace shell does not contain the hosted browser composition.');
+    }
+    for (const resource of shellManifest.resources ?? []) {
+      if (typeof resource.asset !== 'string' || !resource.asset.startsWith(`${shellManifest.assetPrefix}/`)) {
+        errors.push('Native workspace shell resource escaped its immutable prefix.'); continue;
+      }
+      try {
+        const bytes = await readFile(join(publicRoot, resource.asset));
+        if (createHash('sha256').update(bytes).digest('hex') !== resource.sha256 || bytes.length !== resource.bytes) {
+          errors.push(`Native workspace shell resource digest mismatch: ${resource.asset}.`);
+        }
+      } catch { errors.push(`Missing native workspace shell resource ${resource.asset}.`); }
+    }
+    for (const fileName of ['client.terminal.js', 'client.pdf.js', 'client.excel.js', 'client.frontmatter-fields.js']) {
+      if (!shellManifest.resources?.some(resource => resource.kind === 'chunk' && resource.source.includes(`/${fileName}?rev=`))) {
+        errors.push(`Native workspace shell is missing lazy chunk ${fileName}.`);
+      }
+    }
+    for (const match of shell.matchAll(/<(?:script\b[^>]*\bsrc|link\b[^>]*\bhref)="(\/office-assets\/native\/[^"?#]+)"/gu)) {
+      try { await stat(join(publicRoot, match[1])); }
+      catch { errors.push(`Missing native workspace shell document resource ${match[1]}.`); }
     }
     const published = await readdir(publicRoot);
     for (const file of ['workspace.js', 'workspace.cjs', 'workspace.css', 'metafile.json', 'asset-manifest.json']) {

@@ -120,4 +120,11 @@ run a cutover sequence. Existing D1 databases must match that schema before
 deployment. Private workspace Durable Object storage retains supported historical
 data through additive, idempotent upgrades; it must not require conversation deletion.
 
+The approved one-shot production campaign constraint operation uses
+`estate_campaigns_rebuild`, `estate_campaign_files_rebuild` and
+`estate_campaign_approvals_rebuild` only while copying the corresponding existing
+DSH Marketing child records. The helpers preserve the same owner, CRM property
+reference and parent-child relationships. They are renamed to the canonical table
+names in the same D1 batch, so they introduce no durable entity or second owner.
+
 Private trace archives belong to the individual organisation-scoped runtime. R2 archives are derived historical snapshots, retained until session/workspace deletion. Archive cursors and request outbox use existing Durable Object key-value storage; no tables are introduced.

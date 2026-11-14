@@ -15,8 +15,17 @@ function fixture() {
   const mountedListeners = new Set<() => void>();
   let mounted: string | undefined;
   const binding = {};
+  let layoutNavigation = new AbortController();
+  const selectPanel = vi.fn((_id: string | null) => { layoutNavigation.abort(); });
   const ctx = {
-    layout: { selectPanel: vi.fn() },
+    layout: {
+      selectPanel,
+      beginNavigation: vi.fn(() => {
+        layoutNavigation.abort();
+        layoutNavigation = new AbortController();
+        return layoutNavigation.signal;
+      }),
+    },
     sessions: {
       list: {
         getSnapshot: () => sessions,
@@ -237,9 +246,12 @@ describe('restoring a workspace launch in the browser', () => {
     expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
   });
 
-  it('applies an exact account destination once after native layout hydration without creating a conversation', async () => {
-    const { ctx, fetch, ready, receipts } = fixture();
-    const open = vi.fn(async () => {});
+  it('opens an exact account destination while native stores are loading without creating a conversation', async () => {
+    const { ctx, fetch, listeners, receipts } = fixture();
+    const open = vi.fn(async (_section: unknown, _destination: unknown, signal: AbortSignal) => {
+      signal.throwIfAborted();
+      ctx.layout.selectPanel('people');
+    });
     ctx.accountNavigation = { open };
     const launch = {
       intent: { intent: 'account', section: 'people', destination: '#people/org-a/person-1' },
@@ -250,17 +262,80 @@ describe('restoring a workspace launch in the browser', () => {
       : Response.json(launch));
 
     const restore = beginLaunchIntentRestore(ctx, receipts, undefined);
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    expect(open).not.toHaveBeenCalled();
-    ready();
     await restore.completion;
 
     expect(open).toHaveBeenCalledExactlyOnceWith('people', '#people/org-a/person-1', expect.any(AbortSignal));
+    expect(ctx.layout.selectPanel).toHaveBeenCalledExactlyOnceWith('people');
+    expect(listeners.size).toBe(0);
     expect(ctx.sessions.refresh).not.toHaveBeenCalled();
     expect(ctx.sessions.create).not.toHaveBeenCalled();
     expect(ctx.uiWorkspace.openSession).not.toHaveBeenCalled();
     expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
     expect(ctx.conversation.input.requestDraftInitialization).not.toHaveBeenCalled();
+  });
+
+  it('fences persisted-session hydration and lets later user navigation supersede the account launch', async () => {
+    const { ctx, fetch, ready, receipts } = fixture();
+    let selected = 'conversation';
+    ctx.layout.selectPanel.mockImplementation((panel: string | null) => { selected = panel ?? 'conversation'; });
+    const persistedNavigation = ctx.layout.beginNavigation();
+    const hydrateSelection = Promise.resolve().then(async () => {
+      await new Promise<void>(resolve => { ctx.sessions.list.subscribe(resolve); });
+      if (!persistedNavigation.aborted) selected = 'persisted-conversation';
+    });
+    ctx.accountNavigation = {
+      open: vi.fn(async (_section, _destination, signal) => {
+        signal.throwIfAborted();
+        ctx.layout.selectPanel('today');
+      }),
+    };
+    const launch = {
+      intent: { intent: 'account', section: 'today', destination: '#today' },
+      receipt: 'account-hydration-fence',
+    };
+    fetch.mockImplementation(async (_path: string, options: RequestInit) => options.method === 'DELETE'
+      ? new Response(null, { status: 204 })
+      : Response.json(launch));
+
+    await beginLaunchIntentRestore(ctx, receipts, undefined).completion;
+    expect(selected).toBe('today');
+    expect(persistedNavigation.aborted).toBe(true);
+    ctx.layout.selectPanel('settings');
+    ready();
+    await hydrateSelection;
+
+    expect(selected).toBe('settings');
+    expect(ctx.sessions.refresh).not.toHaveBeenCalled();
+    expect(ctx.sessions.create).not.toHaveBeenCalled();
+    expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('does not let delayed account-panel registration override newer user navigation', async () => {
+    const { ctx, fetch, receipts } = fixture();
+    let releasePanel!: () => void;
+    const panelRegistered = new Promise<void>(resolve => { releasePanel = resolve; });
+    const open = vi.fn(async (_section: unknown, _destination: unknown, signal: AbortSignal) => {
+      await panelRegistered;
+      signal.throwIfAborted();
+      ctx.layout.selectPanel('today');
+    });
+    ctx.accountNavigation = { open };
+    const launch = {
+      intent: { intent: 'account', section: 'today', destination: '#today' },
+      receipt: 'delayed-account-panel',
+    };
+    fetch.mockImplementation(async (_path: string, options: RequestInit) => options.method === 'DELETE'
+      ? new Response(null, { status: 204 })
+      : Response.json(launch));
+
+    const restore = beginLaunchIntentRestore(ctx, receipts, undefined);
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    ctx.layout.selectPanel('settings');
+    releasePanel();
+
+    await expect(restore.completion).resolves.toBe(true);
+    expect(ctx.layout.selectPanel).toHaveBeenCalledExactlyOnceWith('settings');
+    expect(fetch.mock.calls.some(([, options]) => options.method === 'DELETE')).toBe(true);
   });
 
   it('reapplies a static account destination after a lost acknowledgement and page reload', async () => {

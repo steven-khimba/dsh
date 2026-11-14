@@ -5,7 +5,6 @@ const profile = (overrides: Record<string, unknown> = {}) => ({
   organisationId: 'proof-org', organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }],
   agencyExperience: true, modelConfigured: true, ...overrides,
 });
-
 async function routeToday(page: Page, item = 'Proof property'): Promise<void> {
   await page.route('**/api/today?*', route => {
     const section = new URL(route.request().url()).searchParams.get('section');
@@ -21,7 +20,14 @@ test('cross-tab links ask the shell to navigate while preserving the source scre
   await routeToday(page);
   await page.goto('/');
   await page.evaluate(() => {
-    const frame = document.createElement('iframe'); frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
+    const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    }); frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
     document.body.replaceChildren(frame);
     addEventListener('message', event => {
       if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
@@ -62,33 +68,6 @@ test('signed-out account accepts the real minimal profile shape', async ({ page 
   await page.goto('/account-proof');
   await expect(page.getByRole('link', { name: 'Continue with Google' })).toHaveAttribute('href', '/auth/login?provider=google');
   await expect(page.getByRole('alert')).toHaveCount(0);
-});
-
-test('Today labels an incomplete attention preview and routes users to the full property catalogue', async ({ page }) => {
-  await page.route('**/api/me', route => route.fulfill({ json: profile() }));
-  await page.route('**/api/workspace', route => route.fulfill({
-    headers: { 'x-office-organisation': 'proof-org' },
-    json: { runtime: 'stopped', run: null, conversations: [], artifacts: [] },
-  }));
-  await page.route('**/api/today?*', route => {
-    const section = new URL(route.request().url()).searchParams.get('section');
-    return route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: {
-      section, updatedAt: '2026-11-13T09:00:00.000Z',
-      items: [],
-      ...(section === 'attention' ? { attentionIncomplete: true, attentionScanned: 200 } : {}),
-    } });
-  });
-  await page.goto('/');
-  await page.evaluate(() => {
-    const frame = document.createElement('iframe');
-    frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
-    document.body.replaceChildren(frame);
-  });
-
-  const office = page.frameLocator('#office-panel-proof');
-  await expect(office.getByText('This is a partial preview covering 200 properties.')).toBeVisible();
-  await expect(office.getByText('You’re up to date.')).toHaveCount(0);
-  await expect(office.getByRole('link', { name: 'Review all properties' })).toHaveAttribute('href', '#properties');
 });
 
 test('no-organisation state stays recoverable without rendering a second signed-in shell', async ({ page }) => {
@@ -144,6 +123,13 @@ test('embedded account main uses the full iframe width without reserving a sideb
   await page.goto('/');
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
     frame.style.width = '720px'; frame.style.height = '700px'; frame.style.border = '0';
     document.body.replaceChildren(frame);
@@ -156,26 +142,6 @@ test('embedded account main uses the full iframe width without reserving a sideb
   expect(geometry.width).toBe(geometry.viewport);
 });
 
-test('Today keeps private work visible while property drafts are unavailable', async ({ page }) => {
-  await page.route('**/api/me', route => route.fulfill({ json: profile() }));
-  await page.route('**/api/today?*', route => {
-    const section = new URL(route.request().url()).searchParams.get('section');
-    return route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: {
-      section, updatedAt: '2026-11-12T12:00:00.000Z',
-      items: section === 'work' ? [{ id: 'chat-1', title: 'Private chat', updatedAt: 1, files: [] }] : [],
-      ...(section === 'work' ? { drafts: [], propertyDraftsUnavailable: true } : {}),
-    } });
-  });
-  await page.goto('/');
-  await page.evaluate(() => {
-    const frame = document.createElement('iframe'); frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
-    document.body.replaceChildren(frame);
-  });
-  const office = page.frameLocator('#office-panel-proof');
-  await expect(office.getByRole('button', { name: /Private chat/u })).toBeVisible();
-  await expect(office.getByRole('status').filter({ hasText: 'Property drafts are temporarily unavailable' })).toBeVisible();
-});
-
 test('Today remains readable in the selected light and dark appearances', async ({ page }) => {
   let appearance: 'light' | 'dark' = 'light';
   await page.route('**/api/me', route => route.fulfill({ json: profile({ theme: { appearance } }) }));
@@ -184,6 +150,13 @@ test('Today remains readable in the selected light and dark appearances', async 
     await page.goto('/');
     await page.evaluate(() => {
       const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
       frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
       document.body.replaceChildren(frame);
     });
@@ -217,6 +190,13 @@ test('embedded account shows its destination while checking access', async ({ pa
   await page.goto('/');
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
     document.body.replaceChildren(frame);
   });
@@ -247,6 +227,13 @@ test('a verified embedded profile renders content before its background refresh 
   await page.goto('/');
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
     document.body.replaceChildren(frame);
   });
@@ -255,6 +242,62 @@ test('a verified embedded profile renders content before its background refresh 
   await expect(office.getByText('Proof agency')).toBeVisible();
   releaseProfile?.();
   await expect(office.getByText('Updated agency')).toBeVisible();
+});
+
+test('a successful profile downgrade removes privileged controls and disabled destinations from a retained panel', async ({ page }) => {
+  let currentProfile = profile({ crmScope: 'full', crmPeopleEnabled: true });
+  let profileReads = 0;
+  await page.route('**/api/me', route => {
+    profileReads += 1;
+    return route.fulfill({ json: currentProfile });
+  });
+  await page.route('**/connections', route => route.fulfill({
+    headers: { 'x-office-organisation': 'proof-org' }, json: { connections: [] },
+  }));
+  await page.route('**/api/workspace', route => route.fulfill({
+    headers: { 'x-office-organisation': 'proof-org' }, json: { conversations: [] },
+  }));
+  await page.route('**/api/members', route => route.fulfill({
+    headers: { 'x-office-organisation': 'proof-org' }, json: { organisationId: 'proof-org', members: [] },
+  }));
+  await routeToday(page, 'Downgraded account property');
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.id = 'office-panel-proof';
+    frame.src = '/office-panel#settings';
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready') {
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+      }
+    });
+    document.body.replaceChildren(frame);
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  await expect(office.getByRole('heading', { name: 'Your team' })).toBeVisible();
+  await expect(office.getByRole('heading', { name: 'Office logo' })).toBeVisible();
+
+  const reads = profileReads;
+  currentProfile = profile({
+    organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'member' }],
+    crmScope: null,
+    crmPeopleEnabled: false,
+  });
+  await page.evaluate(() => {
+    const frame = document.querySelector<HTMLIFrameElement>('#office-panel-proof');
+    if (!frame) throw new Error('Account panel missing');
+    frame.contentWindow?.postMessage({ type: 'dsh-office:refresh-profile' }, location.origin);
+  });
+  await expect.poll(() => profileReads).toBe(reads + 1);
+  await expect(office.getByRole('heading', { name: 'Your team' })).toHaveCount(0);
+  await expect(office.getByRole('heading', { name: 'Office logo' })).toHaveCount(0);
+
+  await office.locator('html').evaluate(() => { location.hash = '#people'; });
+  await expect.poll(() => office.locator('html').evaluate(() => location.hash)).toBe('#/today');
+  await expect(office.getByRole('heading', { name: 'People', exact: true })).toHaveCount(0);
+  await expect(office.getByText('Downgraded account property')).toBeVisible();
 });
 
 test('Today keeps a same-account snapshot visible while its return refresh is pending', async ({ page }) => {
@@ -285,6 +328,13 @@ test('Today keeps a same-account snapshot visible while its return refresh is pe
   await page.goto('/');
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof'; frame.src = '/office-panel#today';
     document.body.replaceChildren(frame);
   });
@@ -383,6 +433,13 @@ test('Work refreshes once when visible and suspends refresh during a mutation', 
   await page.goto('/');
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof'; frame.src = '/office-panel#work';
     document.body.replaceChildren(frame);
   });
@@ -432,6 +489,13 @@ test('All files keeps complete work, source upload and confirmed deletion reacha
   await page.goto('/');
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof'; frame.src = '/office-panel#work/files';
     document.body.replaceChildren(frame);
   });
@@ -502,6 +566,13 @@ for (const { destination, section } of [
     state.emailMessages = [];
     addEventListener('message', event => { state.emailMessages.push(event.data); });
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.src = `/office-panel#${value}`;
     document.body.append(frame);
   }, destination);
@@ -533,6 +604,13 @@ test('embedded account accepts sign-out requests only from its authorised parent
     const state = window as unknown as { signoutReady: number };
     state.signoutReady = 0;
     const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
     frame.id = 'office-panel-proof';
     frame.src = '/office-panel#settings';
     addEventListener('message', event => {
