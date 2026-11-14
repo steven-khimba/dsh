@@ -316,6 +316,34 @@ async function fulfilOperation(route: Route, result: unknown): Promise<void> {
   });
 }
 
+test("mobile directory shows a full placeholder page while the first request loads", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let pending: Route | undefined;
+  let notifyRequest: (() => void) | undefined;
+  const requested = new Promise<void>(resolve => { notifyRequest = resolve; });
+  await page.route("**/api/me", route => route.fulfill({ json: { ...profile, estateAgents: { enabled: true } } }));
+  await page.route("**/api/crm/operations/*", async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
+    if (operation !== "property.catalogue.list") return fulfilOperation(route, {});
+    pending = route;
+    notifyRequest?.();
+  });
+  await page.goto("/account-proof#properties");
+  await requested;
+  const placeholders = page.locator(".property-card--placeholder");
+  await expect(placeholders).toHaveCount(24);
+  await expect(placeholders.first()).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Loading properties…" })).toHaveCount(1);
+  const add = await page.getByRole("link", { name: "Add property" }).boundingBox();
+  const archive = await page.getByRole("button", { name: "Show archived properties" }).boundingBox();
+  expect(add).not.toBeNull();
+  expect(archive).not.toBeNull();
+  expect(add!.x).toBeLessThan(archive!.x);
+  await pending?.fulfill({ headers: { "x-office-organisation": "proof-org" }, json: { result: { properties: [], next: null } } });
+  await expect(placeholders).toHaveCount(0);
+  await expect(page.getByText("No properties are available yet.")).toBeVisible();
+});
+
 test("property directory keeps its structure and only preserves results for the same scope", async ({ page }) => {
   let stage: "initial" | "refresh" = "initial";
   let releaseRefresh: (() => void) | undefined;
@@ -372,13 +400,15 @@ test("property directory keeps its structure and only preserves results for the 
   await page.getByRole("button", { name: "Search" }).click();
   await searchStarted;
   await expect(page.getByRole("heading", { name: "Properties", exact: true })).toBeVisible();
-  await expect(page.getByText("Loading properties…")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Loading properties…" })).toHaveCount(1);
+  await expect(page.locator(".property-card--placeholder")).toHaveCount(24);
   await expect(page.getByRole("link", { name: /Property A/ })).toHaveCount(0);
   await pendingSearch?.fulfill({
     headers: { "x-office-organisation": "proof-org" },
     json: { result: { properties: [property("property-b", "Property B")], next: null } },
   });
   await expect(page.getByRole("link", { name: /Property B/ })).toBeVisible();
+  await expect(page.locator(".property-card--placeholder")).toHaveCount(0);
 
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Property access was removed." }).first()).toBeVisible();

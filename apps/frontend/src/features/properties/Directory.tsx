@@ -11,6 +11,26 @@ import { GhostIconButton, GhostIconLink } from "../../shared/GhostIconButton.js"
 import { humanise, propertyHash, safeHttpsUrl } from "./model.js";
 import { errorMessage, Status } from "./internal.js";
 
+const PAGE_SIZE = 24;
+
+function PropertyPlaceholders() {
+  return <>
+    <p className="visually-hidden" role="status">Loading properties…</p>
+    <div className="property-grid" aria-hidden="true">
+      {Array.from({ length: PAGE_SIZE }, (_, index) => <div className="property-card property-card--placeholder" key={index}>
+        <div className="property-card__image" />
+        <div className="property-card__body">
+          <span className="property-placeholder-line property-placeholder-line--type" />
+          <span className="property-placeholder-line property-placeholder-line--title" />
+          <span className="property-placeholder-line property-placeholder-line--address" />
+          <span className="property-placeholder-line property-placeholder-line--facts" />
+          <span className="property-card__footer"><span className="property-placeholder-line property-placeholder-line--price" /><span className="property-placeholder-line property-placeholder-line--action" /></span>
+        </div>
+      </div>)}
+    </div>
+  </>;
+}
+
 function speculativeReadsAllowed(): boolean {
   const connection = (
     navigator as Navigator & {
@@ -149,7 +169,7 @@ export function Directory({
     const controller = new AbortController();
     client
       .list({
-        limit: 24,
+        limit: PAGE_SIZE,
         ...(appliedQuery ? { query: appliedQuery } : {}),
         ...(archivedOnly ? { archivedOnly: true } : {}),
         ...(after ? { after } : {}),
@@ -219,6 +239,7 @@ export function Directory({
           />
           <GhostIconButton type="submit" icon="search" label="Search" disabled={visible.loading} />
         </div>
+        {canCreate ? <GhostIconLink icon="add" label="Add property" href="#properties/new" onClick={(event) => { event.preventDefault(); onNavigate("#properties/new"); }} /> : null}
         <GhostIconButton
           icon="archive"
           label={archivedOnly ? "Show current properties" : "Show archived properties"}
@@ -230,12 +251,11 @@ export function Directory({
             setCursors([]);
           }}
         />
-        {canCreate ? <GhostIconLink icon="add" label="Add property" href="#properties/new" onClick={(event) => { event.preventDefault(); onNavigate("#properties/new"); }} /> : null}
       </form>
       {visible.failure ? <Status message={visible.failure} error /> : null}
       {visible.loading && page ? <Status message="Updating properties…" /> : null}
       {!page && visible.loading ? (
-        <Status message="Loading properties…" />
+        <PropertyPlaceholders />
       ) : !page ? null : page.properties.length === 0 ? (
         <Status
           message={

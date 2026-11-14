@@ -186,6 +186,18 @@ label {
   font-size: 0.82rem;
   font-weight: 650;
 }
+.property-card--placeholder .property-card__image,
+.property-placeholder-line { background: color-mix(in srgb, var(--ink) 9%, var(--surface)); }
+.property-card--placeholder .property-card__body { gap: 10px; }
+.property-card--placeholder .property-card__footer { align-items: center; }
+.property-card__body > .property-placeholder-line,
+.property-placeholder-line { display: block; height: 12px; border-radius: 4px; }
+.property-placeholder-line--type { width: 36%; }
+.property-card__body > .property-placeholder-line--title { width: 85%; height: 28px; }
+.property-placeholder-line--address { width: 75%; }
+.property-placeholder-line--facts { width: 30%; }
+.property-placeholder-line--price { width: 24%; }
+.property-placeholder-line--action { width: 32%; }
 .property-pagination {
   justify-content: flex-end;
   margin-top: 20px;
