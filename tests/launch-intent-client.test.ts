@@ -197,7 +197,10 @@ describe('restoring a workspace launch in the browser', () => {
     await completion;
     expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledWith(binding, { prompt: 'Pending draft', whenDraftExists: 'replace' });
     expect(fetch).toHaveBeenLastCalledWith('/office-launch-intent', expect.objectContaining({
-      method: 'DELETE', headers: { 'x-office-launch-receipt': 'launch-receipt' },
+      method: 'DELETE', headers: expect.objectContaining({
+        'x-office-launch-receipt': 'launch-receipt',
+        'x-office-launch-claim': expect.stringMatching(/^[0-9a-f-]{36}$/u),
+      }),
     }));
     expect(listeners.size).toBe(0);
   });
@@ -315,6 +318,120 @@ describe('restoring a workspace launch in the browser', () => {
     await expect(beginLaunchIntentRestore(ctx, receipts, undefined).completion).resolves.toBe(false);
     expect(ctx.layout.selectPanel).not.toHaveBeenCalled();
     expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('initialises and opens a workspace when a new launch starts from a hydrated empty account', async () => {
+    const { ctx, fetch, ready, receipts } = fixture();
+    const initialized = { workspaceId: 'native-default', sessionIds: [], createdAt: '2026-11-13T00:00:00Z' };
+    ctx.workspaces.list.getSnapshot = () => ({ phase: 'ready', items: [] });
+    ctx.workspaces.initializeDefault.mockImplementation(async () => initialized as never);
+    ready();
+
+    await beginLaunchIntentRestore(ctx, receipts, undefined).completion;
+
+    expect(ctx.workspaces.initializeDefault).toHaveBeenCalledTimes(1);
+    expect(ctx.uiWorkspace.openWorkspace).toHaveBeenCalledExactlyOnceWith('native-default', expect.any(Function));
+    expect(fetch.mock.calls.some(([, options]) => options.method === 'DELETE')).toBe(true);
+  });
+
+  it('waits for an active server claim and takes over after its bounded lease', async () => {
+    vi.useFakeTimers();
+    try {
+    const { ctx, fetch, ready, receipts } = fixture();
+    ready();
+    let claimAttempts = 0;
+    fetch.mockImplementation(async (_path: string, options: RequestInit) => {
+      if (options.method === 'DELETE') return new Response(null, { status: 204 });
+      const claimed = new Headers(options.headers).has('x-office-launch-claim');
+      if (claimed) claimAttempts += 1;
+      return Response.json({
+        intent: { intent: 'new', prompt: 'Owned elsewhere' }, receipt: 'shared-receipt',
+        ...(claimed ? { claimed: claimAttempts > 1, ...(claimAttempts === 1 ? { retryAfterMs: 1000 } : {}) } : {}),
+      });
+    });
+
+    const restore = beginLaunchIntentRestore(ctx, receipts, undefined);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(restore.completion).resolves.toBe(true);
+
+    expect(claimAttempts).toBe(2);
+    expect(ctx.uiWorkspace.openWorkspace).toHaveBeenCalledTimes(1);
+    expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels while waiting for another tab claim instead of taking over later', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx, fetch, ready, receipts } = fixture();
+      ready();
+      fetch.mockImplementation(async (_path: string, options: RequestInit) => Response.json({
+        intent: { intent: 'new', prompt: 'Owned elsewhere' }, receipt: 'shared-receipt',
+        ...(new Headers(options.headers).has('x-office-launch-claim') ? { claimed: false, retryAfterMs: 60_000 } : {}),
+      }));
+      const restore = beginLaunchIntentRestore(ctx, receipts, undefined);
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+      restore.dispose();
+      await expect(restore.completion).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(ctx.uiWorkspace.openWorkspace).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recovers a lost acknowledgement after the prior server claim expires without applying twice', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx, fetch, ready } = fixture();
+      ready();
+      let saved: string | null = null;
+      const storage = {
+        getItem: vi.fn(() => saved),
+        setItem: vi.fn((_key: string, value: string) => { saved = value; }),
+      };
+      let activeClaim: string | undefined;
+      let leaseExpired = false;
+      let acknowledgements = 0;
+      fetch.mockImplementation(async (_path: string, options: RequestInit) => {
+        const headers = new Headers(options.headers);
+        const claim = headers.get('x-office-launch-claim') ?? undefined;
+        if (options.method === 'DELETE') {
+          acknowledgements += 1;
+          return acknowledgements === 1
+            ? Response.json({ error: 'temporary failure' }, { status: 503 })
+            : new Response(null, { status: 204 });
+        }
+        if (!claim) return Response.json({ intent: { intent: 'new', prompt: 'Pending draft' }, receipt: 'launch-receipt' });
+        if (!activeClaim || leaseExpired || activeClaim === claim) {
+          activeClaim = claim;
+          return Response.json({ intent: { intent: 'new', prompt: 'Pending draft' }, receipt: 'launch-receipt', claimed: true });
+        }
+        return Response.json({
+          intent: { intent: 'new', prompt: 'Pending draft' }, receipt: 'launch-receipt', claimed: false, retryAfterMs: 1000,
+        });
+      });
+
+      await expect(beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage), undefined).completion)
+        .rejects.toThrow('acknowledge');
+      expect(ctx.uiWorkspace.openWorkspace).toHaveBeenCalledTimes(1);
+
+      const retry = beginLaunchIntentRestore(ctx, createLaunchReceiptStore(storage), undefined);
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
+      leaseExpired = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      await retry.completion;
+
+      expect(ctx.uiWorkspace.openWorkspace).toHaveBeenCalledTimes(1);
+      expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledTimes(1);
+      expect(acknowledgements).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('creates and binds a fresh native session before opening a property conversation', async () => {

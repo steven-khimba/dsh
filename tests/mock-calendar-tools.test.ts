@@ -37,9 +37,14 @@ function realOwnerRequest() {
 
 describe('hosted mock calendar tools', () => {
   it('exposes full synthetic-calendar CRUD without changing provider tool scope', () => {
-    expect(mockCalendarTools().map(tool => tool.name)).toEqual([
+    const tools = mockCalendarTools();
+    expect(tools.map(tool => tool.name)).toEqual([
       'calendar_sources', 'calendar_events', 'calendar_event', 'calendar_create', 'calendar_update', 'calendar_delete',
     ]);
+    const create = tools.find(tool => tool.name === 'calendar_create') as any;
+    expect(create.parameters.properties.start.description).toContain('UTC midnight');
+    expect(create.parameters.properties.end.description).toContain('Exclusive');
+    expect(create.parameters.properties.all_day.description).toContain('timezone-independent calendar dates');
     expect(officePersona).toContain('private synthetic calendar is the only exception');
     expect(officePersona).toContain('only in sources returned with readOnly false');
     expect(officePersona).toContain('Never describe a mock-calendar change as a Google or Outlook provider change');
@@ -100,6 +105,18 @@ describe('hosted mock calendar tools', () => {
     expect(request.mock.calls.at(-1)).toEqual([`/calendar-mock/events/${eventId}`, {
       method: 'DELETE', signal: exec.signal, body: { expectedRevision: 3 },
     }]);
+  });
+
+  it('creates all-day dates through the agent contract without applying the supplied offset', async () => {
+    const tools = mockCalendarTools(realOwnerRequest());
+    const create = tools.find(tool => tool.name === 'calendar_create')!;
+    const result = await create.execute({
+      calendar_id: 'mock-google-primary', title: 'Agent-created leave', all_day: true,
+      start: '2026-07-13T00:00:00+01:00', end: '2026-07-14T00:00:00+01:00',
+    }, exec) as any;
+    expect(result.event).toMatchObject({
+      start: '2026-07-13T00:00:00.000Z', end: '2026-07-14T00:00:00.000Z', allDay: true,
+    });
   });
 
   it('rejects event ids before sending a request', async () => {

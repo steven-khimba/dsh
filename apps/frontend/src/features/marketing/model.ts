@@ -1,4 +1,5 @@
 import type { CampaignContent, CreateMarketingPropertyInput, EstateCampaign, FactSuggestion, MarketingProperty } from '../../adapters/marketing-client.js';
+import { decodeEntityRouteSegment } from '../../contracts/entity-route.js';
 
 export type FactInputType = 'text' | 'date' | 'boolean';
 export interface FactRow extends FactSuggestion {
@@ -30,15 +31,26 @@ export function booleanFactInputValue(value: unknown): '' | 'true' | 'false' {
   return '';
 }
 
+const propertyRoute = /^#properties\/([^/]+)\/([^/]+)(?:(?:\/(overview|work|documents|marketing|activity))|(?:\/instructions\/([^/]+)(?:\/(overview|work|documents|marketing|activity))?))?$/u;
+
+function marketingRoute(hash: string): { readonly propertyId: string; readonly stage?: string } | undefined {
+  const match = propertyRoute.exec(hash);
+  if (!match) return undefined;
+  const organisationId = decodeEntityRouteSegment(match[1] ?? '');
+  const propertyId = decodeEntityRouteSegment(match[2] ?? '');
+  const instructionId = match[4] === undefined ? undefined : decodeEntityRouteSegment(match[4]);
+  if (!organisationId || !propertyId || match[4] !== undefined && !instructionId) return undefined;
+  const stage = match[3] ?? match[5];
+  return { propertyId, ...(stage ? { stage } : {}) };
+}
+
 export function marketingPropertyId(hash: string): string | undefined {
-  const match = /^#properties\/([^/]+)\/([^/]+)(?:(?:\/(?:overview|work|documents|marketing|activity))|(?:\/instructions\/[^/]+(?:\/(?:overview|work|documents|marketing|activity))?))?$/u.exec(hash);
-  if (!match?.[2]) return undefined;
-  try { return decodeURIComponent(match[2]); } catch { return undefined; }
+  return marketingRoute(hash)?.propertyId;
 }
 
 export type MarketingTab = 'sources' | 'facts' | 'campaign';
 export function marketingPropertyTab(hash: string): MarketingTab {
-  const stage = /^#properties\/[^/]+\/[^/]+(?:\/instructions\/[^/]+)?(?:\/(overview|work|documents|marketing|activity))?$/u.exec(hash)?.[1];
+  const stage = marketingRoute(hash)?.stage;
   if (stage === 'overview') return 'facts';
   if (stage === 'marketing' || stage === 'activity') return 'campaign';
   return 'sources';

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
 import { accountRequest, environment } from './helpers.js';
+import { now } from '../apps/gateway/src/security.js';
 
 async function enter(env: Awaited<ReturnType<typeof environment>>['env'], input: unknown) {
   const launched = await app.fetch(accountRequest('/api/workspace/launch', 'POST', input), env);
@@ -67,6 +68,41 @@ describe('office launch destinations', () => {
     expect(await (await app.fetch(request(), env)).json()).toEqual({ intent: null });
     expect(db.raw.prepare('SELECT launch_intent FROM workspace_sessions').get()?.launch_intent).toBeNull();
   });
+  it('atomically gives one browser tab ownership of a pending launch', async () => {
+    const { env, db } = await environment();
+    const intent = { intent: 'new', prompt: 'Create this only once' };
+    const { origin, cookie } = await enter(env, intent);
+    const read = (claim?: string) => app.fetch(new Request(`${origin}/office-launch-intent`, {
+      method: 'POST', headers: { cookie, origin, ...(claim ? { 'x-office-launch-claim': claim } : {}) },
+    }), env);
+    const firstClaim = '019aa111-1111-4111-8111-111111111111';
+    const secondClaim = '019aa222-2222-4222-8222-222222222222';
+
+    const first = await (await read(firstClaim)).json() as { intent: unknown; receipt: string; claimed: boolean };
+    expect(first).toEqual({ intent, receipt: expect.any(String), claimed: true });
+    const stored = String(db.raw.prepare('SELECT launch_intent FROM workspace_sessions').get()?.launch_intent);
+    expect(stored).toContain('__officeLaunchClaim');
+
+    const contender = await (await read(secondClaim)).json();
+    expect(contender).toEqual({ intent, receipt: first.receipt, claimed: false, retryAfterMs: expect.any(Number) });
+    expect(JSON.stringify(contender)).not.toContain('__officeLaunchClaim');
+
+    const wrongAcknowledgement = await app.fetch(new Request(`${origin}/office-launch-intent`, {
+      method: 'DELETE', headers: {
+        cookie, origin, 'x-office-launch-receipt': first.receipt, 'x-office-launch-claim': secondClaim,
+      },
+    }), env);
+    expect(wrongAcknowledgement.status).toBe(409);
+    expect((await read()).status).toBe(200);
+
+    const acknowledged = await app.fetch(new Request(`${origin}/office-launch-intent`, {
+      method: 'DELETE', headers: {
+        cookie, origin, 'x-office-launch-receipt': first.receipt, 'x-office-launch-claim': firstClaim,
+      },
+    }), env);
+    expect(acknowledged.status).toBe(204);
+    expect(await (await read()).json()).toEqual({ intent: null });
+  });
   it('cannot acknowledge a newer launch using an older browser-session receipt', async () => {
     const { env } = await environment();
     const first = await enter(env, { intent: 'new', prompt: 'First draft' });
@@ -128,6 +164,26 @@ describe('office launch destinations', () => {
     expect(stub.initialise).not.toHaveBeenCalled();
     expect(stub.launch).not.toHaveBeenCalled();
   });
+  it('validates encoded canonical route segments and fences the decoded organisation', async () => {
+    const { env, db } = await environment();
+    const time = now();
+    db.raw.prepare('INSERT INTO organisations VALUES(?,?,?,?,NULL)').run('org:one', 'Encoded agency', 2, time);
+    db.raw.prepare('INSERT INTO memberships VALUES(?,?,?,?)').run('org:one', 'alice', 'owner', 'active');
+    db.raw.prepare("UPDATE sessions SET organisation_id='org:one' WHERE user_id='alice'").run();
+    db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,1,?,?)')
+      .run('org:one', time, 'alice');
+    const launch = (section: string, destination: string) => app.fetch(accountRequest('/api/workspace/launch', 'POST', {
+      intent: 'account', section, destination,
+    }, 'alice', 'org:one'), env);
+    expect((await launch('properties', '#properties/org%3Aone/property%3A42/instructions/instruction%3A9/overview')).status).toBe(200);
+    // A valid People destination gets as far as the existing feature gate.
+    expect((await launch('people', '#people/org%3Aone/person%3A42')).status).toBe(403);
+    expect((await launch('properties', '#properties/org%3Aother/property%3A42')).status).toBe(403);
+    for (const destination of [
+      '#properties/org%3Aone/%2E%2E%2Fother', '#properties/org%3Aone/property%252Fother',
+      '#properties/org%3Aone/property%5Cother', '#properties/org%3Aone/property%ZZ',
+    ]) expect((await launch('properties', destination)).status).toBe(400);
+  });
   it.each(['owner', 'member'])('keeps the disabled-estate Properties setup reachable for an %s while gating records and creation', async role => {
     const { env, db, stub } = await environment();
     db.raw.prepare("UPDATE memberships SET role=? WHERE organisation_id='org-a' AND user_id='alice'").run(role);
@@ -159,6 +215,13 @@ describe('office launch destinations', () => {
       intent: 'property', propertyId: 'property-1', propertyRevision: 11,
       instructionId: 'instruction-1', instructionRevision: 4, prompt: 'Prepare the viewing follow-up',
     });
+    const claimed = await app.fetch(new Request(`${launch.origin}/office-launch-intent`, {
+      method: 'POST', headers: {
+        cookie: launch.cookie, origin: launch.origin,
+        'x-office-launch-claim': '019aa333-3333-4333-8333-333333333333',
+      },
+    }), env);
+    expect(await claimed.json()).toMatchObject({ claimed: true, intent: pending.intent });
 
     const bound = await app.fetch(new Request(`${launch.origin}/sessions/new-private-session/property-binding`, {
       method: 'POST', headers: { cookie: launch.cookie, origin: launch.origin, 'content-type': 'application/json' },
@@ -171,6 +234,54 @@ describe('office launch destinations', () => {
       instructionId: 'instruction-1', instructionRevision: 4, receipt: pending.receipt, bindingMode: 'launch',
     });
     expect(crmFetch).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    ['an invalid envelope', () => Response.json({ result: { property: { id: 'property-1', revision: 'wrong' }, selectedInstruction: null } })],
+    ['unreadable JSON', () => new Response('{', { headers: { 'content-type': 'application/json' } })],
+    ['an oversized response', () => new Response('x'.repeat(1024 * 1024 + 1))],
+  ])('treats %s from CRM as an upstream failure', async (_case, response) => {
+    const { env, stub } = await environment();
+    env.CRM = { fetch: vi.fn(async () => response()) } as unknown as Fetcher;
+    const launch = await app.fetch(accountRequest('/api/workspace/launch', 'POST', { intent: 'property', propertyId: 'property-1' }), env);
+    expect(launch.status).toBe(502);
+    expect(stub.launch).not.toHaveBeenCalled();
+  });
+  it('bounds CRM property context requests with a timeout', async () => {
+    const { env, stub } = await environment();
+    vi.spyOn(AbortSignal, 'timeout').mockImplementationOnce(() => AbortSignal.abort());
+    const fetch = vi.fn(async (request: Request) => {
+      expect(request.signal.aborted).toBe(true);
+      throw new Error('CRM timed out');
+    });
+    env.CRM = { fetch } as unknown as Fetcher;
+    const response = await app.fetch(accountRequest('/api/workspace/launch', 'POST', { intent: 'property', propertyId: 'property-1' }), env);
+    expect(response.status).toBe(503);
+    expect(stub.launch).not.toHaveBeenCalled();
+  });
+  it('treats a removed CRM property as unavailable', async () => {
+    const { env } = await environment();
+    env.CRM = { fetch: vi.fn(async () => new Response('gone', { status: 410 })) } as unknown as Fetcher;
+    const response = await app.fetch(accountRequest('/api/workspace/launch', 'POST', { intent: 'property', propertyId: 'property-1' }), env);
+    expect(response.status).toBe(404);
+  });
+  it('forwards caller cancellation to the CRM property context read', async () => {
+    const { env } = await environment();
+    const controller = new AbortController();
+    let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    const fetch = vi.fn((request: Request) => new Promise<Response>((_resolve, reject) => {
+      request.signal.addEventListener('abort', () => { reject(request.signal.reason); }, { once: true });
+      started();
+    }));
+    env.CRM = { fetch } as unknown as Fetcher;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const source = accountRequest('/api/workspace/launch', 'POST', { intent: 'property', propertyId: 'property-1' });
+    const pending = app.fetch(new Request(source, { signal: controller.signal }), env);
+    await ready;
+    controller.abort();
+    await pending;
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('"category":"AbortError"'));
   });
   it('rejects launch revision drift before binding but replays an exact stored binding without refreshing CRM', async () => {
     const { env, stub } = await environment();

@@ -42,6 +42,7 @@ const MAX_OPENROUTER_SSE_FRAME_CHARS = 4 * 1024 * 1024;
 const MAX_OPENROUTER_CITATIONS = 20;
 const MAX_OPENROUTER_OUTPUT_TEXT_CHARS = 256 * 1024;
 const MAX_REPORTED_SERVER_TOOL_CALLS = 10_000;
+const MAX_OPENROUTER_TRACKED_BLOCKS = MAX_REPORTED_SERVER_TOOL_CALLS;
 
 export type HostedWebTool = 'web_search' | 'web_fetch';
 
@@ -131,6 +132,16 @@ function nextBlockIndex(indexes: Set<number>): number {
   return index;
 }
 
+function trackBlockIndex(state: OpenRouterSseState, value: unknown): value is number {
+  if (!Number.isSafeInteger(value) || (value as number) < 0) return false;
+  const index = value as number;
+  if (!state.blockIndexes.has(index) && state.blockIndexes.size >= MAX_OPENROUTER_TRACKED_BLOCKS) {
+    throw new Error('Model provider stream contains too many content blocks');
+  }
+  state.blockIndexes.add(index);
+  return true;
+}
+
 function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): string[] {
   const newline = frame.includes('\r\n') ? '\r\n' : frame.includes('\n') ? '\n' : '\r';
   const lines = frame.split(/\r\n|\n|\r/);
@@ -170,7 +181,7 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
   if (eventType) cleanUsage(usage);
   if (payload.type === 'content_block_start' && typeof payload.content_block === 'object' && payload.content_block !== null && !Array.isArray(payload.content_block)) {
     const block = payload.content_block as Record<string, unknown>;
-    if (Number.isSafeInteger(payload.index) && (payload.index as number) >= 0) state.blockIndexes.add(payload.index as number);
+    const trackedIndex = trackBlockIndex(state, payload.index);
     if (block.type === 'thinking' && block.signature === null) { delete block.signature; changed = true; }
     if (block.type === 'text') appendOutputText(state, block.text);
     const hostedTool = block.type === 'server_tool_use' ? hostedWebTool(block.name) : undefined;
@@ -179,7 +190,7 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
       : hostedTool === 'web_fetch'
         ? '_Web page fetch requested…_'
         : undefined;
-    if (progress !== undefined && Number.isSafeInteger(payload.index) && (payload.index as number) >= 0) {
+    if (progress !== undefined && trackedIndex) {
       state.hostedToolStarts[hostedTool!] += 1;
       emitDiagnostic(state, { type: 'hosted_tool_started', tool: hostedTool!, ordinal: state.hostedToolStarts[hostedTool!] });
       state.serverToolIndexes.add(payload.index as number);
@@ -255,6 +266,9 @@ export function normaliseOpenRouterSse(source: ReadableStream<Uint8Array>, onDia
     while (true) {
       const boundary = /\r\n\r\n|\n\n|\r\r/.exec(buffered);
       if (!boundary) break;
+      if (boundary.index > MAX_OPENROUTER_SSE_FRAME_CHARS) {
+        throw new Error('Model provider SSE frame exceeds the permitted size');
+      }
       const frame = buffered.slice(0, boundary.index);
       const separator = boundary[0];
       buffered = buffered.slice(boundary.index + separator.length);

@@ -91,7 +91,6 @@ describe("property creation capability", () => {
         client: {} as PropertyClient,
         organisationId: "org-1",
         onNavigate: vi.fn(),
-        canImportDemo: false,
         canCreate: true,
       }),
     );
@@ -100,7 +99,6 @@ describe("property creation capability", () => {
         client: {} as PropertyClient,
         organisationId: "org-1",
         onNavigate: vi.fn(),
-        canImportDemo: false,
         canCreate: false,
       }),
     );

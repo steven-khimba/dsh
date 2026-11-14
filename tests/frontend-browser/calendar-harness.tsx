@@ -11,6 +11,7 @@ const now = new Date();
 const dayAt = (dayOffset: number, hour: number, minute = 0) =>
   new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset, hour, minute).toISOString();
 const timestamp = dayAt(-2, 12);
+const extremeBoundaryProof = new URLSearchParams(location.search).has('extreme-boundary');
 const sources: readonly CalendarSource[] = [
   { id: 'google-work', name: 'Work', provider: 'google', account: 'agent@example.test', color: '#247a52', readOnly: false, mock: true },
   { id: 'outlook-viewings', name: 'Viewings', provider: 'outlook', account: 'office@example.test', color: '#b45a26', readOnly: false, mock: true },
@@ -20,7 +21,13 @@ let events: CalendarEvent[] = [
   { id: 'event-briefing', calendarId: 'google-work', title: 'Morning briefing', start: dayAt(0, 9), end: dayAt(0, 9, 30), allDay: false, location: 'Office', revision: 1, createdAt: timestamp, updatedAt: timestamp, mock: true },
   { id: 'event-viewing', calendarId: 'outlook-viewings', title: 'Property viewing', start: dayAt(0, 9, 15), end: dayAt(0, 10, 15), allDay: false, location: 'Willow Park', revision: 1, createdAt: timestamp, updatedAt: timestamp, mock: true },
   { id: 'event-team-leave', calendarId: 'outlook-team', title: 'Team leave', start: dayAt(0, 0), end: dayAt(1, 0), allDay: true, location: '', revision: 1, createdAt: timestamp, updatedAt: timestamp, mock: true },
+  { id: 'event-personal-leave', calendarId: 'google-work', title: 'Personal leave', start: dayAt(2, 0), end: dayAt(2, 23, 59), allDay: true, location: '', revision: 1, createdAt: timestamp, updatedAt: timestamp, mock: true },
+  { id: 'event-summer-leave', calendarId: 'google-work', title: 'Summer leave', start: '2026-07-13T00:00:00.000Z', end: '2026-07-14T00:00:00.000Z', allDay: true, location: '', revision: 1, createdAt: timestamp, updatedAt: timestamp, mock: true },
   { id: 'event-handover', calendarId: 'google-work', title: 'Overnight handover', start: dayAt(0, 23), end: dayAt(1, 1), allDay: false, location: 'Online', revision: 1, createdAt: timestamp, updatedAt: timestamp, mock: true },
+  ...(extremeBoundaryProof ? [
+    { id: 'event-legacy-plus-12', calendarId: 'google-work', title: 'UTC+12 legacy leave', start: '2026-07-12T12:00:00.000Z', end: '2026-07-13T12:00:00.000Z', allDay: true, location: '', revision: 1, createdAt: timestamp, updatedAt: timestamp, mock: true } satisfies CalendarEvent,
+    { id: 'event-padding-only', calendarId: 'google-work', title: 'Padding-only call', start: '2026-07-12T13:00:00.000Z', end: '2026-07-12T14:00:00.000Z', allDay: false, location: '', revision: 1, createdAt: timestamp, updatedAt: timestamp, mock: true } satisfies CalendarEvent,
+  ] : []),
 ];
 let eventSequence = events.length;
 const nextEvent = (id: string, fields: CalendarEventFields, revision: number): CalendarEvent => ({
@@ -38,6 +45,7 @@ const officeClient: OfficeClient = {
       const selected = new Set(url.searchParams.getAll('calendar'));
       const start = url.searchParams.get('start') ?? '';
       const end = url.searchParams.get('end') ?? '';
+      document.documentElement.dataset.calendarLastQuery = JSON.stringify({ start, end });
       return { events: events.filter(event => (selected.size === 0 || selected.has(event.calendarId)) && event.start < end && event.end > start) } as T;
     }
     if (url.pathname === '/api/calendar-mock/events' && method === 'POST') {
@@ -62,6 +70,7 @@ const officeClient: OfficeClient = {
       if (sources.find(source => source.id === fields.calendarId)?.readOnly !== false) throw new Error('This calendar is read-only.');
       const event = { ...nextEvent(id, fields, current.revision + 1), createdAt: current.createdAt };
       events = events.map(item => item.id === id ? event : item);
+      document.documentElement.dataset.calendarLastMutation = JSON.stringify(event);
       return { event } as T;
     }
     if (method === 'DELETE') {

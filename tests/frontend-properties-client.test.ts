@@ -346,34 +346,6 @@ describe("frontend property client", () => {
     expect(id.length).toBeLessThanOrEqual(200);
   });
 
-  it("validates and hashes the bounded demo catalogue before import", async () => {
-    const { officeClient } = office({ result: {} });
-    const client = createPropertyClient(officeClient);
-    const catalogue = {
-      version: 1,
-      source:
-        "https://coonan.com/property-listings/residential/residential-for-sale/",
-      snapshotSha256: "a".repeat(64),
-      capturedAt: "2026-11-12T12:00:00.000Z",
-      entries: [
-        {
-          sourceId: "42",
-          sourceUrl: "https://coonan.com/property/main-street/",
-          property: { title: "Main Street" },
-          ber: null,
-        },
-      ],
-    };
-    const prepared = await client.prepareDemoCatalogue(
-      new File([JSON.stringify(catalogue)], "catalogue.json", {
-        type: "application/json",
-      }),
-    );
-    expect(prepared.entries).toBe(1);
-    expect(prepared.sha256).toMatch(/^[a-f0-9]{64}$/u);
-    expect(prepared.catalogue).toEqual(catalogue);
-  });
-
   it("uses the property-scoped brochure route with an idempotency envelope", async () => {
     const { request, officeClient } = office({ result: { id: "brochure-1" } });
     const client = createPropertyClient(officeClient);

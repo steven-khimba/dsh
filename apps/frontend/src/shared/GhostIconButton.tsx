@@ -2,6 +2,9 @@ import type { ButtonHTMLAttributes, ReactElement } from 'react';
 import './ghost-icon-button.css';
 
 export type GhostIcon =
+  | 'add'
+  | 'archive'
+  | 'search'
   | 'close'
   | 'remove'
   | 'up'
@@ -32,6 +35,12 @@ function Icon({ name }: { readonly name: GhostIcon }): ReactElement {
   };
 
   switch (name) {
+    case 'add':
+      return <svg {...common}><path d="M12 5v14M5 12h14" /></svg>;
+    case 'archive':
+      return <svg {...common}><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v12h14V8M9 12h6" /></svg>;
+    case 'search':
+      return <svg {...common}><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>;
     case 'close':
       return <svg {...common}><path d="m6 6 12 12M18 6 6 18" /></svg>;
     case 'remove':

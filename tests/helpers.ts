@@ -46,7 +46,7 @@ export async function environment() {
     propertyResult: vi.fn(async (_sessionId: string, _referenceId: string) => new Response('Private result not found', { status: 404 })),
     propertyFiles: vi.fn(async () => []),
     propertyFile: vi.fn(async (_artifactId: string, _artifactVersion: number, _digest: string, _bytes: number) => new Response('Private file not found', { status: 404 })),
-    status: vi.fn(async () => ({ artifacts: [], conversations: [], runtime: 'stopped' })), launch: vi.fn(),
+    status: vi.fn(async () => ({ artifacts: [], conversations: [], runtime: 'stopped' })), launch: vi.fn(), prewarm: vi.fn(),
     fetch: vi.fn(async (_request: Request) => new Response('native ui')), artifact: vi.fn(async () => new Response('private file')),
     putArtifact: vi.fn(async (filename: string) => ({ id: 'artifact', filename })), stopWorkspace: vi.fn(), revokeBrowserSessions: vi.fn(),
     deleteHistory: vi.fn(), deleteWorkspace: vi.fn(), deleteArtifact: vi.fn(async () => true), resumeWorkspaceDeletion: vi.fn(async () => false), purgeDeleted: vi.fn(),

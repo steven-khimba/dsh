@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import type { Env, Grant } from './types.js';
-import { now, seal, unseal } from './security.js';
+import { boundedBody, now, seal, unseal } from './security.js';
 import { providerConfig } from './providers.js';
 
 const tokenResponse = z.object({ access_token: z.string().min(1), refresh_token: z.string().optional(), expires_in: z.number().positive(), scope: z.string().optional() });
@@ -28,7 +28,7 @@ export class GrantVault extends DurableObject<Env> {
       const grant = await unseal<Grant>(current, connectionId, this.env.TOKEN_ENCRYPTION_KEYS);
       const config = providerConfig(this.env, grant.provider);
       if (config.revoke) {
-        const result = await fetch(config.revoke, { method: 'POST', body: new URLSearchParams({ token: grant.refreshToken }), signal: AbortSignal.timeout(10000) });
+        const result = await fetch(config.revoke, { method: 'POST', body: new URLSearchParams({ token: grant.refreshToken }), signal: AbortSignal.timeout(10000), redirect: 'manual' });
         if (!result.ok && result.status !== 400) throw new Error('Local access removed; provider revocation requires retry');
       }
     }
@@ -54,13 +54,14 @@ export class GrantVault extends DurableObject<Env> {
     const config = providerConfig(this.env, grant.provider);
     const response = await fetch(config.token, {
       method: 'POST', body: new URLSearchParams({ client_id: config.clientId, client_secret: config.clientSecret,
-        grant_type: 'refresh_token', refresh_token: grant.refreshToken }), signal: AbortSignal.timeout(20000),
+        grant_type: 'refresh_token', refresh_token: grant.refreshToken }), signal: AbortSignal.timeout(20000), redirect: 'manual',
     });
     if (!response.ok) {
       if (response.status === 400 || response.status === 401) await this.env.DB.prepare(`UPDATE connections SET status='needs_auth' WHERE id=? AND generation=?`).bind(grant.connectionId, grant.generation).run();
       throw new Error(response.status === 429 || response.status >= 500 ? 'Provider temporarily unavailable' : 'Reconnect this office account');
     }
-    const token = tokenResponse.parse(await response.json());
+    const token = tokenResponse.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false })
+      .decode(await boundedBody(response, 1024 * 1024))));
     await this.read(grant.connectionId, grant.generation);
     const next: Grant = { ...grant, accessToken: token.access_token, refreshToken: token.refresh_token ?? grant.refreshToken,
       expiresAt: now() + token.expires_in, scopes: token.scope?.split(' ') ?? grant.scopes };

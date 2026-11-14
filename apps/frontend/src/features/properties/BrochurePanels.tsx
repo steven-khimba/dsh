@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import type {
   CatalogueProperty,
   JsonRecord,
@@ -6,6 +12,7 @@ import type {
   PropertyInstruction,
 } from "../../adapters/property-client.js";
 import { GhostIconButton } from "../../shared/GhostIconButton.js";
+import "./brochure-actions.css";
 import {
   humanise,
   isExactMarketingReviewRecord,
@@ -24,6 +31,127 @@ const brochureString = (value: JsonRecord, key: string): string =>
   typeof value[key] === "string" ? value[key] : "";
 const displayPrimitive = (value: unknown): string =>
   typeof value === "string" || typeof value === "number" ? String(value) : "–";
+
+async function loadArtifact(
+  client: PropertyClient,
+  brochure: JsonRecord,
+  expected: JsonRecord,
+): Promise<{
+  readonly blob: Blob;
+  readonly filename: string;
+  readonly kind: string;
+}> {
+  const result = brochureRecord(
+    await client.mutate("brochure.artifact", {
+      brochureId: brochureString(brochure, "id"),
+      artifactId: brochureString(expected, "id"),
+    }),
+  );
+  for (const key of [
+    "id",
+    "kind",
+    "filename",
+    "contentType",
+    "bytes",
+    "digest",
+  ] as const)
+    if (result[key] !== expected[key])
+      throw new Error("The rendered file metadata is invalid.");
+  const contentType = brochureString(result, "contentType");
+  const kind = brochureString(result, "kind");
+  const permitted =
+    (kind === "preview" && contentType === "image/png") ||
+    (["brochure", "window_card"].includes(kind) &&
+      contentType === "application/pdf") ||
+    [
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "image/png",
+      "application/json",
+      "text/plain",
+    ].includes(contentType);
+  if (!permitted)
+    throw new Error("The rendered file type is not permitted.");
+  const encoded = brochureString(result, "contentBase64");
+  const binary = atob(encoded);
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  if (
+    typeof result["bytes"] !== "number" ||
+    bytes.byteLength !== result["bytes"]
+  )
+    throw new Error("The rendered file size is invalid.");
+  return {
+    blob: new Blob([bytes], {
+      type: contentType || "application/octet-stream",
+    }),
+    filename: brochureString(result, "filename") || "brochure-file",
+    kind,
+  };
+}
+
+type BrochureActionIcon = "open" | "download" | "regenerate";
+
+function BrochureActionGlyph({
+  icon,
+}: {
+  readonly icon: BrochureActionIcon;
+}): ReactElement {
+  const common = {
+    "aria-hidden": true,
+    className: "brochure-action__icon",
+    fill: "none",
+    focusable: false,
+    stroke: "currentColor",
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    strokeWidth: 1.8,
+    viewBox: "0 0 24 24",
+  };
+  if (icon === "open")
+    return (
+      <svg {...common}>
+        <path d="M14 4h6v6M20 4l-9 9" />
+        <path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
+      </svg>
+    );
+  if (icon === "download")
+    return (
+      <svg {...common}>
+        <path d="M12 3v12m0 0 4-4m-4 4-4-4" />
+        <path d="M5 15v4h14v-4" />
+      </svg>
+    );
+  return (
+    <svg {...common}>
+      <path d="M20 6v5h-5M4 18v-5h5m10.1-3A8 8 0 0 0 5.5 6.5L4 8m16 8-1.5 1.5A8 8 0 0 1 4.9 14" />
+    </svg>
+  );
+}
+
+function BrochureActionButton({
+  icon,
+  label,
+  disabled,
+  onClick,
+}: {
+  readonly icon: BrochureActionIcon;
+  readonly label: string;
+  readonly disabled?: boolean;
+  readonly onClick: () => void;
+}): ReactElement {
+  return (
+    <button
+      type="button"
+      className="brochure-action"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <BrochureActionGlyph icon={icon} />
+    </button>
+  );
+}
+
 export function BrochurePanel({
   client,
   property,
@@ -42,6 +170,17 @@ export function BrochurePanel({
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [resolvedListKey, setResolvedListKey] = useState("");
+  const [resolvedArtifactKey, setResolvedArtifactKey] = useState("");
+  const [draftRefresh, setDraftRefresh] = useState(0);
+  const [preferDraft, setPreferDraft] = useState(false);
+  const [publishedPdf, setPublishedPdf] = useState<{
+    readonly url: string;
+    readonly filename: string;
+    readonly brochureId: string;
+    readonly artifactId: string;
+    readonly requestKey: string;
+  }>();
   const [approvalReview, setApprovalReview] = useState<{
     readonly proposalId: string;
     readonly expiresAt: string;
@@ -52,6 +191,7 @@ export function BrochurePanel({
     readonly signature: string;
     readonly key: string;
   } | undefined>(undefined);
+  const listKey = `${property.id}:${String(refresh)}`;
   useEffect(() => {
     let active = true;
     client
@@ -65,16 +205,69 @@ export function BrochurePanel({
             : [],
         );
         setNext(typeof page["next"] === "string" ? page["next"] : undefined);
+        setResolvedListKey(listKey);
       })
       .catch((error: unknown) => {
-        if (active) setFeedback(errorMessage(error));
+        if (active) {
+          setBrochures([]);
+          setNext(undefined);
+          setFeedback(errorMessage(error));
+          setResolvedListKey(listKey);
+        }
       });
     return () => {
       active = false;
     };
-  }, [client, property.id, refresh]);
-  const latest = brochures[0];
+  }, [client, listKey, property.id, refresh]);
+  const latest = instruction
+    ? brochures.find((brochure) => {
+        const snapshot = brochureRecord(brochure["snapshot"]);
+        const source = brochureRecord(snapshot["source"]);
+        return brochureString(source, "instructionId") === instruction.id;
+      })
+    : brochures[0];
   const latestStatus = latest ? brochureString(latest, "status") : "";
+  const latestArtifacts = Array.isArray(latest?.["artifacts"])
+    ? latest["artifacts"]
+        .map(brochureRecord)
+        .filter((item) => item["available"] === true)
+    : [];
+  const latestPdf = latestArtifacts.find(
+    (item) =>
+      brochureString(item, "kind") === "brochure" &&
+      brochureString(item, "contentType") === "application/pdf",
+  );
+  const latestId = latest ? brochureString(latest, "id") : "";
+  const latestPdfId = latestPdf ? brochureString(latestPdf, "id") : "";
+  const artifactKey = `${listKey}:${latestId}:${latestPdfId}`;
+  useEffect(() => {
+    let active = true;
+    let url: string | undefined;
+    if (!latest || !latestPdf) return;
+    loadArtifact(client, latest, latestPdf)
+      .then((result) => {
+        if (!active) return;
+        url = URL.createObjectURL(result.blob);
+        setPublishedPdf({
+          url,
+          filename: result.filename,
+          brochureId: brochureString(latest, "id"),
+          artifactId: brochureString(latestPdf, "id"),
+          requestKey: artifactKey,
+        });
+        setResolvedArtifactKey(artifactKey);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setFeedback(errorMessage(error));
+          setResolvedArtifactKey(artifactKey);
+        }
+      });
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [artifactKey, client, latest, latestPdf]);
   useEffect(() => {
     if (!latest || !["queued", "rendering"].includes(latestStatus)) return;
     const timer = setTimeout(() => {
@@ -158,6 +351,7 @@ export function BrochurePanel({
       );
       pendingCreate.current = undefined;
       setFeedback("");
+      setDraftRefresh((value) => value + 1);
       setRefresh((value) => value + 1);
     } catch (error) {
       setFeedback(errorMessage(error));
@@ -165,58 +359,20 @@ export function BrochurePanel({
       setBusy(false);
     }
   };
-  const artifact = async (brochure: JsonRecord, expected: JsonRecord) => {
+  const artifact = async (
+    brochure: JsonRecord,
+    expected: JsonRecord,
+    open = false,
+  ) => {
     setFeedback("Loading rendered file…");
     try {
-      const result = brochureRecord(
-        await client.mutate("brochure.artifact", {
-          brochureId: brochureString(brochure, "id"),
-          artifactId: brochureString(expected, "id"),
-        }),
-      );
-      for (const key of [
-        "id",
-        "kind",
-        "filename",
-        "contentType",
-        "bytes",
-        "digest",
-      ] as const)
-        if (result[key] !== expected[key])
-          throw new Error("The rendered file metadata is invalid.");
-      const contentType = brochureString(result, "contentType");
-      const kind = brochureString(result, "kind");
-      const permitted =
-        (kind === "preview" && contentType === "image/png") ||
-        (["brochure", "window_card"].includes(kind) &&
-          contentType === "application/pdf") ||
-        [
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          "image/png",
-          "application/json",
-          "text/plain",
-        ].includes(contentType);
-      if (!permitted)
-        throw new Error("The rendered file type is not permitted.");
-      const encoded = brochureString(result, "contentBase64");
-      const binary = atob(encoded);
-      const bytes = Uint8Array.from(binary, (character) =>
-        character.charCodeAt(0),
-      );
-      if (
-        typeof result["bytes"] !== "number" ||
-        bytes.byteLength !== result["bytes"]
-      )
-        throw new Error("The rendered file size is invalid.");
-      const url = URL.createObjectURL(
-        new Blob([bytes], { type: contentType || "application/octet-stream" }),
-      );
+      const result = await loadArtifact(client, brochure, expected);
+      const url = URL.createObjectURL(result.blob);
       const link = document.createElement("a");
       link.href = url;
       link.rel = "noopener noreferrer";
-      if (kind === "preview") link.target = "_blank";
-      else
-        link.download = brochureString(result, "filename") || "brochure-file";
+      if (open || result.kind === "preview") link.target = "_blank";
+      else link.download = result.filename;
       document.body.append(link);
       link.click();
       link.remove();
@@ -319,35 +475,102 @@ export function BrochurePanel({
   };
   const query = new URLSearchParams({ workspace: organisationId });
   if (instruction) query.set("instructionId", instruction.id);
+  const draftPdfUrl = `/api/crm/properties/${encodeURIComponent(property.id)}/draft-pdf?${query.toString()}`;
+  const previewQuery = new URLSearchParams(query);
+  previewQuery.set("preview", String(draftRefresh));
+  const previewUrl = `/api/crm/properties/${encodeURIComponent(property.id)}/draft-pdf?${previewQuery.toString()}#toolbar=0&navpanes=0&view=FitH`;
+  const generating = ["queued", "rendering"].includes(latestStatus);
+  const listPending = resolvedListKey !== listKey;
+  const artifactPending =
+    !listPending && Boolean(latestPdf) && resolvedArtifactKey !== artifactKey;
+  const pdfPending = !preferDraft && (listPending || artifactPending);
+  const activePdf =
+    !pdfPending &&
+    !preferDraft &&
+    publishedPdf?.brochureId === latestId &&
+    publishedPdf.artifactId === latestPdfId &&
+    publishedPdf.requestKey === artifactKey
+      ? publishedPdf
+      : undefined;
+  const inlinePdfUrl = activePdf
+    ? `${activePdf.url}#toolbar=0&navpanes=0&view=FitH`
+    : previewUrl;
   return (
     <section className="property-panel brochure-panel">
       <div className="property-section-heading">
         <div>
-          <h2>PDF brochure</h2>
-          <p>Drafts use selected photos in their saved order.</p>
+          <h2>Brochure</h2>
+          <p>Property PDF</p>
         </div>
-        {!catalogueOnly && !property.archivedAt ? (
-          <button
-            type="button"
-            disabled={busy || ["queued", "rendering"].includes(latestStatus)}
+        <div
+          className="brochure-actions"
+          role="group"
+          aria-label="Brochure actions"
+        >
+          {pdfPending ? (
+            <BrochureActionButton
+              icon="open"
+              label="Open brochure"
+              disabled
+              onClick={() => undefined}
+            />
+          ) : (
+            <a
+              className="brochure-action"
+              href={activePdf?.url ?? previewUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Open brochure"
+              title="Open brochure"
+            >
+              <BrochureActionGlyph icon="open" />
+            </a>
+          )}
+          {pdfPending ? (
+            <BrochureActionButton
+              icon="download"
+              label="Download brochure"
+              disabled
+              onClick={() => undefined}
+            />
+          ) : (
+            <a
+              className="brochure-action"
+              href={activePdf?.url ?? draftPdfUrl}
+              download={activePdf?.filename ?? "property-brochure.pdf"}
+              aria-label="Download brochure"
+              title="Download brochure"
+            >
+              <BrochureActionGlyph icon="download" />
+            </a>
+          )}
+          <BrochureActionButton
+            icon="regenerate"
+            label="Regenerate brochure"
+            disabled={Boolean(property.archivedAt) || busy || generating}
             onClick={() => {
+              if (catalogueOnly) {
+                setPreferDraft(true);
+                setDraftRefresh((value) => value + 1);
+                return;
+              }
               generate().catch((error: unknown) => {
                 setFeedback(errorMessage(error));
               });
             }}
-          >
-            {latest ? "Regenerate" : "Generate agency PDF"}
-          </button>
-        ) : null}
+          />
+        </div>
       </div>
-      <a
-        className="button secondary"
-        href={`/api/crm/properties/${encodeURIComponent(property.id)}/draft-pdf?${query.toString()}`}
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        Preview draft PDF
-      </a>
+      {pdfPending ? (
+        <Status message="Loading brochure…" />
+      ) : (
+        <iframe
+          key={inlinePdfUrl}
+          className="brochure-preview"
+          src={inlinePdfUrl}
+          title={`Brochure preview for ${property.title}`}
+        />
+      )}
       {feedback ? (
         <Status
           message={feedback}
@@ -358,132 +581,137 @@ export function BrochurePanel({
           }
         />
       ) : null}
-      {approvalReview ? (
-        <section className="brochure-approval">
-          <h3>Approval review</h3>
-          <p>
-            Approval is bound to brochure revision {approvalReview.revision},{" "}
-            {String(approvalReview.digests.length)} rendered artefact digest
-            {approvalReview.digests.length === 1 ? "" : "s"}
-            {approvalReview.expiresAt
-              ? `, and expires ${new Date(approvalReview.expiresAt).toLocaleString("en-IE")}`
-              : ""}
-            .
-          </p>
-          {approvalReview.digests.length ? (
-            <details>
-              <summary>Bound artefact digests</summary>
-              <pre>{approvalReview.digests.join("\n")}</pre>
-            </details>
-          ) : null}
+      <details className="brochure-history-details">
+        <summary>
+          Brochure history{brochures.length ? ` (${String(brochures.length)})` : ""}
+        </summary>
+        {approvalReview ? (
+          <section className="brochure-approval">
+            <h3>Approval review</h3>
+            <p>
+              Approval is bound to brochure revision {approvalReview.revision},{" "}
+              {String(approvalReview.digests.length)} rendered artefact digest
+              {approvalReview.digests.length === 1 ? "" : "s"}
+              {approvalReview.expiresAt
+                ? `, and expires ${new Date(approvalReview.expiresAt).toLocaleString("en-IE")}`
+                : ""}
+              .
+            </p>
+            {approvalReview.digests.length ? (
+              <details>
+                <summary>Bound artefact digests</summary>
+                <pre>{approvalReview.digests.join("\n")}</pre>
+              </details>
+            ) : null}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                confirmApproval().catch((error: unknown) => {
+                  setFeedback(errorMessage(error));
+                });
+              }}
+            >
+              Approve brochure
+            </button>
+          </section>
+        ) : null}
+        <div className="brochure-history">
+          {brochures.map((brochure, index) => {
+            const artifacts = Array.isArray(brochure["artifacts"])
+              ? brochure["artifacts"]
+                  .map(brochureRecord)
+                  .filter((item) => item["available"] === true)
+              : [];
+            return (
+              <article key={brochureString(brochure, "id")}>
+                <h3>
+                  Brochure ·{" "}
+                  {humanise(brochureString(brochure, "status") || "unknown")}
+                </h3>
+                <small>
+                  Revision {displayPrimitive(brochure["revision"])} · property{" "}
+                  {displayPrimitive(brochure["propertyRevision"])}
+                </small>
+                {Array.isArray(brochure["issues"]) &&
+                brochure["issues"].length ? (
+                  <ul>
+                    {brochure["issues"].map((issue, issueIndex) => {
+                      const item = brochureRecord(issue);
+                      return (
+                        <li
+                          key={`${String(issueIndex)}-${brochureString(item, "code")}`}
+                        >
+                          {brochureString(item, "message") ||
+                            brochureString(item, "code")}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+                <div className="property-actions">
+                  {artifacts.map((item) => (
+                    <button
+                      type="button"
+                      className="secondary"
+                      key={brochureString(item, "id")}
+                      onClick={() => {
+                        artifact(brochure, item).catch((error: unknown) => {
+                          setFeedback(errorMessage(error));
+                        });
+                      }}
+                    >
+                      {brochureString(item, "kind") === "preview"
+                        ? "Open cover image"
+                        : `Download ${brochureString(item, "filename")}`}
+                    </button>
+                  ))}
+                  {!catalogueOnly &&
+                  brochureString(brochure, "status") === "ready" ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        prepareApproval(brochure).catch((error: unknown) => {
+                          setFeedback(errorMessage(error));
+                        });
+                      }}
+                    >
+                      Review approval
+                    </button>
+                  ) : null}
+                  {index === 0 &&
+                  ["queued", "rendering"].includes(
+                    brochureString(brochure, "status"),
+                  ) ? (
+                    <GhostIconButton
+                      type="button"
+                      icon="refresh"
+                      label="Check brochure render status"
+                      onClick={() => {
+                        setRefresh((value) => value + 1);
+                      }}
+                    />
+                  ) : null}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+        {next ? (
           <button
             type="button"
-            disabled={busy}
+            className="secondary"
             onClick={() => {
-              confirmApproval().catch((error: unknown) => {
+              loadOlder().catch((error: unknown) => {
                 setFeedback(errorMessage(error));
               });
             }}
           >
-            Approve brochure
+            Older brochures
           </button>
-        </section>
-      ) : null}
-      <div className="brochure-history">
-        {brochures.map((brochure, index) => {
-          const artifacts = Array.isArray(brochure["artifacts"])
-            ? brochure["artifacts"]
-                .map(brochureRecord)
-                .filter((item) => item["available"] === true)
-            : [];
-          return (
-            <article key={brochureString(brochure, "id")}>
-              <h3>
-                Brochure ·{" "}
-                {humanise(brochureString(brochure, "status") || "unknown")}
-              </h3>
-              <small>
-                Revision {displayPrimitive(brochure["revision"])} · property{" "}
-                {displayPrimitive(brochure["propertyRevision"])}
-              </small>
-              {Array.isArray(brochure["issues"]) &&
-              brochure["issues"].length ? (
-                <ul>
-                  {brochure["issues"].map((issue, issueIndex) => {
-                    const item = brochureRecord(issue);
-                    return (
-                      <li
-                        key={`${String(issueIndex)}-${brochureString(item, "code")}`}
-                      >
-                        {brochureString(item, "message") ||
-                          brochureString(item, "code")}
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : null}
-              <div className="property-actions">
-                {artifacts.map((item) => (
-                  <button
-                    type="button"
-                    className="secondary"
-                    key={brochureString(item, "id")}
-                    onClick={() => {
-                      artifact(brochure, item).catch((error: unknown) => {
-                        setFeedback(errorMessage(error));
-                      });
-                    }}
-                  >
-                    {brochureString(item, "kind") === "preview"
-                      ? "Open cover image"
-                      : `Download ${brochureString(item, "filename")}`}
-                  </button>
-                ))}
-                {!catalogueOnly &&
-                brochureString(brochure, "status") === "ready" ? (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      prepareApproval(brochure).catch((error: unknown) => {
-                        setFeedback(errorMessage(error));
-                      });
-                    }}
-                  >
-                    Review approval
-                  </button>
-                ) : null}
-                {index === 0 &&
-                ["queued", "rendering"].includes(
-                  brochureString(brochure, "status"),
-                ) ? (
-                  <GhostIconButton
-                    type="button"
-                    icon="refresh"
-                    label="Check brochure render status"
-                    onClick={() => {
-                      setRefresh((value) => value + 1);
-                    }}
-                  />
-                ) : null}
-              </div>
-            </article>
-          );
-        })}
-      </div>
-      {next ? (
-        <button
-          type="button"
-          className="secondary"
-          onClick={() => {
-            loadOlder().catch((error: unknown) => {
-              setFeedback(errorMessage(error));
-            });
-          }}
-        >
-          Older brochures
-        </button>
-      ) : null}
+        ) : null}
+      </details>
     </section>
   );
 }

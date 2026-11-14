@@ -1,4 +1,4 @@
-import { createReadStream } from 'node:fs';
+import { constants } from 'node:fs';
 import { mkdir, open, readdir, lstat, readFile, rename, realpath, rm } from 'node:fs/promises';
 import { resolve, dirname, relative, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -15,6 +15,7 @@ const maxBytes = () => {
 const workspaceRoot = () => process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace';
 const attachmentRoot = () => resolve(process.env.DSH_HOME ?? '/data/dsh', 'attachments');
 interface Artifact { id: string; filename: string; bytes: number; digest: string; kind: string; version: number; }
+interface SavedArtifact extends Artifact { contentType: string; }
 const known = new Map<string, Omit<Artifact, 'bytes'>>();
 const fileKey = (row: Pick<Artifact,'filename'|'kind'>) => `${row.kind === 'attachment' ? 'attachment' : 'workspace'}/${row.filename}`;
 let fileOperations: Promise<void> = Promise.resolve();
@@ -98,14 +99,64 @@ export async function persistFile(path: string, filename: string, kind: 'generat
 }
 async function persistFileWithSignal(path: string, filename: string, kind: 'generated' | 'attachment', signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const stat = await lstat(path); if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes()) throw new Error('File cannot be saved: invalid file or size limit exceeded');
+  const target = fileTarget({ filename, kind });
+  const root = kind === 'attachment' ? attachmentRoot() : workspaceRoot();
+  const rootReal = await realpath(root);
+  const pathReal = await realpath(path);
+  if (rootReal !== resolve(root) || pathReal !== target || !pathReal.startsWith(`${rootReal}${sep}`)) {
+    throw new Error('File cannot be saved: path is outside its storage root');
+  }
+  const handle = await open(pathReal, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let bytes: Uint8Array;
+  try {
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile() || before.size < 0n || before.size > BigInt(maxBytes())) {
+      throw new Error('File cannot be saved: invalid file or size limit exceeded');
+    }
+    // Linux production resolves the open descriptor. This closes the remaining
+    // parent-directory swap race after the path and root checks above.
+    try {
+      const opened = await realpath(`/proc/self/fd/${handle.fd}`);
+      if (opened !== pathReal || !opened.startsWith(`${rootReal}${sep}`)) {
+        throw new Error('File cannot be saved: path changed while being opened');
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    // Read no more than the size we validated plus one sentinel byte. A
+    // concurrently growing file must not turn a bounded save into an
+    // unbounded read before the stability check can reject it.
+    const expectedBytes = Number(before.size);
+    const captured = new Uint8Array(expectedBytes + 1);
+    let capturedBytes = 0;
+    while (capturedBytes < captured.byteLength) {
+      const result = await handle.read(captured, capturedBytes, captured.byteLength - capturedBytes, capturedBytes);
+      if (result.bytesRead === 0) break;
+      capturedBytes += result.bytesRead;
+    }
+    const after = await handle.stat({ bigint: true });
+    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
+      || before.mtimeNs !== after.mtimeNs || capturedBytes !== expectedBytes) {
+      throw new Error('File cannot be saved: file changed while being captured');
+    }
+    bytes = captured.slice(0, capturedBytes);
+  } finally {
+    await handle.close();
+  }
+  const contentType = contentTypeForFilename(filename);
+  const digest = createHash('sha256').update(bytes).digest('hex');
   const response = await fetch(new URL('/files', gateway()), {
-    method: 'POST', headers: { 'content-type': contentTypeForFilename(filename), 'x-filename': encodeURIComponent(filename), 'x-file-kind': kind },
-    body: createReadStream(path, { flags: "r" }) as unknown as BodyInit,
-    duplex: 'half', signal: AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
+    method: 'POST', headers: { 'content-type': contentType, 'x-filename': encodeURIComponent(filename), 'x-file-kind': kind },
+    body: new Blob([bytes.slice().buffer as ArrayBuffer]).stream(), duplex: 'half',
+    signal: AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
   } as RequestInit & { duplex: 'half' });
   if (!response.ok) throw new Error(`File save failed (${response.status}); your file has not been confirmed durable`);
-  const saved = await response.json() as Artifact;
+  const saved = await response.json() as SavedArtifact;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(saved.id)
+    || saved.filename !== filename || saved.bytes !== bytes.byteLength || saved.digest !== digest
+    || saved.contentType !== contentType || !Number.isSafeInteger(saved.version) || saved.version < 1) {
+    throw new Error('File save failed; the durable copy did not match the captured file');
+  }
   known.set(fileKey({ kind, filename }), { id: saved.id, filename, digest: saved.digest, kind, version: saved.version });
 }
 let syncing: Promise<void> | undefined;

@@ -11,11 +11,24 @@ describe('ordered durable sessions', () => {
     const db = database(); let store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
     const input = { sessionId: 'a', requestId: 'request-1', fingerprint: 'a'.repeat(64), owner: 'runtime-1' };
     expect(store.claimPrompt(input)).toEqual({ state: 'claimed' });
-    expect(store.claimPrompt(input)).toEqual({ state: 'pending' });
+    expect(store.claimPrompt(input)).toEqual({ state: 'claimed' });
     expect(store.claimPrompt({ ...input, fingerprint: 'b'.repeat(64) })).toEqual({ state: 'conflict' });
     store.completePrompt({ ...input, status: 200, response: '{"result":{"ok":true}}', contentType: 'application/json' });
     store = new WorkspaceStore(db.storage as any);
     expect(store.claimPrompt({ ...input, owner: 'runtime-2' })).toMatchObject({ state: 'complete', status: 200 });
+  });
+  it('lets the same runtime retry an exact prompt after an ambiguous attempt settles', () => {
+    const db = database(); let store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
+    const input = { sessionId: 'a', requestId: 'request-1', fingerprint: 'a'.repeat(64), owner: 'runtime-1' };
+    expect(store.claimPrompt(input)).toEqual({ state: 'claimed' });
+
+    // No inbox event or terminal receipt was saved, modelling a lost native
+    // response. The bridge has no live operation now, so it may retry the exact
+    // native requestId; native admission provides the second idempotency fence.
+    store = new WorkspaceStore(db.storage as any);
+    expect(store.claimPrompt(input)).toEqual({ state: 'claimed' });
+    store.append('a', [{ seq: 0, type: 'agent/inbox/spliced', data: { inserted: [{ source: { rpcId: 'request-1' } }] } }]);
+    expect(store.claimPrompt(input)).toMatchObject({ state: 'complete', status: 200 });
   });
   it('recovers a claimed prompt after a runtime restart without duplicating persisted input', () => {
     const db = database(); let store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
@@ -32,6 +45,76 @@ describe('ordered durable sessions', () => {
     store.append('a', [{ seq: 0, type: 'agent/inbox/spliced', data: { inserted: [{ source: { rpcId: 'request-1' } }] } }]);
     expect(store.claimPrompt(input)).toMatchObject({ state: 'complete', status: 200 });
     expect(store.readEvents('a')).toHaveLength(1);
+  });
+  it('meters exact prompt receipt changes, retries and release', () => {
+    const db = database(); const store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
+    const used = () => Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes);
+    const input = { sessionId: 'a', requestId: 'request-1', fingerprint: 'a'.repeat(64), owner: 'one' };
+    const before = used();
+    store.claimPrompt(input);
+    const claimed = used();
+    expect(claimed).toBeGreaterThan(before);
+    expect(store.claimPrompt(input)).toEqual({ state: 'claimed' });
+    expect(used()).toBe(claimed);
+
+    store.claimPrompt({ ...input, owner: 'a-longer-runtime-owner' });
+    expect(used() - claimed).toBe(Buffer.byteLength('a-longer-runtime-owner') - Buffer.byteLength('one'));
+    store.completePrompt({ ...input, owner: 'a-longer-runtime-owner', status: 200, response: 'saved response', contentType: 'application/json' });
+    expect(used()).toBeGreaterThan(claimed);
+
+    const pending = { sessionId: 'a', requestId: 'request-2', fingerprint: 'b'.repeat(64), owner: 'runtime' };
+    const beforePending = used();
+    store.claimPrompt(pending);
+    expect(used()).toBeGreaterThan(beforePending);
+    store.releasePrompt(pending);
+    expect(used()).toBe(beforePending);
+    store.releasePrompt(pending);
+    expect(used()).toBe(beforePending);
+  });
+  it('reconciles the complete legacy metadata baseline idempotently', () => {
+    const db = database(); let store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
+    const receipt = { sessionId: 'a', requestId: 'request-1', fingerprint: 'a'.repeat(64), owner: 'runtime' };
+    store.claimPrompt(receipt);
+    store.completePrompt({ ...receipt, status: 200, response: 'durable', contentType: 'application/json' });
+    store.append('a', [{ seq: 0, type: 'message', data: { text: 'saved' } }]);
+    store.openUnit({ name: 'workspace', version: 1, tables: ['items'], hasGlobal: false });
+    store.mutateUnit('workspace', { op: 'put', table: 'items', key: 'one', value: { saved: true } });
+    const exact = Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes);
+
+    db.raw.prepare('UPDATE office_metadata_quota SET bytes=1 WHERE id=1').run();
+    new WorkspaceStore(db.storage as any);
+    expect(Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes)).toBe(exact);
+    store = new WorkspaceStore(db.storage as any);
+    expect(Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes)).toBe(exact);
+
+    store.deleteSession('a');
+    expect(Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes)).toBeLessThan(exact);
+  });
+  it('bounds the number of prompt receipts independently of their payload size', () => {
+    const db = database();
+    const storage = {
+      ...db.storage,
+      sql: { exec: (query: string, ...bindings: any[]) => query === 'SELECT COUNT(*) AS count FROM office_prompt_receipts'
+        ? { toArray: () => [{ count: 100_000 }] }
+        : db.storage.sql.exec(query, ...bindings) },
+    };
+    const store = new WorkspaceStore(storage as any); store.createSession({ header: { id: 'a' } });
+    expect(() => store.claimPrompt({ sessionId: 'a', requestId: 'request-1', fingerprint: 'a'.repeat(64), owner: 'runtime' }))
+      .toThrow('prompt receipt limit');
+  });
+  it('rolls back receipt changes that would exceed the metadata quota', () => {
+    const db = database(); const store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
+    const input = { sessionId: 'a', requestId: 'request-1', fingerprint: 'a'.repeat(64), owner: 'runtime' };
+    store.claimPrompt(input);
+    db.raw.prepare('UPDATE office_metadata_quota SET bytes=? WHERE id=1').run(256 * 1024 * 1024);
+    expect(() => store.completePrompt({ ...input, status: 200, response: 'too much', contentType: 'application/json' }))
+      .toThrow('storage limit');
+    expect(db.raw.prepare('SELECT state,response FROM office_prompt_receipts WHERE session_id=? AND request_id=?').get('a', 'request-1'))
+      .toEqual({ state: 'pending', response: null });
+    db.raw.prepare('UPDATE office_metadata_quota SET bytes=? WHERE id=1').run(256 * 1024 * 1024 + 100);
+    const overLimit = Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes);
+    store.releasePrompt(input);
+    expect(Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes)).toBeLessThan(overLimit);
   });
   it('refuses gaps and changed history while accepting an identical committed prefix plus a new suffix', () => {
     const db = database(); const store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } }); store.append('a', [{ seq: 0 }]);
@@ -99,5 +182,34 @@ describe('ordered durable sessions', () => {
     expect(() => store.mutateUnit('workspaces', { op: 'put', table: 'other', key: 'x', value: 1 })).toThrow();
     expect(() => store.mutateUnit('workspaces', { op: 'global', value: 1 })).toThrow();
     expect(() => store.openUnit({ name: 'workspaces', version: 2, tables: ['items'], hasGlobal: false, compatibleVersions: [1] })).toThrow('version');
+  });
+  it('bounds and meters unit descriptors while preserving populated table shape', () => {
+    const db = database(); const store = new WorkspaceStore(db.storage as any);
+    const used = () => Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes);
+    const before = used();
+    store.openUnit({ name: 'workspaces', version: 1, tables: ['items'], hasGlobal: true });
+    const opened = used();
+    expect(opened).toBeGreaterThan(before);
+    store.openUnit({ name: 'workspaces', version: 1, tables: ['items', 'later'], hasGlobal: true });
+    expect(used()).toBeGreaterThan(opened);
+    store.mutateUnit('workspaces', { op: 'put', table: 'items', key: 'one', value: { saved: true } });
+    store.mutateUnit('workspaces', { op: 'global', value: { saved: true } });
+    expect(() => store.openUnit({ name: 'workspaces', version: 1, tables: ['later'], hasGlobal: true })).toThrow('saved records');
+    expect(() => store.openUnit({ name: 'workspaces', version: 1, tables: ['items', 'later'], hasGlobal: false })).toThrow('saved records');
+    expect(store.loadUnit('workspaces')).toMatchObject({ tables: { items: { one: { saved: true } } }, global: { saved: true } });
+    expect(() => store.openUnit({ name: 'x'.repeat(65), version: 1, tables: [], hasGlobal: false })).toThrow();
+    expect(() => store.openUnit({ name: 'bounded', version: 1, tables: Array.from({ length: 65 }, (_, index) => `table_${index}`), hasGlobal: false })).toThrow();
+    expect(() => store.openUnit({ name: 'duplicates', version: 1, tables: ['items', 'items'], hasGlobal: false })).toThrow('unique');
+  });
+  it('caps the number of storage units', () => {
+    const db = database();
+    const storage = {
+      ...db.storage,
+      sql: { exec: (query: string, ...bindings: any[]) => query === 'SELECT COUNT(*) AS count FROM office_units'
+        ? { toArray: () => [{ count: 64 }] }
+        : db.storage.sql.exec(query, ...bindings) },
+    };
+    const store = new WorkspaceStore(storage as any);
+    expect(() => store.openUnit({ name: 'extra', version: 1, tables: [], hasGlobal: false })).toThrow('unit limit');
   });
 });

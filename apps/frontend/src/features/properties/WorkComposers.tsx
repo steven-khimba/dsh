@@ -186,6 +186,7 @@ export function OfferComposer({
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
   const pending = useRef<PendingCreate | undefined>(undefined);
+  const searchGeneration = useRef(0);
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (creatingRef.current) return;
@@ -259,6 +260,9 @@ export function OfferComposer({
       saved = true;
       form.reset();
       setParty(undefined);
+      setParties([]);
+      setQuery("");
+      searchGeneration.current += 1;
       setFeedback("Offer recorded.");
     } catch (error) {
       setFeedback(errorMessage(error));
@@ -281,7 +285,10 @@ export function OfferComposer({
             value={query}
             disabled={creating}
             onChange={(event) => {
+              searchGeneration.current += 1;
               setQuery(event.target.value);
+              setParties([]);
+              setParty(undefined);
             }}
           />
         </label>
@@ -290,11 +297,18 @@ export function OfferComposer({
           className="secondary"
           disabled={creating}
           onClick={() => {
+            const requestGeneration = ++searchGeneration.current;
+            setParties([]);
+            setParty(undefined);
             client
               .searchParties(query)
-              .then(setParties)
+              .then((results) => {
+                if (searchGeneration.current === requestGeneration)
+                  setParties(results);
+              })
               .catch((error: unknown) => {
-                setFeedback(errorMessage(error));
+                if (searchGeneration.current === requestGeneration)
+                  setFeedback(errorMessage(error));
               });
           }}
         >

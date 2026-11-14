@@ -63,9 +63,9 @@ describe('dist freshness gate', () => {
     const metadata = join(root, 'dist/frontend-build');
     await mkdir(join(output, 'office-assets'), { recursive: true });
     await mkdir(metadata, { recursive: true });
-    for (const name of ['account-HASH.js', 'account-HASH.css', 'mobile-login-HASH.js', 'mobile-login-HASH.css']) await writeFile(join(output, 'office-assets', name), '/* asset */');
-    for (const page of ['index.html', 'mobile-login.html']) await writeFile(join(output, page), '<html></html>');
-    await writeFile(join(metadata, 'asset-manifest.json'), JSON.stringify({ script: '/office-assets/account-HASH.js', stylesheet: '/office-assets/account-HASH.css', mobileLoginScript: '/office-assets/mobile-login-HASH.js', mobileLoginStylesheet: '/office-assets/mobile-login-HASH.css' }));
+    for (const name of ['account-HASH.js', 'account-HASH.css']) await writeFile(join(output, 'office-assets', name), '/* asset */');
+    for (const page of ['index.html']) await writeFile(join(output, page), '<html></html>');
+    await writeFile(join(metadata, 'asset-manifest.json'), JSON.stringify({ script: '/office-assets/account-HASH.js', stylesheet: '/office-assets/account-HASH.css' }));
     const inputs = { account: { inputs: {} }, workspace: { inputs: {} } };
     await writeFile(join(metadata, 'metafile.json'), JSON.stringify(inputs));
     await expect(auditFrontend(root)).resolves.toEqual([]);

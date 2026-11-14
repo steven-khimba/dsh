@@ -11,14 +11,30 @@ export interface ParsedWorkspaceScreen {
 }
 
 const sectionPattern = /^[a-z][a-z-]{0,31}$/u;
-const destinationPattern = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,1023}$/u;
+const destinationPattern = /^[A-Za-z0-9][A-Za-z0-9_.:%/-]{0,1023}$/u;
+
+function validDestination(value: string): boolean {
+  if (!destinationPattern.test(value)) return false;
+  const segments = value.split('/');
+  if (segments.some(segment => !segment)) return false;
+  return segments.every(segment => {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return false;
+    }
+    return decoded !== '.' && decoded !== '..' && !decoded.includes('/') && !decoded.includes('\\')
+      && /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/u.test(decoded);
+  });
+}
 
 /** Read only DSH's screen query parameter, leaving Harness-owned URL state alone. */
 export function parseWorkspaceScreen(href: string): ParsedWorkspaceScreen {
   const url = new URL(href);
   const present = url.searchParams.has(WORKSPACE_SCREEN_PARAMETER);
   const value = url.searchParams.get(WORKSPACE_SCREEN_PARAMETER);
-  if (!present || value === null || !destinationPattern.test(value)) return { present, route: null };
+  if (!present || value === null || !validDestination(value)) return { present, route: null };
   const section = value.split('/', 1)[0];
   if (!section || !sectionPattern.test(section)) return { present, route: null };
   return { present: true, route: { section, destination: `#${value}` } };
@@ -30,7 +46,7 @@ export function workspaceScreenHref(href: string, destination: string | null): s
   if (destination === null) url.searchParams.delete(WORKSPACE_SCREEN_PARAMETER);
   else {
     const value = destination.startsWith('#') ? destination.slice(1) : '';
-    if (!destinationPattern.test(value)) throw new Error('Invalid workspace screen destination.');
+    if (!validDestination(value)) throw new Error('Invalid workspace screen destination.');
     url.searchParams.set(WORKSPACE_SCREEN_PARAMETER, value);
   }
   return `${url.pathname}${url.search}${url.hash}`;

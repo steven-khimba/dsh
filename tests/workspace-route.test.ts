@@ -4,6 +4,7 @@ import {
   workspacePanelDestination,
   workspaceScreenHref,
 } from '../packages/hosted-office/src/client/workspace-route.js';
+import { resolveExactAccountNavigation } from '../packages/hosted-office/src/client/account-navigation.js';
 
 describe('workspace screen URL', () => {
   it('round-trips canonical screens without taking over the native fragment', () => {
@@ -22,6 +23,47 @@ describe('workspace screen URL', () => {
         destination: '#properties/org-a/property-1/instructions/instruction-1/marketing',
       },
     });
+  });
+
+  it('restores percent-encoded CRM identifiers without treating separators as identifiers', () => {
+    const destination = '#properties/org%3Aone/property%3Aone/instructions/instruction%3Aone/work';
+    const href = workspaceScreenHref('https://workspace.test/?theme=dark#native-session', destination);
+    const url = new URL(href, 'https://workspace.test');
+    expect(url.searchParams.get('screen')).toBe(destination.slice(1));
+    expect(parseWorkspaceScreen(url.href)).toEqual({
+      present: true,
+      route: { section: 'properties', destination },
+    });
+    for (const unsafe of [
+      '#properties/org/property%2Fone/overview',
+      '#properties/org/property%5Cone/overview',
+      '#properties/org/%2E%2E/overview',
+      '#properties/org/property%252Fone/overview',
+    ]) expect(() => workspaceScreenHref('https://workspace.test/', unsafe)).toThrow('Invalid workspace screen destination');
+  });
+
+  it('canonicalises compatible history entries and rejects entries for another active organisation', () => {
+    const legacyHref = 'https://workspace.test/?theme=dark&screen=properties%2Forg%3Aone%2Fproperty%3Aone%2Fdetails#native-session';
+    const parsed = parseWorkspaceScreen(legacyHref);
+    expect(parsed.route).toEqual({
+      section: 'properties',
+      destination: '#properties/org:one/property:one/details',
+    });
+    const target = resolveExactAccountNavigation(
+      parsed.route?.section,
+      parsed.route?.destination,
+      { properties: true, people: true, organisationId: 'org:one' },
+    );
+    expect(target?.destination).toBe('#properties/org%3Aone/property%3Aone/overview');
+    const canonicalHref = workspaceScreenHref(legacyHref, target?.destination ?? null);
+    expect(new URL(canonicalHref, 'https://workspace.test').searchParams.get('screen'))
+      .toBe('properties/org%3Aone/property%3Aone/overview');
+
+    expect(resolveExactAccountNavigation(
+      parsed.route?.section,
+      parsed.route?.destination,
+      { properties: true, people: true, organisationId: 'org:other' },
+    )).toBeNull();
   });
 
   it('removes only its own screen state when returning to native Conversation', () => {

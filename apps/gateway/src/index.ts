@@ -3,7 +3,7 @@ import { purgeEstateDraftMaterial } from './estate-draft-material.js';
 import { estateVoiceEnabled, purgeEstateVoiceDrafts } from './estate-voice.js';
 import { estateTodayAttention } from './estate-workflow.js';
 import { estateAgents, processEstateJobs } from './estate-agents.js';
-import { crmAccountRoutes, getCrmAccess } from './crm-integration.js';
+import { crmAccountRoutes, getCrmAccess, processCrmBrochureJobs } from './crm-integration.js';
 import { forwardWebsiteIntake, websiteIntakePath } from './crm-website-intake.js';
 export { CrmEstateBridge, CrmOfficeBridge } from './crm-integration.js';
 export { EstateJob } from './estate-agents.js';
@@ -34,12 +34,15 @@ const estateWelcomeImage = '/images/estate-welcome.webp';
 const propertyContextId = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const accountLaunchSection = z.enum(['today', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand', 'calendar']);
 type AccountLaunchSection = z.infer<typeof accountLaunchSection>;
-const accountEntityId = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
-const accountPropertyDestination = new RegExp(
-  `^#properties/(${accountEntityId})/${accountEntityId}(?:/(?:overview|work|documents|marketing|activity)|/instructions/${accountEntityId}(?:/(?:overview|work|documents|marketing|activity))?)?$`,
-  'u',
-);
-const accountPeopleDestination = new RegExp(`^#people/(${accountEntityId})/${accountEntityId}$`, 'u');
+const accountEntityId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
+function accountEntitySegment(value: string | undefined): string | undefined {
+  if (value === undefined) return;
+  try {
+    const decoded = decodeURIComponent(value);
+    return accountEntityId.test(decoded) ? decoded : undefined;
+  } catch { return; }
+}
+const propertyStages = new Set(['overview', 'work', 'documents', 'marketing', 'activity']);
 
 /** Accept only canonical account hashes. They are panel state, never redirect targets. */
 function accountLaunchDestination(section: AccountLaunchSection, destination: string): { organisationId?: string } | null {
@@ -47,13 +50,20 @@ function accountLaunchDestination(section: AccountLaunchSection, destination: st
   if (section === 'work') return destination === '#work' || destination === '#work/files' ? {} : null;
   if (section === 'properties') {
     if (destination === '#properties' || destination === '#properties/new') return {};
-    const match = accountPropertyDestination.exec(destination);
-    return match?.[1] ? { organisationId: match[1] } : null;
+    const parts = destination.split('/');
+    const organisationId = accountEntitySegment(parts[1]);
+    if (parts[0] !== '#properties' || !organisationId || !accountEntitySegment(parts[2])) return null;
+    if (parts.length === 3 || parts.length === 4 && propertyStages.has(parts[3]!)) return { organisationId };
+    if (parts[3] === 'instructions' && accountEntitySegment(parts[4])
+      && (parts.length === 5 || parts.length === 6 && propertyStages.has(parts[5]!))) return { organisationId };
+    return null;
   }
   if (section === 'people') {
     if (destination === '#people') return {};
-    const match = accountPeopleDestination.exec(destination);
-    return match?.[1] ? { organisationId: match[1] } : null;
+    const parts = destination.split('/');
+    const organisationId = accountEntitySegment(parts[1]);
+    return parts[0] === '#people' && parts.length === 3 && organisationId && accountEntitySegment(parts[2])
+      ? { organisationId } : null;
   }
   if (section === 'calendar') {
     if (destination === '#calendar') return {};
@@ -75,6 +85,7 @@ async function verifyPropertyWorkContext(
   env: Env,
   actor: { organisationId: string; userId: string },
   input: { propertyId: string; instructionId?: string },
+  requestSignal?: AbortSignal,
 ): Promise<VerifiedPropertyWorkContext> {
   if (!env.CRM) throw new HTTPException(503, { message: 'The CRM is unavailable.' });
   let response: Response;
@@ -87,23 +98,31 @@ async function verifyPropertyWorkContext(
         'x-crm-user-id': propertyContextId.parse(actor.userId),
       },
       body: JSON.stringify({ input }),
+      signal: requestSignal ? AbortSignal.any([requestSignal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
     }));
   } catch {
+    requestSignal?.throwIfAborted();
     throw new HTTPException(503, { message: 'The CRM is unavailable.' });
   }
   if (!response.ok) {
-    const status = response.status === 403 ? 403 : response.status === 404 ? 404 : response.status === 409 ? 409 : 502;
+    await response.body?.cancel().catch(() => undefined);
+    const status = response.status === 403 ? 403 : response.status === 404 || response.status === 410 ? 404 : response.status === 409 ? 409 : 502;
     throw new HTTPException(status, { message: status === 404
       ? 'This property or instruction is no longer available.'
       : status === 403 ? 'You do not have access to this property.' : 'The property context could not be verified.' });
   }
-  const envelope = z.object({ result: z.looseObject({
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(response, 1024 * 1024))); }
+  catch { requestSignal?.throwIfAborted(); throw new HTTPException(502, { message: 'The CRM returned an unreadable property context.' }); }
+  const parsed = z.object({ result: z.looseObject({
     property: z.looseObject({ id: propertyContextId, revision: z.number().int().positive() }),
     selectedInstruction: z.looseObject({ id: propertyContextId, revision: z.number().int().positive() }).nullable(),
-  }) }).parse(await response.json());
+  }) }).safeParse(body);
+  if (!parsed.success) throw new HTTPException(502, { message: 'The CRM returned an invalid property context.' });
+  const envelope = parsed.data;
   if (envelope.result.property.id !== input.propertyId) throw new HTTPException(502, { message: 'The CRM returned a mismatched property context.' });
   if (input.instructionId && envelope.result.selectedInstruction?.id !== input.instructionId) {
-    throw new HTTPException(404, { message: 'This instruction does not belong to the selected property.' });
+    throw new HTTPException(502, { message: 'The CRM returned a mismatched instruction context.' });
   }
   return {
     propertyId: envelope.result.property.id, propertyRevision: envelope.result.property.revision,
@@ -124,7 +143,12 @@ app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
   if (c.env.ENVIRONMENT !== 'local' && url.protocol !== 'https:') return c.redirect(`https://${url.host}${url.pathname}${url.search}`, 308);
   const workspace = /^w-([a-f0-9]{32})\./.exec(url.hostname);
-  if (workspace && url.hostname === `w-${workspace[1]}.${c.env.WORKSPACE_DOMAIN}`) return c.env.SETUP_ONLY === 'true' ? c.json({ error: 'Workspace setup is in progress' }, 503) : workspaceRequest(c.req.raw, c.env, workspace[1]!);
+  if (workspace && url.hostname === `w-${workspace[1]}.${c.env.WORKSPACE_DOMAIN}`) {
+    if (c.env.SETUP_ONLY === 'true') return c.json({ error: 'Workspace setup is in progress' }, 503);
+    if (c.env.WORKSPACE_ROUTING !== 'shared') return workspaceRequest(c.req.raw, c.env, workspace[1]!);
+    if (!['GET', 'HEAD'].includes(c.req.method)) return c.json({ error: 'Open this workspace at the Reagent address before making changes.' }, 409);
+    return c.redirect(`${c.env.APP_ORIGIN}${url.pathname}${url.search}`, 308);
+  }
   if (url.origin !== c.env.APP_ORIGIN) return c.json({ error: 'Unknown host' }, 404);
   if (c.env.WORKSPACE_ROUTING === 'shared' && c.env.SETUP_ONLY !== 'true' && isSharedWorkspacePath(url.pathname)) {
     return workspaceRequest(c.req.raw, c.env);
@@ -132,9 +156,15 @@ app.use('*', async (c, next) => {
   await next();
   c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
   const publicIllustration = url.pathname === estateWelcomeImage && [200, 304].includes(c.res.status);
-  c.header('Cache-Control', publicIllustration ? 'public, max-age=86400' : 'no-store');
+  // Only content-addressed build output is immutable. Check the response type
+  // too: a missing asset can fall through to the static host's HTML document.
+  const immutableAsset = /^\/office-assets\/[\w-]+-[A-Z0-9]{8}\.(?:js|css)$/u.test(url.pathname)
+    && [200, 304].includes(c.res.status)
+    && /^(?:text\/(?:javascript|css)|application\/javascript)(?:;|$)/u.test(c.res.headers.get('content-type') ?? '');
+  c.header('Cache-Control', immutableAsset ? 'public, max-age=31536000, immutable' : publicIllustration ? 'public, max-age=86400' : 'no-store');
   const ancestor = c.get('officePanelAncestor') ?? "'none'";
-  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
+  const frameSources = c.get('officePanelAncestor') ? "'self' blob:" : "'self'";
+  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-src ${frameSources}; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
 });
 app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.2', setupRequired: c.env.SETUP_ONLY === 'true' }));
@@ -225,13 +255,17 @@ app.get('/api/today', async c => {
   if (!enabled) throw new HTTPException(404, { message: 'Today is unavailable for this agency' });
   const section = z.enum(['attention', 'work', 'schedule']).parse(c.req.query('section'));
   const updatedAt = new Date().toISOString();
-  if (section === 'attention') return c.json({ section, updatedAt, items: await estateTodayAttention(c.env, organisationId, principal.userId) });
+  if (section === 'attention') {
+    const preview = await estateTodayAttention(c.env, organisationId, principal.userId);
+    return c.json({ section, updatedAt, items: preview.items,
+      attentionIncomplete: preview.incomplete, attentionScanned: preview.scanned });
+  }
   const workspace = await privateWorkspace(c.env, principal);
   const stub = c.env.WORKSPACES.getByName(workspace.id);
   await stub.initialise(workspace.id);
   if (section === 'schedule') return c.json({ section, updatedAt, items: await stub.todaySchedule() });
   const [items, privateDrafts] = await Promise.all([stub.todayWork(), listPrivateDrafts(c.env, principal, 5)]);
-  return c.json({ section, updatedAt, items, drafts: privateDrafts });
+  return c.json({ section, updatedAt, items, ...privateDrafts });
 });
 app.get('/api/workspace', async c => {
   const w = await privateWorkspace(c.env, c.get('principal')); const stub = c.env.WORKSPACES.getByName(w.id);
@@ -283,7 +317,7 @@ app.post('/api/workspace/launch', async c => {
   const verified = input.intent === 'property'
     ? await verifyPropertyWorkContext(c.env, { organisationId: w.organisation_id, userId: w.user_id }, {
       propertyId: input.propertyId!, ...(input.instructionId ? { instructionId: input.instructionId } : {}),
-    })
+    }, c.req.raw.signal)
     : undefined;
   const launchIntent = verified ? {
     intent: 'property' as const, ...verified, ...(input.prompt ? { prompt: input.prompt } : {}),
@@ -299,7 +333,12 @@ app.post('/api/workspace/stop', async c => {
 });
 app.post('/api/workspace/upload', async c => {
   const w = await privateWorkspace(c.env, c.get('principal'));
-  const filename = safeFilename(decodeURIComponent(c.req.header('x-filename') ?? ''));
+  let filename: string;
+  try { filename = safeFilename(decodeURIComponent(c.req.header('x-filename') ?? '')); }
+  catch (error) {
+    if (error instanceof URIError) throw new HTTPException(400, { message: 'Invalid filename' });
+    throw error;
+  }
   const bytes = await boundedBody(c.req.raw, integerLimit(c.env.MAX_FILE_BYTES, 52428800, 52428800));
   const stub = c.env.WORKSPACES.getByName(w.id); await stub.initialise(w.id);
   return c.json(await stub.putArtifact(filename, bytes, c.req.header('content-type') ?? 'application/octet-stream', 'source'));
@@ -313,14 +352,6 @@ app.delete('/api/files/:id', async c => {
   const deleted = await c.env.WORKSPACES.getByName(w.id).deleteArtifact(c.req.param('id'), version);
   if (!deleted) throw new HTTPException(409, { message: 'This file changed before it could be deleted. Refresh All files and try again.' });
   await audit(c.env, 'file.deleted', 'success', p, c.req.param('id')); return c.json({ ok: true });
-});
-app.get('/api/conversations/:id/archive', async c => {
-  const w = await privateWorkspace(c.env, c.get('principal'));
-  return c.env.WORKSPACES.getByName(w.id).traceDownload(c.req.param('id'));
-});
-app.get('/api/conversations/:id/archive/status', async c => {
-  const w = await privateWorkspace(c.env, c.get('principal'));
-  return c.env.WORKSPACES.getByName(w.id).traceStatus(c.req.param('id'));
 });
 app.get('/api/conversations/:id/archive', async c => {
   const w = await privateWorkspace(c.env, c.get('principal'));
@@ -406,7 +437,7 @@ const sharedAccountPaths = [
   '/office-assets', '/appearance.js', '/paper-tokens.css', '/office-theme.css',
   '/images', '/crm-brochure-fonts',
   '/api/crm',
-  estateWelcomeImage, '/mobile-login', '/mobile-login.html', '/office-assets',
+  estateWelcomeImage, '/office-assets',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents',
   '/api/today', '/api/drafts', '/api/calendar-mock', '/api/email', '/api/files', '/api/property-results', '/api/property-files',
   '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo',
@@ -431,18 +462,28 @@ function workspaceCookie(env: Env, token: string): string {
   return `${name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800${env.ENVIRONMENT === 'local' ? '' : '; Secure'}`;
 }
 
+function sharedAccountEntry(url: URL, env: Env): Response {
+  const target = new URL(`/account${url.search}`, env.APP_ORIGIN);
+  const screen = url.searchParams.get('screen');
+  const section = accountLaunchSection.safeParse(screen?.split('/')[0]).data;
+  if (screen && section && accountLaunchDestination(section, `#${screen}`)) target.hash = screen;
+  return new Response(null, { status: 303, headers: {
+    location: target.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+  } });
+}
+
 async function openSharedWorkspace(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const accountToken = requestCookie(request, sessionCookie(env));
   const principal = await readPrincipal(env, accountToken);
   if (!principal?.organisationId) {
-    return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
+    return sharedAccountEntry(url, env);
   }
   const organisation = await env.DB.prepare(`SELECT e.enabled FROM memberships m
     JOIN organisations o ON o.id=m.organisation_id LEFT JOIN estate_settings e ON e.organisation_id=o.id
     WHERE m.user_id=? AND o.id=? AND m.status='active' AND o.deleted_at IS NULL`)
     .bind(principal.userId, principal.organisationId).first<{ enabled: number | null }>();
-  if (!organisation) return Response.redirect(`${env.APP_ORIGIN}/account${url.search}`, 303);
+  if (!organisation) return sharedAccountEntry(url, env);
   const workspace = await privateWorkspace(env, principal);
   const stub = env.WORKSPACES.getByName(workspace.id);
   await stub.initialise(workspace.id);
@@ -455,12 +496,40 @@ async function openSharedWorkspace(request: Request, env: Env): Promise<Response
   await env.DB.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)')
     .bind(await hash(token), workspace.id, principal.sessionHash, now() + 8 * 3600, launchIntent).run();
   return new Response(null, { status: 303, headers: {
-    location: '/', 'set-cookie': workspaceCookie(env, token), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+    location: `/${url.search}`, 'set-cookie': workspaceCookie(env, token), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
   } });
+}
+
+const launchClaimField = '__officeLaunchClaim';
+// A client attempt is bounded at 30 seconds. Keep the server lease beyond that
+// boundary so a timed-out owner stops before another tab can take over.
+const launchClaimSeconds = 60;
+type StoredLaunchIntent = Record<string, unknown> & {
+  [launchClaimField]?: { id: string; expiresAt: number };
+};
+
+function storedLaunchIntent(value: string): StoredLaunchIntent {
+  const parsed: unknown = JSON.parse(value);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid stored workspace launch');
+  return parsed as StoredLaunchIntent;
+}
+
+function publicLaunchIntent(value: StoredLaunchIntent): Record<string, unknown> {
+  const { [launchClaimField]: _claim, ...intent } = value;
+  return intent;
 }
 
 async function workspaceRequest(request: Request, env: Env, workspaceId?: string, local = false): Promise<Response> {
   const url = new URL(request.url); const cookieName = env.ENVIRONMENT === 'local' ? 'office_workspace' : '__Host-office_workspace';
+  // External document navigations must establish a same-site account page
+  // before entering the private shell. Redirect chains retain cross-site
+  // fetch metadata even after a shared-host workspace grant is issued.
+  if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)
+    && request.headers.get('sec-fetch-site') === 'cross-site'
+    && request.headers.get('sec-fetch-mode') === 'navigate'
+    && request.headers.get('sec-fetch-dest') === 'document') {
+    return sharedAccountEntry(url, env);
+  }
   const cookie = requestCookie(request, cookieName);
   const sharedAccountToken = workspaceId ? undefined : requestCookie(request, sessionCookie(env));
   if (url.pathname === '/__office/enter') {
@@ -518,7 +587,9 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   }
   const propertyBindingPath = /^\/sessions\/([^/]+)\/property-binding$/u.exec(url.pathname);
   if (propertyBindingPath) {
-    const sessionId = decodeURIComponent(propertyBindingPath[1]!);
+    let sessionId: string;
+    try { sessionId = decodeURIComponent(propertyBindingPath[1]!); }
+    catch { return Response.json({ error: 'Invalid conversation identifier.' }, { status: 400 }); }
     const stub = env.WORKSPACES.getByName(workspaceId);
     await stub.initialise(workspaceId);
     if (request.method === 'GET') {
@@ -569,7 +640,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     }
     const verified = await verifyPropertyWorkContext(env, { organisationId: allowed.organisation_id, userId: allowed.user_id }, {
       propertyId: requested.propertyId, ...(requested.instructionId ? { instructionId: requested.instructionId } : {}),
-    });
+    }, request.signal);
     if (launchContext && (verified.propertyRevision !== launchContext.propertyRevision
       || (verified.instructionRevision ?? null) !== (launchContext.instructionRevision ?? null))) {
       return Response.json({ error: 'This property changed after the private conversation was launched. Start a new property chat.' }, { status: 409 });
@@ -592,7 +663,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     const instructionId = url.searchParams.has('instructionId') ? propertyContextId.parse(url.searchParams.get('instructionId')) : undefined;
     await verifyPropertyWorkContext(env, { organisationId: allowed.organisation_id, userId: allowed.user_id }, {
       propertyId, ...(instructionId ? { instructionId } : {}),
-    });
+    }, request.signal);
     const stub = env.WORKSPACES.getByName(workspaceId);
     await stub.initialise(workspaceId);
     return Response.json({ sessions: await stub.listPropertySessions(propertyId, instructionId) }, {
@@ -628,14 +699,61 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     if (request.method === 'POST') {
       const row = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
         .bind(tokenHash, workspaceId).first<{ launch_intent: string | null }>();
-      return Response.json(row?.launch_intent ? { intent: JSON.parse(row.launch_intent), receipt } : { intent: null }, { headers });
+      if (!row?.launch_intent) return Response.json({ intent: null }, { headers });
+      const stored = storedLaunchIntent(row.launch_intent);
+      const intent = publicLaunchIntent(stored);
+      const requestedClaim = request.headers.get('x-office-launch-claim');
+      if (requestedClaim === null) return Response.json({ intent, receipt }, { headers });
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(requestedClaim)) {
+        return Response.json({ error: 'Invalid workspace launch claim.' }, { status: 400, headers });
+      }
+      const timestamp = now();
+      const activeClaim = stored[launchClaimField];
+      if (activeClaim && activeClaim.id !== requestedClaim && activeClaim.expiresAt > timestamp) {
+        return Response.json({
+          intent, receipt, claimed: false,
+          retryAfterMs: Math.min((activeClaim.expiresAt - timestamp + 1) * 1000, (launchClaimSeconds + 1) * 1000),
+        }, { headers });
+      }
+      const claimed = JSON.stringify({ ...intent, [launchClaimField]: { id: requestedClaim, expiresAt: timestamp + launchClaimSeconds } });
+      const result = await env.DB.prepare(`UPDATE workspace_sessions SET launch_intent=?
+        WHERE token_hash=? AND workspace_id=? AND launch_intent=?`)
+        .bind(claimed, tokenHash, workspaceId, row.launch_intent).run();
+      if (result.meta.changes === 1) return Response.json({ intent, receipt, claimed: true }, { headers });
+      const latest = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
+        .bind(tokenHash, workspaceId).first<{ launch_intent: string | null }>();
+      if (!latest?.launch_intent) return Response.json({ intent: null }, { headers });
+      const latestStored = storedLaunchIntent(latest.launch_intent);
+      const latestClaim = latestStored[launchClaimField];
+      const ownsLatest = latestClaim?.id === requestedClaim && latestClaim.expiresAt > timestamp;
+      return Response.json({
+        intent: publicLaunchIntent(latestStored), receipt,
+        claimed: ownsLatest,
+        ...(!ownsLatest ? {
+          retryAfterMs: latestClaim && latestClaim.expiresAt > timestamp
+            ? Math.min((latestClaim.expiresAt - timestamp + 1) * 1000, (launchClaimSeconds + 1) * 1000)
+            : 1000,
+        } : {}),
+      }, { headers });
     }
     if (request.method === 'DELETE') {
       if (request.headers.get('x-office-launch-receipt') !== receipt) {
         return Response.json({ error: 'This launch belongs to a different workspace session.' }, { status: 409, headers });
       }
-      await env.DB.prepare('UPDATE workspace_sessions SET launch_intent=NULL WHERE token_hash=? AND workspace_id=?')
-        .bind(tokenHash, workspaceId).run();
+      const row = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
+        .bind(tokenHash, workspaceId).first<{ launch_intent: string | null }>();
+      if (!row?.launch_intent) return new Response(null, { status: 204, headers });
+      const activeClaim = storedLaunchIntent(row.launch_intent)[launchClaimField];
+      const requestedClaim = request.headers.get('x-office-launch-claim');
+      if (activeClaim && activeClaim.id !== requestedClaim) {
+        return Response.json({ error: 'This launch is being restored in another browser tab.' }, { status: 409, headers });
+      }
+      const result = await env.DB.prepare(`UPDATE workspace_sessions SET launch_intent=NULL
+        WHERE token_hash=? AND workspace_id=? AND launch_intent=?`)
+        .bind(tokenHash, workspaceId, row.launch_intent).run();
+      if (result.meta.changes !== 1) {
+        return Response.json({ error: 'The workspace launch changed before it could be acknowledged.' }, { status: 409, headers });
+      }
       return new Response(null, { status: 204, headers });
     }
     return new Response(null, { status: 405, headers: { ...headers, allow: 'POST, DELETE' } });
@@ -661,31 +779,42 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   }
   return response;
 }
+async function runMaintenancePhase(name: string, operation: () => Promise<unknown>, failures: unknown[]): Promise<void> {
+  try { await operation(); }
+  catch (error) { failures.push(error); console.error(JSON.stringify({ event: 'maintenance_phase_failed', phase: name, category: error instanceof Error ? error.name : 'Unknown' })); }
+}
+
 export default {
   fetch: app.fetch,
   async scheduled(_event: ScheduledController, env: Env) {
-    await env.DB.batch([
+    const failures: unknown[] = [];
+    await runMaintenancePhase('expired_sessions', () => env.DB.batch([
       env.DB.prepare('DELETE FROM sessions WHERE expires_at<?').bind(now()),
       env.DB.prepare('DELETE FROM oauth_states WHERE expires_at<?').bind(now()),
       env.DB.prepare('DELETE FROM workspace_tickets WHERE expires_at<?').bind(now()),
       env.DB.prepare('DELETE FROM workspace_sessions WHERE expires_at<?').bind(now()),
+    ]), failures);
+    await runMaintenancePhase('estate_jobs', () => processEstateJobs(env), failures);
+    await runMaintenancePhase('crm_brochure_jobs', () => processCrmBrochureJobs(env), failures);
+    await Promise.all([
+      runMaintenancePhase('drafts', () => purgeExpiredDrafts(env), failures),
+      runMaintenancePhase('voice_drafts', () => purgeEstateVoiceDrafts(env), failures),
+      runMaintenancePhase('draft_material', () => purgeEstateDraftMaterial(env), failures),
+      runMaintenancePhase('operation_receipts', () => env.DB.prepare('DELETE FROM estate_operation_receipts WHERE created_at<?').bind(now() - 30 * 86400).run(), failures),
     ]);
-    await processEstateJobs(env);
-    await Promise.allSettled([
-      purgeExpiredDrafts(env),
-      purgeEstateVoiceDrafts(env),
-      purgeEstateDraftMaterial(env),
-      env.DB.prepare('DELETE FROM estate_operation_receipts WHERE created_at<?').bind(now() - 30 * 86400).run(),
-    ]);
-    const workspaces = await env.DB.prepare('SELECT id FROM workspaces').all<{ id: string }>();
-    for (const workspace of workspaces.results) {
-      const stub = env.WORKSPACES.getByName(workspace.id);
-      try {
-        if (!await stub.resumeWorkspaceDeletion()) await stub.purgeDeleted();
-      } catch (error) {
-        console.error(JSON.stringify({ event: 'workspace_maintenance_failed', workspaceId: workspace.id, category: error instanceof Error ? error.name : 'Unknown' }));
+    await runMaintenancePhase('workspaces', async () => {
+      const workspaces = await env.DB.prepare('SELECT id FROM workspaces').all<{ id: string }>();
+      for (const workspace of workspaces.results) {
+        const stub = env.WORKSPACES.getByName(workspace.id);
+        try {
+          if (!await stub.resumeWorkspaceDeletion()) await stub.purgeDeleted();
+        } catch (error) {
+          failures.push(error);
+          console.error(JSON.stringify({ event: 'workspace_maintenance_failed', workspaceId: workspace.id, category: error instanceof Error ? error.name : 'Unknown' }));
+        }
       }
-    }
+    }, failures);
+    if (failures.length) throw new AggregateError(failures, 'Scheduled maintenance did not complete');
   },
 } satisfies ExportedHandler<Env>;
 export { app };

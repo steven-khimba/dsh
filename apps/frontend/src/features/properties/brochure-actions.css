@@ -1,0 +1,93 @@
+.brochure-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.property-panel.brochure-panel {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.brochure-action.brochure-action {
+  position: relative;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--blue);
+  cursor: pointer;
+  line-height: 1;
+  text-decoration: none;
+  translate: none;
+}
+
+.brochure-action.brochure-action:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--blue) 20%, var(--line));
+  background: color-mix(in srgb, var(--blue) 8%, transparent);
+  translate: none;
+}
+
+.brochure-action.brochure-action:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--blue) 70%, white);
+  outline-offset: 2px;
+}
+
+.brochure-action.brochure-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.38;
+}
+
+.brochure-action__icon {
+  width: 22px;
+  height: 22px;
+  pointer-events: none;
+}
+
+.brochure-preview {
+  display: block;
+  width: 100%;
+  height: min(72vh, 760px);
+  min-height: 520px;
+  margin-top: 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.brochure-history-details {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.brochure-history-details > summary {
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+@media (max-width: 620px) {
+  .brochure-panel .property-section-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .brochure-panel .property-section-heading > div:first-child {
+    min-width: 0;
+  }
+
+  .brochure-preview {
+    height: 62vh;
+    min-height: 430px;
+  }
+}

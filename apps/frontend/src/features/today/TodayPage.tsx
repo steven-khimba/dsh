@@ -5,6 +5,7 @@ import { isTodayResponse } from '../../contracts/account.js';
 import { propertyDraftInstruction } from '../../contracts/property-drafts.js';
 import { OfficeRequestError, type OfficeClient } from '../../adapters/office-client.js';
 import { errorMessage } from '../../shared/Status.js';
+import { encodeEntityRouteSegment } from '../../contracts/entity-route.js';
 import './today.css';
 
 const labels = {
@@ -65,7 +66,7 @@ interface ContinuedWork {
 
 export function attentionDestination(organisationId: string, propertyId: string, stage: TodayAttentionItem['stage']): string {
   const tab = { details: 'overview', assets: 'documents', campaign: 'marketing' }[stage];
-  return `#properties/${organisationId}/${propertyId}/${tab}`;
+  return `#properties/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(propertyId)}/${tab}`;
 }
 
 /** Combine private draft summaries with their chats without revealing draft contents. */
@@ -89,8 +90,8 @@ export function continuedWork(response: TodayResponse, organisationId: string): 
     if (tab && draft.resourceId) {
       const instructionId = draft.kind === 'property-details' ? propertyDraftInstruction(draft.id) : undefined;
       href = instructionId
-        ? `#properties/${organisationId}/${draft.resourceId}/instructions/${instructionId}/overview`
-        : `#properties/${organisationId}/${draft.resourceId}/${tab}`;
+        ? `#properties/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(draft.resourceId)}/instructions/${encodeEntityRouteSegment(instructionId)}/overview`
+        : `#properties/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(draft.resourceId)}/${tab}`;
       title = draft.kind === 'marketing' ? 'Marketing draft' : draft.kind === 'transcript' ? 'Transcript draft' : 'Property draft';
     } else if (draft.kind === 'property-create') { href = '#properties/new'; title = 'New property'; }
     else if (draft.kind === 'brand') { href = '#agency-brand'; title = 'Agency brand'; }
@@ -152,8 +153,11 @@ function Section({ id, ...props }: FeatureProps & { readonly id: TodaySectionId 
     </header>
     {launchFailure ? <p role="alert" className="error-panel">{launchFailure}</p> : null}
     {failure ? <p role="status" className="error-panel">{failure}{snapshot ? ` Showing the last update. ${displayTime(snapshot.updatedAt)}` : ''} <button type="button" className="text-button" disabled={loading} onClick={() => { setLoadingState({ scope, value: true }); setRefresh(value => value + 1); }}>Try again</button></p> : null}
+    {id === 'attention' && snapshot?.attentionIncomplete ? <p role="status" className="error-panel">This is a partial preview covering {snapshot.attentionScanned} properties. Higher-priority work may exist elsewhere in the catalogue. <a href="#properties" onClick={event => { event.preventDefault(); onNavigate('#properties'); }}>Review all properties</a>.</p> : null}
+    {id === 'work' && snapshot?.propertyDraftsUnavailable ? <p role="status" className="error-panel">Property drafts are temporarily unavailable. Your other private work is still shown.</p> : null}
     {!snapshot && loading ? <div className="today-loading" role="status"><span className="visually-hidden">Loading {labels[id][0].toLowerCase()}…</span><div aria-hidden="true"><span /><span /><span /></div></div> : null}
-    {snapshot && (id === 'work' ? work.length === 0 : snapshot.items.length === 0) ? <p className="muted">{labels[id][2]}</p> : null}
+    {snapshot && !(id === 'attention' && snapshot.attentionIncomplete)
+      && (id === 'work' ? work.length === 0 : snapshot.items.length === 0) ? <p className="muted">{labels[id][2]}</p> : null}
     <ul className="work-list">{id === 'work' ? work.map(item => <li key={item.id}>
       {item.href ? <a href={item.href} onClick={event => { event.preventDefault(); if (item.href) onNavigate(item.href); }}><strong>{item.title}</strong><span>Private draft · {displayTime(item.updatedAt)}</span></a>
         : <button type="button" className="text-button row-button" disabled={!profile.modelConfigured || launching} onClick={() => { launch({ sessionId: item.id }); }}><strong>{item.title}</strong><span>{item.hasDraft ? 'Private draft · ' : ''}{displayTime(item.updatedAt)}</span></button>}

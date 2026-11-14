@@ -2,17 +2,17 @@
 
 ## Required configuration
 
-Use a separate staging environment before enabling a customer beta. Copy `deployment.example.json` to `deployment.staging.json` and supply the Cloudflare account ID, zone, account origin, workspace domain, D1 database ID, Google login client ID and selected model provider. Office connector client IDs are optional and separate from Google sign-in. The account host and wildcard workspace host must be different in the default `subdomain` routing mode. Set `workspaceRouting: "shared"` to serve private workspaces at the account origin, with account controls at `/account`. Shared mode attaches only the account custom domain and selects the workspace from the authenticated user and organisation. The settings files are ignored by Git.
+Use a separate staging environment before enabling a customer beta. Copy `deployment.example.json` to `deployment.staging.json` and supply the Cloudflare account ID, zone, account origin, workspace domain, D1 database ID, Google login client ID and selected model provider. Office connector client IDs are optional and separate from Google sign-in. The account host and wildcard workspace host must be different in the default `subdomain` routing mode. Set `workspaceRouting: "shared"` to serve private workspaces at the account origin, with account controls at `/account`. New shared-mode installations attach only the account custom domain and select the workspace from the authenticated user and organisation. When migrating an existing subdomain installation, keep `workspaceRoutingEnabled: true` so old workspace bookmarks remain attached and redirect GET and HEAD requests to the account origin; mutations sent to an old host are rejected. The settings files are ignored by Git.
 
 To publish the account page before provider setup, set `setupOnly: true` in the deployment settings. By default this deploys the actual Worker and container with only the account custom-domain route. The gateway blocks every authentication, connection, workspace and private-data route, including requests carrying an existing session. `/health` reports `setupRequired: true`. Only a valid encryption key is required in this mode; blank provider secrets are omitted from the upload. This is a closed setup deployment, not a usable customer beta.
 
-To qualify workspace DNS and HTTPS before activation, keep `setupOnly: true` and set `workspaceRoutingEnabled: true`. This attaches the workspace base hostname as a Worker Custom Domain and adds the wildcard Worker route while the same gateway setup gate remains active. A matching workspace hostname must return the setup-in-progress `503` response and cannot open a private workspace. The base workspace hostname deliberately has no application route and returns `404`. The default remains `false`; full mode always attaches both routes regardless of this setting.
+To qualify workspace DNS and HTTPS before activation, keep `setupOnly: true` and set `workspaceRoutingEnabled: true`. This attaches the workspace base hostname as a Worker Custom Domain and adds the wildcard Worker route while the same gateway setup gate remains active. A matching workspace hostname must return the setup-in-progress `503` response and cannot open a private workspace. The base workspace hostname deliberately has no application route and returns `404`. The default remains `false`. Subdomain mode always attaches both routes after activation; shared mode attaches them only when this setting is true for legacy redirects.
 
 Before activation, configure the production Google login client and one model provider, provision wildcard workspace DNS/TLS, then set `setupOnly: false` and redeploy. Full mode requires the encryption key, Google login secret and the selected model-provider secret. Google Workspace and Microsoft 365 connectors can be configured independently with their own client IDs and secrets.
 
 Example layout: `office.example.com` for accounts and `w-<workspace-id>.workspaces.example.com` for each private workspace. The Worker has no `workers.dev` route. Provision a proxied wildcard DNS record for the workspace domain. A proxied `A` record whose content is the documentation-only address `192.0.2.1` can act as the DNS placeholder because the matching Worker route handles requests before an origin is used; do not expose it as DNS-only. Cloudflare provisions a managed certificate for the workspace base Custom Domain without requiring the paid Advanced Certificate Manager add-on, but do not infer wildcard coverage from successful base-host HTTPS. Inspect the issued certificate and verify that its SANs explicitly cover `*.workspaces.example.com`, then verify the setup-only `503` response on an actual `w-...` hostname before release.
 
-For a clean installation, set `appOrigin` to `https://reagent.khimba.ai` and `workspaceRouting` to `subdomain`. The account is served only at its configured origin. Existing Google subjects remain valid; new users require invitations. Private workspaces use `dsh-workspaces.khimba.ai`.
+For the Reagent installation, set `appOrigin` to `https://reagent.khimba.ai` and `workspaceRouting` to `shared`. Keep `workspaceRoutingEnabled: true` while old `dsh-workspaces.khimba.ai` links must redirect to Reagent. Existing Google subjects remain valid; new users require invitations. After deployment, stop and reopen running workspaces so their container receives the shared public and account URLs.
 
 Do not configure R2 public access, a public bucket domain or a blanket container egress rule. The Worker supplies file downloads after checking membership; only the named `office.internal` outbound handler is permitted from the Container. No API keys, OAuth secrets or refresh tokens are passed to the runtime.
 
@@ -39,7 +39,13 @@ Use `production` for a fresh production database. The command targets the databa
 
 `scripts/deploy.mjs` generates `.wrangler.staging.json` and checks the target D1 schema against `db/schema.sql` before uploading the Worker and Linux/amd64 images. The schema check reads metadata only. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
 
+### Campaign version-scope schema upgrade
 
+Campaign versions are unique within an organisation and CRM property. A D1 database created from the current schema therefore has `UNIQUE (organisation_id, property_id, version)` on `estate_campaigns`. An older database with `UNIQUE (property_id, version)` is incompatible: SQLite implements that table constraint with an automatic index which cannot be dropped or changed in place. Deployment preflight must report a different definition for `estate_campaigns` and stop before uploading the Worker. Do not add a second index, edit `sqlite_schema`, or claim the application-only change has upgraded an existing database; the obsolete automatic index would still reject otherwise valid cross-agency versions.
+
+An in-place table rebuild would require a temporary or replacement table and is not authorised by the table-approval policy. A possible alternative is a rehearsed blue/green D1 replacement using the existing schema names: quiesce all HTTP and scheduled writes on the schema-compatible deployed release, confirm no Estate job is queued, retrying or running, export a consistent data-only snapshot, initialise a replacement D1 database from the current schema, import the snapshot, and point an otherwise unchanged deployment configuration at the replacement database. Check the table-approval policy and obtain any required explicit approvals before provisioning; this description does not authorise new tables. Reuse the existing private R2 bucket and Durable Object namespaces so asset objects and private workspace history are not moved. This repository does not perform that cutover automatically, and changing `db/schema.sql` does not prove that any deployed D1 database was upgraded.
+
+Rehearse the complete export/import against staging at production data volume before scheduling the write freeze. Before rebinding, compare every table's row count and critical ID sets, run foreign-key and integrity checks, verify campaign/file/approval/history relationships, sample every referenced R2 storage class, and let the generated deployment configuration pass its normal schema check. Keep the source D1 database and the pre-cutover configuration unchanged for recovery, but do not treat rebinding it as a lossless rollback after writes reopen: new writes exist only in the replacement database. Perform signed-in acceptance while writes remain closed, record the cutover receipts, and reopen traffic only after deciding that rollback would require another controlled data reconciliation.
 
 ## Guided agency workspace pilot
 
@@ -118,6 +124,15 @@ Before release, create both a near-term one-off task and a recurrence from the U
 
 ## Reagent sign-in through Google
 
+Successful Google sign-in queues an immediate workspace warm
+start for the signed-in user and selected organisation. Sign-in waits only for
+the durable enqueue, not container readiness; enqueue or startup failures do not
+invalidate the session. The wake callback rechecks session expiry, ownership,
+organisation and current membership. Explicit Stop cancels a pending warm start.
+Sign-ins awaiting an organisation choice do not warm an arbitrary workspace.
+Warming uses the existing five-minute idle policy and does not create a new
+conversation or submit a prompt.
+
 Use a dedicated Google Auth Platform web client in the production Khimba project. Register the exact callback `https://reagent.khimba.ai/auth/callback/google`. Set the public client ID as `googleLoginClientId` and store its secret as `GOOGLE_LOGIN_CLIENT_SECRET`. Sign-in requests `openid email profile` and uses PKCE, a browser-bound one-use state and nonce. Google Workspace data access uses separate connector credentials.
 
 Sign-in uses existing verified Google subjects or a new invitation. Legacy identity transfers are no longer supported.
@@ -173,7 +188,7 @@ npm run preflight -- staging
 npm run deploy:staging
 ```
 
-Use separate settings, secrets, OAuth apps and storage for production. Run `node scripts/deploy.mjs production` only after staging acceptance. `npm run build` checks Worker bundling without publishing. Deployment requires Docker and an authenticated Cloudflare CLI with Workers, Containers, D1 and R2 permissions.
+Use separate settings, secrets, OAuth apps and storage for production. Run `node scripts/deploy.mjs production` only after staging acceptance. Both staging and production builds enforce the reviewed browser-operation policy, so a production rebuild cannot silently select the unrestricted policy variant. Promote a qualified immutable image digest when the deployment workflow supports it; matching build flags do not by themselves prove image identity. `npm run build` checks Worker bundling without publishing. Deployment requires Docker and an authenticated Cloudflare CLI with Workers, Containers, D1 and R2 permissions.
 
 `npm run check` starts with `check:tables` and `check:ownership`. Every new table name
 requires explicit user approval recorded in [TABLE-APPROVALS.md](TABLE-APPROVALS.md).

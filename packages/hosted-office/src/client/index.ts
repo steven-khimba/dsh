@@ -6,7 +6,7 @@ import {
   LEGACY_ACCOUNT_PANELS,
   parsePropertyBridgeRequest,
   propertyAccountDestination,
-  resolveAccountNavigation,
+  resolveExactAccountNavigation,
   type PropertyBridgeRequest,
 } from './account-navigation.js';
 import {
@@ -36,6 +36,7 @@ import {
   type PropertyWorkSidebarController,
 } from './property-work-sidebar.js';
 import { parseWorkspaceScreen, workspacePanelDestination, workspaceScreenHref } from './workspace-route.js';
+import { frameCoalescer } from './frame-coalescer.js';
 
 type ModuleRequire = (id: string) => Record<string, unknown>;
 
@@ -398,17 +399,18 @@ moduleWindow.__ModuleLoader__.load({
       destination: unknown,
       signal: AbortSignal,
       beforeSelect?: () => void,
-    ): Promise<void> {
+    ): Promise<string> {
       const current = await waitForOfficeContext(signal);
-      const target = resolveAccountNavigation(section, destination, {
+      const target = resolveExactAccountNavigation(section, destination, {
         properties: current.crmScope != null || current.estateAgents?.enabled === true,
         propertiesRoot: true,
         people: canAccessPeople(current),
         today: current.agencyExperience === true,
         work: current.agencyExperience !== true,
         agencyBrand: current.agencyExperience === true || current.estateAgents?.enabled === true,
+        organisationId: current.organisationId,
       });
-      if (!target || target.destination !== destination) throw new Error('The account destination is unavailable.');
+      if (!target) throw new Error('The account destination is unavailable.');
       if (target.panel !== 'schedules' && target.panel !== 'dsh-email.workbench') {
         await waitForAccountPanel(target.panel, signal);
       }
@@ -423,6 +425,7 @@ moduleWindow.__ModuleLoader__.load({
       }
       beforeSelect?.();
       ctx.layout.selectPanel(target.panel);
+      return target.destination;
     }
 
     function OfficeMark({ size = 24 }: { size?: number }): unknown {
@@ -542,7 +545,7 @@ moduleWindow.__ModuleLoader__.load({
             if (pendingSignOutTimer !== undefined) window.clearTimeout(pendingSignOutTimer);
             pendingSignOutTimer = window.setTimeout(() => { pendingSignOut = false; pendingSignOutTimer = undefined; }, 10_000);
             openSettings();
-            const frame = document.querySelector<HTMLIFrameElement>('iframe.dsh-office-account-panel');
+            const frame = document.querySelector<HTMLIFrameElement>('iframe.dsh-office-account-panel[data-office-section="settings"]');
             frame?.contentWindow?.postMessage({ type: 'dsh-office:signout-ping' }, new URL(context.accountURL).origin);
           } }, h(SignOutIcon, { size: 18 }), h('span', { className: 'dsh-account-menu__item-label' }, 'Sign out'))),
         ));
@@ -613,7 +616,7 @@ moduleWindow.__ModuleLoader__.load({
             const panelWindow = frame.current?.contentWindow;
             if (event.origin !== origin || !panelWindow || event.source !== panelWindow) return;
             const data = event.data as { type?: unknown; value?: unknown; destination?: unknown } | null;
-            if (data?.type === 'dsh-office:signout-ready' && pendingSignOut) {
+            if (data?.type === 'dsh-office:signout-ready' && pendingSignOut && section === 'settings') {
               pendingSignOut = false;
               if (pendingSignOutTimer !== undefined) window.clearTimeout(pendingSignOutTimer);
               pendingSignOutTimer = undefined;
@@ -649,13 +652,14 @@ moduleWindow.__ModuleLoader__.load({
                 return;
               }
               const current = contextStore.getSnapshot();
-              const target = resolveAccountNavigation(data.value, data.destination, {
+              const target = resolveExactAccountNavigation(data.value, data.destination, {
                 properties: current?.crmScope != null || current?.estateAgents?.enabled === true,
                 propertiesRoot: current !== null,
                 people: canAccessPeople(current),
                 today: current?.agencyExperience === true,
                 work: current !== null && current.agencyExperience !== true,
                 agencyBrand: current?.agencyExperience === true || current?.estateAgents?.enabled === true,
+                organisationId: current?.organisationId,
               });
               if (target) {
                 publishPanelDestination(target.section, target.destination);
@@ -918,7 +922,9 @@ moduleWindow.__ModuleLoader__.load({
         url.hash = externalDestination;
         return h(React.Fragment, null,
           h('iframe', {
+            key: JSON.stringify([context.userId, context.organisationId, context.workspaceId]),
             ref: frame, className: 'dsh-office-account-panel', title: label, src: url.href,
+            'data-office-section': section,
             onLoad: () => {
               const expected = pendingExternalDestinations.get(section);
               if (expected !== undefined && frame.current && new URL(frame.current.src).hash === expected) {
@@ -1513,10 +1519,15 @@ moduleWindow.__ModuleLoader__.load({
         }
       };
       update();
-      const observer = new MutationObserver(update);
+      const queuedUpdate = frameCoalescer(
+        update,
+        callback => requestAnimationFrame(callback),
+        handle => { cancelAnimationFrame(handle); },
+      );
+      const observer = new MutationObserver(() => { queuedUpdate.schedule(); });
       observer.observe(document.body, { childList: true, subtree: true });
       const unsubscribe = contextStore.subscribe(update);
-      return () => { observer.disconnect(); unsubscribe(); };
+      return () => { observer.disconnect(); queuedUpdate.dispose(); unsubscribe(); };
     }
 
     function installOfficeTitle(): () => void {
@@ -1678,8 +1689,9 @@ moduleWindow.__ModuleLoader__.load({
             });
             applyingLocation = true;
             try {
+              let restoredDestination: string | undefined;
               try {
-                await openAccountDestination(
+                restoredDestination = await openAccountDestination(
                   ctx,
                   parsed.route.section,
                   parsed.route.destination,
@@ -1692,10 +1704,11 @@ moduleWindow.__ModuleLoader__.load({
                   writeLocation(null, 'replace');
                   selectingLocation = true;
                   ctx.layout.selectPanel(null);
-                  if (!(error instanceof Error && error.message === 'The account destination is unavailable.')) throw error;
+                  if (error instanceof Error && error.message === 'The account destination is unavailable.') return;
+                  throw error;
                 }
               }
-              if (!supersededByUser) writeLocation(parsed.route.destination, 'replace');
+              if (!supersededByUser && restoredDestination) writeLocation(restoredDestination, 'replace');
             } finally {
               if (locationNavigation === controller) {
                 locationNavigation = undefined;
@@ -1709,7 +1722,7 @@ moduleWindow.__ModuleLoader__.load({
             if (!disposed) console.warn('[hosted-office] Could not restore the workspace screen.', error);
           }); };
 
-          void restore.completion.then(async hadIntent => {
+          const initialiseRouting = async (hadIntent: boolean) => {
             if (disposed) return;
             if (hadIntent) syncSelectedPanel('replace');
             else await restoreLocation('startup');
@@ -1721,8 +1734,12 @@ moduleWindow.__ModuleLoader__.load({
               if (workspacePanelDestination(active, panelDestinations) === destination) writeLocation(destination, 'push');
             };
             window.addEventListener('popstate', onPopState);
-          }).catch((error: unknown) => {
+          };
+          void restore.completion.catch((error: unknown) => {
             if (!restore.signal.aborted) console.warn('[hosted-office] Could not restore the workspace launch. Reload to retry.', error);
+            return false;
+          }).then(initialiseRouting).catch((error: unknown) => {
+            if (!restore.signal.aborted) console.warn('[hosted-office] Could not restore the workspace screen.', error);
           });
           return () => {
             disposed = true;

@@ -41,7 +41,12 @@ export function RelationshipsPanel({ client, record, organisationId, onNavigate,
   const [items, setItems] = useState<readonly RelationshipItem[]>([]); const [cursor, setCursor] = useState<string>();
   const [loading, setLoading] = useState(true); const [failure, setFailure] = useState<string>(); const [editing, setEditing] = useState<RelationshipItem>();
   const [adding, setAdding] = useState(false); const [targetKind, setTargetKind] = useState<'party' | 'property'>('property'); const [query, setQuery] = useState(''); const [candidates, setCandidates] = useState<readonly (PartyRecord | LinkedRecord)[]>([]); const [selected, setSelected] = useState<PartyRecord | LinkedRecord>();
-  const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined);
+  const [searching, setSearching] = useState(false); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined);
+  const searchGeneration = useRef(0); const searchAbort = useRef<AbortController | undefined>(undefined);
+  const invalidateSearch = () => {
+    searchGeneration.current += 1; searchAbort.current?.abort(); searchAbort.current = undefined;
+    setSearching(false); setCandidates([]); setSelected(undefined);
+  };
   const load = async (after?: string) => {
     setLoading(true); setFailure(undefined);
     try { const page = await client.listRelationships(record.kind, record.id, after); setItems(current => after ? [...current, ...page.records] : page.records); setCursor(page.nextCursor); }
@@ -53,6 +58,7 @@ export function RelationshipsPanel({ client, record, organisationId, onNavigate,
       .catch((error: unknown) => { if (active) { setFailure(errorMessage(error)); setLoading(false); } });
     return () => { active = false; };
   }, [client, record.id, record.kind]);
+  useEffect(() => () => { searchGeneration.current += 1; searchAbort.current?.abort(); }, [client, record.id]);
   const counterpart = (item: RelationshipItem): LinkedRecord => item.relationship.data.fromPartyId === record.id ? item.target : item.party;
   const saveExisting = async (item: RelationshipItem, data: RelationshipData) => {
     pending.current = idempotencyFor(pending.current, data);
@@ -65,19 +71,29 @@ export function RelationshipsPanel({ client, record, organisationId, onNavigate,
     catch (error) { setFailure(errorMessage(error)); }
   };
   const search = async () => {
-    const term = query.trim(); if (!term) return; setFailure(undefined);
-    try { setCandidates(targetKind === 'party' ? await client.searchParties(term, 20) : await client.searchProperties(term)); }
-    catch (error) { setFailure(errorMessage(error)); }
+    const term = query.trim(); if (!term) { invalidateSearch(); return; }
+    const kind = targetKind; const generation = ++searchGeneration.current; searchAbort.current?.abort();
+    const controller = new AbortController(); searchAbort.current = controller; setSearching(true); setCandidates([]); setSelected(undefined); setFailure(undefined);
+    try {
+      const results = kind === 'party' ? await client.searchParties(term, 20, controller.signal) : await client.searchProperties(term, controller.signal);
+      if (generation === searchGeneration.current) setCandidates(results);
+    } catch (error) { if (generation === searchGeneration.current && !controller.signal.aborted) setFailure(errorMessage(error)); }
+    finally { if (generation === searchGeneration.current) { searchAbort.current = undefined; setSearching(false); } }
   };
   const create = async (changes: RelationshipData) => {
-    if (!selected) return;
+    const selectedMatchesKind = selected && (targetKind === 'property'
+      ? selected.kind === 'property'
+      : selected.kind === 'person' || selected.kind === 'organisation' || selected.kind === 'party_group');
+    if (!selected || !selectedMatchesKind) {
+      setFailure('That search result is no longer valid. Search again before adding the relationship.'); return;
+    }
     const data: RelationshipData = { ...changes, fromPartyId: record.id, targetKind, targetId: selected.id };
     pending.current = idempotencyFor(pending.current, data); await client.saveRelationship({ data }, pending.current.key);
     pending.current = undefined; setAdding(false); setSelected(undefined); setCandidates([]); await load(); await onChanged();
   };
-  return <section className="panel people-section"><header><div><h2>Relationships</h2><p>Properties and parties connected with this record.</p></div>{!record.archivedAt && <button type="button" className="people-secondary" onClick={() => { setAdding(true); }}>Add relationship</button>}</header>
+  return <section className="people-section"><header><div><h2>Relationships</h2><p>Properties and parties connected with this record.</p></div>{!record.archivedAt && <button type="button" className="people-secondary" onClick={() => { setAdding(true); }}>Add relationship</button>}</header>
     {failure && <p role="alert" className="people-error">{failure}</p>}
-    {adding && <div className="people-linker"><div className="people-grid"><label>Link to<select value={targetKind} onChange={event => { setTargetKind(event.currentTarget.value as 'party' | 'property'); setCandidates([]); setSelected(undefined); }}><option value="property">Property</option><option value="party">Person, organisation or group</option></select></label><label>Search<input type="search" value={query} onChange={event => { setQuery(event.currentTarget.value); }} /></label></div><div className="people-actions"><button type="button" className="people-secondary" onClick={() => { search().catch(() => undefined); }}>Search</button><button type="button" className="people-text-button" onClick={() => { setAdding(false); }}>Cancel</button></div>
+    {adding && <div className="people-linker"><div className="people-grid"><label>Link to<select value={targetKind} onChange={event => { invalidateSearch(); setTargetKind(event.currentTarget.value as 'party' | 'property'); }}><option value="property">Property</option><option value="party">Person, organisation or group</option></select></label><label>Search<input type="search" value={query} onChange={event => { invalidateSearch(); setQuery(event.currentTarget.value); }} /></label></div><div className="people-actions"><button type="button" className="people-secondary" disabled={searching || !query.trim()} onClick={() => { search().catch(() => undefined); }}>{searching ? 'Searching…' : 'Search'}</button><button type="button" className="people-text-button" onClick={() => { invalidateSearch(); setAdding(false); }}>Cancel</button></div>
       {!selected && candidates.length > 0 && <ul className="people-candidates">{candidates.filter(item => item.id !== record.id).map(item => <li key={item.id}><button type="button" onClick={() => { setSelected(item); }}>{candidateName(item)}</button></li>)}</ul>}
       {selected && <><p>Linking <strong>{candidateName(selected)}</strong></p><RelationshipForm targetKind={targetKind} onSave={create} onCancel={() => { setSelected(undefined); }} /></>}
     </div>}
@@ -98,7 +114,7 @@ export function ActivityPanel({ client, record }: { readonly client: PeopleClien
     return () => { active = false; };
   }, [client, record]);
   const save = async () => { const text = note.trim(); if (!text) return; setBusy(true); setFailure(undefined); pending.current = idempotencyFor(pending.current, { text, revision: record.revision }); try { await client.addNote(record, text, pending.current.key); pending.current = undefined; setNote(''); await load(); } catch (error) { setFailure(errorMessage(error)); setBusy(false); } };
-  return <section className="panel people-section"><h2>Shared notes and activity</h2><p>This timeline is shared with everyone in your agency who can access this People record.</p>
+  return <section className="people-section"><h2>Shared notes and activity</h2><p>This timeline is shared with everyone in your agency who can access this People record.</p>
     {record.archivedAt ? <p>Shared activity is unavailable for an archived People record.</p> : <><form onSubmit={event => { event.preventDefault(); save().catch(() => undefined); }}><label>Add a note to the shared record<textarea rows={3} maxLength={2000} required value={note} onChange={event => { setNote(event.currentTarget.value); }} /></label><button type="submit" disabled={busy}>Save to shared record</button></form>{failure && <p role="alert" className="people-error">{failure}</p>}{activities.length === 0 && busy ? <p role="status">Loading shared activity…</p> : activities.length === 0 ? <p>No shared notes or activity yet.</p> : <ol className="people-timeline">{activities.map(item => <li key={item.id}><div><strong>{activityNames[item.type] ?? 'Activity'}</strong><time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString('en-IE')}</time></div><p>{item.summary}</p>{item.createdBy && <small>Recorded by {item.createdBy}</small>}</li>)}</ol>}{cursor && <button type="button" className="people-secondary" disabled={busy} onClick={() => { load(cursor).catch(() => undefined); }}>Load earlier activity</button>}</>}
   </section>;
 }
@@ -109,7 +125,7 @@ export function MergePanel({ client, survivor, onMerged }: { readonly client: Pe
   const search = async () => { const term = query.trim(); if (!term) return; setBusy(true); setFailure(undefined); try { setResults((await client.searchPeople(term, 20)).filter(item => item.id !== survivor.id && !item.archivedAt)); } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };
   const propose = async (record: PartyRecord) => { setDuplicate(record); setBusy(true); setFailure(undefined); proposeKey.current = crypto.randomUUID(); try { setProposal(await client.proposeMerge(survivor, record, proposeKey.current)); } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };
   const confirm = async () => { if (!proposal || !approved) return; setBusy(true); setFailure(undefined); confirmKey.current ??= crypto.randomUUID(); try { const result = await client.confirmMerge(proposal.proposalId, confirmKey.current); await onMerged(result.survivor); setProposal(undefined); setDuplicate(undefined); setApproved(false); setResults([]); setQuery(''); confirmKey.current = undefined; } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };
-  return <details className="panel people-section" open={open} onToggle={event => { setOpen(event.currentTarget.open); }}><summary>Merge a duplicate person</summary>{open && <div><p>Keep {peopleRecordName(survivor)} and find the duplicate record to archive. Names alone are not evidence of a duplicate.</p>
+  return <details className="people-section" open={open} onToggle={event => { setOpen(event.currentTarget.open); }}><summary>Merge a duplicate person</summary>{open && <div><p>Keep {peopleRecordName(survivor)} and find the duplicate record to archive. Names alone are not evidence of a duplicate.</p>
     {!proposal && <><div className="people-search-row"><label>Search for the duplicate person<input type="search" maxLength={320} value={query} onChange={event => { setQuery(event.currentTarget.value); }} /></label><button type="button" className="people-secondary" disabled={busy} onClick={() => { search().catch(() => undefined); }}>Search</button></div><ul className="people-candidates">{results.map(record => <li key={record.id}><button type="button" onClick={() => { propose(record).catch(() => undefined); }}><strong>{peopleRecordName(record)}</strong></button></li>)}</ul></>}
     {proposal && duplicate && <div><h3>Review the merge</h3><p>{proposal.preview.survivor.displayName} will remain. {proposal.preview.merged.displayName} will be archived.</p><dl><dt>Resulting name</dt><dd>{proposal.preview.result?.displayName}</dd><dt>Linked items moved</dt><dd>{proposal.preview.affectedCount}</dd></dl><p>Contact details and communication records are combined. Linked records and documents move to the survivor. This cannot be undone here.</p>{proposal.expiresAt && <p>Preview expires {new Date(proposal.expiresAt).toLocaleString('en-IE')}.</p>}<label className="people-check"><input type="checkbox" checked={approved} onChange={event => { setApproved(event.currentTarget.checked); }} />I have checked both records and approve archiving {proposal.preview.merged.displayName}.</label><div className="people-actions"><button type="button" className="people-danger" disabled={!approved || busy} onClick={() => { confirm().catch(() => undefined); }}>Merge people</button><button type="button" className="people-secondary" disabled={busy} onClick={() => { setProposal(undefined); setDuplicate(undefined); setApproved(false); }}>Cancel</button></div></div>}
     {failure && <p role="alert" className="people-error">{failure}</p>}
@@ -143,7 +159,7 @@ export function PrivacyPanel({ client, record, onRedacted }: { readonly client: 
     finally { setBusy(false); setConfirming(false); }
   };
   const refresh = async () => { if (!receipt || !review) return; setBusy(true); try { showReceipt(await client.privacyStatus(receipt.operationId), review.input.operation); } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };
-  return <details className="panel people-section"><summary>Privacy operations</summary><form onSubmit={event => { event.preventDefault(); propose().catch(() => undefined); }}><div className="people-grid"><label>Operation<select disabled={confirming} value={operation} onChange={event => { setOperation(event.currentTarget.value); clearReview(); }}><option value="export">Export personal data</option><option value="anonymise">Anonymise record</option><option value="delete">Delete record</option></select></label><label>Reason for the audit record<input disabled={confirming} required maxLength={500} value={reason} onChange={event => { setReason(event.currentTarget.value); clearReview(); }} /></label></div><button type="submit" className="people-secondary" disabled={busy}>Review privacy operation</button></form>
+  return <details className="people-section"><summary>Privacy operations</summary><form onSubmit={event => { event.preventDefault(); propose().catch(() => undefined); }}><div className="people-grid"><label>Operation<select disabled={confirming} value={operation} onChange={event => { setOperation(event.currentTarget.value); clearReview(); }}><option value="export">Export personal data</option><option value="anonymise">Anonymise record</option><option value="delete">Delete record</option></select></label><label>Reason for the audit record<input disabled={confirming} required maxLength={500} value={reason} onChange={event => { setReason(event.currentTarget.value); clearReview(); }} /></label></div><button type="submit" className="people-secondary" disabled={busy}>Review privacy operation</button></form>
     {review && !receipt && <div className="people-review"><h3>{privacyNames[review.input.operation]}</h3><p>{review.input.reason}</p><div className="people-actions"><button type="button" className="people-danger" disabled={busy} onClick={() => { confirm().catch(() => undefined); }}>Confirm {privacyNames[review.input.operation]?.toLowerCase()}</button><button type="button" className="people-secondary" disabled={confirming} onClick={clearReview}>Cancel</button></div></div>}
     {receipt && <div className="people-review"><p>Privacy operation {receipt.status.replaceAll('_', ' ')}.</p>{receipt.restrictions.map((item, index) => <p key={String(index)}>{item.reason}</p>)}{receipt.result?.exportDocuments?.map(file => <button type="button" className="people-secondary" key={file.id} onClick={() => { client.documentContent(file.id).then(download).catch((error: unknown) => { setFailure(errorMessage(error)); }); }}>Download {file.filename}</button>)}{receipt.status.startsWith('pending_') && <GhostIconButton type="button" icon="refresh" label="Check privacy operation status" disabled={busy} onClick={() => { refresh().catch(() => undefined); }} />}</div>}
     {failure && <p role="alert" className="people-error">{failure}</p>}

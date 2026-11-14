@@ -6,14 +6,17 @@ import type {
   WorkCollection,
   WorkRecord,
 } from "../../adapters/property-client.js";
+import {
+  decodeEntityRouteSegment,
+  encodeEntityRouteSegment,
+} from "../../contracts/entity-route.js";
 
-const routeIdentifier = "[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}";
 const detailRoute = new RegExp(
-  `^#properties/(${routeIdentifier})/(${routeIdentifier})(?:/(overview|work|documents|marketing|activity))?$`,
+  "^#properties/([^/]+)/([^/]+)(?:/(overview|work|documents|marketing|activity))?$",
   "u",
 );
 const instructionRoute = new RegExp(
-  `^#properties/(${routeIdentifier})/(${routeIdentifier})/instructions/(${routeIdentifier})(?:/(overview|work|documents|marketing|activity))?$`,
+  "^#properties/([^/]+)/([^/]+)/instructions/([^/]+)(?:/(overview|work|documents|marketing|activity))?$",
   "u",
 );
 
@@ -35,18 +38,26 @@ export function propertyResourceKey(route: PropertyRoute): string {
 
 export function parsePropertyRoute(hash: string): PropertyRoute | null {
   const instruction = instructionRoute.exec(hash);
-  if (instruction)
+  if (instruction) {
+    const organisationId = decodeEntityRouteSegment(instruction[1] ?? "");
+    const propertyId = decodeEntityRouteSegment(instruction[2] ?? "");
+    const instructionId = decodeEntityRouteSegment(instruction[3] ?? "");
+    if (!organisationId || !propertyId || !instructionId) return null;
     return {
-      organisationId: instruction[1] ?? "",
-      propertyId: instruction[2] ?? "",
-      instructionId: instruction[3] ?? "",
+      organisationId,
+      propertyId,
+      instructionId,
       section: (instruction[4] ?? "overview") as PropertySection,
     };
+  }
   const detail = detailRoute.exec(hash);
   if (!detail) return null;
+  const organisationId = decodeEntityRouteSegment(detail[1] ?? "");
+  const propertyId = decodeEntityRouteSegment(detail[2] ?? "");
+  if (!organisationId || !propertyId) return null;
   return {
-    organisationId: detail[1] ?? "",
-    propertyId: detail[2] ?? "",
+    organisationId,
+    propertyId,
     instructionId: null,
     section: (detail[3] ?? "overview") as PropertySection,
   };
@@ -58,9 +69,9 @@ export function propertyHash(
   instructionId: string | null = null,
   section: PropertySection = "overview",
 ): string {
-  const base = `#properties/${organisationId}/${propertyId}`;
+  const base = `#properties/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(propertyId)}`;
   return instructionId
-    ? `${base}/instructions/${instructionId}/${section}`
+    ? `${base}/instructions/${encodeEntityRouteSegment(instructionId)}/${section}`
     : `${base}/${section}`;
 }
 
@@ -68,6 +79,25 @@ export function humanise(value: string): string {
   return value
     .replaceAll("_", " ")
     .replace(/^./u, (character) => character.toUpperCase());
+}
+
+/** Compact presentation only; never used to identify or match CRM records. */
+export function propertySummary(property: CatalogueProperty): {
+  title: string; location: string; postalCode: string | null;
+} {
+  const titleParts = property.title.split(",").map(part => part.trim()).filter(Boolean);
+  const title = titleParts[0] ?? property.title;
+  const address = property.editor?.address;
+  const postalCode = address?.postalCode ?? null;
+  const parts = [...titleParts.slice(1), ...property.address.split(",")];
+  const seen = new Set([title.toLocaleLowerCase(), ...(postalCode ? [postalCode.toLocaleLowerCase()] : [])]);
+  const location = parts.map(part => part.trim()).filter(part => {
+    const key = part.toLocaleLowerCase().replace(/^co\.?\s+/u, "");
+    if (!key || seen.has(key) || (address && key === address.countryCode.toLocaleLowerCase())) return false;
+    seen.add(key);
+    return true;
+  }).join(", ");
+  return { title, location, postalCode };
 }
 
 export function safeHttpsUrl(value: string | null): string | null {

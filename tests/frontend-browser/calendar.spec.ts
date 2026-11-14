@@ -47,6 +47,79 @@ test('Calendar edits and deletes an existing event', async ({ page }) => {
   await expect(page.getByText('Team briefing', { exact: true })).toHaveCount(0);
 });
 
+test('Calendar canonicalises a legacy all-day end without extending its inclusive date', async ({ page }) => {
+  await page.goto('/calendar-proof');
+  await page.locator('.calendar-day').filter({ hasText: 'Personal leave' }).click();
+  await page.getByRole('button', { name: /Personal leave/u }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit event' });
+  const inclusiveEnd = await editor.getByLabel('Ends').inputValue();
+  expect(inclusiveEnd).toMatch(/T00:00$/u);
+  await editor.getByRole('button', { name: 'Save event' }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.calendarLastMutation)).toContain('T00:00:00.000Z');
+  await page.locator('.calendar-day').filter({ hasText: 'Personal leave' }).click();
+  await page.getByRole('button', { name: /Personal leave/u }).click();
+  await expect(page.getByRole('dialog', { name: 'Edit event' }).getByLabel('Ends')).toHaveValue(inclusiveEnd);
+});
+
+test('Calendar creates a one-day all-day event from the default same-date inputs', async ({ page }) => {
+  await page.goto('/calendar-proof');
+  await page.getByRole('button', { name: 'Add event', exact: true }).first().click();
+  const editor = page.getByRole('dialog', { name: 'Add event' });
+  await editor.getByLabel('Title').fill('Office closed');
+  await editor.getByLabel('All-day event').check();
+  expect((await editor.getByLabel('Starts').inputValue()).slice(0, 10)).toBe((await editor.getByLabel('Ends').inputValue()).slice(0, 10));
+  await editor.getByRole('button', { name: 'Save event' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByText('Office closed', { exact: true })).toBeVisible();
+});
+
+test('Calendar shows a UTC-midnight summer all-day event on one inclusive date', async ({ page }) => {
+  await page.goto('/calendar-proof#calendar/month/2026-07-13');
+  await expect(page.getByRole('button', { name: /^Monday, 13 July, 1 events$/u })).toContainText('Summer leave');
+  await expect(page.getByRole('button', { name: /^Tuesday, 14 July, 0 events$/u })).not.toContainText('Summer leave');
+  await page.getByRole('group', { name: 'Calendar view' }).getByRole('button', { name: 'Week', exact: true }).click();
+  const summerLeave = page.getByLabel('Week view').locator('.calendar-all-day').getByRole('button', { name: 'Summer leave' });
+  await expect(summerLeave).not.toHaveClass(/starts-before|ends-after/u);
+});
+
+test.describe('Calendar legacy all-day fetch boundaries', () => {
+  test.use({ timezoneId: 'Etc/GMT+12' });
+
+  test('fetches a UTC+12 legacy date in UTC-12 while excluding padding-only timed events', async ({ page }) => {
+    await page.goto('/calendar-proof?extreme-boundary=1#calendar/day/2026-07-13');
+    await expect(page.getByLabel('Day view').getByRole('button', { name: 'UTC+12 legacy leave' })).toBeVisible();
+    await expect(page.getByText('Padding-only call', { exact: true })).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.calendarLastQuery)).toBe(JSON.stringify({
+      start: '2026-07-12T12:00:00.000Z',
+      end: '2026-07-15T12:00:00.000Z',
+    }));
+  });
+});
+
+test.describe('Calendar canonical all-day dates at UTC+14', () => {
+  test.use({ timezoneId: 'Pacific/Kiritimati' });
+
+  test('keeps the UTC-midnight date fixed while querying the padded local day', async ({ page }) => {
+    await page.goto('/calendar-proof#calendar/day/2026-07-13');
+    await expect(page.getByLabel('Day view').getByRole('button', { name: 'Summer leave' })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.calendarLastQuery)).toBe(JSON.stringify({
+      start: '2026-07-11T10:00:00.000Z',
+      end: '2026-07-14T10:00:00.000Z',
+    }));
+  });
+});
+
+test('Calendar gives an all-day event a valid timed end when all-day is cleared', async ({ page }) => {
+  await page.goto('/calendar-proof');
+  await page.locator('.calendar-day').filter({ hasText: 'Personal leave' }).click();
+  await page.getByRole('button', { name: /Personal leave/u }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit event' });
+  await editor.getByLabel('All-day event').uncheck();
+  expect(await editor.getByLabel('Ends').inputValue()).not.toBe(await editor.getByLabel('Starts').inputValue());
+  await editor.getByRole('button', { name: 'Save event' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
 test('Calendar handles empty source filters and events spanning midnight', async ({ page }) => {
   await page.goto('/calendar-proof');
   const tomorrow = new Date();

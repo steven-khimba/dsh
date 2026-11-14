@@ -104,9 +104,24 @@ function canonicalInstant(value: string): string {
   return new Date(value).toISOString();
 }
 
-function checkedTimes(fields: { start: string; end: string }): { start: string; end: string } {
-  const start = canonicalInstant(fields.start);
-  const end = canonicalInstant(fields.end);
+const allDayBoundary = /^(\d{4}-\d{2}-\d{2})T00:00(?::00(?:\.0+)?)?(?:Z|[+-]\d{2}:\d{2})$/u;
+
+function canonicalAllDayBoundary(value: string): string {
+  const match = allDayBoundary.exec(value);
+  if (!match?.[1]) {
+    throw new CalendarRequestError(400, 'invalid_all_day_boundary', 'All-day events must use midnight calendar-date boundaries with an exclusive end.');
+  }
+  const canonical = `${match[1]}T00:00:00.000Z`;
+  const instant = Date.parse(canonical);
+  if (!Number.isFinite(instant) || new Date(instant).toISOString() !== canonical) {
+    throw new CalendarRequestError(400, 'invalid_all_day_boundary', 'All-day events must use valid calendar dates.');
+  }
+  return canonical;
+}
+
+function checkedTimes(fields: { start: string; end: string; allDay?: boolean }): { start: string; end: string } {
+  const start = fields.allDay ? canonicalAllDayBoundary(fields.start) : canonicalInstant(fields.start);
+  const end = fields.allDay ? canonicalAllDayBoundary(fields.end) : canonicalInstant(fields.end);
   const duration = Date.parse(end) - Date.parse(start);
   if (duration <= 0) throw new CalendarRequestError(400, 'invalid_event_range', 'The event must end after it starts.');
   if (duration > 7 * 24 * 60 * 60 * 1_000) {
@@ -309,7 +324,8 @@ export async function handleMockCalendarRequest(
           notes: Object.hasOwn(update, 'notes') ? update.notes : current.notes,
         });
         writableSource(sources, fields.calendarId);
-        const times = checkedTimes(fields);
+        const temporalChanged = fields.start !== current.start || fields.end !== current.end || fields.allDay !== current.allDay;
+        const times = temporalChanged ? checkedTimes(fields) : { start: current.start, end: current.end };
         const location = cleanOptional(fields.location);
         const notes = cleanOptional(fields.notes);
         const changed: MockCalendarEvent = {

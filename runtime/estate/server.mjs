@@ -272,6 +272,15 @@ function comparableToken(value){return value.length>4&&value.endsWith('s')?value
 function fieldEvidenceTokens(field){
   const name=String(field??''),tokens=evidenceTokens(name.replace(/([a-z\d])([A-Z])/g,'$1 $2')).map(comparableToken).filter(token=>token.length>1&&!['the','and'].includes(token));
   const compact=name.replace(/[^A-Za-z0-9]/g,'').toLocaleLowerCase('en-IE');
+  const aliases={
+    propertytype:['house','home','apartment','bungalow','duplex','cottage','maisonette','studio','villa','townhouse','terrace','detached','semidetached'],
+    pricequalifier:['offer','asking','guide','region','excess','amv'],
+    rentperiod:['month','monthly','week','weekly','annum','annual','year','yearly'],
+    furnishing:['furnished','unfurnished','furniture'],
+    availability:['available','vacant'],
+    eircode:['postcode'],
+  };
+  tokens.push(...(aliases[compact]??[]));
   if(compact.includes('berepi'))tokens.push('epi','indicator');
   if(compact.includes('bernumber'))return['ber','certificate'];
   return[...new Set(tokens)];
@@ -296,6 +305,16 @@ function numericRelationship(fieldPositions,quoteTokens,value){
   const nearestNumberDistance=closestDistance(evidence.map(candidate=>candidate.index),fieldPositions);
   return proposedDistance<=3&&proposedDistance===nearestNumberDistance;
 }
+function countFieldRelationship(field,quoteTokens,value){
+  const compact=String(field??'').replace(/[^A-Za-z0-9]/g,'').toLocaleLowerCase('en-IE');
+  if(!['bedrooms','bathrooms'].includes(compact))return undefined;
+  const singular=compact.slice(0,-1),positions=quoteTokens.flatMap((token,index)=>token===singular||token===compact?[index]:[]);
+  const evidence=numericEvidence(quoteTokens),matches=evidence.filter(candidate=>candidate.value===value);
+  return matches.some(match=>positions.some(position=>{
+    if(Math.abs(match.index-position)>3)return false;
+    return quoteTokens[position]===compact||match.index<position;
+  }));
+}
 function numericStringRelationship(fieldPositions,quoteTokens,value){
   const canonical=token=>token.replace(/,/g,'').toLocaleLowerCase('en-IE');
   const numericPositions=quoteTokens.flatMap((token,index)=>Number.isFinite(Number(token.replace(/,/g,'')))?[index]:[]);
@@ -303,17 +322,95 @@ function numericStringRelationship(fieldPositions,quoteTokens,value){
   const proposedDistance=closestDistance(matches,fieldPositions);
   return proposedDistance<=3&&proposedDistance===closestDistance(numericPositions,fieldPositions);
 }
-function suggestionHasSubstantiveEvidence(item,quote){
+const booleanFieldNoise=new Set(['has','have','is','are','was','were','can','could','should','property','fact','value','detail','details','description']);
+const booleanPositiveCues=new Set(['yes','true','with','has','have','includes','include','included','present','available']);
+const booleanExistenceCues=new Set(['has','have','include','includes','included','present','available','provided','exists','exist']);
+const booleanClauseBoundaries=new Set(['and','but','or','however','while','although','whereas']);
+function semanticFieldPositions(fieldTokens,quoteTokens){
+  const semantic=fieldTokens.filter(token=>!booleanFieldNoise.has(token));
+  const selected=semantic.length?semantic:fieldTokens;
+  return quoteTokens.flatMap((token,index)=>selected.includes(comparableToken(token))?[index]:[]);
+}
+function sameBooleanClause(tokens,left,right){
+  const start=Math.min(left,right),end=Math.max(left,right);
+  for(let index=start+1;index<end;index+=1)if(booleanClauseBoundaries.has(tokens[index]))return false;
+  return true;
+}
+function booleanCueDistance(tokens,fieldPositions,cues){
+  let nearest=Number.POSITIVE_INFINITY;
+  tokens.forEach((token,index)=>{
+    if(!cues.has(token))return;
+    for(const field of fieldPositions)if(sameBooleanClause(tokens,index,field))nearest=Math.min(nearest,Math.abs(field-index));
+  });
+  return nearest<=4?nearest:Number.POSITIVE_INFINITY;
+}
+function booleanNegativeDistance(field,tokens,fieldPositions){
+  const segment=String(field??'').split('.').at(-1)??'',hasField=/^has[A-Z_]/u.test(segment);
+  let nearest=Number.POSITIVE_INFINITY;
+  for(const position of fieldPositions){
+    for(let cue=Math.max(0,position-3);cue<=Math.min(tokens.length-1,position+3);cue+=1){
+      if(!sameBooleanClause(tokens,cue,position))continue;
+      const token=tokens[cue],distance=Math.abs(position-cue);
+      // "no/without garage" denies the garage. "garage without heating"
+      // describes the garage and must not be treated as its absence.
+      if(['no','none','without'].includes(token)&&cue<position&&distance<=2)nearest=Math.min(nearest,distance);
+      if(['no','none','false'].includes(token)&&cue>position&&distance<=2)nearest=Math.min(nearest,distance);
+      if(['absent','excluded','omitted'].includes(token)&&cue>position&&distance<=3)nearest=Math.min(nearest,distance);
+      if(token!=='not')continue;
+      const existence=tokens.findIndex((candidate,index)=>booleanExistenceCues.has(candidate)&&index>=cue-2&&index<=cue+2);
+      if(hasField){
+        if(existence>=0&&(cue<position||existence>position)&&distance<=3)nearest=Math.min(nearest,distance);
+      }else if(cue<position&&distance<=2)nearest=Math.min(nearest,distance);
+    }
+  }
+  return nearest;
+}
+function phrasePositions(quoteTokens,valueTokens){
+  if(!valueTokens.length||valueTokens.length>quoteTokens.length)return[];
+  const comparableValue=valueTokens.map(comparableToken),positions=[];
+  for(let index=0;index<=quoteTokens.length-comparableValue.length;index+=1){
+    if(comparableValue.every((token,offset)=>comparableToken(quoteTokens[index+offset])===token))positions.push(index,index+comparableValue.length-1);
+  }
+  return positions;
+}
+function accommodationFieldPositions(field,quoteTokens){
+  const segments=String(field??'').split('.');
+  if(segments[0]!=='accommodation'||segments.length<3)return undefined;
+  const roomTokens=evidenceTokens(segments.slice(1,-1).join(' ')).map(comparableToken);
+  return phrasePositions(quoteTokens,roomTokens);
+}
+const evidenceAbbreviations=new Set(['ave','co','dr','ft','jr','m','mr','mrs','ms','no','prof','rd','sq','st','sr']);
+function evidenceClauses(quote){
+  return String(quote??'').split(/[;!?\r\n]+/u).flatMap(part=>{
+    const clauses=[];
+    let start=0;
+    for(const match of part.matchAll(/\.(?=\s+(?:[A-Z\d])|$)/gu)){
+      const before=part.slice(start,match.index),word=/([\p{L}]+)$/u.exec(before)?.[1]?.toLocaleLowerCase('en-IE');
+      if(word&&evidenceAbbreviations.has(word))continue;
+      clauses.push(part.slice(start,match.index));
+      start=match.index+1;
+    }
+    clauses.push(part.slice(start));
+    return clauses.map(normalisedEvidenceText).filter(Boolean);
+  });
+}
+function suggestionHasSubstantiveEvidenceInClause(item,quote){
   const quoteTokens=evidenceTokens(quote);
   if(quoteTokens.length<2)return false;
-  const fieldTokens=fieldEvidenceTokens(item.field),fieldPositions=quoteTokens.flatMap((token,index)=>fieldTokens.includes(comparableToken(token))?[index]:[]),fieldSupported=fieldPositions.length>0;
+  const fieldTokens=fieldEvidenceTokens(item.field),specificPositions=accommodationFieldPositions(item.field,quoteTokens),fieldPositions=specificPositions??quoteTokens.flatMap((token,index)=>fieldTokens.includes(comparableToken(token))?[index]:[]),fieldSupported=fieldPositions.length>0;
   if(typeof item.value==='number'){
     if(!Number.isFinite(item.value)||!fieldSupported)return false;
+    const countRelationship=countFieldRelationship(item.field,quoteTokens,item.value);
+    if(countRelationship!==undefined)return countRelationship;
     return numericRelationship(fieldPositions,quoteTokens,item.value);
   }
   if(typeof item.value==='boolean'){
-    if(!fieldSupported)return false;
-    return item.value?!quoteTokens.some(token=>['no','not','false'].includes(token)):quoteTokens.some(token=>['no','not','false'].includes(token));
+    const booleanPositions=semanticFieldPositions(fieldTokens,quoteTokens);
+    if(!booleanPositions.length)return false;
+    const negative=booleanNegativeDistance(item.field,quoteTokens,booleanPositions);
+    const positive=booleanCueDistance(quoteTokens,booleanPositions,booleanPositiveCues);
+    if(!item.value)return Number.isFinite(negative);
+    return !Number.isFinite(negative)||positive<negative;
   }
   const value=normalisedEvidenceText(item.value).toLocaleLowerCase('en-IE'),valueTokens=evidenceTokens(value);
   if(!value||!normalisedEvidenceText(quote).toLocaleLowerCase('en-IE').includes(value))return false;
@@ -322,12 +419,19 @@ function suggestionHasSubstantiveEvidence(item,quote){
   const wordNumber=['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen','twenty'].indexOf(value);
   if(fieldSupported&&numericFields.some(name=>compactField.includes(name))&&(Number.isFinite(Number(value.replace(/,/g,'')))||wordNumber>=0)){
     const numericValue=wordNumber>=0?wordNumber:Number(value.replace(/,/g,''));
+    const countRelationship=countFieldRelationship(item.field,quoteTokens,numericValue);
+    if(countRelationship!==undefined)return countRelationship;
     return numericRelationship(fieldPositions,quoteTokens,numericValue);
   }
   if(fieldSupported&&/^\d[\d,.]*$/.test(value))return numericStringRelationship(fieldPositions,quoteTokens,value);
-  if(valueTokens.length>=2)return true;
-  const valuePositions=quoteTokens.flatMap((token,index)=>comparableToken(token)===comparableToken(valueTokens[0])?[index]:[]);
-  return fieldSupported&&closestDistance(valuePositions,fieldPositions)<=3;
+  const valuePositions=phrasePositions(quoteTokens,valueTokens);
+  return fieldSupported&&valuePositions.length>0&&closestDistance(valuePositions,fieldPositions)<=6;
+}
+function suggestionHasSubstantiveEvidence(item,quote){
+  // Keep Irish address abbreviations such as "St. Patrick's Road" and
+  // "Co. Dublin" intact while preventing evidence from crossing sentences.
+  const clauses=evidenceClauses(quote);
+  return clauses.some(clause=>suggestionHasSubstantiveEvidenceInClause(item,clause));
 }
 async function extractProperty(input,work,material,signal){
   const {extraction}=await extractRenderableMaterial(material,work,'extraction',signal);

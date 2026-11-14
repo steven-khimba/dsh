@@ -183,6 +183,11 @@ const string = (value: unknown, fallback = ''): string => typeof value === 'stri
 const nullableString = (value: unknown): string | null => typeof value === 'string' ? value : null;
 const strings = (value: unknown): readonly string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 const optionalString = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined;
+const invalidEditableDetails = (): never => { throw new Error('The CRM returned incomplete editable People details.'); };
+const requiredString = (value: unknown): string => typeof value === 'string' ? value : invalidEditableDetails();
+const requiredNullableString = (value: unknown): string | null => value === null || typeof value === 'string' ? value : invalidEditableDetails();
+const requiredStrings = (value: unknown): readonly string[] => Array.isArray(value) && value.every((item): item is string => typeof item === 'string')
+  ? value : invalidEditableDetails();
 
 function contact(value: unknown): ContactPoint {
   const item = object(value);
@@ -203,6 +208,29 @@ function contacts(value: unknown): readonly ContactPoint[] {
   return Array.isArray(value) ? value.map(contact) : [];
 }
 
+function editableContact(value: unknown): ContactPoint {
+  const item = object(value, 'The CRM returned incomplete editable People details.');
+  const provenanceValue = item['provenance'];
+  let provenance: ContactProvenance | null;
+  if (provenanceValue === null) provenance = null;
+  else {
+    const source = object(provenanceValue, 'The CRM returned incomplete editable People details.');
+    provenance = {
+      source: requiredString(source['source']), sourceReference: requiredNullableString(source['sourceReference']),
+      verificationStatus: requiredString(source['verificationStatus']), verifiedBy: requiredNullableString(source['verifiedBy']),
+      verifiedAt: requiredNullableString(source['verifiedAt']),
+    };
+  }
+  if (typeof item['preferred'] !== 'boolean') return invalidEditableDetails();
+  return {
+    value: requiredString(item['value']), label: requiredNullableString(item['label']), preferred: item['preferred'], provenance,
+  };
+}
+
+function editableContacts(value: unknown): readonly ContactPoint[] {
+  return Array.isArray(value) ? value.map(editableContact) : invalidEditableDetails();
+}
+
 function address(value: unknown): PostalAddress {
   const item = object(value);
   return {
@@ -216,9 +244,27 @@ function addresses(value: unknown): readonly PostalAddress[] {
   return Array.isArray(value) ? value.map(address) : [];
 }
 
+function editableAddress(value: unknown): PostalAddress {
+  const item = object(value, 'The CRM returned incomplete editable People details.');
+  return {
+    lines: requiredStrings(item['lines']), localityOrTownland: requiredNullableString(item['localityOrTownland']),
+    townOrCity: requiredNullableString(item['townOrCity']), countyOrRegion: requiredNullableString(item['countyOrRegion']),
+    postalCode: requiredNullableString(item['postalCode']), countryCode: requiredString(item['countryCode']),
+  };
+}
+
+function editableAddresses(value: unknown): readonly PostalAddress[] {
+  return Array.isArray(value) ? value.map(editableAddress) : invalidEditableDetails();
+}
+
 function stringMap(value: unknown): Readonly<Record<string, string>> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+}
+
+function editableStringMap(value: unknown): Readonly<Record<string, string>> {
+  const map = object(value, 'The CRM returned incomplete editable People details.');
+  return Object.values(map).every(item => typeof item === 'string') ? map as Readonly<Record<string, string>> : invalidEditableDetails();
 }
 
 function partyData(kind: PartyKind, value: unknown): PartyData {
@@ -240,14 +286,38 @@ function partyData(kind: PartyKind, value: unknown): PartyData {
   return { name: string(data['name']), purpose: string(data['purpose'], 'purchasers'), memberPartyIds: strings(data['memberPartyIds']) };
 }
 
-function parseParty(value: unknown): PartyRecord {
+function editablePartyData(kind: PartyKind, value: unknown): PartyData {
+  const data = object(value, 'The CRM returned incomplete editable People details.');
+  if (kind === 'person') return {
+    displayName: requiredString(data['displayName']), givenName: requiredNullableString(data['givenName']),
+    familyName: requiredNullableString(data['familyName']), assignedStaffId: requiredNullableString(data['assignedStaffId']),
+    preferredChannel: requiredNullableString(data['preferredChannel']), emails: editableContacts(data['emails']),
+    telephones: editableContacts(data['telephones']), addresses: editableAddresses(data['addresses']), source: requiredNullableString(data['source']),
+    aliases: requiredStrings(data['aliases']), externalSourceIds: editableStringMap(data['externalSourceIds']),
+    objections: requiredStrings(data['objections']), processingPurposes: requiredStrings(data['processingPurposes']),
+    consentEvidenceDocumentIds: requiredStrings(data['consentEvidenceDocumentIds']),
+  };
+  if (kind === 'organisation') return {
+    legalName: requiredString(data['legalName']), tradingName: requiredNullableString(data['tradingName']),
+    entityType: requiredString(data['entityType']), registrationJurisdiction: requiredNullableString(data['registrationJurisdiction']),
+    registrationNumber: requiredNullableString(data['registrationNumber']), emails: editableContacts(data['emails']),
+    telephones: editableContacts(data['telephones']), addresses: editableAddresses(data['addresses']),
+    associatedPersonIds: requiredStrings(data['associatedPersonIds']),
+  };
+  return {
+    name: requiredString(data['name']), purpose: requiredString(data['purpose']), memberPartyIds: requiredStrings(data['memberPartyIds']),
+  };
+}
+
+function parseParty(value: unknown, editable = false): PartyRecord {
   const record = object(value);
   const kind = record['kind'];
   if (kind !== 'person' && kind !== 'organisation' && kind !== 'party_group') throw new Error('The CRM returned an unsupported People record.');
-  if (typeof record['id'] !== 'string' || typeof record['revision'] !== 'number') throw new Error('The CRM returned an incomplete People record.');
+  if (typeof record['id'] !== 'string' || !Number.isSafeInteger(record['revision']) || (record['revision'] as number) < 1) throw new Error('The CRM returned an incomplete People record.');
   const archivedAt = optionalString(record['archivedAt']);
   return {
-    id: record['id'], kind, revision: record['revision'], name: string(record['name']), data: partyData(kind, record['data']),
+    id: record['id'], kind, revision: record['revision'] as number, name: string(record['name']),
+    data: editable ? editablePartyData(kind, record['data']) : partyData(kind, record['data']),
     ...(archivedAt === undefined ? {} : { archivedAt }),
   };
 }
@@ -323,26 +393,26 @@ export function createPeopleClient(client: OfficeClient): PeopleClient {
     async list(kind, input, signal) {
       const name = kind === 'person' ? 'person.directory.list' : 'party.directory.list';
       const result = object(await operation(client, name, { ...(kind === 'person' ? {} : { kind }), ...input }, undefined, signal));
-      const records = Array.isArray(result['records']) ? result['records'].map(parseParty) : [];
+      const records = Array.isArray(result['records']) ? result['records'].map(value => parseParty(value)) : [];
       const nextCursor = optionalString(result['nextCursor']);
       return { records, ...(nextCursor === undefined ? {} : { nextCursor }) };
     },
     async detail(id, signal) {
       const result = object(await operation(client, 'party.detail.get', { id }, undefined, signal));
       const blocked = result['archiveBlockedReason'];
-      return { record: parseParty(result['record']), linkedParties: Array.isArray(result['linkedParties']) ? result['linkedParties'].map(linked) : [],
+      return { record: parseParty(result['record'], true), linkedParties: Array.isArray(result['linkedParties']) ? result['linkedParties'].map(linked) : [],
         ...(blocked === undefined ? {} : { archiveBlockedReason: nullableString(blocked) }) };
     },
     async searchParties(query, limit, signal) {
       const result = await operation(client, 'party.search', { query, limit }, undefined, signal);
-      return Array.isArray(result) ? result.map(parseParty) : [];
+      return Array.isArray(result) ? result.map(value => parseParty(value)) : [];
     },
     async searchPeople(query, limit, signal) {
       const result = await operation(client, 'person.search', { query, limit }, undefined, signal);
-      return Array.isArray(result) ? result.map(parseParty) : [];
+      return Array.isArray(result) ? result.map(value => parseParty(value)) : [];
     },
-    save: async (kind, input, key, signal) => parseParty(await operation(client, `${kind}.${input.id === undefined ? 'create' : 'update'}`, { ...input }, key, signal)),
-    archivePerson: async (id, expectedRevision, key, signal) => parseParty(await operation(client, 'person.archive', { id, expectedRevision }, key, signal)),
+    save: async (kind, input, key, signal) => parseParty(await operation(client, `${kind}.${input.id === undefined ? 'create' : 'update'}`, { ...input }, key, signal), true),
+    archivePerson: async (id, expectedRevision, key, signal) => parseParty(await operation(client, 'person.archive', { id, expectedRevision }, key, signal), true),
     async staff(signal) {
       const response = object(await client.request<unknown>('/api/crm/staff', signal === undefined ? {} : { signal }));
       return Array.isArray(response['staff']) ? response['staff'].map(value => {
@@ -400,7 +470,7 @@ export function createPeopleClient(client: OfficeClient): PeopleClient {
     },
     async confirmMerge(proposalId, key, signal) {
       const result = object(await operation(client, 'person.merge.confirm', { proposalId }, key, signal));
-      return { survivor: parseParty(result['survivor']) };
+      return { survivor: parseParty(result['survivor'], true) };
     },
     async proposePrivacy(input, key, signal) {
       const result = object(await operation(client, 'privacy_operation.propose', { ...input }, key, signal));

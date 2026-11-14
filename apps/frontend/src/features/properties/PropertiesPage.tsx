@@ -67,13 +67,6 @@ export function PropertiesPage(props: PropertiesPageProps) {
       organisationId={organisationId}
       onNavigate={props.onNavigate}
       canCreate={canCreate}
-      canImportDemo={
-        props.profile.crmScope === "catalogue_demo" &&
-        ["owner", "admin"].includes(
-          props.profile.organisations.find((item) => item.id === organisationId)
-            ?.role ?? "",
-        )
-      }
     />
   );
 }

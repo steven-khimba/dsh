@@ -307,6 +307,20 @@ describe('workspace model gateway', () => {
     expect(output).not.toContain('private prompt');
   });
 
+  it('rejects an oversized complete SSE frame before parsing or forwarding it', async () => {
+    const frame = `data: ${'x'.repeat(4 * 1024 * 1024)}\n\n`;
+    await expect(new Response(normaliseOpenRouterSse(new Response(frame).body!)).text())
+      .rejects.toThrow('SSE frame exceeds the permitted size');
+  });
+
+  it('bounds distinct hosted-tool block indexes across individually small SSE frames', async () => {
+    const frames = Array.from({ length: 10_001 }, (_, index) =>
+      `data: ${JSON.stringify({ type: 'content_block_start', index, content_block: { type: 'server_tool_use', name: 'openrouter:web_search', input: {} } })}\n\n`,
+    ).join('');
+    await expect(new Response(normaliseOpenRouterSse(new Response(frames).body!)).text())
+      .rejects.toThrow('too many content blocks');
+  });
+
   it('does not let a diagnostic sink failure interrupt a successful model stream', async () => {
     const captured = readFileSync('tests/fixtures/openrouter-web-stream.txt');
     const output = await new Response(normaliseOpenRouterSse(new Response(captured).body!, () => {

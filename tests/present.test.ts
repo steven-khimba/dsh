@@ -4,6 +4,7 @@ import { SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-sessi
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { exactPresentationByteLimit, installExactPresent } from '../packages/hosted-office/src/present.js';
 import { RemoteHandle, RemotePersistence } from '../packages/hosted-office/src/persistence.js';
@@ -21,15 +22,25 @@ describe('exact presentation capture', () => {
 
   it('sends inferred MIME from the background file uploader', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'dsh-sync-mime-'));
-    const path = join(temp, 'result.txt');
+    const root = await realpath(temp);
+    const path = join(root, 'result.txt');
     await writeFile(path, 'background result');
-    const fetch = vi.fn(async (_input: URL | RequestInfo, _init?: RequestInit) => Response.json({ id: '22222222-2222-4222-8222-222222222222',
-      filename: 'result.txt', bytes: 17, digest: 'a'.repeat(64), kind: 'generated', version: 1 }));
+    const previousRoot = process.env.OFFICE_WORKSPACE_ROOT;
+    process.env.OFFICE_WORKSPACE_ROOT = root;
+    const fetch = vi.fn(async (_input: URL | RequestInfo, init?: RequestInit) => {
+      const bytes = new Uint8Array(await new Response(init?.body).arrayBuffer());
+      return Response.json({ id: '22222222-2222-4222-8222-222222222222', filename: 'result.txt', bytes: bytes.length,
+        digest: createHash('sha256').update(bytes).digest('hex'), contentType: 'text/plain', kind: 'generated', version: 1 });
+    });
     vi.stubGlobal('fetch', fetch);
     try {
       await persistFile(path, 'result.txt', 'generated');
       expect(new Headers(fetch.mock.calls[0]![1]?.headers).get('content-type')).toBe('text/plain');
-    } finally { await rm(temp, { recursive: true }); }
+    } finally {
+      if (previousRoot === undefined) delete process.env.OFFICE_WORKSPACE_ROOT;
+      else process.env.OFFICE_WORKSPACE_ROOT = previousRoot;
+      await rm(temp, { recursive: true });
+    }
   });
   it('never admits more bytes than the immutable preview can serve', () => {
     expect(exactPresentationByteLimit(String(20 * 1024 * 1024))).toBe(20 * 1024 * 1024);

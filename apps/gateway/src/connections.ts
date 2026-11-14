@@ -4,12 +4,23 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { authenticated, organisationContext, cookieOptions } from './auth.js';
 import { membership, audit } from './db.js';
-import { hash, now, randomToken, seal, unseal } from './security.js';
+import { boundedBody, hash, now, randomToken, seal, unseal } from './security.js';
 import { hasScope, providerConfig, requestedScopes } from './providers.js';
 import type { AppBindings, ConnectionRecord, Env, Provider } from './types.js';
 
 const connectInput = z.object({ capabilities: z.array(z.enum(['mail', 'calendar', 'calendar-write', 'calendar-shared-write', 'files', 'sharepoint'])).min(1).max(6) }).strict();
 const tokenSchema = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1).optional(), expires_in: z.number().positive(), scope: z.string().optional() });
+const identitySchema = z.object({ sub: z.string().optional(), id: z.string().optional(), email: z.string().optional(), email_verified: z.boolean().optional(), mail: z.string().nullable().optional(), userPrincipalName: z.string().optional() });
+async function providerResponse<T>(response: Response, schema: z.ZodType<T>, message: string, requestSignal: AbortSignal): Promise<T> {
+  try {
+    const bytes = await boundedBody(response, 1024 * 1024);
+    return schema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)));
+  } catch { requestSignal.throwIfAborted(); throw new HTTPException(502, { message }); }
+}
+async function providerFetch(url: string, options: RequestInit, requestSignal: AbortSignal, timeout: number, message: string): Promise<Response> {
+  try { return await fetch(url, { ...options, signal: AbortSignal.any([requestSignal, AbortSignal.timeout(timeout)]), redirect: 'manual' }); }
+  catch { requestSignal.throwIfAborted(); throw new HTTPException(502, { message }); }
+}
 interface ConnectionState { provider: Provider; verifier: string; browserHash: string; scopes: string[]; organisationId: string; userId: string; expectedGeneration: number; }
 export const connections = new Hono<AppBindings>();
 connections.use('*', authenticated);
@@ -53,24 +64,28 @@ connections.get('/:provider/callback', async c => {
   const p = c.get('principal'); await membership(c.env, p);
   const state = c.req.query('state'); const code = c.req.query('code');
   if (!state || !code) throw new HTTPException(400, { message: 'Connection cancelled. Return to Connections to try again' });
-  const row = await c.env.DB.prepare('DELETE FROM oauth_states WHERE state_hash=? AND purpose=? AND session_hash=? AND expires_at>? RETURNING payload')
-    .bind(await hash(state), provider, p.sessionHash, now()).first<{ payload: string }>();
+  const stateHash = await hash(state);
+  const row = await c.env.DB.prepare('SELECT payload FROM oauth_states WHERE state_hash=? AND purpose=? AND session_hash=? AND expires_at>?')
+    .bind(stateHash, provider, p.sessionHash, now()).first<{ payload: string }>();
   if (!row) throw new HTTPException(400, { message: 'Connection request expired' });
   const stored = await unseal<ConnectionState>(row.payload, 'connector-oauth', c.env.TOKEN_ENCRYPTION_KEYS);
   const flowCookie = `${c.env.ENVIRONMENT === 'local' ? '' : '__Host-'}office_${provider}_flow`;
   if (stored.provider !== provider || stored.userId !== p.userId || stored.organisationId !== p.organisationId || stored.browserHash !== await hash(getCookie(c, flowCookie) ?? '')) throw new HTTPException(403, { message: 'Connection request does not match this account' });
+  const consumed = await c.env.DB.prepare('DELETE FROM oauth_states WHERE state_hash=? AND purpose=? AND session_hash=? AND expires_at>? AND payload=? RETURNING payload')
+    .bind(stateHash, provider, p.sessionHash, now(), row.payload).first<{ payload: string }>();
+  if (!consumed) throw new HTTPException(400, { message: 'Connection request expired' });
   deleteCookie(c, flowCookie, cookieOptions(c.env));
   const config = providerConfig(c.env, provider);
-  const response = await fetch(config.token, { method: 'POST', body: new URLSearchParams({ client_id: config.clientId, client_secret: config.clientSecret,
-    grant_type: 'authorization_code', code, redirect_uri: `${c.env.APP_ORIGIN}/connections/${provider}/callback`, code_verifier: stored.verifier }), signal: AbortSignal.timeout(20000) });
+  const response = await providerFetch(config.token, { method: 'POST', body: new URLSearchParams({ client_id: config.clientId, client_secret: config.clientSecret,
+    grant_type: 'authorization_code', code, redirect_uri: `${c.env.APP_ORIGIN}/connections/${provider}/callback`, code_verifier: stored.verifier }) }, c.req.raw.signal, 20000, 'Office sign-in could not be completed. Please reconnect');
   if (!response.ok) throw new HTTPException(502, { message: 'Office sign-in could not be completed. Please reconnect' });
-  const token = tokenSchema.parse(await response.json());
+  const token = await providerResponse(response, tokenSchema, 'Office sign-in returned an invalid response. Please reconnect', c.req.raw.signal);
   if (!token.refresh_token) throw new HTTPException(409, { message: 'Offline access was not granted. Reconnect and allow continuing access' });
-  const identityResponse = await fetch(provider === 'google' ? 'https://openidconnect.googleapis.com/v1/userinfo' : 'https://graph.microsoft.com/v1.0/me?$select=id,mail,userPrincipalName', {
-    headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(15000), redirect: 'manual',
-  });
+  const identityResponse = await providerFetch(provider === 'google' ? 'https://openidconnect.googleapis.com/v1/userinfo' : 'https://graph.microsoft.com/v1.0/me?$select=id,mail,userPrincipalName', {
+    headers: { Authorization: `Bearer ${token.access_token}` },
+  }, c.req.raw.signal, 15000, 'Could not verify the connected account');
   if (!identityResponse.ok) throw new HTTPException(502, { message: 'Could not verify the connected account' });
-  const identity = z.object({ sub: z.string().optional(), id: z.string().optional(), email: z.string().optional(), email_verified: z.boolean().optional(), mail: z.string().nullable().optional(), userPrincipalName: z.string().optional() }).parse(await identityResponse.json());
+  const identity = await providerResponse(identityResponse, identitySchema, 'Could not verify the connected account', c.req.raw.signal);
   const subject = provider === 'google' ? identity.sub : identity.id;
   const email = provider === 'google' ? identity.email : identity.mail ?? identity.userPrincipalName;
   if (!subject || !email || (provider === 'google' && identity.email_verified !== true)) throw new HTTPException(403, { message: 'The office account could not be verified' });

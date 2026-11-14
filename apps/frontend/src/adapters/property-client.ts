@@ -132,12 +132,6 @@ export interface RelationshipPage {
   readonly nextCursor: string | null;
 }
 
-export interface PreparedDemoCatalogue {
-  readonly catalogue: JsonRecord;
-  readonly sha256: string;
-  readonly entries: number;
-}
-
 const object = (value: unknown): JsonRecord | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as JsonRecord)
@@ -361,7 +355,6 @@ export interface PropertyClient {
     readonly baseRevision: DraftBase;
     readonly onStatus: (status: DraftStatus) => void;
   }): DraftController;
-  prepareDemoCatalogue(file: File): Promise<PreparedDemoCatalogue>;
   createBrochure(
     propertyId: string,
     input: JsonRecord,
@@ -384,81 +377,6 @@ export interface PropertyClient {
     input: JsonRecord,
     idempotencyKey: string,
   ): Promise<unknown>;
-}
-
-const demoSource =
-  "https://coonan.com/property-listings/residential/residential-for-sale/";
-const demoListing = /^https:\/\/coonan\.com\/property\/[a-zA-Z0-9%._-]+\/$/u;
-async function prepareDemoCatalogue(
-  file: File,
-): Promise<PreparedDemoCatalogue> {
-  if (file.size > 2 * 1024 * 1024)
-    throw new Error("The prepared catalogue exceeds 2 MiB.");
-  let value: unknown;
-  const bytes = await file.arrayBuffer();
-  try {
-    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  } catch (error) {
-    throw new Error("The selected file is not valid UTF-8 JSON.", {
-      cause: error,
-    });
-  }
-  const catalogue = object(value);
-  const entries = catalogue?.["entries"];
-  if (
-    !catalogue ||
-    catalogue["version"] !== 1 ||
-    catalogue["source"] !== demoSource ||
-    typeof catalogue["snapshotSha256"] !== "string" ||
-    !/^[a-f0-9]{64}$/u.test(catalogue["snapshotSha256"]) ||
-    typeof catalogue["capturedAt"] !== "string" ||
-    !Number.isFinite(Date.parse(catalogue["capturedAt"])) ||
-    !Array.isArray(entries) ||
-    entries.length < 1 ||
-    entries.length > 100
-  ) {
-    throw new Error(
-      "Choose a prepared Coonan residential sales catalogue with 1 to 100 listings.",
-    );
-  }
-  const ids = new Set<string>();
-  const urls = new Set<string>();
-  for (const value of entries) {
-    const entry = object(value);
-    const sourceId = text(entry?.["sourceId"]);
-    const sourceUrl = text(entry?.["sourceUrl"]);
-    if (
-      !entry ||
-      !sourceId ||
-      !/^[0-9]{1,32}$/u.test(sourceId) ||
-      !sourceUrl ||
-      !demoListing.test(sourceUrl) ||
-      new URL(sourceUrl).href !== sourceUrl ||
-      !object(entry["property"]) ||
-      !(entry["ber"] === null || object(entry["ber"])) ||
-      ids.has(sourceId) ||
-      urls.has(sourceUrl)
-    ) {
-      throw new Error(
-        "The catalogue contains an invalid or duplicate Coonan listing.",
-      );
-    }
-    ids.add(sourceId);
-    urls.add(sourceUrl);
-  }
-  if (
-    new TextEncoder().encode(JSON.stringify(catalogue)).length >
-    2 * 1024 * 1024
-  )
-    throw new Error("The catalogue exceeds the CRM’s 2 MiB input limit.");
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return {
-    catalogue,
-    sha256: [...digest]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join(""),
-    entries: entries.length,
-  };
 }
 
 export function createPropertyClient(client: OfficeClient): PropertyClient {
@@ -669,7 +587,6 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
         onStatus: input.onStatus,
       });
     },
-    prepareDemoCatalogue,
     async createBrochure(propertyId, input, idempotencyKey) {
       const body = await client.request<unknown>(
         `/api/crm/properties/${encodeURIComponent(propertyId)}/brochures`,

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ContactPoint, GroupData, LinkedRecord, OrganisationData, PartyData, PartyKind, PartyRecord, PeopleClient, PersonData, PostalAddress } from '../../adapters/people-client.js';
 import { peopleRecordName } from '../../adapters/people-client.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
@@ -109,19 +109,34 @@ function PartyPicker({ client, values, initial, peopleOnly, excludeId, onChange 
   const [known, setKnown] = useState<readonly (PartyRecord | LinkedRecord)[]>(initial);
   const [query, setQuery] = useState(''); const [results, setResults] = useState<readonly PartyRecord[]>([]);
   const [busy, setBusy] = useState(false); const [failure, setFailure] = useState<string>();
+  const searchGeneration = useRef(0); const searchAbort = useRef<AbortController | undefined>(undefined);
   const selected = values.map(id => known.find(record => record.id === id) ?? { id, kind: 'person' as const, name: id });
+  const invalidateSearch = () => {
+    searchGeneration.current += 1; searchAbort.current?.abort(); searchAbort.current = undefined;
+    setResults([]); setBusy(false);
+  };
+  useEffect(() => () => { searchGeneration.current += 1; searchAbort.current?.abort(); }, [client]);
   const search = async () => {
-    const term = query.trim(); if (!term || busy) return;
-    setBusy(true); setFailure(undefined);
+    const term = query.trim(); if (!term) { invalidateSearch(); return; }
+    const generation = ++searchGeneration.current; searchAbort.current?.abort();
+    const controller = new AbortController(); searchAbort.current = controller;
+    setBusy(true); setResults([]); setFailure(undefined);
     try {
-      const found = peopleOnly ? await client.searchPeople(term, 12) : await client.searchParties(term, 12);
+      const found = peopleOnly ? await client.searchPeople(term, 12, controller.signal) : await client.searchParties(term, 12, controller.signal);
       const candidates = found.filter(record => record.id !== excludeId && !values.includes(record.id));
-      setKnown(current => [...current, ...candidates.filter(candidate => !current.some(record => record.id === candidate.id))]); setResults(candidates);
-    } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); }
+      if (generation === searchGeneration.current) {
+        setKnown(current => [...current, ...candidates.filter(candidate => !current.some(record => record.id === candidate.id))]);
+        setResults(candidates);
+      }
+    } catch (error) {
+      if (generation === searchGeneration.current && !controller.signal.aborted) setFailure(errorMessage(error));
+    } finally {
+      if (generation === searchGeneration.current) { searchAbort.current = undefined; setBusy(false); }
+    }
   };
   return <div className="people-picker">
     {selected.length > 0 && <ul>{selected.map(record => <li key={record.id}><span><strong>{selectedName(record)}</strong><small>{record.kind.replaceAll('_', ' ')}</small></span><GhostIconButton type="button" className="people-text-button" icon="remove" label={`Remove ${selectedName(record)}`} onClick={() => { onChange(values.filter(id => id !== record.id)); }} /></li>)}</ul>}
-    <div className="people-search-row"><label>Find {peopleOnly ? 'a person' : 'a party'}<input type="search" value={query} onChange={event => { setQuery(event.currentTarget.value); }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); search().catch(() => undefined); } }} /></label><button type="button" className="people-secondary" disabled={busy} onClick={() => { search().catch(() => undefined); }}>Search</button></div>
+    <div className="people-search-row"><label>Find {peopleOnly ? 'a person' : 'a party'}<input type="search" value={query} onChange={event => { invalidateSearch(); setQuery(event.currentTarget.value); }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); search().catch(() => undefined); } }} /></label><button type="button" className="people-secondary" disabled={busy || !query.trim()} onClick={() => { search().catch(() => undefined); }}>{busy ? 'Searching…' : 'Search'}</button></div>
     {failure && <p role="alert">{failure}</p>}
     {results.length > 0 && <ul className="people-candidates">{results.map(record => <li key={record.id}><button type="button" onClick={() => { onChange([...values, record.id]); setResults(current => current.filter(item => item.id !== record.id)); }}>{peopleRecordName(record)} <small>{record.kind.replaceAll('_', ' ')}</small></button></li>)}</ul>}
   </div>;

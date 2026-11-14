@@ -14,6 +14,7 @@ import {
   humanise,
   propertyHash,
   propertyResourceKey,
+  propertySummary,
   safeHttpsUrl,
 } from "./model.js";
 import type { PropertyRoute } from "./model.js";
@@ -107,7 +108,6 @@ export function PropertyDetail({
     readonly message: string;
   }>();
   const [editing, setEditing] = useState(false);
-  const [showBrochure, setShowBrochure] = useState(false);
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     let active = true;
@@ -199,6 +199,7 @@ export function PropertyDetail({
     );
   };
   const source = safeHttpsUrl(property.sourceUrl);
+  const summary = propertySummary(property);
   const refreshData = () => {
     setFailureState({ client, message: "" });
     setRefresh((value) => value + 1);
@@ -223,42 +224,81 @@ export function PropertyDetail({
       : collections[route.section];
   return (
     <article className="property-detail">
-      <button
-        type="button"
-        className="text-button"
-        onClick={() => {
-          props.onNavigate("#properties");
-        }}
-      >
-        ← Back to properties
-      </button>
+      <div className="property-toolbar">
+        <button type="button" className="text-button property-back" onClick={() => { props.onNavigate("#properties"); }}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
+          Properties
+        </button>
+        {!property.archivedAt && property.archiveBlockedReason !== undefined ? (
+          <details className="property-more" onKeyDown={(event) => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); } }} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}>
+            <summary aria-label="More property actions" title="More property actions">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>
+            </summary>
+            <div className="property-more__content">
+              <button type="button" className="text-button" disabled={Boolean(property.archiveBlockedReason)} aria-describedby={property.archiveBlockedReason ? "property-archive-reason" : undefined} onClick={() => { archive().catch((error: unknown) => { setFailureState({ client, message: errorMessage(error) }); }); }}>Archive property</button>
+              {property.archiveBlockedReason ? <p id="property-archive-reason">{property.archiveBlockedReason}</p> : null}
+            </div>
+          </details>
+        ) : null}
+      </div>
       {failure ? <Status message={failure} error /> : null}
-      <header className="property-hero">
-        <div>
-          <p className="eyebrow">
-            {humanise(property.subtype ?? property.category ?? "Property")}
-          </p>
-          <h1>{property.title}</h1>
-          {property.address.trim() !== property.title.trim() ? <p>{property.address}</p> : null}
-        </div>
-        <div>
-          <span>{property.priceDisplay ?? "Price on enquiry"}</span>
-          <strong>{humanise(property.status ?? "Property")}</strong>
-          {!property.archivedAt ? (
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => {
-                setShowBrochure((value) => !value);
-              }}
-            >
-              PDF brochure
-            </button>
-          ) : null}
+      <header className="property-hero property-hero--compact">
+        {safeHttpsUrl(property.primaryImageUrl) ? <img className="property-hero__photo" src={safeHttpsUrl(property.primaryImageUrl) ?? undefined} alt="" /> : null}
+        <div className="property-hero__identity">
+          <h1>{summary.title}</h1>
+          {summary.location ? <p className="property-hero__location">{summary.location}</p> : null}
+          <p className="property-hero__metadata">{[summary.postalCode, humanise(property.subtype ?? property.category ?? "Property")].filter(Boolean).join(" · ")}</p>
+          <div className="property-hero__pricing">
+            <span>{property.priceDisplay ?? "Price on enquiry"}</span>
+            <strong>{humanise(property.status ?? "Property")}</strong>
+          </div>
         </div>
       </header>
+      <nav className="property-tabs" aria-label="Property work">
+        {sections.map((section) => (
+          <button
+            type="button"
+            key={section}
+            aria-current={route.section === section ? "page" : undefined}
+            onClick={() => {
+              navigate(section);
+            }}
+          >
+            {humanise(section)}
+            {work
+              ? Object.entries(work.counts)
+                  .filter(([key]) =>
+                    section === "work"
+                      ? [
+                          "tasks",
+                          "enquiries",
+                          "viewings",
+                          "offers",
+                          "transactions",
+                        ].includes(key)
+                      : section === "documents"
+                        ? key === "documents"
+                        : section === "activity"
+                          ? key === "activities"
+                          : false,
+                  )
+                  .reduce((total, [, count]) => total + count, 0) || ""
+              : ""}
+          </button>
+        ))}
+      </nav>
+      {route.section === "marketing" || (props.profile.crmScope !== "full" && route.section === "overview") ? (
+        <BrochurePanel
+          client={client}
+          property={property}
+          instruction={selected}
+          organisationId={route.organisationId}
+          catalogueOnly={props.profile.crmScope !== "full"}
+        />
+      ) : null}
       {work ? (
-        <section className="property-context">
+        <details className="property-context" open={route.section === "overview" || route.section === "work"}>
+          <summary>{selected ? `${humanise(selected.serviceType)} instruction · ${humanise(selected.status)}` : "Property work & instructions"}</summary>
           <div className="property-section-heading">
             <div>
               <h2>{selected ? "Current instruction" : "Property work"}</h2>
@@ -351,51 +391,7 @@ export function PropertyDetail({
               );
             }}
           />
-        </section>
-      ) : null}
-      <nav className="property-tabs" aria-label="Property work">
-        {sections.map((section) => (
-          <button
-            type="button"
-            key={section}
-            aria-current={route.section === section ? "page" : undefined}
-            onClick={() => {
-              navigate(section);
-            }}
-          >
-            {humanise(section)}
-            {work
-              ? Object.entries(work.counts)
-                  .filter(([key]) =>
-                    section === "work"
-                      ? [
-                          "tasks",
-                          "enquiries",
-                          "viewings",
-                          "offers",
-                          "transactions",
-                        ].includes(key)
-                      : section === "documents"
-                        ? key === "documents"
-                        : section === "activity"
-                          ? key === "activities"
-                          : false,
-                  )
-                  .reduce((total, [, count]) => total + count, 0) || ""
-              : ""}
-          </button>
-        ))}
-      </nav>
-      {route.section !== "marketing" &&
-      (showBrochure ||
-        (props.profile.crmScope !== "full" && route.section === "overview")) ? (
-        <BrochurePanel
-          client={client}
-          property={property}
-          instruction={selected}
-          organisationId={route.organisationId}
-          catalogueOnly={props.profile.crmScope !== "full"}
-        />
+        </details>
       ) : null}
       {route.section === "overview" ? (
         <>
@@ -462,26 +458,6 @@ export function PropertyDetail({
                     >
                       Open source listing
                     </a>
-                  ) : null}
-                  {!property.archivedAt &&
-                  property.archiveBlockedReason !== undefined ? (
-                    <span>
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={Boolean(property.archiveBlockedReason)}
-                        onClick={() => {
-                          archive().catch((error: unknown) => {
-                            setFailureState({ client, message: errorMessage(error) });
-                          });
-                        }}
-                      >
-                        Archive property
-                      </button>
-                      {property.archiveBlockedReason ? (
-                        <small>{property.archiveBlockedReason}</small>
-                      ) : null}
-                    </span>
                   ) : null}
                 </div>
               </section>
@@ -557,7 +533,7 @@ export function PropertyDetail({
             property,
             props.profile.estateAgents?.enabled === true,
           ) ? (
-            props.renderMarketing?.()
+            <details className="property-marketing-workflow"><summary>Sources, facts & campaigns</summary>{props.renderMarketing?.()}</details>
           ) : property.archivedAt ? (
             <section className="property-panel">
               <h2>Property marketing</h2>
@@ -574,13 +550,6 @@ export function PropertyDetail({
               preferredInstruction={selected}
             />
           ) : null}
-          <BrochurePanel
-            client={client}
-            property={property}
-            instruction={selected}
-            organisationId={route.organisationId}
-            catalogueOnly={props.profile.crmScope !== "full"}
-          />
         </>
       ) : null}
     </article>

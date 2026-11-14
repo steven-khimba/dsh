@@ -176,6 +176,16 @@ describe('greenfield database configuration', () => {
       .toThrow('different definition for table connections');
   });
 
+  it('rejects the obsolete global campaign version constraint before deployment', () => {
+    const raw = database().raw;
+    raw.exec(schema.replace(
+      'UNIQUE (organisation_id, property_id, version)',
+      'UNIQUE (property_id, version)',
+    ));
+    expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all()))
+      .toThrow('different definition for table estate_campaigns');
+  });
+
   it('accepts semantically equivalent current table definitions with different column order and quoting', () => {
     const raw = freshDatabase();
     const actual = raw.prepare(schemaMetadataQuery).all().map(row => {

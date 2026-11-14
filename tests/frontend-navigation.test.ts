@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveAccountLocation } from "../apps/frontend/src/navigation.js";
+import { destinationOrganisation, resolveAccountLocation } from "../apps/frontend/src/navigation.js";
 
 const access = { agencyExperience: true, peopleEnabled: true, crmScope: "full" as const };
 describe("frontend account navigation", () => {
@@ -25,6 +25,23 @@ describe("frontend account navigation", () => {
     expect(
       resolveAccountLocation("#people/org-a/person-a", access).section,
     ).toBe("people");
+  });
+  it("canonicalises encoded entity links and decodes organisation checks", () => {
+    expect(resolveAccountLocation("#properties/org:one/property:one/instructions/instruction:one/work", access)).toEqual({
+      section: "properties",
+      hash: "#properties/org%3Aone/property%3Aone/instructions/instruction%3Aone/work",
+      redirected: true,
+    });
+    expect(resolveAccountLocation("#properties/org%3Aone/property%3Aone/instructions/instruction%3Aone/work", access)).toEqual({
+      section: "properties",
+      hash: "#properties/org%3Aone/property%3Aone/instructions/instruction%3Aone/work",
+      redirected: false,
+    });
+    expect(resolveAccountLocation("#people/org:one/person:one", access)).toEqual({
+      section: "people", hash: "#people/org%3Aone/person%3Aone", redirected: true,
+    });
+    expect(destinationOrganisation("/properties/org%3Aone/property%3Aone/overview")).toBe("org:one");
+    expect(destinationOrganisation("/people/org:one/person:one")).toBe("org:one");
   });
   it("maps old links onto canonical subordinate destinations", () => {
     const redirects = new Map([
@@ -86,6 +103,16 @@ describe("frontend account navigation", () => {
         crmScope: "full",
       }).hash,
     ).toBe("#today");
+    for (const hash of [
+      "#properties/org-a/property%2Fa/overview",
+      "#properties/org-a/property%5Ca/overview",
+      "#properties/org-a/%2E%2E/overview",
+      "#properties/org-a/property%252Fa/overview",
+      "#people/org-a/person%2Fa",
+    ]) expect(resolveAccountLocation(hash, access).hash).toBe("#today");
+    expect(destinationOrganisation("/properties/org-a/property%2Fa/overview")).toBeUndefined();
+    expect(destinationOrganisation("/properties/org-a/property-a/unknown")).toBeUndefined();
+    expect(destinationOrganisation("/people/org-a/person-a/extra")).toBeUndefined();
   });
   it("does not expose People without capability", () => {
     expect(

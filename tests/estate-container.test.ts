@@ -50,6 +50,30 @@ describe.each([
     log.mockRestore();
   });
 });
+describe('CRM brochure alarm deadline', () => {
+  it('bounds container startup by the absolute remaining alarm budget', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    try {
+      const { container } = setup();
+      const startAndWaitForPorts = vi.fn(() => new Promise<void>(() => {}));
+      const containerFetch = vi.fn();
+      Object.defineProperties(container, {
+        setOutboundByHost: { value: vi.fn(async () => undefined) },
+        startAndWaitForPorts: { value: startAndWaitForPorts },
+        containerFetch: { value: containerFetch },
+      });
+      const run = container.runCrm('job-a', {}, Date.now() + 1_000);
+      const rejected = expect(run).rejects.toThrow('durable alarm budget');
+      await vi.advanceTimersByTimeAsync(1_001);
+      await rejected;
+      expect(startAndWaitForPorts).toHaveBeenCalledOnce();
+      expect(containerFetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 describe('isolated estate model broker', () => {
   it('rejects stale container epochs before calling the provider', async () => {
     const { container } = setup(); const provider = vi.fn(); vi.stubGlobal('fetch', provider);
@@ -86,6 +110,15 @@ describe('isolated estate model broker', () => {
   it('fails visibly when output is truncated', async () => {
     const { container }=setup(); vi.stubGlobal('fetch',vi.fn(async()=>Response.json({choices:[{finish_reason:'length',message:{content:'partial'}}]})));
     expect((await container.model(request({kind:'vision',system:'s',prompt:'p'}),'job-a','epoch-a')).status).toBe(422);
+  });
+  it('bounds successful provider responses before parsing them', async () => {
+    const { container } = setup();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('x'.repeat(4 * 1024 * 1024 + 1), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })));
+
+    await expect(container.model(request({ kind: 'vision', system: 's', prompt: 'p' }), 'job-a', 'epoch-a'))
+      .rejects.toThrow('File or response is too large');
   });
   it('fences provider dispatch when cancellation happens while usage is being consumed',async()=>{
     const {container,consumptionStarted,releaseConsumption}=setup({pauseConsumption:true}),provider=vi.fn();

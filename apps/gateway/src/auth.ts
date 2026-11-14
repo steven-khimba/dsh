@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { MiddlewareHandler } from 'hono';
 import type { AppBindings, Env, Principal } from './types.js';
 import { boundedBody, hash, now, randomToken, seal, unseal, requireSameOrigin } from './security.js';
-import { audit, membership } from './db.js';
+import { audit, privateWorkspace } from './db.js';
 import { loginConfig, loginConfigured, verifyLoginToken, type LoginIdentity } from './oidc.js';
 
 export const cookieOptions = (env: Env) => ({ httpOnly: true, secure: env.ENVIRONMENT !== 'local', sameSite: 'Lax' as const, path: '/' });
@@ -14,7 +14,6 @@ export const sessionCookie = (env: Env) => env.ENVIRONMENT === 'local' ? 'office
 const flowCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__Host-'}office_login_google`;
 const loginPurpose = 'login:google';
 const invitationToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-const mobileToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const accountIdentifier = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
 const accountRecordPage = new RegExp(`^(?:(?:properties|catalogue|legacy-properties)/(${accountIdentifier})/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity|details|assets|campaign|history)|/instructions/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity|details|assets|campaign|history))?)?|people/(${accountIdentifier})/${accountIdentifier})$`, 'u');
 const accountPage = z.union([
@@ -28,46 +27,21 @@ interface LoginState {
   verifier: string; nonce: string; browserHash: string; inviteHash: string | null;
   returnTo?: z.infer<typeof accountPage>;
 }
-interface MobileLoginState { userId: string; organisationId: string; }
 
-async function mobileTokenBody(request: Request): Promise<string> {
-  let input: unknown;
+async function prewarmWorkspace(env: Env, principal: Principal): Promise<void> {
+  if (!principal.organisationId || env.SETUP_ONLY === 'true') return;
   try {
-    input = JSON.parse(new TextDecoder().decode(await boundedBody(request, 4096)));
+    const workspace = await privateWorkspace(env, principal);
+    const stub = env.WORKSPACES.getByName(workspace.id);
+    await stub.initialise(workspace.id);
+    // Only await the durable enqueue. Container startup runs in its alarm,
+    // independently of the sign-in response and its background-task lifetime.
+    await stub.prewarm(principal.sessionHash);
   } catch (error) {
-    if (error instanceof HTTPException) throw error;
-    throw new HTTPException(400, { message: 'Invalid mobile sign-in request.' });
+    console.warn(JSON.stringify({ event: 'workspace_prewarm_enqueue_failed', category: error instanceof Error ? error.name : 'Unknown' }));
   }
-  return z.object({ token: mobileToken }).strict().parse(input).token;
 }
 
-async function mobileLoginGrant(env: Env, token: string) {
-  const row = await env.DB.prepare(`SELECT os.session_hash,os.payload,os.expires_at,u.email,u.name,o.name AS organisation_name,
-      s.user_id,s.organisation_id,s.expires_at AS session_expires_at
-    FROM oauth_states os
-    JOIN sessions s ON s.token_hash=os.session_hash AND s.expires_at>?
-    JOIN users u ON u.id=s.user_id
-    JOIN memberships m ON m.user_id=s.user_id AND m.organisation_id=s.organisation_id AND m.status='active'
-    JOIN organisations o ON o.id=s.organisation_id AND o.deleted_at IS NULL
-    WHERE os.state_hash=? AND os.purpose='mobile-login' AND os.expires_at>?`)
-    .bind(now(), await hash(token), now()).first<{
-      session_hash: string; payload: string; expires_at: number; email: string; name: string;
-      organisation_name: string; user_id: string; organisation_id: string; session_expires_at: number;
-    }>();
-  if (!row) throw new HTTPException(400, { message: 'This mobile sign-in link has expired or was already used.' });
-  const state = await unseal<MobileLoginState>(row.payload, 'mobile-login', env.TOKEN_ENCRYPTION_KEYS);
-  if (state.userId !== row.user_id || state.organisationId !== row.organisation_id) {
-    throw new HTTPException(400, { message: 'This mobile sign-in link is no longer valid.' });
-  }
-  return { ...row, state };
-}
-
-async function requireCompatibleRecipient(env: Env, grant: Awaited<ReturnType<typeof mobileLoginGrant>>, cookie: string | undefined): Promise<void> {
-  const recipient = await readPrincipal(env, cookie);
-  if (recipient && (recipient.userId !== grant.state.userId || recipient.organisationId !== grant.state.organisationId)) {
-    throw new HTTPException(409, { message: 'Sign out of the current account before using this mobile sign-in link.' });
-  }
-}
 export async function readPrincipal(env: Env, token: string | undefined, checkCrmMembership = false): Promise<Principal | null> {
   if (!token) return null;
   const sessionHash = await hash(token);
@@ -152,82 +126,6 @@ async function enrol(env: Env, identity: LoginIdentity, inviteHash: string | nul
 }
 
 export const auth = new Hono<AppBindings>();
-auth.post('/mobile-link', authenticated, organisationContext, async c => {
-  const principal = c.get('principal');
-  await membership(c.env, principal);
-  const pairedSession = await c.env.DB.prepare(`SELECT state_hash FROM oauth_states
-    WHERE state_hash=? AND session_hash=? AND purpose='mobile-session' AND expires_at>?`)
-    .bind(principal.sessionHash, principal.sessionHash, now()).first();
-  if (pairedSession) {
-    throw new HTTPException(403, { message: 'Sign in with Google before creating another mobile sign-in link.' });
-  }
-  const token = randomToken();
-  const expiresAt = now() + 300;
-  const payload = await seal({ userId: principal.userId, organisationId: principal.organisationId! } satisfies MobileLoginState, 'mobile-login', c.env.TOKEN_ENCRYPTION_KEYS);
-  await c.env.DB.batch([
-    c.env.DB.prepare("DELETE FROM oauth_states WHERE purpose='mobile-login' AND session_hash=?").bind(principal.sessionHash),
-    c.env.DB.prepare('INSERT INTO oauth_states(state_hash,purpose,session_hash,payload,expires_at) VALUES(?,?,?,?,?)')
-      .bind(await hash(token), 'mobile-login', principal.sessionHash, payload, expiresAt),
-  ]);
-  await audit(c.env, 'mobile_login.created', 'success', principal);
-  return c.json({ url: `${c.env.APP_ORIGIN}/auth/mobile#${token}`, expiresAt });
-});
-
-auth.get('/mobile', c => c.env.ASSETS.fetch(new Request(`${c.env.APP_ORIGIN}/mobile-login`, c.req.raw)));
-
-auth.post('/mobile-info', async c => {
-  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
-  const token = await mobileTokenBody(c.req.raw);
-  const grant = await mobileLoginGrant(c.env, token);
-  await requireCompatibleRecipient(c.env, grant, getCookie(c, sessionCookie(c.env)));
-  return c.json({ email: grant.email, name: grant.name, organisationName: grant.organisation_name, expiresAt: grant.expires_at });
-});
-
-auth.post('/mobile-redeem', async c => {
-  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
-  const token = await mobileTokenBody(c.req.raw);
-  const preview = await mobileLoginGrant(c.env, token);
-  await requireCompatibleRecipient(c.env, preview, getCookie(c, sessionCookie(c.env)));
-  const session = randomToken();
-  const sessionHash = await hash(session);
-  const time = now();
-  const expiresAt = Math.min(time + 8 * 3600, preview.session_expires_at);
-  const stateHash = await hash(token);
-  const marker = await seal(preview.state, 'mobile-session', c.env.TOKEN_ENCRYPTION_KEYS);
-  // D1 batches are transactional. The grant remains usable if any session, marker,
-  // audit or consume statement fails, while DELETE makes concurrent redemption single-use.
-  const [saved] = await c.env.DB.batch<{ token_hash: string }>([
-    c.env.DB.prepare(`INSERT INTO sessions(token_hash,user_id,organisation_id,expires_at,created_at)
-    SELECT ?,s.user_id,s.organisation_id,?,? FROM oauth_states os
-    JOIN sessions s ON s.token_hash=os.session_hash
-    JOIN memberships m ON m.user_id=s.user_id AND m.organisation_id=s.organisation_id AND m.status='active'
-    JOIN organisations o ON o.id=s.organisation_id AND o.deleted_at IS NULL
-    WHERE os.state_hash=? AND os.purpose='mobile-login' AND os.session_hash=? AND os.payload=? AND os.expires_at>?
-      AND s.expires_at>? AND s.user_id=? AND s.organisation_id=?
-    RETURNING token_hash`)
-      .bind(sessionHash, expiresAt, time, stateHash, preview.session_hash, preview.payload, time, time, preview.state.userId, preview.state.organisationId),
-    c.env.DB.prepare(`INSERT INTO oauth_states(state_hash,purpose,session_hash,payload,expires_at)
-      SELECT ?,'mobile-session',?,?,? WHERE EXISTS(SELECT 1 FROM sessions WHERE token_hash=?)`)
-      .bind(sessionHash, sessionHash, marker, expiresAt, sessionHash),
-    c.env.DB.prepare(`INSERT INTO audit_events(id,organisation_id,user_id,action,target_id,outcome,created_at)
-      SELECT ?,?,?,'mobile_login.redeemed',NULL,'success',? WHERE EXISTS(SELECT 1 FROM sessions WHERE token_hash=?)`)
-      .bind(crypto.randomUUID(), preview.state.organisationId, preview.state.userId, time, sessionHash),
-    c.env.DB.prepare(`DELETE FROM oauth_states WHERE state_hash=? AND purpose='mobile-login' AND session_hash=?
-      AND payload=? AND expires_at>? AND EXISTS(SELECT 1 FROM sessions WHERE token_hash=?)`)
-      .bind(stateHash, preview.session_hash, preview.payload, time, sessionHash),
-  ]);
-  if (!saved?.results.length) {
-    const grantExists = await c.env.DB.prepare("SELECT state_hash FROM oauth_states WHERE state_hash=? AND purpose='mobile-login' AND expires_at>?")
-      .bind(stateHash, time).first();
-    if (!grantExists) throw new HTTPException(400, { message: 'This mobile sign-in link has expired or was already used.' });
-    await audit(c.env, 'mobile_login.redeemed', 'denied', preview.state);
-    throw new HTTPException(403, { message: 'Access for this mobile sign-in link is no longer available.' });
-  }
-  setCookie(c, sessionCookie(c.env), session, { ...cookieOptions(c.env), maxAge: expiresAt - time });
-  const accountURL = `${c.env.APP_ORIGIN}${c.env.WORKSPACE_ROUTING === 'shared' ? '/account' : '/'}`;
-  return c.json({ ok: true, url: accountURL });
-});
-
 auth.get('/login', async c => {
   const provider = z.enum(['google', 'microsoft']).optional().parse(c.req.query('provider'));
   if (provider === 'microsoft') throw new HTTPException(501, { message: 'Microsoft sign-in is coming soon.' });
@@ -296,12 +194,14 @@ auth.get('/callback/google', async c => {
     const organisationId = organisation?.organisation_id ?? null;
     stage = 'issue_session';
     const session = randomToken();
+    const sessionHash = await hash(session);
     const saved = await c.env.DB.prepare(`INSERT INTO sessions(token_hash,user_id,organisation_id,expires_at,created_at)
       SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM memberships m JOIN organisations o ON o.id=m.organisation_id WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL AND (? IS NULL OR m.organisation_id=?)) RETURNING token_hash`)
-      .bind(await hash(session), userId, organisationId, now() + 8 * 3600, now(), userId, organisationId, organisationId).first();
+      .bind(sessionHash, userId, organisationId, now() + 8 * 3600, now(), userId, organisationId, organisationId).first();
     if (!saved) throw new HTTPException(403, { message: 'Organisation access has been removed.' });
     await audit(c.env, 'login', 'success', { userId, organisationId });
     setCookie(c, sessionCookie(c.env), session, { ...cookieOptions(c.env), maxAge: 8 * 3600 });
+    await prewarmWorkspace(c.env, { userId, organisationId, sessionHash, email: identity.email, name: identity.name });
     if (returnTo) return c.redirect(`${linkedOrganisation ? `${c.env.APP_ORIGIN}/account` : accountURL}#${returnTo}`);
     return c.redirect(organisation?.estate_enabled === 1 ? accountURL : c.env.APP_ORIGIN);
   } catch (error) {

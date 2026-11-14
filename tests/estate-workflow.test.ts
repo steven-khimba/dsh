@@ -106,11 +106,45 @@ describe('guided agency workflow', () => {
     const response = await app.fetch(accountRequest('/api/today?section=attention'), env);
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ items: [{
+    expect(await response.json()).toMatchObject({ attentionIncomplete: false, attentionScanned: 1, items: [{
       propertyId: 'property-1', address: '18 Main Street, Dublin',
       action: 'Review marketing pack', stage: 'campaign',
     }] });
     expect(operations).toEqual(['property.marketing.list']);
+  });
+
+  it('returns an authorised bounded preview instead of failing or claiming full coverage above 2,000 properties', async () => {
+    const { env, db } = await environment();
+    db.raw.prepare("INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES('org-a',1,1,'alice')").run();
+    env.ESTATE_GUIDED_ORGANISATIONS = 'org-a';
+    const catalogue = Array.from({ length: 2_501 }, (_, index) => ({
+      id: `property-${String(index).padStart(4, '0')}`, organisation_id: 'org-a', category: 'residential' as const,
+      marketing_type: 'sale' as const, is_auction: 0, address: `${index} Main Street`, price: null,
+      price_qualifier: null, bedrooms: null, bathrooms: null, status: 'draft' as const,
+      facts_json: '{}', fact_suggestions_json: '[]', fact_suggestions_job_id: null,
+      facts_status: 'unconfirmed' as const, revision: 1, created_at: index, updated_at: index,
+    }));
+    let calls = 0;
+    env.CRM = { fetch: async (request: Request) => {
+      calls += 1;
+      expect(request.headers.get('x-crm-agency-id')).toBe('org-a');
+      expect(request.headers.get('x-crm-user-id')).toBe('alice');
+      const body = await request.json() as { input: { after?: string; limit?: number } };
+      expect(body.input).toEqual({ limit: 200 });
+      const page = catalogue.slice(0, body.input.limit);
+      return Response.json({ result: { properties: page, next: page.at(-1)!.id } });
+    } } as Fetcher;
+
+    const response = await app.fetch(accountRequest('/api/today?section=attention'), env);
+
+    expect(response.status).toBe(200);
+    const result = await response.json() as { attentionIncomplete: boolean; attentionScanned: number; items: Array<{ propertyId: string }> };
+    expect(result).toMatchObject({ attentionIncomplete: true, attentionScanned: 200 });
+    expect(result.items).toHaveLength(6);
+    expect(result.items.map(item => item.propertyId)).toEqual([
+      'property-0199', 'property-0198', 'property-0197', 'property-0196', 'property-0195', 'property-0194',
+    ]);
+    expect(calls).toBe(1);
   });
 
   it('replays concurrent creates and acknowledged edits without duplicating shared writes', async () => {

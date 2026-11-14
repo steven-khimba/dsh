@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { PDFDict, PDFDocument, PDFName, PageSizes } from 'pdf-lib';
 import { describe, expect, it, vi } from 'vitest';
-import { CrmEstateBridge, CrmOfficeBridge, getCrmAccess, getCrmScope, handleCrmRuntimeRequest } from '../apps/gateway/src/crm-integration.js';
+import { CrmEstateBridge, CrmOfficeBridge, getCrmAccess, getCrmScope, handleCrmRuntimeRequest, processCrmBrochureJobs, runCrmBrochureJob } from '../apps/gateway/src/crm-integration.js';
 import type { Principal, WorkspaceRecord } from '../apps/gateway/src/types.js';
 import { now } from '../apps/gateway/src/security.js';
 import { accountRequest, environment } from './helpers.js';
@@ -64,6 +64,9 @@ function installEstateOutputMocks(
   cancel: unknown,
   onPut?: (key: string, value: Uint8Array) => void,
 ) {
+  (env as any).ESTATE_JOBS = { getByName: vi.fn(() => ({
+    enqueueCrm: (agencyId: string, jobId: string) => runCrmBrochureJob(env, agencyId, jobId),
+  })) };
   (env as any).ESTATE_CONTAINERS = { getByName: vi.fn(() => ({ runCrm, cancel })) };
   (env as any).FILES = {
     put: vi.fn(async (key: string, value: Uint8Array) => {
@@ -107,6 +110,30 @@ const principal = { organisationId: 'org-a', userId: 'alice' } as Principal;
 const brochureJpeg = Uint8Array.from(atob('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAGAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDoKKKK+XPFP//Z'), character => character.charCodeAt(0));
 
 describe('standalone CRM DSH consumer boundary', () => {
+  it('keeps fresh account bootstrap available when CRM compatibility tables are absent', async () => {
+    const { env } = await environment();
+    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+
+    expect(await getCrmAccess(env, principal)).toEqual({ crmScope: null, crmPeopleEnabled: false });
+    const response = await app.fetch(accountRequest('/api/me'), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ crmScope: null, crmPeopleEnabled: false });
+  });
+
+  it('retains catalogue access but denies full release when the full approval table is absent', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    db.raw.exec('DROP TABLE crm_full_release_approvals');
+    db.raw.prepare("INSERT INTO crm_agencies VALUES ('org-a', 1, 'catalogue_demo', ?, 'fixture')")
+      .run('2026-11-10T10:00:00.000Z');
+
+    expect(await getCrmAccess(env, principal)).toEqual({
+      crmScope: 'catalogue_demo', crmPeopleEnabled: false,
+    });
+    db.raw.prepare("UPDATE crm_agencies SET release_scope='full' WHERE agency_id='org-a'").run();
+    expect(await getCrmAccess(env, principal)).toEqual({ crmScope: null, crmPeopleEnabled: false });
+  });
+
   it('keeps account bootstrap available when the optional People approval table is absent', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
     env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
@@ -133,7 +160,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect((await app.fetch(accountRequest('/api/crm/staff'), env)).status).toBe(200);
   });
 
-  it('does not reinterpret unrelated approval database failures as an absent table', async () => {
+  it('does not reinterpret database failures as absent compatibility tables', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
     env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
     db.raw.prepare("INSERT INTO crm_agencies VALUES ('org-a', 1, 'catalogue_demo', ?, 'fixture')")
@@ -147,6 +174,14 @@ describe('standalone CRM DSH consumer boundary', () => {
     });
 
     await expect(getCrmAccess(env, principal)).rejects.toThrow('D1 approval lookup unavailable');
+  });
+
+  it('does not reinterpret an incompatible agency table as an absent compatibility table', async () => {
+    const { env, db } = await environment();
+    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    db.raw.exec('CREATE TABLE crm_agencies (agency_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL)');
+
+    await expect(getCrmAccess(env, principal)).rejects.toThrow(/release_scope/u);
   });
 
   it('adds People and its staff directory without expanding the catalogue release', async () => {
@@ -551,6 +586,24 @@ describe('standalone CRM DSH consumer boundary', () => {
     const allowed = await call(); expect(allowed.status).toBe(200); expect(await allowed.json()).toMatchObject({ accessToken: 'test-provider-token', provider: 'google', generation: 1 });
   });
 
+  it('bounds private provider credential requests before parsing them', async () => {
+    const { env, grants } = await environment();
+    const bridge = new CrmOfficeBridge(undefined as never, env);
+    for (const [path, request] of [
+      ['provider-access', { capability: 'calendar.read' }],
+      ['provider-validation', { capabilities: ['calendar.read'] }],
+    ] as const) {
+      const input = JSON.stringify({
+        agencyId: 'org-a', userId: 'alice', connectionId: 'connection-a', provider: 'google', generation: 1, ...request,
+      });
+      const response = await bridge.fetch(new Request(`https://dsh.internal/crm/${path}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: input + ' '.repeat(16 * 1024),
+      }));
+      expect(response.status).toBe(400);
+    }
+    expect(grants.access).not.toHaveBeenCalled();
+  });
+
   it('accepts score-only private ranking and rejects repeated model results', async () => {
     const { env } = await environment();
     const score = { propertyId: 'property-a', score: 0.75 };
@@ -575,6 +628,30 @@ describe('standalone CRM DSH consumer boundary', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('rejects oversized and invalid UTF-8 model responses on private CRM AI routes', async () => {
+    const { env } = await environment();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response('x'.repeat(1024 * 1024 + 1)))
+      .mockResolvedValueOnce(new Response(Uint8Array.of(0xff)));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const bridge = new CrmOfficeBridge(undefined as never, env);
+      const send = (path: string, body: unknown) => bridge.fetch(new Request(`https://dsh.internal${path}`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' }, body: JSON.stringify(body),
+      }));
+      expect((await send('/crm-ai/v1/match-rank', {
+        requirement: { preferences: ['garden'] }, candidates: [{ propertyId: 'property-a', features: ['garden'] }],
+      })).status).toBe(422);
+      expect((await send('/crm-ai/v1/property-listing-assist', {
+        mode: 'consistency', facts: { title: 'Home', address: 'Naas', category: 'residential', subtype: null,
+          bedrooms: null, bathrooms: null, buildingAreaSquareMetres: null, landAreaSquareMetres: null,
+          priceDisplay: null, marketingType: null, status: null, saleMethod: null },
+        sections: [{ id: 'overview', heading: 'Overview', text: 'A home.' }],
+      })).status).toBe(422);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('reviews bounded property prose through the private tool-free model route', async () => {
@@ -661,7 +738,7 @@ describe('standalone CRM DSH consumer boundary', () => {
       payload: expect.objectContaining({
         brand: { ...brand, specification: { footer: { ...approvedBrandSpecification.footer, showLicenceNumber: false } } },
       }),
-    }));
+    }), expect.any(Number));
     if (!revokeDuringWrite) {
       const { assets, payload } = (runCrm.mock.calls as unknown as [string, {
         assets: { id: string; filename: string }[]; payload: { brochurePhotoOrder: string[] };
@@ -724,6 +801,54 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(runCrm).toHaveBeenCalledOnce();
   });
 
+  it('durably acknowledges an exact consumed manifest and safely retries a partial R2 deletion', async () => {
+    const { env, db } = await environment(), objects = new Map<string, Uint8Array>();
+    const runCrm = vi.fn(async () => ({ result: { content: {}, issues: [] }, files: await validRendererFiles() }));
+    installEstateOutputMocks(env, objects, runCrm, vi.fn(async () => {}));
+    db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,?,?,?)').run('org-a', 1, now(), 'alice');
+    db.raw.prepare(`INSERT INTO estate_brand_versions(id,organisation_id,version,revision,status,specification_json,created_by,created_at)
+      VALUES('brand-ack','org-a',1,1,'active',?,'alice',?)`).run(JSON.stringify(approvedBrandSpecification), now());
+    const input = brochureRenderInput('brochure-ack', 1), pending: Promise<unknown>[] = [];
+    const bridge = new CrmEstateBridge({ waitUntil: (task: Promise<unknown>) => pending.push(task) } as never, env);
+    const render = () => bridge.fetch(new Request('https://dsh.internal/crm/brochures/render', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' }, body: JSON.stringify(input),
+    }));
+    expect((await render()).status).toBe(202);
+    await pending[0];
+    const result = await (await render()).json() as { jobId: string; artifacts: Array<{
+      id: string; kind: string; filename: string; contentType: string; digest: string; dataBase64: string;
+    }> };
+    const acknowledgement = { schemaVersion: 1, brochureId: 'brochure-ack', artifacts: result.artifacts.map(artifact => ({
+      id: artifact.id, kind: artifact.kind, filename: artifact.filename, contentType: artifact.contentType,
+      bytes: atob(artifact.dataBase64).length, digest: artifact.digest,
+    })) };
+    const acknowledge = (body = acknowledgement) => bridge.fetch(new Request(
+      `https://dsh.internal/crm/brochures/jobs/${result.jobId}/acknowledge`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' }, body: JSON.stringify(body),
+      }));
+    const originalDelete = env.FILES.delete.bind(env.FILES), firstKey = [...objects.keys()][0]!;
+    let failedOnce = false;
+    (env.FILES as any).delete = vi.fn(async (key: string) => {
+      if (key === firstKey && !failedOnce) { failedOnce = true; throw new Error('R2 unavailable'); }
+      return originalDelete(key);
+    });
+
+    const failedAcknowledgement = await acknowledge();
+    expect({ status: failedAcknowledgement.status, body: await failedAcknowledgement.json() }).toEqual({
+      status: 503, body: { error: 'The estate brochure renderer is unavailable.' },
+    });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_files').get()).toEqual({ total: acknowledgement.artifacts.length });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_reservations').get()).toEqual({ total: 1 });
+    expect((await acknowledge()).status).toBe(200);
+    expect(await (await acknowledge()).json()).toEqual({ status: 'acknowledged', jobId: result.jobId });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_files').get()).toEqual({ total: 0 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_source_assets').get()).toEqual({ total: 0 });
+    expect(objects.size).toBe(0);
+    const altered = structuredClone(acknowledgement);
+    altered.artifacts[0]!.digest = '0'.repeat(64);
+    expect((await acknowledge(altered)).status).toBe(409);
+  });
+
   const missingRegistration = 'Add an explicitly labelled six-digit PSRA registration number to a dedicated footer contact line and approve the brand.';
   const conflictingRegistration = 'The approved brand footer must contain only one PSRA registration number line.';
   it.each([
@@ -768,5 +893,270 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(pending).toHaveLength(1);
     expect(runCrm).toHaveBeenCalledTimes(rendererRuns ? 1 : 0);
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('hands a render to the durable job owner without running the container in request scope', async () => {
+    const { env, db } = await environment(), objects = new Map<string, Uint8Array>();
+    const enqueueCrm = vi.fn(async () => {}), runCrm = vi.fn();
+    installEstateOutputMocks(env, objects, runCrm, vi.fn(async () => {}));
+    (env as any).ESTATE_JOBS = { getByName: vi.fn(() => ({ enqueueCrm })) };
+    db.raw.prepare(`INSERT INTO estate_brand_versions(id,organisation_id,version,revision,status,specification_json,created_by,created_at)
+      VALUES('brand-durable','org-a',1,1,'active',?,'alice',?)`).run(JSON.stringify(approvedBrandSpecification), now());
+    const pending: Promise<unknown>[] = [];
+    const bridge = new CrmEstateBridge({ waitUntil: (task: Promise<unknown>) => pending.push(task) } as never, env);
+    const response = await bridge.fetch(new Request('https://dsh.internal/crm/brochures/render', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' },
+      body: JSON.stringify(brochureRenderInput('durable', 1)),
+    }));
+
+    expect(response.status).toBe(202);
+    await Promise.all(pending);
+    const jobId = String(db.raw.prepare('SELECT job_id FROM crm_brochure_reservations').get()!.job_id);
+    expect(enqueueCrm).toHaveBeenCalledWith('org-a', jobId);
+    expect(runCrm).not.toHaveBeenCalled();
+    expect(db.raw.prepare('SELECT status,attempts FROM crm_brochure_reservations').get()).toEqual({ status: 'queued', attempts: 0 });
+  });
+
+  it('does not report a source-staging crash window as an accepted render', async () => {
+    const { env, db } = await environment(), objects = new Map<string, Uint8Array>();
+    installEstateOutputMocks(env, objects, vi.fn(), vi.fn(async () => {}));
+    (env as any).ESTATE_JOBS = { getByName: vi.fn(() => ({ enqueueCrm: vi.fn(async () => {}) })) };
+    db.raw.prepare(`INSERT INTO estate_brand_versions(id,organisation_id,version,revision,status,specification_json,created_by,created_at)
+      VALUES('brand-staging','org-a',1,1,'active',?,'alice',?)`).run(JSON.stringify(approvedBrandSpecification), now());
+    let releaseUpload!: () => void;
+    const uploadReleased = new Promise<void>(resolve => { releaseUpload = resolve; });
+    let notifyPut!: () => void;
+    const putStarted = new Promise<void>(resolve => { notifyPut = resolve; });
+    (env.FILES as any).put = vi.fn(async (key: string, value: Uint8Array) => {
+      notifyPut();
+      await uploadReleased;
+      objects.set(key, new Uint8Array(value));
+    });
+    const input = { ...brochureRenderInput('staging-window', 1), assets: [
+      { id: 'asset-a', filename: 'note.txt', kind: 'other', contentType: 'text/plain', bytes: 1,
+        digest: createHash('sha256').update('x').digest('hex'), dataBase64: encoded('x') },
+    ] };
+    const bridge = new CrmEstateBridge({ waitUntil: vi.fn() } as never, env);
+    const request = () => new Request('https://dsh.internal/crm/brochures/render', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' }, body: JSON.stringify(input),
+    });
+
+    const first = bridge.fetch(request());
+    await putStarted;
+    expect(db.raw.prepare('SELECT status,attempts FROM crm_brochure_reservations').get()).toEqual({ status: 'running', attempts: 0 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_source_assets').get()).toEqual({ total: 1 });
+    const replayDuringUpload = await bridge.fetch(request());
+    expect(replayDuringUpload.status).toBe(503);
+    expect(await replayDuringUpload.json()).toEqual({ error: 'The brochure source upload is incomplete.' });
+
+    releaseUpload();
+    expect((await first).status).toBe(202);
+    expect(db.raw.prepare('SELECT status,attempts FROM crm_brochure_reservations').get()).toEqual({ status: 'queued', attempts: 0 });
+  });
+
+  it('inventories every output key before its first R2 write so an interrupted attempt remains recoverable', async () => {
+    const { env, db } = await environment(), objects = new Map<string, Uint8Array>();
+    const runCrm = vi.fn(async () => ({ result: { content: {}, issues: [] }, files: await validRendererFiles() }));
+    installEstateOutputMocks(env, objects, runCrm, vi.fn(async () => {}));
+    db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,?,?,?)').run('org-a', 1, now(), 'alice');
+    db.raw.prepare(`INSERT INTO estate_brand_versions(id,organisation_id,version,revision,status,specification_json,created_by,created_at)
+      VALUES('brand-output-window','org-a',1,1,'active',?,'alice',?)`).run(JSON.stringify(approvedBrandSpecification), now());
+    let notifyPut!: () => void, releasePut!: () => void;
+    const putStarted = new Promise<void>(resolve => { notifyPut = resolve; });
+    const putReleased = new Promise<void>(resolve => { releasePut = resolve; });
+    (env.FILES as any).put = vi.fn(async () => {
+      notifyPut();
+      await putReleased;
+      throw new Error('simulated R2 interruption');
+    });
+    const pending: Promise<unknown>[] = [];
+    const bridge = new CrmEstateBridge({ waitUntil: (task: Promise<unknown>) => pending.push(task) } as never, env);
+    expect((await bridge.fetch(new Request('https://dsh.internal/crm/brochures/render', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' },
+      body: JSON.stringify(brochureRenderInput('output-window', 1)),
+    }))).status).toBe(202);
+
+    await putStarted;
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_files').get()).toEqual({ total: 9 });
+    expect(db.raw.prepare('SELECT status,attempts FROM crm_brochure_reservations').get()).toEqual({ status: 'running', attempts: 1 });
+    releasePut();
+    await pending[0];
+    expect(db.raw.prepare('SELECT status FROM crm_brochure_reservations').get()).toEqual({ status: 'retry' });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_files').get()).toEqual({ total: 0 });
+  });
+
+  it('fails closed when durable CRM renders have reserved the agency storage allowance', async () => {
+    const { env, db } = await environment(), objects = new Map<string, Uint8Array>();
+    installEstateOutputMocks(env, objects, vi.fn(), vi.fn(async () => {}));
+    env.MAX_STORAGE_BYTES = String(20 * 1024 * 1024);
+    db.raw.prepare(`INSERT INTO estate_brand_versions(id,organisation_id,version,revision,status,specification_json,created_by,created_at)
+      VALUES('brand-quota','org-a',1,1,'active',?,'alice',?)`).run(JSON.stringify(approvedBrandSpecification), now());
+    db.raw.prepare(`INSERT INTO crm_brochure_reservations(
+      agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at
+    ) VALUES('org-a','existing','digest','existing-job','queued','{}','{}','alice',?,?)`).run(now(), now());
+    const bridge = new CrmEstateBridge({ waitUntil: vi.fn() } as never, env);
+    const response = await bridge.fetch(new Request('https://dsh.internal/crm/brochures/render', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' },
+      body: JSON.stringify(brochureRenderInput('over-quota', 1)),
+    }));
+
+    expect(response.status).toBe(507);
+    expect(await response.json()).toEqual({ error: 'The agency brochure storage limit has been reached.' });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_reservations').get()).toEqual({ total: 1 });
+  });
+
+  it('atomically admits only one concurrent render for the remaining agency allowance', async () => {
+    const { env, db } = await environment(), objects = new Map<string, Uint8Array>();
+    installEstateOutputMocks(env, objects, vi.fn(), vi.fn(async () => {}));
+    env.MAX_STORAGE_BYTES = String(20 * 1024 * 1024);
+    (env as any).ESTATE_JOBS = { getByName: vi.fn(() => ({ enqueueCrm: vi.fn(async () => {}) })) };
+    db.raw.prepare(`INSERT INTO estate_brand_versions(id,organisation_id,version,revision,status,specification_json,created_by,created_at)
+      VALUES('brand-concurrent-quota','org-a',1,1,'active',?,'alice',?)`).run(JSON.stringify(approvedBrandSpecification), now());
+    const bridge = new CrmEstateBridge({ waitUntil: vi.fn() } as never, env);
+    const submit = (id: string) => bridge.fetch(new Request('https://dsh.internal/crm/brochures/render', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' },
+      body: JSON.stringify(brochureRenderInput(id, 1)),
+    }));
+
+    const responses = await Promise.all([submit('quota-race-a'), submit('quota-race-b')]);
+    expect(responses.map(response => response.status).sort()).toEqual([202, 507]);
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_reservations').get()).toEqual({ total: 1 });
+  });
+
+  it('expires only old failed brochure storage and preserves successful and unsafe cross-agency records', async () => {
+    const { env, db } = await environment();
+    const old = now() - 31 * 24 * 60 * 60;
+    const insertReservation = db.raw.prepare(`INSERT INTO crm_brochure_reservations(
+      agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at
+    ) VALUES(?,?,?,?,?,'{}','{}',?,?,?)`);
+    insertReservation.run('org-a', 'failed-safe', 'digest-a', 'failed-safe', 'failed', 'alice', old, old);
+    insertReservation.run('org-a', 'failed-unsafe', 'digest-b', 'failed-unsafe', 'failed', 'alice', old, old);
+    insertReservation.run('org-a', 'failed-wrong-job', 'digest-d', 'failed-wrong-job', 'failed', 'alice', old, old);
+    insertReservation.run('org-a', 'succeeded', 'digest-c', 'succeeded', 'succeeded', 'alice', old, old);
+    const insertSource = db.raw.prepare(`INSERT INTO crm_brochure_source_assets(
+      id,agency_id,job_id,filename,kind,content_type,storage_key,bytes,digest,created_at
+    ) VALUES(?,?,?,?,?,'application/pdf',?,1,'digest',?)`);
+    insertSource.run('safe-source', 'org-a', 'failed-safe', 'safe.pdf', 'other', 'crm-estate/org-a/source/failed-safe/safe.pdf', old);
+    insertSource.run('unsafe-source', 'org-a', 'failed-unsafe', 'unsafe.pdf', 'other', 'crm-estate/org-b/source/failed-unsafe/unsafe.pdf', old);
+    insertSource.run('wrong-job-source', 'org-a', 'failed-wrong-job', 'wrong.pdf', 'other', 'crm-estate/org-a/source/another-job/wrong.pdf', old);
+    insertSource.run('kept-source', 'org-a', 'succeeded', 'kept.pdf', 'other', 'crm-estate/org-a/source/succeeded/kept.pdf', old);
+    const deleted: string[] = [];
+    (env as any).FILES = { delete: vi.fn(async (key: string) => { deleted.push(key); }) };
+    (env as any).ESTATE_JOBS = { getByName: vi.fn() };
+
+    await expect(processCrmBrochureJobs(env)).rejects.toThrow(AggregateError);
+
+    expect(deleted).toEqual(['crm-estate/org-a/source/failed-safe/safe.pdf']);
+    expect(db.raw.prepare('SELECT job_id FROM crm_brochure_reservations ORDER BY job_id').all()).toEqual([
+      { job_id: 'failed-unsafe' }, { job_id: 'failed-wrong-job' }, { job_id: 'succeeded' },
+    ]);
+    expect(db.raw.prepare('SELECT id FROM crm_brochure_source_assets ORDER BY id').all()).toEqual([
+      { id: 'kept-source' }, { id: 'unsafe-source' }, { id: 'wrong-job-source' },
+    ]);
+  });
+
+  it('rotates failed retention batches so persistent unsafe rows cannot starve later safe cleanup', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(735 * 60 * 60 * 1000);
+    try {
+      const { env, db } = await environment(), deleted: string[] = [], old = 1;
+      const reservation = db.raw.prepare(`INSERT INTO crm_brochure_reservations(
+        agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at
+      ) VALUES('org-a',?,?,?,'failed','{}','{}','alice',?,?)`);
+      const source = db.raw.prepare(`INSERT INTO crm_brochure_source_assets(
+        id,agency_id,job_id,filename,kind,content_type,storage_key,bytes,digest,created_at
+      ) VALUES(?,'org-a',?,?,'other','application/pdf',?,1,'digest',?)`);
+      for (let index = 0; index < 20; index++) {
+        const suffix = String(index).padStart(2, '0'), jobId = `a-poison-${suffix}`;
+        reservation.run(`key-${suffix}`, `digest-${suffix}`, jobId, old, old);
+        source.run(`source-${suffix}`, jobId, `${suffix}.pdf`, `crm-estate/org-a/source/wrong-${suffix}/${suffix}.pdf`, old);
+      }
+      reservation.run('key-safe', 'digest-safe', 'z-safe', old, old);
+      source.run('source-safe', 'z-safe', 'safe.pdf', 'crm-estate/org-a/source/z-safe/safe.pdf', old);
+      (env as any).FILES = { delete: vi.fn(async (key: string) => { deleted.push(key); }) };
+      (env as any).ESTATE_JOBS = { getByName: vi.fn() };
+
+      await expect(processCrmBrochureJobs(env)).rejects.toThrow(AggregateError);
+      expect(deleted).toEqual([]);
+      expect(db.raw.prepare("SELECT job_id FROM crm_brochure_reservations WHERE job_id='z-safe'").get()).toEqual({ job_id: 'z-safe' });
+
+      vi.setSystemTime(736 * 60 * 60 * 1000);
+      await expect(processCrmBrochureJobs(env)).rejects.toThrow(AggregateError);
+      expect(deleted).toEqual(['crm-estate/org-a/source/z-safe/safe.pdf']);
+      expect(db.raw.prepare("SELECT job_id FROM crm_brochure_reservations WHERE job_id='z-safe'").get()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reconciles queued and interrupted CRM brochures through their agency-scoped durable owners', async () => {
+    const { env, db } = await environment(), enqueueCrm = vi.fn(async () => {});
+    const timestamp = now(), stale = timestamp - 1_000;
+    const insert = db.raw.prepare(`INSERT INTO crm_brochure_reservations(
+      agency_id,idempotency_key,request_digest,job_id,status,attempts,snapshot_json,brand_json,actor_user_id,created_at,updated_at
+    ) VALUES(?,?,?,?,?,?,'{}','{}',?,?,?)`);
+    insert.run('org-a', 'queued', 'digest-a', 'queued-job', 'queued', 0, 'alice', timestamp, timestamp);
+    insert.run('org-b', 'interrupted', 'digest-b', 'interrupted-job', 'running', 1, 'bob', stale, stale);
+    insert.run('org-a', 'active', 'digest-c', 'active-job', 'running', 1, 'alice', timestamp, timestamp);
+    const getByName = vi.fn((_jobId: string) => ({ enqueueCrm }));
+    (env as any).FILES = { delete: vi.fn() };
+    (env as any).ESTATE_JOBS = { getByName };
+
+    await processCrmBrochureJobs(env);
+
+    expect(getByName.mock.calls.map(call => call[0]).sort()).toEqual([
+      'interrupted-job', 'queued-job',
+    ]);
+    expect(enqueueCrm.mock.calls.map(call => call as unknown[]).sort((a, b) => String(a[1]).localeCompare(String(b[1])))).toEqual([
+      ['org-b', 'interrupted-job'], ['org-a', 'queued-job'],
+    ]);
+  });
+
+  it('reports reconciliation failures after attempting every eligible CRM brochure', async () => {
+    const { env, db } = await environment(), attempted: string[] = [], timestamp = now();
+    const insert = db.raw.prepare(`INSERT INTO crm_brochure_reservations(
+      agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at
+    ) VALUES('org-a',?,?,?,'queued','{}','{}','alice',?,?)`);
+    insert.run('first', 'digest-a', 'first-job', timestamp, timestamp);
+    insert.run('second', 'digest-b', 'second-job', timestamp, timestamp);
+    (env as any).FILES = { delete: vi.fn() };
+    (env as any).ESTATE_JOBS = { getByName: vi.fn((jobId: string) => ({
+      enqueueCrm: async () => { attempted.push(jobId); if (jobId === 'first-job') throw new Error('alarm unavailable'); },
+    })) };
+
+    await expect(processCrmBrochureJobs(env)).rejects.toThrow(AggregateError);
+    expect(attempted.sort()).toEqual(['first-job', 'second-job']);
+  });
+
+  it('rotates reconciliation batches so persistent enqueue failures cannot strand later jobs', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(765 * 60 * 60 * 1000);
+    try {
+      const { env, db } = await environment(), attempted: string[] = [], timestamp = now();
+      const insert = db.raw.prepare(`INSERT INTO crm_brochure_reservations(
+        agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at
+      ) VALUES('org-a',?,?,?,'queued','{}','{}','alice',?,?)`);
+      for (let index = 0; index < 50; index++) {
+        const suffix = String(index).padStart(2, '0');
+        insert.run(`key-${suffix}`, `digest-${suffix}`, `a-poison-${suffix}`, timestamp, timestamp);
+      }
+      insert.run('key-safe', 'digest-safe', 'z-safe', timestamp, timestamp);
+      (env as any).FILES = { delete: vi.fn() };
+      (env as any).ESTATE_JOBS = { getByName: vi.fn((jobId: string) => ({
+        enqueueCrm: async () => { attempted.push(jobId); if (jobId !== 'z-safe') throw new Error('alarm unavailable'); },
+      })) };
+
+      await expect(processCrmBrochureJobs(env)).rejects.toThrow(AggregateError);
+      expect(attempted).toHaveLength(50);
+      expect(attempted).not.toContain('z-safe');
+
+      attempted.length = 0;
+      vi.setSystemTime(766 * 60 * 60 * 1000);
+      await expect(processCrmBrochureJobs(env)).rejects.toThrow(AggregateError);
+      expect(attempted).toContain('z-safe');
+      expect(attempted).toHaveLength(50);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -59,119 +59,15 @@ function PropertyCard({
   );
 }
 
-function DemoCatalogue({
-  client,
-  onImported,
-}: {
-  readonly client: PropertyClient;
-  readonly onImported: () => void;
-}) {
-  const [prepared, setPrepared] =
-    useState<Awaited<ReturnType<PropertyClient["prepareDemoCatalogue"]>>>();
-  const [feedback, setFeedback] = useState("");
-  const [busy, setBusy] = useState(false);
-  const select = async (file: File | undefined) => {
-    setPrepared(undefined);
-    if (!file) {
-      setFeedback("");
-      return;
-    }
-    setFeedback("Checking the catalogue…");
-    try {
-      const value = await client.prepareDemoCatalogue(file);
-      setPrepared(value);
-      setFeedback(
-        `${String(value.entries)} Coonan ${value.entries === 1 ? "listing" : "listings"} ready to import.`,
-      );
-    } catch (error) {
-      setFeedback(errorMessage(error));
-    }
-  };
-  const importCatalogue = async () => {
-    if (
-      !prepared ||
-      !confirm(
-        `Import ${String(prepared.entries)} Coonan ${prepared.entries === 1 ? "listing" : "listings"} into this organisation’s demo catalogue?`,
-      )
-    )
-      return;
-    setBusy(true);
-    setFeedback("Importing prepared catalogue…");
-    try {
-      const result = await client.mutate<{
-        readonly reused?: boolean;
-        readonly properties?: number;
-      }>(
-        "demo.catalogue.import",
-        prepared.catalogue,
-        `coonan:catalogue_demo:${prepared.sha256}`,
-      );
-      const count = result.properties ?? prepared.entries;
-      setPrepared(undefined);
-      setFeedback(
-        result.reused
-          ? `${String(count)} Coonan listings already imported.`
-          : `Imported ${String(count)} Coonan listings.`,
-      );
-      onImported();
-    } catch (error) {
-      setFeedback(errorMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <details className="property-panel demo-catalogue">
-      <summary>Import Coonan demo catalogue</summary>
-      <label>
-        Prepared Coonan catalogue (JSON, up to 2 MiB)
-        <input
-          type="file"
-          accept=".json,application/json"
-          disabled={busy}
-          onChange={(event) => {
-            select(event.target.files?.[0]).catch((error: unknown) => {
-              setFeedback(errorMessage(error));
-            });
-          }}
-        />
-      </label>
-      <Status
-        message={feedback}
-        error={Boolean(
-          feedback &&
-            !feedback.includes("ready") &&
-            !feedback.includes("Imported") &&
-            !feedback.includes("already imported"),
-        )}
-      />
-      <button
-        type="button"
-        className="secondary"
-        disabled={!prepared || busy}
-        onClick={() => {
-          importCatalogue().catch((error: unknown) => {
-            setFeedback(errorMessage(error));
-          });
-        }}
-      >
-        Import Coonan listings
-      </button>
-    </details>
-  );
-}
-
 export function Directory({
   client,
   organisationId,
   onNavigate,
-  canImportDemo,
   canCreate,
 }: {
   readonly client: PropertyClient;
   readonly organisationId: string;
   readonly onNavigate: FeatureProps["onNavigate"];
-  readonly canImportDemo: boolean;
   readonly canCreate: boolean;
 }) {
   const [query, setQuery] = useState("");
@@ -255,67 +151,34 @@ export function Directory({
   };
   const page = visible.page;
   return (
-    <section aria-labelledby="properties-title">
-      <header className="properties-heading">
-        <div>
-          <p className="eyebrow">Properties</p>
-          <h1 id="properties-title">Property directory</h1>
-          <p>Search your agency’s properties and manage their work.</p>
-        </div>
-        <div className="property-actions">
-          {canCreate ? (
-            <a
-              className="button"
-              href="#properties/new"
-              onClick={(event) => {
-                event.preventDefault();
-                onNavigate("#properties/new");
-              }}
-            >
-              Add property
-            </a>
-          ) : null}
-          <button
-            type="button"
-            className="secondary"
-            aria-pressed={archivedOnly}
-            disabled={visible.loading}
-            onClick={() => {
-              setArchivedOnly((value) => !value);
-              setAfter(undefined);
-              setCursors([]);
-            }}
-          >
-            {archivedOnly
-              ? "Show current properties"
-              : "Show archived properties"}
-          </button>
-        </div>
-      </header>
-      <form className="property-search" role="search" onSubmit={submit}>
-        <label htmlFor="property-query">Search properties</label>
-        <div>
+    <section className="property-directory" aria-labelledby="properties-title">
+      <h1 id="properties-title" className="property-directory__title">Properties</h1>
+      <form className="property-directory__toolbar" role="search" onSubmit={submit}>
+        <label className="visually-hidden" htmlFor="property-query">Search properties</label>
+        <div className="property-directory__search">
           <input
             id="property-query"
             type="search"
+            placeholder="Search properties"
             maxLength={200}
             value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-            }}
+            onChange={(event) => { setQuery(event.target.value); }}
           />
-          <button type="submit" disabled={visible.loading}>Search</button>
+          <GhostIconButton type="submit" icon="search" label="Search" disabled={visible.loading} />
         </div>
-      </form>
-      {canImportDemo ? (
-        <DemoCatalogue
-          client={client}
-          onImported={() => {
-            markRefreshing();
-            setRefresh((value) => value + 1);
+        <GhostIconButton
+          icon="archive"
+          label={archivedOnly ? "Show current properties" : "Show archived properties"}
+          aria-pressed={archivedOnly}
+          disabled={visible.loading}
+          onClick={() => {
+            setArchivedOnly((value) => !value);
+            setAfter(undefined);
+            setCursors([]);
           }}
         />
-      ) : null}
+        {canCreate ? <GhostIconButton icon="add" label="Add property" onClick={() => { onNavigate("#properties/new"); }} /> : null}
+      </form>
       {visible.failure ? <Status message={visible.failure} error /> : null}
       {visible.loading && page ? <Status message="Updating properties…" /> : null}
       {!page && visible.loading ? (

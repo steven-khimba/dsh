@@ -4,8 +4,22 @@ export interface SqlExecutor { exec<T extends Record<string, SqlStorageValue> = 
 export interface SqlDatabase { sql: SqlExecutor; transactionSync<T>(callback: () => T): T; }
 const identifier = z.string().min(1).max(256);
 const event = z.looseObject({ seq: z.number().int().nonnegative() });
-const descriptor = z.object({ name: z.string().regex(/^[a-z][a-z0-9_]*$/), version: z.number().int().nonnegative(), tables: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)), hasGlobal: z.boolean() });
+const unitName = z.string().max(64).regex(/^[a-z][a-z0-9_]*$/);
+const tableName = z.string().max(64).regex(/^[a-z][a-z0-9_]*$/);
+const storedDescriptor = z.object({ name: z.string().regex(/^[a-z][a-z0-9_]*$/), version: z.number().int().nonnegative(), tables: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)), hasGlobal: z.boolean() });
+const descriptor = z.object({ name: unitName, version: z.number().int().nonnegative(), tables: z.array(tableName).max(64), hasGlobal: z.boolean() })
+  .refine(value => new Set(value.tables).size === value.tables.length, { path: ['tables'], message: 'Storage table names must be unique' });
 const promptReceipt = z.object({ sessionId: identifier, requestId: identifier, fingerprint: z.string().regex(/^[a-f0-9]{64}$/), owner: identifier }).strict();
+const MAX_METADATA_BYTES = 256 * 1024 * 1024;
+const MAX_PROMPT_RECEIPTS = 100_000;
+const MAX_STORAGE_UNITS = 64;
+const utf8Bytes = (value: string | null | undefined): number => value === null || value === undefined ? 0 : new TextEncoder().encode(value).length;
+interface StoredPromptReceipt extends Record<string, SqlStorageValue> {
+  session_id: string; request_id: string; fingerprint: string; owner: string; state: 'pending' | 'complete';
+  status: number | null; response: string | null; content_type: string | null;
+}
+const promptReceiptBytes = (value: StoredPromptReceipt): number => utf8Bytes(value.session_id) + utf8Bytes(value.request_id)
+  + utf8Bytes(value.fingerprint) + utf8Bytes(value.owner) + utf8Bytes(value.state) + utf8Bytes(value.response) + utf8Bytes(value.content_type);
 const propertyIdentifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const propertyBindingInput = z.object({
   sessionId: identifier,
@@ -155,9 +169,23 @@ export class WorkspaceStore {
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_tombstones (kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id))');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_metadata_quota (id INTEGER PRIMARY KEY CHECK(id=1),bytes INTEGER NOT NULL)');
     db.sql.exec('INSERT OR IGNORE INTO office_metadata_quota VALUES(1,0)');
+    // Older stores metered only conversation events and KV values. Rebuild the
+    // single counter from the persisted rows so receipt and descriptor bytes
+    // become bounded without double-counting an already populated workspace.
+    const actual = db.sql.exec<{ bytes: number }>(`SELECT
+      COALESCE((SELECT SUM(LENGTH(CAST(header AS BLOB)) + COALESCE(LENGTH(CAST(property_id AS BLOB)),0)
+        + COALESCE(LENGTH(CAST(instruction_id AS BLOB)),0) + COALESCE(LENGTH(CAST(binding_receipt AS BLOB)),0)
+        + COALESCE(LENGTH(CAST(binding_mode AS BLOB)),0) + MAX(COALESCE(LENGTH(CAST(result_refs_json AS BLOB)),2)-2,0)) FROM office_sessions),0)
+      + COALESCE((SELECT SUM(LENGTH(CAST(event AS BLOB))) FROM office_events),0)
+      + COALESCE((SELECT SUM(LENGTH(CAST(value AS BLOB))) FROM office_records),0)
+      + COALESCE((SELECT SUM(LENGTH(CAST(session_id AS BLOB)) + LENGTH(CAST(request_id AS BLOB))
+        + LENGTH(CAST(fingerprint AS BLOB)) + LENGTH(CAST(owner AS BLOB)) + LENGTH(CAST(state AS BLOB))
+        + COALESCE(LENGTH(CAST(response AS BLOB)),0) + COALESCE(LENGTH(CAST(content_type AS BLOB)),0)) FROM office_prompt_receipts),0)
+      + COALESCE((SELECT SUM(LENGTH(CAST(descriptor AS BLOB))) FROM office_units),0) AS bytes`).toArray()[0]!.bytes;
+    db.sql.exec('UPDATE office_metadata_quota SET bytes=? WHERE id=1', actual);
   }
   private reserveMetadata(delta: number) {
-    if (!this.db.sql.exec('UPDATE office_metadata_quota SET bytes=MAX(0,bytes+?) WHERE id=1 AND bytes+?<=268435456 RETURNING id',delta,delta).toArray().length) throw new Error('Conversation storage limit reached. Delete old conversations to continue');
+    if (!this.db.sql.exec('UPDATE office_metadata_quota SET bytes=MAX(0,bytes+?) WHERE id=1 AND (?<=0 OR bytes+?<=?) RETURNING id',delta,delta,delta,MAX_METADATA_BYTES).toArray().length) throw new Error('Conversation storage limit reached. Delete old conversations to continue');
   }
   session(id: string) {
     identifier.parse(id);
@@ -437,8 +465,15 @@ export class WorkspaceStore {
     const value = promptReceipt.parse(input);
     return this.db.transactionSync(() => {
       if (!this.session(value.sessionId)) throw new Error('Session not found');
-      const existing = this.db.sql.exec<{ fingerprint: string; owner: string; state: string; status: number | null; response: string | null; content_type: string | null }>('SELECT fingerprint,owner,state,status,response,content_type FROM office_prompt_receipts WHERE session_id=? AND request_id=?', value.sessionId, value.requestId).toArray()[0];
+      const existing = this.db.sql.exec<StoredPromptReceipt>('SELECT * FROM office_prompt_receipts WHERE session_id=? AND request_id=?', value.sessionId, value.requestId).toArray()[0];
       if (!existing) {
+        if (this.db.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM office_prompt_receipts').toArray()[0]!.count >= MAX_PROMPT_RECEIPTS) {
+          throw new Error('Workspace prompt receipt limit reached. Delete old conversations to continue');
+        }
+        this.reserveMetadata(promptReceiptBytes({
+          session_id: value.sessionId, request_id: value.requestId, fingerprint: value.fingerprint,
+          owner: value.owner, state: 'pending', status: null, response: null, content_type: null,
+        }));
         this.db.sql.exec("INSERT INTO office_prompt_receipts(session_id,request_id,fingerprint,owner,state) VALUES(?,?,?,?,'pending')", value.sessionId, value.requestId, value.fingerprint, value.owner);
         return { state: 'claimed' as const };
       }
@@ -447,26 +482,51 @@ export class WorkspaceStore {
       const persisted = this.db.sql.exec<{ found: number }>("SELECT 1 AS found FROM office_events WHERE session_id=? AND json_extract(event,'$.type')='agent/inbox/spliced' AND json_extract(event,'$.data.inserted[0].source.rpcId')=? LIMIT 1", value.sessionId, value.requestId).toArray().length > 0;
       if (persisted) {
         const response = JSON.stringify({ result: { ok: true, value: { accepted: true } } });
+        this.reserveMetadata(promptReceiptBytes({ ...existing, state: 'complete', status: 200, response, content_type: 'application/json' })
+          - promptReceiptBytes(existing));
         this.db.sql.exec("UPDATE office_prompt_receipts SET state='complete',status=200,response=?,content_type='application/json' WHERE session_id=? AND request_id=?", response, value.sessionId, value.requestId);
         return { state: 'complete' as const, status: 200, response, contentType: 'application/json' };
       }
+      // The native session controller also deduplicates prompt admission by the
+      // persisted requestId. Once the bridge's in-memory operation has settled,
+      // retrying this exact request is therefore safe even when the same runtime
+      // still owns the durable receipt: the native controller either returns the
+      // earlier acceptance or admits the input once. While an operation is live,
+      // the bridge coalesces duplicate callers before they reach this claim.
       if (existing.owner !== value.owner) {
+        this.reserveMetadata(utf8Bytes(value.owner) - utf8Bytes(existing.owner));
         this.db.sql.exec('UPDATE office_prompt_receipts SET owner=? WHERE session_id=? AND request_id=?', value.owner, value.sessionId, value.requestId);
-        return { state: 'claimed' as const };
       }
-      return { state: 'pending' as const };
+      return { state: 'claimed' as const };
     });
   }
   completePrompt(input: unknown) {
     const value = promptReceipt.extend({ status: z.number().int().min(100).max(599), response: z.string().max(1024 * 1024), contentType: z.string().max(256) }).parse(input);
-    const changed = this.db.sql.exec("UPDATE office_prompt_receipts SET state='complete',status=?,response=?,content_type=? WHERE session_id=? AND request_id=? AND fingerprint=? AND owner=? AND state='pending' RETURNING request_id", value.status, value.response, value.contentType, value.sessionId, value.requestId, value.fingerprint, value.owner).toArray().length;
-    if (!changed) throw new Error('Prompt receipt is no longer owned by this runtime');
-    return { ok: true };
+    return this.db.transactionSync(() => {
+      const existing = this.db.sql.exec<StoredPromptReceipt>(`SELECT * FROM office_prompt_receipts
+        WHERE session_id=? AND request_id=? AND fingerprint=? AND owner=? AND state='pending'`,
+      value.sessionId, value.requestId, value.fingerprint, value.owner).toArray()[0];
+      if (!existing) throw new Error('Prompt receipt is no longer owned by this runtime');
+      this.reserveMetadata(promptReceiptBytes({
+        ...existing, state: 'complete', status: value.status, response: value.response, content_type: value.contentType,
+      }) - promptReceiptBytes(existing));
+      this.db.sql.exec("UPDATE office_prompt_receipts SET state='complete',status=?,response=?,content_type=? WHERE session_id=? AND request_id=? AND fingerprint=? AND owner=? AND state='pending'",
+        value.status, value.response, value.contentType, value.sessionId, value.requestId, value.fingerprint, value.owner);
+      return { ok: true };
+    });
   }
   releasePrompt(input: unknown) {
     const value = promptReceipt.parse(input);
-    this.db.sql.exec("DELETE FROM office_prompt_receipts WHERE session_id=? AND request_id=? AND fingerprint=? AND owner=? AND state='pending'", value.sessionId, value.requestId, value.fingerprint, value.owner);
-    return { ok: true };
+    return this.db.transactionSync(() => {
+      const existing = this.db.sql.exec<StoredPromptReceipt>(`SELECT * FROM office_prompt_receipts
+        WHERE session_id=? AND request_id=? AND fingerprint=? AND owner=? AND state='pending'`,
+      value.sessionId, value.requestId, value.fingerprint, value.owner).toArray()[0];
+      if (existing) {
+        this.reserveMetadata(-promptReceiptBytes(existing));
+        this.db.sql.exec("DELETE FROM office_prompt_receipts WHERE session_id=? AND request_id=? AND fingerprint=? AND owner=? AND state='pending'", value.sessionId, value.requestId, value.fingerprint, value.owner);
+      }
+      return { ok: true };
+    });
   }
   deleteSession(id: string) {
     this.db.transactionSync(() => {
@@ -476,7 +536,11 @@ export class WorkspaceStore {
         + (SELECT COALESCE(LENGTH(CAST(header AS BLOB)),0) + COALESCE(LENGTH(CAST(property_id AS BLOB)),0)
           + COALESCE(LENGTH(CAST(instruction_id AS BLOB)),0) + COALESCE(LENGTH(CAST(binding_receipt AS BLOB)),0)
           + COALESCE(LENGTH(CAST(binding_mode AS BLOB)),0) + MAX(COALESCE(LENGTH(CAST(result_refs_json AS BLOB)),2)-2,0)
-          FROM office_sessions WHERE id=?) AS bytes`,id,id).toArray()[0]!.bytes;
+          FROM office_sessions WHERE id=?)
+        + (SELECT COALESCE(SUM(LENGTH(CAST(session_id AS BLOB)) + LENGTH(CAST(request_id AS BLOB))
+          + LENGTH(CAST(fingerprint AS BLOB)) + LENGTH(CAST(owner AS BLOB)) + LENGTH(CAST(state AS BLOB))
+          + COALESCE(LENGTH(CAST(response AS BLOB)),0) + COALESCE(LENGTH(CAST(content_type AS BLOB)),0)),0)
+          FROM office_prompt_receipts WHERE session_id=?) AS bytes`,id,id,id).toArray()[0]!.bytes;
       this.reserveMetadata(-bytes);
       this.db.sql.exec('DELETE FROM office_events WHERE session_id=?', id);
       this.db.sql.exec('DELETE FROM office_prompt_receipts WHERE session_id=?', id);
@@ -496,18 +560,36 @@ export class WorkspaceStore {
   }
   openUnit(input: unknown) {
     const spec = descriptor.parse(input);
-    const existing = this.db.sql.exec<{ descriptor: string }>('SELECT descriptor FROM office_units WHERE name=?', spec.name).toArray()[0];
-    if (existing) {
-      const current = descriptor.parse(JSON.parse(existing.descriptor));
-      if (current.version !== spec.version) throw new Error('Storage version mismatch');
-      this.db.sql.exec('UPDATE office_units SET descriptor=? WHERE name=?', JSON.stringify(spec), spec.name);
-    } else this.db.sql.exec('INSERT INTO office_units VALUES(?,?)', spec.name, JSON.stringify(spec));
+    this.db.transactionSync(() => {
+      const existing = this.db.sql.exec<{ descriptor: string }>('SELECT descriptor FROM office_units WHERE name=?', spec.name).toArray()[0];
+      const next = JSON.stringify(spec);
+      if (existing) {
+        const current = storedDescriptor.parse(JSON.parse(existing.descriptor));
+        if (current.name !== spec.name) throw new Error('Storage descriptor identity mismatch');
+        if (current.version !== spec.version) throw new Error('Storage version mismatch');
+        const storedTables = this.db.sql.exec<{ table_name: string }>(
+          'SELECT DISTINCT table_name FROM office_records WHERE unit=?', spec.name,
+        ).toArray().map(row => row.table_name);
+        if (storedTables.some(name => name === '$global' ? !spec.hasGlobal : !spec.tables.includes(name))) {
+          throw new Error('Storage descriptor cannot remove a table with saved records');
+        }
+        this.reserveMetadata(utf8Bytes(next) - utf8Bytes(existing.descriptor));
+        this.db.sql.exec('UPDATE office_units SET descriptor=? WHERE name=?', next, spec.name);
+        return;
+      }
+      if (this.db.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM office_units').toArray()[0]!.count >= MAX_STORAGE_UNITS) {
+        throw new Error('Workspace storage unit limit reached');
+      }
+      this.reserveMetadata(utf8Bytes(next));
+      this.db.sql.exec('INSERT INTO office_units VALUES(?,?)', spec.name, next);
+    });
     return this.loadUnit(spec.name);
   }
   loadUnit(name: string) {
     const row = this.db.sql.exec<{ descriptor: string }>('SELECT descriptor FROM office_units WHERE name=?', name).toArray()[0];
     if (!row) throw new Error('Storage unit not found');
-    const spec = descriptor.parse(JSON.parse(row.descriptor));
+    const spec = storedDescriptor.parse(JSON.parse(row.descriptor));
+    if (spec.name !== name) throw new Error('Storage descriptor identity mismatch');
     const tables: Record<string, Record<string, unknown>> = Object.create(null);
     for (const t of spec.tables) tables[t] = Object.create(null);
     let global: unknown = null;
@@ -524,7 +606,8 @@ export class WorkspaceStore {
     ]).parse(input);
     const row = this.db.sql.exec<{ descriptor: string }>('SELECT descriptor FROM office_units WHERE name=?', name).toArray()[0];
     if (!row) throw new Error('Storage unit not found');
-    const spec = descriptor.parse(JSON.parse(row.descriptor));
+    const spec = storedDescriptor.parse(JSON.parse(row.descriptor));
+    if (spec.name !== name) throw new Error('Storage descriptor identity mismatch');
     if (change.op === 'global' ? !spec.hasGlobal : !spec.tables.includes(change.table)) throw new Error('Undeclared storage table');
     this.db.transactionSync(() => {
       if (change.op === 'delete') for (const key of change.keys) {

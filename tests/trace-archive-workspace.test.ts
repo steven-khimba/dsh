@@ -1,13 +1,15 @@
 import { gunzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TraceArchive } from '../apps/gateway/src/trace-archive.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
 
 class MemoryR2 {
   readonly objects = new Map<string, Uint8Array>();
   failPuts = false;
+  failPutSession?: string;
   failDeletes = false;
   readonly put = vi.fn(async (key: string, value: string | ArrayBuffer | ArrayBufferView | ReadableStream<Uint8Array>) => {
-    if (this.failPuts) throw new Error('R2 unavailable');
+    if (this.failPuts || (this.failPutSession && key.includes(`/${this.failPutSession}/`))) throw new Error('R2 unavailable');
     const bytes = typeof value === 'string'
       ? new TextEncoder().encode(value)
       : new Uint8Array(await new Response(value as BodyInit).arrayBuffer());
@@ -141,6 +143,112 @@ describe('workspace trace archive', () => {
     expect(lines.some(line => line.event?.data?.title === 'Before capture')).toBe(false);
   });
 
+  it('rejects a stale event append that resumes after trace preparation', async () => {
+    const fixture = await createWorkspaceFixture();
+    enableTraceStorage(fixture);
+    const sessionId = 'stale-append-chat';
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: sessionId, createdAt: 1000 } });
+    const prepare = TraceArchive.prototype.prepare;
+    let prepared!: () => void;
+    let resume!: () => void;
+    const ready = new Promise<void>(resolve => { prepared = resolve; });
+    const paused = new Promise<void>(resolve => { resume = resolve; });
+    vi.spyOn(TraceArchive.prototype, 'prepare').mockImplementation(async function (this: TraceArchive, ...args) {
+      await prepare.apply(this, args);
+      prepared();
+      await paused;
+    });
+
+    const append = runtimeRequest(fixture.workspace, `/sessions/${sessionId}/append`, [
+      { seq: 0, time: 2000, type: 'session/title', data: { title: 'Old runtime' } },
+    ]);
+    await ready;
+    await fixture.workspace.stopWorkspace();
+    resume();
+
+    expect((await append).status).toBe(403);
+    expect((fixture.workspace as any).store.session(sessionId).eventCount).toBe(0);
+  });
+
+  it('exports a caught-up session when an unrelated session drain fails', async () => {
+    const fixture = await createWorkspaceFixture();
+    const r2 = enableTraceStorage(fixture);
+    for (const id of ['broken-chat', 'healthy-chat']) {
+      await runtimeRequest(fixture.workspace, '/sessions', { header: { id, createdAt: 1000 } });
+      await runtimeRequest(fixture.workspace, `/sessions/${id}/append`, [
+        { seq: 0, time: 2000, type: 'session/title', data: { title: id } },
+      ]);
+    }
+    r2.failPutSession = 'broken-chat';
+
+    const response = await fixture.workspace.traceDownload('healthy-chat');
+    const lines = await exportedLines(response);
+    expect(lines.some(line => line.event?.data?.title === 'healthy-chat')).toBe(true);
+    expect((await fixture.workspace.traceDownload('broken-chat')).status).toBe(409);
+  });
+
+  it('exports an explicit unavailable reference when exact attachment bytes are missing', async () => {
+    const fixture = await createWorkspaceFixture();
+    const r2 = enableTraceStorage(fixture);
+    (fixture.files as any).get = vi.fn(async () => null);
+    const saved = await fixture.workspace.putArtifact(
+      '__attachments__/missing.txt', new TextEncoder().encode('exact bytes'), 'text/plain', 'attachment',
+    );
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: 'missing-attachment-chat', createdAt: 1000 } });
+    await runtimeRequest(fixture.workspace, '/sessions/missing-attachment-chat/append', [
+      { seq: 0, time: 2000, type: 'message', data: { attachment: `sha256:${saved.digest}` } },
+    ]);
+
+    const lines = await exportedLines(await fixture.workspace.traceDownload('missing-attachment-chat'));
+    expect(lines[0]).toMatchObject({
+      kind: 'session_manifest',
+      manifest: {
+        attachments: [{
+          digest: saved.digest,
+          contentType: 'text/plain',
+          available: false,
+          unavailableReason: 'source_missing',
+          source: { artifactId: saved.id, filename: '__attachments__/missing.txt' },
+        }],
+      },
+    });
+
+    r2.failPuts = true;
+    const repeated = await exportedLines(await fixture.workspace.traceDownload('missing-attachment-chat'));
+    expect(repeated[0]).toMatchObject({
+      manifest: { attachments: [expect.objectContaining({ digest: saved.digest, available: false })] },
+    });
+  });
+
+  it('reuses an archived attachment reference when later manifest writes are unavailable', async () => {
+    const fixture = await createWorkspaceFixture();
+    const r2 = enableTraceStorage(fixture);
+    const saved = await fixture.workspace.putArtifact(
+      '__attachments__/available.txt', new TextEncoder().encode('exact bytes'), 'text/plain', 'attachment',
+    );
+    const getSource = vi.fn(async () => ({ body: new Blob(['exact bytes']).stream() }));
+    (fixture.files as any).get = getSource;
+    (fixture.files as any).get = vi.fn(async () => ({ body: new Blob(['exact bytes']).stream() }));
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: 'available-attachment-chat', createdAt: 1000 } });
+    await runtimeRequest(fixture.workspace, '/sessions/available-attachment-chat/append', [
+      { seq: 0, time: 2000, type: 'message', data: { attachment: `sha256:${saved.digest}` } },
+    ]);
+
+    const lines = await exportedLines(await fixture.workspace.traceDownload('available-attachment-chat'));
+    expect(lines[0]).toMatchObject({
+      manifest: { attachments: [expect.objectContaining({ digest: saved.digest, available: true })] },
+    });
+
+    const putCount = r2.put.mock.calls.length;
+    r2.failPuts = true;
+    const response = await fixture.workspace.traceDownload('available-attachment-chat');
+    expect(r2.put.mock.calls.slice(putCount).map(([key]) => key)).toEqual([]);
+    const repeated = await exportedLines(response);
+    expect(repeated[0]).toMatchObject({
+      manifest: { attachments: [expect.objectContaining({ digest: saved.digest, available: true })] },
+    });
+  });
+
   it('removes a session archive before deleting its conversation', async () => {
     const fixture = await createWorkspaceFixture();
     const r2 = enableTraceStorage(fixture);
@@ -167,6 +275,10 @@ describe('workspace trace archive', () => {
     await runtimeRequest(workspace, '/sessions/retry-delete-chat/append', [
       { seq: 0, time: 2000, type: 'session/title', data: { title: 'Keep until archive purge succeeds' } },
     ]);
+    await runtimeRequest(workspace, '/sessions', { header: { id: 'healthy-during-delete-retry', createdAt: 3000 } });
+    await runtimeRequest(workspace, '/sessions/healthy-during-delete-retry/append', [
+      { seq: 0, time: 4000, type: 'session/title', data: { title: 'Independent export' } },
+    ]);
     await workspace.drainTraceArchive();
     r2.failDeletes = true;
 
@@ -176,14 +288,83 @@ describe('workspace trace archive', () => {
     ]));
     expect(fixture.values.get('trace:v1:tombstone:retry-delete-chat')).toEqual(expect.objectContaining({ deletedAt: expect.any(Number) }));
 
+    expect((await workspace.traceDownload('healthy-during-delete-retry')).status).toBe(200);
+
     r2.failDeletes = false;
     await workspace.deleteHistory('retry-delete-chat');
 
     expect((await workspace.status()).conversations).not.toEqual(expect.arrayContaining([
       expect.objectContaining({ header: expect.objectContaining({ id: 'retry-delete-chat' }) }),
     ]));
-    expect(r2.objects.size).toBe(0);
+    expect([...r2.objects.keys()].some(key => key.includes('/retry-delete-chat/'))).toBe(false);
+    expect([...r2.objects.keys()].some(key => key.includes('/healthy-during-delete-retry/'))).toBe(true);
     expect(fixture.values.get('trace:v1:tombstone:retry-delete-chat')).toEqual(expect.objectContaining({ purgedAt: expect.any(Number) }));
+  });
+
+  it('scans new attachment history once per session and leaves caught-up sessions idle', async () => {
+    const fixture = await createWorkspaceFixture();
+    const r2 = enableTraceStorage(fixture);
+    const getSource = vi.fn(async () => ({ body: new Blob(['exact bytes']).stream() }));
+    (fixture.files as any).get = getSource;
+    const attachments = [];
+    for (let index = 0; index < 12; index += 1) attachments.push(await fixture.workspace.putArtifact(
+      `__attachments__/source-${index}.txt`, new TextEncoder().encode(`bytes ${index}`), 'text/plain', 'attachment',
+    ));
+    for (let index = 0; index < 4; index += 1) {
+      await runtimeRequest(fixture.workspace, '/sessions', { header: { id: `scale-${index}`, createdAt: 1000 } });
+      await runtimeRequest(fixture.workspace, `/sessions/scale-${index}/append`, [
+        { seq: 0, time: 2000, type: 'message', data: { attachment: `sha256:${attachments[index]!.digest}` } },
+      ]);
+    }
+    const exec = vi.spyOn((fixture.workspace as any).ctx.storage.sql, 'exec');
+    await fixture.workspace.drainTraceArchive();
+    const scanQueries = () => exec.mock.calls.filter(([query]) => String(query).includes('SELECT seq,event FROM office_events'));
+    expect(scanQueries()).toHaveLength(4);
+    expect(exec.mock.calls.some(([query]) => String(query).includes('instr(event'))).toBe(false);
+    expect(getSource).toHaveBeenCalledTimes(4);
+
+    exec.mockClear();
+    r2.get.mockClear();
+    r2.put.mockClear();
+    await fixture.workspace.drainTraceArchive();
+    expect(scanQueries()).toHaveLength(0);
+    expect(getSource).toHaveBeenCalledTimes(4);
+    expect(r2.get).not.toHaveBeenCalled();
+    expect(r2.put).not.toHaveBeenCalled();
+
+    await runtimeRequest(fixture.workspace, '/sessions/scale-0/append', [
+      { seq: 1, time: 3000, type: 'message', data: { attachment: `sha256:${attachments[0]!.digest}` } },
+    ]);
+    await fixture.workspace.drainTraceArchive();
+    expect(scanQueries()).toHaveLength(1);
+    expect(scanQueries()[0]!.slice(1, 4)).toEqual(['scale-0', 1, 2]);
+    expect(getSource).toHaveBeenCalledTimes(4);
+  });
+
+  it('retries an interrupted attachment scan without losing same-digest source identities', async () => {
+    const fixture = await createWorkspaceFixture();
+    enableTraceStorage(fixture);
+    const bytes = new TextEncoder().encode('identical bytes');
+    const first = await fixture.workspace.putArtifact('__attachments__/first.txt', bytes, 'text/plain', 'attachment');
+    const second = await fixture.workspace.putArtifact('__attachments__/second.txt', bytes, 'text/plain', 'attachment');
+    let calls = 0;
+    const getSource = vi.fn(async () => {
+      if (++calls === 2) throw new Error('Transient source failure');
+      return { body: new Blob([bytes]).stream() };
+    });
+    (fixture.files as any).get = getSource;
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: 'retry-attachments', createdAt: 1000 } });
+    await runtimeRequest(fixture.workspace, '/sessions/retry-attachments/append', [
+      { seq: 0, time: 2000, type: 'message', data: { attachment: `sha256:${first.digest}` } },
+    ]);
+    expect(await fixture.workspace.drainTraceArchive()).toEqual(new Set(['retry-attachments']));
+    const state = () => fixture.values.get('trace:v1:state:retry-attachments') as { attachmentsThrough?: number };
+    expect(state().attachmentsThrough).toBeUndefined();
+
+    const lines = await exportedLines(await fixture.workspace.traceDownload('retry-attachments'));
+    expect(lines[0].manifest.attachments.map((item: any) => item.source.artifactId)).toEqual([first.id, second.id]);
+    expect(state().attachmentsThrough).toBe(1);
+    expect(getSource).toHaveBeenCalledTimes(3);
   });
 
   it('archives the final provider request with correlation and a terminal record', async () => {
@@ -235,6 +416,39 @@ describe('workspace trace archive', () => {
     expect(lines.find(line => line.kind === 'model_request_terminal')).toMatchObject({ status: 'completed' });
   });
 
+  it.each(['stopped', 'replaced', 'revoked'] as const)('does not dispatch a model request %s while its trace snapshot was saving', async state => {
+    const fixture = await modelFixture();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const capture = TraceArchive.prototype.captureRequest;
+    let snapshotSaved!: () => void;
+    let resume!: () => void;
+    const saved = new Promise<void>(resolve => { snapshotSaved = resolve; });
+    const paused = new Promise<void>(resolve => { resume = resolve; });
+    vi.spyOn(TraceArchive.prototype, 'captureRequest').mockImplementation(async function (this: TraceArchive, ...args) {
+      const id = await capture.apply(this, args);
+      snapshotSaved();
+      await paused;
+      return id;
+    });
+    const provider = vi.fn(async () => new Response('unexpected provider call'));
+    vi.stubGlobal('fetch', provider);
+
+    const request = fixture.request();
+    await saved;
+    if (state === 'stopped') await fixture.workspace.stopWorkspace();
+    else if (state === 'replaced') fixture.values.set('epoch', 'replacement');
+    else await fixture.env.DB.prepare("UPDATE memberships SET status='removed' WHERE user_id='alice' AND organisation_id='org-a'").run();
+    resume();
+
+    expect((await request).status).toBe(403);
+    await Promise.all(fixture.pending);
+    expect(provider).not.toHaveBeenCalled();
+    if (state === 'revoked') await fixture.env.DB.prepare("UPDATE memberships SET status='active' WHERE user_id='alice' AND organisation_id='org-a'").run();
+    const lines = await exportedLines(await fixture.workspace.traceDownload(fixture.sessionId));
+    expect(lines.find(line => line.kind === 'model_request_terminal')).toMatchObject({ status: 'cancelled' });
+  });
+
   it('continues the provider request while an R2 failure leaves a durable retry', async () => {
     const fixture = await modelFixture();
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -255,5 +469,63 @@ describe('workspace trace archive', () => {
     expect(status.lastError).toBe('R2 unavailable');
     expect([...fixture.values.keys()].some(key => key.startsWith(`trace:v1:pending:${fixture.sessionId}:request:`))).toBe(true);
     expect([...fixture.values.keys()].some(key => key.startsWith(`trace:v1:pending:${fixture.sessionId}:terminal:`))).toBe(true);
+  });
+
+  it('dispatches for a healthy session when unrelated pending metadata is corrupt', async () => {
+    const fixture = await modelFixture();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: 'poisoned-pending-chat', createdAt: 2000 } });
+    await runtimeRequest(fixture.workspace, '/sessions/poisoned-pending-chat/append', [
+      { seq: 0, time: 3000, type: 'session/title', data: { title: 'Unrelated' } },
+    ]);
+    fixture.values.set('trace:v1:pending:poisoned-pending-chat:request:bad:meta', null);
+    const events = 'event: message_stop\ndata: {"type":"message_stop"}\n\n';
+    const provider = vi.fn(async () => new Response(events, { headers: { 'content-type': 'text/event-stream' } }));
+    vi.stubGlobal('fetch', provider);
+
+    const response = await fixture.request();
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(events);
+    await Promise.all(fixture.pending);
+    expect(provider).toHaveBeenCalledOnce();
+  });
+
+  it('counts every local event when an unrelated archive boundary is corrupt', async () => {
+    const fixture = await modelFixture();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: 'corrupt-boundary-chat', createdAt: 2000 } });
+    await runtimeRequest(fixture.workspace, '/sessions/corrupt-boundary-chat/append', [
+      { seq: 0, time: 3000, type: 'message', data: { text: 'first local event' } },
+      { seq: 1, time: 4000, type: 'message', data: { text: 'second local event' } },
+    ]);
+    const stateKey = 'trace:v1:state:corrupt-boundary-chat';
+    fixture.values.set(stateKey, { ...(fixture.values.get(stateKey) as object), archivedThrough: 'invalid' });
+    const localEventBytes = ((fixture.workspace as any).ctx.storage.sql.exec(
+      'SELECT COALESCE(SUM(LENGTH(CAST(event AS BLOB))),0) AS bytes FROM office_events WHERE session_id=?',
+      'corrupt-boundary-chat',
+    ).toArray()[0] as { bytes: number }).bytes;
+    const capacity = vi.spyOn(TraceArchive.prototype, 'assertCapacity');
+    let providerBodyBytes = 0;
+    const events = 'event: message_stop\ndata: {"type":"message_stop"}\n\n';
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      providerBodyBytes = new TextEncoder().encode(String(init?.body ?? '')).length;
+      return new Response(events, { headers: { 'content-type': 'text/event-stream' } });
+    }));
+
+    const response = await fixture.request();
+    expect(await response.text()).toBe(events);
+    await Promise.all(fixture.pending);
+    expect(capacity).toHaveBeenCalledWith(localEventBytes + providerBodyBytes);
+  });
+
+  it('fails model admission closed when the global backlog counter is corrupt', async () => {
+    const fixture = await modelFixture();
+    fixture.values.set('trace:v1:pending-bytes', null);
+    const provider = vi.fn();
+    vi.stubGlobal('fetch', provider);
+
+    await expect(fixture.request()).rejects.toThrow('backlog accounting is invalid');
+    expect(provider).not.toHaveBeenCalled();
   });
 });

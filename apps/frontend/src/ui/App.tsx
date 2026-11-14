@@ -17,10 +17,10 @@ const CalendarPage = lazy(async () => ({ default: (await import('../features/cal
 const SettingsPage = lazy(async () => ({ default: (await import('../features/settings/index.js')).SettingsPage }));
 const PeoplePage = lazy(async () => ({ default: (await import('../features/people/index.js')).PeoplePage }));
 const PropertiesPage = lazy(async () => ({ default: (await import('../features/properties/index.js')).PropertiesPage }));
-const MarketingPage = lazy(async () => ({ default: (await import('../features/marketing/index.js')).MarketingPage }));
-const GuidedPropertiesPage = lazy(async () => ({ default: (await import('../features/marketing/index.js')).GuidedPropertiesPage }));
-const AgencyBrandPage = lazy(async () => ({ default: (await import('../features/marketing/index.js')).AgencyBrandPage }));
-const CreatePropertyPage = lazy(async () => ({ default: (await import('../features/marketing/index.js')).CreatePropertyPage }));
+const MarketingPage = lazy(async () => ({ default: (await import('../features/marketing/MarketingPage.js')).MarketingPage }));
+const GuidedPropertiesPage = lazy(async () => ({ default: (await import('../features/marketing/GuidedPropertiesPage.js')).GuidedPropertiesPage }));
+const AgencyBrandPage = lazy(async () => ({ default: (await import('../features/marketing/AgencyBrandPage.js')).AgencyBrandPage }));
+const CreatePropertyPage = lazy(async () => ({ default: (await import('../features/marketing/CreatePropertyPage.js')).CreatePropertyPage }));
 
 type Host = ReturnType<typeof accountHost>;
 
@@ -80,8 +80,19 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
   }, [host, navigate, route.hash, route.redirected, route.section]);
   const onNavigate = useCallback((hash: string) => {
     if (hash === route.hash) return;
+    const destination = resolveAccountLocation(hash, {
+      agencyExperience: profile.agencyExperience === true,
+      peopleEnabled: profile.crmPeopleEnabled === true || profile.crmScope === 'full',
+      ...(profile.crmScope === undefined ? {} : { crmScope: profile.crmScope }),
+      estateEnabled: profile.estateAgents?.enabled === true,
+    });
+    if (destination.section !== route.section) {
+      // The shell owns the destination tab. Preserve this tab's view and input.
+      host.navigateSection(destination.section, destination.hash, true);
+      return;
+    }
     Promise.resolve(navigate(hash.replace(/^#\/?/u, '/'))).then(() => { document.querySelector<HTMLElement>('#main')?.focus(); }).catch((error: unknown) => { setFailure(errorMessage(error)); });
-  }, [navigate, route.hash]);
+  }, [host, navigate, profile, route.hash, route.section]);
   const onLaunch = useCallback(async (input: WorkspaceLaunch) => { await host.launch(client, input); }, [client, host]);
   const onLinkChat = useCallback(async (context: { readonly propertyId: string; readonly instructionId?: string }) => {
     if (!host.linkChat(context.propertyId, context.instructionId)) await host.launch(client, { intent: 'property', ...context });
@@ -105,7 +116,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
       case 'people': return <PeoplePage {...props} />;
       case 'agency-brand': return <AgencyBrandPage {...props} />;
       case 'properties': return profile.crmScope
-        ? <PropertiesPage {...props} renderCreateProperty={() => <CreatePropertyPage {...props} />} renderMarketing={() => <MarketingPage {...props} />} />
+        ? <PropertiesPage {...props} renderCreateProperty={() => <CreatePropertyPage {...props} />} renderMarketing={() => <MarketingPage {...props} contextual />} />
         : route.hash === '#properties/new'
           ? <CreatePropertyPage {...props} />
           : route.hash === '#properties'

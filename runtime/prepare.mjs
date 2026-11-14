@@ -1,13 +1,16 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { patchClientLayout } from './patch-client-layout.mjs';
+import { patchPanelPrefetch } from './patch-panel-prefetch.mjs';
 import { patchPresentedResults } from './patch-presented-results.mjs';
 import { assertBrowserPolicyUnpatched, patchBrowserPolicy } from './patch-browser-policy.mjs';
 
 await patchClientLayout();
+await patchPanelPrefetch();
 await patchPresentedResults();
-// The product policy remains a staging proof gate until a signed-in native chat
-// and event-recovery run has validated the reviewed operation inventory.
+// Deployable images enable this reviewed product policy. The environment flag
+// remains explicit so local unpatched-package checks can exercise both modes;
+// staging qualification still gates production deployment.
 if (process.env.DSH_ENABLE_BROWSER_PRODUCT_POLICY === '1') await patchBrowserPolicy();
 else await assertBrowserPolicyUnpatched();
 const root = '/opt/primary-runtime';

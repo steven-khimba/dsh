@@ -62,6 +62,21 @@ describe('read-only inbox API', () => {
     expect(await response.json()).toEqual({ message: { id: 'm1', subject: 'Invoice', from: 'billing@example.com', date: '2025-01-01T00:00:00.000Z', snippet: 'Preview', unread: false, text: 'Padding', html: '<p>HTML body</p>' } });
   });
 
+  it('bounds sender-controlled MIME nesting without exhausting the request stack', async () => {
+    const { env, db } = await environment();
+    connection(db, 'google', [gmailScope]);
+    let payload = '{"mimeType":"text/plain","body":{"data":"RGVlcA"}}';
+    for (let depth = 0; depth < 12_000; depth += 1) payload = `{"parts":[${payload}]}`;
+    const source = `{"id":"m1","internalDate":"1735689600000","payload":${payload}}`;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(source, { headers: { 'content-type': 'application/json' } })));
+
+    const response = await app.fetch(accountRequest('/api/email/google/messages/m1'), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: {
+      id: 'm1', subject: '', from: '', date: '2025-01-01T00:00:00.000Z', snippet: '', unread: false,
+    } });
+  });
+
   it('lists and reads Microsoft inbox mail using fixed Graph endpoints', async () => {
     const { env, db, grants } = await environment();
     connection(db, 'microsoft', ['Mail.Read']);

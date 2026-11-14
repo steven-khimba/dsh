@@ -51,8 +51,11 @@ export async function handleMcp(request: Request, env: Env, workspace: Workspace
       if (cursor.tool !== spec.name || new URL(cursor.url).origin !== new URL(url).origin || new URL(cursor.url).pathname !== new URL(url).pathname) throw new Error('Pagination cursor does not match this search');
       url = cursor.url;
     }
+    // Reject a stopped or superseded runtime before it can exercise the user's
+    // provider grant. The later checks still protect data returned during a
+    // concurrent disconnect, membership change or runtime revocation.
+    await requireAuthority(spec.binary);
     const accessToken = await env.GRANTS.getByName(connection.id).access(connection.id, connection.generation);
-    if (spec.scope === 'Sites.Read.All') await requireAuthority(spec.binary);
     let result = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}`, Prefer: 'outlook.body-content-type="text"' }, redirect: 'manual', signal: AbortSignal.timeout(30000) });
     if (result.status === 302 && spec.binary && provider === 'microsoft') {
       const location = result.headers.get('location');
@@ -60,7 +63,9 @@ export async function handleMcp(request: Request, env: Env, workspace: Workspace
       const target = new URL(location);
       if (target.protocol !== 'https:' || target.username || target.password || !['.sharepoint.com', '.sharepointonline.com', '.1drv.com', '.live.com', '.onedrive.com'].some(s => target.hostname.endsWith(s))) throw new Error('Download destination is not permitted');
       // Preauthenticated download URL; never forward the Graph bearer to another host.
-      if (spec.scope === 'Sites.Read.All') await requireAuthority(true);
+      // Recheck every download after Graph returns: membership or runtime
+      // authority may have been revoked while the initial request was in flight.
+      await requireAuthority(true);
       result = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(30000) });
     }
     if (!result.ok) {

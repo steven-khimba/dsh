@@ -34,6 +34,10 @@ interface LaunchIntent {
 interface LaunchEnvelope {
   intent: LaunchIntent | null;
   receipt?: string;
+  /** False when another browser tab currently owns the server-side claim. */
+  claimed?: boolean;
+  /** Bounded server lease delay before this tab should try to claim again. */
+  retryAfterMs?: number;
 }
 
 interface AppliedLaunchReceipt {
@@ -315,7 +319,7 @@ async function prepareLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, sig
     return;
   }
   if (intent.intent !== 'new' && intent.intent !== 'property') throw new Error('Unknown launch destination.');
-  await waitFor(ctx.workspaces.list, state => state.phase === 'ready' && state.items.length > 0, signal);
+  await waitFor(ctx.workspaces.list, state => state.phase === 'ready', signal);
 }
 
 function propertyContext(intent: LaunchIntent): PropertyLaunchContext | undefined {
@@ -400,8 +404,7 @@ async function applyPreparedLaunchIntent(
   if (intent.intent === 'property') {
     const property = propertyContext(intent);
     if (!receipt || !receipts || !property) throw new Error('Invalid property conversation launch.');
-    const workspace = selectWorkspace(ctx.workspaces.list.getSnapshot().items, ctx.sessions.list.getSnapshot().byId);
-    if (!workspace) throw new Error('No workspace is available for the property conversation.');
+    const workspace = await resolvePrivateWorkspace(ctx, signal);
     let sessionId = receipts.pendingSession(receipt);
     if (!sessionId) {
       sessionId = freshPropertySessionRequest(workspace.workspaceId).sessionId;
@@ -431,8 +434,7 @@ async function applyPreparedLaunchIntent(
     return;
   }
   if (intent.intent !== 'new') throw new Error('Unknown launch destination.');
-  const workspace = selectWorkspace(ctx.workspaces.list.getSnapshot().items, ctx.sessions.list.getSnapshot().byId);
-  if (!workspace) throw new Error('No workspace is available for the new task.');
+  const workspace = await resolvePrivateWorkspace(ctx, signal);
   const prompt = intent.prompt?.trim();
   let opened = false;
   await ctx.uiWorkspace.openWorkspace(workspace.workspaceId, sessionId => {
@@ -448,17 +450,21 @@ async function applyPreparedLaunchIntent(
   if (!opened) throw new Error('The launch was superseded by another navigation.');
 }
 
-async function readLaunchIntent(signal: AbortSignal): Promise<LaunchEnvelope> {
+async function readLaunchIntent(signal: AbortSignal, claim?: string): Promise<LaunchEnvelope> {
   const request = { credentials: 'same-origin', signal } as const;
-  const response = await fetch('/office-launch-intent', { ...request, method: 'POST' });
+  const response = await fetch('/office-launch-intent', {
+    ...request,
+    method: 'POST',
+    ...(claim ? { headers: { 'x-office-launch-claim': claim } } : {}),
+  });
   if (!response.ok) throw new Error('Could not retrieve the workspace launch.');
   return response.json() as Promise<LaunchEnvelope>;
 }
 
-async function acknowledgeLaunchIntent(receipt: string, signal: AbortSignal): Promise<void> {
+async function acknowledgeLaunchIntent(receipt: string, claim: string, signal: AbortSignal): Promise<void> {
   const request = { credentials: 'same-origin', signal } as const;
   const acknowledged = await fetch('/office-launch-intent', {
-    ...request, method: 'DELETE', headers: { 'x-office-launch-receipt': receipt },
+    ...request, method: 'DELETE', headers: { 'x-office-launch-receipt': receipt, 'x-office-launch-claim': claim },
   });
   if (!acknowledged.ok) throw new Error('Could not acknowledge the workspace launch.');
 }
@@ -476,9 +482,22 @@ function sameLaunch(left: LaunchEnvelope, right: LaunchEnvelope): boolean {
     && left.intent?.instructionRevision === right.intent?.instructionRevision;
 }
 
+async function waitForLaunchClaim(milliseconds: number | undefined, signal: AbortSignal): Promise<void> {
+  const delay = Number.isFinite(milliseconds) ? Math.max(250, Math.min(61_000, Math.floor(milliseconds!))) : 1000;
+  signal.throwIfAborted();
+  await new Promise<void>((resolvePromise, reject) => {
+    const timer = setTimeout(() => { cleanup(); resolvePromise(); }, delay);
+    const aborted = () => { cleanup(); reject(signal.reason); };
+    const cleanup = () => { clearTimeout(timer); signal.removeEventListener('abort', aborted); };
+    signal.addEventListener('abort', aborted, { once: true });
+  });
+  signal.throwIfAborted();
+}
+
 async function applyAndAcknowledgePreparedLaunch(
   ctx: LaunchContext,
   launch: LaunchEnvelope,
+  claim: string,
   signal: AbortSignal,
   receipts: LaunchReceiptStore,
 ): Promise<void> {
@@ -494,7 +513,7 @@ async function applyAndAcknowledgePreparedLaunch(
     // without creating another draft or reopening a completed destination.
     if (!alreadyApplied) receipts.mark(launch.receipt);
   }
-  await acknowledgeLaunchIntent(launch.receipt, signal);
+  await acknowledgeLaunchIntent(launch.receipt, claim, signal);
   receipts.remove(launch.receipt);
 }
 
@@ -509,6 +528,7 @@ export function beginLaunchIntentRestore(
   locks: LaunchLockManager | undefined = (globalThis as typeof globalThis & { navigator?: { locks?: LaunchLockManager } }).navigator?.locks,
 ): LaunchIntentRestore {
   const controller = new AbortController();
+  const claim = crypto.randomUUID();
   const completion = (async () => {
     let expected = await readLaunchIntent(controller.signal);
     const hadIntent = Boolean(expected.intent && expected.receipt);
@@ -522,10 +542,20 @@ export function beginLaunchIntentRestore(
       let replacement: LaunchEnvelope | undefined;
       const consume = async () => {
         const attemptSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(LOCK_ATTEMPT_TIMEOUT_MS)]);
-        const current = await readLaunchIntent(attemptSignal);
+        const current = await readLaunchIntent(attemptSignal, claim);
         if (!current.intent || !current.receipt) return;
         if (!sameLaunch(expected, current)) { replacement = current; return; }
-        await applyAndAcknowledgePreparedLaunch(ctx, current, attemptSignal, receipts);
+        // The server claim is the correctness boundary when Web Locks are not
+        // available and a second tab races this one. Stay alive across the
+        // bounded lease so a healthy tab can recover if the owner disappears.
+        // Older local fixtures omit `claimed`; a production server always
+        // returns it for claim requests.
+        if (current.claimed === false) {
+          await waitForLaunchClaim(current.retryAfterMs, controller.signal);
+          replacement = current;
+          return;
+        }
+        await applyAndAcknowledgePreparedLaunch(ctx, current, claim, attemptSignal, receipts);
       };
       if (locks === undefined) await consume();
       else await locks.request('dsh-office-launch-intent', { signal: controller.signal }, consume);

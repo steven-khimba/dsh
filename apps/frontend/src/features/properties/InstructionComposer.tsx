@@ -4,6 +4,7 @@ import type {
   PropertyClient,
   RelationshipRecord,
 } from "../../adapters/property-client.js";
+import { localDateInputValue } from "../../shared/date-time.js";
 import { draftInstructionData, humanise } from "./model.js";
 import {
   errorMessage,
@@ -55,7 +56,7 @@ export function InstructionComposer({
     load()
       .then((records) => {
         if (!active) return;
-        const today = new Date().toISOString().slice(0, 10);
+        const today = localDateInputValue();
         setClients(
           records.filter((item) => {
             const role = item.relationship.data["role"];

@@ -28,7 +28,7 @@ describe("frontend property model", () => {
       "documents",
     );
     expect(hash).toBe(
-      "#properties/agency-1/property:2/instructions/instruction.3/documents",
+      "#properties/agency-1/property%3A2/instructions/instruction.3/documents",
     );
     expect(parsePropertyRoute(hash)).toEqual({
       organisationId: "agency-1",
@@ -45,6 +45,19 @@ describe("frontend property model", () => {
     expect(
       parsePropertyRoute("#properties/agency-1/property:2/unknown"),
     ).toBeNull();
+    expect(parsePropertyRoute("#properties/agency%3A1/property%3A2/instructions/instruction%3A3/work")).toEqual({
+      organisationId: "agency:1",
+      propertyId: "property:2",
+      instructionId: "instruction:3",
+      section: "work",
+    });
+    for (const unsafe of [
+      "#properties/agency-1/property%2F2/overview",
+      "#properties/agency-1/property%5C2/overview",
+      "#properties/agency-1/%2E%2E/overview",
+      "#properties/agency-1/property%252F2/overview",
+      "#properties/agency-1/property%ZZ/overview",
+    ]) expect(parsePropertyRoute(unsafe)).toBeNull();
   });
 
   it("gives each organisation, property and instruction a separate state identity", () => {

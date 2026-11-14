@@ -18,6 +18,12 @@ describe('frontend People model', () => {
     expect(parsePeopleRoute('#people/org-1/person/extra')).toEqual({ screen: 'directory' });
     expect(parsePeopleRoute('#people//person-1')).toEqual({ screen: 'directory' });
     expect(peopleRecordHash('org-1', 'person-1')).toBe('#people/org-1/person-1');
+    expect(peopleRecordHash('org:1', 'person:1')).toBe('#people/org%3A1/person%3A1');
+    expect(parsePeopleRoute('#people/org%3A1/person%3A1')).toEqual({ screen: 'record', organisationId: 'org:1', id: 'person:1' });
+    expect(parsePeopleRoute('#people/org:1/person:1')).toEqual({ screen: 'record', organisationId: 'org:1', id: 'person:1' });
+    for (const unsafe of ['#people/org-1/person%2F1', '#people/org-1/person%5C1', '#people/org-1/%2E%2E', '#people/org-1/person%252F1']) {
+      expect(parsePeopleRoute(unsafe)).toEqual({ screen: 'directory' });
+    }
   });
 
   it('limits merge and privacy management to full-scope owners and admins', () => {
@@ -38,6 +44,7 @@ describe('frontend People model', () => {
   it('creates navigation only for People and property relationship counterparts', () => {
     expect(linkedRecordHash('org-1', { id: 'person-1', kind: 'person' })).toBe('#people/org-1/person-1');
     expect(linkedRecordHash('org-1', { id: 'property-1', kind: 'property' })).toBe('#properties/org-1/property-1');
+    expect(linkedRecordHash('org:1', { id: 'property:1', kind: 'property' })).toBe('#properties/org%3A1/property%3A1');
     expect(linkedRecordHash('org-1', { id: 'instruction-1', kind: 'instruction' })).toBeUndefined();
     expect(linkedRecordHash('org-1', { id: 'sale-1', kind: 'sale_transaction' })).toBeUndefined();
     expect(linkedRecordHash('org-1', { id: 'letting-1', kind: 'letting_transaction' })).toBeUndefined();

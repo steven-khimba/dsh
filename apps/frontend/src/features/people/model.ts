@@ -1,22 +1,24 @@
 import type { AuthenticatedOfficeProfile } from '../../contracts/account.js';
 import type { GroupData, LinkedRecord, OrganisationData, PartyKind, PersonData } from '../../adapters/people-client.js';
+import { decodeEntityRouteSegment, encodeEntityRouteSegment } from '../../contracts/entity-route.js';
 
-const identifier = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
-const recordRoute = new RegExp(`^#people/(${identifier})/(${identifier})$`, 'u');
+const recordRoute = /^#people\/([^/]+)\/([^/]+)$/u;
 
 export type PeopleRoute = { readonly screen: 'directory' } | { readonly screen: 'record'; readonly organisationId: string; readonly id: string };
 
 export function parsePeopleRoute(hash: string): PeopleRoute {
   const match = recordRoute.exec(hash);
-  return match?.[1] !== undefined && match[2] !== undefined
-    ? { screen: 'record', organisationId: match[1], id: match[2] }
+  const organisationId = match?.[1] ? decodeEntityRouteSegment(match[1]) : undefined;
+  const id = match?.[2] ? decodeEntityRouteSegment(match[2]) : undefined;
+  return organisationId !== undefined && id !== undefined
+    ? { screen: 'record', organisationId, id }
     : { screen: 'directory' };
 }
 
-export const peopleRecordHash = (organisationId: string, id: string): string => `#people/${encodeURIComponent(organisationId)}/${encodeURIComponent(id)}`;
+export const peopleRecordHash = (organisationId: string, id: string): string => `#people/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(id)}`;
 
 export function linkedRecordHash(organisationId: string, record: Pick<LinkedRecord, 'id' | 'kind'>): string | undefined {
-  if (record.kind === 'property') return `#properties/${encodeURIComponent(organisationId)}/${encodeURIComponent(record.id)}`;
+  if (record.kind === 'property') return `#properties/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(record.id)}`;
   if (record.kind === 'person' || record.kind === 'organisation' || record.kind === 'party_group') return peopleRecordHash(organisationId, record.id);
   return undefined;
 }

@@ -1,4 +1,3 @@
-import { HTTPException } from 'hono/http-exception';
 import { crmPropertyList, type CrmPropertyRow } from './crm-property-store.js';
 import type { Env } from './types.js';
 
@@ -160,18 +159,16 @@ export async function estateWorkflowRows(env: Env, organisationId: string, prope
   return result;
 }
 
+export const estateTodayAttentionCatalogueLimit = 200;
+
 export async function estateTodayAttention(env: Env, organisationId: string, userId: string) {
-  const properties: CrmPropertyRow[] = [];
-  let after: string | undefined;
-  for (let page = 0; page < 20; page += 1) {
-    const pageResult = await crmPropertyList(env, { organisationId, userId }, { after, limit: 100 });
-    properties.push(...pageResult.properties);
-    if (!pageResult.next) { after = undefined; break; }
-    after = pageResult.next;
-  }
-  if (after) throw new HTTPException(503, { message: 'The property attention list is too large to load safely.' });
+  // The exact priority is a join between CRM-owned property facts and Marketing-owned
+  // workflow state. Until that join has an owning server-side projection, one bounded
+  // catalogue page is an explicitly partial preview rather than a falsely global rank.
+  const page = await crmPropertyList(env, { organisationId, userId }, { limit: estateTodayAttentionCatalogueLimit });
+  const properties = page.properties;
   const rows = await estateWorkflowRows(env, organisationId, properties);
-  return properties.flatMap(property => {
+  const items = properties.flatMap(property => {
     const workflow = estateWorkflow(rows.get(property.id)!);
     return workflow.priority === null ? [] : [{
       propertyId: property.id, address: property.address, updatedAt: property.updated_at,
@@ -179,4 +176,5 @@ export async function estateTodayAttention(env: Env, organisationId: string, use
     }];
   }).sort((left, right) => left.priority - right.priority || right.updatedAt - left.updatedAt || left.propertyId.localeCompare(right.propertyId))
     .slice(0, 6).map(({ updatedAt: _updatedAt, priority: _priority, ...item }) => item);
+  return { items, incomplete: page.next !== null, scanned: properties.length };
 }

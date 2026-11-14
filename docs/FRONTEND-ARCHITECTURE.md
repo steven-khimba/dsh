@@ -75,6 +75,13 @@ The frontend adds no canonical entity store, stale CRM fallback or address-based
 record matching. A CRM outage fails closed. No database table is part of this
 rewrite without the exact approval required by [`TABLE-APPROVALS.md`](TABLE-APPROVALS.md).
 
+Property brochures preview the authenticated CRM PDF inline, using the same PDF
+for open and download. The office panel permits same-origin and blob frames for
+this viewer; blob previews retain the existing artefact metadata/size validation
+and are revoked when replaced or unmounted. Other account documents retain
+same-origin-only frames. Brochure approval and generation remain with their
+existing service owners and permission gates.
+
 ## Integration contracts
 
 ### Account and workspace
@@ -95,6 +102,16 @@ the corresponding embedded destination. Retain the canonical property,
 instruction and People deep links. Compatibility links and saved-layout panel
 identities must canonicalise into those owned destinations; they must not
 restore duplicate panels, routes or shells.
+
+The shell retains visited Office tabs in memory so returning preserves their
+document, scroll position and unfinished input. Native conversation lifecycle
+remains owned by Harness. Hovering or focusing a sidebar destination may warm
+only the read-only Today, Properties, People and Calendar screens; data-saving
+mode disables that speculative work. Warming never selects a tab or changes the
+workspace URL. Hidden frames cannot steer navigation. Account frames are replaced
+when user, organisation or workspace identity changes, and all existing request
+authorisation, response identity and revision checks remain in force. This adds
+no persistent cache or secondary entity owner.
 
 ### Workspace URL state
 
@@ -148,6 +165,14 @@ CRM permission. A future connected-calendar adapter must preserve the existing
 provider scopes and CRM proposal/confirmation rules rather than reusing mock
 write authority for real events. Provider sharing and the DSH source preset are
 separate controls; effective connected-calendar access is their intersection.
+
+All-day events use timezone-independent calendar dates represented by UTC-midnight
+start and exclusive-end boundaries. The UI and hosted-agent tools share that
+contract; timed events remain instants. Existing all-day records are not rewritten
+or revision-bumped on read. Because older records retained only instants and not
+their creating timezone, the UI maps their former local-midnight or end-of-day
+values to the authored date when an offset survives, otherwise to the nearest UTC
+day boundary. An explicit date edit writes the canonical UTC form.
 
 ## Enforcement and release gates
 

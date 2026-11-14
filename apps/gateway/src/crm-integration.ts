@@ -28,12 +28,26 @@ import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 const identifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const operationPath = /^\/crm\/v1\/operations\/([A-Za-z][A-Za-z0-9._]{1,127})$/u;
 const runtimeOperations = new Set<string>(crmToolManifest.map(entry => entry.operation));
+const agencyDirectoryTable = 'crm_agencies';
+const fullApprovalTable = 'crm_full_release_approvals';
 const peopleApprovalTable = 'crm_people_release_approvals';
 
+function isMissingTable(error: unknown, tableName: string): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  const marker = `no such table: ${tableName}`;
+  const markerAt = message.indexOf(marker);
+  if (markerAt < 0) return false;
+  const next = message[markerAt + marker.length];
+  return next === undefined || /[\s:;,)\]]/u.test(next);
+}
+
+async function tableExists(db: Pick<D1Database, 'prepare'>, tableName: string): Promise<boolean> {
+  return await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=? LIMIT 1")
+    .bind(tableName).first('name') === tableName;
+}
+
 async function peopleReleaseApproved(db: Pick<D1Database, 'prepare'>, agencyId: string): Promise<boolean> {
-  const table = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=? LIMIT 1")
-    .bind(peopleApprovalTable).first<{ name: string }>();
-  if (table?.name !== peopleApprovalTable) return false;
+  if (!await tableExists(db, peopleApprovalTable)) return false;
   try {
     return await db.prepare(`SELECT 1 AS approved FROM ${peopleApprovalTable} WHERE agency_id=? LIMIT 1`)
       .bind(agencyId).first('approved') === 1;
@@ -41,8 +55,7 @@ async function peopleReleaseApproved(db: Pick<D1Database, 'prepare'>, agencyId: 
     // A deployment can observe the optional compatibility table disappearing
     // between the catalogue read and approval read. Only that exact absence is
     // equivalent to no approval; every other database failure remains visible.
-    const message = error instanceof Error ? error.message : String(error);
-    if (message.includes(`no such table: ${peopleApprovalTable}`)) return false;
+    if (isMissingTable(error, peopleApprovalTable)) return false;
     throw error;
   }
 }
@@ -53,13 +66,31 @@ export async function getCrmAccess(env: Env, principal: Pick<Principal, 'userId'
   const disabled = { crmScope: null, crmPeopleEnabled: false };
   if (!env.CRM || !principal.organisationId) return disabled;
   const db = env.DB.withSession('first-primary');
-  const agency = await db.prepare(`
-    SELECT a.release_scope FROM crm_agencies a
-    JOIN memberships m ON m.organisation_id=a.agency_id AND m.status='active'
-    JOIN organisations o ON o.id=a.agency_id AND o.deleted_at IS NULL
-    WHERE a.agency_id=? AND a.enabled=1 AND m.user_id=?
-    ${releaseQualificationClause(env.ENVIRONMENT)}
-  `).bind(principal.organisationId, principal.userId).first<{ release_scope: string }>();
+  if (!await tableExists(db, agencyDirectoryTable)) return disabled;
+  const requiresFullApproval = env.ENVIRONMENT !== 'local' && env.ENVIRONMENT !== 'staging';
+  const fullApprovalAvailable = !requiresFullApproval || await tableExists(db, fullApprovalTable);
+  // The legacy full-release approval table is not part of a fresh DSH schema.
+  // Its absence must never grant full access, but catalogue access remains an
+  // independently authorised release scope.
+  const qualification = fullApprovalAvailable
+    ? releaseQualificationClause(env.ENVIRONMENT)
+    : "AND a.release_scope = 'catalogue_demo'";
+  let agency: { release_scope: string } | null;
+  try {
+    agency = await db.prepare(`
+      SELECT a.release_scope FROM crm_agencies a
+      JOIN memberships m ON m.organisation_id=a.agency_id AND m.status='active'
+      JOIN organisations o ON o.id=a.agency_id AND o.deleted_at IS NULL
+      WHERE a.agency_id=? AND a.enabled=1 AND m.user_id=?
+      ${qualification}
+    `).bind(principal.organisationId, principal.userId).first<{ release_scope: string }>();
+  } catch (error) {
+    // A compatibility table can disappear between the catalogue check and the
+    // gated read during a deployment. Only those exact absences fail closed.
+    if (isMissingTable(error, agencyDirectoryTable)
+      || (fullApprovalAvailable && isMissingTable(error, fullApprovalTable))) return disabled;
+    throw error;
+  }
   if (agency?.release_scope === 'full') return { crmScope: 'full', crmPeopleEnabled: true };
   if (agency?.release_scope === 'catalogue_demo') {
     return {
@@ -481,6 +512,7 @@ const providerIdentity = {
 const providerCapability = z.enum(['mail.read', 'calendar.read', 'calendar.write']);
 const providerInput = z.object({ ...providerIdentity, capability: providerCapability }).strict();
 const providerValidationInput = z.object({ ...providerIdentity, capabilities: z.array(providerCapability).min(1).max(3) }).strict();
+const maximumProviderRequestBytes = 16 * 1024;
 const scopeAlternatives = {
   google: {
     'mail.read': ['https://www.googleapis.com/auth/gmail.readonly'],
@@ -524,7 +556,8 @@ async function providerMetadata(input: z.infer<typeof providerValidationInput>, 
 async function providerValidation(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return new Response(null, { status: 404 });
   let input: z.infer<typeof providerValidationInput>;
-  try { input = providerValidationInput.parse(await request.json()); } catch { return json({ error: 'Invalid provider validation request' }, 400); }
+  try { input = providerValidationInput.parse(await boundedJson(request, maximumProviderRequestBytes)); }
+  catch { return json({ error: 'Invalid provider validation request' }, 400); }
   const row = await providerMetadata(input, env);
   if (row instanceof Response) return row;
   return json({ provider: row.provider, generation: row.generation, capabilities: [...new Set(input.capabilities)] });
@@ -533,7 +566,8 @@ async function providerValidation(request: Request, env: Env): Promise<Response>
 async function providerAccess(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return new Response(null, { status: 404 });
   let input: z.infer<typeof providerInput>;
-  try { input = providerInput.parse(await request.json()); } catch { return json({ error: 'Invalid provider access request' }, 400); }
+  try { input = providerInput.parse(await boundedJson(request, maximumProviderRequestBytes)); }
+  catch { return json({ error: 'Invalid provider access request' }, 400); }
   const row = await providerMetadata({ ...input, capabilities: [input.capability] }, env);
   if (row instanceof Response) return row;
   try {
@@ -579,10 +613,13 @@ function parseModelJson(text: string): unknown {
   const clean = text.trim().replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/u, '');
   try { return JSON.parse(clean); } catch { const start = clean.indexOf('{'), end = clean.lastIndexOf('}'); return JSON.parse(clean.slice(start, end + 1)); }
 }
+async function boundedJson(body: Request | Response, maximum: number): Promise<unknown> {
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(body, maximum)));
+}
 async function rank(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST' || new URL(request.url).search) return new Response(null, { status: 404 });
   try {
-    const input = rankInput.parse(await request.json()), connection = modelConnection(env);
+    const input = rankInput.parse(await boundedJson(request, 4 * 1024 * 1024)), connection = modelConnection(env);
     const expected = new Set(input.candidates.map(candidate => candidate.propertyId));
     if (expected.size !== input.candidates.length) throw new Error('duplicate candidate');
     const agencyId = identifier.parse(request.headers.get('x-crm-agency-id'));
@@ -592,7 +629,7 @@ async function rank(request: Request, env: Env): Promise<Response> {
     const headers: Record<string, string> = { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', ...(connection.provider === 'openrouter' ? { authorization: `Bearer ${connection.apiKey}` } : { 'x-api-key': connection.apiKey }) };
     const upstream = await fetch(connection.endpoint, { method: 'POST', headers, body: JSON.stringify({ model: connection.upstreamModel, max_tokens: 8192, stream: false, system, messages: [{ role: 'user', content: prompt }] }), signal: AbortSignal.any([request.signal, AbortSignal.timeout(60_000)]), redirect: 'manual' });
     if (!upstream.ok) return json({ error: 'The CRM match ranking could not be completed.' }, 422);
-    const value = rankOutput.parse(parseModelJson(modelText(await upstream.json()) ?? ''));
+    const value = rankOutput.parse(parseModelJson(modelText(await boundedJson(upstream, 1024 * 1024)) ?? ''));
     if (value.ranks.length !== expected.size || value.ranks.some(item => !expected.delete(item.propertyId)) || expected.size) throw new Error('candidate mismatch');
     return json({ modelVersion: connection.upstreamModel, ranks: value.ranks.map(rank => ({ ...rank, tradeOffs: [] })) });
   } catch { return json({ error: 'The CRM match ranking could not be completed.' }, 422); }
@@ -602,9 +639,7 @@ async function listingAssist(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST' || new URL(request.url).search) return new Response(null, { status: 404 });
   try {
     if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') throw new Error('content type');
-    const bytes = new Uint8Array(await request.arrayBuffer());
-    if (!bytes.length || bytes.length > 128 * 1024) throw new Error('body size');
-    const input = listingAssistInput.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)));
+    const input = listingAssistInput.parse(await boundedJson(request, 512 * 1024));
     const connection = modelConnection(env), agencyId = identifier.parse(request.headers.get('x-crm-agency-id'));
     if (!connection || !await consumeModelRequest(env, agencyId)) return json({ error: 'Property AI assistance is unavailable.' }, 422);
     const system = `You assist staff editing Irish property listing prose. Use British English and only the supplied saved facts and draft sections.
@@ -620,7 +655,7 @@ Return JSON only with suggestion and issues.`;
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(60_000)]), redirect: 'manual',
     });
     if (!upstream.ok) return json({ error: 'Property AI assistance is unavailable.' }, 422);
-    const value = listingAssistOutput.parse(parseModelJson(modelText(await upstream.json()) ?? ''));
+    const value = listingAssistOutput.parse(parseModelJson(modelText(await boundedJson(upstream, 1024 * 1024)) ?? ''));
     if (input.mode === 'consistency' && value.suggestion !== null) throw new Error('unexpected suggestion');
     if (input.mode === 'polish' && value.suggestion !== null && !value.suggestion.trim()) throw new Error('empty suggestion');
     return json(value);
@@ -633,6 +668,14 @@ const brochureRequest = dshBrochureRenderRequestSchema;
 type BrochureInput = DshBrochureRenderRequest;
 type CataloguePhoto = NonNullable<DshBrochureRenderRequest['marketing']['cataloguePhotos']>[number];
 const maxBrochureSourceBytes = maximumBrochureAssetBytes;
+const maxBrochureOutputBytes = maximumBrochureAssetBytes;
+const failedBrochureRetentionSeconds = 30 * 24 * 60 * 60;
+const crmBrochureCleanupBatchSize = 20;
+// Durable Object alarms have a 15-minute wall-clock limit. The CRM container
+// is capped below that in estate-container.ts; never let a stale claim outlive
+// the alarm ceiling when an operator configures a larger general job timeout.
+const crmBrochureAlarmSeconds = 15 * 60;
+export const crmBrochureAlarmWorkMilliseconds = 12 * 60 * 1000;
 type Reservation = { agency_id: string; idempotency_key: string; request_digest: string; job_id: string; status: string; attempts: number; snapshot_json: string; brand_json: string; issues_json: string; error: string|null; actor_user_id: string; updated_at: number };
 const renderedFile = z.object({
   filename: z.string().min(1).max(255).refine(value => [...value].every(character => {
@@ -648,6 +691,25 @@ const renderedOutput = z.object({
 }).strict();
 const crmBrochureFooter = z.object({ showLicenceNumber: z.boolean(), contactLines: z.array(z.string()) }).loose();
 const psraRegistrationLine = /^ *PSRA +(?:(?:licen[cs]e|registration)(?: +(?:number|no\.?))?|number|no\.?)(?: *[:#-] *| +)[0-9]{6} *$/iu;
+const brochureAcknowledgementArtifact = z.object({
+  id: identifier,
+  kind: z.enum(['brochure', 'window_card', 'social', 'preview', 'listing_data', 'social_copy', 'approval_email']),
+  filename: z.string().min(1).max(255),
+  contentType: z.string().min(1).max(100),
+  digest: z.string().regex(/^[a-f0-9]{64}$/u),
+  bytes: z.number().int().positive().max(maximumBrochureAssetBytes),
+}).strict();
+const brochureAcknowledgement = z.object({
+  schemaVersion: z.literal(1),
+  brochureId: identifier,
+  artifacts: z.array(brochureAcknowledgementArtifact).min(1).max(100),
+}).strict().superRefine((value, issue) => {
+  if (new Set(value.artifacts.map(artifact => artifact.id)).size !== value.artifacts.length) {
+    issue.addIssue({ code: 'custom', path: ['artifacts'], message: 'Acknowledged artifact identifiers must be unique' });
+  }
+});
+type BrochureAcknowledgement = z.infer<typeof brochureAcknowledgement>;
+const brochureAcknowledgementKey = 'dshDeliveryAcknowledgement';
 
 async function sha256(value: string | Uint8Array): Promise<string> {
   const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : value;
@@ -681,8 +743,87 @@ class BrochureActorInactive extends Error {
   constructor() { super('The brochure requester no longer has agency authority.'); }
 }
 class BrochurePermanentFailure extends Error {}
+class BrochureStorageQuotaExceeded extends Error {}
+class BrochurePreparationIncomplete extends Error {}
+class BrochureAcknowledgementConflict extends Error {}
 async function checkBrochureActor(env: Env, agencyId: string, userId: string): Promise<void> {
   if (!await env.DB.prepare(activeBrochureActor).bind(agencyId, userId).first()) throw new BrochureActorInactive();
+}
+
+function brochureStorageLimit(env: Env): number {
+  return integerLimit(env.MAX_STORAGE_BYTES, 1024 * 1024 * 1024, 1024 * 1024 * 1024);
+}
+
+function crmBrochureStaleSeconds(env: Env): number {
+  return Math.min(integerLimit(env.MAX_RUN_SECONDS, 900, 86400), crmBrochureAlarmSeconds);
+}
+
+const brochureStorageUsedSql = `
+  COALESCE((SELECT SUM(bytes) FROM crm_brochure_source_assets WHERE agency_id=?),0)
+  + COALESCE((SELECT SUM(bytes) FROM crm_brochure_files WHERE agency_id=?),0)
+  + (SELECT COUNT(*) * ? FROM crm_brochure_reservations
+      WHERE agency_id=? AND status IN ('queued','running','retry'))`;
+
+async function ensureBrochureStorageAvailable(env: Env, agencyId: string, additionalBytes: number): Promise<void> {
+  const used = await env.DB.prepare(`SELECT ${brochureStorageUsedSql} AS bytes`)
+    .bind(agencyId, agencyId, maxBrochureOutputBytes, agencyId).first<number>('bytes');
+  if (!Number.isSafeInteger(used) || used! < 0 || used! + additionalBytes > brochureStorageLimit(env)) {
+    throw new BrochureStorageQuotaExceeded('The agency brochure storage limit has been reached.');
+  }
+}
+
+function sourceObjectPrefix(agencyId: string, jobId: string): string {
+  return `crm-estate/${agencyId}/source/${jobId}/`;
+}
+
+function outputObjectPrefix(agencyId: string, jobId: string): string {
+  return `crm-estate/${agencyId}/output/${jobId}/`;
+}
+
+function acknowledgedArtifactKind(kind: string): BrochureAcknowledgement['artifacts'][number]['kind'] | undefined {
+  if (kind === 'window-card') return 'window_card';
+  if (kind === 'listing-copy') return 'listing_data';
+  if (kind === 'social-copy') return 'social_copy';
+  if (kind === 'approval-email') return 'approval_email';
+  return ['brochure', 'social', 'preview'].includes(kind)
+    ? kind as 'brochure' | 'social' | 'preview'
+    : undefined;
+}
+
+function sameAcknowledgement(left: BrochureAcknowledgement, right: BrochureAcknowledgement): boolean {
+  const ordered = (value: BrochureAcknowledgement) => ({ ...value,
+    artifacts: [...value.artifacts].sort((a, b) => a.id.localeCompare(b.id)) });
+  return JSON.stringify(ordered(left)) === JSON.stringify(ordered(right));
+}
+
+function storedAcknowledgement(row: Reservation): BrochureAcknowledgement | null {
+  const snapshot = JSON.parse(row.snapshot_json) as Record<string, unknown>;
+  const parsed = brochureAcknowledgement.safeParse(snapshot[brochureAcknowledgementKey]);
+  return parsed.success ? parsed.data : null;
+}
+
+async function finishPreparedBrochure(env: Env, row: Reservation): Promise<Reservation> {
+  if (row.status !== 'running' || row.attempts !== 0) return row;
+  const sources = await env.DB.prepare(`SELECT storage_key,bytes,digest FROM crm_brochure_source_assets
+    WHERE agency_id=? AND job_id=?`).bind(row.agency_id, row.job_id).all<{ storage_key: string; bytes: number; digest: string }>();
+  const prefix = sourceObjectPrefix(row.agency_id, row.job_id);
+  if (sources.results.some(source => !source.storage_key.startsWith(prefix))) {
+    throw new BrochurePermanentFailure('Unsafe brochure source storage key');
+  }
+  for (const source of sources.results) {
+    const object = await env.FILES.get(source.storage_key);
+    if (!object || object.size !== source.bytes) {
+      if (object) await object.body.cancel();
+      throw new BrochurePreparationIncomplete('The brochure source upload is incomplete.');
+    }
+    const bytes = new Uint8Array(await object.arrayBuffer());
+    if (bytes.length !== source.bytes || !await digestMatches(bytes, source.digest)) {
+      throw new BrochurePreparationIncomplete('The brochure source upload failed integrity validation.');
+    }
+  }
+  await env.DB.prepare("UPDATE crm_brochure_reservations SET status='queued',updated_at=? WHERE agency_id=? AND job_id=? AND status='running' AND attempts=0")
+    .bind(Math.floor(Date.now() / 1000), row.agency_id, row.job_id).run();
+  return (await reservation(env, row.agency_id, row.job_id, true))!;
 }
 
 function renderResponse(value: unknown, status = 200): Response {
@@ -700,11 +841,7 @@ async function brochureResult(env: Env, row: Reservation): Promise<Response> {
   const artifacts = [];
   let totalBytes = 0;
   for (const file of files.results) {
-    const kind = file.kind === 'window-card' ? 'window_card'
-      : file.kind === 'listing-copy' ? 'listing_data'
-      : file.kind === 'social-copy' ? 'social_copy'
-      : file.kind === 'approval-email' ? 'approval_email'
-      : ['brochure','social','preview'].includes(file.kind) ? file.kind : undefined;
+    const kind = acknowledgedArtifactKind(file.kind);
     if (!kind) continue;
     const object = await env.FILES.get(file.storage_key); if (!object) return json({ status: 'failed', jobId: row.job_id, error: 'A rendered estate file is unavailable.' });
     totalBytes += file.bytes;
@@ -729,7 +866,7 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
   const existing = await reservation(env, agencyId, input.idempotencyKey);
   if (existing) {
     if (existing.request_digest !== requestDigest) throw new Error('idempotency conflict');
-    return existing;
+    return finishPreparedBrochure(env, existing);
   }
   const brandRow = await env.DB.prepare("SELECT id,version,revision,specification_json,source_asset_ids FROM estate_brand_versions WHERE organisation_id=? AND status='active'").bind(agencyId).first<{ id: string; version: number; revision: number; specification_json: string; source_asset_ids: string }>();
   if (!brandRow) throw new Error('active brand required');
@@ -737,6 +874,9 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
   const sourceAssetIds = z.array(identifier).max(100).parse(JSON.parse(brandRow.source_asset_ids || '[]'));
   const brand = { id: brandRow.id, version: brandRow.version, revision: brandRow.revision, status: 'active', specification, digest: await sha256(JSON.stringify(canonical(specification))) };
   await checkBrochureActor(env, agencyId, input.requestedBy);
+  // Reserve the maximum renderer output before downloading or copying inputs.
+  // The final insert repeats this check atomically against all durable reservations.
+  await ensureBrochureStorageAvailable(env, agencyId, maxBrochureOutputBytes);
   const strictPhotoSelection = input.marketing.cataloguePhotos !== undefined;
   if (strictPhotoSelection && (input.marketing.cataloguePhotoUrls || input.assets.some(item => item.kind === 'photo'))) throw new TypeError('unexpected gallery or document photo');
   const cataloguePhotos: CataloguePhoto[] = input.marketing.cataloguePhotos ?? (input.marketing.cataloguePhotoUrls ?? []).map(url => ({ url }));
@@ -744,27 +884,27 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
   if (input.assets.length + cataloguePhotos.length + sourceAssetIds.length > 100) throw new CataloguePhotoError('too_large', 'The selected photos, documents and required brand files exceed the 100-file limit. Deselect some files and try again.');
   const jobId = crypto.randomUUID(), now = Math.floor(Date.now() / 1000);
   type SourceMetadata = Pick<BrochureInput['assets'][number], 'filename' | 'kind' | 'contentType' | 'digest'>;
-  const stored: Array<{ id: string; key: string; size: number; item: SourceMetadata }> = [];
-  async function store(item: SourceMetadata, bytes: Uint8Array) {
+  const stored: Array<{ id: string; key: string; size: number; item: SourceMetadata; bytes: Uint8Array }> = [];
+  function stage(item: SourceMetadata, bytes: Uint8Array) {
     const id = crypto.randomUUID(), key = `crm-estate/${agencyId}/source/${jobId}/${id}-${item.digest}-${encodeURIComponent(item.filename)}`;
-    await env.FILES.put(key, bytes, { httpMetadata: { contentType: item.contentType } });
-    stored.push({ id, key, size: bytes.length, item });
+    stored.push({ id, key, size: bytes.length, item, bytes });
     return id;
   }
+  let committed = false;
   try {
     let total = 0;
     for (const item of input.assets) {
       if (item.dataBase64.length > Math.ceil((maxBrochureSourceBytes - total) / 3) * 4 + 4) throw new Error('asset mismatch');
       const bytes = decode(item.dataBase64); total += bytes.length;
       if (item.bytes !== bytes.length || total > maxBrochureSourceBytes || !await digestMatches(bytes, item.digest)) throw new Error('asset mismatch');
-      await store(item, bytes);
+      stage(item, bytes);
     }
     const brochurePhotoOrder: string[] = [];
     const brochurePhotoLabels: Record<string, string> = {};
     for (const { url, roomLabel } of cataloguePhotos) {
       const { bytes, ...item } = await fetchCataloguePhoto(url, maxBrochureSourceBytes - total);
       total += bytes.length;
-      const id = await store({ ...item, kind: 'photo', digest: await sha256(bytes) }, bytes);
+      const id = stage({ ...item, kind: 'photo', digest: await sha256(bytes) }, bytes);
       brochurePhotoOrder.push(id);
       if (roomLabel) brochurePhotoLabels[id] = roomLabel;
     }
@@ -775,18 +915,43 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
     };
     await checkBrochureActor(env, agencyId, input.requestedBy);
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO crm_brochure_reservations(agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?,?,?,?)").bind(agencyId, input.idempotencyKey, requestDigest, jobId, JSON.stringify(snapshot), JSON.stringify(brand), input.requestedBy, now, now),
-      ...stored.map(({ id, key, size, item }) => env.DB.prepare('INSERT INTO crm_brochure_source_assets(id,agency_id,job_id,filename,kind,content_type,storage_key,bytes,digest,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id, agencyId, jobId, item.filename, dshAssetKind(item.kind), item.contentType, key, size, item.digest, now)),
+      env.DB.prepare(`INSERT INTO crm_brochure_reservations(
+          agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at
+        ) SELECT ?,?,?,?,'running',?,?,?,?,?
+        WHERE ? + ${brochureStorageUsedSql} <= ?`)
+        .bind(agencyId, input.idempotencyKey, requestDigest, jobId, JSON.stringify(snapshot), JSON.stringify(brand), input.requestedBy, now, now,
+          total + maxBrochureOutputBytes, agencyId, agencyId, maxBrochureOutputBytes, agencyId, brochureStorageLimit(env)),
+      ...stored.map(({ id, key, size, item }) => env.DB.prepare(`INSERT INTO crm_brochure_source_assets(
+          id,agency_id,job_id,filename,kind,content_type,storage_key,bytes,digest,created_at
+        ) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(
+          SELECT 1 FROM crm_brochure_reservations WHERE agency_id=? AND job_id=?
+        )`).bind(id, agencyId, jobId, item.filename, dshAssetKind(item.kind), item.contentType, key, size, item.digest, now, agencyId, jobId)),
     ]);
-    return (await reservation(env, agencyId, input.idempotencyKey))!;
+    const created = await reservation(env, agencyId, input.idempotencyKey);
+    if (!created) throw new BrochureStorageQuotaExceeded('The agency brochure storage limit has been reached.');
+    if (created.job_id !== jobId) {
+      if (created.request_digest !== requestDigest) throw new Error('idempotency conflict');
+      return created;
+    }
+    committed = true;
+    for (const item of stored) {
+      await env.FILES.put(item.key, item.bytes, { httpMetadata: { contentType: item.item.contentType } });
+    }
+    return await finishPreparedBrochure(env, created);
   } catch (error) {
     const raced = await reservation(env, agencyId, input.idempotencyKey);
-    if (raced) {
-      await Promise.allSettled(stored.map(item => env.FILES.delete(item.key)));
+    if (raced && raced.job_id !== jobId) {
       if (raced.request_digest !== requestDigest) throw new Error('idempotency conflict', { cause: error });
       return raced;
     }
-    await Promise.allSettled(stored.map(item => env.FILES.delete(item.key))); throw error;
+    // Once the rows exist, retain them as the durable inventory for any R2
+    // writes that completed before an exception. Failed-job retention can then
+    // remove every exact key without creating an untracked object.
+    if (committed) {
+      await env.DB.prepare("UPDATE crm_brochure_reservations SET status='failed',error=?,updated_at=? WHERE agency_id=? AND job_id=? AND status='running' AND attempts=0")
+        .bind((error instanceof Error ? error.message : 'Source upload failed').slice(0, 1000), Math.floor(Date.now() / 1000), agencyId, jobId).run();
+    }
+    throw error;
   }
 }
 
@@ -796,14 +961,28 @@ async function blockBrochure(env: Env, claim: Reservation, issues: z.infer<typeo
   return (await reservation(env, claim.agency_id, claim.job_id, true))!;
 }
 
-async function processBrochure(env: Env, row: Reservation): Promise<Reservation> {
+async function clearTrackedBrochureOutputs(env: Env, agencyId: string, jobId: string): Promise<void> {
+  const files = await env.DB.prepare(`SELECT storage_key FROM crm_brochure_files
+    WHERE agency_id=? AND job_id=?`).bind(agencyId, jobId).all<{ storage_key: string }>();
+  const prefix = outputObjectPrefix(agencyId, jobId);
+  if (files.results.some(file => !file.storage_key.startsWith(prefix))) {
+    throw new BrochurePermanentFailure('Unsafe brochure output storage key');
+  }
+  // Delete objects first. If any deletion fails every row remains a durable,
+  // quota-counted inventory and the next retry can safely repeat the deletes.
+  await Promise.all(files.results.map(file => env.FILES.delete(file.storage_key)));
+  await env.DB.prepare('DELETE FROM crm_brochure_files WHERE agency_id=? AND job_id=?')
+    .bind(agencyId, jobId).run();
+}
+
+async function processBrochure(env: Env, row: Reservation, deadlineAt: number): Promise<Reservation> {
   const now = Math.floor(Date.now() / 1000);
-  const claimed = await env.DB.prepare("UPDATE crm_brochure_reservations SET status='running',attempts=attempts+1,updated_at=? WHERE agency_id=? AND job_id=? AND (status IN ('queued','retry') OR (status='running' AND updated_at<?)) RETURNING *")
-    .bind(now, row.agency_id, row.job_id, now - integerLimit(env.MAX_RUN_SECONDS, 900, 86400)).first<Reservation>();
+  const claimed = await env.DB.prepare("UPDATE crm_brochure_reservations SET status='running',attempts=attempts+1,updated_at=? WHERE agency_id=? AND job_id=? AND attempts<3 AND (status IN ('queued','retry') OR (status='running' AND updated_at<?)) RETURNING *")
+    .bind(now, row.agency_id, row.job_id, now - crmBrochureStaleSeconds(env)).first<Reservation>();
   if (!claimed) return (await reservation(env, row.agency_id, row.job_id, true))!;
-  const staged: Array<{ key: string }> = [];
   try {
     await checkBrochureActor(env, row.agency_id, claimed.actor_user_id);
+    await clearTrackedBrochureOutputs(env, row.agency_id, row.job_id);
     const snapshot = JSON.parse(claimed.snapshot_json) as { brand: { specification: Record<string, unknown> }; brandAssetIds?: string[] };
     const footer = crmBrochureFooter.safeParse(snapshot.brand?.specification?.footer);
     const psraLines = footer.success ? footer.data.contactLines.filter(line => /\bPSRA\b/iu.test(line)) : [];
@@ -839,13 +1018,13 @@ async function processBrochure(env: Env, row: Reservation): Promise<Reservation>
     await checkBrochureActor(env, row.agency_id, claimed.actor_user_id);
     const output = renderedOutput.parse(await Promise.resolve(env.ESTATE_CONTAINERS.getByName(row.job_id).runCrm(row.job_id, {
       type: 'campaign-render', organisationId: row.agency_id, payload: { ...snapshot, brand: renderBrand }, assets,
-    })));
+    }, deadlineAt)));
     await checkBrochureActor(env, row.agency_id, claimed.actor_user_id);
     const blocking = output.result.issues.find(issue => issue.blocking);
     if (blocking) {
       return await blockBrochure(env, claimed, output.result.issues, blocking.message);
     }
-    const ts = Math.floor(Date.now() / 1000), statements: D1PreparedStatement[] = [];
+    const ts = Math.floor(Date.now() / 1000);
     const currentClaim = `SELECT 1 FROM crm_brochure_reservations
       WHERE agency_id=? AND job_id=? AND status='running' AND attempts=? AND EXISTS (${activeBrochureActor})`;
     const claimBindings = [row.agency_id, row.job_id, claimed.attempts, row.agency_id, claimed.actor_user_id];
@@ -853,7 +1032,7 @@ async function processBrochure(env: Env, row: Reservation): Promise<Reservation>
     const validatedFiles = [];
     for (const file of output.files) {
       const bytes = decode(file.dataBase64); generatedBytes += bytes.length;
-      if (generatedBytes > 20 * 1024 * 1024) throw new BrochurePermanentFailure('The rendered brochure pack exceeds the output limit');
+      if (generatedBytes > maxBrochureOutputBytes) throw new BrochurePermanentFailure('The rendered brochure pack exceeds the output limit');
       const kind = file.kind === 'window-card' ? 'window_card'
         : file.kind === 'listing-copy' ? 'listing_data'
         : file.kind === 'social-copy' ? 'social_copy'
@@ -872,22 +1051,33 @@ async function processBrochure(env: Env, row: Reservation): Promise<Reservation>
       artifacts: validatedFiles.map(item => item.artifact), issues: output.result.issues,
     });
     if (!complete.success) throw new BrochurePermanentFailure('The renderer returned an incomplete artifact manifest');
-    for (const { file, artifact, bytes } of validatedFiles) {
+    const fileRows = validatedFiles.map(({ file, artifact, bytes }) => {
       const key = `crm-estate/${row.agency_id}/output/${row.job_id}/${artifact.id}-${artifact.digest}-${encodeURIComponent(file.filename)}`;
-      await env.FILES.put(key, bytes, { httpMetadata: { contentType: file.contentType } }); staged.push({ key });
-      statements.push(env.DB.prepare(`INSERT INTO crm_brochure_files SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS (${currentClaim})`)
-        .bind(artifact.id, row.agency_id, row.job_id, file.kind, file.filename, file.contentType, key, bytes.length, artifact.digest, ts, ...claimBindings));
+      return { file, artifact, bytes, key };
+    });
+    const inserted = await env.DB.batch(fileRows.map(({ file, artifact, bytes, key }) =>
+      env.DB.prepare(`INSERT INTO crm_brochure_files SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS (${currentClaim}) RETURNING id`)
+        .bind(artifact.id, row.agency_id, row.job_id, file.kind, file.filename, file.contentType, key, bytes.length, artifact.digest, ts, ...claimBindings)));
+    if (inserted.some(result => result.results.length !== 1)) {
+      await checkBrochureActor(env, row.agency_id, claimed.actor_user_id);
+      throw new Error('CRM brochure claim changed before output staging');
     }
-    statements.push(env.DB.prepare(`UPDATE crm_brochure_reservations SET status='succeeded',issues_json=?,error=NULL,updated_at=?
+    for (const { file, bytes, key } of fileRows) {
+      await env.FILES.put(key, bytes, { httpMetadata: { contentType: file.contentType } });
+    }
+    const committed = (await env.DB.prepare(`UPDATE crm_brochure_reservations SET status='succeeded',issues_json=?,error=NULL,updated_at=?
       WHERE agency_id=? AND job_id=? AND status='running' AND attempts=? AND EXISTS (${activeBrochureActor}) RETURNING job_id`)
-      .bind(JSON.stringify(output.result.issues), ts, ...claimBindings));
-    const committed = (await env.DB.batch(statements)).at(-1)?.results.length;
+      .bind(JSON.stringify(output.result.issues), ts, ...claimBindings).run()).results.length;
     if (!committed) {
       await checkBrochureActor(env, row.agency_id, claimed.actor_user_id);
-      await Promise.allSettled(staged.map(file => env.FILES.delete(file.key)));
+      throw new Error('CRM brochure claim changed before output commit');
     }
   } catch (error) {
-    await Promise.allSettled(staged.map(file => env.FILES.delete(file.key)));
+    try { await clearTrackedBrochureOutputs(env, row.agency_id, row.job_id); }
+    catch (cleanupError) {
+      console.warn(JSON.stringify({ event: 'crm_brochure_output_cleanup_failed', agencyId: row.agency_id,
+        jobId: row.job_id, category: cleanupError instanceof Error ? cleanupError.name : 'Unknown' }));
+    }
     const message = (error instanceof Error ? error.message : 'Render failed').slice(0, 1000);
     const retry = !(error instanceof BrochureActorInactive || error instanceof BrochurePermanentFailure
       || message.startsWith('Permanent job failure:')) && claimed.attempts < 3;
@@ -895,6 +1085,174 @@ async function processBrochure(env: Env, row: Reservation): Promise<Reservation>
       .bind(retry ? 'retry' : 'failed', message, Math.floor(Date.now() / 1000), row.agency_id, row.job_id, claimed.attempts).run();
   } finally { await env.ESTATE_CONTAINERS.getByName(row.job_id).cancel().catch(() => {}); }
   return (await reservation(env, row.agency_id, row.job_id, true))!;
+}
+
+export interface CrmBrochureJobResult { status: string; retryAt: number | null }
+
+/** Execute one CRM brochure from a Durable Object alarm and describe any required re-arm. */
+export async function runCrmBrochureJob(env: Env, agencyId: string, jobId: string,
+  deadlineAt = Date.now() + crmBrochureAlarmWorkMilliseconds): Promise<CrmBrochureJobResult> {
+  let row = await reservation(env, agencyId, jobId, true);
+  if (!row) return { status: 'missing', retryAt: null };
+  const staleAfter = crmBrochureStaleSeconds(env);
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  if (row.status === 'running' && row.attempts >= 3 && row.updated_at < nowSeconds - staleAfter) {
+    await env.DB.prepare(`UPDATE crm_brochure_reservations
+      SET status='failed',error='The brochure render could not be recovered.',updated_at=?
+      WHERE agency_id=? AND job_id=? AND status='running' AND attempts>=3 AND updated_at=?`)
+      .bind(nowSeconds, agencyId, jobId, row.updated_at).run();
+    row = (await reservation(env, agencyId, jobId, true))!;
+  } else if (['queued', 'retry', 'running'].includes(row.status)) {
+    row = await processBrochure(env, row, deadlineAt);
+  }
+  if (row.status === 'queued') return { status: row.status, retryAt: Date.now() + 1_000 };
+  if (row.status === 'retry') {
+    return { status: row.status, retryAt: Date.now() + Math.min(300_000, 1_000 * 2 ** Math.max(1, row.attempts)) };
+  }
+  if (row.status === 'running') {
+    return { status: row.status, retryAt: (row.updated_at + staleAfter + 1) * 1_000 };
+  }
+  return { status: row.status, retryAt: null };
+}
+
+async function cleanupFailedCrmBrochures(env: Env): Promise<unknown[]> {
+  const cutoff = Math.floor(Date.now() / 1000) - failedBrochureRetentionSeconds;
+  const total = await env.DB.prepare(`SELECT COUNT(*) AS total FROM crm_brochure_reservations
+    WHERE status='failed' AND updated_at<?`).bind(cutoff).first<number>('total') ?? 0;
+  const offset = total > crmBrochureCleanupBatchSize
+    ? (Math.floor(Date.now() / 3_600_000) * crmBrochureCleanupBatchSize) % total
+    : 0;
+  const load = (limit: number, start: number) => env.DB.prepare(`SELECT agency_id,job_id,updated_at
+    FROM crm_brochure_reservations WHERE status='failed' AND updated_at<?
+    ORDER BY updated_at,agency_id,job_id LIMIT ? OFFSET ?`)
+    .bind(cutoff, limit, start).all<{ agency_id: string; job_id: string; updated_at: number }>();
+  const first = await load(Math.min(total, crmBrochureCleanupBatchSize), offset);
+  const wrapped = first.results.length < Math.min(total, crmBrochureCleanupBatchSize)
+    ? await load(Math.min(total, crmBrochureCleanupBatchSize) - first.results.length, 0)
+    : { results: [] };
+  const expired = [...first.results, ...wrapped.results];
+  const failures: unknown[] = [];
+  await Promise.all(expired.map(async row => {
+    try {
+      const stored = await env.DB.prepare(`SELECT storage_key,'source' AS storage_type FROM crm_brochure_source_assets WHERE agency_id=? AND job_id=?
+        UNION ALL SELECT storage_key,'output' AS storage_type FROM crm_brochure_files WHERE agency_id=? AND job_id=?`)
+        .bind(row.agency_id, row.job_id, row.agency_id, row.job_id).all<{ storage_key: string; storage_type: 'source'|'output' }>();
+      if (stored.results.some(item => !item.storage_key.startsWith(item.storage_type === 'source'
+        ? sourceObjectPrefix(row.agency_id, row.job_id)
+        : outputObjectPrefix(row.agency_id, row.job_id)))) {
+        throw new Error('Unsafe brochure storage key');
+      }
+      await Promise.all(stored.results.map(item => env.FILES.delete(item.storage_key)));
+      await env.DB.prepare(`DELETE FROM crm_brochure_reservations
+        WHERE agency_id=? AND job_id=? AND status='failed' AND updated_at=?`)
+        .bind(row.agency_id, row.job_id, row.updated_at).run();
+    } catch (error) {
+      failures.push(error);
+      console.warn(JSON.stringify({ event: 'crm_brochure_retention_failed', agencyId: row.agency_id,
+        jobId: row.job_id, category: error instanceof Error ? error.name : 'Unknown' }));
+    }
+  }));
+  return failures;
+}
+
+/** Recover CRM brochure alarms and apply the conservative failed-job retention policy. */
+export async function processCrmBrochureJobs(env: Env): Promise<void> {
+  const failures: unknown[] = [];
+  try {
+    failures.push(...await cleanupFailedCrmBrochures(env));
+  } catch (error) {
+    failures.push(error);
+    console.error(JSON.stringify({ event: 'crm_brochure_retention_scan_failed',
+      category: error instanceof Error ? error.name : 'Unknown' }));
+  }
+  const stale = Math.floor(Date.now() / 1000) - crmBrochureStaleSeconds(env) - 1;
+  try {
+    const reconcileBatchSize = 50;
+    const total = await env.DB.prepare(`SELECT COUNT(*) AS total FROM crm_brochure_reservations
+      WHERE status IN ('queued','retry') OR (status='running' AND updated_at<?)`)
+      .bind(stale).first<number>('total') ?? 0;
+    const offset = total > reconcileBatchSize
+      ? (Math.floor(Date.now() / 3_600_000) * reconcileBatchSize) % total
+      : 0;
+    const load = (limit: number, start: number) => env.DB.prepare(`SELECT agency_id,job_id
+      FROM crm_brochure_reservations
+      WHERE status IN ('queued','retry') OR (status='running' AND updated_at<?)
+      ORDER BY updated_at,agency_id,job_id LIMIT ? OFFSET ?`).bind(stale, limit, start)
+      .all<{ agency_id: string; job_id: string }>();
+    const first = await load(Math.min(total, reconcileBatchSize), offset);
+    const wrapped = first.results.length < Math.min(total, reconcileBatchSize)
+      ? await load(Math.min(total, reconcileBatchSize) - first.results.length, 0)
+      : { results: [] };
+    await Promise.all([...first.results, ...wrapped.results].map(async row => {
+      try {
+        await env.ESTATE_JOBS.getByName(row.job_id).enqueueCrm(row.agency_id, row.job_id);
+      } catch (error) {
+        failures.push(error);
+        console.error(JSON.stringify({ event: 'crm_brochure_rearm_failed', agencyId: row.agency_id,
+          jobId: row.job_id, category: error instanceof Error ? error.name : 'Unknown' }));
+      }
+    }));
+  } catch (error) {
+    failures.push(error);
+    console.error(JSON.stringify({ event: 'crm_brochure_reconciliation_scan_failed',
+      category: error instanceof Error ? error.name : 'Unknown' }));
+  }
+  if (failures.length) throw new AggregateError(failures, 'CRM brochure maintenance completed with failures.');
+}
+
+async function acknowledgeBrochure(env: Env, agencyId: string, jobId: string, input: BrochureAcknowledgement): Promise<Response> {
+  let row = await reservation(env, agencyId, jobId, true);
+  if (!row) return json({ error: 'Job not found.' }, 404);
+  const snapshot = JSON.parse(row.snapshot_json) as Record<string, unknown>;
+  const existing = storedAcknowledgement(row);
+  if (existing) {
+    if (!sameAcknowledgement(existing, input)) throw new BrochureAcknowledgementConflict('The acknowledgement does not match the consumed brochure pack.');
+    return json({ status: 'acknowledged', jobId });
+  }
+  if (Object.hasOwn(snapshot, brochureAcknowledgementKey)) {
+    throw new BrochureAcknowledgementConflict('The stored brochure acknowledgement is invalid.');
+  }
+  const source = snapshot.crmSource as { brochureId?: unknown } | undefined;
+  if (row.status !== 'succeeded' || source?.brochureId !== input.brochureId) {
+    throw new BrochureAcknowledgementConflict('The acknowledgement does not match a completed brochure job.');
+  }
+  const files = await env.DB.prepare(`SELECT id,kind,filename,content_type,storage_key,bytes,digest
+    FROM crm_brochure_files WHERE agency_id=? AND job_id=? ORDER BY id`)
+    .bind(agencyId, jobId).all<{ id: string; kind: string; filename: string; content_type: string; storage_key: string; bytes: number; digest: string }>();
+  const persistedArtifacts = files.results.map(file => {
+    const kind = acknowledgedArtifactKind(file.kind);
+    if (!kind) throw new BrochureAcknowledgementConflict('The persisted brochure manifest is invalid.');
+    return brochureAcknowledgementArtifact.parse({ id: file.id, kind, filename: file.filename,
+      contentType: file.content_type, bytes: file.bytes, digest: file.digest });
+  });
+  const persisted = brochureAcknowledgement.parse({ schemaVersion: 1, brochureId: input.brochureId, artifacts: persistedArtifacts });
+  if (!sameAcknowledgement(persisted, input)) {
+    throw new BrochureAcknowledgementConflict('The acknowledgement does not contain the complete persisted brochure manifest.');
+  }
+  const sources = await env.DB.prepare(`SELECT storage_key FROM crm_brochure_source_assets
+    WHERE agency_id=? AND job_id=?`).bind(agencyId, jobId).all<{ storage_key: string }>();
+  if (sources.results.some(item => !item.storage_key.startsWith(sourceObjectPrefix(agencyId, jobId)))
+    || files.results.some(item => !item.storage_key.startsWith(outputObjectPrefix(agencyId, jobId)))) {
+    throw new BrochureAcknowledgementConflict('The brochure storage inventory is unsafe.');
+  }
+  // The CRM has durably copied this exact manifest. Delete every object before
+  // removing its database inventory; a partial R2 failure leaves all rows for
+  // an idempotent retry. The reservation remains as the idempotency tombstone.
+  await Promise.all([...sources.results, ...files.results].map(item => env.FILES.delete(item.storage_key)));
+  const nextSnapshot = JSON.stringify({ ...snapshot, [brochureAcknowledgementKey]: input });
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE crm_brochure_reservations SET snapshot_json=?,updated_at=?
+      WHERE agency_id=? AND job_id=? AND status='succeeded' AND snapshot_json=?`)
+      .bind(nextSnapshot, Math.floor(Date.now() / 1000), agencyId, jobId, row.snapshot_json),
+    env.DB.prepare('DELETE FROM crm_brochure_source_assets WHERE agency_id=? AND job_id=?').bind(agencyId, jobId),
+    env.DB.prepare('DELETE FROM crm_brochure_files WHERE agency_id=? AND job_id=?').bind(agencyId, jobId),
+  ]);
+  row = (await reservation(env, agencyId, jobId, true))!;
+  const committed = storedAcknowledgement(row);
+  if (!committed || !sameAcknowledgement(committed, input)) {
+    throw new BrochureAcknowledgementConflict('The acknowledgement could not be committed.');
+  }
+  return json({ status: 'acknowledged', jobId });
 }
 
 async function brochure(request: Request, env: Env, schedule: (task: Promise<unknown>) => void): Promise<Response> {
@@ -909,15 +1267,23 @@ async function brochure(request: Request, env: Env, schedule: (task: Promise<unk
       if (input.marketing.source.agencyId !== agencyId.data) return json({ error: 'Forbidden.' }, 403);
       const requestDigest = await sha256(JSON.stringify(canonical(input))), existing = await reservation(env, agencyId.data, input.idempotencyKey);
       if (existing && existing.request_digest !== requestDigest) return json({ error: 'This idempotency key belongs to another render request.' }, 409);
-      const current = existing ?? await startBrochure(env, agencyId.data, input, requestDigest);
-      if (['queued','retry'].includes(current.status)) schedule(processBrochure(env, current));
+      const current = await startBrochure(env, agencyId.data, input, requestDigest);
+      if (['queued','retry'].includes(current.status)) schedule(env.ESTATE_JOBS.getByName(current.job_id).enqueueCrm(current.agency_id, current.job_id));
       return await brochureResult(env, current);
+    }
+    const acknowledgementMatch = /^\/crm\/brochures\/jobs\/([^/]+)\/acknowledge$/u.exec(url.pathname);
+    if (request.method === 'POST' && acknowledgementMatch) {
+      const input = brochureAcknowledgement.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false })
+        .decode(await boundedBody(request, 256 * 1024))));
+      const jobId = identifier.parse(decodeURIComponent(acknowledgementMatch[1]!));
+      return await acknowledgeBrochure(env, agencyId.data, jobId, input);
     }
     const match = /^\/crm\/brochures\/jobs\/([^/]+)$/u.exec(url.pathname);
     if (request.method === 'GET' && match) {
-      const row = await reservation(env, agencyId.data, decodeURIComponent(match[1]!), true);
+      let row = await reservation(env, agencyId.data, decodeURIComponent(match[1]!), true);
       if (!row) return json({ error: 'Job not found.' }, 404);
-      if (['queued','retry','running'].includes(row.status)) schedule(processBrochure(env, row));
+      row = await finishPreparedBrochure(env, row);
+      if (['queued','retry','running'].includes(row.status)) schedule(env.ESTATE_JOBS.getByName(row.job_id).enqueueCrm(row.agency_id, row.job_id));
       return await brochureResult(env, row);
     }
     return json({ error: 'Not found.' }, 404);
@@ -925,6 +1291,9 @@ async function brochure(request: Request, env: Env, schedule: (task: Promise<unk
     if (error instanceof z.ZodError || error instanceof SyntaxError || error instanceof TypeError) return json({ error: 'Invalid CRM brochure render request.' }, 400);
     if (error instanceof HTTPException && error.status === 413) return json({ error: 'The CRM brochure request exceeds the renderer limit.' }, 413);
     if (error instanceof BrochureActorInactive) return json({ error: error.message }, 403);
+    if (error instanceof BrochureStorageQuotaExceeded) return json({ error: error.message }, 507);
+    if (error instanceof BrochurePreparationIncomplete) return json({ error: error.message }, 503);
+    if (error instanceof BrochureAcknowledgementConflict) return json({ error: error.message }, 409);
     if (error instanceof CataloguePhotoError) return json({ status: 'failed', jobId: null, error: error.message });
     if (error instanceof Error && error.message === 'idempotency conflict') return json({ error: 'This idempotency key belongs to another render request.' }, 409);
     return json({ error: 'The estate brochure renderer is unavailable.' }, 503);

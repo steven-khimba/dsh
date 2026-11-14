@@ -9,7 +9,7 @@ import { parseKeys } from '../apps/gateway/src/security.js';
 
 const keyRing = JSON.stringify({ v1: Buffer.alloc(32, 7).toString('base64url') });
 
-it('builds staging images with browser enforcement without changing production image defaults', () => {
+it('builds every deployable runtime image with browser enforcement', () => {
   const directory = mkdtempSync(join(tmpdir(), 'office-image-policy-'));
   try {
     writeFileSync(join(directory, 'wrangler.jsonc'), readFileSync('wrangler.jsonc'));
@@ -26,7 +26,7 @@ it('builds staging images with browser enforcement without changing production i
     const results = execFileSync(resolve('node_modules/node/bin/node'), ['--input-type=module', '-e', script], { encoding: 'utf8' }).trim().split('\n').map(line => JSON.parse(line) as { environment: string; values: (string | null)[]; trace: { binding: string; bucket_name: string; jurisdiction: string } });
     expect(results).toEqual([
       { environment: 'staging', values: ['1', '1'], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' } },
-      { environment: 'production', values: [null, null], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' } },
+      { environment: 'production', values: ['1', '1'], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' } },
     ]);
     expect(readFileSync('runtime/Dockerfile', 'utf8')).toMatch(/RUN DSH_ENABLE_BROWSER_PRODUCT_POLICY=\$\{DSH_ENABLE_BROWSER_PRODUCT_POLICY\} node runtime\/prepare\.mjs/u);
   } finally { rmSync(directory, { recursive: true, force: true }); }
@@ -121,9 +121,13 @@ describe('deployment workspace routing', () => {
   const settings = { workspaceDomain: 'dsh-workspaces.khimba.ai', zoneName: 'khimba.ai' };
   const workspaceDomain = { pattern: 'dsh-workspaces.khimba.ai', custom_domain: true };
   const wildcard = { pattern: '*.dsh-workspaces.khimba.ai/*', zone_name: 'khimba.ai' };
-  it('uses only the application hostname for shared workspace routing', () => {
-    expect(workerRoutes('agency.khimba.ai', { ...settings, setupOnly: false, workspaceRoutingEnabled: true, workspaceRouting: 'shared' }))
+  it('uses only the application hostname for new shared workspace installations', () => {
+    expect(workerRoutes('agency.khimba.ai', { ...settings, setupOnly: false, workspaceRoutingEnabled: false, workspaceRouting: 'shared' }))
       .toEqual([{ pattern: 'agency.khimba.ai', custom_domain: true }]);
+  });
+  it('can retain legacy workspace hosts as redirects after switching to shared routing', () => {
+    expect(workerRoutes('agency.khimba.ai', { ...settings, setupOnly: false, workspaceRoutingEnabled: true, workspaceRouting: 'shared' }))
+      .toEqual([{ pattern: 'agency.khimba.ai', custom_domain: true }, workspaceDomain, wildcard]);
   });
   it('keeps the setup-only default limited to the account domain', () => {
     expect(workerRoutes('dsh.khimba.ai', { ...settings, setupOnly: true, workspaceRoutingEnabled: false }))

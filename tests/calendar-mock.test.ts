@@ -83,6 +83,61 @@ describe('private mock calendar owner', () => {
     expect((await call(storage, `/events/${created.id}`)).status).toBe(404);
   });
 
+  it('stores all-day calendar dates at UTC midnight with an exclusive end', async () => {
+    const storage = memoryStorage();
+    const dublin = await call(storage, '/events', 'POST', {
+      calendarId: 'mock-google-primary', title: 'Dublin leave', allDay: true,
+      start: '2026-07-13T00:00:00+01:00', end: '2026-07-14T00:00:00+01:00',
+    });
+    expect(dublin.status).toBe(201);
+    expect((await dublin.json() as any).event).toMatchObject({
+      start: '2026-07-13T00:00:00.000Z', end: '2026-07-14T00:00:00.000Z', allDay: true,
+    });
+
+    const newYork = await call(storage, '/events', 'POST', {
+      calendarId: 'mock-google-primary', title: 'New York leave', allDay: true,
+      start: '2026-03-08T00:00:00-05:00', end: '2026-03-09T00:00:00-04:00',
+    });
+    expect(newYork.status).toBe(201);
+    expect((await newYork.json() as any).event).toMatchObject({
+      start: '2026-03-08T00:00:00.000Z', end: '2026-03-09T00:00:00.000Z', allDay: true,
+    });
+
+    const inclusiveEnd = await call(storage, '/events', 'POST', {
+      calendarId: 'mock-google-primary', title: 'Old end convention', allDay: true,
+      start: '2026-07-13T00:00:00Z', end: '2026-07-13T23:59:59Z',
+    });
+    expect(inclusiveEnd.status).toBe(400);
+    expect(await inclusiveEnd.json()).toMatchObject({ error: { code: 'invalid_all_day_boundary' } });
+  });
+
+  it('does not migrate or revise legacy all-day instants when reading or changing unrelated fields', async () => {
+    const storage = memoryStorage();
+    await call(storage, '/sources');
+    const legacyId = '123e4567-e89b-42d3-a456-426614174000';
+    const state = structuredClone(storage.values.get(MOCK_CALENDAR_STORAGE_KEY)) as any;
+    state.events.push({
+      id: legacyId, calendarId: 'mock-google-primary', title: 'Historical leave',
+      start: '2026-07-12T23:00:00.000Z', end: '2026-07-13T22:59:59.000Z', allDay: true,
+      revision: 4, createdAt: '2026-06-01T10:00:00.000Z', updatedAt: '2026-06-01T10:00:00.000Z', mock: true,
+    });
+    storage.values.set(MOCK_CALENDAR_STORAGE_KEY, state);
+
+    const read = await call(storage, `/events/${legacyId}`);
+    expect((await read.json() as any).event).toMatchObject({
+      start: '2026-07-12T23:00:00.000Z', end: '2026-07-13T22:59:59.000Z', revision: 4,
+    });
+    expect(storage.values.get(MOCK_CALENDAR_STORAGE_KEY)).toEqual(state);
+
+    const changed = await call(storage, `/events/${legacyId}`, 'PATCH', {
+      expectedRevision: 4, calendarId: 'mock-google-primary', title: 'Renamed leave', allDay: true,
+      start: '2026-07-12T23:00:00.000Z', end: '2026-07-13T22:59:59.000Z',
+    });
+    expect((await changed.json() as any).event).toMatchObject({
+      title: 'Renamed leave', start: '2026-07-12T23:00:00.000Z', end: '2026-07-13T22:59:59.000Z', revision: 5,
+    });
+  });
+
   it('serialises first use, isolates owners and bounds input and retained data', async () => {
     const primary = memoryStorage();
     const secondary = memoryStorage();

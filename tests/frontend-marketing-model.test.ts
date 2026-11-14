@@ -22,7 +22,10 @@ const campaign: EstateCampaign = {
 
 describe('frontend marketing model', () => {
   it('reads the property id only from a property-scoped route', () => {
-    expect(marketingPropertyId('#properties/agency-1/property%2Fone/marketing')).toBe('property/one');
+    expect(marketingPropertyId('#properties/agency-1/property%3Aone/marketing')).toBe('property:one');
+    expect(marketingPropertyId('#properties/agency-1/property%2Fone/marketing')).toBeUndefined();
+    expect(marketingPropertyId('#properties/agency%2F1/property-one/marketing')).toBeUndefined();
+    expect(marketingPropertyId('#properties/agency-1/property-one/instructions/instruction%2Fone/marketing')).toBeUndefined();
     expect(marketingPropertyId('#properties/agency-1/property-1')).toBe('property-1');
     expect(marketingPropertyId('#marketing/property-1')).toBeUndefined();
     expect(marketingPropertyId('#properties/agency-1/%E0%A4%A/marketing')).toBeUndefined();

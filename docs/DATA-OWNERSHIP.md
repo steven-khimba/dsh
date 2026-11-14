@@ -14,6 +14,18 @@ property ID and, when derived from facts, the source CRM revision. They are not
 editable property masters. An immutable brochure snapshot or historical output
 may contain the facts it was generated from.
 
+CRM brochure renders cross this boundary as retained delivery copies, not a
+second document master. DSH keeps the submitted source and generated output
+objects until CRM has committed its own document and brochure-artifact records,
+read back every stored object, and acknowledged the exact agency, job, brochure
+and artifact manifest through the private service binding. Only that idempotent
+acknowledgement permits DSH to reclaim those copies; an absent or mismatched
+acknowledgement fails closed. CRM's pending-delivery marker uses its existing
+agency metadata store and is coordination state only. Its append-only history
+receipt lets recovery reconstruct a lost pending marker without requeueing work
+that CRM already acknowledged. It neither changes the approved brochure nor
+blocks its review, history or approval lifecycle.
+
 The property working area is a view of these existing owners, not a persisted
 property master. CRM owns instructions, tasks, activity, operational records and
 shared CRM documents. An instruction is identified by its CRM ID and belongs to

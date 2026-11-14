@@ -12,7 +12,7 @@ const draft = (data: string, revision: string | null = null, writeId = crypto.ra
 
 describe('private draft revisions', () => {
   it('authorises property drafts through CRM and fails closed when the canonical property disappears', async () => {
-    const { env, db } = await environment();
+    const { env, db, stub } = await environment();
     const propertyId = '01944444-0040-7444-8444-004444444445';
     const timestamp = now();
     db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,1,?,?)')
@@ -51,6 +51,21 @@ describe('private draft revisions', () => {
     expect(await (await app.fetch(accountRequest('/api/drafts'), env)).json()).toEqual({ drafts: [] });
     state = 'unavailable';
     expect((await app.fetch(accountRequest(propertyPath), env)).status).toBe(503);
+    expect((await app.fetch(accountRequest(path, 'PUT', draft('Private chat')), env)).status).toBe(200);
+    const partial = await app.fetch(accountRequest('/api/drafts'), env);
+    expect(partial.status).toBe(200);
+    expect(await partial.json()).toMatchObject({ drafts: [{ id: 'chat:first' }], propertyDraftsUnavailable: true });
+    env.ESTATE_GUIDED_ORGANISATIONS = 'org-a';
+    Object.assign(stub, { todayWork: vi.fn(async () => [{ id: 'first', title: 'Chat', updatedAt: 1000, files: [] }]) });
+    const today = await app.fetch(accountRequest('/api/today?section=work'), env);
+    expect(today.status).toBe(200);
+    expect(await today.json()).toMatchObject({ items: [{ id: 'first' }], drafts: [{ id: 'chat:first' }], propertyDraftsUnavailable: true });
+    const insert = db.raw.prepare('INSERT INTO office_drafts(organisation_id,user_id,id,kind,resource_id,base_revision,revision,data_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?)');
+    for (let index = 0; index < 20; index += 1) insert.run('org-a', 'alice', `property-${index}`, 'property-details', `property-${index}`, 'null', crypto.randomUUID(), '{}', timestamp);
+    fetch.mockClear();
+    const duringOutage = await app.fetch(accountRequest('/api/drafts'), env);
+    expect(await duringOutage.json()).toMatchObject({ drafts: [{ id: 'chat:first' }], propertyDraftsUnavailable: true });
+    expect(fetch.mock.calls.length).toBeLessThanOrEqual(8);
     expect(fetch).toHaveBeenCalled();
   });
 
@@ -81,6 +96,18 @@ describe('private draft revisions', () => {
     const missing = await app.fetch(accountRequest(path), env);
     expect(missing.status).toBe(404);
     expect(missing.headers.get('x-office-organisation')).toBe('org-a');
+  });
+
+  it('rejects deeply nested JSON drafts without exhausting the validation stack', async () => {
+    const { env } = await environment();
+    const writeId = crypto.randomUUID();
+    const nested = `${'['.repeat(500)}0${']'.repeat(500)}`;
+    const body = `{"kind":"chat","resourceId":"first","baseRevision":null,"revision":null,"writeId":"${writeId}","data":{"nested":${nested}}}`;
+    const request = new Request(accountRequest(path, 'PUT', draft('placeholder')), { body });
+
+    const response = await app.fetch(request, env);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid request' });
   });
 
   it('keeps drafts private even from another administrator in the same organisation', async () => {

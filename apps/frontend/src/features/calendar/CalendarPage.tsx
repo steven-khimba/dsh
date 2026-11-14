@@ -3,6 +3,7 @@ import { createCalendarClient, type CalendarClient, type CalendarEvent, type Cal
 import type { OfficeClient } from '../../adapters/office-client.js';
 import type { FeatureProps } from '../../contracts/application.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
+import { localDateTimeInputIso, localDateTimeInputValue } from '../../shared/date-time.js';
 import { calendarRouteHash, parseCalendarRoute, type CalendarView } from './route.js';
 import './calendar.css';
 
@@ -26,14 +27,35 @@ const formText = (values: FormData, key: string) => {
   const value = values.get(key);
   return typeof value === 'string' ? value : '';
 };
+const DAY_MILLISECONDS = 24 * 60 * 60 * 1_000;
+const calendarDatePattern = /^(\d{4})-(\d{2})-(\d{2})$/u;
+const checkedCalendarDate = (value: string): string | undefined => {
+  const match = calendarDatePattern.exec(value);
+  if (!match) return undefined;
+  const instant = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return instant.toISOString().slice(0, 10) === value ? value : undefined;
+};
+const addCalendarDateDays = (value: string, amount: number): string => {
+  const checked = checkedCalendarDate(value);
+  if (!checked) throw new RangeError('Enter a valid start and end time.');
+  return new Date(Date.parse(`${checked}T00:00:00.000Z`) + amount * DAY_MILLISECONDS).toISOString().slice(0, 10);
+};
+const nearestUtcCalendarDate = (value: string): string | undefined => {
+  const authoredDate = /^(\d{4}-\d{2}-\d{2})T.*[+-]\d{2}:\d{2}$/u.exec(value)?.[1];
+  if (authoredDate && checkedCalendarDate(authoredDate)) return authoredDate;
+  const instant = Date.parse(value);
+  if (!Number.isFinite(instant)) return undefined;
+  return new Date(Math.round(instant / DAY_MILLISECONDS) * DAY_MILLISECONDS).toISOString().slice(0, 10);
+};
+const localCalendarDate = (value: string): Date => {
+  const match = calendarDatePattern.exec(value);
+  if (!match) return new Date(Number.NaN);
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+};
 const sameDay = (left: Date, right: Date) => dateKey(left) === dateKey(right);
 const monthTitle = (date: Date) => new Intl.DateTimeFormat('en-IE', { month: 'long', year: 'numeric' }).format(date);
 const dayTitle = (date: Date) => new Intl.DateTimeFormat('en-IE', { weekday: 'long', day: 'numeric', month: 'long' }).format(date);
 const eventTime = (event: CalendarEvent) => event.allDay ? 'All day' : new Intl.DateTimeFormat('en-IE', { hour: '2-digit', minute: '2-digit' }).format(new Date(event.start));
-const localValue = (iso: string) => {
-  const date = new Date(iso), offset = date.getTimezoneOffset() * 60_000;
-  return new Date(date.getTime() - offset).toISOString().slice(0, 16);
-};
 const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
 const addDays = (date: Date, amount: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + amount);
 const startOfWeek = (date: Date) => addDays(startOfDay(date), -((date.getDay() + 6) % 7));
@@ -49,10 +71,86 @@ export function monthDays(month: Date): readonly Date[] {
   return Array.from({ length: 42 }, (_, index) => addDays(start, index));
 }
 
+export function calendarEditorInstants(input: {
+  readonly start: string;
+  readonly end: string;
+  readonly allDay: boolean;
+  readonly original?: Pick<CalendarEvent, 'start' | 'end'>;
+}): { readonly start: string; readonly end: string } {
+  if (input.allDay && input.original
+    && input.start === calendarEditorStartValue({ allDay: true, start: input.original.start })
+    && input.end === calendarEditorEndValue({ allDay: true, end: input.original.end })) {
+    return input.original;
+  }
+  if (input.allDay) {
+    const startDate = checkedCalendarDate(input.start.slice(0, 10));
+    const inclusiveEndDate = checkedCalendarDate(input.end.slice(0, 10));
+    if (!startDate || !inclusiveEndDate) throw new RangeError('Enter a valid start and end time.');
+    const endDate = addCalendarDateDays(inclusiveEndDate, 1);
+    const start = `${startDate}T00:00:00.000Z`;
+    const end = `${endDate}T00:00:00.000Z`;
+    if (end <= start) throw new RangeError('The end time must be after the start time.');
+    return { start, end };
+  }
+  const start = localDateTimeInputIso(input.start, input.original?.start);
+  const end = localDateTimeInputIso(input.end, input.original?.end);
+  if (!start || !end) throw new RangeError('Enter a valid start and end time.');
+  if (Date.parse(end) <= Date.parse(start)) throw new RangeError('The end time must be after the start time.');
+  return { start, end };
+}
+
+export function calendarEditorStartValue(event: Pick<CalendarEvent, 'allDay' | 'start'>): string {
+  if (!event.allDay) return localDateTimeInputValue(event.start);
+  const startDate = nearestUtcCalendarDate(event.start);
+  return startDate ? `${startDate}T00:00` : '';
+}
+
+export function calendarEditorEndValue(event: Pick<CalendarEvent, 'allDay' | 'end'>): string {
+  if (!event.allDay) return localDateTimeInputValue(event.end);
+  const exclusiveEndDate = nearestUtcCalendarDate(event.end);
+  return exclusiveEndDate ? `${addCalendarDateDays(exclusiveEndDate, -1)}T00:00` : '';
+}
+
+export function calendarEventDayBounds(event: Pick<CalendarEvent, 'allDay' | 'start' | 'end'>): { readonly first: Date; readonly last: Date } {
+  if (event.allDay) {
+    const firstDate = calendarEditorStartValue(event).slice(0, 10);
+    const endDate = calendarEditorEndValue(event).slice(0, 10);
+    return {
+      first: localCalendarDate(firstDate),
+      last: localCalendarDate(endDate < firstDate ? firstDate : endDate),
+    };
+  }
+  return { first: startOfDay(new Date(event.start)), last: startOfDay(new Date(Date.parse(event.end) - 1)) };
+}
+
+export function calendarAllDayContinuation(event: Pick<CalendarEvent, 'allDay' | 'start' | 'end'>, day: Date) {
+  const bounds = calendarEventDayBounds(event), current = dateKey(day);
+  return { startsBefore: dateKey(bounds.first) < current, endsAfter: dateKey(bounds.last) > current };
+}
+
 function visibleRange(view: CalendarView, month: Date, selected: Date) {
   if (view === 'month') return calendarRange(month);
   const start = view === 'week' ? startOfWeek(selected) : startOfDay(selected);
   return { start: start.toISOString(), end: addDays(start, view === 'week' ? 7 : 1).toISOString() };
+}
+
+type CalendarRange = { readonly start: string; readonly end: string };
+
+export function calendarFetchRange(range: CalendarRange): CalendarRange {
+  return {
+    start: addDays(new Date(range.start), -1).toISOString(),
+    end: addDays(new Date(range.end), 1).toISOString(),
+  };
+}
+
+export function calendarEventsInRange(events: readonly CalendarEvent[], range: CalendarRange): readonly CalendarEvent[] {
+  const instantStart = Date.parse(range.start), instantEnd = Date.parse(range.end);
+  const firstDay = startOfDay(new Date(range.start)), exclusiveLastDay = startOfDay(new Date(range.end));
+  return events.filter(event => {
+    if (!event.allDay) return Date.parse(event.end) > instantStart && Date.parse(event.start) < instantEnd;
+    const bounds = calendarEventDayBounds(event);
+    return bounds.last >= firstDay && bounds.first < exclusiveLastDay;
+  });
 }
 
 function weekTitle(date: Date) {
@@ -116,8 +214,8 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
   const suggestedStart = !state.timeSelected && state.date.getHours() === 0 && state.date.getMinutes() === 0
     ? new Date(state.date.getFullYear(), state.date.getMonth(), state.date.getDate(), 9)
     : state.date;
-  const initialStart = event ? localValue(event.start) : localValue(suggestedStart.toISOString());
-  const initialEnd = event ? localValue(event.end) : localValue(new Date(suggestedStart.getTime() + 30 * 60_000).toISOString());
+  const initialStart = event ? calendarEditorStartValue(event) : localDateTimeInputValue(suggestedStart.toISOString());
+  const initialEnd = event ? calendarEditorEndValue(event) : localDateTimeInputValue(new Date(suggestedStart.getTime() + 30 * 60_000).toISOString());
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
   useEffect(() => { if (readOnly) dialogRef.current?.querySelector<HTMLButtonElement>('button')?.focus(); }, [readOnly]);
   useEffect(() => {
@@ -144,14 +242,13 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
     const allDay = values.get('allDay') === 'on';
     const startInput = formText(values, 'start');
     const endInput = formText(values, 'end');
-    const start = new Date(allDay ? `${startInput.slice(0, 10)}T00:00:00` : startInput);
-    const end = new Date(allDay ? `${endInput.slice(0, 10)}T23:59:59` : endInput);
-    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) { setValidation('Enter a valid start and end time.'); return; }
-    if (end <= start) { setValidation('The end time must be after the start time.'); return; }
+    let instants: { readonly start: string; readonly end: string };
+    try { instants = calendarEditorInstants({ start: startInput, end: endInput, allDay, ...(event ? { original: event } : {}) }); }
+    catch (error) { setValidation(error instanceof Error ? error.message : 'Enter a valid start and end time.'); return; }
     setValidation('');
     const fields: CalendarEventFields = {
       calendarId: formText(values, 'calendarId'), title: formText(values, 'title').trim(), allDay,
-      start: start.toISOString(), end: end.toISOString(),
+      ...instants,
       location: formText(values, 'location').trim(), notes: formText(values, 'notes').trim(),
     };
     onSave(fields).catch(() => undefined);
@@ -163,8 +260,15 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
         <label>Title<input name="title" required autoFocus={!readOnly} disabled={readOnly} defaultValue={event?.title ?? ''} /></label>
         <label>Calendar<select name="calendarId" required disabled={readOnly} defaultValue={event?.calendarId ?? sources[0]?.id}>{sources.map(source => <option key={source.id} value={source.id}>{source.name} · {source.account}</option>)}</select></label>
         <div className="calendar-dialog__dates"><label>Starts<input name="start" type="datetime-local" required disabled={readOnly} defaultValue={initialStart} /></label><label>Ends<input name="end" type="datetime-local" required disabled={readOnly} defaultValue={initialEnd} /></label></div>
-        <label className="calendar-check"><input name="allDay" type="checkbox" disabled={readOnly} defaultChecked={event?.allDay} /><span>All-day event</span></label>
-        <p className="calendar-time-zone">Times use {timeZone}.{readOnly ? ' This calendar can be viewed but not changed.' : ''}</p>
+        <label className="calendar-check"><input name="allDay" type="checkbox" disabled={readOnly} defaultChecked={event?.allDay} onChange={change => {
+          if (change.currentTarget.checked) return;
+          const form = change.currentTarget.form;
+          const start = form?.elements.namedItem('start'), end = form?.elements.namedItem('end');
+          if (!(start instanceof HTMLInputElement) || !(end instanceof HTMLInputElement) || !start.value || start.value !== end.value) return;
+          const instant = new Date(start.value);
+          if (Number.isFinite(instant.getTime())) end.value = localDateTimeInputValue(new Date(instant.getTime() + 30 * 60_000).toISOString());
+        }} /><span>All-day event</span></label>
+        <p className="calendar-time-zone">Timed events use {timeZone}. All-day dates stay fixed across time zones.{readOnly ? ' This calendar can be viewed but not changed.' : ''}</p>
         <label>Location<input name="location" disabled={readOnly} defaultValue={event?.location ?? ''} /></label>
         <label>Notes<textarea name="notes" rows={3} disabled={readOnly} defaultValue={event?.notes ?? ''} /></label>
         {validation || requestError ? <p id="calendar-editor-error" className="calendar-dialog__error" role="alert">{validation || requestError}</p> : null}
@@ -197,8 +301,8 @@ function TimelineView({ view, selected, eventsByDay, sourceById, canWrite, onSel
       {days.map(day => <button type="button" key={dateKey(day)} className={sameDay(day, selected) ? 'selected' : ''} aria-label={`Select ${dayTitle(day)}`} onClick={() => { onSelect(day); }} onDoubleClick={mouseEvent => { if (canWrite) onOpen({ date: day }, mouseEvent.currentTarget); }}><span>{new Intl.DateTimeFormat('en-IE', { weekday: 'short' }).format(day)}</span><strong className={sameDay(day, new Date()) ? 'today' : ''}>{day.getDate()}</strong></button>)}
       <span className="calendar-all-day-label">All day</span>
       {days.map(day => <div className="calendar-all-day" key={`all-${dateKey(day)}`}>{(eventsByDay.get(dateKey(day)) ?? []).filter(event => event.allDay).map(event => {
-        const source = sourceById.get(event.calendarId), dayStart = startOfDay(day), dayEnd = addDays(dayStart, 1);
-        return <button type="button" key={event.id} className={[new Date(event.start) < dayStart && 'starts-before', new Date(event.end) > dayEnd && 'ends-after'].filter(Boolean).join(' ')} style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties} onClick={clickEvent => { onOpen({ event, date: new Date(event.start) }, clickEvent.currentTarget); }} title={`${event.title} · ${source?.name ?? 'Calendar'}`}>{event.title}</button>;
+        const source = sourceById.get(event.calendarId), continuation = calendarAllDayContinuation(event, day);
+        return <button type="button" key={event.id} className={[continuation.startsBefore && 'starts-before', continuation.endsAfter && 'ends-after'].filter(Boolean).join(' ')} style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties} onClick={clickEvent => { onOpen({ event, date: new Date(event.start) }, clickEvent.currentTarget); }} title={`${event.title} · ${source?.name ?? 'Calendar'}`}>{event.title}</button>;
       })}</div>)}
     </div>
     <div ref={scrollRef} className="calendar-timeline__scroll">
@@ -275,7 +379,10 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
     const abort = new AbortController();
     eventsAbort.current = abort;
     setLoading(true); setError('');
-    try { const nextEvents = await client.events({ ...range, calendars: [...visible] }, abort.signal); if (!abort.signal.aborted) setEvents(nextEvents); }
+    try {
+      const nextEvents = await client.events({ ...calendarFetchRange(range), calendars: [...visible] }, abort.signal);
+      if (!abort.signal.aborted) setEvents(calendarEventsInRange(nextEvents, range));
+    }
     catch (reason) { if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : 'Events could not load.'); }
     finally { if (!abort.signal.aborted) setLoading(false); }
   }, [client, range, visible]);
@@ -294,8 +401,7 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   const eventsByDay = useMemo(() => {
     const map = new Map<string, CalendarEvent[]>();
     for (const item of events) {
-      const cursor = startOfDay(new Date(item.start));
-      const last = startOfDay(new Date(new Date(item.end).getTime() - 1));
+      const { first: cursor, last } = calendarEventDayBounds(item);
       for (let offset = 0; offset < 43; offset += 1) {
         if (cursor > last) break;
         const key = dateKey(cursor);

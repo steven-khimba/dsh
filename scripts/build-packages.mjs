@@ -2,8 +2,9 @@ import { spawnSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
+import { build, transform } from 'esbuild';
 import { patchClientLayout } from '../runtime/patch-client-layout.mjs';
+import { patchPanelPrefetch } from '../runtime/patch-panel-prefetch.mjs';
 import { patchPresentedResults } from '../runtime/patch-presented-results.mjs';
 import { transformScheduleViewClient } from '../runtime/patch-schedule-view.mjs';
 import { buildFrontend } from './build-frontend.mjs';
@@ -23,6 +24,7 @@ export function assertSuccessfulCompile(result, target) {
  */
 export async function buildPackages() {
   await patchClientLayout();
+  await patchPanelPrefetch();
   await patchPresentedResults();
   await buildFrontend();
   const node = resolve('node_modules/node/bin/node');
@@ -47,7 +49,11 @@ export async function buildPackages() {
   const nativeDeliverables = await readFile('node_modules/@deepseek-ai/dsh-client-ui-deliverables/lib/client.js', 'utf8');
   const frontend = await readFile('dist/frontend-build/workspace.js', 'utf8');
   const officeClient = await readFile(clientEntry, 'utf8');
-  await writeFile(clientEntry, `/*! @deepseek-ai/dsh-client-ui-schedule — MIT licensed native client factory */\n${nativeSchedule}\n/*! @deepseek-ai/dsh-client-ui-deliverables — MIT licensed native client factory */\n${nativeDeliverables}\n/*! DSH Office owned workspace views */\n${frontend}\n${officeClient}`);
+  const assembled = `/*! @deepseek-ai/dsh-client-ui-schedule — MIT licensed native client factory */\n${nativeSchedule}\n/*! @deepseek-ai/dsh-client-ui-deliverables — MIT licensed native client factory */\n${nativeDeliverables}\n/*! DSH Office owned workspace views */\n${frontend}\n${officeClient}`;
+  // Minify after assembling every factory so the native clients benefit too.
+  // Keep their licence notices and the build audit's workspace banner inline.
+  const client = await transform(assembled, { minify: true, platform: 'browser', target: 'es2023', legalComments: 'inline' });
+  await writeFile(clientEntry, client.code);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await buildPackages();

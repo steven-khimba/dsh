@@ -7,6 +7,16 @@ describe('Today private draft destinations', () => {
     expect(attentionDestination('agency-1', 'property-1', 'details')).toBe('#properties/agency-1/property-1/overview');
     expect(attentionDestination('agency-1', 'property-1', 'assets')).toBe('#properties/agency-1/property-1/documents');
     expect(attentionDestination('agency-1', 'property-1', 'campaign')).toBe('#properties/agency-1/property-1/marketing');
+    expect(attentionDestination('agency:1', 'property:1', 'details')).toBe('#properties/agency%3A1/property%3A1/overview');
+  });
+
+  it('encodes CRM identifiers when resuming private instruction work', () => {
+    const drafts = [{
+      id: propertyDetailsDraftId('property:1', 'instruction:1'),
+      kind: 'property-details', resourceId: 'property:1', updatedAt: 123,
+    }];
+    const work = continuedWork({ section: 'work', items: [], updatedAt: '2026-11-12T00:00:00Z', drafts }, 'agency:1');
+    expect(work[0]?.href).toBe('#properties/agency%3A1/property%3A1/instructions/instruction%3A1/overview');
   });
 
   it('resumes each instruction draft in its own editor while retaining property-wide recovery', () => {

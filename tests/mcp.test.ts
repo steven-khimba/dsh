@@ -67,6 +67,14 @@ describe('curated read-only office tools', () => {
     const response=await handleMcp(call('tools/call',{name:'read_mail',arguments:{id:'message'}}),env,workspace,'google','current',async()=>authorised);
     const body=await response.text(); expect(body).toContain('Workspace access was revoked'); expect(body).not.toContain('secret');
   });
+  it('does not exercise a provider grant after its runtime epoch is already revoked', async () => {
+    const {env,grants}=await fixture();
+    const fetch=vi.fn();vi.stubGlobal('fetch',fetch);
+    const response=await handleMcp(call('tools/call',{name:'read_mail',arguments:{id:'message'}}),env,workspace,'google','stale',async()=>false);
+    expect(await response.text()).toContain('Workspace access was revoked');
+    expect(grants.access).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it('binds pagination to the connection, tool and fixed provider origin', async () => {
     const {env}=await fixture(); const cursor=await seal({tool:'search_mail',url:'https://evil.test/gmail/v1/users/me/messages'},'cursor:connection-a:1',env.TOKEN_ENCRYPTION_KEYS);
     const fetch=vi.fn();vi.stubGlobal('fetch',fetch); const response=await handleMcp(call('tools/call',{name:'search_mail',arguments:{query:'x',cursor}}),env,workspace,'google',undefined,authorised);expect((await response.json() as any).result.isError).toBe(true);expect(fetch).not.toHaveBeenCalled();
@@ -74,6 +82,14 @@ describe('curated read-only office tools', () => {
   it('drops the Graph bearer on permitted download redirects', async () => {
     const {env}=await fixture('microsoft',['Files.Read']);const fetch=vi.fn().mockResolvedValueOnce(new Response(null,{status:302,headers:{location:'https://tenant.sharepoint.com/download?test=1'}})).mockResolvedValueOnce(new Response('file'));vi.stubGlobal('fetch',fetch);
     const response=await handleMcp(call('tools/call',{name:'download_file',arguments:{id:'abc',filename:'report.docx'}}),env,workspace,'microsoft',undefined,authorised);expect((await response.json() as any).result.isError).not.toBe(true);expect(fetch.mock.calls[1]?.[1]).not.toHaveProperty('headers');
+  });
+  it('does not follow a preauthenticated download redirect after runtime authority is revoked', async () => {
+    const {env}=await fixture('microsoft',['Files.Read']);let authorised=true;
+    const fetch=vi.fn(async()=>{authorised=false;return new Response(null,{status:302,headers:{location:'https://tenant.sharepoint.com/download?test=1'}});});
+    vi.stubGlobal('fetch',fetch);
+    const response=await handleMcp(call('tools/call',{name:'download_file',arguments:{id:'abc',filename:'report.docx'}}),env,workspace,'microsoft','current',async()=>authorised);
+    expect(await response.text()).toContain('Workspace access was revoked during this download');
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
   it('rejects a download redirect to a foreign host', async () => {
     const {env}=await fixture('microsoft',['Files.Read']);const fetch=vi.fn(async()=>new Response(null,{status:302,headers:{location:'https://evil.test/file'}}));vi.stubGlobal('fetch',fetch);

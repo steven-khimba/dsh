@@ -1178,6 +1178,20 @@ describe('estate agency workspace',()=>{
     const snapshot=JSON.parse((db.raw.prepare("SELECT snapshot_json FROM estate_jobs WHERE type='property_assistant'").get() as any).snapshot_json);expect(snapshot.assetIds).toEqual(['newest','oldest']);expect(snapshot.sourceSelection).toEqual(body.sourceSelection);expect(enqueue).toHaveBeenCalledOnce();
   });
 
+  it('replays an identical assistant request but rejects changes under the same key',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
+    seedProperty(env,{id:'p1',address:'Assistant replay',created_at:ts,updated_at:ts});
+    const path='/api/estate-agents/properties/p1/assistant',input={message:'First question',idempotencyKey:'assistant-replay-key'};
+    const first=await app.fetch(accountRequest(path,'POST',input),env), firstBody=await first.json() as any;
+    const replay=await app.fetch(accountRequest(path,'POST',input),env), replayBody=await replay.json() as any;
+    expect(first.status).toBe(202);expect(replay.status).toBe(202);expect(replayBody.job.id).toBe(firstBody.job.id);
+    for(const changed of [{message:'Second question'},{threadId:'another-thread'},{assetIds:[crypto.randomUUID()]}]){
+      expect((await app.fetch(accountRequest(path,'POST',{...input,...changed}),env)).status).toBe(409);
+    }
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(db.raw.prepare("SELECT COUNT(*) AS count FROM estate_property_messages WHERE role='user'").get()).toEqual({count:1});
+  });
+
   it('rejects an explicitly oversized assistant selection before persisting the question',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),mib=1024*1024,a=crypto.randomUUID(),b=crypto.randomUUID();
     seedProperty(env,{id:'p1',address:'Assistant budget',created_at:ts,updated_at:ts});
@@ -1196,6 +1210,22 @@ describe('estate agency workspace',()=>{
     db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','sources','logo','logo.png','image/png','logo-key',3,'digest','alice',?)").run(source,ts);
     const brands=await Promise.all(['brand-version-a','brand-version-b'].map(idempotencyKey=>Promise.resolve(app.fetch(accountRequest('/api/estate-agents/brand/analyse','POST',{assetIds:[source],idempotencyKey}),env))));
     expect(brands.map(response=>response.status)).toEqual([202,202]);expect(db.raw.prepare("SELECT version FROM estate_brand_versions WHERE id NOT IN ('active','sources') ORDER BY version").all()).toEqual([{version:3},{version:4}]);expect(enqueue).toHaveBeenCalledTimes(4);
+  });
+
+  it('allocates campaign versions within an agency when CRM property ids overlap',async()=>{
+    const {env,db}=await environment();await enableDirect(db);await enableDirect(db,'org-b','bob');const ts=now(),enqueue=vi.fn();(env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};
+    seedProperty(env,{id:'shared-property',organisation_id:'org-b',address:'Agency B property',facts_status:'confirmed',created_at:ts,updated_at:ts});
+    db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('brand-a','org-a',1,'active','alice',?)").run(ts);
+    db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('brand-b','org-b',1,'active','bob',?)").run(ts);
+    db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('campaign-a','org-a','shared-property','brand-a',1,1,'ready','alice',?,'alice',?)").run(ts,ts);
+    const created=await app.fetch(accountRequest('/api/estate-agents/properties/shared-property/campaigns','POST',{revision:1,idempotencyKey:'agency-b-campaign'},'bob'),env),createdBody=await created.json() as any;
+    expect(created.status).toBe(202);expect(createdBody.campaign.version).toBe(1);
+    const revised=await app.fetch(accountRequest(`/api/estate-agents/campaigns/${createdBody.campaign.id}`,'PATCH',{revision:1,idempotencyKey:'agency-b-revision'},'bob'),env);
+    expect(revised.status).toBe(202);expect((await revised.json() as any).campaign.version).toBe(2);
+    expect(db.raw.prepare("SELECT organisation_id,version FROM estate_campaigns WHERE property_id='shared-property' ORDER BY organisation_id,version").all()).toEqual([
+      {organisation_id:'org-a',version:1},{organisation_id:'org-b',version:1},{organisation_id:'org-b',version:2},
+    ]);
+    expect(enqueue).toHaveBeenCalledTimes(2);
   });
 
   it('rejects invalid campaign photograph layout before queuing a render',async()=>{

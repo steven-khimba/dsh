@@ -11,6 +11,15 @@ export function localDateTimeInputValue(
   return local.toISOString().slice(0, 16);
 }
 
+/** Format a calendar date in this browser's timezone. */
+export function localDateInputValue(value: Date = new Date()): string {
+  if (!Number.isFinite(value.getTime())) return "";
+  const year = String(value.getFullYear()).padStart(4, "0");
+  const month = String(value.getMonth() + 1).padStart(2, "0");
+  const day = String(value.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 /**
  * Convert a datetime-local value back to an instant. An unchanged display
  * keeps its exact original instant, including seconds and either side of a DST

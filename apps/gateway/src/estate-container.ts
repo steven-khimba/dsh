@@ -6,11 +6,38 @@ import { consumeModelRequest } from './db.js';
 import { modelConnection } from './model.js';
 import { estateVoiceBroker } from './estate-voice.js';
 
+// Durable Object alarms stop after 15 minutes. CRM brochure alarms retain a
+// three-minute margin for source verification, container startup, output
+// validation, R2 persistence and the final database commit.
+export const crmBrochureContainerTimeoutSeconds = 12 * 60;
+
+async function beforeDeadline<T>(operation: Promise<T>, deadlineAt: number): Promise<T> {
+  const remaining = deadlineAt - Date.now();
+  if (remaining <= 0) throw new Error('CRM property rendering exceeded its durable alarm budget');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('CRM property rendering exceeded its durable alarm budget')), remaining);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 const modelInput = z.object({
   kind: z.enum(['vision', 'copy']), system: z.string().max(32000), prompt: z.string().max(300000),
   images: z.array(z.object({ data: z.string().max(12 * 1024 * 1024).regex(/^[A-Za-z0-9+/]*={0,2}$/), mimeType: z.enum(['image/png', 'image/jpeg']) }).strict()).max(24).optional(),
   maxTokens: z.number().int().min(1024).max(32768).optional(),
 }).strict();
+const maximumProviderResponseBytes = 4 * 1024 * 1024;
+
+async function boundedProviderJson(response: Response): Promise<unknown> {
+  const bytes = await boundedBody(response, maximumProviderResponseBytes);
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes));
+}
 
 /** Dedicated job container: no private workspace, browser route or provider secrets. */
 export class EstateContainer extends Container<Env> {
@@ -23,10 +50,15 @@ export class EstateContainer extends Container<Env> {
   async run(jobId: string, input: unknown): Promise<unknown> {
     return this.runJob(jobId, input, 'estate_runtime_status', 'Property analysis or rendering failed');
   }
-  async runCrm(jobId: string, input: unknown): Promise<unknown> {
-    return this.runJob(jobId, input, 'crm_estate_runtime_status', 'CRM property rendering failed');
+  async runCrm(jobId: string, input: unknown, deadlineAt?: number): Promise<unknown> {
+    return this.runJob(jobId, input, 'crm_estate_runtime_status', 'CRM property rendering failed',
+      crmBrochureContainerTimeoutSeconds, deadlineAt);
   }
-  private async runJob(jobId: string, input: unknown, event: string, fallbackError: string): Promise<unknown> {
+  private async runJob(jobId: string, input: unknown, event: string, fallbackError: string,
+    timeoutCapSeconds?: number, absoluteDeadlineAt?: number): Promise<unknown> {
+    const configuredDeadline = Date.now()
+      + Math.min(integerLimit(this.env.MAX_RUN_SECONDS, 900, 86400), timeoutCapSeconds ?? 86400) * 1000;
+    const deadlineAt = Math.min(configuredDeadline, absoluteDeadlineAt ?? Number.MAX_SAFE_INTEGER);
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(jobId)) throw new Error('Invalid job identity');
     const previous = await this.ctx.storage.get<string>('jobId');
     if (previous && previous !== jobId) throw new Error('Job identity mismatch');
@@ -34,8 +66,10 @@ export class EstateContainer extends Container<Env> {
     await this.activeJob(jobId);
     const epoch = randomToken(); await this.ctx.storage.put('epoch', epoch);
     await this.setOutboundByHost('office.internal', 'estate', { jobId, epoch });
-    await this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: { OFFICE_RUNTIME_MODE: 'estate', OFFICE_GATEWAY: 'http://office.internal' } } });
-    const response = await this.containerFetch('http://container/job', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(input as object), jobId }), signal: AbortSignal.timeout(integerLimit(this.env.MAX_RUN_SECONDS, 900, 86400) * 1000) }, 8080);
+    await beforeDeadline(this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: { OFFICE_RUNTIME_MODE: 'estate', OFFICE_GATEWAY: 'http://office.internal' } } }), deadlineAt);
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) throw new Error('CRM property rendering exceeded its durable alarm budget');
+    const response = await this.containerFetch('http://container/job', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(input as object), jobId }), signal: AbortSignal.timeout(remaining) }, 8080);
     console.log(JSON.stringify({ event, jobId, status: response.status }));
     if (!response.ok) {
       const detail = await response.json().catch(() => ({})) as { error?: string; retryable?: boolean };
@@ -111,7 +145,7 @@ export class EstateContainer extends Container<Env> {
         const error = response.status === 402 ? 'The model provider account needs credit before this job can continue' : [401, 403].includes(response.status) ? 'The model provider rejected the configured credentials' : permanent ? 'The model provider rejected the configured model or request' : response.status === 429 ? 'The model provider rate limit was reached; retry later' : 'The model provider could not complete this job';
         return Response.json({ error }, { status: permanent ? 422 : response.status === 429 ? 429 : 502 });
       }
-      const result = await response.json() as { choices?: { finish_reason?: string; message?: { content?: string } }[]; content?: { type: string; text?: string }[]; stop_reason?: string; usage?: Record<string, unknown> };
+      const result = await boundedProviderJson(response) as { choices?: { finish_reason?: string; message?: { content?: string } }[]; content?: { type: string; text?: string }[]; stop_reason?: string; usage?: Record<string, unknown> };
       const usage = Object.fromEntries(Object.entries(result.usage ?? {}).filter(([key, value]) => ['input_tokens','output_tokens','prompt_tokens','completion_tokens','total_tokens'].includes(key) && typeof value === 'number' && Number.isFinite(value)));
       console.log(JSON.stringify({ event: 'estate_model_usage', jobId, kind: input.kind, budget: maxTokens, usage }));
       if (result.stop_reason === 'max_tokens' || result.choices?.[0]?.finish_reason === 'length') return Response.json({ error: 'Model output exceeded its budget; reduce the input or increase the configured budget' }, { status: 422 });

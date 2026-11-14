@@ -1,3 +1,9 @@
+import {
+  decodeEntityRouteSegment,
+  encodeEntityRouteSegment,
+  isEntityIdentifier,
+} from './route-segment.js';
+
 export interface AccountNavigationTarget {
   panel: 'dsh-email.workbench' | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings' | 'office-agency-brand' | 'schedules' | 'office-calendar';
   section: 'email' | 'today' | 'properties' | 'people' | 'settings' | 'agency-brand' | 'scheduled' | 'calendar';
@@ -11,6 +17,7 @@ export interface AccountNavigationAccess {
   today?: boolean;
   work?: boolean;
   agencyBrand?: boolean;
+  organisationId?: string;
 }
 
 /** Hidden redirects keep old saved panel selections from opening a blank panel. */
@@ -31,15 +38,9 @@ const PANELS = {
   settings: 'office-settings',
 } as const;
 
-const identifier = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
-const entityPattern = new RegExp(`^${identifier}$`, 'u');
-const propertyDestination = new RegExp(
-  `^#properties/${identifier}/${identifier}(?:/(?:overview|work|documents|marketing|activity)|/instructions/${identifier}(?:/(?:overview|work|documents|marketing|activity))?)?$`,
-  'u',
-);
-const peopleDestination = new RegExp(`^#people/${identifier}/${identifier}$`, 'u');
 const calendarDestination = /^#calendar(?:\/(?:month|week|day)\/(\d{4}-\d{2}-\d{2}))?$/u;
 const propertyAliases: Readonly<Record<string, string>> = { details: 'overview', assets: 'documents', campaign: 'marketing', history: 'activity' };
+const propertySections = new Set(['overview', 'work', 'documents', 'marketing', 'activity']);
 
 function validCalendarDestination(destination: string): boolean {
   const match = calendarDestination.exec(destination);
@@ -52,10 +53,35 @@ function validCalendarDestination(destination: string): boolean {
 
 function canonicalPropertyDestination(destination: string): string | undefined {
   const candidate = destination.replace(/^#(?:catalogue|legacy-properties)(?=\/|$)/u, '#properties');
-  const tail = candidate.split('/').at(-1);
-  const alias = tail ? propertyAliases[tail] : undefined;
-  const canonical = alias ? candidate.replace(/[^/]+$/u, alias) : candidate;
-  return canonical === '#properties' || canonical === '#properties/new' || propertyDestination.test(canonical) ? canonical : undefined;
+  if (candidate === '#properties' || candidate === '#properties/new') return candidate;
+  const parts = candidate.slice(1).split('/');
+  if (parts[0] !== 'properties') return undefined;
+  const organisationId = decodeEntityRouteSegment(parts[1] ?? '');
+  const propertyId = decodeEntityRouteSegment(parts[2] ?? '');
+  if (!organisationId || !propertyId) return undefined;
+  const root = `#properties/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(propertyId)}`;
+  if (parts.length === 3) return root;
+  if (parts.length === 4) {
+    const section = propertyAliases[parts[3] ?? ''] ?? parts[3];
+    return section && propertySections.has(section) ? `${root}/${section}` : undefined;
+  }
+  if (parts.length !== 5 && parts.length !== 6 || parts[3] !== 'instructions') return undefined;
+  const instructionId = decodeEntityRouteSegment(parts[4] ?? '');
+  if (!instructionId) return undefined;
+  const instruction = `${root}/instructions/${encodeEntityRouteSegment(instructionId)}`;
+  if (parts.length === 5) return instruction;
+  const section = propertyAliases[parts[5] ?? ''] ?? parts[5];
+  return section && propertySections.has(section) ? `${instruction}/${section}` : undefined;
+}
+
+function canonicalPeopleDestination(destination: string): string | undefined {
+  const parts = destination.slice(1).split('/');
+  if (parts.length !== 3 || parts[0] !== 'people') return undefined;
+  const organisationId = decodeEntityRouteSegment(parts[1] ?? '');
+  const recordId = decodeEntityRouteSegment(parts[2] ?? '');
+  return organisationId && recordId
+    ? `#people/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(recordId)}`
+    : undefined;
 }
 
 export interface PropertyBridgeRequest {
@@ -68,8 +94,8 @@ export interface PropertyBridgeRequest {
 export function parsePropertyBridgeRequest(value: unknown, consumedRequestIds: readonly string[]): PropertyBridgeRequest | null {
   if (!value || typeof value !== 'object' || Object.hasOwn(value, 'sessionId')) return null;
   const candidate = value as { propertyId?: unknown; instructionId?: unknown; requestId?: unknown };
-  if (typeof candidate.propertyId !== 'string' || !entityPattern.test(candidate.propertyId)
-    || candidate.instructionId !== undefined && (typeof candidate.instructionId !== 'string' || !entityPattern.test(candidate.instructionId))
+  if (typeof candidate.propertyId !== 'string' || !isEntityIdentifier(candidate.propertyId)
+    || candidate.instructionId !== undefined && (typeof candidate.instructionId !== 'string' || !isEntityIdentifier(candidate.instructionId))
     || typeof candidate.requestId !== 'string'
     || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(candidate.requestId)
     || consumedRequestIds.includes(candidate.requestId)) return null;
@@ -82,13 +108,13 @@ export function parsePropertyBridgeRequest(value: unknown, consumedRequestIds: r
 
 /** Canonical account destination for the native property companion. */
 export function propertyAccountDestination(organisationId: string, propertyId: string, instructionId?: string): string {
-  if (!entityPattern.test(organisationId) || !entityPattern.test(propertyId)
-    || instructionId !== undefined && !entityPattern.test(instructionId)) {
+  if (!isEntityIdentifier(organisationId) || !isEntityIdentifier(propertyId)
+    || instructionId !== undefined && !isEntityIdentifier(instructionId)) {
     throw new Error('Invalid property account destination.');
   }
-  const root = `#properties/${encodeURIComponent(organisationId)}/${encodeURIComponent(propertyId)}`;
+  const root = `#properties/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(propertyId)}`;
   return instructionId
-    ? `${root}/instructions/${encodeURIComponent(instructionId)}/overview`
+    ? `${root}/instructions/${encodeEntityRouteSegment(instructionId)}/overview`
     : `${root}/overview`;
 }
 
@@ -131,13 +157,52 @@ export function resolveAccountNavigation(
         : `#${canonicalSection}`;
   if (canonicalSection === 'properties' && typeof destination === 'string') {
     canonicalDestination = canonicalPropertyDestination(destination) ?? '#properties';
-  } else if (canonicalSection === 'people' && typeof destination === 'string'
-    && (destination === '#people' || peopleDestination.test(destination))) {
-    canonicalDestination = destination;
+  } else if (canonicalSection === 'people' && typeof destination === 'string') {
+    canonicalDestination = destination === '#people'
+      ? destination
+      : canonicalPeopleDestination(destination) ?? '#people';
   } else if (canonicalSection === 'calendar' && typeof destination === 'string'
     && validCalendarDestination(destination)) {
     canonicalDestination = destination;
   }
 
   return { panel: PANELS[canonicalSection], section: canonicalSection, destination: canonicalDestination };
+}
+
+function canonicalCompatibilityDestination(requested: unknown, destination: string): string | undefined {
+  if (requested === 'properties' || requested === 'catalogue' || requested === 'legacy-properties') {
+    return canonicalPropertyDestination(destination);
+  }
+  if (requested === 'people') {
+    return destination === '#people' ? destination : canonicalPeopleDestination(destination);
+  }
+  if (requested === 'calendar') return validCalendarDestination(destination) ? destination : undefined;
+  const legacy: Readonly<Record<string, string>> = {
+    chats: '#today', connections: '#settings', files: '#work/files',
+  };
+  return typeof requested === 'string' && destination === `#${requested}` ? legacy[requested] : undefined;
+}
+
+/**
+ * Resolve a persisted or external destination without silently degrading an
+ * invalid deep link to its section root. Recognised compatibility links are
+ * canonicalised, and entity links are fenced to the active organisation.
+ */
+export function resolveExactAccountNavigation(
+  requested: unknown,
+  destination: unknown,
+  access: AccountNavigationAccess,
+): AccountNavigationTarget | null {
+  if (typeof destination !== 'string') return null;
+  const target = resolveAccountNavigation(requested, destination, access);
+  if (!target) return null;
+  if (target.destination !== destination
+    && canonicalCompatibilityDestination(requested, destination) !== target.destination) return null;
+  const destinationParts = target.destination.split('/');
+  const organisationId = (target.section === 'properties' || target.section === 'people')
+    && destinationParts.length >= 3
+    ? decodeEntityRouteSegment(destinationParts[1] ?? '')
+    : undefined;
+  if (organisationId !== undefined && organisationId !== access.organisationId) return null;
+  return target;
 }

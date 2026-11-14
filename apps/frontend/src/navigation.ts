@@ -1,24 +1,51 @@
 import { isCalendarRoute } from './features/calendar/route.js';
+import { decodeEntityRouteSegment, encodeEntityRouteSegment } from './contracts/entity-route.js';
 
 export type AccountSection = 'today' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar';
 export interface AccountLocation { readonly section: AccountSection; readonly hash: string; readonly redirected: boolean }
 export interface AccountAccess { readonly agencyExperience: boolean; readonly peopleEnabled: boolean; readonly crmScope?: 'full' | 'catalogue_demo' | null; readonly estateEnabled?: boolean }
 
-const property = /^#properties(?:\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}(?:(?:\/(?:overview|work|documents|marketing|activity))|(?:\/instructions\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}(?:\/(?:overview|work|documents|marketing|activity))?))?)?$/u;
-const person = /^#people\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
 const propertyAliases: Readonly<Record<string, string>> = { details: 'overview', assets: 'documents', campaign: 'marketing', history: 'activity' };
+const propertySections = new Set(['overview', 'work', 'documents', 'marketing', 'activity']);
 
 function canonicalPropertyHash(hash: string): string | undefined {
   const candidate = hash.replace(/^#(?:catalogue|legacy-properties)(?=\/|$)/u, '#properties');
-  const tail = candidate.split('/').at(-1);
-  const alias = tail ? propertyAliases[tail] : undefined;
-  const canonical = alias ? candidate.replace(/[^/]+$/u, alias) : candidate;
-  return canonical === '#properties' || canonical === '#properties/new' || property.test(canonical) ? canonical : undefined;
+  if (candidate === '#properties' || candidate === '#properties/new') return candidate;
+  const parts = candidate.slice(1).split('/');
+  if (parts[0] !== 'properties') return undefined;
+  const organisationId = parts[1] ? decodeEntityRouteSegment(parts[1]) : undefined;
+  const propertyId = parts[2] ? decodeEntityRouteSegment(parts[2]) : undefined;
+  if (!organisationId || !propertyId) return undefined;
+  const root = `#properties/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(propertyId)}`;
+  if (parts.length === 3) return root;
+  if (parts.length === 4) {
+    const section = propertyAliases[parts[3] ?? ''] ?? parts[3];
+    return section && propertySections.has(section) ? `${root}/${section}` : undefined;
+  }
+  if (parts.length !== 5 && parts.length !== 6 || parts[3] !== 'instructions') return undefined;
+  const instructionId = parts[4] ? decodeEntityRouteSegment(parts[4]) : undefined;
+  if (!instructionId) return undefined;
+  const instruction = `${root}/instructions/${encodeEntityRouteSegment(instructionId)}`;
+  if (parts.length === 5) return instruction;
+  const section = propertyAliases[parts[5] ?? ''] ?? parts[5];
+  return section && propertySections.has(section) ? `${instruction}/${section}` : undefined;
+}
+
+function canonicalPeopleHash(hash: string): string | undefined {
+  const parts = hash.slice(1).split('/');
+  if (parts.length !== 3 || parts[0] !== 'people') return undefined;
+  const organisationId = decodeEntityRouteSegment(parts[1] ?? '');
+  const recordId = decodeEntityRouteSegment(parts[2] ?? '');
+  return organisationId && recordId
+    ? `#people/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(recordId)}`
+    : undefined;
 }
 
 /** A saved entity URL may select only an organisation already authorised by /api/me. */
 export function destinationOrganisation(pathname: string): string | undefined {
-  return /^(?:#\/?|\/)?(?:properties|people|catalogue|legacy-properties)\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}(?:\/|$)/u.exec(pathname)?.[1];
+  const hash = `#${pathname.replace(/^(?:#\/?|\/)/u, '')}`;
+  const canonical = hash.startsWith('#people/') ? canonicalPeopleHash(hash) : canonicalPropertyHash(hash);
+  return canonical ? decodeEntityRouteSegment(canonical.split('/')[1] ?? '') : undefined;
 }
 
 export function resolveAccountLocation(value: string, access: AccountAccess): AccountLocation {
@@ -31,15 +58,14 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
   if (hash === '#files') return { section: 'work', hash: '#work/files', redirected: true };
   if (hash === '#work/files') return { section: 'work', hash, redirected: false };
   if (hash === '#work' && !access.agencyExperience) return { section: 'work', hash, redirected: false };
-  if (/^#(?:catalogue|legacy-properties)(?:\/|$)/u.test(hash) || Object.hasOwn(propertyAliases, hash.split('/').at(-1) ?? '')) {
-    const canonical = canonicalPropertyHash(hash);
-    if (canonical && canonical !== hash && (canonical === '#properties' || propertiesEnabled)) {
-      return { section: 'properties', hash: canonical, redirected: true };
-    }
+  const propertyHash = canonicalPropertyHash(hash);
+  if (propertyHash && (propertyHash === '#properties' || propertiesEnabled)) {
+    return { section: 'properties', hash: propertyHash, redirected: propertyHash !== hash };
   }
-  if (hash === '#properties') return { section: 'properties', hash, redirected: false };
-  if (propertiesEnabled && (hash === '#properties/new' || property.test(hash))) return { section: 'properties', hash, redirected: false };
-  if (hash === '#people' || person.test(hash)) return access.peopleEnabled ? { section: 'people', hash, redirected: false } : { section: home, hash: `#${home}`, redirected: true };
+  const peopleHash = hash === '#people' ? hash : canonicalPeopleHash(hash);
+  if (peopleHash) return access.peopleEnabled
+    ? { section: 'people', hash: peopleHash, redirected: peopleHash !== hash }
+    : { section: home, hash: `#${home}`, redirected: true };
   if (isCalendarRoute(hash)) return { section: 'calendar', hash, redirected: false };
   if (hash === '#email') return { section: 'email', hash, redirected: false };
   if (hash === '#scheduled') return { section: 'scheduled', hash, redirected: false };

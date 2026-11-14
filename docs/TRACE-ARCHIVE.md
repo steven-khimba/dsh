@@ -45,8 +45,18 @@ timestamp and payload. Chunk names are content-addressed and sequence-bounded so
 retry cannot create duplicate logical events. The manifest records the capture
 boundary, completed objects, final sequence, checksums and any explicit gaps.
 Referenced attachments are copied only from the exact bytes available to the run;
-otherwise the record retains an unavailable reference rather than substituting a
-newer file.
+otherwise the manifest retains the digest and source identity with
+`available: false` and `unavailableReason: "source_missing"` rather than
+substituting a newer file. Successfully copied references carry `available: true`
+and their archive object key.
+
+Attachment references retain each immutable artifact identity and filename even
+when several sources share a digest. The byte object remains digest-addressed
+and shared. A per-session attachment cursor uses the existing archive state in
+Durable Object key-value storage. Drains scan only new events in bounded pages
+and advance that cursor after all matching sources are recorded. An interrupted
+copy retries that range; caught-up sessions do not rescan their earlier history
+or fetch completed attachment references again.
 
 R2 objects cannot be appended. The archive therefore writes independent gzip
 chunks at a turn boundary, after roughly 30 seconds of pending activity, or near
@@ -69,6 +79,17 @@ new model dispatch pauses while completed work, cancellation and deletion remain
 available. Prompt acknowledgement continues to mean local conversation durability;
 archive status separately reports whether R2 has caught up.
 
+Drain failures are isolated by session. A failed session is retried without making
+an unrelated, fully caught-up session export unavailable. Deletion retries are also
+independent of active session exports.
+
+Model admission reads only each session's validated archive boundary; it does not
+scan that session's pending request metadata. If one boundary is corrupt, admission
+continues but conservatively counts every local event byte for that session. The
+workspace-wide pending-byte counter remains a separate fail-closed capacity gate:
+an unreadable or invalid global counter stops dispatch rather than being treated as
+zero.
+
 An interrupted model stream is recorded as interrupted. Response fragments that
 never reached durable runtime storage cannot be reconstructed and must not be
 marked complete.
@@ -86,6 +107,11 @@ session prefix and local pending state, and only then succeeds. Workspace deleti
 does the same for every trace prefix. Retried uploads must check the tombstone so
 they cannot recreate deleted content. Any later curated dataset must retain source
 session references and participate in the same erasure path.
+
+After the R2 prefix is removed, local pending records, the workspace pending-byte
+counter, the per-session pending-byte state and the purged tombstone are committed
+in one Durable Object storage transaction. A restart before that commit therefore
+retries from intact local accounting instead of stranding backlog bytes.
 
 Monitor pending bytes, oldest pending age, upload failures, interrupted requests
 and incomplete deletions using metadata-only logs. Logs must not contain prompts,

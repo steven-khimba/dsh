@@ -12,6 +12,8 @@ import { canCreateProperty } from '../../contracts/capabilities.js';
 import type { FeatureProps } from '../../contracts/application.js';
 import { ErrorNotice } from '../../shared/Status.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
+import { encodeEntityRouteSegment } from '../../contracts/entity-route.js';
+import './marketing.css';
 
 const categories: readonly [GuidedPropertyCategory, string][] = [
   ['residential', 'Residential'],
@@ -45,7 +47,7 @@ const propertyDestination = (property: MarketingProperty): 'overview' | 'documen
   if (stage === 'campaign') return 'marketing';
   return 'overview';
 };
-const propertyHash = (organisationId: string, property: MarketingProperty): string => `#properties/${organisationId}/${property.id}/${propertyDestination(property)}`;
+const propertyHash = (organisationId: string, property: MarketingProperty): string => `#properties/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(property.id)}/${propertyDestination(property)}`;
 
 function PropertyCard({ property, organisationId, onNavigate }: {
   readonly property: MarketingProperty;
@@ -76,26 +78,37 @@ export function GuidedPropertiesPage(props: FeatureProps) {
   const estateEnabled = props.profile.estateAgents?.enabled === true;
   const canEnable = organisation?.role === 'owner' || organisation?.role === 'admin';
   const canCreate = canCreateProperty(props.profile);
-  const [query, setQuery] = useState(''), [type, setType] = useState<GuidedPropertyListType | ''>('');
+  const [query, setQuery] = useState(''), [appliedQuery, setAppliedQuery] = useState('');
+  const [type, setType] = useState<GuidedPropertyListType | ''>('');
   const [category, setCategory] = useState<GuidedPropertyCategory | ''>(''), [workflow, setWorkflow] = useState<GuidedPropertyWorkflowFilter | ''>('');
   const [after, setAfter] = useState<string>(), [previous, setPrevious] = useState<readonly (string | undefined)[]>([]);
   const [result, setResult] = useState<{ readonly key: string; readonly page?: GuidedPropertyPage; readonly failure?: string }>();
   const [retry, setRetry] = useState(0);
   const [enabling, setEnabling] = useState(false), [setupFailure, setSetupFailure] = useState<string>();
   const generation = useRef(0), activeRequest = useRef<AbortController | undefined>(undefined);
-  const requestKey = `${query}\n${type}\n${category}\n${workflow}\n${after ?? ''}\n${String(retry)}`;
+  const requestKey = `${appliedQuery}\n${type}\n${category}\n${workflow}\n${after ?? ''}\n${String(retry)}`;
   const currentResult = result?.key === requestKey ? result : undefined;
   const page = currentResult?.page, failure = currentResult?.failure, pending = currentResult === undefined;
+  const searchPending = query.trim() !== appliedQuery;
+  useEffect(() => {
+    if (query.trim() === appliedQuery) return;
+    const timer = setTimeout(() => {
+      setAppliedQuery(query.trim());
+      setAfter(undefined);
+      setPrevious([]);
+    }, 250);
+    return () => { clearTimeout(timer); };
+  }, [appliedQuery, query]);
   useEffect(() => {
     if (!organisationId || !estateEnabled) return;
     const controller = new AbortController(), current = ++generation.current;
     activeRequest.current?.abort(); activeRequest.current = controller;
-    client.listProperties({ limit: 24, ...(query.trim() ? { query: query.trim() } : {}), ...(type ? { type } : {}), ...(category ? { category } : {}), ...(workflow ? { workflow } : {}), ...(after ? { after } : {}) }, controller.signal)
+    client.listProperties({ limit: 24, ...(appliedQuery ? { query: appliedQuery } : {}), ...(type ? { type } : {}), ...(category ? { category } : {}), ...(workflow ? { workflow } : {}), ...(after ? { after } : {}) }, controller.signal)
       .then(value => { if (current === generation.current && !controller.signal.aborted) setResult({ key: requestKey, page: value }); })
       .catch((error: unknown) => { if (current === generation.current && !controller.signal.aborted) setResult({ key: requestKey, failure: message(error) }); })
       .finally(() => { if (activeRequest.current === controller) activeRequest.current = undefined; });
     return () => { controller.abort(); };
-  }, [after, category, client, estateEnabled, organisationId, query, requestKey, retry, type, workflow]);
+  }, [after, appliedQuery, category, client, estateEnabled, organisationId, requestKey, retry, type, workflow]);
   if (!organisationId) return <section className="mk-page"><h1>Properties</h1><ErrorNotice message="Choose an organisation to open Properties." /></section>;
   if (!estateEnabled) return <section className="mk-page">
     <header className="mk-page-heading"><div><p className="mk-eyebrow">Estate agents</p><h1>Property marketing</h1><p>Create consistent, reviewable marketing packs for sales, lettings and auctions.</p></div></header>
@@ -107,21 +120,21 @@ export function GuidedPropertiesPage(props: FeatureProps) {
       {setupFailure ? <ErrorNotice message={setupFailure}/> : null}
     </section>
   </section>;
-  const filtered = Boolean(query.trim() || type || category || workflow);
+  const filtered = Boolean(appliedQuery || type || category || workflow);
   const terminalEmpty = page?.properties.length === 0 && !page.next && previous.length === 0;
   const emptyContinuation = page?.properties.length === 0 && !terminalEmpty;
   const resetPage = () => { setAfter(undefined); setPrevious([]); };
-  const clearFilters = () => { setQuery(''); setType(''); setCategory(''); setWorkflow(''); resetPage(); };
+  const clearFilters = () => { setQuery(''); setAppliedQuery(''); setType(''); setCategory(''); setWorkflow(''); resetPage(); };
   const add = canCreate ? <button className="mk-button" type="button" onClick={() => { props.onNavigate('#properties/new'); }}>Add property</button> : null;
-  return <section className="mk-page" aria-labelledby="guided-properties-title">
+  return <section className="mk-page" aria-labelledby="guided-properties-title" aria-busy={pending || searchPending}>
     <header className="mk-page-heading"><div><p className="mk-eyebrow">Properties</p><h1 id="guided-properties-title">Properties</h1><p>Shared with your agency</p></div><div className="mk-actions"><button className="mk-button mk-button--secondary" type="button" onClick={() => { props.onNavigate('#agency-brand'); }}>Agency brand</button>{add}</div></header>
-    <div className="mk-panel"><form className="mk-copy-grid mk-guided-property-filters" role="search" onSubmit={event => { event.preventDefault(); resetPage(); }}>
-      <label className="mk-field"><span>Search properties</span><input type="search" maxLength={200} placeholder="Search by address…" value={query} onChange={event => { setQuery(event.target.value); resetPage(); }}/></label>
+    <div className="mk-panel"><form className="mk-copy-grid mk-guided-property-filters" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); resetPage(); }}>
+      <label className="mk-field"><span>Search properties</span><input type="search" maxLength={200} placeholder="Search by address…" value={query} onChange={event => { setQuery(event.target.value); }}/></label>
       <label className="mk-field"><span>Property category</span><select value={category} onChange={event => { setCategory(event.target.value as GuidedPropertyCategory | ''); resetPage(); }}><option value="">All categories</option>{categories.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <label className="mk-field"><span>Listing type</span><select value={type} onChange={event => { setType(event.target.value as GuidedPropertyListType | ''); resetPage(); }}><option value="">All listing types</option>{listingTypes.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <label className="mk-field"><span>Preparation status</span><select value={workflow} onChange={event => { setWorkflow(event.target.value as GuidedPropertyWorkflowFilter | ''); resetPage(); }}><option value="">All statuses</option>{workflowFilters.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
     </form></div>
-    {pending ? <p role="status">Updating properties…</p> : null}
+    {pending || searchPending ? <p role="status">Updating properties…</p> : null}
     {failure ? <div className="mk-panel"><ErrorNotice message={failure}/><button className="mk-button mk-button--secondary" type="button" onClick={() => { setRetry(value => value + 1); }}>Try again</button></div> : null}
     {!pending && !failure && terminalEmpty && !filtered ? <><div className="mk-panel"><h2>Add your first property</h2><p>Start with an address. Add photographs, documents or a voice note when you are ready.</p>{add}</div><aside className="mk-panel"><h2>Make every property feel like your brand</h2><p>Set your logo, colours and contact details once.</p><button className="mk-button mk-button--secondary" type="button" onClick={() => { props.onNavigate('#agency-brand'); }}>Set up agency brand →</button></aside></> : null}
     {!pending && !failure && terminalEmpty && filtered ? <div className="mk-panel"><h2>No matching properties</h2><p>Try another address or clear your filters to see all properties.</p><button className="mk-button mk-button--secondary" type="button" onClick={clearFilters}>Clear filters</button></div> : null}

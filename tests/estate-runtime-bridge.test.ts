@@ -56,11 +56,20 @@ describe('estate agents private-workspace bridge',()=>{
     expect((await call(env,'/estate-agents/properties/other')).status).toBe(404);
   });
 
-  it('accepts native tool identifiers containing underscores',async()=>{
-    const {env,db}=await environment();enable(db);property(env,'property_123');
-    const response=await call(env,'/estate-agents/properties/property_123');
+  it('round-trips canonical CRM property identifiers from the list to property detail',async()=>{
+    const {env,db}=await environment(),propertyId='crm.property:42-sale_listing';enable(db);property(env,propertyId);
+    const list=await (await call(env,'/estate-agents/properties')).json() as any;
+    expect(list.properties[0].id).toBe(propertyId);
+    const response=await call(env,`/estate-agents/properties/${encodeURIComponent(list.properties[0].id)}`);
     expect(response.status).toBe(200);
-    expect((await response.json() as any).property.id).toBe('property_123');
+    expect((await response.json() as any).property.id).toBe(propertyId);
+  });
+
+  it('rejects traversal-shaped property identifiers and keeps campaign and job ids strict',async()=>{
+    const {env,db}=await environment();enable(db);
+    expect((await call(env,'/estate-agents/properties/%2E%2E%2Fother')).status).toBe(400);
+    expect((await call(env,'/estate-agents/campaigns/campaign%3A1')).status).toBe(400);
+    expect((await call(env,'/estate-agents/jobs/job%2E1')).status).toBe(400);
   });
 
   it('passes pagination through the private bridge without exposing full property facts',async()=>{

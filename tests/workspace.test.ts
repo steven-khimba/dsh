@@ -790,8 +790,7 @@ describe('workspace lifecycle races', () => {
       .mockRejectedValueOnce(new Error('Container control plane unavailable'))
       .mockImplementationOnce(async () => { container.running = false; });
     const start = vi.fn(async () => { container.running = true; });
-    const ready = vi.fn().mockResolvedValue(new Response('ready'));
-    Object.assign(workspace, { checkpointRuntime: checkpoint, destroy, startAndWaitForPorts: start, containerFetch: ready });
+    Object.assign(workspace, { checkpointRuntime: checkpoint, destroy, startAndWaitForPorts: start });
 
     await expect(workspace.stopWorkspace()).rejects.toThrow('Container control plane unavailable');
     expect(values.has('epoch')).toBe(false);
@@ -801,8 +800,8 @@ describe('workspace lifecycle races', () => {
 
     expect(destroy).toHaveBeenCalledTimes(2);
     expect(start).toHaveBeenCalledTimes(1);
-    expect(checkpoint).toHaveBeenCalledTimes(1);
-    expect(ready).toHaveBeenCalledTimes(1);
+    expect(checkpoint).toHaveBeenCalledTimes(2);
+    expect(checkpoint).toHaveBeenLastCalledWith('http://container/__bridge/ready', expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(values.get('epoch')).toEqual(expect.any(String));
     expect(values.has('initialising')).toBe(false);
   });
@@ -811,27 +810,79 @@ describe('workspace lifecycle races', () => {
     vi.spyOn(workspace as any, 'getState').mockResolvedValue({ status: 'stopped' });
     const start = vi.fn().mockResolvedValue(undefined);
     const ready = vi.fn()
-      .mockResolvedValueOnce(new Response('native failed', { status: 503 }))
+      .mockResolvedValueOnce(new Response('Harness exited (1)', { status: 503 }))
       .mockResolvedValueOnce(new Response('ready'));
     const destroy = vi.fn().mockResolvedValue(undefined);
-    Object.assign(workspace, { startAndWaitForPorts: start, containerFetch: ready, destroy });
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    Object.assign(workspace, { startAndWaitForPorts: start, checkpointRuntime: ready, destroy });
 
     await expect(workspace.launch()).rejects.toThrow('Harness runtime did not become ready');
+    expect(diagnostic).toHaveBeenCalledWith(JSON.stringify({
+      event: 'workspace_runtime_not_ready', status: 503, reason: 'native_exit',
+    }));
     expect(destroy).toHaveBeenCalledTimes(1);
     expect(values.has('epoch')).toBe(false);
 
     await workspace.launch();
     expect(start).toHaveBeenCalledTimes(2);
+    expect(ready).toHaveBeenLastCalledWith('http://container/__bridge/ready', expect.objectContaining({
+      signal: expect.any(AbortSignal),
+    }));
     expect(values.get('epoch')).toEqual(expect.any(String));
+    diagnostic.mockRestore();
+  });
+  it.each([
+    ['Native runtime did not provide a launch token', 503, 'missing_launch_token'],
+    ['Native authentication exchange failed', 503, 'auth_exchange_failed'],
+    ['Gateway timeout', 504, 'timeout'],
+    ['unrecognised provider detail', 503, 'upstream_refused'],
+  ] as const)('logs a fixed readiness reason for %s', async (body, status, reason) => {
+    const { workspace } = await fixture();
+    vi.spyOn(workspace as any, 'getState').mockResolvedValue({ status: 'stopped' });
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    Object.assign(workspace, {
+      startAndWaitForPorts: vi.fn().mockResolvedValue(undefined),
+      checkpointRuntime: vi.fn().mockResolvedValue(new Response(body, { status })),
+      destroy: vi.fn().mockResolvedValue(undefined),
+    });
+
+    await expect(workspace.launch()).rejects.toThrow('Harness runtime did not become ready');
+    expect(diagnostic).toHaveBeenCalledWith(JSON.stringify({
+      event: 'workspace_runtime_not_ready', status, reason,
+    }));
+    expect(diagnostic.mock.calls.flat().join(' ')).not.toContain(body);
+    diagnostic.mockRestore();
+  });
+  it('classifies the bounded initial readiness timeout without logging its message', async () => {
+    const { workspace } = await fixture();
+    vi.spyOn(workspace as any, 'getState').mockResolvedValue({ status: 'stopped' });
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    Object.assign(workspace, {
+      startAndWaitForPorts: vi.fn().mockResolvedValue(undefined),
+      checkpointRuntime: vi.fn().mockRejectedValue(new DOMException('provider included a private diagnostic', 'TimeoutError')),
+      destroy: vi.fn().mockResolvedValue(undefined),
+    });
+
+    await expect(workspace.launch()).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(diagnostic).toHaveBeenCalledWith(JSON.stringify({
+      event: 'workspace_runtime_not_ready', status: null, reason: 'timeout',
+    }));
+    expect(diagnostic.mock.calls.flat().join(' ')).not.toContain('private diagnostic');
+    diagnostic.mockRestore();
   });
   it('starts a shared-host runtime with the public workspace root and account path', async () => {
     const { workspace, env } = await fixture();
     env.WORKSPACE_ROUTING = 'shared';
     vi.spyOn(workspace as any, 'getState').mockResolvedValue({ status: 'stopped' });
+    const readySignal = new AbortController().signal;
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(readySignal);
     const start = vi.fn().mockResolvedValue(undefined);
+    const ready = vi.fn().mockResolvedValue(new Response('ready'));
+    const forwarded = vi.fn();
     Object.assign(workspace, {
       startAndWaitForPorts: start,
-      containerFetch: vi.fn().mockResolvedValue(new Response('ready')),
+      checkpointRuntime: ready,
+      containerFetch: forwarded,
     });
 
     await workspace.launch();
@@ -842,6 +893,10 @@ describe('workspace lifecycle races', () => {
         OFFICE_ACCOUNT_URL: `${env.APP_ORIGIN}/account`,
       }) },
     }));
+    expect(timeout).toHaveBeenCalledWith(120_000);
+    expect(ready).toHaveBeenCalledWith('http://container/__bridge/ready', { signal: readySignal });
+    expect(forwarded).not.toHaveBeenCalled();
+    timeout.mockRestore();
   });
   it('drains a stopped runtime onStop before publishing its replacement epoch', async () => {
     const { workspace, values } = await fixture();
@@ -851,7 +906,7 @@ describe('workspace lifecycle races', () => {
       // A monitor callback can publish another stopped state after the first
       // drain but before the SDK's start-time drain.
       startAndWaitForPorts: vi.fn(async () => { await workspace.onStop(); }),
-      containerFetch: vi.fn().mockResolvedValue(new Response('ready')),
+      checkpointRuntime: vi.fn().mockResolvedValue(new Response('ready')),
       destroy: vi.fn().mockResolvedValue(undefined),
     });
 

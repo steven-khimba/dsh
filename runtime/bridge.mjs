@@ -120,7 +120,10 @@ async function handleRequest(req, res) {
           const claimed=await receipt('claim',descriptor);
           if(claimed.state==='conflict') return {status:409,contentType:'application/json',response:JSON.stringify({result:{ok:false,error:{code:'gateway/conflict',message:'This message retry ID was already used for different content.',details:{}}}})};
           if(claimed.state==='complete') return {status:claimed.status,contentType:claimed.contentType,response:claimed.response};
-          if(claimed.state==='pending') return {status:503,contentType:'application/json',response:JSON.stringify({result:{ok:false,error:{code:'gateway/retry-pending',message:'This message is still being saved. Reopen the conversation before retrying.',details:{}}}})};
+          // Live duplicate callers share promptRequests above. A later exact
+          // retry can be forwarded safely: both the durable receipt and the
+          // native controller use requestId to reconcile an acceptance whose
+          // response or flush acknowledgement was lost.
           const headers={...req.headers};delete headers['transfer-encoding'];delete headers['connection'];
           const response=await fetch(`${target}${req.url}`,{method:'POST',headers,body:bytes,signal:AbortSignal.timeout(120000)});
           const text=await response.text(),outcome=promptResponse(text);

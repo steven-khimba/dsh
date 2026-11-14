@@ -18,6 +18,11 @@ function checkedIdentifier(value: string, label: string): string {
   return clean;
 }
 
+function checkedPropertyIdentifier(value: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(value)) throw new Error('Property id is invalid. Refresh Properties and try again.');
+  return value;
+}
+
 async function estateRequest(path: string, options: RequestOptions): Promise<JsonValue> {
   const response = await fetch(new URL(path, gateway()), {
     redirect: 'manual',
@@ -68,7 +73,7 @@ export function estateBrochureTools(request = estateRequest): ToolDefinition[] {
         property_id: { type: 'string', required: true, description: 'Property id returned by estate_brochure_context.' },
       },
       output,
-      execute: (args, exec) => request(`/estate-agents/properties/${encodeURIComponent(checkedIdentifier(args.property_id, 'Property id'))}`, { signal: exec.signal }),
+      execute: (args, exec) => request(`/estate-agents/properties/${encodeURIComponent(checkedPropertyIdentifier(args.property_id))}`, { signal: exec.signal }),
     }),
     defineTool({
       name: 'estate_brochure_status',

@@ -73,4 +73,32 @@ describe('Estate Agents brochure tools', () => {
       .rejects.toThrow('Property id is invalid');
     expect(request).not.toHaveBeenCalled();
   });
+
+  it('round-trips a canonical CRM property identifier from context to property detail', async () => {
+    const propertyId = 'crm.property:42-sale_listing';
+    const request = vi.fn(async (path: string, _options: unknown): Promise<any> => {
+      if (path === '/estate-agents/status') return { enabled: true };
+      if (path === '/estate-agents/properties') return { properties: [{ id: propertyId }] };
+      return { property: { id: propertyId } };
+    });
+    const tools = estateBrochureTools(request);
+    const context = tools.find(tool => tool.name === 'estate_brochure_context')!;
+    const property = tools.find(tool => tool.name === 'estate_brochure_property')!;
+    const contextResult = await context.execute({}, exec) as any;
+    const returnedId = contextResult.properties.properties[0].id;
+
+    await expect(property.execute({ property_id: returnedId }, exec)).resolves.toEqual({ property: { id: propertyId } });
+    expect(request.mock.calls.at(-1)?.[0]).toBe('/estate-agents/properties/crm.property%3A42-sale_listing');
+  });
+
+  it('keeps job and campaign identifiers on their stricter contract', async () => {
+    const request = vi.fn(async (_path: string, _options: unknown): Promise<any> => ({}));
+    const tools = estateBrochureTools(request);
+    const status = tools.find(tool => tool.name === 'estate_brochure_status')!;
+    const campaign = tools.find(tool => tool.name === 'estate_brochure_campaign')!;
+
+    await expect(status.execute({ job_id: 'job:identifier' }, exec)).rejects.toThrow('Job id is invalid');
+    await expect(campaign.execute({ campaign_id: 'campaign.identifier' }, exec)).rejects.toThrow('Campaign id is invalid');
+    expect(request).not.toHaveBeenCalled();
+  });
 });

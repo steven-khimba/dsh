@@ -207,7 +207,7 @@ CREATE TABLE estate_campaigns (
   updated_at INTEGER NOT NULL,
   approved_by TEXT REFERENCES users(id),
   approved_at INTEGER,
-  UNIQUE (property_id, version)
+  UNIQUE (organisation_id, property_id, version)
 );
 
 CREATE TABLE estate_campaign_files (

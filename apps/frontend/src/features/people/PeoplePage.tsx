@@ -77,7 +77,7 @@ function Summary({ detail, organisationId, badges }: { readonly detail: PartyDet
   const facts: readonly [string, string | null | undefined][] = record.kind === 'person' ? (() => { const person = data as PersonData; return [['Name', [person.givenName, person.familyName].filter(Boolean).join(' ') || person.displayName], ['Email', person.emails.map(item => item.value + (item.preferred ? ' (preferred)' : '')).join(', ')], ['Telephone', person.telephones.map(item => item.value + (item.preferred ? ' (preferred)' : '')).join(', ')], ['Postal address', person.addresses.map(addressText).join('\n')], ['Preferred channel', person.preferredChannel ? channelNames[person.preferredChannel] : null], ['Source', person.source]]; })()
     : record.kind === 'organisation' ? (() => { const organisation = data as OrganisationData; return [['Legal name', organisation.legalName], ['Trading name', organisation.tradingName], ['Entity type', entityNames[organisation.entityType]], ['Registration', [organisation.registrationJurisdiction, organisation.registrationNumber].filter(Boolean).join(' · ')], ['Email', organisation.emails.map(item => item.value).join(', ')], ['Telephone', organisation.telephones.map(item => item.value).join(', ')], ['Postal address', organisation.addresses.map(addressText).join('\n')]]; })()
       : [['Purpose', purposeNames[(data as GroupData).purpose]]];
-  return <section className="panel people-summary"><h2>{record.kind === 'person' ? 'Contact details' : record.kind === 'organisation' ? 'Organisation details' : 'Group details'}</h2>{badges.length > 0 && <div className="people-badges" aria-label="Current roles">{badges.map(role => <span key={role}>{roleNames[role] ?? role}</span>)}</div>}<dl>{facts.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+  return <section className="people-summary"><h2>{record.kind === 'person' ? 'Contact details' : record.kind === 'organisation' ? 'Organisation details' : 'Group details'}</h2>{badges.length > 0 && <div className="people-badges" aria-label="Current roles">{badges.map(role => <span key={role}>{roleNames[role] ?? role}</span>)}</div>}<dl>{facts.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     {detail.linkedParties.length > 0 && <><h3>{record.kind === 'organisation' ? 'Associated people' : 'Members'}</h3><ul className="people-linked">{detail.linkedParties.map(party => { const href = linkedRecordHash(organisationId, party); return <li key={party.id}>{href === undefined ? <span>{party.name}</span> : <a href={href}>{party.name}</a>}<small>{party.kind.replaceAll('_', ' ')}</small></li>; })}</ul></>}
     <a className="people-direct-link" target="_blank" rel="noopener" href={`/account${peopleRecordHash(organisationId, record.id)}`}>Open or copy this {typeName(record.kind)} link ↗</a>
   </section>;
@@ -105,27 +105,43 @@ function RecordView({ props, client, detail, onEdit, onReload }: { readonly prop
 
 export function PeoplePage(props: FeatureProps) {
   const client = useMemo(() => createPeopleClient(props.client), [props.client]); const route = parsePeopleRoute(props.hash);
-  const [kind, setKind] = useState<PartyKind>('person'); const [archivedOnly, setArchivedOnly] = useState(false); const [detail, setDetail] = useState<{ readonly scope: string; readonly value: PartyDetail }>(); const [editing, setEditing] = useState<{ readonly scope: string; readonly kind: PartyKind; readonly detail?: PartyDetail }>(); const [failure, setFailure] = useState<{ readonly scope: string; readonly message: string }>(); const [attempt, setAttempt] = useState(0); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined);
+  const [kind, setKind] = useState<PartyKind>('person'); const [archivedOnly, setArchivedOnly] = useState(false); const [detail, setDetail] = useState<{ readonly scope: string; readonly value: PartyDetail }>(); const [editing, setEditing] = useState<{ readonly scope: string; readonly kind: PartyKind; readonly detail?: PartyDetail }>(); const [failure, setFailure] = useState<{ readonly scope: string; readonly message: string }>(); const [attempt, setAttempt] = useState(0); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined); const activeScope = useRef<string | undefined>(undefined); const routeGeneration = useRef(0); const detailGeneration = useRef(0); const detailAbort = useRef<AbortController | undefined>(undefined);
   const organisationId = props.profile.organisationId;
   const userId = props.profile.user.id;
+  const renderedScope = !organisationId ? undefined
+    : route.screen === 'record' && route.organisationId === organisationId
+      ? recordScopeKey(userId, organisationId, route.id)
+      : directoryScopeKey(userId, organisationId);
+  const beginDetailRequest = useCallback(() => {
+    detailAbort.current?.abort();
+    const controller = new AbortController(); const generation = ++detailGeneration.current;
+    detailAbort.current = controller;
+    return { controller, generation };
+  }, []);
+  const detailRequestCurrent = useCallback((request: { readonly controller: AbortController; readonly generation: number }) =>
+    !request.controller.signal.aborted && detailGeneration.current === request.generation, []);
+  useEffect(() => {
+    routeGeneration.current += 1; activeScope.current = renderedScope; detailGeneration.current += 1; detailAbort.current?.abort(); detailAbort.current = undefined;
+    return () => { routeGeneration.current += 1; activeScope.current = undefined; detailGeneration.current += 1; detailAbort.current?.abort(); detailAbort.current = undefined; };
+  }, [renderedScope]);
   useEffect(() => {
     const currentRoute = parsePeopleRoute(props.hash);
     if (currentRoute.screen !== 'record' || !organisationId || currentRoute.organisationId !== organisationId) return;
-    const controller = new AbortController();
+    const request = beginDetailRequest();
     const scope = recordScopeKey(userId, organisationId, currentRoute.id);
-    client.detail(currentRoute.id, controller.signal).then(value => {
-      if (!controller.signal.aborted) {
+    client.detail(currentRoute.id, request.controller.signal).then(value => {
+      if (detailRequestCurrent(request)) {
         setDetail({ scope, value }); setKind(value.record.kind);
         setFailure(current => current?.scope === scope ? undefined : current);
       }
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) {
+      if (detailRequestCurrent(request)) {
         if (detailAccessLost(error)) setDetail(current => current?.scope === scope ? undefined : current);
         setFailure({ scope, message: errorMessage(error) });
       }
     });
-    return () => { controller.abort(); };
-  }, [attempt, client, props.hash, organisationId, userId]);
+    return () => { request.controller.abort(); };
+  }, [attempt, beginDetailRequest, client, detailRequestCurrent, props.hash, organisationId, userId]);
   if (!(props.profile.crmPeopleEnabled === true || props.profile.crmScope === 'full')) return <section className="panel"><h1>People</h1><p>People is not enabled for this agency.</p><button type="button" onClick={() => { props.onNavigate('#properties'); }}>Back to Properties</button></section>;
   if (!organisationId) return <section className="panel"><h1>People</h1><p>Choose an organisation to open People.</p></section>;
   if (route.screen === 'record' && route.organisationId !== organisationId) return <section className="panel"><h1>People</h1><p role="alert">This People link belongs to a different organisation.</p><button type="button" onClick={() => { props.onNavigate('#people'); }}>Back to People</button></section>;
@@ -137,10 +153,34 @@ export function PeoplePage(props: FeatureProps) {
   const save = async (editor: { readonly scope: string; readonly kind: PartyKind; readonly detail?: PartyDetail }, data: PartyData) => {
     if (editor.kind === 'party_group' && (data as GroupData).memberPartyIds.length === 0) throw new Error('Add at least one group member.');
     const record = editor.detail?.record; const input = { ...(record ? { id: record.id, expectedRevision: record.revision } : {}), data };
+    const mutationRouteGeneration = routeGeneration.current;
     pending.current = idempotencyFor(pending.current, input);
-    const saved = await client.save(editor.kind, input, pending.current.key); pending.current = undefined; setEditing(undefined);
+    const saved = await client.save(editor.kind, input, pending.current.key); pending.current = undefined;
+    setEditing(current => current === editor ? undefined : current);
+    if (routeGeneration.current !== mutationRouteGeneration || activeScope.current !== editor.scope) return;
+    const savedScope = recordScopeKey(userId, organisationId, saved.id);
+    if (editor.detail) {
+      // The mutation response is the committed CRM revision. Keep it visible
+      // even if the follow-up detail read needed for linked records fails.
+      setDetail({ scope: savedScope, value: { ...editor.detail, record: saved } });
+    }
+    // This empty scoped marker lets a later read settle only its own status;
+    // navigation to another record can replace it without being overwritten.
+    setFailure({ scope: savedScope, message: '' });
     props.onNavigate(peopleRecordHash(organisationId, saved.id));
-    if (record) { setDetail({ scope: recordScopeKey(userId, organisationId, saved.id), value: await client.detail(saved.id) }); }
+    if (record) {
+      const request = beginDetailRequest();
+      try {
+        const refreshed = await client.detail(saved.id, request.controller.signal);
+        if (!detailRequestCurrent(request)) return;
+        setDetail(current => current?.scope === savedScope ? { scope: savedScope, value: refreshed } : current);
+        setFailure(current => current?.scope === savedScope ? undefined : current);
+      } catch (error) {
+        if (!detailRequestCurrent(request)) return;
+        if (detailAccessLost(error)) setDetail(current => current?.scope === savedScope ? undefined : current);
+        setFailure(current => current?.scope === savedScope ? { scope: savedScope, message: errorMessage(error) } : current);
+      }
+    }
   };
   if (currentEditing) return <><header className="people-heading"><div><p className="eyebrow">Estate CRM</p><h1>{currentEditing.detail ? `Edit ${peopleRecordName(currentEditing.detail.record)}` : `Add ${directory[currentEditing.kind].singular}`}</h1></div></header><PartyEditor client={client} kind={currentEditing.kind} {...(currentEditing.detail === undefined ? {} : { record: currentEditing.detail.record })} linkedParties={currentEditing.detail?.linkedParties ?? []} onSave={data => save(currentEditing, data)} onCancel={() => { setEditing(undefined); }} /></>;
   if (route.screen === 'directory') return <Directory kind={kind} setKind={setKind} client={client} organisationId={organisationId} archivedOnly={archivedOnly} setArchivedOnly={setArchivedOnly} onNavigate={props.onNavigate} onCreate={() => { setEditing({ scope: directoryScope, kind }); }} />;
@@ -149,15 +189,21 @@ export function PeoplePage(props: FeatureProps) {
     <header className="people-heading"><div><button type="button" className="people-back" onClick={() => { props.onNavigate('#people'); }}>← All people</button><h1>People record</h1></div></header>
     {recordFailure
       ? <><p role="alert" className="people-error">{recordFailure}</p><button type="button" className="people-secondary" onClick={() => { setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button></>
-      : <section className="panel people-summary" aria-busy="true"><h2>Contact details</h2><p role="status" className="people-status">Retrieving the latest details…</p></section>}
+      : <section className="people-summary" aria-busy="true"><h2>Contact details</h2><p role="status" className="people-status">Retrieving the latest details…</p></section>}
   </>;
-  return <RecordView props={props} client={client} detail={currentDetail} onEdit={() => { setEditing({ scope: pageScope, kind: currentDetail.record.kind, detail: currentDetail }); }} onReload={async () => {
+  return <>{recordFailure ? <div className="people-refresh-error"><p role="alert" className="people-error">The latest related details could not be loaded. {recordFailure}</p><button type="button" className="people-secondary" onClick={() => { setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button></div> : null}<RecordView props={props} client={client} detail={currentDetail} onEdit={() => { setEditing({ scope: pageScope, kind: currentDetail.record.kind, detail: currentDetail }); }} onReload={async () => {
+    const request = beginDetailRequest();
+    setFailure({ scope: pageScope, message: '' });
     try {
-      const value = await client.detail(currentDetail.record.id); setDetail({ scope: pageScope, value }); setFailure(current => current?.scope === pageScope ? undefined : current);
+      const value = await client.detail(currentDetail.record.id, request.controller.signal);
+      if (!detailRequestCurrent(request)) return;
+      setDetail(current => current?.scope === pageScope ? { scope: pageScope, value } : current);
+      setFailure(current => current?.scope === pageScope ? undefined : current);
     } catch (error) {
+      if (!detailRequestCurrent(request)) return;
       if (detailAccessLost(error)) setDetail(current => current?.scope === pageScope ? undefined : current);
-      setFailure({ scope: pageScope, message: errorMessage(error) });
+      setFailure(current => current?.scope === pageScope ? { scope: pageScope, message: errorMessage(error) } : current);
       throw error;
     }
-  }} />;
+  }} /></>;
 }

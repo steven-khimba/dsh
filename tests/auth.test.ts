@@ -118,12 +118,39 @@ describe('Reagent Google sign-in',()=>{
     expect(f.db.raw.prepare('SELECT role,status FROM memberships WHERE user_id=?').get(identity!.user_id!)).toMatchObject({role:'member',status:'active'});
     expect(f.db.raw.prepare('SELECT id,organisation_id,deleted_at FROM workspaces WHERE user_id=?').all(identity!.user_id!))
       .toEqual([{ id: expect.stringMatching(/^[a-f0-9]{32}$/), organisation_id: 'org-a', deleted_at: null }]);
-    expect(f.env.WORKSPACES.getByName).not.toHaveBeenCalled();
     const sessionCookie=response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
+    const workspace=f.db.raw.prepare('SELECT id FROM workspaces WHERE user_id=?').get(identity!.user_id!);
+    expect(f.env.WORKSPACES.getByName).toHaveBeenCalledWith(workspace!.id);
+    expect(f.stub.initialise).toHaveBeenCalledWith(workspace!.id);
+    expect(f.stub.prewarm).toHaveBeenCalledExactlyOnceWith(await hash(sessionCookie));
+    expect(f.stub.launch).not.toHaveBeenCalled();
     expect(f.db.raw.prepare('SELECT token_hash FROM sessions WHERE user_id=?').get(identity!.user_id!)?.token_hash).toBe(await hash(sessionCookie));
     expect(await hash(f.posts[0]!.get('code_verifier')!)).toBe(flow.location.searchParams.get('code_challenge'));
     const saved=JSON.stringify(f.db.raw.prepare('SELECT * FROM users').all())+JSON.stringify(f.db.raw.prepare('SELECT * FROM sessions').all())+JSON.stringify(f.db.raw.prepare('SELECT * FROM login_identities').all());
     expect(saved).not.toContain(token);expect(saved).not.toContain('discard-login');expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM connections').get()?.n).toBe(0);
+  });
+  it('keeps a successful sign-in usable when workspace warming cannot be queued', async () => {
+    const f = await fixture();
+    f.stub.prewarm.mockRejectedValueOnce(new Error('private runtime detail'));
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { response } = await f.finish(await f.start(await f.invite()));
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe(f.env.APP_ORIGIN);
+    const session = response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
+    expect(f.db.raw.prepare('SELECT token_hash FROM sessions WHERE token_hash=?').get(await hash(session))).toBeTruthy();
+    expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'workspace_prewarm_enqueue_failed', category: 'Error' }));
+  });
+  it('waits for an organisation choice before queuing a workspace start', async () => {
+    const f = await fixture();
+    await f.finish(await f.start(await f.invite()));
+    const user = f.db.raw.prepare("SELECT id FROM users WHERE email='new@example.com'").get()!.id!;
+    f.db.raw.prepare("INSERT INTO memberships VALUES('org-b',?,'member','active')").run(user);
+    f.stub.prewarm.mockClear();
+    vi.mocked(f.env.WORKSPACES.getByName).mockClear();
+    const { response } = await f.finish(await f.start());
+    expect(response.status).toBe(302);
+    expect(f.stub.prewarm).not.toHaveBeenCalled();
+    expect(f.env.WORKSPACES.getByName).not.toHaveBeenCalled();
   });
   it('rejects Google token redirects without forwarding credentials',async()=>{
     const f=await fixture();const flow=await f.start(await f.invite());
@@ -132,6 +159,7 @@ describe('Reagent Google sign-in',()=>{
     expect(response.status).toBe(502);expect(f.fetch).toHaveBeenCalledTimes(1);
     expect(f.fetch.mock.calls[0]![1]?.redirect).toBe('manual');
     expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM login_identities').get()?.n).toBe(0);
+    expect(f.stub.prewarm).not.toHaveBeenCalled();
   });
   it('refuses public signup and never links an existing account by its email alone',async()=>{
     const f=await fixture();expect((await f.finish(await f.start(),{email:'alice@example.com'})).response.status).toBe(403);

@@ -3,13 +3,28 @@ import { TraceArchive, TraceArchiveBacklogError } from '../apps/gateway/src/trac
 
 class MemoryStorage {
   data = new Map<string, unknown>();
+  failCommits = 0;
   async get<T>(key: string) { return this.data.get(key) as T | undefined; }
   async put(key: string, value: unknown) { this.data.set(key, value); }
-  async delete(key: string | string[]) { for (const item of Array.isArray(key) ? key : [key]) this.data.delete(item); }
+  async delete(key: string | string[]) {
+    const keys = Array.isArray(key) ? key : [key];
+    if (keys.length > 128) throw new Error('Durable Object delete supports at most 128 keys');
+    for (const item of keys) this.data.delete(item);
+  }
   async list<T>({ prefix = '', limit }: { prefix?: string; limit?: number } = {}) {
     return new Map([...this.data].filter(([key]) => key.startsWith(prefix)).slice(0, limit).map(([key, value]) => [key, value as T]));
   }
-  async transaction<T>(callback: (storage: MemoryStorage) => Promise<T>) { return callback(this); }
+  async transaction<T>(callback: (storage: MemoryStorage) => Promise<T>) {
+    const snapshot = new Map([...this.data].map(([key, value]) => [key, structuredClone(value)]));
+    try {
+      const result = await callback(this);
+      if (this.failCommits-- > 0) throw new Error('Durable Object transaction commit failed');
+      return result;
+    } catch (error) {
+      this.data = snapshot;
+      throw error;
+    }
+  }
 }
 
 class MemoryBucket {
@@ -49,6 +64,28 @@ function setup(maxPendingBytes?: number) {
 }
 
 describe('TraceArchive', () => {
+  it('reads and validates a lightweight per-session archive boundary', async () => {
+    const { archive, storage } = setup();
+    expect(await archive.archiveBoundary('legacy')).toEqual({ deleted: false });
+    await archive.prepare('session', 2, header);
+    expect(await archive.archiveBoundary('session')).toEqual({ archivedThrough: 2, deleted: false });
+
+    const key = 'trace:v1:state:session';
+    const state = storage.data.get(key) as Record<string, unknown>;
+    for (const invalid of [
+      { ...state, version: 2 },
+      { ...state, sessionId: 'different-session' },
+      { ...state, captureStart: -1 },
+      { ...state, archivedThrough: '2' },
+      { ...state, archivedThrough: 1 },
+    ]) {
+      storage.data.set(key, invalid);
+      await expect(archive.archiveBoundary('session')).rejects.toThrow('boundary is invalid');
+    }
+    storage.data.set('trace:v1:tombstone:session', { deletedAt: Date.now() });
+    expect(await archive.archiveBoundary('session')).toEqual({ deleted: true });
+  });
+
   it('starts at the existing boundary and writes deterministic gzip JSONL chunks', async () => {
     const { archive, bucket } = setup(); const events = [event(0), event(1), event(2), event(3)];
     await archive.prepare('session', 2, header); await archive.noteCommitted('session', events.slice(2));
@@ -58,6 +95,40 @@ describe('TraceArchive', () => {
     const lines = (await gunzip(bucket.objects.get(key)!.bytes)).trim().split('\n').map(line => JSON.parse(line));
     expect(lines.map(line => line.event.seq)).toEqual([2, 3]);
     expect([...bucket.objects.keys()].some(item => item.includes('/chunks/0-'))).toBe(false);
+  });
+
+  it('commits pending event state and global backlog atomically', async () => {
+    const { archive, bucket, storage } = setup();
+    await archive.prepare('session', 0, header);
+    storage.failCommits = 1;
+
+    await expect(archive.noteCommitted('session', [event(0)])).rejects.toThrow('transaction commit failed');
+    expect(await archive.pendingBytes()).toBe(0);
+    expect((await archive.status('session')).pendingBytes).toBe(0);
+
+    const restarted = new TraceArchive(storage as unknown as DurableObjectStorage, bucket as unknown as R2Bucket, owner);
+    await restarted.noteCommitted('session', [event(0)]);
+    expect(await restarted.pendingBytes()).toBeGreaterThan(0);
+    expect((await restarted.status('session')).pendingBytes).toBe(await restarted.pendingBytes());
+  });
+
+  it('commits cursor advancement and backlog release atomically across restart', async () => {
+    const { archive, bucket, storage } = setup();
+    const events = [event(0)];
+    await archive.prepare('session', 0, header);
+    await archive.noteCommitted('session', events);
+    const pendingBeforeDrain = await archive.pendingBytes();
+    storage.failCommits = 1;
+
+    await expect(archive.drain('session', 1, (offset, limit) => events.slice(offset, offset + limit)))
+      .rejects.toThrow('transaction commit failed');
+    expect(await archive.pendingBytes()).toBe(pendingBeforeDrain);
+    expect(await archive.status('session')).toMatchObject({ archivedThrough: 0, pendingBytes: pendingBeforeDrain });
+
+    const restarted = new TraceArchive(storage as unknown as DurableObjectStorage, bucket as unknown as R2Bucket, owner);
+    await restarted.drain('session', 1, (offset, limit) => events.slice(offset, offset + limit));
+    expect(await restarted.pendingBytes()).toBe(0);
+    expect(await restarted.status('session')).toMatchObject({ archivedThrough: 1, pendingBytes: 0 });
   });
 
   it('keeps a request locally after R2 failure and redacts credentials on retry', async () => {
@@ -100,10 +171,74 @@ describe('TraceArchive', () => {
     expect(kinds).toEqual(['session_manifest', 'session_event', 'model_request', 'model_request_terminal']);
   });
 
+  it('does not downgrade an attachment whose exact bytes were already archived', async () => {
+    const { archive, bucket } = setup();
+    await archive.prepare('session', 0, header);
+    await archive.captureAttachment('session', {
+      digest: 'exact-digest', contentType: 'text/plain', bytes: new TextEncoder().encode('exact bytes'),
+      source: { artifactId: 'artifact-1' },
+    });
+    const manifestKey = [...bucket.objects.keys()].find(key => key.endsWith('/manifest.json'))!;
+    const oldManifest = JSON.parse(new TextDecoder().decode(bucket.objects.get(manifestKey)!.bytes));
+    delete oldManifest.attachments[0].available;
+    bucket.objects.set(manifestKey, { bytes: new TextEncoder().encode(JSON.stringify(oldManifest)) });
+    await archive.recordUnavailableAttachment('session', {
+      digest: 'exact-digest', contentType: 'text/plain', source: { artifactId: 'artifact-1' }, reason: 'source_missing',
+    });
+
+    const manifest = JSON.parse((await gunzip(await archive.exportSession('session'))).trim()).manifest;
+    expect(manifest.attachments).toEqual([expect.objectContaining({
+      digest: 'exact-digest', available: true, key: expect.stringContaining('/attachments/exact-digest'),
+    })]);
+  });
+
+  it('retains distinct source identities while sharing identical attachment bytes', async () => {
+    const { archive, bucket } = setup();
+    await archive.prepare('session', 0, header);
+    for (const artifactId of ['first', 'second']) await archive.captureAttachment('session', {
+      digest: 'shared-digest', contentType: 'text/plain', bytes: new TextEncoder().encode('same bytes'),
+      source: { artifactId, filename: `${artifactId}.txt` },
+    });
+    await archive.recordUnavailableAttachment('session', {
+      digest: 'shared-digest', contentType: 'text/plain', source: { artifactId: 'missing', filename: 'missing.txt' }, reason: 'source_missing',
+    });
+
+    const manifest = JSON.parse((await gunzip(await archive.exportSession('session'))).trim()).manifest;
+    expect(manifest.attachments.map((item: any) => [item.source.artifactId, item.available])).toEqual([
+      ['first', true], ['second', true], ['missing', false],
+    ]);
+    expect([...bucket.objects.keys()].filter(key => key.includes('/attachments/'))).toHaveLength(1);
+  });
+
+  it('retains attachment scan progress across restart without regressing on stale completions', async () => {
+    const { archive, storage, bucket } = setup();
+    const events = [event(0), event(1)];
+    await archive.prepare('session', 0, header);
+    expect(await archive.attachmentScanStart('session')).toBe(0);
+    await archive.drain('session', events.length, (offset, limit) => events.slice(offset, offset + limit));
+    await archive.completeAttachmentScan('session', 2);
+    await archive.completeAttachmentScan('session', 1);
+    const restarted = new TraceArchive(storage as unknown as DurableObjectStorage, bucket as unknown as R2Bucket, owner);
+    expect(await restarted.attachmentScanStart('session')).toBe(2);
+    await expect(restarted.completeAttachmentScan('session', 3)).rejects.toThrow('boundary is invalid');
+  });
+
   it('fences deletion before removing objects and never recreates the archive', async () => {
-    const { archive, bucket } = setup(); await archive.prepare('session', 0, header);
+    const { archive, bucket, storage } = setup(); await archive.prepare('session', 0, { ...header, title: 'Private deleted title' });
     await archive.captureRequest('session', { provider: 'p', model: 'm', body: {} }); await archive.deleteSession('session');
     expect([...bucket.objects.keys()].filter(key => key.includes('/session/'))).toEqual([]);
+    expect((await archive.status('session')).deleted).toBe(true);
+    expect(storage.data.has('trace:v1:state:session')).toBe(false);
+    expect(JSON.stringify([...storage.data.values()])).not.toContain('Private deleted title');
+    await expect(archive.prepare('session', 0, header)).rejects.toThrow('cannot be recreated');
+  });
+
+  it('removes header-bearing state left behind by a previously completed deletion', async () => {
+    const { archive, storage } = setup();
+    await archive.prepare('session', 0, { ...header, title: 'Old deleted title' });
+    storage.data.set('trace:v1:tombstone:session', { deletedAt: 1, purgedAt: 2 });
+    expect(await archive.retryDeletions()).toBe(0);
+    expect(storage.data.has('trace:v1:state:session')).toBe(false);
     expect((await archive.status('session')).deleted).toBe(true);
     await expect(archive.prepare('session', 0, header)).rejects.toThrow('cannot be recreated');
   });
@@ -115,5 +250,54 @@ describe('TraceArchive', () => {
     expect((await archive.status('session')).deleted).toBe(true);
     expect(await archive.retryDeletions()).toBe(1); expect(await archive.retryDeletions()).toBe(0);
     await expect(archive.prepare('session', 0, header)).rejects.toThrow('cannot be recreated');
+  });
+
+  it('releases pending records and backlog atomically after a restart during deletion', async () => {
+    const { archive, bucket, storage } = setup();
+    await archive.prepare('session', 0, header);
+    await archive.noteCommitted('session', [event(0)]);
+    await archive.captureRequest('session', { id: 'pending', provider: 'p', model: 'm', body: { prompt: 'saved locally' } });
+    const pendingBeforeDelete = await archive.pendingBytes();
+    expect(pendingBeforeDelete).toBeGreaterThan(0);
+
+    storage.failCommits = 1;
+    await expect(archive.deleteSession('session')).rejects.toThrow('transaction commit failed');
+    expect(await archive.pendingBytes()).toBe(pendingBeforeDelete);
+    expect([...storage.data.keys()].some(key => key.startsWith('trace:v1:pending:session:'))).toBe(true);
+
+    const restarted = new TraceArchive(storage as unknown as DurableObjectStorage, bucket as unknown as R2Bucket, owner);
+    expect(await restarted.retryDeletions()).toBe(1);
+    expect(await restarted.pendingBytes()).toBe(0);
+    expect([...storage.data.keys()].some(key => key.startsWith('trace:v1:pending:session:'))).toBe(false);
+    expect(storage.data.get('trace:v1:tombstone:session')).toEqual(expect.objectContaining({ purgedAt: expect.any(Number) }));
+  });
+
+  it('batches pending-record cleanup within the storage provider delete limit', async () => {
+    const { archive, storage } = setup();
+    await archive.prepare('session', 0, header);
+    const prefix = 'trace:v1:pending:session:request:large:';
+    for (let index = 0; index < 129; index += 1) storage.data.set(`${prefix}${index}`, new Uint8Array([index]));
+    storage.data.set(`${prefix}meta`, { pieces: 129, bytes: 129 });
+    storage.data.set('trace:v1:pending-bytes', 129);
+
+    await archive.retryPending('session');
+
+    expect(await archive.pendingBytes()).toBe(0);
+    expect([...storage.data.keys()].some(key => key.startsWith(prefix))).toBe(false);
+  });
+
+  it('batches session deletion within the storage provider delete limit', async () => {
+    const { archive, storage } = setup();
+    await archive.prepare('session', 0, header);
+    for (let index = 0; index < 65; index += 1) {
+      await archive.captureRequest('session', { id: `pending-${index}`, provider: 'p', model: 'm', body: {} });
+    }
+    expect([...storage.data.keys()].filter(key => key.startsWith('trace:v1:pending:session:'))).toHaveLength(130);
+
+    await archive.deleteSession('session');
+
+    expect(await archive.pendingBytes()).toBe(0);
+    expect([...storage.data.keys()].some(key => key.startsWith('trace:v1:pending:session:'))).toBe(false);
+    expect(storage.data.get('trace:v1:tombstone:session')).toEqual(expect.objectContaining({ purgedAt: expect.any(Number) }));
   });
 });

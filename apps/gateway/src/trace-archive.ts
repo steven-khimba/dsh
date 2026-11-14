@@ -2,6 +2,7 @@ const VERSION = 1 as const;
 const DEFAULT_MAX_PENDING_BYTES = 64 * 1024 * 1024;
 const PIECE_BYTES = 60 * 1024;
 const CHUNK_BYTES = 1024 * 1024;
+const STORAGE_DELETE_BATCH = 128;
 
 export interface TraceArchiveOwner { organisationId: string; workspaceId: string; }
 export interface TraceRequestInput {
@@ -14,18 +15,26 @@ export interface TraceRequestCompletion {
 export interface TraceAttachmentInput {
   digest: string; contentType: string; bytes: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array; source?: unknown;
 }
+export interface TraceUnavailableAttachmentInput {
+  digest: string; contentType: string; source?: unknown; reason: 'source_missing';
+}
 export interface TraceArchiveStatus {
   enabled: boolean; sessionId: string; captureStart?: number; archivedThrough?: number;
   eventCount?: number; pendingBytes: number; deleted: boolean; lastError?: string;
 }
+export interface TraceArchiveBoundary { archivedThrough?: number; deleted: boolean; }
 
 interface State {
   version: typeof VERSION; sessionId: string; header: unknown; captureStart: number; archivedThrough: number;
   pendingEventBytes: number; createdAt: number; deleted?: boolean; lastError?: string;
+  attachmentsThrough?: number;
 }
 interface ChunkRef { firstSeq: number; lastSeq: number; bytes: number; digest: string; key: string; }
 interface RequestRef { id: string; requestKey: string; terminalKey?: string; createdAt: number; }
-interface AttachmentRef { digest: string; key: string; contentType: string; source?: unknown; }
+interface AttachmentRef {
+  digest: string; key?: string; contentType: string; source?: unknown;
+  available: boolean; unavailableReason?: TraceUnavailableAttachmentInput['reason'];
+}
 interface Manifest {
   version: typeof VERSION; owner: TraceArchiveOwner; sessionId: string; header: unknown; captureStart: number;
   archivedThrough: number; createdAt: number; updatedAt: number; chunks: ChunkRef[]; requests: RequestRef[];
@@ -73,6 +82,15 @@ function redact(value: unknown): unknown {
   return clean;
 }
 function errorText(error: unknown) { return error instanceof Error ? error.message.slice(0, 500) : 'Trace archive upload failed'; }
+export function traceAttachmentIdentity(input: { digest: string; source?: unknown }): string {
+  const source = input.source && typeof input.source === 'object' ? input.source as Record<string, unknown> : undefined;
+  return JSON.stringify([input.digest, source?.artifactId ?? null, source?.filename ?? null]);
+}
+async function deleteStorageKeys(transaction: DurableObjectTransaction, keys: readonly string[]): Promise<void> {
+  for (let offset = 0; offset < keys.length; offset += STORAGE_DELETE_BATCH) {
+    await transaction.delete(keys.slice(offset, offset + STORAGE_DELETE_BATCH));
+  }
+}
 
 export class TraceArchive {
   private chains = new Map<string, Promise<unknown>>();
@@ -96,12 +114,6 @@ export class TraceArchive {
   private async state(sessionId: string) { return this.storage.get<State>(stateKey(sessionId)); }
   private async putState(state: State) { await this.storage.put(stateKey(state.sessionId), state); }
   private async isDeleted(sessionId: string) { return Boolean(await this.storage.get(tombstoneKey(sessionId))); }
-  private async adjustBacklog(delta: number) {
-    await this.storage.transaction(async transaction => {
-      const current = await transaction.get<number>(backlogKey) ?? 0;
-      await transaction.put(backlogKey, Math.max(0, current + delta));
-    });
-  }
 
   async prepare(sessionId: string, eventCount: number, header: unknown): Promise<void> {
     if (!this.bucket) return;
@@ -113,25 +125,90 @@ export class TraceArchive {
     });
   }
 
-  async pendingBytes(): Promise<number> { return this.bucket ? await this.storage.get<number>(backlogKey) ?? 0 : 0; }
+  async archiveBoundary(sessionId: string): Promise<TraceArchiveBoundary> {
+    if (!this.bucket) return { deleted: false };
+    if (await this.isDeleted(sessionId)) return { deleted: true };
+    const raw = await this.storage.get<unknown>(stateKey(sessionId));
+    if (raw === undefined) return { deleted: false };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Trace archive boundary is invalid');
+    const state = raw as Partial<State>;
+    if (state.deleted === true) return { deleted: true };
+    if (state.deleted !== undefined && state.deleted !== false) throw new Error('Trace archive boundary is invalid');
+    if (state.version !== VERSION || state.sessionId !== sessionId
+      || !Number.isSafeInteger(state.captureStart) || Number(state.captureStart) < 0
+      || !Number.isSafeInteger(state.archivedThrough) || Number(state.archivedThrough) < Number(state.captureStart)) {
+      throw new Error('Trace archive boundary is invalid');
+    }
+    return { archivedThrough: state.archivedThrough, deleted: false };
+  }
+
+  async attachmentScanStart(sessionId: string): Promise<number> {
+    const state = await this.state(sessionId);
+    if (!state || state.deleted || await this.isDeleted(sessionId)) throw new Error('Trace session is unavailable');
+    const through = state.attachmentsThrough ?? state.captureStart;
+    if (!Number.isSafeInteger(through) || through < state.captureStart || through > state.archivedThrough) {
+      throw new Error('Trace attachment boundary is invalid');
+    }
+    return through;
+  }
+
+  async completeAttachmentScan(sessionId: string, through: number): Promise<void> {
+    await this.serial(sessionId, async () => {
+      const state = await this.state(sessionId);
+      if (!state || state.deleted || await this.isDeleted(sessionId)) throw new Error('Trace session is unavailable');
+      if (!Number.isSafeInteger(through) || through < state.captureStart || through > state.archivedThrough) {
+        throw new Error('Trace attachment boundary is invalid');
+      }
+      state.attachmentsThrough = Math.max(state.attachmentsThrough ?? state.captureStart, through);
+      await this.putState(state);
+    });
+  }
+
+  async attachmentReferences(sessionId: string): Promise<Set<string>> {
+    const state = await this.state(sessionId);
+    if (!state || state.deleted || await this.isDeleted(sessionId)) throw new Error('Trace session is unavailable');
+    return new Set((await this.manifest(sessionId, state)).attachments.map(traceAttachmentIdentity));
+  }
+
+  async pendingBytes(): Promise<number> {
+    if (!this.bucket) return 0;
+    const pending = await this.storage.get<unknown>(backlogKey);
+    if (pending === undefined) return 0;
+    if (!Number.isSafeInteger(pending) || Number(pending) < 0) throw new Error('Trace archive backlog accounting is invalid');
+    return Number(pending);
+  }
   async assertCapacity(additionalBytes: number): Promise<void> {
     if (!this.bucket) return;
+    if (!Number.isSafeInteger(additionalBytes) || additionalBytes < 0) throw new Error('Trace archive capacity input is invalid');
     const pending = await this.pendingBytes();
     if (pending + additionalBytes > this.maxPendingBytes) throw new TraceArchiveBacklogError(pending, this.maxPendingBytes);
   }
   async noteCommitted(sessionId: string, events: readonly unknown[]): Promise<void> {
     if (!this.bucket || !events.length) return;
     await this.serial(sessionId, async () => {
-      const state = await this.state(sessionId); if (!state || state.deleted) return;
       const added = events.reduce<number>((total, event) => total + bytesOf(event) + 1, 0);
-      state.pendingEventBytes += added; state.lastError = undefined;
-      await this.putState(state); await this.adjustBacklog(added);
+      await this.storage.transaction(async transaction => {
+        const state = await transaction.get<State>(stateKey(sessionId)); if (!state || state.deleted) return;
+        const pending = await transaction.get<number>(backlogKey) ?? 0;
+        state.pendingEventBytes += added; state.lastError = undefined;
+        await transaction.put(stateKey(sessionId), state);
+        await transaction.put(backlogKey, pending + added);
+      });
     });
   }
 
   private async manifest(sessionId: string, state: State): Promise<Manifest> {
     const existing = await this.bucket!.get(`${this.prefix(sessionId)}manifest.json`);
-    if (existing) return JSON.parse(await readText(existing)) as Manifest;
+    if (existing) {
+      const manifest = JSON.parse(await readText(existing)) as Manifest;
+      // Manifests written before availability became explicit always contain a
+      // key for successfully copied bytes. Normalise them at the read boundary
+      // so downloads keep one stable attachment contract across deployments.
+      manifest.attachments = (manifest.attachments ?? []).map(item => ({
+        ...item, available: item.available ?? Boolean(item.key),
+      }));
+      return manifest;
+    }
     return { version: VERSION, owner: this.owner, sessionId, header: state.header, captureStart: state.captureStart,
       archivedThrough: state.archivedThrough, createdAt: state.createdAt, updatedAt: Date.now(), chunks: [], requests: [], attachments: [] };
   }
@@ -144,8 +221,9 @@ export class TraceArchive {
     if (!this.bucket) return this.status(sessionId);
     await this.retryPending(sessionId);
     return this.serial(sessionId, async () => {
-      const state = await this.state(sessionId); if (!state) throw new Error('Trace session is not prepared');
+      let state = await this.state(sessionId); if (!state) throw new Error('Trace session is not prepared');
       if (state.deleted || await this.isDeleted(sessionId)) return this.status(sessionId);
+      if (state.archivedThrough >= eventCount) return this.status(sessionId, eventCount);
       try {
         let manifest = await this.manifest(sessionId, state);
         while (state.archivedThrough < eventCount) {
@@ -168,14 +246,23 @@ export class TraceArchive {
           manifest.chunks = [...manifest.chunks.filter(chunk => chunk.firstSeq !== firstSeq), next].sort((a, b) => a.firstSeq - b.firstSeq);
           manifest.archivedThrough = lastSeq + 1;
           await this.publishManifest(sessionId, manifest);
-          state.archivedThrough = lastSeq + 1;
-          const released = Math.min(state.pendingEventBytes, sourceBytes);
-          state.pendingEventBytes -= released; state.lastError = undefined;
-          await this.putState(state); await this.adjustBacklog(-released);
+          state = await this.storage.transaction(async transaction => {
+            const current = await transaction.get<State>(stateKey(sessionId));
+            if (!current || current.deleted) throw new Error('Trace session is unavailable');
+            const pending = await transaction.get<number>(backlogKey) ?? 0;
+            const released = Math.min(current.pendingEventBytes, sourceBytes);
+            current.archivedThrough = lastSeq + 1;
+            current.pendingEventBytes -= released; current.lastError = undefined;
+            await transaction.put(stateKey(sessionId), current);
+            await transaction.put(backlogKey, Math.max(0, pending - released));
+            return current;
+          });
           manifest = await this.manifest(sessionId, state);
         }
       } catch (error) {
-        state.lastError = errorText(error); await this.putState(state); throw error;
+        const persisted = await this.state(sessionId);
+        if (persisted) { persisted.lastError = errorText(error); await this.putState(persisted); }
+        throw error;
       }
       return this.status(sessionId, eventCount);
     });
@@ -207,7 +294,7 @@ export class TraceArchive {
   private async removePending(prefix: string, bytes: number) {
     const keys = [...(await this.storage.list({ prefix })).keys()];
     await this.storage.transaction(async transaction => {
-      if (keys.length) await transaction.delete(keys);
+      await deleteStorageKeys(transaction, keys);
       const pending = await transaction.get<number>(backlogKey) ?? 0;
       await transaction.put(backlogKey, Math.max(0, pending - bytes));
     });
@@ -282,11 +369,41 @@ export class TraceArchive {
       if (await this.isDeleted(sessionId)) throw new Error('Deleted trace sessions cannot be recreated');
       const state = await this.state(sessionId); if (!state) throw new Error('Trace session is not prepared');
       const key = `${this.prefix(sessionId)}attachments/${component(input.digest)}`;
-      if (!await this.bucket!.head(key)) await this.bucket!.put(key, input.bytes, { httpMetadata: { contentType: input.contentType }, customMetadata: { sha256: input.digest } });
+      const archived = await this.bucket!.head(key);
+      if (!archived) await this.bucket!.put(key, input.bytes, { httpMetadata: { contentType: input.contentType }, customMetadata: { sha256: input.digest } });
       const manifest = await this.manifest(sessionId, state);
-      manifest.attachments = [...manifest.attachments.filter(item => item.digest !== input.digest),
-        { digest: input.digest, key, contentType: input.contentType, source: redact(input.source) }];
+      const identity = traceAttachmentIdentity(input);
+      const existing = manifest.attachments.find(item => traceAttachmentIdentity(item) === identity);
+      const source = redact(input.source);
+      if (archived && existing?.available === true && existing.key === key && existing.contentType === input.contentType
+        && JSON.stringify(existing.source) === JSON.stringify(source)) return key;
+      manifest.attachments = [...manifest.attachments.filter(item => traceAttachmentIdentity(item) !== identity),
+        { digest: input.digest, key, contentType: input.contentType, source, available: true }];
       await this.publishManifest(sessionId, manifest); return key;
+    });
+  }
+
+  async recordUnavailableAttachment(sessionId: string, input: TraceUnavailableAttachmentInput): Promise<void> {
+    if (!this.bucket) return;
+    await this.serial(sessionId, async () => {
+      if (await this.isDeleted(sessionId)) throw new Error('Deleted trace sessions cannot be recreated');
+      const state = await this.state(sessionId); if (!state) throw new Error('Trace session is not prepared');
+      const manifest = await this.manifest(sessionId, state);
+      const identity = traceAttachmentIdentity(input);
+      const existing = manifest.attachments.find(item => traceAttachmentIdentity(item) === identity);
+      const source = redact(input.source);
+      // A transient source-bucket miss must not downgrade exact bytes that were
+      // already copied successfully by an earlier drain.
+      if (existing?.key && existing.available !== false) return;
+      // A durable unavailable reference is already a complete archive result.
+      // Avoid making every later download depend on another manifest write.
+      if (existing?.available === false && !existing.key && existing.contentType === input.contentType
+        && existing.unavailableReason === input.reason && JSON.stringify(existing.source) === JSON.stringify(source)) return;
+      manifest.attachments = [...manifest.attachments.filter(item => traceAttachmentIdentity(item) !== identity), {
+        digest: input.digest, contentType: input.contentType, source,
+        available: false, unavailableReason: input.reason,
+      }];
+      await this.publishManifest(sessionId, manifest);
     });
   }
 
@@ -355,10 +472,17 @@ export class TraceArchive {
       let pendingBytes = 0;
       for (const [key, value] of pending) if (key.endsWith(':meta')) pendingBytes += (value as { bytes?: number }).bytes ?? 0;
       await this.deletePrefix(this.prefix(sessionId));
-      if (pending.size) await this.storage.delete([...pending.keys()]);
-      await this.adjustBacklog(-(pendingBytes + (state?.pendingEventBytes ?? 0)));
-      if (state) { state.pendingEventBytes = 0; state.lastError = undefined; await this.putState(state); }
-      await this.storage.put(tombstoneKey(sessionId), { deletedAt: tombstone?.deletedAt ?? Date.now(), purgedAt: Date.now() });
+      const deletedAt = tombstone?.deletedAt ?? Date.now();
+      await this.storage.transaction(async transaction => {
+        const currentState = await transaction.get<State>(stateKey(sessionId));
+        const backlog = await transaction.get<number>(backlogKey) ?? 0;
+        await deleteStorageKeys(transaction, [...pending.keys()]);
+        await transaction.put(backlogKey, Math.max(0, backlog - pendingBytes - (currentState?.pendingEventBytes ?? 0)));
+        // The recreation fence needs only the tombstone. Keeping the state
+        // would retain the deleted session's header and other private metadata.
+        await transaction.delete(stateKey(sessionId));
+        await transaction.put(tombstoneKey(sessionId), { deletedAt, purgedAt: Date.now() });
+      });
     });
   }
   async retryDeletions(): Promise<number> {
@@ -366,8 +490,12 @@ export class TraceArchive {
     const tombstones = await this.storage.list<{ deletedAt: number; purgedAt?: number }>({ prefix: 'trace:v1:tombstone:' });
     let completed = 0;
     for (const [key, value] of tombstones) {
-      if (value.purgedAt) continue;
       const sessionId = decodeURIComponent(key.slice('trace:v1:tombstone:'.length));
+      if (value.purgedAt) {
+        // Older completed purges retained a header-bearing state record.
+        await this.storage.delete(stateKey(sessionId));
+        continue;
+      }
       await this.deleteSession(sessionId); completed += 1;
     }
     return completed;

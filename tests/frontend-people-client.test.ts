@@ -20,6 +20,14 @@ function officeResponding(values: readonly unknown[]): { readonly client: Office
 }
 
 const person = { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } };
+const completePersonData = {
+  displayName: 'Ada Lovelace', givenName: 'Ada', familyName: 'Lovelace', assignedStaffId: null, preferredChannel: 'email',
+  emails: [{ value: 'ada@example.test', label: 'Work', preferred: true, provenance: {
+    source: 'manual', sourceReference: null, verificationStatus: 'confirmed', verifiedBy: 'staff-1', verifiedAt: '2026-11-13T09:00:00.000Z',
+  } }], telephones: [], addresses: [{ lines: ['1 Main Street'], localityOrTownland: null, townOrCity: 'Dublin', countyOrRegion: 'Dublin', postalCode: 'D01 TEST', countryCode: 'IE' }],
+  source: 'Referral', aliases: ['Augusta Ada King'], externalSourceIds: { legacy: 'ada-1' }, objections: ['No post'],
+  processingPurposes: ['Sales'], consentEvidenceDocumentIds: ['document-1'],
+};
 
 describe('frontend People client', () => {
   it('keeps directory reads on the CRM operation gateway and validates records', async () => {
@@ -33,9 +41,9 @@ describe('frontend People client', () => {
   });
 
   it('preserves CAS and idempotency on edits without retrying', async () => {
-    const saved = { id: 'organisation-1', kind: 'organisation', revision: 9, name: 'DSH', data: { legalName: 'DSH Limited', entityType: 'company', emails: [], telephones: [], addresses: [], associatedPersonIds: [] } };
-    const office = officeResponding([{ result: saved }]);
     const data: OrganisationData = { legalName: 'DSH Limited', tradingName: null, entityType: 'company', registrationJurisdiction: 'IE', registrationNumber: '123', emails: [], telephones: [], addresses: [], associatedPersonIds: ['person-1'] };
+    const saved = { id: 'organisation-1', kind: 'organisation', revision: 9, name: 'DSH', data };
+    const office = officeResponding([{ result: saved }]);
     await createPeopleClient(office.client).save('organisation', { id: 'organisation-1', expectedRevision: 8, data }, 'edit-key');
     expect(office.requests).toHaveLength(1);
     expect(office.requests[0]?.path).toBe('/api/crm/operations/organisation.update');
@@ -79,5 +87,25 @@ describe('frontend People client', () => {
   it('rejects an incomplete CRM record instead of rendering ambiguous data', async () => {
     const office = officeResponding([{ result: { records: [{ id: 'broken', kind: 'person', data: {} }] } }]);
     await expect(createPeopleClient(office.client).list('person', { limit: 24 })).rejects.toThrow('incomplete People record');
+  });
+
+  it('preserves every editable field from a complete People detail', async () => {
+    const office = officeResponding([{ result: {
+      record: { id: 'person-1', kind: 'person', revision: 4, data: completePersonData }, linkedParties: [], archiveBlockedReason: null,
+    } }]);
+    await expect(createPeopleClient(office.client).detail('person-1')).resolves.toMatchObject({
+      record: { revision: 4, data: completePersonData },
+    });
+  });
+
+  it.each([
+    ['a missing canonical field', { ...completePersonData, externalSourceIds: undefined }, 4],
+    ['a malformed canonical collection', { ...completePersonData, aliases: ['Countess', 7] }, 4],
+    ['a non-integer revision', completePersonData, 4.5],
+  ])('fails closed for editable detail with %s', async (_case, data, revision) => {
+    const office = officeResponding([{ result: {
+      record: { id: 'person-1', kind: 'person', revision, data }, linkedParties: [], archiveBlockedReason: null,
+    } }]);
+    await expect(createPeopleClient(office.client).detail('person-1')).rejects.toThrow(/incomplete (editable )?People/);
   });
 });

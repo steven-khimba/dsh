@@ -6,6 +6,7 @@ import { createMarketingClient, createMarketingOperationId, startVoiceRecording,
 import { moveVoiceRecording, readVoiceRecording, voiceStorageScope, type StoredVoiceRecording } from '../../adapters/voice-storage.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { propertyCreateSubmissionFingerprint } from './model.js';
+import { encodeEntityRouteSegment } from '../../contracts/entity-route.js';
 import './marketing.css';
 
 interface CreateValues {
@@ -77,7 +78,7 @@ function AuthorisedCreatePropertyPage(props: FeatureProps) {
     draft?.resolveConflict(current, operation ? { ...draftData(next), createOperationFingerprint: operation.fingerprint, createOperationKey: operation.key } : draftData(next));
     setDraftStatus({ state: 'editing' });
   };
-  const propertyRoute = (id: string) => `#properties/${encodeURIComponent(organisationId ?? '')}/${encodeURIComponent(id)}/overview`;
+  const propertyRoute = (id: string) => `#properties/${encodeEntityRouteSegment(organisationId ?? '')}/${encodeEntityRouteSegment(id)}/overview`;
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!organisationId || !draft || draftStatus.state === 'conflict') return;

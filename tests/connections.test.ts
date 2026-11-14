@@ -35,6 +35,81 @@ function googleResponses(onToken?: () => void | Promise<void>) {
 }
 
 describe('office connection callback', () => {
+  it.each([
+    ['unreadable token', () => new Response('{'), undefined],
+    ['invalid token', () => Response.json({ access_token: 'access' }), undefined],
+    ['oversized token', () => new Response('x'.repeat(1024 * 1024 + 1)), undefined],
+    ['unreadable identity', () => Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 }), () => new Response('{')],
+    ['invalid identity', () => Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 }), () => Response.json({ email_verified: 'yes' })],
+  ])('treats %s as a provider failure', async (_case, first, second) => {
+    const { env, grants } = await environment();
+    const fetch = vi.fn().mockResolvedValueOnce(first());
+    if (second) fetch.mockResolvedValueOnce(second());
+    vi.stubGlobal('fetch', fetch);
+    const response = await app.fetch(await googleCallback(env), env);
+    expect(response.status).toBe(502);
+    expect(grants.save).not.toHaveBeenCalled();
+  });
+  it.each(['token', 'identity'])('reports a failed %s request as a provider failure', async stage => {
+    const { env, grants } = await environment();
+    const fetch = vi.fn();
+    if (stage === 'identity') fetch.mockResolvedValueOnce(Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 }));
+    fetch.mockRejectedValueOnce(new Error('provider unavailable'));
+    vi.stubGlobal('fetch', fetch);
+    const response = await app.fetch(await googleCallback(env), env);
+    expect(response.status).toBe(502);
+    expect(grants.save).not.toHaveBeenCalled();
+  });
+  it('preserves the OAuth state after a callback from the wrong browser', async () => {
+    const { env, db, grants } = await environment();
+    const callback = await googleCallback(env);
+    const fetch = googleResponses();
+    vi.stubGlobal('fetch', fetch);
+
+    const wrongBrowser = await app.fetch(new Request(callback.url, {
+      headers: { cookie: '__Host-office_session=alice; __Host-office_google_flow=wrong-browser' },
+    }), env);
+
+    expect(wrongBrowser.status).toBe(403);
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM oauth_states').get()).toEqual({ count: 1 });
+    expect(fetch).not.toHaveBeenCalled();
+
+    const correctBrowser = await app.fetch(callback, env);
+
+    expect(correctBrowser.status).toBe(302);
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM oauth_states').get()).toEqual({ count: 0 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(grants.save).toHaveBeenCalledOnce();
+  });
+
+  it('allows only one of two concurrent callbacks to consume the OAuth state', async () => {
+    const { env, db, grants } = await environment();
+    const callback = await googleCallback(env);
+    const fetch = googleResponses();
+    vi.stubGlobal('fetch', fetch);
+    const request = () => new Request(callback.url, { headers: callback.headers });
+
+    const responses = await Promise.all([
+      app.fetch(request(), env),
+      app.fetch(request(), env),
+    ]);
+
+    expect(responses.map(response => response.status).sort()).toEqual([302, 400]);
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM oauth_states').get()).toEqual({ count: 0 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(grants.save).toHaveBeenCalledOnce();
+  });
+
+  it('does not follow redirects from the credential-bearing token exchange', async () => {
+    const { env, grants } = await environment();
+    const fetch = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 307, headers: { location: 'https://untrusted.example/token' } }));
+    vi.stubGlobal('fetch', fetch);
+    const response = await app.fetch(await googleCallback(env), env);
+    expect(response.status).toBe(502);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0]?.[1]).toMatchObject({ redirect: 'manual' });
+    expect(grants.save).not.toHaveBeenCalled();
+  });
   it('reports a committed connection while a safe workspace restart is pending', async () => {
     const { env, db, grants, stub } = await environment();
     db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)')

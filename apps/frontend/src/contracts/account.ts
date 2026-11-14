@@ -69,7 +69,10 @@ export interface TodayResponse {
   readonly section: TodaySectionId;
   readonly items: readonly TodayItem[];
   readonly updatedAt: string;
+  readonly attentionIncomplete?: boolean;
+  readonly attentionScanned?: number;
   readonly drafts?: readonly TodayDraftSummary[];
+  readonly propertyDraftsUnavailable?: boolean;
 }
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -117,6 +120,10 @@ export function isTodayResponse(value: unknown, expected: TodaySectionId): value
   const candidate = record(value);
   if (candidate === undefined || candidate['section'] !== expected
     || typeof candidate['updatedAt'] !== 'string' || !Array.isArray(candidate['items'])
+    || !(candidate['attentionIncomplete'] === undefined || typeof candidate['attentionIncomplete'] === 'boolean')
+    || !(candidate['attentionScanned'] === undefined || Number.isInteger(candidate['attentionScanned']) && Number(candidate['attentionScanned']) >= 0)
+    || (candidate['attentionIncomplete'] === true && candidate['attentionScanned'] === undefined)
+    || !(candidate['propertyDraftsUnavailable'] === undefined || typeof candidate['propertyDraftsUnavailable'] === 'boolean')
     || !(candidate['drafts'] === undefined || Array.isArray(candidate['drafts']) && candidate['drafts'].every(value => {
       const draft = record(value);
       return draft !== undefined && typeof draft['id'] === 'string' && typeof draft['kind'] === 'string'

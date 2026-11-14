@@ -129,14 +129,20 @@ function decodeBase64Url(value: unknown): string | undefined {
 
 function googleBodies(part: unknown): { text?: string; html?: string } {
   const result: { text?: string; html?: string } = {};
-  const visit = (current: unknown) => {
+  const pending: unknown[] = [part];
+  // MIME structure is sender-controlled. Keep traversal iterative and bounded so
+  // a deeply or broadly nested message cannot exhaust the Worker call stack.
+  for (let examined = 0; pending.length && examined < 10_000; examined += 1) {
+    const current = pending.pop();
     const source = record(current);
     const body = decodeBase64Url(record(source.body).data);
     if (body && source.mimeType === 'text/plain' && result.text === undefined) result.text = body;
     if (body && source.mimeType === 'text/html' && result.html === undefined) result.html = body;
-    if (Array.isArray(source.parts)) source.parts.forEach(visit);
-  };
-  visit(part);
+    if (result.text !== undefined && result.html !== undefined) break;
+    if (Array.isArray(source.parts)) {
+      for (let index = source.parts.length - 1; index >= 0; index -= 1) pending.push(source.parts[index]);
+    }
+  }
   return result;
 }
 

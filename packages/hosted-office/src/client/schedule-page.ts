@@ -149,9 +149,13 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
   .office-schedule__body--detail { grid-template-columns: minmax(0, 1fr); }
   .office-schedule__body--detail .office-schedule__list-pane { display: none; }
 }
-@media (max-width: 700px) {
-  .office-schedule__header { align-items: flex-start; flex-direction: column; gap: 18px; padding: 26px 20px 20px; }
-  .office-schedule__header h1 { font-size: 26px; }
+@media (max-width: 767px) {
+  /* The native drawer toggle keeps its own leading seat. Share that row with
+     the active page title instead of reserving another blank row above it. */
+  [data-sidebar-drawer] [data-center-col] [data-global-panel]:has(> :not([hidden]) .office-schedule) { padding-top: 0; }
+  .office-schedule__header { align-items: flex-start; flex-direction: column; gap: 18px; padding: 10px 20px 20px; }
+  .office-schedule .office-schedule__header h1 { min-height: 28px; margin-inline-start: max(32px, calc(var(--dsh-frame-leading-clearance, 48px) - 20px)); font-size: 22px; line-height: 28px; }
+  .office-schedule__intro { margin-top: 18px; }
   .office-schedule__actions { justify-content: flex-start; }
   .office-schedule__toolbar { gap: 10px; padding: 0 20px 14px; }
   .office-schedule__filters { width: 100%; gap: 16px; }

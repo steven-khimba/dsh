@@ -1,5 +1,5 @@
 import { it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, realpath, writeFile, rename } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, open, readFile, rm, realpath, writeFile, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -7,7 +7,7 @@ import type * as FilesModule from '../packages/hosted-office/src/files.js';
 let files: typeof FilesModule;
 beforeEach(async () => { vi.resetModules(); files = await import('../packages/hosted-office/src/files.js'); });
 const dirs: string[]=[];
-afterEach(async()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();for(const dir of dirs.splice(0))await rm(dir,{recursive:true,force:true});});
+afterEach(async()=>{vi.restoreAllMocks();vi.unstubAllEnvs();vi.unstubAllGlobals();for(const dir of dirs.splice(0))await rm(dir,{recursive:true,force:true});});
 it.each(['../escape','/escape','a/../../escape','a\\escape','a/./escape'])('refuses saved file traversal %s',filename=>{expect(()=>files.fileTarget({filename,kind:'generated'})).toThrow();});
 it('restores the newest physical file only, even when older versions were source downloads',async()=>{
   const dir=await realpath(await mkdtemp(join(tmpdir(),'dsh-files-')));dirs.push(dir);vi.stubEnv('OFFICE_WORKSPACE_ROOT',dir);
@@ -31,7 +31,8 @@ it('persists ordinary dotfiles while excluding repository internals', async () =
     for await (const chunk of init?.body as unknown as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk));
     const data = Buffer.concat(chunks);
     saved.push(filename);
-    return Response.json({ id: filename, filename, kind: 'generated', bytes: data.length, digest: createHash('sha256').update(data).digest('hex'), version: saved.length });
+    return Response.json({ id: crypto.randomUUID(), filename, kind: 'generated', bytes: data.length,
+      digest: createHash('sha256').update(data).digest('hex'), contentType: new Headers(init?.headers).get('content-type'), version: saved.length });
   }));
 
   await files.syncFiles();
@@ -56,7 +57,8 @@ it('rescans when a completed write requests a sync during an active scan',async(
     const text=Buffer.concat(chunks).toString();
     uploads.set(filename,[...(uploads.get(filename)??[]),text]);
     const digest=createHash('sha256').update(text).digest('hex');
-    return Response.json({id:`saved-${uploadCount}`,filename,kind:'generated',bytes:Buffer.byteLength(text),digest});
+    return Response.json({id:crypto.randomUUID(),filename,kind:'generated',bytes:Buffer.byteLength(text),digest,
+      contentType:new Headers(init?.headers).get('content-type'),version:uploadCount});
   });
   vi.stubGlobal('fetch',fetch);
 
@@ -94,11 +96,74 @@ it('aborts a deadline-bound checkpoint and permits an exact retry', async () => 
     for await (const chunk of init?.body as unknown as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk));
     const data = Buffer.concat(chunks);
     return Response.json({
-      id: 'late', filename: 'late.txt', kind: 'generated', bytes: data.length,
-      digest: createHash('sha256').update(data).digest('hex'), version: 1,
+      id: crypto.randomUUID(), filename: 'late.txt', kind: 'generated', bytes: data.length,
+      digest: createHash('sha256').update(data).digest('hex'), contentType: 'text/plain', version: 1,
     });
   }));
   await files.syncFiles();
+});
+it('rejects a mismatched save acknowledgement and retries the captured bytes', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-ack-')));
+  dirs.push(dir);
+  vi.stubEnv('OFFICE_WORKSPACE_ROOT', dir);
+  await writeFile(join(dir, 'report.txt'), 'durable report');
+  let attempts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (_url: URL, init?: RequestInit) => {
+    attempts += 1;
+    const bytes = new Uint8Array(await new Response(init?.body).arrayBuffer());
+    return Response.json({
+      id: crypto.randomUUID(), filename: 'report.txt', kind: 'generated', bytes: bytes.length,
+      digest: attempts === 1 ? '0'.repeat(64) : createHash('sha256').update(bytes).digest('hex'),
+      contentType: 'text/plain', version: attempts,
+    });
+  }));
+
+  await expect(files.syncFiles()).rejects.toThrow('durable copy did not match');
+  await files.syncFiles();
+
+  expect(attempts).toBe(2);
+});
+it('will only persist a file through its declared workspace path', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-root-')));
+  const outside = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-outside-')));
+  dirs.push(root, outside);
+  vi.stubEnv('OFFICE_WORKSPACE_ROOT', root);
+  const path = join(outside, 'report.txt');
+  await writeFile(path, 'outside');
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+
+  await expect(files.persistFile(path, 'report.txt', 'generated')).rejects.toThrow('outside its storage root');
+  expect(fetch).not.toHaveBeenCalled();
+});
+it('bounds a captured snapshot when the file grows during the read', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-growing-')));
+  dirs.push(root);
+  vi.stubEnv('OFFICE_WORKSPACE_ROOT', root);
+  const path = join(root, 'growing.txt');
+  await writeFile(path, 'seed');
+  const probe = await open(path, 'r');
+  const prototype = Object.getPrototypeOf(probe) as { read: (...args: any[]) => Promise<{ bytesRead: number; buffer: unknown }> };
+  await probe.close();
+  const originalRead = prototype.read;
+  let grew = false;
+  let captureCapacity = 0;
+  vi.spyOn(prototype, 'read').mockImplementation(async function (this: unknown, ...args: any[]) {
+    captureCapacity = Math.max(captureCapacity, (args[0] as Uint8Array).byteLength);
+    const result = await originalRead.apply(this, args);
+    if (!grew && result.bytesRead > 0) {
+      grew = true;
+      await appendFile(path, 'x'.repeat(1024 * 1024));
+    }
+    return result;
+  });
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+
+  await expect(files.persistFile(path, 'growing.txt', 'generated')).rejects.toThrow('file changed while being captured');
+
+  expect(captureCapacity).toBe(Buffer.byteLength('seed') + 1);
+  expect(fetch).not.toHaveBeenCalled();
 });
 it('saves the new name before removing the old name and does not restore deleted files', async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-rename-')));
@@ -112,7 +177,8 @@ it('saves the new name before removing the old name and does not restore deleted
       const chunks: Buffer[] = [];
       for await (const chunk of init.body as unknown as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk));
       const data = Buffer.concat(chunks);
-      const record = { id: crypto.randomUUID(), filename, bytes: data.length, kind: 'generated', digest: createHash('sha256').update(data).digest('hex'), version: operations.length + 1 };
+      const record = { id: crypto.randomUUID(), filename, bytes: data.length, kind: 'generated',
+        digest: createHash('sha256').update(data).digest('hex'), contentType: new Headers(init.headers).get('content-type'), version: operations.length + 1 };
       records.set(record.id, record);
       operations.push(`save ${filename}`);
       return Response.json(record);

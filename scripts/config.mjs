@@ -20,7 +20,10 @@ export function requiredSecretNames(settings) {
 export function workerRoutes(originHostname, settings) {
   const routes=[{pattern:originHostname,custom_domain:true}];
   if (settings.legacyAppOrigin) routes.push({ pattern: new URL(settings.legacyAppOrigin).hostname, custom_domain: true });
-  if(settings.workspaceRouting !== 'shared' && (!settings.setupOnly||settings.workspaceRoutingEnabled))routes.push(
+  const attachWorkspaceRoutes = settings.workspaceRouting === 'shared'
+    ? settings.workspaceRoutingEnabled
+    : !settings.setupOnly || settings.workspaceRoutingEnabled;
+  if(attachWorkspaceRoutes)routes.push(
     {pattern:settings.workspaceDomain,custom_domain:true},
     {pattern:`*.${settings.workspaceDomain}/*`,zone_name:settings.zoneName}
   );
@@ -61,8 +64,10 @@ export async function configuration(environment = 'staging') {
     config.r2_buckets.push({...traceBucket,bucket_name:settings.traceBucketName,jurisdiction:settings.traceBucketJurisdiction});
   }
   config.containers[0].max_instances=settings.maxInstances;
-  // Qualify the actual enforcement image on staging before production promotion.
-  if(environment==='staging')for(const container of config.containers)container.image_vars={...container.image_vars,DSH_ENABLE_BROWSER_PRODUCT_POLICY:'1'};
+  // Every deployable hosted runtime enforces the reviewed browser operation
+  // inventory. Staging remains the release-qualification gate; production
+  // configuration must not silently rebuild the unrestricted policy variant.
+  for(const container of config.containers)container.image_vars={...container.image_vars,DSH_ENABLE_BROWSER_PRODUCT_POLICY:'1'};
   const estateContainer=config.containers.find(container=>container.class_name==='EstateContainer');
   if(estateContainer)estateContainer.max_instances=settings.estateMaxInstances;
   config.secrets={required:requiredSecretNames(settings)};

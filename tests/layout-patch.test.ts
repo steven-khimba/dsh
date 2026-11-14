@@ -29,6 +29,7 @@ describe('native workspace mobile navigation', () => {
 \t\t\t\tchildren: props.children
 \t\t\t});
     }
+    function MainPanel({usePanelInfo,renderSlot}){const panelId=usePanelInfo(info=>info.activePanelId);return(0,react_jsx_runtime.jsx)(\`div\`,{className:AppFrame_module_css_default.mainPanel,"data-global-panel":panelId!==null||void 0,children:renderSlot(\`main\`,{},{entryKey:panelId??\`conversation\`})})}
 `);
     try {
       await patchClientLayout(path);
@@ -41,6 +42,13 @@ describe('native workspace mobile navigation', () => {
       expect(bundle.match(/const darwin = document\.documentElement\.dataset\.platform === "darwin";/gu)).toHaveLength(1);
       expect(bundle).not.toContain('const drawer = drawerBreakpoint && (darwin || !sidebarCollapsed);');
       expect(bundle).toContain('"data-center-col": true');
+      expect(bundle).toContain('const DSH_RETAINED_MAIN_PANELS=new Set');
+      expect(bundle).toContain('`office-today`,`estate-properties`,`estate-people`,`office-calendar`,`office-settings`,`office-agency-brand`,`dsh-email.workbench`,`schedules`');
+      expect(bundle).toContain('DSH_WARM_MAIN_PANELS=new Set([`office-today`,`estate-properties`,`estate-people`,`office-calendar`])');
+      expect(bundle).toContain('window.addEventListener(`dsh-office:preload-panel`,warm)');
+      expect(bundle).toContain('hidden:id!==panelId,inert:id===panelId?void 0:``');
+      expect(bundle).toContain('style:id===panelId?{display:`flex`,flex:1,minWidth:0,minHeight:0}:{display:`none`}');
+      expect(bundle).toContain('entryKey:panelId??`conversation`');
     } finally {
       await rm(directory, { recursive: true });
     }
@@ -49,7 +57,7 @@ describe('native workspace mobile navigation', () => {
   it('patches the compact rc.2 client bundle form', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-layout-patch-compact-'));
     const path = join(directory, 'client.js');
-    await writeFile(path, 'function frame(viewport,foldedLandscape,layoutInfo,narrow,windowsTitlebar,props){const drawer=viewport<768&&!windowsTitlebar;const centeredSidebar=foldedLandscape&&viewport>=768;const sidebarCollapsed=narrow?!layoutInfo.narrowExpanded:layoutInfo.sidebar===0;const drawerOpen=drawer&&!sidebarCollapsed;const darwin=document.documentElement.dataset.platform===`darwin`;const collapsedWidth=drawer||darwin||windowsTitlebar?0:56;return {className:AppFrame_module_css_default.centerCol,inert:props.inert?``:void 0,drawer,drawerOpen,centeredSidebar,collapsedWidth}}');
+    await writeFile(path, 'function frame(viewport,foldedLandscape,layoutInfo,narrow,windowsTitlebar,props){const drawer=viewport<768&&!windowsTitlebar;const centeredSidebar=foldedLandscape&&viewport>=768;const sidebarCollapsed=narrow?!layoutInfo.narrowExpanded:layoutInfo.sidebar===0;const drawerOpen=drawer&&!sidebarCollapsed;const darwin=document.documentElement.dataset.platform===`darwin`;const collapsedWidth=drawer||darwin||windowsTitlebar?0:56;return {className:AppFrame_module_css_default.centerCol,inert:props.inert?``:void 0,drawer,drawerOpen,centeredSidebar,collapsedWidth}}function MainPanel({usePanelInfo,renderSlot}){const panelId=usePanelInfo(info=>info.activePanelId);return(0,react_jsx_runtime.jsx)(`div`,{className:AppFrame_module_css_default.mainPanel,"data-global-panel":panelId!==null||void 0,children:renderSlot(`main`,{},{entryKey:panelId??`conversation`})})}');
     try {
       await patchClientLayout(path);
       await patchClientLayout(path);
@@ -59,6 +67,8 @@ describe('native workspace mobile navigation', () => {
       expect(bundle).toContain('const drawer=drawerBreakpoint;');
       expect(bundle.match(/const darwin=document\.documentElement\.dataset\.platform===`darwin`;/gu)).toHaveLength(1);
       expect(bundle).toContain('"data-center-col":true');
+      expect(bundle).toContain('const DSH_RETAINED_MAIN_PANELS=new Set');
+      expect(bundle).toContain('window.addEventListener(`dsh-office:preload-panel`,warm)');
     } finally {
       await rm(directory, { recursive: true });
     }

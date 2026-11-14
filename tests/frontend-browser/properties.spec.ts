@@ -178,7 +178,7 @@ test("property directory keeps its structure and only preserves results for the 
   });
 
   await page.goto("/account-proof#properties");
-  await expect(page.getByRole("heading", { name: "Property directory" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Properties", exact: true })).toBeVisible();
   await expect(page.getByLabel("Search properties")).toBeVisible();
   await expect(page.getByRole("link", { name: /Property A/ })).toBeVisible();
 
@@ -196,7 +196,7 @@ test("property directory keeps its structure and only preserves results for the 
   await page.getByLabel("Search properties").fill("Property B");
   await page.getByRole("button", { name: "Search" }).click();
   await searchStarted;
-  await expect(page.getByRole("heading", { name: "Property directory" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Properties", exact: true })).toBeVisible();
   await expect(page.getByText("Loading properties…")).toBeVisible();
   await expect(page.getByRole("link", { name: /Property A/ })).toHaveCount(0);
   await pendingSearch?.fulfill({
@@ -390,8 +390,21 @@ test("guided property directory preserves search, workflow filters and cursor pa
   await page.getByLabel("Property category").selectOption("commercial");
   await page.getByLabel("Listing type").selectOption("letting");
   await page.getByLabel("Preparation status").selectOption("review");
+  await expect(list.getByText("1 First Street")).toBeVisible();
+  await page.clock.install({ time: new Date("2026-11-13T12:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-11-13T12:00:01Z"));
+  await page.getByLabel("Search properties").fill("F");
+  await page.clock.runFor(100);
+  await page.getByLabel("Search properties").fill("Fi");
+  await page.clock.runFor(100);
   await page.getByLabel("Search properties").fill("Filtered");
+  await page.clock.runFor(249);
+  // Keep the current directory visible while typing and send only the settled query.
+  await expect(list.getByText("1 First Street")).toBeVisible();
+  expect(requests.some(search => new URLSearchParams(search).has("q"))).toBe(false);
+  await page.clock.runFor(1);
   await expect(list.getByText("Filtered Quay")).toBeVisible();
+  expect(requests.map(search => new URLSearchParams(search).get("q")).filter(Boolean)).toEqual(["Filtered"]);
   await expect.poll(() => requests.some((search) => {
     const query = new URLSearchParams(search);
     return query.get("q") === "Filtered" && query.get("category") === "commercial" && query.get("type") === "letting" && query.get("workflow") === "review" && query.get("limit") === "24";
@@ -1198,6 +1211,148 @@ test("property-wide work and relationship pages remain reachable", async ({
   expect(taskRequests.length).toBeGreaterThanOrEqual(3);
   expect(taskRequests.every((input) => input["instructionId"] === undefined)).toBe(true);
   expect(taskRequests.at(-1)?.["after"]).toBe("task-next");
+});
+
+test("party searches discard stale selections and relationship retries retain their mutation identity", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const selected = instruction("instruction-party");
+  const selectedProperty = property("property-party", "Party property");
+  const detail = {
+    ...selectedProperty,
+    editor: {
+      ...selectedProperty.editor,
+      instruction: instructionEditorProjection(selected),
+    },
+  };
+  const relationshipAttempts: Array<{
+    readonly input: Record<string, unknown> | undefined;
+    readonly key: string | undefined;
+  }> = [];
+  let releaseSlowSearch: (() => void) | undefined;
+  let markSlowSearchStarted: (() => void) | undefined;
+  const slowSearchStarted = new Promise<void>((resolve) => {
+    markSlowSearchStarted = resolve;
+  });
+  const slowSearchReleased = new Promise<void>((resolve) => {
+    releaseSlowSearch = resolve;
+  });
+  let savedOfferingParty: unknown;
+
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    const body = route.request().postDataJSON() as {
+      input?: Record<string, unknown>;
+      idempotencyKey?: string;
+    };
+    if (operation === "property.work.get") {
+      await fulfilOperation(route, {
+        property: detail,
+        instructions: [selected],
+        selectedInstruction: selected,
+        counts: {},
+      });
+      return;
+    }
+    if (operation === "instruction.get") {
+      await fulfilOperation(route, instructionRecord(selected, detail.id));
+      return;
+    }
+    if (operation === "relationship.listFor") {
+      await fulfilOperation(route, { records: [], nextCursor: null });
+      return;
+    }
+    if (operation === "property.work.list") {
+      await fulfilOperation(route, { items: [], next: null });
+      return;
+    }
+    if (operation === "party.search") {
+      const query = String(body.input?.["query"] ?? "");
+      if (query === "Slow") {
+        markSlowSearchStarted?.();
+        await slowSearchReleased;
+      }
+      await fulfilOperation(route, [
+        { id: `person-${query.toLowerCase()}`, data: { displayName: `${query} Person` } },
+      ]);
+      return;
+    }
+    if (operation === "relationship.people.create") {
+      relationshipAttempts.push({
+        input: body.input,
+        key: body.idempotencyKey,
+      });
+      if (relationshipAttempts.length === 1) {
+        await route.fulfill({
+          status: 503,
+          headers: { "x-office-organisation": "proof-org" },
+          json: { error: "The relationship result is uncertain." },
+        });
+      } else {
+        await fulfilOperation(route, { id: "relationship-created" });
+      }
+      return;
+    }
+    if (operation === "offer.create") {
+      const data = body.input?.["data"] as Record<string, unknown> | undefined;
+      savedOfferingParty = data?.["offeringPartyId"];
+      await fulfilOperation(route, { id: "offer-created" });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+
+  await page.goto(
+    "/account-proof#properties/proof-org/property-party/instructions/instruction-party/overview",
+  );
+  await expect(page.getByRole("heading", { name: "Party property" })).toBeVisible();
+
+  const relationships = page
+    .locator("section.property-panel")
+    .filter({ has: page.getByRole("heading", { name: "People" }) });
+  await relationships.getByRole("button", { name: "Link a party" }).click();
+  await relationships.getByLabel("Search People").fill("Client");
+  await relationships.getByRole("button", { name: "Search" }).click();
+  await relationships.getByRole("button", { name: "Client Person" }).click();
+  await relationships.getByLabel("Role").selectOption("owner");
+  await relationships.getByRole("button", { name: "Add relationship" }).click();
+  await expect(relationships.getByText("The relationship result is uncertain.")).toBeVisible();
+  await relationships.getByRole("button", { name: "Add relationship" }).click();
+  await expect.poll(() => relationshipAttempts.length).toBe(2);
+  expect(relationshipAttempts[1]).toEqual(relationshipAttempts[0]);
+  expect(relationshipAttempts[0]?.key).toMatch(/^relationship:/u);
+
+  await page.locator(".property-tabs button").filter({ hasText: "Work" }).click();
+  const offer = page
+    .locator("details.property-composer")
+    .filter({ hasText: "Record offer" });
+  await offer.locator("summary").click();
+  await offer.getByLabel("Offering party").fill("Slow");
+  await offer.getByRole("button", { name: "Search People" }).click();
+  await slowSearchStarted;
+  await offer.getByLabel("Offering party").fill("Fast");
+  await offer.getByRole("button", { name: "Search People" }).click();
+  await expect(offer.getByRole("button", { name: "Fast Person" })).toBeVisible();
+  releaseSlowSearch?.();
+  await expect(offer.getByRole("button", { name: "Slow Person" })).toHaveCount(0);
+
+  await offer.getByRole("button", { name: "Fast Person" }).click();
+  await expect(offer.getByText(/Offering party: Fast Person/u)).toBeVisible();
+  await offer.getByLabel("Offering party").fill("Final");
+  await expect(offer.getByText(/Offering party: Fast Person/u)).toHaveCount(0);
+  await offer.getByRole("button", { name: "Search People" }).click();
+  await offer.getByRole("button", { name: "Final Person" }).click();
+  await offer.getByLabel("Amount (€)").fill("510000");
+  await offer.getByLabel("Received at").fill("2026-11-13T12:00");
+  await offer.getByLabel("Channel").fill("email");
+  await offer.getByRole("checkbox").check();
+  await offer.getByRole("button", { name: "Record offer" }).click();
+  await expect.poll(() => savedOfferingParty).toBe("person-final");
 });
 
 test("equal-revision instructions never share property editor drafts", async ({

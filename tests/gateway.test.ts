@@ -7,6 +7,25 @@ import { environment, accountRequest } from './helpers.js';
 import { hash } from '../apps/gateway/src/security.js';
 import { parseOfficeProfileBootstrap } from '../apps/frontend/src/adapters/profile-bootstrap.js';
 describe('gateway authorisation', () => {
+  it('caches hashed public bundles while keeping documents, stable assets and failures uncached', async () => {
+    const { env } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    env.ASSETS.fetch = async request => {
+      const path = new URL((request as Request).url).pathname;
+      return new Response(path.includes('missing') ? '<html>Account</html>' : '/* public asset */', {
+        status: path.includes('failed') ? 404 : 200,
+        headers: { 'content-type': path.includes('missing') || path === '/' ? 'text/html' : path.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8' },
+      });
+    };
+    for (const path of ['/office-assets/account-ABCD1234.js', '/office-assets/chunk-EFGH5678.js', '/office-assets/account-ABCD1234.css']) {
+      const response = await app.fetch(new Request(`${env.APP_ORIGIN}${path}`), env);
+      expect(response.headers.get('cache-control'), path).toBe('public, max-age=31536000, immutable');
+    }
+    for (const path of ['/account', '/appearance.js', '/office-theme.css', '/office-assets/unhashed.js', '/office-assets/missing-ABCD1234.js', '/office-assets/failed-ABCD1234.js', '/api/me']) {
+      const response = await app.fetch(new Request(`${env.APP_ORIGIN}${path}`), env);
+      expect(response.headers.get('cache-control'), path).toBe('no-store');
+    }
+  });
   it('caches the public estate illustration on the shared host without caching account responses', async () => {
     const { env, stub } = await environment();
     env.WORKSPACE_ROUTING = 'shared';
@@ -23,7 +42,7 @@ describe('gateway authorisation', () => {
     await buildFrontend();
     const files = ['appearance.js', 'paper-tokens.css', 'office-theme.css',
       ...readdirSync('dist/frontend/office-assets').map(name => `office-assets/${name}`)];
-    for (const page of ['index.html', 'mobile-login.html']) {
+    for (const page of ['index.html']) {
       const html = readFileSync(`dist/frontend/${page}`, 'utf8');
       expect(html).not.toMatch(/__ACCOUNT_|__MOBILE_/u);
       for (const match of html.matchAll(/(?:src|href)="\/([^"?#]+\.(?:js|css))"/gu)) {
@@ -49,8 +68,30 @@ describe('gateway authorisation', () => {
       expect((await app.fetch(new Request('https://old.example.com/', { method }), env)).status).toBe(404);
     }
   });
+  it('redirects legacy workspace links to the shared Reagent host without opening a workspace', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const workspaceHost = `w-${'a'.repeat(32)}.${env.WORKSPACE_DOMAIN}`;
+    for (const method of ['GET', 'HEAD']) {
+      const response = await app.fetch(new Request(`https://${workspaceHost}/settings/profile?source=bookmark`, { method }), env);
+      expect(response.status).toBe(308);
+      expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/settings/profile?source=bookmark`);
+    }
+    expect(stub.fetch).not.toHaveBeenCalled();
+    expect(stub.initialise).not.toHaveBeenCalled();
+    expect(stub.launch).not.toHaveBeenCalled();
+  });
+  it('refuses mutations sent to a legacy workspace host in shared mode', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const workspaceHost = `w-${'a'.repeat(32)}.${env.WORKSPACE_DOMAIN}`;
+    const response = await app.fetch(new Request(`https://${workspaceHost}/api/workspace/stop`, { method: 'POST' }), env);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('Reagent address') });
+    expect(stub.stopWorkspace).not.toHaveBeenCalled();
+  });
   it('keeps setup-only publication closed even when credentials and a valid session exist', async () => {
-    const { env, stub } = await environment(); env.SETUP_ONLY = 'true';
+    const { env, stub } = await environment(); env.SETUP_ONLY = 'true'; env.WORKSPACE_ROUTING = 'shared';
     expect(await (await app.fetch(accountRequest('/api/me'),env)).json()).toMatchObject({ authenticated:false, loginConfigured:false, setupRequired:true });
     for(const path of ['/auth/login','/auth/callback','/connections','/api/files/secret','/api/workspace/launch'])expect((await app.fetch(accountRequest(path),env)).status).toBe(503);
     expect((await app.fetch(new Request(`https://w-${'a'.repeat(32)}.${env.WORKSPACE_DOMAIN}/`),env)).status).toBe(503);
@@ -72,6 +113,14 @@ describe('gateway authorisation', () => {
     deletion.headers.set('x-file-version', '7');
     expect((await app.fetch(deletion, env)).status).toBe(200);
     expect(stub.deleteArtifact).toHaveBeenCalledWith('old-file', 7);
+  });
+  it('rejects malformed encoded upload filenames as a client error', async () => {
+    const { env, stub } = await environment();
+    const upload = accountRequest('/api/workspace/upload', 'POST', undefined);
+    upload.headers.set('x-filename', '%E0%A4%A');
+    const response = await app.fetch(new Request(upload, { body: 'private source' }), env);
+    expect(response.status).toBe(400);
+    expect(stub.putArtifact).not.toHaveBeenCalled();
   });
   it('returns a conflict when a file changes before confirmed deletion', async () => {
     const { env, stub } = await environment();
@@ -100,9 +149,9 @@ describe('gateway authorisation', () => {
     }
     expect((await app.fetch(new Request(`${env.APP_ORIGIN}/api/email/mock/inbox`), env)).status).toBe(401);
 
-    const entry = await app.fetch(accountRequest('/'), env);
+    const entry = await app.fetch(accountRequest('/?screen=properties'), env);
     expect(entry.status).toBe(303);
-    expect(entry.headers.get('location')).toBe('/');
+    expect(entry.headers.get('location')).toBe('/?screen=properties');
     expect(entry.headers.get('set-cookie')).toContain('__Host-office_workspace=');
     expect(stub.initialise).toHaveBeenCalledOnce();
     expect(stub.launch).toHaveBeenCalledOnce();
@@ -118,6 +167,12 @@ describe('gateway authorisation', () => {
     expect(forwarded.headers.get('cookie')).toBeNull();
 
     const sharedCookies = `__Host-office_session=alice; ${workspaceCookie}`;
+    for (const path of ['/', '/office-context']) {
+      const externalFetch = await app.fetch(new Request(`${env.APP_ORIGIN}${path}`, { headers: {
+        cookie: sharedCookies, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty',
+      } }), env);
+      expect(externalFetch.status).toBe(403);
+    }
     const context = await app.fetch(new Request(`${env.APP_ORIGIN}/office-context`, { headers: { cookie: sharedCookies } }), env);
     expect(await context.json()).toMatchObject({ accountURL: `${env.APP_ORIGIN}/account`, accountName: 'alice', accountEmail: 'alice@example.com', workspaceId: expect.any(String) });
     const guard = await app.fetch(new Request(`${env.APP_ORIGIN}/office-storage-guard.js`, { headers: { cookie: sharedCookies } }), env);
@@ -131,6 +186,22 @@ describe('gateway authorisation', () => {
     expect(mismatchedLogin.status).toBe(303);
     expect(mismatchedLogin.headers.get('set-cookie')).toContain('__Host-office_workspace=');
     expect(db.raw.prepare('SELECT user_id FROM workspaces ORDER BY user_id').all()).toEqual([{ user_id: 'alice' }, { user_id: 'bob' }]);
+  });
+  it('routes external shared-host document links through the account page without opening private data', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    for (const cookie of ['', '__Host-office_session=alice']) {
+      const response = await app.fetch(new Request(`${env.APP_ORIGIN}/?screen=properties`, { headers: {
+        cookie, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document',
+      } }), env);
+      expect(response.status).toBe(303);
+      expect(response.headers.get('location')).toBe(`${env.APP_ORIGIN}/account?screen=properties#properties`);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('set-cookie')).toBeNull();
+    }
+    expect(stub.initialise).not.toHaveBeenCalled();
+    expect(stub.launch).not.toHaveBeenCalled();
+    expect(stub.fetch).not.toHaveBeenCalled();
   });
   it('consumes shared-host launch tickets without exposing a workspace identifier in the hostname', async () => {
     const { env, stub } = await environment();
@@ -262,6 +333,7 @@ describe('gateway authorisation', () => {
       organisations: [{ id: 'org-a' }],
     });
     expect(panel.headers.get('content-security-policy')).toContain(`frame-ancestors https://w-${workspace}.${env.WORKSPACE_DOMAIN};`);
+    expect(panel.headers.get('content-security-policy')).toContain("frame-src 'self' blob:;");
 
     db.raw.prepare("UPDATE organisations SET name='Refreshed agency' WHERE id='org-a'").run();
     expect(await (await app.fetch(accountRequest('/api/me'), env)).json()).toMatchObject({

@@ -4,7 +4,8 @@ import { estatePropertyCategory } from '../../../packages/estate-agents/src/cont
 import { estateAgentRequestForPrincipal, estateCampaignInputBudget, estatePropertyListType } from './estate-agents.js';
 import type { Env, Principal, WorkspaceRecord } from './types.js';
 
-const identifier=z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/);
+const propertyIdentifier=z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+const internalIdentifier=z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/u);
 const listQuery=z.object({
   q:z.string().trim().max(200).optional(),type:estatePropertyListType.optional(),category:estatePropertyCategory.optional(),
   status:z.enum(['draft','facts_confirmed','campaign_ready','approved','archived']).optional(),
@@ -85,7 +86,7 @@ function selectedCampaign(env:Env,campaign:EstateDto){return{
 };}
 
 async function propertyDetail(env:Env,workspace:WorkspaceRecord,propertyId:string):Promise<{response:Response;body:EstateDto}>{
-  return routed(env,workspace,`/properties/${encodeURIComponent(identifier.parse(propertyId))}`);
+  return routed(env,workspace,`/properties/${encodeURIComponent(propertyIdentifier.parse(propertyId))}`);
 }
 
 async function readiness(env:Env,workspace:WorkspaceRecord,propertyId:string,statusBody?:EstateDto):Promise<Response>{
@@ -113,7 +114,7 @@ async function readiness(env:Env,workspace:WorkspaceRecord,propertyId:string,sta
 }
 
 async function campaign(env:Env,workspace:WorkspaceRecord,campaignId:string):Promise<Response>{
-  const id=identifier.parse(campaignId),enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
+  const id=internalIdentifier.parse(campaignId),enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
   const detail=await routed(env,workspace,`/campaigns/${encodeURIComponent(id)}`);if(!detail.response.ok)return errorResult(env,detail.response,detail.body);
   if(!detail.body.campaign)return jsonResponse({error:'Campaign not found',code:'not_found',actionUrl:actionUrl(env)},404);
   return jsonResponse({campaign:selectedCampaign(env,detail.body.campaign)});
@@ -145,7 +146,7 @@ async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspac
   const jobMatch=/^\/estate-agents\/jobs\/([^/]+)$/.exec(path);
   if(jobMatch&&request.method==='GET'){
     const enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
-    const id=identifier.parse(decodeURIComponent(jobMatch[1]!)),result=await routed(env,workspace,`/jobs/${encodeURIComponent(id)}`);if(!result.response.ok)return errorResult(env,result.response,result.body);
+    const id=internalIdentifier.parse(decodeURIComponent(jobMatch[1]!)),result=await routed(env,workspace,`/jobs/${encodeURIComponent(id)}`);if(!result.response.ok)return errorResult(env,result.response,result.body);
     const job=result.body.job;if(!job||job.type!=='campaign_render'||typeof job.targetId!=='string')return jsonResponse({error:'Campaign job not found',code:'not_found',actionUrl:deepLink},404);
     const base={id:job.id,status:job.status,attempts:job.attempts,error:job.error??null,campaignId:job.targetId};
     if(job.status!=='succeeded')return jsonResponse({job:base,actionUrl:deepLink});

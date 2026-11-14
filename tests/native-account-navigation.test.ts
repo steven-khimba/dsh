@@ -3,6 +3,7 @@ import {
   LEGACY_ACCOUNT_PANELS,
   parsePropertyBridgeRequest,
   propertyAccountDestination,
+  resolveExactAccountNavigation,
   resolveAccountNavigation,
 } from '../packages/hosted-office/src/client/account-navigation.js';
 
@@ -24,6 +25,8 @@ describe('native account navigation consolidation', () => {
     expect(propertyAccountDestination('org-1', 'property-1', 'instruction-1'))
       .toBe('#properties/org-1/property-1/instructions/instruction-1/overview');
     expect(() => propertyAccountDestination('org-1', '../property')).toThrow('Invalid property account destination');
+    expect(propertyAccountDestination('org:1', 'property:1', 'instruction:1'))
+      .toBe('#properties/org%3A1/property%3A1/instructions/instruction%3A1/overview');
   });
 
   it('opens Email in its own panel without requiring CRM access', () => {
@@ -108,6 +111,17 @@ describe('native account navigation consolidation', () => {
     }
     expect(resolveAccountNavigation('properties', '#properties/org/property/instructions/instruction-1/work', allAccess)?.destination)
       .toBe('#properties/org/property/instructions/instruction-1/work');
+    expect(resolveAccountNavigation('properties', '#properties/org:one/property:one/instructions/instruction:one/work', allAccess)?.destination)
+      .toBe('#properties/org%3Aone/property%3Aone/instructions/instruction%3Aone/work');
+    expect(resolveAccountNavigation('people', '#people/org:one/person:one', allAccess)?.destination)
+      .toBe('#people/org%3Aone/person%3Aone');
+    for (const destination of [
+      '#properties/org/property%2Fone/overview',
+      '#properties/org/property%5Cone/overview',
+      '#properties/org/%2E%2E/overview',
+      '#properties/org/property%252Fone/overview',
+    ]) expect(resolveAccountNavigation('properties', destination, allAccess)?.destination).toBe('#properties');
+    expect(resolveAccountNavigation('people', '#people/org/person%2Fone', allAccess)?.destination).toBe('#people');
     expect(resolveAccountNavigation('properties', '#properties/org/property/unknown', allAccess)?.destination)
       .toBe('#properties');
     expect(resolveAccountNavigation('properties', '#properties/org/property/instructions/instruction-1/unknown', allAccess)?.destination)
@@ -123,5 +137,37 @@ describe('native account navigation consolidation', () => {
       expect(resolveAccountNavigation('properties', `#properties/org/property/${section}`, allAccess)?.destination)
         .toBe(`#properties/org/property/${({ details: 'overview', assets: 'documents', campaign: 'marketing', history: 'activity' } as const)[section as 'details' | 'assets' | 'campaign' | 'history']}`);
     }
+  });
+
+  it('canonicalises recognised saved links and fences their decoded organisation', () => {
+    const encodedAccess = { ...allAccess, organisationId: 'org:one' };
+    expect(resolveExactAccountNavigation(
+      'properties',
+      '#properties/org:one/property:one/instructions/instruction:one/details',
+      encodedAccess,
+    )?.destination).toBe('#properties/org%3Aone/property%3Aone/instructions/instruction%3Aone/overview');
+    expect(resolveExactAccountNavigation(
+      'catalogue',
+      '#catalogue/org:one/property:one/campaign',
+      encodedAccess,
+    )?.destination).toBe('#properties/org%3Aone/property%3Aone/marketing');
+    expect(resolveExactAccountNavigation(
+      'people', '#people/org%3Aone/person%3Aone', encodedAccess,
+    )?.destination).toBe('#people/org%3Aone/person%3Aone');
+    expect(resolveExactAccountNavigation(
+      'properties', '#properties/org%3Aother/property%3Aone/overview', encodedAccess,
+    )).toBeNull();
+    expect(resolveExactAccountNavigation(
+      'people', '#people/org:other/person:one', encodedAccess,
+    )).toBeNull();
+    expect(resolveExactAccountNavigation(
+      'properties', '#properties/org%3Aone/property%3Aone/overview', allAccess,
+    )).toBeNull();
+    expect(resolveExactAccountNavigation(
+      'properties', '#properties/org:one/property%252Fother/overview', encodedAccess,
+    )).toBeNull();
+    expect(resolveExactAccountNavigation(
+      'properties', '#properties/new', encodedAccess,
+    )?.destination).toBe('#properties/new');
   });
 });

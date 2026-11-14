@@ -49,9 +49,9 @@ const output = {
 const eventParameters = {
   calendar_id: { type: 'string', description: 'Mock source id returned by calendar_sources. Writes require readOnly to be false.' },
   title: { type: 'string', description: 'Event title, 1 to 160 characters.' },
-  start: { type: 'string', description: 'ISO 8601 start instant with a timezone.' },
-  end: { type: 'string', description: 'ISO 8601 end instant with a timezone.' },
-  all_day: { type: 'boolean', description: 'Whether the event is shown as an all-day event.' },
+  start: { type: 'string', description: 'ISO 8601 start with a timezone. For an all-day event, use midnight on its first calendar date; the server stores that date at UTC midnight.' },
+  end: { type: 'string', description: 'Exclusive ISO 8601 end with a timezone. For an all-day event, use midnight after its last calendar date; never use 23:59:59.' },
+  all_day: { type: 'boolean', description: 'Whether the event uses timezone-independent calendar dates. All-day start and exclusive end must both be midnight boundaries.' },
   location: { type: 'string', description: 'Optional location, at most 200 characters. Pass an empty string to clear it.' },
   notes: { type: 'string', description: 'Optional notes, at most 1,000 characters. Pass an empty string to clear them.' },
 } as const;

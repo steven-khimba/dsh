@@ -17,13 +17,39 @@ const propertyDraftKinds = new Set<z.infer<typeof kindSchema>>([
 ]);
 const baseRevisionSchema = z.union([z.string().max(200), z.number().int().nonnegative(), z.null()]);
 const privateRevisionSchema = z.uuid().nullable();
+const draftDataSchema = z.record(z.string().max(200), z.unknown()).superRefine((data, context) => {
+  const pending = Object.values(data).map(value => ({ value, depth: 1 }));
+  let nodes = 0;
+  while (pending.length) {
+    const current = pending.pop()!;
+    nodes += 1;
+    if (nodes > 10_000 || current.depth > 100) {
+      context.addIssue({ code: 'custom', message: 'Draft data is too deeply nested or complex' });
+      return;
+    }
+    if (current.value === null || ['string', 'boolean'].includes(typeof current.value)
+      || typeof current.value === 'number' && Number.isFinite(current.value)) continue;
+    if (Array.isArray(current.value)) {
+      for (const value of current.value) pending.push({ value, depth: current.depth + 1 });
+      continue;
+    }
+    if (typeof current.value === 'object') {
+      for (const value of Object.values(current.value as Record<string, unknown>)) {
+        pending.push({ value, depth: current.depth + 1 });
+      }
+      continue;
+    }
+    context.addIssue({ code: 'custom', message: 'Draft data must contain JSON values' });
+    return;
+  }
+});
 const draftInput = z.object({
   kind: kindSchema,
   resourceId: idSchema.nullish(),
   baseRevision: baseRevisionSchema,
   revision: privateRevisionSchema,
   writeId: z.uuid(),
-  data: z.record(z.string().max(200), z.json()),
+  data: draftDataSchema,
 }).strict();
 
 type DraftRow = {
@@ -70,12 +96,27 @@ export async function listPrivateDrafts(env: Env, identity: DraftIdentity, limit
     WHERE organisation_id=? AND user_id=? AND updated_at>? AND ${accessible}
       AND (d.kind<>'chat' OR COALESCE(length(trim(json_extract(d.data_json,'$.text'))),0)>0)
     ORDER BY updated_at DESC,id LIMIT ?`)
-    .bind(identity.organisationId, identity.userId, now() - ttlSeconds, limit).all<Omit<DraftRow, 'data_json'>>();
-  const visible = await Promise.all(result.results.map(async row =>
-    propertyDraftKinds.has(row.kind) && row.resource_id
-      ? await propertyAvailable(env, identity, row.resource_id) ? row : undefined
-      : row));
-  return visible.filter(row => row !== undefined).map(metadata);
+    .bind(identity.organisationId, identity.userId, now() - ttlSeconds, 100).all<Omit<DraftRow, 'data_json'>>();
+  let propertyDraftsUnavailable = false;
+  const visible: Omit<DraftRow, 'data_json'>[] = [];
+  const checks = new Map<string, Promise<boolean>>();
+  for (let offset = 0; offset < result.results.length && visible.length < limit; offset += 8) {
+    const batch = await Promise.all(result.results.slice(offset, offset + 8).map(async row => {
+      if (!propertyDraftKinds.has(row.kind) || !row.resource_id) return row;
+      if (propertyDraftsUnavailable) return undefined;
+      let check = checks.get(row.resource_id);
+      if (!check) { check = propertyAvailable(env, identity, row.resource_id); checks.set(row.resource_id, check); }
+      try { return await check ? row : undefined; }
+      catch (error) {
+        if (!(error instanceof HTTPException)) throw error;
+        propertyDraftsUnavailable = true;
+        return undefined;
+      }
+    }));
+    visible.push(...batch.filter(row => row !== undefined));
+  }
+  return { drafts: visible.slice(0, limit).map(metadata),
+    ...(propertyDraftsUnavailable ? { propertyDraftsUnavailable: true } : {}) };
 }
 
 export async function purgeExpiredDrafts(env: Env): Promise<void> {
@@ -119,7 +160,7 @@ async function handle(request: Request, env: Env, identity: DraftIdentity, id?: 
   if (!active) return json({ error: 'Organisation access is not permitted' }, 403);
   if (!id) {
     if (request.method !== 'GET') return json({ error: 'Invalid draft operation' }, 405);
-    return json({ drafts: await listPrivateDrafts(env, identity) });
+    return json(await listPrivateDrafts(env, identity));
   }
   const draftId = idSchema.parse(id);
   const key = [identity.organisationId, identity.userId, draftId];

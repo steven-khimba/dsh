@@ -4,6 +4,7 @@ import type {
   PropertyClient,
   RelationshipRecord,
 } from "../../adapters/property-client.js";
+import { localDateInputValue } from "../../shared/date-time.js";
 import { humanise, splitIds } from "./model.js";
 import {
   errorMessage,
@@ -12,6 +13,10 @@ import {
   Status,
   stringValue,
 } from "./internal.js";
+import {
+  preparePendingCreate,
+  type PendingCreate,
+} from "./pending-create.js";
 
 function RelationshipEditor({
   client,
@@ -155,6 +160,7 @@ export function RelationshipsPanel({
   const [failure, setFailure] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
   const generation = useRef(0);
+  const searchGeneration = useRef(0);
   const [linking, setLinking] = useState(false);
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<
@@ -164,6 +170,9 @@ export function RelationshipsPanel({
     readonly id: string;
     readonly name: string;
   }>();
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  const pendingRelationship = useRef<PendingCreate | undefined>(undefined);
   const load = () => {
     const requestGeneration = ++generation.current;
     setFailure("");
@@ -218,7 +227,7 @@ export function RelationshipsPanel({
   const end = async (item: RelationshipRecord) => {
     const data = {
       ...item.relationship.data,
-      effectiveTo: new Date().toISOString().slice(0, 10),
+      effectiveTo: localDateInputValue(),
     };
     try {
       await client.mutate(
@@ -237,41 +246,56 @@ export function RelationshipsPanel({
   };
   const link = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selectedCandidate) return;
-    const values = new FormData(event.currentTarget);
+    if (!selectedCandidate || creatingRef.current) return;
+    const form = event.currentTarget;
+    const values = new FormData(form);
     const role = formText(values, "role");
     const ownership = formText(values, "ownership");
     if (role !== "owner" && ownership) {
       setFailure("Only an owner relationship can have an ownership share.");
       return;
     }
+    const input = {
+      data: {
+        fromPartyId: selectedCandidate.id,
+        targetKind: "property",
+        targetId: property.id,
+        role,
+        effectiveFrom: formText(values, "effectiveFrom") || null,
+        effectiveTo: formText(values, "effectiveTo") || null,
+        capacity: formText(values, "capacity").trim() || null,
+        authorityEvidenceDocumentIds: splitIds(formText(values, "evidence")),
+        ownershipShareBasisPoints: ownership
+          ? Math.round(Number(ownership) * 100)
+          : null,
+      },
+    };
+    pendingRelationship.current = preparePendingCreate(
+      pendingRelationship.current,
+      "relationship",
+      input,
+      () => input,
+    );
+    creatingRef.current = true;
+    setCreating(true);
+    setFailure("");
     try {
       await client.mutate(
         "relationship.people.create",
-        {
-          data: {
-            fromPartyId: selectedCandidate.id,
-            targetKind: "property",
-            targetId: property.id,
-            role,
-            effectiveFrom: formText(values, "effectiveFrom") || null,
-            effectiveTo: formText(values, "effectiveTo") || null,
-            capacity: formText(values, "capacity").trim() || null,
-            authorityEvidenceDocumentIds: splitIds(
-              formText(values, "evidence"),
-            ),
-            ownershipShareBasisPoints: ownership
-              ? Math.round(Number(ownership) * 100)
-              : null,
-          },
-        },
-        idempotencyKey("relationship"),
+        pendingRelationship.current.input,
+        pendingRelationship.current.key,
       );
+      pendingRelationship.current = undefined;
       setLinking(false);
       setSelectedCandidate(undefined);
+      setCandidates([]);
+      setQuery("");
       load();
     } catch (error) {
       setFailure(errorMessage(error));
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
     }
   };
   return (
@@ -289,6 +313,10 @@ export function RelationshipsPanel({
             className="secondary"
             onClick={() => {
               setLinking((value) => !value);
+              searchGeneration.current += 1;
+              setCandidates([]);
+              setSelectedCandidate(undefined);
+              setQuery("");
             }}
           >
             Link a party
@@ -301,11 +329,18 @@ export function RelationshipsPanel({
           <form
             onSubmit={(event) => {
               event.preventDefault();
+              const requestGeneration = ++searchGeneration.current;
+              setSelectedCandidate(undefined);
+              setCandidates([]);
               client
                 .searchParties(query)
-                .then(setCandidates)
+                .then((results) => {
+                  if (searchGeneration.current === requestGeneration)
+                    setCandidates(results);
+                })
                 .catch((error: unknown) => {
-                  setFailure(errorMessage(error));
+                  if (searchGeneration.current === requestGeneration)
+                    setFailure(errorMessage(error));
                 });
             }}
           >
@@ -316,12 +351,16 @@ export function RelationshipsPanel({
                 required
                 maxLength={200}
                 value={query}
+                disabled={creating}
                 onChange={(event) => {
+                  searchGeneration.current += 1;
                   setQuery(event.target.value);
+                  setCandidates([]);
+                  setSelectedCandidate(undefined);
                 }}
               />
             </label>
-            <button type="submit">Search</button>
+            <button type="submit" disabled={creating}>Search</button>
           </form>
           {selectedCandidate ? (
             <form
@@ -370,10 +409,13 @@ export function RelationshipsPanel({
                 Authority evidence document IDs
                 <input name="evidence" />
               </label>
-              <button type="submit">Add relationship</button>
+              <button type="submit" disabled={creating}>
+                {creating ? "Adding…" : "Add relationship"}
+              </button>
               <button
                 type="button"
                 className="secondary"
+                disabled={creating}
                 onClick={() => {
                   setSelectedCandidate(undefined);
                 }}

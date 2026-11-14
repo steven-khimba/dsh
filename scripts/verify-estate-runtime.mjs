@@ -80,6 +80,12 @@ assert(suggestionHasSubstantiveEvidence({field:'bedrooms',value:0},'This propert
 assert(suggestionHasSubstantiveEvidence({field:'berRating',value:'B2'},'BER: B2'),'A supported short BER rating was rejected');
 assert(suggestionHasSubstantiveEvidence({field:'berEpi',value:105.2},'Energy performance indicator: 105.2 kWh/m2/yr.'),'A supported decimal EPI was rejected');
 assert(suggestionHasSubstantiveEvidence({field:'berNumber',value:'012345678'},'BER certificate number: 012345678.'),'A supported BER certificate number with a leading zero was rejected');
+const unrelatedNegation='The property is not detached and has a garage.';
+assert(!suggestionHasSubstantiveEvidence({field:'hasGarage',value:false},unrelatedNegation),'An unrelated negation was accepted as false garage evidence');
+assert(suggestionHasSubstantiveEvidence({field:'hasGarage',value:true},unrelatedNegation),'A supported positive garage statement was rejected');
+assert(suggestionHasSubstantiveEvidence({field:'isDetached',value:false},unrelatedNegation),'A field-local detached negation was rejected');
+assert(!suggestionHasSubstantiveEvidence({field:'price',value:'three bedrooms'},'The property has three bedrooms.'),'An unrelated multi-word value was accepted as price evidence');
+assert(suggestionHasSubstantiveEvidence({field:'accommodation.Living Room.description',value:'bright south facing room'},'Living Room: a bright south facing room with garden access.'),'A source-backed room description was rejected');
 const sourceBudgetFixture=budgetSourceText(Array.from({length:4},(_,index)=>({assetId:`budget-${index}`,filename:`budget-${index}.pdf`,text:'x'.repeat(80000)})),100000);
 assert(sourceBudgetFixture.disclosure.truncated===true&&sourceBudgetFixture.disclosure.truncatedSources.length===4,'Four 80k sources were not truncated to the broker-safe budget');
 assert(JSON.stringify({sourceExcerpts:sourceBudgetFixture.sources,sourceTruncation:sourceBudgetFixture.disclosure}).length<300000,'Budgeted source fixture exceeded the broker input limit');
