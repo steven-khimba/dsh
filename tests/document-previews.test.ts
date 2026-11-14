@@ -74,6 +74,29 @@ describe('document previews', () => {
     expect(original.headers.get('content-disposition')).toContain('report.pdf');
   });
 
+  it('logs only a sanitised stage when the runtime RPC throws a TypeError', async () => {
+    const { env, stub } = await previewEnvironment();
+    (stub as any).documentPreviewRequest = vi.fn(async () => { throw new TypeError('RPC transport rejected the request'); });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const artifactId = '11111111-1111-4111-8111-111111111111';
+
+    const response = await app.fetch(accountRequest('/api/document-previews', 'POST', {
+      source: { owner: 'workspace-file', artifactId, artifactVersion: 7 },
+    }), env);
+
+    expect(response.status).toBe(500);
+    const diagnostics = logged.mock.calls.map(([entry]) => String(entry))
+      .filter(entry => entry.includes('document_preview_type_error'));
+    expect(diagnostics).toHaveLength(1);
+    expect(JSON.parse(diagnostics[0]!)).toEqual({
+      event: 'document_preview_type_error', stage: 'runtime.rpc', category: 'TypeError',
+      message: 'RPC transport rejected the request',
+    });
+    expect(diagnostics[0]).not.toContain(artifactId);
+    expect(diagnostics[0]).not.toContain('report.pdf');
+    expect(diagnostics[0]).not.toContain('preview test');
+  });
+
   it('serves the authenticated preview API from a dedicated workspace hostname', async () => {
     const { env, db, stub } = await previewEnvironment();
     env.WORKSPACE_ROUTING = 'subdomain';

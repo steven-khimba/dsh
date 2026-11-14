@@ -21,6 +21,31 @@ const supportedContentTypes = new Set([
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ]);
 
+type PreviewDiagnosticStage =
+  | 'create.input'
+  | 'create.resolve'
+  | 'create.identity'
+  | 'create.token'
+  | 'create.encode'
+  | 'create.response'
+  | 'runtime.stub'
+  | 'runtime.initialise'
+  | 'runtime.request'
+  | 'runtime.rpc';
+
+async function diagnoseTypeError<T>(stage: PreviewDiagnosticStage, operation: () => T | Promise<T>): Promise<T> {
+  try { return await operation(); }
+  catch (error) {
+    if (error instanceof Error && error.name === 'TypeError') {
+      console.error(JSON.stringify({
+        event: 'document_preview_type_error', stage, category: 'TypeError',
+        message: error.message.replace(/[\r\n\t]+/gu, ' ').slice(0, 300),
+      }));
+    }
+    throw error;
+  }
+}
+
 export const documentPreviewSource = z.union([
   z.object({ owner: z.literal('crm'), documentId: identifier }).strict(),
   z.object({ owner: z.literal('crm-brochure'), brochureId: identifier, artifactId: identifier }).strict(),
@@ -245,9 +270,10 @@ function exactMatches(token: PreviewToken, exact: ExactSource): boolean {
 }
 
 async function runtimeRequest(env: Env, workspaceId: string, path: string, init?: RequestInit): Promise<Response> {
-  const stub = previewWorkspace(env, workspaceId);
-  await stub.initialise(workspaceId);
-  return stub.documentPreviewRequest(new Request(`https://office.internal${path}`, init));
+  const stub = await diagnoseTypeError('runtime.stub', () => previewWorkspace(env, workspaceId));
+  await diagnoseTypeError('runtime.initialise', () => stub.initialise(workspaceId));
+  const request = await diagnoseTypeError('runtime.request', () => new Request(`https://office.internal${path}`, init));
+  return diagnoseTypeError('runtime.rpc', () => stub.documentPreviewRequest(request));
 }
 
 function publicManifest(token: string, payload: PreviewToken, raw: unknown) {
@@ -296,26 +322,28 @@ export const documentPreviews = new Hono<AppBindings>();
 
 async function createPreview(request: Request, env: Env, principal: Principal, workspace: PreviewWorkspace, expectedOrigin: string): Promise<Response> {
   requireSameOrigin(request, expectedOrigin);
-  const input = createInput.parse(await request.json());
-  const exact = await resolveSource(env, principal, workspace, input.source);
-  const runtimeId = await hash(JSON.stringify([
+  const input = await diagnoseTypeError('create.input', async () => createInput.parse(await request.json()));
+  const exact = await diagnoseTypeError('create.resolve', () => resolveSource(env, principal, workspace, input.source));
+  const runtimeId = await diagnoseTypeError('create.identity', () => hash(JSON.stringify([
     rendererVersion, workspace.id, principal.userId, principal.organisationId, input.source,
     exact.revision, exact.authoritativeDigest, exact.runtimeDigest, exact.bytes.byteLength,
-  ]));
+  ])));
   const payload: PreviewToken = {
     workspaceId: workspace.id, source: input.source, filename: exact.filename, contentType: exact.contentType,
     bytes: exact.bytes.byteLength, authoritativeDigest: exact.authoritativeDigest, runtimeDigest: exact.runtimeDigest,
     revision: exact.revision, runtimeId, issuedAt: Math.floor(Date.now() / 1000),
   };
-  const token = await seal(payload, tokenBinding(principal), env.TOKEN_ENCRYPTION_KEYS);
+  const token = await diagnoseTypeError('create.token', () => seal(payload, tokenBinding(principal), env.TOKEN_ENCRYPTION_KEYS));
+  const body = await diagnoseTypeError('create.encode', () => JSON.stringify({
+    previewId: runtimeId, filename: exact.filename, contentType: exact.contentType,
+    digest: exact.runtimeDigest, bytesBase64: bytesToBase64(exact.bytes), ...(input.retry ? { retry: true } : {}),
+  }));
   const response = await runtimeRequest(env, workspace.id, '/__office/document-previews', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      previewId: runtimeId, filename: exact.filename, contentType: exact.contentType,
-      digest: exact.runtimeDigest, bytesBase64: bytesToBase64(exact.bytes), ...(input.retry ? { retry: true } : {}),
-    }), signal: request.signal,
+    body, signal: request.signal,
   });
-  const raw = await response.json().catch(() => ({ status: 'failed', error: 'Document preview could not be prepared.' }));
+  const raw = await diagnoseTypeError('create.response', () => response.json()
+    .catch(() => ({ status: 'failed', error: 'Document preview could not be prepared.' })));
   if (!response.ok && response.status !== 202) throw new HTTPException(response.status as 400, { message: 'Document preview could not be prepared.' });
   return Response.json(publicManifest(token, payload, raw), { status: response.status === 202 ? 202 : 200, headers: {
     'cache-control': 'private, no-store', 'x-office-organisation': principal.organisationId ?? '',
