@@ -426,14 +426,14 @@ export function PropertyDetail({
           </button>
         ))}
       </nav>
-      {(route.section === "marketing" || (props.profile.crmScope !== "full" && route.section === "overview")) &&
+      {props.profile.crmScope !== "full" && route.section === "overview" &&
       (!selected || validatedInstruction) ? (
         <BrochurePanel
           client={client}
           property={property}
           instruction={validatedInstruction}
           organisationId={route.organisationId}
-          catalogueOnly={props.profile.crmScope !== "full"}
+          catalogueOnly
         />
       ) : null}
       {work ? (

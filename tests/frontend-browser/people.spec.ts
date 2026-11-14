@@ -381,6 +381,10 @@ test('returning from a record preserves the People directory state without refet
 
   await page.goto('/account-proof#people');
   await expect(page.getByText('Ada Lovelace', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'People', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add person' })).toHaveAttribute('data-icon', 'add');
+  await expect(page.getByRole('button', { name: 'Show archived people' })).toHaveAttribute('data-icon', 'archive');
+  await expect(page.getByRole('button', { name: 'Search', exact: true })).toHaveAttribute('data-icon', 'search');
   const initialDirectoryReads = directoryReads;
   await page.getByLabel('Search people').fill('Ada');
   await page.getByRole('button', { name: 'Search', exact: true }).click();

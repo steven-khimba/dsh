@@ -3,6 +3,7 @@ import type { FeatureProps } from '../../contracts/application.js';
 import { createPeopleClient, peopleRecordName, type GroupData, type OrganisationData, type PartyData, type PartyDetail, type PartyKind, type PartyRecord, type PersonData, type PostalAddress } from '../../adapters/people-client.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
 import { Dialog } from '../../shared/Dialog.js';
+import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { PartyEditor } from './editors.js';
 import { ActivityPanel, HistoryPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, type PrivacyOutcome } from './panels.js';
@@ -93,9 +94,17 @@ function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArch
     const data = record.data as PersonData; return [preferred(data.emails), preferred(data.telephones), data.addresses[0]?.townOrCity].filter(Boolean).join(' · ');
   };
   return <>
-    <PageHeader title={directory[kind].tab} actions={<button type="button" onClick={onCreate}>Add {directory[kind].singular}</button>} />
+    <PageHeader title={directory[kind].tab} />
     <nav className="people-tabs" aria-label="People record types">{(Object.keys(directory) as PartyKind[]).map(value => <button type="button" aria-current={kind === value ? 'page' : undefined} key={value} onClick={() => { setKind(value); if (value !== 'person') setArchivedOnly(false); }}>{directory[value].tab}</button>)}<button type="button" onClick={onStaff}>Staff</button></nav>
-    <form className="people-directory-search" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); }}><label>Search {directory[kind].plural}<input type="search" maxLength={320} autoComplete="off" placeholder={kind === 'party_group' ? 'Group name' : 'Name, email, telephone or address'} value={query} onChange={event => { setQuery(event.currentTarget.value); }} /></label><button type="submit" className="people-secondary">Search</button>{kind === 'person' && <button type="button" className="people-secondary" aria-pressed={archivedOnly} onClick={() => { setArchivedOnly(!archivedOnly); }}>{archivedOnly ? 'Show current people' : 'Show archived people'}</button>}</form>
+    <form className="people-directory-toolbar" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); }}>
+      <label className="visually-hidden" htmlFor="people-directory-query">Search {directory[kind].plural}</label>
+      <div className="people-directory-search">
+        <input id="people-directory-query" type="search" maxLength={320} autoComplete="off" placeholder={`Search ${directory[kind].plural}`} value={query} onChange={event => { setQuery(event.currentTarget.value); }} />
+        <GhostIconButton type="submit" icon="search" label="Search" disabled={loading} />
+      </div>
+      <GhostIconButton type="button" icon="add" label={`Add ${directory[kind].singular}`} onClick={onCreate} />
+      {kind === 'person' ? <GhostIconButton type="button" icon="archive" label={archivedOnly ? 'Show current people' : 'Show archived people'} aria-pressed={archivedOnly} disabled={loading} onClick={() => { setArchivedOnly(!archivedOnly); }} /> : null}
+    </form>
     <p className="people-status" role="status">{loading && records.length === 0 ? `Loading ${directory[kind].plural}…` : failure && records.length === 0 ? '' : appliedQuery ? `${String(records.length)} ${records.length === 1 ? directory[kind].singular : directory[kind].plural} shown.` : ''}</p>
     {failure ? <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Try again</button></> : null}
     {!loading && !failure && records.length === 0 ? <p className="people-empty">{archivedOnly ? 'No archived people found.' : appliedQuery ? `No ${directory[kind].plural} match this search.` : `There are no ${directory[kind].plural} in this agency yet.`}</p> : <ul className="people-directory-list">{records.map(record => <li key={record.id}><button type="button" onPointerEnter={() => { if (!dataSavingEnabled()) client.prefetchDetail(record.id); }} onFocus={() => { if (!dataSavingEnabled()) client.prefetchDetail(record.id); }} onClick={() => { onOpen(record); }}><span><strong>{peopleRecordName(record)}</strong>{metadata(record) && <small>{metadata(record)}</small>}</span><span aria-hidden="true">→</span></button></li>)}</ul>}

@@ -11,7 +11,6 @@ import type {
   PropertyClient,
   PropertyInstruction,
 } from "../../adapters/property-client.js";
-import { GhostIconButton } from "../../shared/GhostIconButton.js";
 import "./brochure-actions.css";
 import {
   humanise,
@@ -166,7 +165,6 @@ export function BrochurePanel({
   readonly catalogueOnly: boolean;
 }) {
   const [brochures, setBrochures] = useState<readonly JsonRecord[]>([]);
-  const [next, setNext] = useState<string>();
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -204,13 +202,11 @@ export function BrochurePanel({
             ? page["brochures"].map(brochureRecord)
             : [],
         );
-        setNext(typeof page["next"] === "string" ? page["next"] : undefined);
         setResolvedListKey(listKey);
       })
       .catch((error: unknown) => {
         if (active) {
           setBrochures([]);
-          setNext(undefined);
           setFeedback(errorMessage(error));
           setResolvedListKey(listKey);
         }
@@ -359,31 +355,6 @@ export function BrochurePanel({
       setBusy(false);
     }
   };
-  const artifact = async (
-    brochure: JsonRecord,
-    expected: JsonRecord,
-    open = false,
-  ) => {
-    setFeedback("Loading rendered file…");
-    try {
-      const result = await loadArtifact(client, brochure, expected);
-      const url = URL.createObjectURL(result.blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.rel = "noopener noreferrer";
-      if (open || result.kind === "preview") link.target = "_blank";
-      else link.download = result.filename;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => {
-        URL.revokeObjectURL(url);
-      }, 60_000);
-      setFeedback("");
-    } catch (error) {
-      setFeedback(errorMessage(error));
-    }
-  };
   const prepareApproval = async (brochure: JsonRecord) => {
     setBusy(true);
     try {
@@ -452,27 +423,6 @@ export function BrochurePanel({
       setBusy(false);
     }
   };
-  const loadOlder = async () => {
-    if (!next) return;
-    try {
-      const page = brochureRecord(
-        await client.mutate("brochure.list", {
-          propertyId: property.id,
-          before: next,
-          limit: 20,
-        }),
-      );
-      setBrochures((current) => [
-        ...current,
-        ...(Array.isArray(page["brochures"])
-          ? page["brochures"].map(brochureRecord)
-          : []),
-      ]);
-      setNext(typeof page["next"] === "string" ? page["next"] : undefined);
-    } catch (error) {
-      setFeedback(errorMessage(error));
-    }
-  };
   const query = new URLSearchParams({ workspace: organisationId });
   if (instruction) query.set("instructionId", instruction.id);
   const draftPdfUrl = `/api/crm/properties/${encodeURIComponent(property.id)}/draft-pdf?${query.toString()}`;
@@ -492,9 +442,6 @@ export function BrochurePanel({
     publishedPdf.requestKey === artifactKey
       ? publishedPdf
       : undefined;
-  const inlinePdfUrl = activePdf
-    ? `${activePdf.url}#toolbar=0&navpanes=0&view=FitH`
-    : previewUrl;
   return (
     <section className="property-panel brochure-panel">
       <div className="property-section-heading">
@@ -561,16 +508,6 @@ export function BrochurePanel({
           />
         </div>
       </div>
-      {pdfPending ? (
-        <Status message="Loading brochure…" />
-      ) : (
-        <iframe
-          key={inlinePdfUrl}
-          className="brochure-preview"
-          src={inlinePdfUrl}
-          title={`Brochure preview for ${property.title}`}
-        />
-      )}
       {feedback ? (
         <Status
           message={feedback}
@@ -581,137 +518,42 @@ export function BrochurePanel({
           }
         />
       ) : null}
-      <details className="brochure-history-details">
-        <summary>
-          Brochure history{brochures.length ? ` (${String(brochures.length)})` : ""}
-        </summary>
-        {approvalReview ? (
-          <section className="brochure-approval">
-            <h3>Approval review</h3>
-            <p>
-              Approval is bound to brochure revision {approvalReview.revision},{" "}
-              {String(approvalReview.digests.length)} rendered artefact digest
-              {approvalReview.digests.length === 1 ? "" : "s"}
-              {approvalReview.expiresAt
-                ? `, and expires ${new Date(approvalReview.expiresAt).toLocaleString("en-IE")}`
-                : ""}
-              .
-            </p>
-            {approvalReview.digests.length ? (
-              <details>
-                <summary>Bound artefact digests</summary>
-                <pre>{approvalReview.digests.join("\n")}</pre>
-              </details>
-            ) : null}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                confirmApproval().catch((error: unknown) => {
-                  setFeedback(errorMessage(error));
-                });
-              }}
-            >
-              Approve brochure
-            </button>
-          </section>
-        ) : null}
-        <div className="brochure-history">
-          {brochures.map((brochure, index) => {
-            const artifacts = Array.isArray(brochure["artifacts"])
-              ? brochure["artifacts"]
-                  .map(brochureRecord)
-                  .filter((item) => item["available"] === true)
-              : [];
-            return (
-              <article key={brochureString(brochure, "id")}>
-                <h3>
-                  Brochure ·{" "}
-                  {humanise(brochureString(brochure, "status") || "unknown")}
-                </h3>
-                <small>
-                  Revision {displayPrimitive(brochure["revision"])} · property{" "}
-                  {displayPrimitive(brochure["propertyRevision"])}
-                </small>
-                {Array.isArray(brochure["issues"]) &&
-                brochure["issues"].length ? (
-                  <ul>
-                    {brochure["issues"].map((issue, issueIndex) => {
-                      const item = brochureRecord(issue);
-                      return (
-                        <li
-                          key={`${String(issueIndex)}-${brochureString(item, "code")}`}
-                        >
-                          {brochureString(item, "message") ||
-                            brochureString(item, "code")}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : null}
-                <div className="property-actions">
-                  {artifacts.map((item) => (
-                    <button
-                      type="button"
-                      className="secondary"
-                      key={brochureString(item, "id")}
-                      onClick={() => {
-                        artifact(brochure, item).catch((error: unknown) => {
-                          setFeedback(errorMessage(error));
-                        });
-                      }}
-                    >
-                      {brochureString(item, "kind") === "preview"
-                        ? "Open cover image"
-                        : `Download ${brochureString(item, "filename")}`}
-                    </button>
-                  ))}
-                  {!catalogueOnly &&
-                  brochureString(brochure, "status") === "ready" ? (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        prepareApproval(brochure).catch((error: unknown) => {
-                          setFeedback(errorMessage(error));
-                        });
-                      }}
-                    >
-                      Review approval
-                    </button>
-                  ) : null}
-                  {index === 0 &&
-                  ["queued", "rendering"].includes(
-                    brochureString(brochure, "status"),
-                  ) ? (
-                    <GhostIconButton
-                      type="button"
-                      icon="refresh"
-                      label="Check brochure render status"
-                      onClick={() => {
-                        setRefresh((value) => value + 1);
-                      }}
-                    />
-                  ) : null}
-                </div>
-              </article>
-            );
-          })}
-        </div>
-        {next ? (
+      {!catalogueOnly && latest && latestStatus === "ready" && !approvalReview ? (
+        <button type="button" disabled={busy} onClick={() => {
+          prepareApproval(latest).catch((error: unknown) => { setFeedback(errorMessage(error)); });
+        }}>Review brochure approval</button>
+      ) : null}
+      {approvalReview ? (
+        <section className="brochure-approval">
+          <h3>Approval review</h3>
+          <p>
+            Approval is bound to brochure revision {approvalReview.revision},{" "}
+            {String(approvalReview.digests.length)} rendered artefact digest
+            {approvalReview.digests.length === 1 ? "" : "s"}
+            {approvalReview.expiresAt
+              ? `, and expires ${new Date(approvalReview.expiresAt).toLocaleString("en-IE")}`
+              : ""}
+            .
+          </p>
+          {approvalReview.digests.length ? (
+            <details>
+              <summary>Bound artefact digests</summary>
+              <pre>{approvalReview.digests.join("\n")}</pre>
+            </details>
+          ) : null}
           <button
             type="button"
-            className="secondary"
+            disabled={busy}
             onClick={() => {
-              loadOlder().catch((error: unknown) => {
+              confirmApproval().catch((error: unknown) => {
                 setFeedback(errorMessage(error));
               });
             }}
           >
-            Older brochures
+            Approve brochure
           </button>
-        ) : null}
-      </details>
+        </section>
+      ) : null}
     </section>
   );
 }

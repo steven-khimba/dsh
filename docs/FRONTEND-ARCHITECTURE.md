@@ -140,6 +140,12 @@ notes/activity load when their tab is first opened. Advanced record actions
 remain available through More actions. Visited tabs retain their workflow state
 while hidden so an in-flight mutation cannot lose its result or idempotency key. Privacy receipts remain record-scoped outside the detail view
 so clearing redacted personal data does not discard the operation outcome.
+People history loads when its record tab is first opened; property history loads
+when its overview expander is opened. Both read CRM's permission-checked record
+history and retain no local copy. Owners and administrators can search the
+organisation audit feed from Settings. These account-only reads are never
+registered as workspace AI tools, and field values redacted or expired by CRM
+remain hidden in the UI.
 
 Independent screen data must settle independently. Inbox startup does not await
 Drafts, Settings connections do not await workspace or team responses, and closed
