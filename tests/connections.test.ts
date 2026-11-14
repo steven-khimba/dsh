@@ -172,6 +172,17 @@ describe('office connection callback', () => {
 });
 
 describe('office connection authorisation', () => {
+  it('requests delegated read access for the signed-in user and shared Microsoft mailboxes', async () => {
+    const { env } = await environment();
+    const response = await app.fetch(accountRequest('/connections/microsoft/connect', 'POST', { capabilities: ['mail'] }), env);
+    expect(response.status).toBe(200);
+    const scope = new URL((await response.json() as { url: string }).url).searchParams.get('scope')?.split(' ');
+    expect(scope).toEqual(expect.arrayContaining([
+      'https://graph.microsoft.com/Mail.Read',
+      'https://graph.microsoft.com/Mail.Read.Shared',
+    ]));
+  });
+
   it('does not let a member retain SharePoint scope through a mail-only reconnect', async () => {
     const { env, db } = await environment();
     db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)')

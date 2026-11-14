@@ -5,7 +5,7 @@ import {
 } from './route-segment.js';
 
 export interface AccountNavigationTarget {
-  panel: 'dsh-email.workbench' | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings' | 'office-agency-brand' | 'schedules' | 'office-calendar';
+  panel: 'dsh-email.workbench' | `dsh-email.shared.${string}` | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings' | 'office-agency-brand' | 'schedules' | 'office-calendar';
   section: 'email' | 'today' | 'properties' | 'people' | 'settings' | 'agency-brand' | 'scheduled' | 'calendar';
   destination: string;
 }
@@ -39,6 +39,7 @@ const PANELS = {
 } as const;
 
 const calendarDestination = /^#calendar(?:\/(?:month|week|day)\/(\d{4}-\d{2}-\d{2}))?$/u;
+const emailDestination = /^#email(?:\/([a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?))?$/u;
 const propertyAliases: Readonly<Record<string, string>> = { details: 'overview', assets: 'documents', campaign: 'marketing', history: 'activity' };
 const propertySections = new Set(['overview', 'work', 'documents', 'marketing', 'activity']);
 
@@ -144,6 +145,15 @@ export function resolveAccountNavigation(
       ? { panel: 'schedules', section: 'scheduled', destination }
       : null;
   }
+  if (requested === 'email') {
+    if (typeof destination !== 'string') return { panel: 'dsh-email.workbench', section: 'email', destination: '#email' };
+    const match = emailDestination.exec(destination);
+    if (!match) return { panel: 'dsh-email.workbench', section: 'email', destination: '#email' };
+    const mailboxId = match[1];
+    return mailboxId
+      ? { panel: `dsh-email.shared.${mailboxId}`, section: 'email', destination }
+      : { panel: 'dsh-email.workbench', section: 'email', destination: '#email' };
+  }
 
   const section = requested === 'work' || requested === 'files' || requested === 'chats' ? 'today'
     : requested === 'catalogue' || requested === 'legacy-properties' ? 'properties'
@@ -178,6 +188,7 @@ function canonicalCompatibilityDestination(requested: unknown, destination: stri
     return destination === '#people' ? destination : canonicalPeopleDestination(destination);
   }
   if (requested === 'calendar') return validCalendarDestination(destination) ? destination : undefined;
+  if (requested === 'email') return emailDestination.test(destination) ? destination : undefined;
   const legacy: Readonly<Record<string, string>> = {
     chats: '#today', connections: '#settings', files: '#work/files',
   };

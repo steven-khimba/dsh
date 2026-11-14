@@ -20,7 +20,7 @@
 .settings-button.danger-text,.danger-text { color:light-dark(#982626,#ff8585) }
 .settings-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:16px }
 .settings-select { display:grid; gap:7px }
-.settings-select select,.settings-row select,.settings-form input,.settings-invite input,.settings-invite select { min-height:44px; padding:9px 12px; border:1px solid var(--line); border-radius:6px; background:var(--paper); color:var(--ink); font:inherit }
+.settings-select select,.settings-row select,.settings-form input,.settings-invite input,.settings-invite select,.settings-email-addresses input { min-height:44px; padding:9px 12px; border:1px solid var(--line); border-radius:6px; background:var(--paper); color:var(--ink); font:inherit }
 .settings-select select,.settings-row select,.settings-invite select { height:44px }
 .settings-connection-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px }
 .settings-connection { min-width:0; padding:18px; border:1px solid var(--line); border-radius:7px }
@@ -56,6 +56,11 @@
 .settings-logo-control p { margin:0 }
 .settings-error { color:light-dark(#982626,#ff8585)!important }
 .settings-invite { display:grid; grid-template-columns:minmax(0,1fr) 180px auto; align-items:end; gap:12px }
+.settings-email-address-list { display:grid; gap:10px; margin:0; padding:0; list-style:none }
+.settings-email-address-list li,.settings-email-add { display:grid; grid-template-columns:minmax(150px,.65fr) minmax(220px,1fr) auto; align-items:end; gap:12px }
+.settings-email-address-list li { padding:12px 0; border-bottom:1px solid var(--line) }
+.settings-email-address-list label,.settings-email-add label { display:grid; gap:7px; color:var(--muted); font-size:.78rem; font-weight:650 }
+.settings-email-add { margin-top:16px }
 .settings-result { margin-top:18px; padding:15px; border-radius:6px; background:var(--paper); overflow-wrap:anywhere }
 .settings-result p { margin:5px 0 }
 .settings-member-list { display:grid; margin:18px 0 0; padding:0; list-style:none }
@@ -85,6 +90,8 @@
   .settings-row { align-items:stretch; flex-direction:column }
   .settings-row>.settings-button,.settings-row>select { width:100% }
   .settings-invite { grid-template-columns:1fr }
+  .settings-email-address-list li,.settings-email-add { grid-template-columns:1fr }
+  .settings-email-address-list .settings-button { justify-self:start }
   .settings-invite .settings-button,.settings-actions .settings-button { width:100% }
   .settings-member-list li { align-items:flex-start; flex-direction:column }
   .settings-member-list .settings-button { align-self:stretch }

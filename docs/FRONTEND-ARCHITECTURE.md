@@ -196,10 +196,14 @@ engine.
 ### Email
 
 The current hosted build exposes the mailbox and drafts. Its build deliberately
-removes email account configuration, recipient rules and mail-task screens. The
-rewrite owns one small email controller and typed adapter for the existing
+removes plugin email account configuration, recipient rules and mail-task screens.
+The rewrite owns one small email controller and typed adapter for the existing
 mailbox and draft endpoints, retaining their request headers, revisions,
-attachments, preview/confirmation and uncertain-result handling.
+attachments, preview/confirmation and uncertain-result handling. An owner-managed
+agency address directory in the existing estate settings adds subordinate Email
+destinations. Those destinations read Microsoft 365 shared mailboxes through the
+signed-in user's existing gateway grant and Exchange permissions; they never use
+the fictional hosted mailbox or share another user's Microsoft grant.
 Native Email dialogs release the browser's modal layer while their retained tab
 is hidden and restore the existing form when the tab becomes active again.
 Native property-chat and private-file dialogs likewise follow their owning

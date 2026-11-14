@@ -437,12 +437,12 @@ moduleWindow.__ModuleLoader__.load({
         organisationId: current.organisationId,
       });
       if (!target) throw new Error('The account destination is unavailable.');
-      if (target.panel !== 'schedules' && target.panel !== 'dsh-email.workbench') {
+      if (target.panel !== 'schedules' && !target.panel.startsWith('dsh-email.')) {
         await waitForAccountPanel(target.panel, signal);
       }
       signal.throwIfAborted();
       if (target.panel !== 'schedules') {
-        if (target.panel !== 'dsh-email.workbench'
+        if (!target.panel.startsWith('dsh-email.')
           && target.destination !== `#${target.section}`
           && panelDestinations.get(target.section) !== target.destination) {
           pendingExternalDestinations.set(target.section, target.destination);

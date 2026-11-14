@@ -94,6 +94,8 @@ describe('workspace screen URL', () => {
     expect(workspacePanelDestination('office-agency-brand', destinations)).toBe('#agency-brand');
     expect(workspacePanelDestination('schedules', destinations)).toBe('#scheduled');
     expect(workspacePanelDestination('dsh-email.workbench', destinations)).toBe('#email');
+    expect(workspacePanelDestination('dsh-email.shared.naas', destinations)).toBe('#email/naas');
+    expect(workspacePanelDestination('dsh-email.shared.not_valid', destinations)).toBeUndefined();
     expect(workspacePanelDestination(null, destinations)).toBeNull();
     expect(workspacePanelDestination('third-party-panel', destinations)).toBeUndefined();
   });

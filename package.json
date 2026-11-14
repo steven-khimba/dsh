@@ -30,6 +30,7 @@
     "bootstrap": "node scripts/bootstrap.mjs",
     "db:local": "node scripts/run.mjs wrangler d1 execute dsh-office --local --file db/schema.sql --config wrangler.jsonc",
     "db:upgrade:campaign-version-scope": "node scripts/upgrade-estate-campaign-version-scope.mjs production",
+    "db:upgrade:agency-email-addresses": "node scripts/upgrade-agency-email-addresses.mjs",
     "db:remote": "node scripts/bootstrap.mjs --init-database",
     "smoke": "node scripts/smoke.mjs",
     "keygen": "node scripts/keygen.mjs",

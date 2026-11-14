@@ -60,6 +60,10 @@ export function workspacePanelDestination(
   if (panel === null) return null;
   if (panel === 'schedules') return '#scheduled';
   if (panel === 'dsh-email.workbench') return '#email';
+  if (panel.startsWith('dsh-email.shared.')) {
+    const mailboxId = panel.slice('dsh-email.shared.'.length);
+    return /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/u.test(mailboxId) ? `#email/${mailboxId}` : undefined;
+  }
   const sections: Readonly<Record<string, string>> = {
     'office-calendar': 'calendar',
     'office-today': 'today',

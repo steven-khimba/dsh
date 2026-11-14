@@ -33,6 +33,11 @@ describe('native account navigation consolidation', () => {
     expect(resolveAccountNavigation('email', '#email', { properties: false, people: false })).toEqual({
       panel: 'dsh-email.workbench', section: 'email', destination: '#email',
     });
+    expect(resolveAccountNavigation('email', '#email/naas', { properties: false, people: false })).toEqual({
+      panel: 'dsh-email.shared.naas', section: 'email', destination: '#email/naas',
+    });
+    expect(resolveExactAccountNavigation('email', '#email/../naas', { properties: false, people: false })).toBeNull();
+    expect(resolveExactAccountNavigation('email', '#email/not_valid', { properties: false, people: false })).toBeNull();
   });
 
   it('keeps old panel selections as hidden redirects', () => {

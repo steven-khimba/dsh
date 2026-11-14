@@ -9,6 +9,7 @@ import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { authenticated, organisationContext } from './auth.js';
+import { parseAgencyEmailAddresses } from './agency-email-addresses.js';
 import { membership } from './db.js';
 import { mockEmail } from './email-mock.js';
 import { hasScope } from './providers.js';
@@ -19,6 +20,8 @@ const googleMailScope = 'https://www.googleapis.com/auth/gmail.readonly';
 const messageId = z.string().min(1).max(1024).regex(/^[A-Za-z0-9_!=@.-]+$/);
 const cursorInput = z.string().min(1).max(8192).optional();
 const cursorState = z.object({ provider: z.enum(['google', 'microsoft']), pageToken: z.string().min(1).max(2048).optional(), nextLink: z.url().max(3072).optional() }).strict();
+const sharedMailboxId = z.string().min(1).max(40).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u);
+const sharedCursorState = z.object({ mailboxId: sharedMailboxId, nextLink: z.url().max(3072) }).strict();
 
 type LiveConnection = ConnectionRecord & { scopesList: string[] };
 type InboxMessage = { id: string; subject: string; from: string; to?: string; date: string; snippet: string; unread: boolean };
@@ -63,17 +66,50 @@ async function requireConnection(c: EmailContext, provider: Provider): Promise<L
   return connection;
 }
 
-async function checkLive(c: EmailContext, connection: LiveConnection): Promise<void> {
+async function requireSharedMicrosoftConnection(c: EmailContext): Promise<LiveConnection> {
+  await membership(c.env, c.get('principal'));
+  const connection = await connectionFor(c, 'microsoft');
+  if (!connection || !hasScope(connection.scopesList, 'Mail.Read.Shared')) {
+    throw new HTTPException(403, { message: 'Connect Microsoft 365 and grant shared email read access in Settings.' });
+  }
+  return connection;
+}
+
+async function configuredSharedMailbox(c: EmailContext, id: string): Promise<{ id: string; address: string }> {
+  const principal = c.get('principal');
+  const row = await c.env.DB.prepare('SELECT email_addresses_json FROM estate_settings WHERE organisation_id=?')
+    .bind(principal.organisationId).first<{ email_addresses_json: string }>();
+  if (!row) throw new HTTPException(404, { message: 'This shared mailbox is not configured for the agency.' });
+  const mailbox = parseAgencyEmailAddresses(row.email_addresses_json).find(address => address.id === id);
+  if (!mailbox) throw new HTTPException(404, { message: 'This shared mailbox is not configured for the agency.' });
+  return { id: mailbox.id, address: mailbox.address };
+}
+
+async function checkSharedMailboxLive(c: EmailContext, expected: { id: string; address: string }): Promise<void> {
+  let current: { id: string; address: string };
+  try { current = await configuredSharedMailbox(c, expected.id); }
+  catch (error) {
+    if (error instanceof HTTPException && error.status === 404) {
+      throw new HTTPException(409, { message: 'The agency shared mailbox configuration changed while loading. Refresh and try again.' });
+    }
+    throw error;
+  }
+  if (current.address !== expected.address) {
+    throw new HTTPException(409, { message: 'The agency shared mailbox configuration changed while loading. Refresh and try again.' });
+  }
+}
+
+async function checkLive(c: EmailContext, connection: LiveConnection, requiredScope?: string): Promise<void> {
   const current = await connectionFor(c, connection.provider, connection.id, connection.generation);
-  const required = connection.provider === 'google' ? googleMailScope : 'Mail.Read';
+  const required = requiredScope ?? (connection.provider === 'google' ? googleMailScope : 'Mail.Read');
   if (!current || !hasScope(current.scopesList, required)) throw new HTTPException(409, { message: 'Your email connection changed while loading. Refresh and try again.' });
 }
 
-async function providerJSON(c: EmailContext, connection: LiveConnection, url: string, headers?: HeadersInit): Promise<unknown> {
+async function providerJSON(c: EmailContext, connection: LiveConnection, url: string, headers?: HeadersInit, requiredScope?: string): Promise<unknown> {
   let accessToken: string;
   try { accessToken = await c.env.GRANTS.getByName(connection.id).access(connection.id, connection.generation); }
   catch (error) {
-    await checkLive(c, connection);
+    await checkLive(c, connection, requiredScope);
     const message = error instanceof Error && error.message === 'Provider temporarily unavailable'
       ? 'Email provider is busy. Try again shortly.'
       : 'Reconnect this office account.';
@@ -183,6 +219,68 @@ function safeGraphNextLink(value: unknown): string | undefined {
   } catch { return undefined; }
 }
 
+function safeSharedGraphNextLink(value: unknown, mailboxAddress: string): string | undefined {
+  if (typeof value !== 'string' || value.length > 3072) return undefined;
+  try {
+    const url = new URL(value);
+    const parts = url.pathname.split('/').filter(Boolean).map(part => decodeURIComponent(part).toLowerCase());
+    const mailboxPath = parts[0] === 'v1.0' && parts[1] === 'users' && parts[2] === mailboxAddress.toLowerCase();
+    const inboxPath = mailboxPath && (parts.length === 6 && parts[3] === 'mailfolders' && parts[4] === 'inbox' && parts[5] === 'messages'
+      || parts.length === 5 && parts[3] === "mailfolders('inbox')" && parts[4] === 'messages');
+    return url.origin === 'https://graph.microsoft.com' && inboxPath && !url.username && !url.password && !url.hash ? url.toString() : undefined;
+  } catch { return undefined; }
+}
+
+function sharedInboxURL(mailboxAddress: string): URL {
+  const url = new URL(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailboxAddress)}/mailFolders/inbox/messages`);
+  url.searchParams.set('$top', '20');
+  url.searchParams.set('$orderby', 'receivedDateTime DESC');
+  url.searchParams.set('$select', 'id,subject,from,toRecipients,receivedDateTime,bodyPreview,isRead');
+  return url;
+}
+
+async function sharedInbox(c: EmailContext) {
+  const mailboxId = sharedMailboxId.parse(c.req.param('mailboxId'));
+  const connection = await requireSharedMicrosoftConnection(c);
+  const mailbox = await configuredSharedMailbox(c, mailboxId);
+  const cursor = cursorInput.parse(c.req.query('cursor'));
+  const cursorPurpose = `email:${connection.id}:${connection.generation}:shared:${mailbox.id}:${mailbox.address}`;
+  let state: z.infer<typeof sharedCursorState> | undefined;
+  if (cursor) {
+    try { state = sharedCursorState.parse(await unseal(cursor, cursorPurpose, c.env.TOKEN_ENCRYPTION_KEYS)); }
+    catch { throw new HTTPException(400, { message: 'Invalid shared mailbox pagination cursor.' }); }
+    if (state.mailboxId !== mailbox.id || !safeSharedGraphNextLink(state.nextLink, mailbox.address)) {
+      throw new HTTPException(400, { message: 'Invalid shared mailbox pagination cursor.' });
+    }
+  }
+  const url = state?.nextLink ?? sharedInboxURL(mailbox.address).toString();
+  if (!safeSharedGraphNextLink(url, mailbox.address)) throw new HTTPException(400, { message: 'Invalid shared mailbox pagination cursor.' });
+  const list = record(await providerJSON(c, connection, url, undefined, 'Mail.Read.Shared'));
+  await checkSharedMailboxLive(c, mailbox);
+  await checkLive(c, connection, 'Mail.Read.Shared');
+  const messages = Array.isArray(list.value) ? list.value.slice(0, 20).map(microsoftMessage) : [];
+  const nextLink = safeSharedGraphNextLink(list['@odata.nextLink'], mailbox.address);
+  const nextCursor = nextLink
+    ? await seal({ mailboxId: mailbox.id, nextLink }, cursorPurpose, c.env.TOKEN_ENCRYPTION_KEYS)
+    : undefined;
+  return c.json({ messages, ...(nextCursor ? { nextCursor } : {}) });
+}
+
+async function sharedDetail(c: EmailContext) {
+  const mailboxId = sharedMailboxId.parse(c.req.param('mailboxId'));
+  const id = messageId.parse(c.req.param('id'));
+  const connection = await requireSharedMicrosoftConnection(c);
+  const mailbox = await configuredSharedMailbox(c, mailboxId);
+  const url = new URL(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox.address)}/messages/${encodeURIComponent(id)}`);
+  url.searchParams.set('$select', 'id,subject,from,toRecipients,receivedDateTime,body,bodyPreview,isRead');
+  const source = record(await providerJSON(c, connection, url.toString(), { Prefer: 'outlook.body-content-type="text"' }, 'Mail.Read.Shared'));
+  await checkSharedMailboxLive(c, mailbox);
+  await checkLive(c, connection, 'Mail.Read.Shared');
+  const bodyValue = record(source.body).content;
+  const body = typeof bodyValue === 'string' ? bodyValue : undefined;
+  return c.json({ message: { ...microsoftMessage(source), ...(body ? { text: body } : {}) } satisfies MessageDetail });
+}
+
 async function inbox(c: EmailContext, provider: Provider) {
   const connection = await requireConnection(c, provider);
   const cursor = cursorInput.parse(c.req.query('cursor'));
@@ -232,5 +330,7 @@ async function detail(c: EmailContext, provider: Provider) {
   return c.json({ message: { ...microsoftMessage(source), ...(body ? { text: body } : {}) } satisfies MessageDetail });
 }
 
+email.get('/microsoft/shared/:mailboxId/inbox', sharedInbox);
+email.get('/microsoft/shared/:mailboxId/messages/:id', sharedDetail);
 email.get('/:provider/inbox', c => inbox(c, z.enum(['google', 'microsoft']).parse(c.req.param('provider'))));
 email.get('/:provider/messages/:id', c => detail(c, z.enum(['google', 'microsoft']).parse(c.req.param('provider'))));

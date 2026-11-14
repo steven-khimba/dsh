@@ -54,4 +54,18 @@ describe('frontend settings client', () => {
     expect(JSON.parse(String(calls[0]?.[1]?.body))).toEqual({ organisationId: 'org-b' });
     expect(cancelPending).toHaveBeenCalledOnce();
   });
+
+  it('reads and saves agency email addresses within the expected organisation', async () => {
+    const address = { id: 'naas', label: 'Naas', address: 'naas@example.com' };
+    const { client, calls } = officeClient([
+      { organisationId: 'org-a', addresses: [address] },
+      { organisationId: 'org-a', addresses: [address] },
+    ]);
+    const settings = createSettingsClient(client);
+    await expect(settings.loadEmailAddresses('org-a')).resolves.toEqual([address]);
+    await expect(settings.saveEmailAddresses('org-a', [address])).resolves.toEqual([address]);
+    expect(calls.map(call => call[0])).toEqual(['/api/agency-email-addresses', '/api/agency-email-addresses']);
+    expect(calls[1]?.[1]?.method).toBe('PUT');
+    expect(JSON.parse(String(calls[1]?.[1]?.body))).toEqual({ addresses: [address] });
+  });
 });

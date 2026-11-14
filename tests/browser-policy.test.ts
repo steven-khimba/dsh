@@ -71,6 +71,21 @@ describe('browser product policy', () => {
     expect(await browserFetchAllowed(request('/api/unknown', 'read'))).toBe(false);
   });
 
+  it('allows only read access to configured Microsoft shared-mailbox routes', async () => {
+    for (const path of [
+      '/api/agency-email-addresses',
+      '/api/email/microsoft/shared/naas/inbox',
+      '/api/email/microsoft/shared/maynooth/messages/AAMk%2Bmessage%3D',
+    ]) expect(await browserFetchAllowed(new Request(`https://workspace.example${path}`))).toBe(true);
+    for (const path of [
+      '/api/email/microsoft/shared/not_valid/inbox',
+      '/api/email/microsoft/shared/naas/messages/a/b',
+      '/api/email/microsoft/inbox',
+    ]) expect(await browserFetchAllowed(new Request(`https://workspace.example${path}`))).toBe(false);
+    expect(await browserFetchAllowed(new Request('https://workspace.example/api/agency-email-addresses', { method: 'PUT' }))).toBe(false);
+    expect(await browserFetchAllowed(new Request('https://workspace.example/api/email/microsoft/shared/naas/inbox', { method: 'POST' }))).toBe(false);
+  });
+
   it('allows both native session export phases but no mutating method', async () => {
     for (const method of ['GET', 'HEAD']) {
       expect(await browserFetchAllowed(new Request('https://workspace.example/api/session.export', { method }))).toBe(true);
@@ -123,6 +138,17 @@ describe('browser product policy', () => {
     expect(() => patchConnectionSource(patchedConnection.replace(
       'peer.__dshOfficeBrowser = true', 'peer.__dshOfficeBrowser = false',
     ))).toThrow('enforcement is incomplete');
+    expect(() => patchGatewaySource(patchedGateway.replace(
+      '/api/agency-email-addresses', '/api/arbitrary-write-surface',
+    ))).toThrow('does not contain the reviewed policy source');
+    expect(() => patchGatewaySource(patchedGateway.replace(
+      /browser product patch sha256=[a-f\d]{64}/u,
+      'browser product patch sha256=0000000000000000000000000000000000000000000000000000000000000000',
+    ))).toThrow('unreviewed stale manifest digest');
+    expect(() => patchGatewaySource(patchedGateway.replace(
+      /browser product patch sha256=[a-f\d]{64}/u,
+      'browser product patch sha256=4aea29aeb318664c8b2818aab763317d628b8754ef23b1c6d77af3d887d02cca',
+    ))).toThrow('does not match its reviewed manifest digest');
 
     const directory = await mkdtemp(join(tmpdir(), 'dsh-browser-policy-'));
     temporary.push(directory);

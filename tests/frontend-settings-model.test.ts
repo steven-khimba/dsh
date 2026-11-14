@@ -36,11 +36,13 @@ describe('frontend settings gates', () => {
     expect(owner).not.toContain('settings-dialog-backdrop');
     expect(owner).toContain('Brochure style');
     expect(owner).toContain('Voice notes');
+    expect(owner).toContain('Email addresses');
     expect(owner).toContain('Your team');
     expect(owner).toContain('Office logo');
     const ordinary = renderToStaticMarkup(createElement(SettingsPage, { ...props, profile: { ...base, crmScope: null, agencyExperience: false, officeLogoURL: null, organisations: [{ id: 'org-1', name: 'Estate Office', role: 'member' }] } }));
     expect(ordinary).not.toContain('Brochure style');
     expect(ordinary).not.toContain('Voice notes');
+    expect(ordinary).not.toContain('Email addresses');
     expect(ordinary).not.toContain('Your team');
     expect(ordinary).not.toContain('Office logo');
     expect(ordinary).toContain('Delete workspace data');

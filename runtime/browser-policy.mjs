@@ -62,6 +62,7 @@ const DRAFT_ACTIONS = Object.freeze([
 ]);
 
 export const BROWSER_FETCH_ROUTES = Object.freeze({
+  '/api/agency-email-addresses': Object.freeze({ methods: Object.freeze(['GET']) }),
   '/api/file': Object.freeze({ methods: Object.freeze(['GET', 'HEAD']) }),
   '/api/session/uploadFileBinary': Object.freeze({ methods: Object.freeze(['POST']) }),
   '/api/session.export': Object.freeze({ methods: Object.freeze(['GET', 'HEAD']) }),
@@ -70,6 +71,8 @@ export const BROWSER_FETCH_ROUTES = Object.freeze({
   '/api/dsh-email/drafts': Object.freeze({ methods: Object.freeze(['GET', 'POST']), actions: DRAFT_ACTIONS }),
   '/api/dsh-email/drafts/upload': Object.freeze({ methods: Object.freeze(['POST']), contentType: 'application/octet-stream' }),
 });
+
+const sharedMailboxReadPath = /^\/api\/email\/microsoft\/shared\/[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\/(?:inbox|messages\/[A-Za-z0-9_.~!$&'()*+,;=:@%-]{1,3072})$/u;
 
 const remoteEndpoints = new Set(BROWSER_REMOTE_ENDPOINTS);
 const remoteEvents = new Set(BROWSER_REMOTE_EVENTS);
@@ -87,7 +90,9 @@ export function browserEventAllowed(event) {
 /** @param {Request} request */
 export async function browserFetchAllowed(request) {
   const routes = /** @type {Readonly<Record<string, { methods: readonly string[], actions?: readonly string[], contentType?: string }>>} */ (BROWSER_FETCH_ROUTES);
-  const route = routes[new URL(request.url).pathname];
+  const path = new URL(request.url).pathname;
+  if (request.method === 'GET' && sharedMailboxReadPath.test(path)) return true;
+  const route = routes[path];
   if (route === undefined || !route.methods.includes(request.method)) return false;
   if (route.contentType !== undefined && request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== route.contentType) return false;
   if (route.actions === undefined || request.method === 'GET' || request.method === 'HEAD') return true;
@@ -121,12 +126,15 @@ export function browserPolicySource() {
     `const __dshOfficeBrowserRemoteEndpoints = new Set(${JSON.stringify(BROWSER_REMOTE_ENDPOINTS)});\n` +
     `const __dshOfficeBrowserEvents = new Set(${JSON.stringify(BROWSER_REMOTE_EVENTS)});\n` +
     `const __dshOfficeBrowserFetchRoutes = ${JSON.stringify(BROWSER_FETCH_ROUTES)};\n` +
+    `const __dshOfficeSharedMailboxReadPath = ${String(sharedMailboxReadPath)};\n` +
     `const __dshOfficeBrowserDeniedBodyDrainLimit = ${BROWSER_DENIED_BODY_DRAIN_LIMIT};\n` +
     `const __dshOfficeBrowserPeer = peer => peer?.__dshOfficeBrowser === true;\n` +
     `const __dshOfficeBrowserRemoteAllowed = endpoint => __dshOfficeBrowserRemoteEndpoints.has(endpoint);\n` +
     `const __dshOfficeBrowserEventAllowed = event => __dshOfficeBrowserEvents.has(event);\n` +
     `async function __dshOfficeBrowserFetchAllowed(request) {\n` +
-    `  const route = __dshOfficeBrowserFetchRoutes[new URL(request.url).pathname];\n` +
+    `  const path = new URL(request.url).pathname;\n` +
+    `  if (request.method === "GET" && __dshOfficeSharedMailboxReadPath.test(path)) return true;\n` +
+    `  const route = __dshOfficeBrowserFetchRoutes[path];\n` +
     `  if (route === undefined || !route.methods.includes(request.method)) return false;\n` +
     `  if (route.contentType !== undefined && request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== route.contentType) return false;\n` +
     `  if (route.actions === undefined || request.method === "GET" || request.method === "HEAD") return true;\n` +

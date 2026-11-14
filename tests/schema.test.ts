@@ -102,6 +102,7 @@ describe('greenfield database schema', () => {
     ]);
     expect(raw.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='estate_properties'").all()).toEqual([]);
+    expect(columns(raw, 'estate_settings')).toContain('email_addresses_json');
     const retiredReferences = expectedTables.flatMap(table => raw.prepare(`PRAGMA foreign_key_list(${table})`).all()
       .filter(row => row.table === 'estate_properties')
       .map(row => ({ table, column: row.from })));

@@ -5,7 +5,7 @@ import { errorMessage } from '../../shared/Status.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import {
   brochureLogoData, connectionCallback, createSettingsClient, openConnection,
-  type Appearance, type BrochureStyle, type ConnectionCapability, type ConnectionProvider, type OfficeConnection,
+  type AgencyEmailAddress, type Appearance, type BrochureStyle, type ConnectionCapability, type ConnectionProvider, type OfficeConnection,
   type OfficeMember, type VersionedBrochureStyle, type WorkspaceConversation,
 } from '../../adapters/settings-client.js';
 import type { AuditCursor, AuditEvent, AuditSearchFilters, AuditValue } from '../../adapters/audit-client.js';
@@ -73,6 +73,45 @@ function BrochureStyleEditor({ value, busy, onSave }: { readonly value: Versione
   </form>;
 }
 
+function addressId(label: string, address: string, items: readonly AgencyEmailAddress[]): string {
+  const base = (label || address.split('@')[0] || 'mailbox').toLowerCase().normalize('NFKD')
+    .replaceAll(/[^a-z0-9]+/gu, '-').replaceAll(/^-+|-+$/gu, '').slice(0, 36) || 'mailbox';
+  let id = base;
+  for (let suffix = 2; items.some(item => item.id === id); suffix += 1) id = `${base.slice(0, Math.max(1, 39 - String(suffix).length))}-${String(suffix)}`;
+  return id;
+}
+
+function EmailAddressEditor({ value, busy, onSave }: {
+  readonly value: readonly AgencyEmailAddress[]; readonly busy: boolean;
+  readonly onSave: (addresses: readonly AgencyEmailAddress[]) => Promise<void>;
+}) {
+  const [items, setItems] = useState<readonly AgencyEmailAddress[]>(value);
+  const [label, setLabel] = useState('');
+  const [address, setAddress] = useState('');
+  const add = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const nextLabel = label.trim(); const nextAddress = address.trim().toLowerCase();
+    setItems(current => [...current, { id: addressId(nextLabel, nextAddress, current), label: nextLabel, address: nextAddress }]);
+    setLabel(''); setAddress('');
+  };
+  const change = (id: string, field: 'label' | 'address', next: string) => {
+    setItems(current => current.map(item => item.id === id ? { ...item, [field]: next } : item));
+  };
+  return <div className="settings-email-addresses">
+    {items.length ? <ul className="settings-email-address-list">{items.map(item => <li key={item.id}>
+      <label>Menu label<input required maxLength={80} value={item.label} onChange={event => { change(item.id, 'label', event.target.value); }} /></label>
+      <label>Email address<input type="email" required maxLength={254} value={item.address} onChange={event => { change(item.id, 'address', event.target.value); }} /></label>
+      <button type="button" className="settings-button text danger-text" disabled={busy} onClick={() => { setItems(current => current.filter(value => value.id !== item.id)); }}>Remove</button>
+    </li>)}</ul> : <p>No email addresses have been added.</p>}
+    {items.length < 20 ? <form className="settings-email-add" onSubmit={add}>
+      <label>Menu label<input required maxLength={80} value={label} onChange={event => { setLabel(event.target.value); }} placeholder="Naas" /></label>
+      <label>Email address<input type="email" required maxLength={254} value={address} onChange={event => { setAddress(event.target.value); }} placeholder="naas@example.com" /></label>
+      <button className="settings-button quiet" disabled={busy}>Add address</button>
+    </form> : null}
+    <div className="settings-actions"><button type="button" className="settings-button" disabled={busy} onClick={() => { consume(onSave(items)); }}>Save email addresses</button></div>
+  </div>;
+}
+
 const auditLabel = (value: string): string => value
   .replaceAll('.', ' ').replaceAll('_', ' ').replace(/([a-z])([A-Z])/gu, '$1 $2')
   .replace(/\bId\b/gu, 'ID').replace(/^./u, character => character.toUpperCase());
@@ -122,6 +161,7 @@ export function SettingsPage({ client, profile, onNavigate, onLaunch, onProfileC
   const [conversations, setConversations] = useState<readonly WorkspaceConversation[]>([]);
   const [historyAvailable, setHistoryAvailable] = useState(true);
   const [membersState, setMembersState] = useState<SectionState<readonly OfficeMember[]>>();
+  const [emailAddressesState, setEmailAddressesState] = useState<SectionState<readonly AgencyEmailAddress[]>>();
   const [brochureState, setBrochureState] = useState<{ readonly organisationId: string; readonly value: VersionedBrochureStyle }>();
   const [brochureRequestedOrganisation, setBrochureRequestedOrganisation] = useState<string>();
   const [brochureFailure, setBrochureFailure] = useState<{ readonly organisationId: string; readonly message: string }>();
@@ -141,6 +181,8 @@ export function SettingsPage({ client, profile, onNavigate, onLaunch, onProfileC
   const connectionsError = connectionsState?.organisationId === profile.organisationId ? connectionsState.error : undefined;
   const members = membersState?.organisationId === profile.organisationId ? membersState.value : undefined;
   const membersError = membersState?.organisationId === profile.organisationId ? membersState.error : undefined;
+  const emailAddresses = emailAddressesState?.organisationId === profile.organisationId ? emailAddressesState.value : undefined;
+  const emailAddressesError = emailAddressesState?.organisationId === profile.organisationId ? emailAddressesState.error : undefined;
 
   useEffect(() => { settingsScope.current = profile.organisationId; }, [profile.organisationId]);
 
@@ -203,6 +245,18 @@ export function SettingsPage({ client, profile, onNavigate, onLaunch, onProfileC
       throw error;
     }
   }, [profile.organisationId, settings]);
+  const refreshEmailAddresses = useCallback(async () => {
+    const organisationId = profile.organisationId;
+    if (role !== 'owner' || !profile.agencyExperience || !organisationId) return;
+    setEmailAddressesState({ organisationId });
+    try {
+      const value = await settings.loadEmailAddresses(organisationId);
+      if (settingsScope.current === organisationId) setEmailAddressesState({ organisationId, value });
+    } catch (error) {
+      if (settingsScope.current === organisationId) setEmailAddressesState({ organisationId, error: errorMessage(error) });
+      throw error;
+    }
+  }, [profile.agencyExperience, profile.organisationId, role, settings]);
   const refreshHistory = useCallback(async () => {
     const organisationId = profile.organisationId;
     if (!organisationId) return;
@@ -234,7 +288,8 @@ export function SettingsPage({ client, profile, onNavigate, onLaunch, onProfileC
     consume(Promise.resolve().then(refreshConnections));
     consume(Promise.resolve().then(refreshHistory));
     consume(Promise.resolve().then(refreshMembers));
-  }, [refreshConnections, refreshHistory, refreshMembers]);
+    consume(Promise.resolve().then(refreshEmailAddresses));
+  }, [refreshConnections, refreshEmailAddresses, refreshHistory, refreshMembers]);
   if (!organisation) return <PageHeader title="Choose an organisation" description="Select an organisation from your account menu before changing settings." />;
   const appearance = profile.theme?.appearance ?? 'system';
   const connection = (provider: ConnectionProvider) => connections?.find(item => item.provider === provider && item.status !== 'disconnected');
@@ -249,6 +304,7 @@ export function SettingsPage({ client, profile, onNavigate, onLaunch, onProfileC
     {profile.organisations.length > 1 ? <SettingsPanel title="Organisation"><label className="settings-select">Organisation<select value={organisation.id} disabled={busy.has('organisation')} onChange={event => { selectOrganisation(event.target.value); }}>{profile.organisations.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label></SettingsPanel> : null}
     {role === 'owner' && profile.crmScope ? <details className="settings-card settings-details" onToggle={event => { if (event.currentTarget.open) loadBrochure(); }}><summary>Brochure style</summary><p>This style applies to every property brochure preview in this workspace.</p>{brochure ? <BrochureStyleEditor key={brochure.revision} value={brochure} busy={busy.has('brochure')} onSave={value => run('brochure', async () => { const saved = await settings.saveBrochureStyle(value); setBrochureState({ organisationId: organisation.id, value: saved }); setNotice('Brochure style saved.'); })} /> : brochureError ? <><p role="alert">{brochureError}</p><button type="button" className="settings-button quiet" onClick={loadBrochure}>Try again</button></> : brochureRequested ? <p role="status">Loading brochure style…</p> : null}</details> : null}
     {profile.agencyExperience ? <SettingsPanel title="Agency settings" description="Manage the brand used in your agency’s marketing packs."><div className="settings-actions"><button type="button" className="settings-button quiet" onClick={() => { onNavigate('#agency-brand'); }}>Agency brand</button></div>{elevated ? <div className="settings-row settings-separated"><div><h3>Voice notes</h3><p>{profile.estateAgents?.voiceEnabled ? 'Agents can record or upload notes and transcribe them.' : 'Enable recording and transcription for your agency.'}</p></div><button type="button" className="settings-button quiet" disabled={busy.has('voice')} onClick={() => { consume(run('voice', async () => { const enabled = await settings.setVoiceEnabled(!profile.estateAgents?.voiceEnabled); await onProfileChange(); setNotice(enabled ? 'Voice notes enabled.' : 'Voice notes disabled.'); })); }}>{profile.estateAgents?.voiceEnabled ? 'Disable voice notes' : 'Enable voice notes'}</button></div> : null}</SettingsPanel> : null}
+    {role === 'owner' && profile.agencyExperience ? <SettingsPanel title="Email addresses" description="Choose the agency addresses shown beneath Email. Connecting and granting access to each mailbox is managed separately.">{emailAddresses ? <EmailAddressEditor key={organisation.id} value={emailAddresses} busy={busy.has('email-addresses')} onSave={addresses => run('email-addresses', async () => { const saved = await settings.saveEmailAddresses(organisation.id, addresses); setEmailAddressesState({ organisationId: organisation.id, value: saved }); await onProfileChange(); setNotice('Email addresses saved.'); })} /> : emailAddressesError ? <><p role="alert">Email addresses couldn’t be loaded. {emailAddressesError}</p><button type="button" className="settings-button quiet" onClick={() => { consume(refreshEmailAddresses()); }}>Try again</button></> : <p role="status">Loading email addresses…</p>}</SettingsPanel> : null}
     {elevated ? <SettingsPanel title="Office logo" description="Use a PNG, JPEG or WebP image up to 2 MB."><div className="settings-logo-control">{profile.officeLogoURL ? <img src={profile.officeLogoURL} alt={`${organisation.name} office logo`} /> : <p>No office logo is saved.</p>}<label className="settings-button quiet">Choose logo<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy.has('office-logo')} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (!file) return; consume(run('office-logo', async () => { if (file.size > 2 * 1024 * 1024) throw new Error('Choose a logo up to 2 MB.'); await settings.saveOfficeLogo(file); await onProfileChange(); setNotice('Office logo saved.'); })); }} /></label>{profile.officeLogoURL ? <button type="button" className="settings-button text danger-text" disabled={busy.has('office-logo')} onClick={() => { consume(run('office-logo', async () => { if (!await confirm('Remove office logo?', 'The organisation wordmark will be shown instead.', 'Remove logo')) return; await settings.removeOfficeLogo(); await onProfileChange(); setNotice('Office logo removed.'); })); }}>Remove logo</button> : null}</div></SettingsPanel> : null}
     <SettingsPanel title="Appearance"><div className="settings-row"><div><label htmlFor="appearance-mode">Colour scheme</label><p>Paper, in light or dark. System follows your device.</p></div><select id="appearance-mode" value={appearance} disabled={busy.has('appearance')} onChange={event => { const value = event.target.value as Appearance; consume(run('appearance', async () => { await settings.saveAppearance(value); await onProfileChange(); setNotice('Appearance saved.'); })); }}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></SettingsPanel>
     <SettingsPanel title="Connections" description="Choose which email, calendar and document sources DSH can use.">{connections ? <div className="settings-connection-grid">{(['google', 'microsoft'] as const).map(provider => <ConnectionCard key={provider} provider={provider} configured={profile.providers?.[provider] ?? false} connection={connection(provider)} elevated={elevated} busy={busy.has(`connection-${provider}`)} onConnect={setConsent} onDisconnect={provider => { consume(run(`connection-${provider}`, async () => { if (!await confirm('Disconnect this account?', 'DSH will lose access to these sources. Files already saved remain until you delete them.', 'Disconnect')) return; const result = await settings.disconnect(provider); await refreshConnections(); setNotice(result); })); }} />)}</div> : connectionsError ? <><p role="alert">Connections couldn’t be loaded. {connectionsError}</p><button type="button" className="settings-button quiet" onClick={() => { consume(refreshConnections()); }}>Try again</button></> : <p role="status">Loading connections…</p>}</SettingsPanel>

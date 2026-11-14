@@ -45,6 +45,12 @@ export interface VersionedBrochureStyle {
   readonly style: BrochureStyle;
 }
 
+export interface AgencyEmailAddress {
+  readonly id: string;
+  readonly label: string;
+  readonly address: string;
+}
+
 export interface SettingsClient {
   loadConnections(): Promise<readonly OfficeConnection[]>;
   loadWorkspace(): Promise<WorkspaceSettingsData>;
@@ -61,6 +67,8 @@ export interface SettingsClient {
   saveOfficeLogo(file: File): Promise<string>;
   removeOfficeLogo(): Promise<void>;
   setVoiceEnabled(enabled: boolean): Promise<boolean>;
+  loadEmailAddresses(expectedOrganisationId: string): Promise<readonly AgencyEmailAddress[]>;
+  saveEmailAddresses(expectedOrganisationId: string, addresses: readonly AgencyEmailAddress[]): Promise<readonly AgencyEmailAddress[]>;
   loadBrochureStyle(): Promise<VersionedBrochureStyle>;
   saveBrochureStyle(value: VersionedBrochureStyle): Promise<VersionedBrochureStyle>;
   searchAudit(filters: AuditSearchFilters, before?: AuditCursor, signal?: AbortSignal): Promise<AuditPage>;
@@ -142,6 +150,20 @@ function parseStyle(value: unknown): VersionedBrochureStyle {
   };
 }
 
+function parseEmailAddresses(value: unknown, expectedOrganisationId: string): readonly AgencyEmailAddress[] {
+  const response = record(value);
+  if (response?.['organisationId'] !== expectedOrganisationId || !Array.isArray(response['addresses'])) {
+    throw new Error('The email address settings belong to a different organisation.');
+  }
+  return response['addresses'].map(value => {
+    const item = record(value);
+    if (!item || typeof item['id'] !== 'string' || typeof item['label'] !== 'string' || typeof item['address'] !== 'string') {
+      throw new Error('The email address settings response was not valid.');
+    }
+    return { id: item['id'], label: item['label'], address: item['address'] };
+  });
+}
+
 export function createSettingsClient(client: OfficeClient): SettingsClient {
   const audit = createAuditClient(client);
   return {
@@ -197,6 +219,12 @@ export function createSettingsClient(client: OfficeClient): SettingsClient {
       const response = record(await client.request<unknown>('/api/estate-agents/voice-status', json('PUT', { enabled })));
       if (typeof response?.['enabled'] !== 'boolean') throw new Error('The voice settings response was not valid.');
       return response['enabled'];
+    },
+    async loadEmailAddresses(expectedOrganisationId) {
+      return parseEmailAddresses(await client.request<unknown>('/api/agency-email-addresses'), expectedOrganisationId);
+    },
+    async saveEmailAddresses(expectedOrganisationId, addresses) {
+      return parseEmailAddresses(await client.request<unknown>('/api/agency-email-addresses', json('PUT', { addresses })), expectedOrganisationId);
     },
     async loadBrochureStyle() { return parseStyle(await client.request<unknown>('/api/crm/brochure-style')); },
     async saveBrochureStyle(value) { return parseStyle(await client.request<unknown>('/api/crm/brochure-style', json('PUT', value))); },

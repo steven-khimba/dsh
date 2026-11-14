@@ -1,26 +1,122 @@
 // Navigation glyphs adapted from Lucide (ISC): /office-assets/lucide-license.txt
 import { useSyncExternalStore } from 'react';
+import { loadAgencyEmailAddresses, type AgencyEmailAddress } from './adapters/agency-email-client.js';
 import { EmailPage } from './features/email/EmailPage.js';
 import { installWorkspaceStyle } from './adapters/workspace-style.js';
 import type { OfficeWorkspaceContext, WorkspaceProfileSource } from './contracts/workspace-host.js';
 import { DialogActivityProvider } from './shared/Dialog.js';
 
 const EMAIL_PANEL_ID = 'dsh-email.workbench';
+const SHARED_EMAIL_PANEL_PREFIX = 'dsh-email.shared.';
+
+interface EmailDirectorySnapshot {
+  readonly organisationId?: string;
+  readonly addresses: readonly AgencyEmailAddress[];
+  readonly loading: boolean;
+  readonly error: string;
+}
+
+function createEmailDirectory(source: WorkspaceProfileSource) {
+  const initialOrganisationId = source.getSnapshot()?.organisationId;
+  let snapshot: EmailDirectorySnapshot = {
+    ...(initialOrganisationId ? { organisationId: initialOrganisationId } : {}),
+    addresses: [], loading: Boolean(initialOrganisationId), error: '',
+  };
+  let request: AbortController | undefined;
+  const listeners = new Set<() => void>();
+  const publish = (next: EmailDirectorySnapshot) => {
+    snapshot = next;
+    for (const listener of listeners) listener();
+  };
+  const refresh = () => {
+    const organisationId = source.getSnapshot()?.organisationId;
+    request?.abort();
+    if (!organisationId) {
+      publish({ addresses: [], loading: false, error: '' });
+      return;
+    }
+    const abort = new AbortController();
+    request = abort;
+    publish({ organisationId, addresses: snapshot.organisationId === organisationId ? snapshot.addresses : [], loading: true, error: '' });
+    loadAgencyEmailAddresses(organisationId, abort.signal).then(addresses => {
+      if (!abort.signal.aborted) publish({ organisationId, addresses, loading: false, error: '' });
+    }).catch((reason: unknown) => {
+      if (!abort.signal.aborted) publish({ organisationId, addresses: [], loading: false, error: reason instanceof Error ? reason.message : 'Agency email addresses could not be loaded.' });
+    }).finally(() => { if (request === abort) request = undefined; });
+  };
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    start: () => {
+      const unsubscribe = source.subscribe(refresh);
+      window.addEventListener('dsh-office:refresh-context', refresh);
+      refresh();
+      return () => { unsubscribe(); window.removeEventListener('dsh-office:refresh-context', refresh); request?.abort(); };
+    },
+  };
+}
 
 /** Called by the existing hosted-office plugin with its authenticated context source. */
 export function mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceProfileSource, css: string): void {
-  function EmailPanel() {
+  const directory = createEmailDirectory(source);
+  const panelId = (mailboxId: string) => `${SHARED_EMAIL_PANEL_PREFIX}${mailboxId}`;
+  const initialScreen = new URL(window.location.href).searchParams.get('screen');
+  const initialMailboxId = /^email\/([a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?)$/u.exec(initialScreen ?? '')?.[1];
+  const createEmailPanel = (selectedMailboxId?: string) => function EmailPanel() {
     const profile = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
+    const emailDirectory = useSyncExternalStore(directory.subscribe, directory.getSnapshot, directory.getSnapshot);
     const panelInfo = useSyncExternalStore(ctx.layout.panelInfo.subscribe, ctx.layout.panelInfo.getSnapshot, ctx.layout.panelInfo.getSnapshot);
-    return <DialogActivityProvider active={panelInfo.activePanelId === EMAIL_PANEL_ID}>
-      {profile?.organisationId ? <EmailPage key={profile.organisationId} organisationId={profile.organisationId} /> : <p role="status">Opening email…</p>}
+    const ownPanelId = selectedMailboxId ? panelId(selectedMailboxId) : EMAIL_PANEL_ID;
+    return <DialogActivityProvider active={panelInfo.activePanelId === ownPanelId}>
+      {profile?.organisationId ? <EmailPage key={`${profile.organisationId}:${selectedMailboxId ?? ''}`} organisationId={profile.organisationId}
+        addresses={emailDirectory.addresses} directoryLoading={emailDirectory.loading} directoryError={emailDirectory.error}
+        {...(selectedMailboxId ? { selectedMailboxId } : {})} /> : <p role="status">Opening email…</p>}
     </DialogActivityProvider>;
-  }
+  };
   function EmailIcon(props: Record<string, unknown>) {
     const size = typeof props['size'] === 'number' ? props['size'] : 20;
     return <svg aria-hidden="true" focusable="false" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}><path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7" /><rect width="20" height="16" x="2" y="4" rx="2" /></svg>;
   }
+  function MailboxBranchIcon(props: Record<string, unknown>) {
+    const size = typeof props['size'] === 'number' ? props['size'] : 20;
+    return <svg aria-hidden="true" focusable="false" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}><path d="M7 4v8a4 4 0 0 0 4 4h6" /><path d="m14 13 3 3-3 3" /></svg>;
+  }
+  ctx.effect(() => directory.start(), 'office: agency email address directory');
   ctx.effect(() => installWorkspaceStyle(css), 'office: owned view styles');
-  ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: EMAIL_PANEL_ID }, EmailPanel)), 'office: email workbench');
+  ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: EMAIL_PANEL_ID }, createEmailPanel())), 'office: email workbench');
   ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: EMAIL_PANEL_ID, order: 35, label: () => 'Email' }, EmailIcon)), 'office: email navigation');
+  ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => {
+    let remove: (() => void)[] = [];
+    let signature = '';
+    const sync = () => {
+      const addresses = directory.getSnapshot().addresses;
+      const nextSignature = addresses.map(item => `${item.id}\u0000${item.label}`).join('\u0001');
+      if (signature === nextSignature) return;
+      signature = nextSignature;
+      for (const cleanup of remove) cleanup();
+      remove = addresses.map((address, index) => ctx.slots.register({
+        name: 'sidebar.panellist', id: panelId(address.id), order: 35.01 + index / 1000,
+        label: () => `↳ ${address.label}`,
+      }, MailboxBranchIcon));
+    };
+    const unsubscribe = directory.subscribe(sync);
+    sync();
+    return () => { unsubscribe(); for (const cleanup of remove) cleanup(); };
+  }), 'office: agency email address navigation');
+  ctx.effect(() => ctx.slots.inject('main', () => {
+    let remove: (() => void)[] = [];
+    let signature = '';
+    const sync = () => {
+      const addresses = directory.getSnapshot().addresses;
+      const mailboxIds = [...new Set([...addresses.map(item => item.id), ...(initialMailboxId ? [initialMailboxId] : [])])];
+      const nextSignature = mailboxIds.join('\u0001');
+      if (signature === nextSignature) return;
+      signature = nextSignature;
+      for (const cleanup of remove) cleanup();
+      remove = mailboxIds.map(mailboxId => ctx.slots.register({ name: 'main', key: panelId(mailboxId) }, createEmailPanel(mailboxId)));
+    };
+    const unsubscribe = directory.subscribe(sync);
+    sync();
+    return () => { unsubscribe(); for (const cleanup of remove) cleanup(); };
+  }), 'office: agency shared mailbox panels');
 }

@@ -21,6 +21,7 @@ import { membership, privateWorkspace, audit } from './db.js';
 import { boundedBody, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
 import { modelConfigured, modelConnection } from './model.js';
 import { officeLogo } from './office-logo.js';
+import { agencyEmailAddresses } from './agency-email-addresses.js';
 import { handlePropertyResultRequest, propertyFiles, propertyResults } from './property-result-publication.js';
 import { userTheme, themeWorkspace } from './theme.js';
 import { accountProfile, agencyExperienceEnabled } from './account-profile.js';
@@ -233,6 +234,7 @@ app.route('/api/crm', crmAccountRoutes);
 app.route('/api/property-results', propertyResults);
 app.route('/api/property-files', propertyFiles);
 app.route('/api/office-logo', officeLogo);
+app.route('/api/agency-email-addresses', agencyEmailAddresses);
 app.post('/api/preferences/theme', async c => {
   const preference = z.object({ appearance: z.enum(['system', 'light', 'dark']) }).strict().parse(await c.req.json());
   const p = c.get('principal');
@@ -468,7 +470,7 @@ const sharedAccountPaths = [
   estateWelcomeImage, '/office-assets',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents',
   '/api/today', '/api/drafts', '/api/calendar-mock', '/api/email', '/api/files', '/api/property-results', '/api/property-files',
-  '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo',
+  '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo', '/api/agency-email-addresses',
 ];
 
 const sharedAccountWorkspacePaths = new Set([

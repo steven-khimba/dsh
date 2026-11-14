@@ -23,7 +23,7 @@ export function providerConfig(env: Env, provider: Provider) {
     token: `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`, revoke: null,
     identityScopes: ['openid', 'email', 'profile', 'offline_access', 'https://graph.microsoft.com/User.Read'],
     scopes: {
-      mail: ['https://graph.microsoft.com/Mail.Read'], calendar: ['https://graph.microsoft.com/Calendars.Read'], 'calendar-write': ['https://graph.microsoft.com/Calendars.ReadWrite'],
+      mail: ['https://graph.microsoft.com/Mail.Read', 'https://graph.microsoft.com/Mail.Read.Shared'], calendar: ['https://graph.microsoft.com/Calendars.Read'], 'calendar-write': ['https://graph.microsoft.com/Calendars.ReadWrite'],
       files: ['https://graph.microsoft.com/Files.Read'], sharepoint: ['https://graph.microsoft.com/Sites.Read.All'], 'calendar-shared-write': ['https://graph.microsoft.com/Calendars.ReadWrite.Shared'],
     },
   };

@@ -60,6 +60,19 @@ Use `production` for a fresh production database. The command targets the databa
 
 `scripts/deploy.mjs` generates the selected environment's Wrangler configuration and checks DSH-owned D1 tables and their attached objects against `db/schema.sql` before uploading the Worker and Linux/amd64 images. The schema check reads metadata only. CRM's separately migrated directory/coordination objects share this database and remain under their own schema owner; see [Data ownership](DATA-OWNERSHIP.md). An unexpected column, index or trigger on a DSH-owned table still blocks deployment, as does the retired property master. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
 
+### Agency email address schema upgrade
+
+Existing databases created before the agency email address directory lack the
+`estate_settings.email_addresses_json` column. Check production without changing
+it using `npm run db:upgrade:agency-email-addresses`. Apply the additive upgrade
+with `npm run db:upgrade:agency-email-addresses -- --apply`. For staging, insert
+`staging` before `--apply`. The command inspects the exact column definition and
+is safe to repeat: a current database is verified and left unchanged. Before an
+alteration it records a D1 Time Travel bookmark; afterwards it checks the column
+again and runs the normal canonical schema verifier. Retain the bookmark with the
+release evidence. Do not deploy the matching Worker until this verification
+passes.
+
 ### Campaign version-scope schema upgrade
 
 Campaign versions are unique within an organisation and CRM property. A D1 database created from the current schema therefore has `UNIQUE (organisation_id, property_id, version)` on `estate_campaigns`. An older database with `UNIQUE (property_id, version)` is incompatible: SQLite implements that table constraint with an automatic index which cannot be dropped or changed in place. Deployment preflight must report a different definition for `estate_campaigns` and stop before uploading the Worker. Do not add a second index, edit `sqlite_schema`, or claim the application-only change has upgraded an existing database; the obsolete automatic index would still reject otherwise valid cross-agency versions.
@@ -191,10 +204,10 @@ The gateway offers fixed search/read/export/download operations. Downloaded file
 Register a confidential web application with exact redirect `https://<account-host>/connections/microsoft/callback`. Use an organisations-only or specific-tenant authority. Set delegated permissions, not application permissions:
 
 - Base identity: `openid email profile offline_access User.Read`.
-- Optional capabilities: `Mail.Read`, `Calendars.Read`, `Files.Read`.
+- Optional capabilities: `Mail.Read`, `Mail.Read.Shared`, `Calendars.Read`, `Files.Read`.
 - Administrator-selected SharePoint: `Sites.Read.All`, subject to the customer's consent policy.
 
-No `Mail.Send` or `Files.ReadWrite` permission is requested. Excel files are downloaded and analysed locally; Graph workbook operations that demand write permission are intentionally excluded. Refresh-token rotation is persisted atomically. Concurrent refresh requests share a single exchange, and disconnect prevents a late refresh from resurrecting a grant.
+Shared mailbox reads use the signed-in staff member's delegated grant and only owner-configured agency addresses. Each staff member still needs Exchange access to the corresponding shared mailbox; an agency setting never grants provider access. No `Mail.Send` or `Files.ReadWrite` permission is requested. Excel files are downloaded and analysed locally; Graph workbook operations that demand write permission are intentionally excluded. Refresh-token rotation is persisted atomically. Concurrent refresh requests share a single exchange, and disconnect prevents a late refresh from resurrecting a grant.
 
 Microsoft disconnect removes app-side access and stored tokens. There is no general delegated-token revocation endpoint used here; the user/admin must remove provider consent in Microsoft to revoke that external grant as well. The UI says this explicitly.
 

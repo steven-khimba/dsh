@@ -72,6 +72,14 @@ preset. The preset is an allowlist/filter, never a provider permission grant.
 Connected support must also retain CRM appointment confirmation boundaries; this
 mock owner must not become a fallback or second master for real provider events.
 
+The agency email address directory is organisation-scoped configuration owned by
+DSH's existing `estate_settings` record. It stores only stable menu IDs, display
+labels and email addresses. It contains no credentials, grants, provider mailbox
+identity or message data, and its presence does not claim that a mailbox is
+connected. Active agency members may read the directory for navigation; only the
+agency owner may replace it. Provider connections and mailbox access remain under
+their existing owners and authorisation checks.
+
 The private trace archive is a derived, immutable copy of new runtime activity.
 It carries the organisation, workspace and session identities of its source, but
 it does not make the conversation shared or create another editable conversation

@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AgencyEmailAddress } from '../../adapters/agency-email-client.js';
 import type { EmailAccount, EmailDraftList } from '../../adapters/email-client.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { createEmailController, type EmailController } from './controller.js';
 import { DraftsView } from './DraftsView.js';
 import { MailboxView } from './MailboxView.js';
+import { SharedMailboxView } from './SharedMailboxView.js';
 import './email.css';
 
 export interface EmailPageProps {
   readonly organisationId: string;
+  readonly addresses?: readonly AgencyEmailAddress[];
+  readonly selectedMailboxId?: string;
+  readonly directoryLoading?: boolean;
+  readonly directoryError?: string;
   readonly createController?: (options: { readonly organisationId: string }) => EmailController;
 }
 
@@ -23,7 +29,7 @@ export function confirmDraftDiscard(
     : 'Discard unsaved edits and open the inbox?');
 }
 
-export function EmailPage({ organisationId, createController = createEmailController }: EmailPageProps) {
+function DemoEmailPage({ organisationId, createController = createEmailController }: Pick<EmailPageProps, 'organisationId' | 'createController'>) {
   const [runtime, setRuntime] = useState<{ readonly organisationId: string; readonly controller: EmailController }>();
   const [accounts, setAccounts] = useState<readonly EmailAccount[]>([]);
   const [defaultAccount, setDefaultAccount] = useState('');
@@ -126,4 +132,14 @@ export function EmailPage({ organisationId, createController = createEmailContro
       : drafts ? <DraftsView controller={controller} initial={drafts} onDirtyChange={reportDraftDirty} onBusyChange={reportDraftBusy} {...(requestedDraft === undefined ? {} : { requestedDraft })} />
       : <div className="email-empty">{draftsError ? <><h3>Drafts unavailable</h3><p className="email-alert error" role="alert">{draftsError}</p><button type="button" onClick={showDrafts}>Try again</button></> : <p role="status">Loading drafts…</p>}</div>}
   </section>;
+}
+
+/** Agency addresses use the user's Microsoft grant; the fictional demo runtime is never opened for them. */
+export function EmailPage({ organisationId, addresses = [], selectedMailboxId, directoryLoading = false, directoryError = '', createController }: EmailPageProps) {
+  if (directoryLoading) return <section className="email-page" aria-labelledby="email-title" aria-busy="true"><PageHeader id="email-title" title="Email" /><div className="email-empty"><p role="status">Loading agency email addresses…</p></div></section>;
+  if (directoryError) return <section className="email-page" aria-labelledby="email-title"><PageHeader id="email-title" title="Email" /><p className="email-alert error" role="alert">{directoryError}</p></section>;
+  if (addresses.length === 0) return <DemoEmailPage organisationId={organisationId} {...(createController ? { createController } : {})} />;
+  const mailbox = selectedMailboxId ? addresses.find(item => item.id === selectedMailboxId) : addresses[0];
+  if (!mailbox) return <section className="email-page" aria-labelledby="email-title"><PageHeader id="email-title" title="Email" /><div className="email-empty"><h3>Mailbox unavailable</h3><p>This address is no longer configured for the agency.</p></div></section>;
+  return <SharedMailboxView key={`${organisationId}:${mailbox.id}`} organisationId={organisationId} mailbox={mailbox} />;
 }

@@ -10,6 +10,14 @@ function connection(db: Awaited<ReturnType<typeof environment>>['db'], provider:
     .run(id, organisation, user, provider, 'subject', `${user}@example.com`, JSON.stringify(scopes), 'connected', 1, now(), now());
 }
 
+function sharedMailboxes(db: Awaited<ReturnType<typeof environment>>['db'], addresses = [
+  { id: 'info', label: 'Info', address: 'info@coonan.example' },
+  { id: 'naas', label: 'Naas', address: 'naas@coonan.example' },
+]) {
+  db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by,email_addresses_json) VALUES(?,1,?,?,?)')
+    .run('org-a', now(), 'alice', JSON.stringify(addresses));
+}
+
 describe('read-only inbox API', () => {
   it('requires an account session', async () => {
     const { env } = await environment();
@@ -98,6 +106,77 @@ describe('read-only inbox API', () => {
     expect(fetch.mock.calls[0]?.[0]).toContain('https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages');
     expect(fetch.mock.calls[1]?.[0]).toContain("/mailfolders('inbox')/messages?$skiptoken=next");
     expect(grants.access).toHaveBeenCalledWith('microsoft-connection', 1);
+  });
+
+  it('lists and reads only an owner-configured Microsoft shared mailbox', async () => {
+    const { env, db, grants } = await environment();
+    connection(db, 'microsoft', ['Mail.Read.Shared']);
+    sharedMailboxes(db);
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('$skiptoken=next')) return Response.json({ value: [] });
+      if (url.includes('/mailFolders/inbox/messages')) return Response.json({
+        value: [{ id: 'AAMk-shared=', subject: 'Valuation request', from: { emailAddress: { name: 'Buyer', address: 'buyer@example.com' } }, toRecipients: [{ emailAddress: { address: 'info@coonan.example' } }], receivedDateTime: '2026-11-14T09:00:00Z', bodyPreview: 'Please call me', isRead: false }],
+        '@odata.nextLink': "https://graph.microsoft.com/v1.0/users/info@coonan.example/mailfolders('inbox')/messages?$skiptoken=next",
+      });
+      return Response.json({ id: 'AAMk-shared=', subject: 'Valuation request', from: { emailAddress: { address: 'buyer@example.com' } }, toRecipients: [{ emailAddress: { address: 'info@coonan.example' } }], receivedDateTime: '2026-11-14T09:00:00Z', bodyPreview: 'Please call me', isRead: true, body: { content: 'Please call me about a valuation.' } });
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    const inbox = await app.fetch(accountRequest('/api/email/microsoft/shared/info/inbox'), env);
+    expect(inbox.status).toBe(200);
+    const body = await inbox.json() as { messages: unknown[]; nextCursor?: string };
+    expect(body).toMatchObject({ messages: [{ id: 'AAMk-shared=', subject: 'Valuation request', to: 'info@coonan.example', unread: true }], nextCursor: expect.any(String) });
+    expect(fetch.mock.calls[0]?.[0]).toContain('/v1.0/users/info%40coonan.example/mailFolders/inbox/messages');
+
+    const next = await app.fetch(accountRequest(`/api/email/microsoft/shared/info/inbox?cursor=${encodeURIComponent(body.nextCursor!)}`), env);
+    expect(await next.json()).toEqual({ messages: [] });
+    const detail = await app.fetch(accountRequest('/api/email/microsoft/shared/info/messages/AAMk-shared='), env);
+    expect(await detail.json()).toMatchObject({ message: { id: 'AAMk-shared=', text: 'Please call me about a valuation.' } });
+    expect(fetch.mock.calls[2]?.[0]).toContain('/v1.0/users/info%40coonan.example/messages/AAMk-shared%3D');
+    expect(grants.access).toHaveBeenCalledWith('microsoft-connection', 1);
+  });
+
+  it('requires shared-mail consent and an agency-configured mailbox id before provider access', async () => {
+    const { env, db } = await environment();
+    connection(db, 'microsoft', ['Mail.Read']);
+    sharedMailboxes(db);
+    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
+
+    expect((await app.fetch(accountRequest('/api/email/microsoft/shared/info/inbox'), env)).status).toBe(403);
+    db.raw.exec('DELETE FROM connections');
+    connection(db, 'microsoft', ['Mail.Read.Shared']);
+    expect((await app.fetch(accountRequest('/api/email/microsoft/shared/maynooth/inbox'), env)).status).toBe(404);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('binds shared mailbox pagination cursors to the configured mailbox', async () => {
+    const { env, db } = await environment();
+    connection(db, 'microsoft', ['Mail.Read.Shared']);
+    sharedMailboxes(db);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ value: [], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/users/info@coonan.example/mailFolders/inbox/messages?$skiptoken=next' })));
+    const first = await app.fetch(accountRequest('/api/email/microsoft/shared/info/inbox'), env);
+    const { nextCursor } = await first.json() as { nextCursor: string };
+
+    const replayed = await app.fetch(accountRequest(`/api/email/microsoft/shared/naas/inbox?cursor=${encodeURIComponent(nextCursor)}`), env);
+    expect(replayed.status).toBe(400);
+  });
+
+  it('does not return shared mailbox data after the owner changes its address during provider I/O', async () => {
+    const { env, db } = await environment();
+    connection(db, 'microsoft', ['Mail.Read.Shared']);
+    sharedMailboxes(db);
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      db.raw.prepare('UPDATE estate_settings SET email_addresses_json=? WHERE organisation_id=?')
+        .run(JSON.stringify([{ id: 'info', label: 'Info', address: 'replacement@coonan.example' }]), 'org-a');
+      return Response.json({ value: [{ id: 'secret-message', subject: 'Provider result must be discarded' }] });
+    }));
+
+    const response = await app.fetch(accountRequest('/api/email/microsoft/shared/info/inbox'), env);
+    const body = await response.text();
+    expect(response.status).toBe(409);
+    expect(body).not.toContain('secret-message');
+    expect(body).not.toContain('Provider result must be discarded');
   });
 
   it('does not disclose another organisation’s connection and requires mail scope', async () => {

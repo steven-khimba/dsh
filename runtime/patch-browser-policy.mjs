@@ -16,6 +16,10 @@ function digest(source) {
 const POLICY_DIGEST = digest(POLICY_SOURCE);
 const MARKER = `/* DSH Office browser product patch sha256=${POLICY_DIGEST} */`;
 const ANY_MARKER = /\/\* DSH Office browser product patch sha256=[a-f\d]{64} \*\//u;
+const REVIEWED_PRIOR_POLICY_DIGESTS = new Set([
+  // Browser policy immediately preceding the agency shared-mailbox read routes.
+  '4aea29aeb318664c8b2818aab763317d628b8754ef23b1c6d77af3d887d02cca',
+]);
 const PATCH_FINGERPRINTS = Object.freeze({
   gateway: Object.freeze([
     'async dispatchRpc(endpoint, payload, signal, peer) {\n\t\tif (__dshOfficeBrowserPeer(peer) && !__dshOfficeBrowserRemoteAllowed(endpoint)) return rpcFailure',
@@ -49,16 +53,47 @@ function acceptMatchingPatch(source, kind, label) {
   return true;
 }
 
+/** Refresh only the reviewed policy prelude in an already fingerprinted patch.
+ * @param {string} source @param {'gateway' | 'connection'} kind @param {string} label
+ */
+function refreshInstalledPolicy(source, kind, label) {
+  const marker = source.match(ANY_MARKER)?.[0];
+  if (marker === undefined) return undefined;
+  if (marker === MARKER) {
+    if (!acceptMatchingPatch(source, kind, label)) throw new Error(`${label}: the current browser policy patch could not be verified.`);
+    return source;
+  }
+  const priorDigest = /sha256=([a-f\d]{64})/u.exec(marker)?.[1];
+  if (!priorDigest || !REVIEWED_PRIOR_POLICY_DIGESTS.has(priorDigest)) {
+    throw new Error(`${label}: the installed browser policy patch has an unreviewed stale manifest digest; rebuild from the pinned package.`);
+  }
+  const missing = PATCH_FINGERPRINTS[kind].filter(fingerprint => !source.includes(fingerprint));
+  if (missing.length !== 0) {
+    throw new Error(`${label}: the installed browser policy enforcement is incomplete; restore the pinned package.`);
+  }
+  const block = /\/\* DSH Office browser product patch sha256=[a-f\d]{64} \*\/\n\/\* DSH Office browser product policy v1 \*\/[\s\S]*?\/\* DSH Office browser product policy v1 end \*\//u;
+  const matches = source.match(new RegExp(block.source, 'gu')) ?? [];
+  if (matches.length !== 1) throw new Error(`${label}: the installed browser policy prelude is incomplete; restore the pinned package.`);
+  const priorPolicySource = matches[0].slice(marker.length + 1);
+  if (digest(priorPolicySource) !== priorDigest) {
+    throw new Error(`${label}: the installed browser policy prelude does not match its reviewed manifest digest; restore the pinned package.`);
+  }
+  const refreshed = source.replace(block, () => `${MARKER}\n${POLICY_SOURCE}`);
+  if (!acceptMatchingPatch(refreshed, kind, label)) throw new Error(`${label}: the refreshed browser policy could not be verified.`);
+  return refreshed;
+}
+
 /** @param {string} source @param {string} before @param {string} after @param {string} label */
 function replaceOnce(source, before, after, label) {
   const count = source.split(before).length - 1;
   if (count !== 1) throw new Error(`${label}: expected one patch anchor, found ${count}`);
-  return source.replace(before, after);
+  return source.replace(before, () => after);
 }
 
 /** @param {string} source */
 export function patchGatewaySource(source) {
-  if (acceptMatchingPatch(source, 'gateway', 'dsh-api-gateway')) return source;
+  const refreshed = refreshInstalledPolicy(source, 'gateway', 'dsh-api-gateway');
+  if (refreshed !== undefined) return refreshed;
   if (digest(source) !== EXPECTED.gateway) {
     throw new Error('dsh-api-gateway changed from pinned 0.2.2-rc.2; review the browser product policy before building.');
   }
@@ -83,7 +118,8 @@ export function patchGatewaySource(source) {
 
 /** @param {string} source */
 export function patchConnectionSource(source) {
-  if (acceptMatchingPatch(source, 'connection', 'dsh-client-connection')) return source;
+  const refreshed = refreshInstalledPolicy(source, 'connection', 'dsh-client-connection');
+  if (refreshed !== undefined) return refreshed;
   if (digest(source) !== EXPECTED.connection) {
     throw new Error('dsh-client-connection changed from pinned 0.2.2-rc.2; review the browser product policy before building.');
   }
