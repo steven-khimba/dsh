@@ -64,16 +64,16 @@ export async function auditFrontend(root) {
     const publicRoot = join(root, 'dist/frontend');
     const manifest = JSON.parse(await readFile(join(root, 'dist/frontend-build/asset-manifest.json'), 'utf8'));
     const metadata = JSON.parse(await readFile(join(root, 'dist/frontend-build/metafile.json'), 'utf8'));
-    for (const field of ['script', 'stylesheet', 'mobileLoginScript', 'mobileLoginStylesheet']) {
+    for (const field of ['script', 'stylesheet']) {
       const path = manifest[field];
       if (typeof path !== 'string' || !/^\/office-assets\/[A-Za-z0-9_-]+\.(?:js|css)$/u.test(path)) {
         errors.push(`Invalid frontend manifest ${field}.`); continue;
       }
       if (!(await stat(join(publicRoot, path))).size) errors.push(`Empty frontend asset ${path}.`);
     }
-    for (const page of ['index.html', 'mobile-login.html']) {
+    for (const page of ['index.html']) {
       const html = await readFile(join(publicRoot, page), 'utf8');
-      if (/__(?:ACCOUNT|MOBILE_LOGIN)_/u.test(html)) errors.push(`Unresolved frontend template ${page}.`);
+      if (/__ACCOUNT_/u.test(html)) errors.push(`Unresolved frontend template ${page}.`);
       if (/\/(?:app|crm-[a-z-]+|estate-[a-z-]+|today|email)\.js/u.test(html)) errors.push(`Retired frontend entry in ${page}.`);
       for (const match of html.matchAll(/<(?:script\b[^>]*\bsrc|link\b[^>]*\bhref)="(\/[^"?#]+)"/gu)) {
         try { await stat(join(publicRoot, match[1])); }

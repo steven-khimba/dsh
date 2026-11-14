@@ -430,7 +430,7 @@ const sharedAccountPaths = [
   '/office-assets', '/appearance.js', '/paper-tokens.css', '/office-theme.css',
   '/images', '/crm-brochure-fonts',
   '/api/crm',
-  estateWelcomeImage, '/mobile-login', '/mobile-login.html', '/office-assets',
+  estateWelcomeImage, '/office-assets',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents',
   '/api/today', '/api/drafts', '/api/calendar-mock', '/api/email', '/api/files', '/api/property-results', '/api/property-files',
   '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo',

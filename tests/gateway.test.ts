@@ -86,9 +86,9 @@ describe('gateway authorisation', () => {
     await buildFrontend();
     const files = ['appearance.js', 'paper-tokens.css', 'office-theme.css',
       ...readdirSync('dist/frontend/office-assets').map(name => `office-assets/${name}`)];
-    for (const page of ['index.html', 'mobile-login.html']) {
+    for (const page of ['index.html']) {
       const html = readFileSync(`dist/frontend/${page}`, 'utf8');
-      expect(html).not.toMatch(/__ACCOUNT_|__MOBILE_/u);
+      expect(html).not.toMatch(/__ACCOUNT_/u);
       for (const match of html.matchAll(/(?:src|href)="\/([^"?#]+\.(?:js|css))"/gu)) {
         expect(files).toContain(match[1]);
       }

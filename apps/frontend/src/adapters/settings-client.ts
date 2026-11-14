@@ -51,7 +51,6 @@ export interface SettingsClient {
   saveAppearance(appearance: Appearance): Promise<Appearance>;
   beginConnection(provider: ConnectionProvider, capabilities: readonly ConnectionCapability[]): Promise<string>;
   disconnect(provider: ConnectionProvider): Promise<string>;
-  createMobileLink(): Promise<{ readonly url: string; readonly expiresAt: number }>;
   stopWorkspace(): Promise<void>;
   deleteConversation(id: string): Promise<void>;
   deleteWorkspace(): Promise<void>;
@@ -168,12 +167,6 @@ export function createSettingsClient(client: OfficeClient): SettingsClient {
       if (response?.['ok'] !== true) throw new Error('The disconnection response was not valid.');
       return typeof response['providerRevocation'] === 'string' ? response['providerRevocation'] : 'Account disconnected.';
     },
-    async createMobileLink() {
-      const response = record(await client.request<unknown>('/auth/mobile-link', json('POST', {})));
-      const url = requiredString(response?.['url'], 'The mobile sign-in response was not valid.');
-      if (typeof response?.['expiresAt'] !== 'number' || !Number.isFinite(response['expiresAt'])) throw new Error('The mobile sign-in response was not valid.');
-      return { url, expiresAt: response['expiresAt'] };
-    },
     async stopWorkspace() { ok(await client.request<unknown>('/api/workspace/stop', json('POST', {}))); },
     async deleteConversation(id) { ok(await client.request<unknown>(`/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' })); },
     async deleteWorkspace() { ok(await client.request<unknown>('/api/workspace', { method: 'DELETE' })); },
@@ -213,19 +206,6 @@ export async function brochureLogoData(file: File): Promise<string> {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return `data:${file.type};base64,${btoa(binary)}`;
-}
-
-export async function copyPrivateLink(value: string): Promise<boolean> {
-  try { await navigator.clipboard.writeText(value); return true; }
-  catch { return false; }
-}
-
-export function canSharePrivateLink(): boolean { return typeof navigator !== 'undefined' && typeof navigator.share === 'function'; }
-
-export async function sharePrivateLink(value: string): Promise<boolean> {
-  if (!canSharePrivateLink()) return false;
-  try { await navigator.share({ title: 'Your private DSH sign-in link', url: value }); return true; }
-  catch (error) { return error instanceof DOMException && error.name === 'AbortError'; }
 }
 
 export function openConnection(url: string): void {

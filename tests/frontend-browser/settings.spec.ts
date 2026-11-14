@@ -173,54 +173,6 @@ test('appearance is persisted only after the server accepts the preference', asy
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset['appearance'])).toBe('dark');
 });
 
-test('mobile pairing exposes a private link only after creation and copies or shares that exact link', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.addInitScript(() => {
-    const calls: { copied?: string; shared?: ShareData } = {};
-    Object.defineProperty(window, '__pairingCalls', { value: calls, configurable: true });
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText: async (value: string) => { calls.copied = value; } },
-      configurable: true,
-    });
-    Object.defineProperty(navigator, 'share', {
-      value: async (value: ShareData) => { calls.shared = value; },
-      configurable: true,
-    });
-  });
-  await routeSettings(page, () => profile('member'));
-  const privateUrl = 'https://reagent.staging.khimba.ai/auth/mobile?token=private-proof';
-  await page.route('**/auth/mobile-link', route => scoped(route, { url: privateUrl, expiresAt: 1_800_000_000 }));
-  await page.goto('/account-proof#/settings');
-  await expect(page.getByLabel('Your private sign-in link')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Create mobile sign-in link' }).click();
-  const field = page.getByLabel('Your private sign-in link');
-  await expect(field).toHaveValue(privateUrl);
-  await expect(field).toHaveAttribute('readonly', '');
-  await expect(page.getByText('It signs in as proof@example.test, so keep it private.')).toBeVisible();
-
-  const copy = page.getByRole('button', { name: 'Copy sign-in link' });
-  const copySize = await copy.boundingBox();
-  expect(copySize?.width).toBeGreaterThanOrEqual(44);
-  expect(copySize?.height).toBeGreaterThanOrEqual(44);
-  await field.focus();
-  await page.keyboard.press('Tab');
-  // WebKit may skip buttons during Tab navigation depending on platform settings.
-  await copy.focus();
-  await expect(copy).toBeFocused();
-  const tooltip = copy.locator('.ghost-icon-button__tooltip');
-  await expect(tooltip).toBeVisible();
-  const bounds = await tooltip.boundingBox();
-  expect(bounds?.x).toBeGreaterThanOrEqual(0);
-  expect((bounds?.x ?? 0) + (bounds?.width ?? 0)).toBeLessThanOrEqual(390);
-  await expectNoHorizontalOverflow(page, 'mobile sign-in link');
-  await copy.click();
-  await expect(page.getByRole('status').filter({ hasText: 'Sign-in link copied.' })).toBeVisible();
-  await page.getByRole('button', { name: 'Share to your phone' }).click();
-  const calls = await page.evaluate(() => (window as unknown as { __pairingCalls: { copied?: string; shared?: ShareData } }).__pairingCalls);
-  expect(calls.copied).toBe(privateUrl);
-  expect(calls.shared).toEqual({ title: 'Your private DSH sign-in link', url: privateUrl });
-});
-
 test('conversation and workspace deletion remain behind explicit confirmation and organisation context', async ({ page }) => {
   let conversations = [{ header: { id: 'conversation/one', createdAt: 1_800_000_000 }, title: 'Proof conversation' }];
   let conversationDeletes = 0;
