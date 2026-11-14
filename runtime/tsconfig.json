@@ -3,6 +3,9 @@
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "paths": {
+      "@dsh-office/estate-agents/contracts": ["./../packages/estate-agents/src/contracts.ts"]
+    },
     "allowJs": true,
     "checkJs": true,
     "noImplicitAny": false,
