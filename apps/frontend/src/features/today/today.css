@@ -1,7 +1,4 @@
 /* Today is a work surface: keep agency and private activity visible together. */
-.today-dashboard .today-heading { margin-bottom: 28px; }
-.today-dashboard .today-heading h1 { font-size: clamp(2rem, 4vw, 2.5rem); line-height: 1.08; }
-.today-dashboard .today-heading p { margin: 8px 0 0; font-size: 0.95rem; }
 .today-dashboard .today-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .today-dashboard .today-secondary { display: grid; min-width: 0; gap: 16px; }
 .today-dashboard .today-section {

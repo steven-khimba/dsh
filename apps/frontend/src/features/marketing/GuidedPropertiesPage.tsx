@@ -12,6 +12,7 @@ import { canCreateProperty } from '../../contracts/capabilities.js';
 import type { FeatureProps } from '../../contracts/application.js';
 import { ErrorNotice } from '../../shared/Status.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
+import { PageHeader } from '../../shared/PageHeader.js';
 import { encodeEntityRouteSegment } from '../../contracts/entity-route.js';
 import './marketing.css';
 
@@ -109,9 +110,9 @@ export function GuidedPropertiesPage(props: FeatureProps) {
       .finally(() => { if (activeRequest.current === controller) activeRequest.current = undefined; });
     return () => { controller.abort(); };
   }, [after, appliedQuery, category, client, estateEnabled, organisationId, requestKey, retry, type, workflow]);
-  if (!organisationId) return <section className="mk-page"><h1>Properties</h1><ErrorNotice message="Choose an organisation to open Properties." /></section>;
+  if (!organisationId) return <section className="mk-page"><PageHeader title="Properties" /><ErrorNotice message="Choose an organisation to open Properties." /></section>;
   if (!estateEnabled) return <section className="mk-page">
-    <header className="mk-page-heading"><div><p className="mk-eyebrow">Estate agents</p><h1>Property marketing</h1><p>Create consistent, reviewable marketing packs for sales, lettings and auctions.</p></div></header>
+    <PageHeader title="Property marketing" description="Create consistent, reviewable marketing packs for sales, lettings and auctions." />
     <section className="mk-panel"><div><h2>Set up your agency workspace</h2><p>Properties, brand rules and campaign approvals are shared with active members of {organisation?.name ?? 'your agency'}.</p></div>
       {canEnable ? <button className="mk-button" type="button" disabled={enabling} onClick={() => {
         setEnabling(true); setSetupFailure(undefined);
@@ -127,7 +128,7 @@ export function GuidedPropertiesPage(props: FeatureProps) {
   const clearFilters = () => { setQuery(''); setAppliedQuery(''); setType(''); setCategory(''); setWorkflow(''); resetPage(); };
   const add = canCreate ? <button className="mk-button" type="button" onClick={() => { props.onNavigate('#properties/new'); }}>Add property</button> : null;
   return <section className="mk-page" aria-labelledby="guided-properties-title" aria-busy={pending || searchPending}>
-    <header className="mk-page-heading"><div><p className="mk-eyebrow">Properties</p><h1 id="guided-properties-title">Properties</h1><p>Shared with your agency</p></div><div className="mk-actions"><button className="mk-button mk-button--secondary" type="button" onClick={() => { props.onNavigate('#agency-brand'); }}>Agency brand</button>{add}</div></header>
+    <PageHeader id="guided-properties-title" title="Properties" description="Shared with your agency" actions={<div className="mk-actions"><button className="mk-button mk-button--secondary" type="button" onClick={() => { props.onNavigate('#agency-brand'); }}>Agency brand</button>{add}</div>} />
     <div className="mk-panel"><form className="mk-copy-grid mk-guided-property-filters" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); resetPage(); }}>
       <label className="mk-field"><span>Search properties</span><input type="search" maxLength={200} placeholder="Search by address…" value={query} onChange={event => { setQuery(event.target.value); }}/></label>
       <label className="mk-field"><span>Property category</span><select value={category} onChange={event => { setCategory(event.target.value as GuidedPropertyCategory | ''); resetPage(); }}><option value="">All categories</option>{categories.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>

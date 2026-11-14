@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { EmailAccount, EmailDraftList } from '../../adapters/email-client.js';
+import { PageHeader } from '../../shared/PageHeader.js';
 import { createEmailController, type EmailController } from './controller.js';
 import { DraftsView } from './DraftsView.js';
 import { MailboxView } from './MailboxView.js';
@@ -127,7 +128,11 @@ export function EmailPage({ organisationId, createController = createEmailContro
 
   const actionsDisabled = loading || !controller || composing || draftBusy;
   return <section className="email-page" aria-labelledby="email-title" aria-busy={loading}>
-    <header className="email-page__header"><div><p className="email-eyebrow">Private workspace</p><h2 id="email-title">Email</h2></div><div className="email-actions"><button type="button" disabled={actionsDisabled} onClick={openInbox}>Inbox</button><button type="button" disabled={actionsDisabled || draftsLoading} onClick={showDrafts}>Drafts</button><button type="button" className="primary" disabled={actionsDisabled} onClick={() => { compose().catch(() => undefined); }}>{composing ? 'Creating…' : 'Compose'}</button></div></header>
+    <PageHeader
+      id="email-title"
+      title="Email"
+      actions={<div className="email-actions"><button type="button" disabled={actionsDisabled} onClick={openInbox}>Inbox</button><button type="button" disabled={actionsDisabled || draftsLoading} onClick={showDrafts}>Drafts</button><button type="button" className="primary" disabled={actionsDisabled} onClick={() => { compose().catch(() => undefined); }}>{composing ? 'Creating…' : 'Compose'}</button></div>}
+    />
     {error ? <p className="email-alert error" role="alert">{error}</p> : null}
     {loading ? <div className="email-empty"><p role="status">Loading your email…</p></div>
       : !controller ? <div className="email-empty"><h3>Email unavailable</h3>{error ? null : <p>The email runtime is unavailable.</p>}<button type="button" onClick={retryStartup}>Try again</button></div>

@@ -88,9 +88,8 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 }
 .office-schedule *, .office-schedule *::before, .office-schedule *::after { box-sizing: border-box; }
 .office-schedule__header, .office-schedule__toolbar, .office-schedule__list-inner { width: min(100%, var(--schedule-content)); margin-inline: auto; }
-.office-schedule__header { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 42px 40px 32px; }
+.office-schedule__header { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 28px 40px 24px; margin-bottom: 0; }
 .office-schedule__heading { min-width: 0; }
-.office-schedule__header h1 { margin: 0; font-size: 32px; line-height: 1.16; letter-spacing: -.035em; }
 .office-schedule__intro { margin: 9px 0 0; color: var(--dsw-alias-label-secondary); font-size: 14px; line-height: 1.5; }
 .office-schedule__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 .office-schedule button, .office-schedule input { font-family: inherit; }
@@ -150,11 +149,7 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
   .office-schedule__body--detail .office-schedule__list-pane { display: none; }
 }
 @media (max-width: 767px) {
-  /* The native drawer toggle keeps its own leading seat. Share that row with
-     the active page title instead of reserving another blank row above it. */
-  [data-sidebar-drawer] [data-center-col] [data-global-panel]:has(> :not([hidden]) .office-schedule) { padding-top: 0; }
   .office-schedule__header { align-items: flex-start; flex-direction: column; gap: 18px; padding: 10px 20px 20px; }
-  .office-schedule .office-schedule__header h1 { min-height: 28px; margin-inline-start: max(32px, calc(var(--dsh-frame-leading-clearance, 48px) - 20px)); font-size: 22px; line-height: 28px; }
   .office-schedule__intro { margin-top: 18px; }
   .office-schedule__actions { justify-content: flex-start; }
   .office-schedule__toolbar { gap: 10px; padding: 0 20px 14px; }
@@ -282,12 +277,12 @@ export function createOfficeSchedulePage(
       },
     },
     React.createElement('style', null, OFFICE_SCHEDULE_PAGE_STYLE),
-    React.createElement('header', { className: 'office-schedule__header' },
-      React.createElement('div', { className: 'office-schedule__heading' },
+    React.createElement('header', { className: 'office-schedule__header office-page-header' },
+      React.createElement('div', { className: 'office-schedule__heading office-page-header__heading' },
         React.createElement('h1', { ref: heading, tabIndex: -1 }, t('title')),
-        React.createElement('p', { className: 'office-schedule__intro' }, t('host.intro')),
+        React.createElement('p', { className: 'office-schedule__intro office-page-header__description' }, t('host.intro')),
       ),
-      React.createElement('div', { className: 'office-schedule__actions' },
+      React.createElement('div', { className: 'office-schedule__actions office-page-header__actions' },
         React.createElement('button', {
           className: 'office-schedule__button office-schedule__button--ghost',
           type: 'button',

@@ -1,0 +1,37 @@
+.office-page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin: 0 0 24px;
+  min-width: 0;
+}
+.office-page-header__heading { min-width: 0; }
+.office-page-header .office-page-header__heading > h1 {
+  margin: 0;
+  color: var(--ink, var(--dsw-alias-label-primary));
+  font: 600 28px/34px var(--paper-font, var(--dsh-font-family-text, system-ui));
+  letter-spacing: -.025em;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+.office-page-header .office-page-header__description {
+  margin: 9px 0 0;
+  color: var(--muted, var(--dsw-alias-label-secondary));
+  font-size: 14px;
+  line-height: 1.5;
+}
+.office-page-header__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+/* Grid pages already provide the space between the heading and their content. */
+:is(.mk-page, .settings-page, .property-detail) > .office-page-header { margin-bottom: 0; }
+@media (max-width: 767px) {
+  .office-page-header { flex-direction: column; align-items: stretch; gap: 18px; margin-bottom: 20px; }
+  .office-page-header .office-page-header__heading > h1 {
+    min-height: 28px;
+    margin-inline-start: max(32px, calc(var(--dsh-frame-leading-clearance, 48px) - 20px));
+    font-size: 22px;
+    line-height: 28px;
+  }
+  .office-page-header .office-page-header__description { margin-top: 18px; }
+  .office-page-header__actions { justify-content: flex-start; }
+}

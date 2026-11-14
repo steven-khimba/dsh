@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
 import { createWorkspaceClient, type WorkspaceFile, type WorkspaceSummary } from '../../adapters/workspace-client.js';
 import { ConfirmDialog } from '../../shared/Dialog.js';
+import { PageHeader } from '../../shared/PageHeader.js';
 import { errorMessage } from '../../shared/Status.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
 import { usePanelActive } from '../../adapters/panel-activity.js';
@@ -67,10 +68,12 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
     <div className="actions"><a href={`/api/files/${encodeURIComponent(file.id)}`} download>Download {file.filename}</a>{allowDelete ? <button type="button" className="text-button danger-text" disabled={busy} onClick={() => { setRemove(file); }}>Delete</button> : null}</div>
   </li>)}</ul> : <p className="muted">Nothing here yet.</p>;
   return <>
-    <header className="page-heading"><h1>{props.filesOnly ? 'All files' : 'What would you like to get done?'}</h1><p>{props.filesOnly ? 'Finished work and source files in your private workspace.' : 'Create useful work from your files, connected sources and the web.'}</p>
-      {props.filesOnly ? <div className="actions"><button type="button" className="secondary" onClick={() => { props.onNavigate(props.profile.agencyExperience ? '#today' : '#work'); }}>Back to {props.profile.agencyExperience ? 'Today' : 'Work'}</button><label className="button secondary">Upload file<input className="visually-hidden" type="file" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) action(() => service.upload(file)); event.target.value = ''; }} /></label></div>
+    <PageHeader
+      title={props.filesOnly ? 'All files' : 'What would you like to get done?'}
+      description={props.filesOnly ? 'Finished work and source files in your private workspace.' : 'Create useful work from your files, connected sources and the web.'}
+      actions={props.filesOnly ? <div className="actions"><button type="button" className="secondary" onClick={() => { props.onNavigate(props.profile.agencyExperience ? '#today' : '#work'); }}>Back to {props.profile.agencyExperience ? 'Today' : 'Work'}</button><label className="button secondary">Upload file<input className="visually-hidden" type="file" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) action(() => service.upload(file)); event.target.value = ''; }} /></label></div>
         : <button type="button" disabled={!props.profile.modelConfigured || busy} onClick={() => { action(() => props.onLaunch({ intent: 'new' })); }}>New task</button>}
-    </header>
+    />
     {failure ? <p role="alert" className="error-panel">{failure} {!actionFailure ? <button type="button" className="text-button" onClick={() => { setRevision(value => value + 1); }}>Try again</button> : null}</p> : null}
     {!workspace && !failure ? <p role="status">Loading your saved work…</p> : null}
     {!props.filesOnly ? <>

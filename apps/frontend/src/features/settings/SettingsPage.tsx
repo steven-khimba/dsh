@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, ty
 import type { FeatureProps } from '../../contracts/application.js';
 import { ConfirmDialog as SharedConfirmDialog, Dialog } from '../../shared/Dialog.js';
 import { errorMessage } from '../../shared/Status.js';
+import { PageHeader } from '../../shared/PageHeader.js';
 import {
   brochureLogoData, connectionCallback, createSettingsClient, openConnection,
   type Appearance, type BrochureStyle, type ConnectionCapability, type ConnectionProvider, type OfficeConnection,
@@ -195,16 +196,16 @@ export function SettingsPage({ client, profile, onNavigate, onLaunch, onProfileC
     consume(Promise.resolve().then(refreshHistory));
     consume(Promise.resolve().then(refreshMembers));
   }, [refreshConnections, refreshHistory, refreshMembers]);
-  if (!organisation) return <header className="page-heading"><p className="eyebrow">Settings</p><h1>Choose an organisation</h1><p>Select an organisation from your account menu before changing settings.</p></header>;
+  if (!organisation) return <PageHeader title="Choose an organisation" description="Select an organisation from your account menu before changing settings." />;
   const appearance = profile.theme?.appearance ?? 'system';
   const connection = (provider: ConnectionProvider) => connections?.find(item => item.provider === provider && item.status !== 'disconnected');
 
   return <>{committedOrganisationSwitch ? <section className="settings-card" aria-busy={committedOrganisationSwitch.refreshing}>
-    <header><p className="eyebrow">Settings</p><h1>Opening {committedOrganisationSwitch.name}</h1></header>
+    <PageHeader title={`Opening ${committedOrganisationSwitch.name}`} />
     {committedOrganisationSwitch.refreshing ? <p role="status">Refreshing your organisation…</p> : <><p role="alert">The organisation changed, but its workspace couldn’t be loaded. {committedOrganisationSwitch.error}</p><button type="button" className="settings-button quiet" onClick={retryCommittedOrganisation}>Try again</button></>}
   </section> : null}<div ref={page} className="settings-page" aria-busy={busy.has('organisation')}
     style={committedOrganisationSwitch ? { display: 'none' } : undefined}>
-    <header className="page-heading"><p className="eyebrow">Settings</p><h1>Account and workspace settings</h1><p>Manage your organisation, team and saved data.</p></header>
+    <PageHeader title="Settings" description="Manage your organisation, team and saved data." />
     {onSignOut ? <SettingsPanel title="Your account"><div className="settings-row"><p className="settings-account">{profile.user.email}</p><button type="button" className="settings-button quiet" disabled={signingOut} onClick={onSignOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div></SettingsPanel> : null}
     {profile.organisations.length > 1 ? <SettingsPanel title="Organisation"><label className="settings-select">Organisation<select value={organisation.id} disabled={busy.has('organisation')} onChange={event => { selectOrganisation(event.target.value); }}>{profile.organisations.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label></SettingsPanel> : null}
     {role === 'owner' && profile.crmScope ? <details className="settings-card settings-details" onToggle={event => { if (event.currentTarget.open) loadBrochure(); }}><summary>Brochure style</summary><p>This style applies to every property brochure preview in this workspace.</p>{brochure ? <BrochureStyleEditor key={brochure.revision} value={brochure} busy={busy.has('brochure')} onSave={value => run('brochure', async () => { const saved = await settings.saveBrochureStyle(value); setBrochureState({ organisationId: organisation.id, value: saved }); setNotice('Brochure style saved.'); })} /> : brochureError ? <><p role="alert">{brochureError}</p><button type="button" className="settings-button quiet" onClick={loadBrochure}>Try again</button></> : brochureRequested ? <p role="status">Loading brochure style…</p> : null}</details> : null}

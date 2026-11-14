@@ -1,3 +1,4 @@
+import { PageHeader } from '../../shared/PageHeader.js';
 import { useEffect, useState, type ReactNode } from "react";
 import type {
   CatalogueProperty,
@@ -260,6 +261,7 @@ export function PropertyDetail({
   if (!property)
     return (
       <article className="property-detail" aria-busy={!failure}>
+        <PageHeader title="Property details" />
         <button
           type="button"
           className="text-button"
@@ -271,8 +273,6 @@ export function PropertyDetail({
         </button>
         <header className="property-hero">
           <div>
-            <p className="eyebrow">Properties</p>
-            <h1>Property details</h1>
             <Status
               message={failure || "Loading property work…"}
               error={Boolean(failure)}
@@ -290,6 +290,7 @@ export function PropertyDetail({
   if (!current.authoritative)
     return (
       <article className="property-detail" aria-busy="true">
+        <PageHeader title={property.title} />
         <button
           type="button"
           className="text-button"
@@ -304,7 +305,6 @@ export function PropertyDetail({
             <p className="eyebrow">
               {humanise(property.subtype ?? property.category ?? "Property")}
             </p>
-            <h1>{property.title}</h1>
             {property.address.trim() !== property.title.trim() ? (
               <p>{property.address}</p>
             ) : null}
@@ -361,8 +361,9 @@ export function PropertyDetail({
       : collections[route.section];
   return (
     <article className="property-detail">
+      <PageHeader title={summary.title} />
       <div className="property-toolbar">
-        <button type="button" className="text-button property-back" onClick={() => { props.onNavigate("#properties"); }}>
+        <button type="button" className="text-button property-back" aria-label="Back to properties" onClick={() => { props.onNavigate("#properties"); }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
           Properties
         </button>
@@ -382,7 +383,6 @@ export function PropertyDetail({
       <header className="property-hero property-hero--compact">
         {safeHttpsUrl(property.primaryImageUrl) ? <img className="property-hero__photo" src={safeHttpsUrl(property.primaryImageUrl) ?? undefined} alt="" /> : null}
         <div className="property-hero__identity">
-          <h1>{summary.title}</h1>
           {summary.location ? <p className="property-hero__location">{summary.location}</p> : null}
           <p className="property-hero__metadata">{[summary.postalCode, humanise(property.subtype ?? property.category ?? "Property")].filter(Boolean).join(" · ")}</p>
           <div className="property-hero__pricing">

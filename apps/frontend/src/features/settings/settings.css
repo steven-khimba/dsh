@@ -1,5 +1,4 @@
 .settings-page { display:grid; gap:16px }
-.settings-page > .page-heading { margin-bottom:8px }
 .settings-card { min-width:0; padding:22px; border:1px solid var(--line); border-radius:8px; background:var(--surface) }
 .settings-card>header { margin-bottom:18px }
 .settings-card h2,.settings-card h3 { margin:0 }

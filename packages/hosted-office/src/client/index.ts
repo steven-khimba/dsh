@@ -135,6 +135,9 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .bhn1Oq_sectionHeader,.bhn1Oq_rail > .bhn1Oq_search{display:none!important}
 .dsh-office-panel-message{box-sizing:border-box;display:grid;place-items:center;width:100%;height:100%;padding:32px;color:var(--dsw-alias-label-secondary);font:14px/20px var(--dsh-font-family-text,system-ui)}
 .dsh-office-account-panel{display:block;width:100%;height:100%;border:0;background:var(--dsw-alias-bg-base);color-scheme:inherit}
+/* Owned page headings share the drawer toggle's row; retained hidden tabs must
+   never change the active conversation's layout. */
+@media(max-width:767px){[data-sidebar-drawer] [data-center-col] [data-global-panel]:has(> :not([hidden]) :is(.dsh-office-account-panel,.email-page,.office-schedule)){padding-top:0}}
 .dsh-property-work{box-sizing:border-box;display:grid;grid-template-rows:auto minmax(0,1fr);width:100%;height:100%;min-width:0;min-height:0;background:var(--dsw-alias-bg-base)}
 .dsh-property-work__frame{display:block;width:100%;height:100%;min-width:0;min-height:0;border:0;background:var(--dsw-alias-bg-base)}
 .dsh-property-work__state{box-sizing:border-box;display:grid;place-items:center;align-content:center;gap:10px;width:100%;height:100%;padding:28px;text-align:center;color:var(--dsw-alias-label-secondary);font:14px/20px var(--dsh-font-family-text,system-ui)}

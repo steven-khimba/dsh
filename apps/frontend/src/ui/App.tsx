@@ -10,6 +10,7 @@ import { clearEstateVoiceLocal } from '../adapters/voice-storage.js';
 import { isOfficeProfile, type AuthenticatedOfficeProfile, type OfficeProfile } from '../contracts/account.js';
 import type { FeatureProps, WorkspaceLaunch } from '../contracts/application.js';
 import { destinationOrganisation, resolveAccountLocation, type AccountSection } from '../navigation.js';
+import { PageHeader } from '../shared/PageHeader.js';
 import { TodayPage } from '../features/today/TodayPage.js';
 import { WorkPage } from '../features/work/WorkPage.js';
 import { errorMessage } from '../shared/Status.js';
@@ -36,7 +37,7 @@ const sectionTitles: Record<AccountSection, string> = {
 };
 
 function PageLoading({ section }: { readonly section: AccountSection }) {
-  return <section aria-busy="true"><header className="page-heading"><h1>{sectionTitles[section]}</h1></header>
+  return <section aria-busy="true"><PageHeader title={sectionTitles[section]} />
     <p role="status">Loading…</p>
   </section>;
 }
@@ -62,10 +63,10 @@ function NativeDestination({ intent, onLaunch }: FeatureProps & { readonly inten
     });
     return () => { active = false; };
   }, [open]);
-  return <header className="page-heading"><h1>{intent === 'email' ? 'Email' : 'Scheduled tasks'}</h1>
+  return <PageHeader title={intent === 'email' ? 'Email' : 'Scheduled tasks'}>
     {failure ? <><p role="alert">{failure}</p><button type="button" onClick={open}>Try again</button></>
       : <p role="status">Opening {intent === 'email' ? 'email' : 'scheduled tasks'}…</p>}
-  </header>;
+  </PageHeader>;
 }
 
 function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {

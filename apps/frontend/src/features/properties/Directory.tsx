@@ -5,6 +5,7 @@ import type {
   PropertyClient,
 } from "../../adapters/property-client.js";
 import { OfficeRequestError } from "../../adapters/office-client.js";
+import { PageHeader } from "../../shared/PageHeader.js";
 import type { FeatureProps } from "../../contracts/application.js";
 import { GhostIconButton, GhostIconLink } from "../../shared/GhostIconButton.js";
 import { humanise, propertyHash, safeHttpsUrl } from "./model.js";
@@ -204,7 +205,7 @@ export function Directory({
   const page = visible.page;
   return (
     <section className="property-directory" aria-labelledby="properties-title">
-      <h1 id="properties-title" className="property-directory__title">Properties</h1>
+      <PageHeader id="properties-title" title="Properties" />
       <form className="property-directory__toolbar" role="search" onSubmit={submit}>
         <label className="visually-hidden" htmlFor="property-query">Search properties</label>
         <div className="property-directory__search">

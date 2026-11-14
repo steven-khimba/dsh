@@ -189,6 +189,22 @@ async function sha256(path) {
   return createHash('sha256').update(await readFile(path)).digest('hex');
 }
 
+async function verifyMobilePageHeader(page, heading) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await waitFor('compact mobile page header', async () => {
+    const panel = await page.locator('[data-center-col] [data-global-panel]').boundingBox();
+    const title = await heading.boundingBox();
+    return panel && title && Math.abs(title.y - panel.y - 10) < 1
+      && Math.abs(title.x - panel.x - 52) < 1 && title.height === 28;
+  }, 5_000);
+  const opener = page.locator('[data-sidebar-opener]').first();
+  const title = await heading.boundingBox();
+  const control = await opener.boundingBox();
+  assert(control && title && control.x + control.width <= title.x,
+    'The mobile title overlaps the native sidebar control');
+  await page.setViewportSize({ width: 1440, height: 960 });
+}
+
 try {
   await run(process.execPath, ['scripts/build-packages.mjs'], 240_000);
   if (policyEnabled) {
@@ -503,6 +519,8 @@ try {
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(400);
+  assert.equal(await page.locator('[data-center-col] [data-global-panel]').evaluate(element => globalThis.getComputedStyle(element).paddingTop), '0px',
+    'Embedded pages reserve an empty row above their own mobile header');
   if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-mobile-before.png') });
   const mobileAvatar = await accountSettings.count() ? await accountSettings.boundingBox() : null;
   if (!mobileAvatar || mobileAvatar.x + mobileAvatar.width <= 0 || mobileAvatar.x >= 390) {
@@ -524,6 +542,7 @@ try {
   await page.getByRole('button', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Email', exact: true }).click();
   await page.getByRole('heading', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
+  await verifyMobilePageHeader(page, page.getByRole('heading', { name: 'Email', exact: true }));
 
   // Email shares the native workspace's selected appearance, even when it
   // differs from the operating system preference.
@@ -726,6 +745,7 @@ try {
   const scheduleButton = page.getByRole('button', { name: 'Scheduled tasks', exact: true });
   const scheduleMarkup = await scheduleButton.evaluate(element => element.outerHTML);
   assert.equal(await scheduleHeading.count(), 1, `Scheduled tasks view did not mount:\n${(await page.locator('body').innerText()).slice(0, 4_000)}\nButton: ${scheduleMarkup}\nPage errors: ${pageErrors.join(' | ')}\nConsole: ${consoleMessages.join(' | ')}`);
+  await verifyMobilePageHeader(page, scheduleHeading);
 
   await waitFor('native schedule screen in workspace URL', () => new URL(page.url()).searchParams.get('screen') === 'scheduled');
   await page.reload({ waitUntil: 'domcontentloaded' });

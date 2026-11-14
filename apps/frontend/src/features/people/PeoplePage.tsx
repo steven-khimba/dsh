@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { FeatureProps } from '../../contracts/application.js';
 import { createPeopleClient, peopleRecordName, type GroupData, type OrganisationData, type PartyData, type PartyDetail, type PartyKind, type PartyRecord, type PersonData, type PostalAddress } from '../../adapters/people-client.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
+import { PageHeader } from '../../shared/PageHeader.js';
 import { PartyEditor } from './editors.js';
 import { ActivityPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, type PrivacyOutcome } from './panels.js';
 import { canManagePeople, errorMessage, idempotencyFor, linkedRecordHash, localDateToday, parsePeopleRoute, peopleRecordHash } from './model.js';
@@ -90,7 +91,7 @@ function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArch
     const data = record.data as PersonData; return [preferred(data.emails), preferred(data.telephones), data.addresses[0]?.townOrCity].filter(Boolean).join(' · ');
   };
   return <>
-    <header className="people-heading"><div><p className="eyebrow">Estate CRM</p><h1>{directory[kind].tab}</h1></div><button type="button" onClick={onCreate}>Add {directory[kind].singular}</button></header>
+    <PageHeader title={directory[kind].tab} actions={<button type="button" onClick={onCreate}>Add {directory[kind].singular}</button>} />
     <nav className="people-tabs" aria-label="People record types">{(Object.keys(directory) as PartyKind[]).map(value => <button type="button" aria-current={kind === value ? 'page' : undefined} key={value} onClick={() => { setKind(value); if (value !== 'person') setArchivedOnly(false); }}>{directory[value].tab}</button>)}</nav>
     <form className="people-directory-search" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); }}><label>Search {directory[kind].plural}<input type="search" maxLength={320} autoComplete="off" placeholder={kind === 'party_group' ? 'Group name' : 'Name, email, telephone or address'} value={query} onChange={event => { setQuery(event.currentTarget.value); }} /></label><button type="submit" className="people-secondary">Search</button>{kind === 'person' && <button type="button" className="people-secondary" aria-pressed={archivedOnly} onClick={() => { setArchivedOnly(!archivedOnly); }}>{archivedOnly ? 'Show current people' : 'Show archived people'}</button>}</form>
     <p className="people-status" role="status">{loading && records.length === 0 ? `Loading ${directory[kind].plural}…` : failure && records.length === 0 ? '' : appliedQuery ? `${String(records.length)} ${records.length === 1 ? directory[kind].singular : directory[kind].plural} shown.` : ''}</p>
@@ -145,7 +146,9 @@ function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacy
     try { const saved = await client.archivePerson(record.id, record.revision, archiveKey.current); await onReload(saved); } catch (error) { setFailure(errorMessage(error)); setArchiving(false); }
   };
   return <>
-    <header className="people-heading"><div><button type="button" className="people-back" onClick={onBack}>← All {directory[record.kind].plural}</button><h1>{peopleRecordName(record)}</h1></div><div className="people-actions">{!record.archivedAt && <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button>}</div></header>
+    <PageHeader title={peopleRecordName(record)} actions={!record.archivedAt ? <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button> : undefined}>
+      <button type="button" className="people-back" onClick={onBack}>← All {directory[record.kind].plural}</button>
+    </PageHeader>
     {record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
     <Summary detail={detail} organisationId={organisationId} />
     {record.kind === 'person' ? <DeferredSection label="Contact roles"><ContactRoles client={client} record={record} /></DeferredSection> : null}
@@ -217,9 +220,9 @@ export function PeoplePage(props: FeatureProps) {
     const frame = requestAnimationFrame(() => { window.scrollTo({ top, behavior: 'auto' }); });
     return () => { cancelAnimationFrame(frame); };
   }, [directoryActive]);
-  if (!(props.profile.crmPeopleEnabled === true || props.profile.crmScope === 'full')) return <section className="panel"><h1>People</h1><p>People is not enabled for this agency.</p><button type="button" onClick={() => { props.onNavigate('#properties'); }}>Back to Properties</button></section>;
-  if (!organisationId) return <section className="panel"><h1>People</h1><p>Choose an organisation to open People.</p></section>;
-  if (route.screen === 'record' && route.organisationId !== organisationId) return <section className="panel"><h1>People</h1><p role="alert">This People link belongs to a different organisation.</p><button type="button" onClick={() => { props.onNavigate('#people'); }}>Back to People</button></section>;
+  if (!(props.profile.crmPeopleEnabled === true || props.profile.crmScope === 'full')) return <><PageHeader title="People" /><section className="panel"><p>People is not enabled for this agency.</p><button type="button" onClick={() => { props.onNavigate('#properties'); }}>Back to Properties</button></section></>;
+  if (!organisationId) return <><PageHeader title="People" /><section className="panel"><p>Choose an organisation to open People.</p></section></>;
+  if (route.screen === 'record' && route.organisationId !== organisationId) return <><PageHeader title="People" /><section className="panel"><p role="alert">This People link belongs to a different organisation.</p><button type="button" onClick={() => { props.onNavigate('#people'); }}>Back to People</button></section></>;
   const save = async (editor: { readonly scope: string; readonly kind: PartyKind; readonly detail?: PartyDetail }, data: PartyData) => {
     if (editor.kind === 'party_group' && (data as GroupData).memberPartyIds.length === 0) throw new Error('Add at least one group member.');
     const record = editor.detail?.record; const input = { ...(record ? { id: record.id, expectedRevision: record.revision } : {}), data };
@@ -247,13 +250,13 @@ export function PeoplePage(props: FeatureProps) {
     }
   };
   const recordFailure = failure && failure.scope === recordScope ? failure.message : undefined;
-  const editorContent = currentEditing ? <><header className="people-heading"><div><p className="eyebrow">Estate CRM</p><h1>{currentEditing.detail ? `Edit ${peopleRecordName(currentEditing.detail.record)}` : `Add ${directory[currentEditing.kind].singular}`}</h1></div></header><PartyEditor client={client} kind={currentEditing.kind} {...(currentEditing.detail === undefined ? {} : { record: currentEditing.detail.record })} linkedParties={currentEditing.detail?.linkedParties ?? []} onSave={data => save(currentEditing, data)} onCancel={() => { setEditing(undefined); }} /></> : null;
+  const editorContent = currentEditing ? <><PageHeader title={currentEditing.detail ? `Edit ${peopleRecordName(currentEditing.detail.record)}` : `Add ${directory[currentEditing.kind].singular}`} /><PartyEditor client={client} kind={currentEditing.kind} {...(currentEditing.detail === undefined ? {} : { record: currentEditing.detail.record })} linkedParties={currentEditing.detail?.linkedParties ?? []} onSave={data => save(currentEditing, data)} onCancel={() => { setEditing(undefined); }} /></> : null;
   let recordContent: ReactNode = null;
   if (route.screen === 'record' && !currentEditing) {
     if (!currentDetail) {
       const previewDetail: PartyDetail | undefined = currentPreview && !recordFailure ? { record: currentPreview, linkedParties: [] } : undefined;
       recordContent = <>
-        <header className="people-heading"><div><button type="button" className="people-back" onClick={() => { props.onNavigate('#people'); }}>← All people</button><h1>{previewDetail ? peopleRecordName(previewDetail.record) : 'People record'}</h1></div></header>
+        <PageHeader title={previewDetail ? peopleRecordName(previewDetail.record) : 'People record'}><button type="button" className="people-back" onClick={() => { props.onNavigate('#people'); }}>← All people</button></PageHeader>
         {recordFailure
           ? <><p role="alert" className="people-error">{recordFailure}</p><button type="button" className="people-secondary" onClick={() => { setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button></>
           : <>{previewDetail ? <Summary detail={previewDetail} organisationId={organisationId} /> : <section className="panel people-summary" aria-busy="true"><h2>Contact details</h2></section>}<p role="status" className="people-status">Retrieving the latest details…</p></>}

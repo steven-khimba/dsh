@@ -2,6 +2,7 @@
 .people-record-label{font-weight:650}
 @media(max-width:720px){.people-heading{align-items:flex-start;flex-direction:column}.people-grid,.people-directory-list{grid-template-columns:1fr}.people-directory-search,.people-search-row{align-items:stretch;flex-direction:column}.people-directory-search button,.people-search-row button{width:100%}.people-repeat{grid-template-columns:1fr}.people-summary dl>div{grid-template-columns:1fr;gap:4px}.people-section>header{align-items:stretch;flex-direction:column;gap:0}.people-section>header>button{align-self:flex-start;margin-bottom:16px}.people-relationship-list>li{flex-wrap:wrap}.people-relationship-list>li>div:first-child{flex-basis:180px}.people-relationship-list>li>.people-row-actions{margin-left:auto}}
 @media(max-width:720px){.people-secondary,.people-danger,.people-heading button:not(.people-back),.people-form button[type=submit],.people-section form button[type=submit],.people-actions button,.people-row-actions button{min-height:44px}}
+.people-tabs{max-width:100%;min-width:0;overflow-x:auto}
 
 .people-card > .ghost-icon-button .ghost-icon-button__tooltip { left:0; right:auto }
 @media(max-width:720px) { .people-repeat .ghost-icon-button__tooltip { left:0; right:auto } }

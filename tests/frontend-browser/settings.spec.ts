@@ -74,7 +74,7 @@ for (const access of [
   test(`${access.role} sees only the settings allowed by the current role`, async ({ page }) => {
     await routeSettings(page, () => profile(access.role));
     await page.goto('/account-proof#/settings');
-    await expect(page.getByRole('heading', { name: 'Account and workspace settings' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Office logo' })).toHaveCount(access.elevated ? 1 : 0);
     await expect(page.getByRole('heading', { name: 'Your team' })).toHaveCount(access.elevated ? 1 : 0);
     await expect(page.getByRole('heading', { name: 'Connector setup' })).toHaveCount(access.elevated ? 1 : 0);

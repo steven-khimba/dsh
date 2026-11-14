@@ -45,4 +45,6 @@ button:disabled { cursor:default; opacity:.55 }
 .office-dialog { width:min(640px,calc(100% - 32px)); max-height:calc(100dvh - 40px); overflow:auto; margin:auto; padding:24px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--ink) }
 .office-dialog::backdrop { background:rgb(0 0 0 / .48) }.dialog-heading h2 { margin:0;font-size:1.25rem }.dialog-copy { line-height:1.5 }
 @media(max-width:820px){main{padding:36px 18px}.today-grid{grid-template-columns:1fr}.section-heading{gap:8px}.section-heading>*{min-width:0}}
+.embedded-account > main:not(.calendar-main) { padding: 28px 40px; }
+@media(max-width:767px){.embedded-account > main:not(.calendar-main){padding:10px 20px 24px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition-duration:.01ms!important}}

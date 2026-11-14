@@ -4,6 +4,7 @@ import { OfficeRequestError, type OfficeClient } from '../../adapters/office-cli
 import type { FeatureProps } from '../../contracts/application.js';
 import { usePanelActive } from '../../adapters/panel-activity.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
+import { PageHeader } from '../../shared/PageHeader.js';
 import { localDateTimeInputIso, localDateTimeInputValue } from '../../shared/date-time.js';
 import { calendarRouteHash, parseCalendarRoute, type CalendarView } from './route.js';
 import './calendar.css';
@@ -492,7 +493,12 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   const canWrite = writableSources.length > 0;
 
   return <section className="calendar-page" aria-labelledby="calendar-title" aria-busy={owner ? loading : false}>
-    <header className="calendar-header"><div><p>Private workspace · Mock data</p><h1 id="calendar-title">Calendar</h1></div><button type="button" className="calendar-button primary" onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }} disabled={!client || !canWrite}>Add event</button></header>
+    <PageHeader
+      id="calendar-title"
+      title="Calendar"
+      description="Private workspace · Mock data"
+      actions={<button type="button" className="calendar-button primary" onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }} disabled={!client || !canWrite}>Add event</button>}
+    />
     <div className="calendar-toolbar">
       <div className="calendar-toolbar__period"><GhostIconButton icon="left" label={`Previous ${periodName}`} onClick={() => { move(-1); }} /><button type="button" className="calendar-button ghost" onClick={today}>Today</button><GhostIconButton icon="right" label={`Next ${periodName}`} onClick={() => { move(1); }} /><h2>{periodTitle}</h2></div>
       <div className="calendar-toolbar__actions"><div className="calendar-view-switcher" role="group" aria-label="Calendar view">{(['month', 'week', 'day'] as const).map(option => <button type="button" key={option} aria-pressed={view === option} onClick={() => { changeView(option); }}>{option[0]?.toUpperCase()}{option.slice(1)}</button>)}</div><GhostIconButton icon="refresh" label="Refresh events" onClick={() => { refresh().catch(() => undefined); }} disabled={loading || !client} /></div>

@@ -6,6 +6,7 @@ import { propertyDraftInstruction } from '../../contracts/property-drafts.js';
 import { OfficeRequestError, type OfficeClient } from '../../adapters/office-client.js';
 import { usePanelActive } from '../../adapters/panel-activity.js';
 import { errorMessage } from '../../shared/Status.js';
+import { PageHeader } from '../../shared/PageHeader.js';
 import { encodeEntityRouteSegment } from '../../contracts/entity-route.js';
 import './today.css';
 
@@ -200,7 +201,7 @@ export function TodayPage(props: FeatureProps) {
     }
   }, [panelActive, refreshUnfocusedSections]);
   const organisation = props.profile.organisations.find(item => item.id === props.profile.organisationId);
-  return <div ref={dashboard} className="today-dashboard"><header className="page-heading today-heading"><h1>Today</h1><p>{organisation?.name}</p></header>
+  return <div ref={dashboard} className="today-dashboard"><PageHeader className="today-heading" title="Today" description={organisation?.name} />
     <div className="today-grid"><Section {...props} id="attention" refreshToken={refreshTokens.attention} /><div className="today-secondary"><Section {...props} id="work" refreshToken={refreshTokens.work} /><Section {...props} id="schedule" refreshToken={refreshTokens.schedule} /></div></div>
   </div>;
 }

@@ -15,7 +15,7 @@
   --email-success: var(--success, var(--dsw-alias-state-success-primary, #237a45));
   --email-success-soft: var(--success-soft, color-mix(in srgb, var(--email-success) 10%, var(--email-surface)));
   min-height: 100%;
-  padding: 28px;
+  padding: 28px 40px;
   color: var(--email-ink);
   background: var(--email-canvas);
   font: 14px/1.5 var(--paper-font, var(--dsh-font-family-text, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif));
@@ -61,7 +61,6 @@
 
 .email-page button.danger { color: var(--email-error); }
 
-.email-page__header,
 .email-draft-list header,
 .email-draft-editor > header {
   display: flex;
@@ -70,12 +69,11 @@
   gap: 16px;
 }
 
-.email-page__header { margin-bottom: 24px; }
+.email-page > .office-page-header { margin-bottom: 24px; }
 .email-page h2,
 .email-page h3 { margin: 0; color: var(--email-ink); }
-.email-page h2 { font-size: clamp(28px, 3vw, 36px); line-height: 1.15; letter-spacing: -.035em; font-weight: 650; }
+.email-page h2 { font-size: 18px; line-height: 1.3; font-weight: 650; }
 .email-page h3 { font-size: 16px; line-height: 1.4; }
-.email-eyebrow { margin: 0 0 6px; color: var(--email-accent); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .email-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .email-workbench,
@@ -203,8 +201,7 @@
 }
 
 @media (max-width: 760px) {
-  .email-page { padding: 18px; }
-  .email-page__header { align-items: flex-start; flex-direction: column; }
+  .email-page { padding: 10px 20px 18px; }
   .email-actions { width: 100%; }
   .email-actions button { flex: 1; min-height: 44px; }
   .email-workbench,

@@ -1,3 +1,4 @@
+import { PageHeader } from '../../shared/PageHeader.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createPropertyClient,
@@ -75,7 +76,7 @@ export function PropertiesPage(props: PropertiesPageProps) {
     if (!canCreate)
       return (
         <section>
-          <h1>Property creation unavailable</h1>
+          <PageHeader title="Property creation unavailable" />
           <p role="alert">Property creation is not enabled for this agency.</p>
           <button
             type="button"
@@ -92,7 +93,7 @@ export function PropertiesPage(props: PropertiesPageProps) {
   if (route && route.organisationId !== organisationId)
     return (
       <section>
-        <h1>Property unavailable</h1>
+        <PageHeader title="Property unavailable" />
         <p>This link belongs to another organisation.</p>
         <button
           type="button"
