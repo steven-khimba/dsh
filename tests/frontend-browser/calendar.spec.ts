@@ -401,30 +401,61 @@ test('Calendar keeps a midnight day-grid selection at 00:00', async ({ page }) =
   await expect(page.getByRole('dialog', { name: 'Add event' }).getByLabel('Starts')).toHaveValue(/T00:00$/u);
 });
 
-test('Calendar week and day views stay contained on a phone', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/calendar-proof');
-  const viewPicker = page.getByRole('group', { name: 'Calendar view' });
-  for (const view of ['Week', 'Day'] as const) {
-    const viewButton = viewPicker.getByRole('button', { name: view, exact: true });
-    await viewButton.click();
-    await expect(viewButton).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByLabel('Choose a day')).toBeVisible();
-    await expect(page.locator('.calendar-agenda').getByText('Morning briefing', { exact: true })).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    const finalEvent = page.getByRole('button', { name: /Overnight handover/u });
-    await finalEvent.scrollIntoViewIfNeeded();
-    await expect(finalEvent).toBeInViewport();
+test('Calendar renders distinct month, week and day views on phones and tablets', async ({ page }, testInfo) => {
+  for (const width of [320, 390, 589, 768, 1024]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/calendar-proof');
+    await page.evaluate(() => { document.documentElement.dataset.appearance = 'dark'; });
+    const viewPicker = page.getByRole('group', { name: 'Calendar view' });
+    const month = page.getByLabel('Month view', { exact: true });
+    await expect(month).toBeVisible();
+    await expect(month.locator('.calendar-day')).toHaveCount(42);
+    await expect(month.locator('.calendar-day').last()).toBeInViewport();
+    const lastDate = month.locator('.calendar-day:not(.outside)').last();
+    await lastDate.click();
+    await expect(lastDate).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('button', { name: 'Today', exact: true }).click();
+
+    for (const view of ['Week', 'Day'] as const) {
+      await viewPicker.getByRole('button', { name: view, exact: true }).click();
+      const timeline = page.getByLabel(`${view} view`, { exact: true });
+      await expect(timeline).toBeVisible();
+      await expect(month).toHaveCount(0);
+      await expect(timeline.locator('.calendar-time-day')).toHaveCount(view === 'Week' ? 7 : 1);
+      const geometry = await timeline.evaluate(element => {
+        const header = element.querySelector('.calendar-timeline__header>button')?.getBoundingClientRect();
+        const column = element.querySelector('.calendar-time-day')?.getBoundingClientRect();
+        const scroll = element.querySelector('.calendar-timeline__scroll');
+        return { headerX: header?.x, columnX: column?.x, headerWidth: header?.width, columnWidth: column?.width,
+          viewportHeight: scroll?.clientHeight ?? 0, contentHeight: scroll?.scrollHeight ?? 0 };
+      });
+      expect(geometry.headerX).toBeCloseTo(geometry.columnX ?? 0, 0);
+      expect(geometry.headerWidth).toBeCloseTo(geometry.columnWidth ?? 0, 0);
+      expect(geometry.viewportHeight).toBeGreaterThan(150);
+      expect(geometry.contentHeight).toBeGreaterThan(geometry.viewportHeight);
+      const briefing = timeline.getByRole('button', { name: /Morning briefing/u });
+      await briefing.scrollIntoViewIfNeeded();
+      await briefing.click();
+      await expect(page.getByRole('dialog', { name: 'Edit event' })).toBeVisible();
+      await page.getByRole('button', { name: 'Close event editor' }).click();
+      const lateEvent = timeline.getByRole('button', { name: /Overnight handover/u }).first();
+      await lateEvent.scrollIntoViewIfNeeded();
+      await expect(lateEvent).toBeInViewport();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      if (width === 390 && testInfo.project.name === 'chromium')
+        await page.screenshot({ path: `.data/calendar-mobile-${view.toLowerCase()}.png`, fullPage: true });
+    }
   }
 });
 
-test('Calendar uses a readable agenda without horizontal overflow on a phone', async ({ page }, testInfo) => {
+test('Calendar month keeps its selected-day agenda accessible on a phone', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 667 });
   await page.goto('/calendar-proof');
-  await expect(page.getByRole('heading', { name: 'Calendar', exact: true })).toBeVisible();
-  await expect(page.getByText('Morning briefing', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Month view', { exact: true })).toBeVisible();
+  const agenda = page.locator('.calendar-agenda');
+  await expect(agenda.getByText('Morning briefing', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  const finalEvent = page.getByRole('button', { name: /Overnight handover/u });
+  const finalEvent = agenda.getByRole('button', { name: /Overnight handover/u });
   await finalEvent.scrollIntoViewIfNeeded();
   await expect(finalEvent).toBeInViewport();
   if (testInfo.project.name === 'chromium') {
