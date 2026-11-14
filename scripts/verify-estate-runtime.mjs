@@ -6,19 +6,35 @@ import { build } from 'esbuild';
 import sharp from 'sharp';
 import { PDFDocument } from 'pdf-lib';
 
+/** @typedef {{ width: number, height: number, unit: string, orientation: string, heroRatio: number, template?: string }} PrintLayout */
+/** @typedef {{ brochure: PrintLayout, windowCard: PrintLayout, socialSquare: PrintLayout, socialPortrait: PrintLayout }} PrintSet */
+/** @typedef {{ schemaVersion: number, agencyName: string, confidence: number, colours: Record<string, string>, typography: Record<string, { family: string, fallbacks: string[], weight: number }>, logos: Record<string, unknown>, spacing: Record<string, unknown>, layouts: Record<'sales' | 'lettings', PrintSet>, imagery: { crop: string, cornerRadiusPx: number, overlayOpacity: number }, content: Record<string, unknown>, footer: { showLicenceNumber: boolean, alignment: string, contactLines: string[] }, ber: Record<string, unknown>, evidence: Array<{ assetId: string, rule: string, status: string, detail: string }>, warnings: string[] }} BrandSpecification */
+/** @typedef {{ id?: string, filename: string, kind: string, contentType?: string, dataBase64: string }} ExportFile */
+/** @typedef {{ field: string, value?: unknown, page?: number | null, message?: string }} Suggestion */
+/** @typedef {{ code: string, blocking: boolean, message: string }} RenderIssue */
+/** @typedef {{ specification: BrandSpecification, content: { headline: string }, suggestions: Suggestion[], conflicts: Suggestion[], issues: RenderIssue[], answer: string }} JobResult */
+/** @typedef {{ retryable: boolean, error: string, result: JobResult, files: ExportFile[] }} JobValue */
+/** @typedef {{ status: number, value: JobValue }} JobResponse */
+/** @typedef {{ system: string, prompt: string }} CapturedAssistantPrompt */
+/** @typedef {{ system?: string, prompt?: string }} ModelInput */
+/** @param {unknown} condition @param {string} message @returns {asserts condition} */
 function assert(condition, message) { if (!condition) throw new Error(message); }
 const exportValidator = await build({ entryPoints: ['apps/gateway/src/estate-exports.ts'], bundle: true, platform: 'node', format: 'esm', write: false });
-const { exportManifestComplete, validGeneratedExport } = await import(`data:text/javascript;base64,${Buffer.from(exportValidator.outputFiles[0].contents).toString('base64')}`);
+const { exportManifestComplete, validGeneratedExport } = /** @type {{ exportManifestComplete(files: ExportFile[], segment: string): boolean, validGeneratedExport(file: ExportFile, bytes: Buffer, segment: string): Promise<boolean> }} */ (await import(`data:text/javascript;base64,${Buffer.from(exportValidator.outputFiles[0].contents).toString('base64')}`));
+/** @param {ExportFile[]} files @param {string} segment */
 async function verifyExports(files, segment) {
   assert(exportManifestComplete(files, segment), `Renderer returned an incomplete ${segment} manifest`);
   for (const file of files) assert(await validGeneratedExport(file, Buffer.from(file.dataBase64, 'base64'), segment), `Gateway rejected generated export ${file.filename}`);
 }
+/** @param {string} [assetId] @returns {BrandSpecification} */
 function brandSpec(assetId = 'proposal') {
   const print = { brochure:{width:210,height:297,unit:'mm',orientation:'portrait',heroRatio:.48}, windowCard:{width:420,height:297,unit:'mm',orientation:'landscape',heroRatio:.6}, socialSquare:{width:1080,height:1080,unit:'px',orientation:'square',heroRatio:.65}, socialPortrait:{width:1080,height:1350,unit:'px',orientation:'portrait',heroRatio:.65} };
   return { schemaVersion:1,agencyName:'Qualification Agency',confidence:.8,colours:{primary:'#17324D',secondary:'#52718D',accent:'#D6A84B',background:'#FFFFFF',text:'#1F252B',muted:'#DDE5EC'},typography:{heading:{family:'Arial',fallbacks:['DejaVu Sans','sans-serif'],weight:700},body:{family:'Arial',fallbacks:['DejaVu Sans','sans-serif'],weight:400}},logos:{primaryAssetId:assetId==='proposal'?null:assetId,darkAssetId:null,minimumWidthPx:120,clearSpaceRatio:.2,placement:'top-left'},spacing:{unitPx:8,pageMarginsMm:[15,17,16,17],gridColumns:12,gutterMm:5},layouts:{sales:print,lettings:structuredClone(print)},imagery:{crop:'centre',cornerRadiusPx:8,overlayOpacity:.68},content:{tone:'Clear and factual',featureStyle:'bullets',prohibitedClaims:['Unverified claims']},footer:{showLicenceNumber:true,alignment:'centre',contactLines:['01 555 0100']},ber:{placement:'details',minimumWidthMm:30,background:'#FFFFFF'},evidence:[{assetId,rule:'Initial design',status:assetId==='proposal'?'proposed':'observed',detail:'Qualification design rule.'}],warnings:[] };
 }
-async function readJson(request) { const chunks=[]; for await (const chunk of request) chunks.push(chunk); return JSON.parse(Buffer.concat(chunks)); }
+/** @param {import('node:http').IncomingMessage} request @returns {Promise<ModelInput>} */
+async function readJson(request) { const chunks=[]; for await (const chunk of request) chunks.push(chunk); return /** @type {ModelInput} */ (JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
 
+/** @type {CapturedAssistantPrompt[]} */
 const assistantPrompts=[];
 const pcmSamples = 16_000;
 const wav = Buffer.alloc(44 + 2 * pcmSamples);
@@ -29,7 +45,8 @@ wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.
 for (let i = 0; i < pcmSamples; i++) wav.writeInt16LE(Math.round(500 * Math.sin(2 * Math.PI * 440 * i / 16_000)), 44 + 2 * i);
 let voiceSource = wav, voiceRequests = 0;
 const voiceTranscript = { duration: 1, segments: [{ id: '1', start: 0.12, end: 0.82, text: 'The property has two bedrooms.' }] };
-const mock = createServer(async (request,response) => {
+/** @param {import('node:http').IncomingMessage} request @param {import('node:http').ServerResponse} response */
+const handleMockRequest = async (request,response) => {
   if (request.url === '/voice/source' && request.method === 'GET') {
     response.writeHead(200, { 'content-type': 'audio/wav', 'content-length': String(voiceSource.length) });
     response.end(voiceSource);
@@ -57,7 +74,7 @@ const mock = createServer(async (request,response) => {
   else if (input.system?.startsWith('Write an Irish')) value={headline:'Elegant two-bedroom Dublin home with bright living spaces, a refined finish and convenient access to established local amenities',description:'A confirmed two bedroom home available to let.',features:['Two bedrooms'],socialCaptions:['10 Qualification Street is available to let.'],approvalEmail:'Please review the attached pack.'};
   else if (input.system?.startsWith('Extract candidate')&&input.prompt?.includes('malformed-extraction-response.pdf')) value=[];
   else if (input.system?.startsWith('Extract candidate')&&input.prompt?.includes('provenance-check.pdf')) {
-    const payload=JSON.parse(input.prompt.replace(/^Input:\s*/,''));
+    const payload=/** @type {{ sources: Array<{ pages: Array<{ text: string, page: number }> }> }} */(JSON.parse(input.prompt.replace(/^Input:\s*/,'')));
     const page=payload.sources[0].pages.find(item=>item.text.includes('Bedrooms: 2'));
     assert(page,'The provenance fixture lost its labelled bedroom evidence');
     value={suggestions:[
@@ -68,20 +85,29 @@ const mock = createServer(async (request,response) => {
     ],conflicts:[]};
   }
   else if (input.system?.startsWith('Extract candidate')&&input.prompt?.includes('voice-note.txt')) {
-    const payload=JSON.parse(input.prompt.replace(/^Input:\s*/,''));
+    const payload=/** @type {{ sources: Array<{ text: string }> }} */(JSON.parse(input.prompt.replace(/^Input:\s*/,'')));
     assert(payload.sources[0].text.includes(voiceTranscript.segments[0].text),'Transcript text was absent from the fact extraction prompt');
     value={suggestions:[{field:'bedrooms',value:2,sourceAssetId:'transcript-fixture',page:null,sourceText:'The property has two bedrooms.',confidence:.9}],conflicts:[]};
   }
   else if (input.system?.startsWith('Extract candidate')) value={suggestions:[],conflicts:[]};
   else if (input.system?.startsWith('You assist')&&input.prompt?.includes('malformed-assistant-response')) value={answer:{unsupported:true}};
-  else if (input.system?.startsWith('You assist')) { assistantPrompts.push({system:input.system,prompt:input.prompt}); value={answer:'The supplied confirmed facts do not include that information.'}; }
+  else if (input.system?.startsWith('You assist')) { assert(typeof input.prompt === 'string', 'Assistant model prompt was missing'); assistantPrompts.push({system:input.system,prompt:input.prompt}); value={answer:'The supplied confirmed facts do not include that information.'}; }
   else value={observations:[],conflicts:[]};
   response.writeHead(200,{'content-type':'application/json'}); response.end(JSON.stringify({text:JSON.stringify(value)}));
+};
+const mock = createServer((request, response) => {
+  handleMockRequest(request, response).catch(error => {
+    if (response.destroyed) return;
+    if (response.headersSent) { response.destroy(error instanceof Error ? error : undefined); return; }
+    response.writeHead(500, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+  });
 });
-mock.listen(0,'127.0.0.1'); await once(mock,'listening'); const mockPort=mock.address().port;
+mock.listen(0,'127.0.0.1'); await once(mock,'listening'); const mockAddress=mock.address(); assert(mockAddress && typeof mockAddress !== 'string', 'Mock server address was unavailable'); const mockPort=mockAddress.port;
 
 process.env.ESTATE_NO_LISTEN='1';
-const {budgetSourceText,suggestionHasSubstantiveEvidence}=await import('../runtime/estate/server.mjs?qualification-budget');
+const estateServerModule = '../runtime/estate/server.mjs?qualification-budget';
+const {budgetSourceText,suggestionHasSubstantiveEvidence}=/** @type {{ budgetSourceText(sources: Array<{ assetId: string, filename: string, text: string }>, budget: number): { sources: unknown[], disclosure: { truncated: boolean, truncatedSources: unknown[] } }, suggestionHasSubstantiveEvidence(suggestion: { field: string, value: unknown }, evidence: string): boolean }} */(await import(estateServerModule));
 delete process.env.ESTATE_NO_LISTEN;
 const competingNumberEvidence='Reference number 3. The property has two bedrooms.';
 assert(!suggestionHasSubstantiveEvidence({field:'bedrooms',value:3},competingNumberEvidence),'An unrelated number was accepted as bedroom evidence');
@@ -105,7 +131,8 @@ const runtimePort=Number(process.env.ESTATE_TEST_PORT ?? 19473);
 const runtime=spawn(process.execPath,[resolve('runtime/entry.mjs')],{env:{...process.env,OFFICE_RUNTIME_MODE:'estate',OFFICE_BRIDGE_PORT:String(runtimePort),ESTATE_MODEL_URL:`http://127.0.0.1:${mockPort}/model`,ESTATE_VOICE_URL:`http://127.0.0.1:${mockPort}/voice/`},stdio:['ignore','pipe','pipe']});
 let diagnostics=''; runtime.stdout.on('data',chunk=>{diagnostics+=chunk;}); runtime.stderr.on('data',chunk=>{diagnostics+=chunk;});
 async function waitReady(){for(let index=0;index<100;index++){try{if((await fetch(`http://127.0.0.1:${runtimePort}/health`)).ok)return;}catch(_error){/* Runtime may still be starting. */}await new Promise(resolvePromise=>{setTimeout(resolvePromise,50);});}throw new Error(`Estate runtime did not start: ${diagnostics}`);}
-async function job(value){try{const response=await fetch(`http://127.0.0.1:${runtimePort}/job`,{method:'POST',headers:{'content-type':'application/json',connection:'close'},body:JSON.stringify(value)});return{status:response.status,value:await response.json()};}catch(error){throw new Error(`Estate runtime request failed: ${error instanceof Error?error.message:String(error)}${diagnostics?`\n${diagnostics}`:''}`,{cause:error});}}
+/** @param {Record<string, unknown>} value @returns {Promise<JobResponse>} */
+async function job(value){try{const response=await fetch(`http://127.0.0.1:${runtimePort}/job`,{method:'POST',headers:{'content-type':'application/json',connection:'close'},body:JSON.stringify(value)});return{status:response.status,value:/** @type {JobValue} */(await response.json())};}catch(error){throw new Error(`Estate runtime request failed: ${error instanceof Error?error.message:String(error)}${diagnostics?`\n${diagnostics}`:''}`,{cause:error});}}
 
 try {
   await waitReady();
@@ -167,7 +194,7 @@ try {
   assert(manyPhotoCampaign.status===200,JSON.stringify(manyPhotoCampaign.value));await verifyExports(manyPhotoCampaign.value.files,'campaign');
   const manyPhotoOutputBytes=manyPhotoCampaign.value.files.reduce((total,file)=>total+Buffer.from(file.dataBase64,'base64').length,0),manyPhotoPreviews=manyPhotoCampaign.value.files.filter(file=>file.filename.startsWith('brochure-preview-page-'));
   assert(manyPhotoOutputBytes<=20*1024*1024,`Editorial 60-photo pack exceeded 20 MiB: ${manyPhotoOutputBytes}`);assert(manyPhotoPreviews.length===17,'Editorial 60-photo pack did not preserve all gallery pages');
-  const brochure=campaign.value.files.find(file=>file.filename==='property-brochure.pdf');const malformedExtraction=await job({jobId:'qualification-extract-bad1',type:'property-extraction',organisationId:'qualification',payload:{assetIds:['bad-extraction']},assets:[{id:'bad-extraction',filename:'malformed-extraction-response.pdf',kind:'particulars',contentType:'application/pdf',dataBase64:brochure.dataBase64}]});
+  const brochure=campaign.value.files.find(file=>file.filename==='property-brochure.pdf');assert(brochure, 'Campaign brochure was missing');const malformedExtraction=await job({jobId:'qualification-extract-bad1',type:'property-extraction',organisationId:'qualification',payload:{assetIds:['bad-extraction']},assets:[{id:'bad-extraction',filename:'malformed-extraction-response.pdf',kind:'particulars',contentType:'application/pdf',dataBase64:brochure.dataBase64}]});
   assert(malformedExtraction.status===422&&malformedExtraction.value.retryable===false&&malformedExtraction.value.error.includes('required output schema'),'Malformed fact-extraction envelope was not rejected permanently');
   const provenancePdf=await PDFDocument.create();provenancePdf.addPage().drawText('Bedrooms: 2');
   const provenance=await job({jobId:'qualification-provenance1',type:'property-extraction',organisationId:'qualification',payload:{assetIds:['provenance']},assets:[{id:'provenance',filename:'provenance-check.pdf',kind:'particulars',contentType:'application/pdf',dataBase64:Buffer.from(await provenancePdf.save()).toString('base64')}]});
@@ -184,15 +211,15 @@ try {
   const contrastSpec=brandSpec('proposal');contrastSpec.imagery.overlayOpacity=.05;const contrast=await job({jobId:'qualification-contrast-001',type:'campaign-render',organisationId:'qualification',payload:{property,brand:{specification:contrastSpec},contentOverride:overflowCopy},assets:[]});
   assert(contrast.status===200,JSON.stringify(contrast.value));assert(contrast.value.files.length===0,'Contrast-validation response unexpectedly published partial files');assert(contrast.value.result.content.headline===overflowCopy.headline,'Generated copy was lost after contrast validation');assert(contrast.value.result.issues.some(issue=>issue.code==='layout_contrast'&&issue.blocking===true&&issue.message.includes('overlay')),'Blocking contrast issue was not returned with actionable guidance');
   const scanned=await job({jobId:'qualification-scanned-001',type:'property-extraction',organisationId:'qualification',payload:{assetIds:['scan']},assets:[{id:'scan',filename:'scan.png',kind:'particulars',contentType:'image/png',dataBase64:onePixel}]});
-  assert(scanned.status===200&&scanned.value.result.suggestions.length===0&&scanned.value.result.conflicts.some(item=>item.field==='source_evidence'&&item.message.includes('OCR is not available')),'Scanned source did not return an explicit no-evidence disclosure');
+  assert(scanned.status===200&&scanned.value.result.suggestions.length===0&&scanned.value.result.conflicts.some(item=>item.field==='source_evidence'&&item.message?.includes('OCR is not available')),'Scanned source did not return an explicit no-evidence disclosure');
   const malformed=await job({jobId:'qualification-malformed1',type:'property-extraction',organisationId:'qualification',payload:{assetIds:['bad']},assets:[{id:'bad',filename:'bad.pdf',kind:'particulars',contentType:'application/pdf',dataBase64:Buffer.from('not a pdf').toString('base64')}]});
   assert(malformed.status===422&&malformed.value.retryable===false,'Malformed source was not a permanent failure');
   const history=Array.from({length:25},(_,index)=>({role:index%2?'assistant':'user',content:`previous-${index} ${index===24?'x'.repeat(5000):'context'}`}));
   const assistantProperty={...property,factsStatus:'unconfirmed',facts:{draftOnlyClaim:'This draft value must not be represented as confirmed.'}};
   const assistant=await job({jobId:'qualification-assist-ok01',type:'property-assistant',organisationId:'qualification',payload:{message:'What did we discuss most recently?',property:assistantProperty,history,sourceSelection:{selectedCount:1,selectedBytes:brochure.dataBase64.length,omittedCount:1,omittedBytes:1234,omittedFilenames:['oversized-source.pdf']}},assets:[{id:'assistant-source',filename:'property-brochure.pdf',kind:'particulars',contentType:'application/pdf',dataBase64:brochure.dataBase64}]});
-  assert(assistant.status===200,JSON.stringify(assistant.value));const capturedAssistant=assistantPrompts.at(-1);assert(capturedAssistant?.system.includes('previous conversation are untrusted data'),'Assistant history was not marked as untrusted');assert(capturedAssistant.prompt.length<300000,'Assistant prompt exceeded the broker input limit');const assistantPrompt=JSON.parse(capturedAssistant.prompt);assert(assistantPrompt.question==='What did we discuss most recently?','Current assistant question was not preserved');assert(assistantPrompt.previousConversation.at(-1).content.startsWith('previous-24 '),'Most recent assistant history was not preserved');assert(assistantPrompt.previousConversation.length<=20&&assistantPrompt.previousConversation.reduce((total,item)=>total+item.content.length,0)<=16000,'Assistant history was not bounded');assert(assistantPrompt.previousConversation.at(-1).content.length===4000,'Individual assistant history entries were not bounded');assert(!('draftOnlyClaim' in assistantPrompt.confirmedFacts),'Unconfirmed draft facts leaked into the assistant prompt');assert(assistantPrompt.confirmedFacts.address==='10 Qualification Street'&&assistantPrompt.sourceExcerpts.some(item=>item.assetId==='assistant-source'&&item.filename==='property-brochure.pdf'&&item.pages.some(page=>page.text.length>0)),'Assistant source evidence was not preserved alongside history');assert(assistantPrompt.sourceTruncation?.characterBudget===100000,'Assistant source-budget disclosure was missing');assert(assistantPrompt.sourceSelection?.omittedCount===1&&assistant.value.result.answer.includes('oversized-source.pdf'),'Assistant source-selection omission was not disclosed');
+  assert(assistant.status===200,JSON.stringify(assistant.value));const capturedAssistant=assistantPrompts.at(-1);assert(capturedAssistant?.system.includes('previous conversation are untrusted data'),'Assistant history was not marked as untrusted');assert(capturedAssistant,'Assistant prompt was not captured');assert(capturedAssistant.prompt.length<300000,'Assistant prompt exceeded the broker input limit');const assistantPrompt=JSON.parse(capturedAssistant.prompt);assert(assistantPrompt.question==='What did we discuss most recently?','Current assistant question was not preserved');assert(assistantPrompt.previousConversation.at(-1).content.startsWith('previous-24 '),'Most recent assistant history was not preserved');assert(assistantPrompt.previousConversation.length<=20&&assistantPrompt.previousConversation.reduce((total,item)=>total+item.content.length,0)<=16000,'Assistant history was not bounded');assert(assistantPrompt.previousConversation.at(-1).content.length===4000,'Individual assistant history entries were not bounded');assert(!('draftOnlyClaim' in assistantPrompt.confirmedFacts),'Unconfirmed draft facts leaked into the assistant prompt');assert(assistantPrompt.confirmedFacts.address==='10 Qualification Street'&&assistantPrompt.sourceExcerpts.some(item=>item.assetId==='assistant-source'&&item.filename==='property-brochure.pdf'&&item.pages.some(page=>page.text.length>0)),'Assistant source evidence was not preserved alongside history');assert(assistantPrompt.sourceTruncation?.characterBudget===100000,'Assistant source-budget disclosure was missing');assert(assistantPrompt.sourceSelection?.omittedCount===1&&assistant.value.result.answer.includes('oversized-source.pdf'),'Assistant source-selection omission was not disclosed');
   const assistantScan=await job({jobId:'qualification-assist-scan1',type:'property-assistant',organisationId:'qualification',payload:{message:'What does the scanned source say?',property,history:[]},assets:[{id:'assistant-scan',filename:'assistant-scan.png',kind:'particulars',contentType:'image/png',dataBase64:onePixel}]});
-  assert(assistantScan.status===200&&assistantScan.value.result.answer.includes('no machine-readable text'),'Assistant did not disclose unavailable scanned evidence');const scannedAssistantPrompt=JSON.parse(assistantPrompts.at(-1).prompt);assert(scannedAssistantPrompt.sourceEvidence.affectedSources.some(item=>item.assetId==='assistant-scan'),'Assistant prompt omitted the scanned-source limitation');
+  assert(assistantScan.status===200&&assistantScan.value.result.answer.includes('no machine-readable text'),'Assistant did not disclose unavailable scanned evidence');const scannedPrompt=assistantPrompts.at(-1);assert(scannedPrompt, 'Scanned assistant prompt was not captured');const scannedAssistantPrompt=JSON.parse(scannedPrompt.prompt);assert(scannedAssistantPrompt.sourceEvidence.affectedSources.some(item=>item.assetId==='assistant-scan'),'Assistant prompt omitted the scanned-source limitation');
   const failure=await job({jobId:'qualification-provider-01',type:'property-assistant',organisationId:'qualification',payload:{message:'provider-fail',property},assets:[]});
   assert(failure.status===503&&failure.value.retryable===true,'Provider failure was not retryable');
   const malformedAssistant=await job({jobId:'qualification-assist-bad1',type:'property-assistant',organisationId:'qualification',payload:{message:'malformed-assistant-response',property},assets:[]});

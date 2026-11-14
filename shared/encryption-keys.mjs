@@ -1,6 +1,7 @@
 const keyId = /^[A-Za-z0-9_-]{1,32}$/;
 const unpaddedBase64Url = /^[A-Za-z0-9_-]+$/;
 
+/** @param {unknown} value */
 function decodeBase64Url(value) {
   if (typeof value !== 'string' || !unpaddedBase64Url.test(value)) throw new Error('Invalid encryption key configuration');
   const padding = '='.repeat((4 - value.length % 4) % 4);
@@ -13,6 +14,7 @@ function decodeBase64Url(value) {
   return Uint8Array.from(decoded, character => character.charCodeAt(0));
 }
 
+/** @param {string} value */
 export function parseEncryptionKeyRing(value) {
   let keys;
   try {

@@ -20,7 +20,7 @@ export function applyDeliverableUx(
   const locale = boundProxy(ctx.locale, {
     intercept(target, key) {
       if (key !== 'register') return undefined;
-      const value = Reflect.get(target, key, target);
+      const value: unknown = Reflect.get(target, key, target);
       return {
         value: (...args: unknown[]) => {
           if (args[0] === 'deliverables' && args.length === 2) {

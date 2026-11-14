@@ -18,6 +18,7 @@ export async function buildFrontend() {
   if (inputs.some(path => /(?:^|\/)react-router(?:-dom)?\//u.test(path))) throw new Error('The account router must not enter the Harness workspace bundle.');
   const accountEntry = Object.entries(account.metafile.outputs).find(([, value]) => value.entryPoint === 'apps/frontend/src/account.tsx');
   if (!accountEntry?.[1].cssBundle) throw new Error('The account build is missing its entry script or styles.');
+  /** @param {string} path */
   const assetPath = path => '/' + relative(output, resolve(path)).split('\\').join('/');
   const html = (await readFile('apps/frontend/index.html', 'utf8')).replace('__ACCOUNT_SCRIPT__', assetPath(accountEntry[0])).replace('__ACCOUNT_STYLE__', assetPath(accountEntry[1].cssBundle));
   const code = await readFile(`${metadata}/workspace.cjs`, 'utf8');

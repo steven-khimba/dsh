@@ -4,12 +4,17 @@ import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import WebSocket from 'ws';
 import {
   assertBrowserPolicyUnpatched, patchBrowserPolicy,
 } from '../runtime/patch-browser-policy.mjs';
 
 const require = createRequire(import.meta.url);
+/** @typedef {import('node:child_process').ChildProcess & { stdout: import('node:stream').Readable, stderr: import('node:stream').Readable }} CapturedChild */
+/** @typedef {import('node:events').EventEmitter & { readyState: number, send(data: string): void, close(code?: number): void }} Socket */
+/** @typedef {{ new(url: string, options: { origin: string }): Socket, CLOSED: number }} WebSocketConstructor */
+/** @typedef {{ type?: string, streamId?: string, value?: { type?: string, event?: string }, error?: { code?: string, details?: { reason?: string } } }} MuxFrame */
+/** @typedef {{ rpcId?: string, result?: { ok?: boolean, value?: { sessionId?: string }, error?: { code?: string, details?: { reason?: string } } } }} RpcEnvelope */
+const WebSocket = /** @type {WebSocketConstructor} */ (require('ws'));
 const gatewayPath = require.resolve('@deepseek-ai/dsh-api-gateway');
 const connectionPath = require.resolve('@deepseek-ai/dsh-client-connection');
 const runtimePort = 8187;
@@ -19,16 +24,19 @@ const dataParent = resolve('.data');
 await mkdir(dataParent, { recursive: true });
 const dataRoot = await mkdtemp(resolve(dataParent, 'browser-policy-'));
 const receiptPath = resolve(dataParent, 'browser-policy-receipt.json');
+/** @type {CapturedChild | undefined} */
 let smoke;
 let smokeOutput = '';
 
+/** @param {CapturedChild} child */
 function capture(child) {
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (/** @type {Buffer} */ chunk) => {
     smokeOutput = `${smokeOutput}${chunk}`.slice(-20_000);
   });
   return child;
 }
 
+/** @param {NodeJS.ProcessEnv} env */
 async function startSmoke(env) {
   smokeOutput = '';
   smoke = capture(spawn(process.execPath, ['scripts/smoke.mjs'], {
@@ -57,6 +65,13 @@ async function stopSmoke() {
   smoke = undefined;
 }
 
+/**
+ * @template T
+ * @param {string} name
+ * @param {() => Promise<T> | T} operation
+ * @param {number} [timeoutMs]
+ * @returns {Promise<NonNullable<T>>}
+ */
 async function waitFor(name, operation, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs;
   let lastError;
@@ -72,10 +87,11 @@ async function waitFor(name, operation, timeoutMs = 60_000) {
   throw new Error(`Timed out waiting for ${name}${lastError instanceof Error ? `: ${lastError.message}` : ''}\n${smokeOutput}`);
 }
 
+/** @param {string} command @param {string[]} args @param {NodeJS.ProcessEnv} env @param {number} timeoutMs */
 async function run(command, args, env, timeoutMs) {
   const child = spawn(command, args, { cwd: resolve('.'), env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (/** @type {Buffer} */ chunk) => {
     output = `${output}${chunk}`.slice(-40_000);
   });
   const timer = setTimeout(() => { child.kill('SIGTERM'); }, timeoutMs);
@@ -85,6 +101,7 @@ async function run(command, args, env, timeoutMs) {
   return output;
 }
 
+/** @param {string} method @param {Record<string, unknown>} [request] @returns {Promise<RpcEnvelope>} */
 async function rawRpc(method, request = {}) {
   const rpcId = crypto.randomUUID();
   const response = await fetch(`${runtimeBase}/api/${method}`, {
@@ -93,27 +110,33 @@ async function rawRpc(method, request = {}) {
     body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args: { request } } }),
     signal: AbortSignal.timeout(30_000),
   });
-  const envelope = await response.json();
+  const envelope = /** @type {RpcEnvelope} */ (await response.json());
   assert.equal(envelope.rpcId, rpcId);
   return envelope;
 }
 
+/** @param {string} method @param {Record<string, unknown>} [request] */
 async function rpc(method, request = {}) {
   const envelope = await rawRpc(method, request);
   assert.equal(envelope.result?.ok, true, JSON.stringify(envelope.result?.error));
+  assert.ok(envelope.result?.value);
   return envelope.result.value;
 }
 
+/** @param {Socket} socket */
 function frameReader(socket) {
+  /** @type {MuxFrame[]} */
   const frames = [];
+  /** @type {Array<{ predicate: (frame: MuxFrame) => boolean, resolve: (frame: MuxFrame) => void }>} */
   const waiters = [];
-  socket.on('message', bytes => {
-    const frame = JSON.parse(bytes.toString());
+  socket.on('message', (/** @type {Buffer} */ bytes) => {
+    const frame = /** @type {MuxFrame} */ (JSON.parse(bytes.toString()));
     const index = waiters.findIndex(waiter => waiter.predicate(frame));
     if (index === -1) frames.push(frame);
     else waiters.splice(index, 1)[0].resolve(frame);
   });
   return {
+    /** @param {(frame: MuxFrame) => boolean} predicate @param {number} [timeoutMs] */
     next(predicate, timeoutMs = 10_000) {
       const index = frames.findIndex(predicate);
       if (index !== -1) return Promise.resolve(frames.splice(index, 1)[0]);
@@ -136,6 +159,7 @@ async function openMux() {
   return { socket, reader: frameReader(socket) };
 }
 
+/** @param {Socket} socket */
 async function closeMux(socket) {
   if (socket.readyState === WebSocket.CLOSED) return;
   const closed = once(socket, 'close', { signal: AbortSignal.timeout(5_000) });
@@ -175,7 +199,7 @@ async function verifyDeniedEventAndChat() {
   });
   await waitFor('chat completion while the controlled event is denied', async () => {
     const response = await fetch(`http://127.0.0.1:${fixturePort}/sessions/${created.sessionId}/events?offset=0&limit=1000`);
-    const events = await response.json();
+    const events = /** @type {Array<Record<string, unknown> & { type?: string }>} */ (await response.json());
     return events.some(event => event.type === 'assistant/message'
       && JSON.stringify(event).includes('The local integration test completed successfully.'));
   });
@@ -221,6 +245,7 @@ try {
     body: JSON.stringify({ action: 'list' }),
   });
   assert.equal(drafts.status, 200, await drafts.text());
+  /** @type {Array<[string, { action: string }, string]>} */
   const hiddenEmailRequests = [
     ['/api/dsh-email/drafts', { action: 'saveRules' }, 'x-dsh-email-draft'],
     ['/api/dsh-email/drafts/upload', { action: 'rules' }, 'x-dsh-email-draft'],

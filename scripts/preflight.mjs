@@ -1,12 +1,19 @@
 import { configuration,remoteSecretNames,secrets } from './config.mjs';
+/** @param {unknown} error */
+const errorMessage = error => error instanceof Error ? error.message : String(error);
+/** @param {unknown} error */
+const errorCode = error => error instanceof Error && 'code' in error ? error.code : undefined;
+/** @param {string} [environment] */
 export async function preflight(environment='staging') {
+  /** @type {string[]} */
   const errors=[];let result;let secret;
-  try{result=await configuration(environment);}catch(e){errors.push(e.code==='ENOENT'?`Create deployment.${environment}.json using deployment.example.json.`:e.message);}
+  try{result=await configuration(environment);}catch(e){errors.push(errorCode(e)==='ENOENT'?`Create deployment.${environment}.json using deployment.example.json.`:errorMessage(e));}
   if(result)try{
     const remoteNames=result?.settings.preserveRemoteSecrets?remoteSecretNames(result.path):new Set();
     secret=await secrets(environment,result.settings,result.settings.preserveRemoteSecrets,remoteNames);
-  }catch(e){errors.push(e.code==='ENOENT'?`Create .secrets.${environment}.json and configure the required provider/encryption secrets.`:e.message);}
+  }catch(e){errors.push(errorCode(e)==='ENOENT'?`Create .secrets.${environment}.json and configure the required provider/encryption secrets.`:errorMessage(e));}
   if(errors.length)throw new Error(errors.join('\n'));
+  if (!result || !secret) throw new Error('Preflight did not produce a complete deployment configuration.');
   return{...result,secret};
 }
-if(import.meta.url===`file://${process.argv[1]}`){try{const{settings}=await preflight(process.argv[2]);console.log(settings.setupOnly?'Setup-only publication is configured: sign-in, office connections and workspace access remain disabled.':'Configuration and secret formats are ready. Live OAuth consent, DNS, wildcard TLS and Cloudflare bindings still need deployment verification.');}catch(e){console.error(e.message);process.exitCode=1;}}
+if(import.meta.url===`file://${process.argv[1]}`){try{const{settings}=await preflight(process.argv[2]);console.log(settings.setupOnly?'Setup-only publication is configured: sign-in, office connections and workspace access remain disabled.':'Configuration and secret formats are ready. Live OAuth consent, DNS, wildcard TLS and Cloudflare bindings still need deployment verification.');}catch(e){console.error(errorMessage(e));process.exitCode=1;}}

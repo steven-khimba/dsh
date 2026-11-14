@@ -8,6 +8,7 @@ const EXPECTED = Object.freeze({
   connection: '0ebcca7583e082716f79b0b55bc1749d48269cc8db2989b043b321b57abd3684',
 });
 
+/** @param {string} source */
 function digest(source) {
   return createHash('sha256').update(source).digest('hex');
 }
@@ -31,6 +32,7 @@ const PATCH_FINGERPRINTS = Object.freeze({
   ]),
 });
 
+/** @param {string} source @param {'gateway' | 'connection'} kind @param {string} label */
 function acceptMatchingPatch(source, kind, label) {
   const marker = source.match(ANY_MARKER)?.[0];
   if (marker === undefined) return false;
@@ -47,12 +49,14 @@ function acceptMatchingPatch(source, kind, label) {
   return true;
 }
 
+/** @param {string} source @param {string} before @param {string} after @param {string} label */
 function replaceOnce(source, before, after, label) {
   const count = source.split(before).length - 1;
   if (count !== 1) throw new Error(`${label}: expected one patch anchor, found ${count}`);
   return source.replace(before, after);
 }
 
+/** @param {string} source */
 export function patchGatewaySource(source) {
   if (acceptMatchingPatch(source, 'gateway', 'dsh-api-gateway')) return source;
   if (digest(source) !== EXPECTED.gateway) {
@@ -77,6 +81,7 @@ export function patchGatewaySource(source) {
   return next;
 }
 
+/** @param {string} source */
 export function patchConnectionSource(source) {
   if (acceptMatchingPatch(source, 'connection', 'dsh-client-connection')) return source;
   if (digest(source) !== EXPECTED.connection) {
@@ -94,6 +99,7 @@ export function patchConnectionSource(source) {
   return next;
 }
 
+/** @param {{ gatewayPath?: URL, connectionPath?: URL }} [options] */
 export async function patchBrowserPolicy({
   gatewayPath = new URL(import.meta.resolve('@deepseek-ai/dsh-api-gateway')),
   connectionPath = new URL(import.meta.resolve('@deepseek-ai/dsh-client-connection')),
@@ -109,6 +115,7 @@ export async function patchBrowserPolicy({
   ]);
 }
 
+/** @param {{ gatewayPath?: URL, connectionPath?: URL }} [options] */
 export async function assertBrowserPolicyUnpatched({
   gatewayPath = new URL(import.meta.resolve('@deepseek-ai/dsh-api-gateway')),
   connectionPath = new URL(import.meta.resolve('@deepseek-ai/dsh-client-connection')),

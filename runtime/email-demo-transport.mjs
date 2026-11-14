@@ -3,6 +3,7 @@ const DEMO_USER = 'inbox@estate-demo.example.com';
 const DEMO_TOKEN = 'dsh-estate-demo-readonly-v1';
 const DEMO_PATH = `/v0/inboxes/${encodeURIComponent(DEMO_USER)}`;
 
+/** @param {number} status @param {string} error */
 function rejected(status, error) {
   return new Response(JSON.stringify({ error }), {
     status,
@@ -10,6 +11,7 @@ function rejected(status, error) {
   });
 }
 
+/** @param {RequestInfo | URL} input @param {RequestInit | undefined} init */
 function requestDetails(input, init) {
   const request = input instanceof Request ? input : undefined;
   return {
@@ -25,12 +27,13 @@ function requestDetails(input, init) {
  * gateway. The fake bearer is never allowed onto the public network, even if
  * a later code change supplies a different URL or mailbox identifier.
  */
+/** @param {typeof fetch} originalFetch @param {string | URL} gateway */
 export function createEstateDemoFetch(originalFetch, gateway) {
   const gatewayURL = new URL(gateway);
   if (!['http:', 'https:'].includes(gatewayURL.protocol) || gatewayURL.username || gatewayURL.password) {
     throw new Error('The estate email demo requires a trusted HTTP gateway URL.');
   }
-  return async function estateDemoFetch(input, init) {
+  return async function estateDemoFetch(/** @type {RequestInfo | URL} */ input, /** @type {RequestInit | undefined} */ init) {
     let request;
     try { request = requestDetails(input, init); }
     catch { return originalFetch(input, init); }

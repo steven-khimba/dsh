@@ -23,24 +23,33 @@ assert.deepEqual(await readdir(workspaceRoot), [], 'The first-use workspace fixt
 const uploadFixture = resolve(dataRoot, 'frontend-proof.txt');
 await writeFile(uploadFixture, 'Local frontend attachment proof.\n');
 
+/** @type {import('playwright').Browser | undefined} */
 let browser;
+/** @type {import('node:child_process').ChildProcess | undefined} */
 let smoke;
 let smokeOutput = '';
+/** @type {number | undefined} */
 let runtimePort;
+/** @type {number | undefined} */
 let fixturePort;
+/** @type {Buffer | undefined} */
 let originalGateway;
+/** @type {Buffer | undefined} */
 let originalConnection;
+/** @type {Promise<void> | undefined} */
 let cleanupPromise;
+/** @type {Set<import('node:child_process').ChildProcess>} */
 const activeChildren = new Set();
 const gatewayBackupPath = resolve(dataRoot, 'dsh-api-gateway.original');
 const connectionBackupPath = resolve(dataRoot, 'dsh-client-connection.original');
 const recoveryMarkerPath = resolve(dataRoot, 'browser-policy-patch-active');
 const receiptPath = resolve(dataParent, 'frontend-workspace-receipt.json');
 
+/** @template {import('node:child_process').ChildProcess} T @param {T} child @returns {T} */
 function capture(child) {
   activeChildren.add(child);
   child.once('exit', () => { activeChildren.delete(child); });
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {
+  for (const stream of [child.stdout, child.stderr]) stream?.on('data', chunk => {
     smokeOutput = `${smokeOutput}${chunk}`.slice(-30_000);
   });
   return child;
@@ -51,23 +60,24 @@ async function freePort() {
   server.unref();
   await new Promise((resolvePromise, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolvePromise);
+    server.listen(0, '127.0.0.1', () => { resolvePromise(undefined); });
   });
   const address = server.address();
   assert(address && typeof address === 'object');
   const port = address.port;
   await new Promise((resolvePromise, reject) => { server.close(error => {
-    if (error) reject(error); else resolvePromise();
+    if (error) reject(error); else resolvePromise(undefined);
   }); });
   return port;
 }
 
+/** @param {string} command @param {string[]} args @param {number} [timeoutMs] */
 async function run(command, args, timeoutMs = 180_000) {
   const child = spawn(command, args, { cwd: projectRoot, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
   activeChildren.add(child);
   child.once('exit', () => { activeChildren.delete(child); });
   let output = '';
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {
+  for (const stream of [child.stdout, child.stderr]) stream?.on('data', chunk => {
     output = `${output}${chunk}`.slice(-50_000);
   });
   const timer = setTimeout(() => { child.kill('SIGTERM'); }, timeoutMs);
@@ -76,13 +86,14 @@ async function run(command, args, timeoutMs = 180_000) {
   assert.equal(code, 0, `Command failed (${String(code ?? signal)}): ${command} ${args.join(' ')}\n${output}`);
 }
 
+/** @template T @param {string} name @param {() => T | Promise<T>} operation @param {number} [timeoutMs] @returns {Promise<NonNullable<T>>} */
 async function waitFor(name, operation, timeoutMs = 90_000) {
   const deadline = Date.now() + timeoutMs;
   let lastError;
   while (Date.now() < deadline) {
     try {
       const result = await operation();
-      if (result) return result;
+      if (result) return /** @type {NonNullable<T>} */ (result);
     } catch (error) {
       lastError = error;
     }
@@ -158,7 +169,9 @@ const timer = setInterval(() => {
   guardian.unref();
 }
 
-for (const [signal, exitCode] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+/** @type {Array<[NodeJS.Signals, number]>} */
+const terminationSignals = [['SIGINT', 130], ['SIGTERM', 143]];
+for (const [signal, exitCode] of terminationSignals) {
   process.once(signal, () => {
     void cleanup().then(() => { process.exit(exitCode); }, error => {
       console.error(error);
@@ -167,6 +180,7 @@ for (const [signal, exitCode] of [['SIGINT', 130], ['SIGTERM', 143]]) {
   });
 }
 
+/** @param {import('playwright').Page} page @param {string} route @param {Record<string, unknown>} body @returns {Promise<Record<string, any>>} */
 async function emailAction(page, route, body) {
   return page.evaluate(async ({ requestedRoute, requestedBody }) => {
     const response = await fetch(`/api/dsh-email/${requestedRoute}`, {
@@ -179,16 +193,19 @@ async function emailAction(page, route, body) {
       },
       body: JSON.stringify(requestedBody),
     });
+    /** @type {any} */
     const envelope = await response.json();
     if (!response.ok || envelope?.ok !== true) throw new Error(JSON.stringify(envelope?.error ?? envelope));
     return envelope.value;
   }, { requestedRoute: route, requestedBody: body });
 }
 
+/** @param {string | URL} path */
 async function sha256(path) {
   return createHash('sha256').update(await readFile(path)).digest('hex');
 }
 
+/** @param {import('playwright').Page} page @param {import('playwright').Locator} heading */
 async function verifyMobilePageHeader(page, heading) {
   await page.setViewportSize({ width: 390, height: 844 });
   await waitFor('compact mobile page header', async () => {
@@ -244,10 +261,15 @@ try {
   });
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: runtimeBase });
   const page = await context.newPage();
+  /** @type {string[]} */
   const consoleMessages = [];
+  /** @type {string[]} */
   const pageErrors = [];
+  /** @type {string[]} */
   const failedResponses = [];
+  /** @type {Array<{ method: string; path: string }>} */
   const browserRequests = [];
+  /** @type {Array<{ method: string; contentType?: string; bytes: number }>} */
   const emailAttachmentUploads = [];
   page.on('console', message => {
     if (message.type() === 'error' || message.type() === 'warning') consoleMessages.push(`${message.type()}: ${message.text()}`);
@@ -432,9 +454,9 @@ try {
   if (screenshotDirectory) {
     await mkdir(screenshotDirectory, { recursive: true });
     await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-light.png') });
-    await page.evaluate(() => { if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference('dark'); else globalThis.document.documentElement.dataset.appearance = 'dark'; });
+    await page.evaluate(() => { const appearance = /** @type {typeof globalThis & { officeAppearance?: { setPreference(value: string): void } }} */ (globalThis).officeAppearance; if (appearance) appearance.setPreference('dark'); else globalThis.document.documentElement.dataset.appearance = 'dark'; });
     await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-dark.png') });
-    await page.evaluate(() => { if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference('light'); else globalThis.document.documentElement.dataset.appearance = 'light'; });
+    await page.evaluate(() => { const appearance = /** @type {typeof globalThis & { officeAppearance?: { setPreference(value: string): void } }} */ (globalThis).officeAppearance; if (appearance) appearance.setPreference('light'); else globalThis.document.documentElement.dataset.appearance = 'light'; });
   }
   await page.keyboard.press('ArrowDown');
   assert.equal(await accountMenu.getByRole('menuitem', { name: 'Sign out' }).evaluate(element => globalThis.document.activeElement === element), true, 'Arrow keys did not move through the account menu');
@@ -467,7 +489,9 @@ try {
   // Harness keeps the expanded controls alive during its collapse animation.
   await page.waitForTimeout(250);
   const peopleButton = page.getByRole('button', { name: 'People', exact: true });
+  /** @param {string} foreground @param {string} background */
   const contrast = (foreground, background) => {
+    /** @param {string} colour */
     const luminance = colour => {
       const channels = colour.match(/[\d.]+/gu)?.slice(0, 3).map(Number);
       assert.equal(channels?.length, 3, `Unsupported tooltip colour: ${colour}`);
@@ -482,7 +506,8 @@ try {
   };
   for (const appearance of ['dark', 'light']) {
     await page.evaluate(value => {
-      if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference(value);
+      const officeAppearance = /** @type {typeof globalThis & { officeAppearance?: { setPreference(value: string): void } }} */ (globalThis).officeAppearance;
+      if (officeAppearance) officeAppearance.setPreference(value);
       else globalThis.document.documentElement.dataset.appearance = value;
     }, appearance);
     await peopleButton.hover();
@@ -553,7 +578,8 @@ try {
   for (const appearance of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme: appearance === 'light' ? 'dark' : 'light', reducedMotion: 'reduce' });
     await page.evaluate(value => {
-      if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference(value);
+      const officeAppearance = /** @type {typeof globalThis & { officeAppearance?: { setPreference(value: string): void } }} */ (globalThis).officeAppearance;
+      if (officeAppearance) officeAppearance.setPreference(value);
       else globalThis.document.documentElement.dataset.appearance = value;
     }, appearance);
     const colours = await page.locator('.email-page').evaluate(element => {
@@ -572,7 +598,8 @@ try {
   }
   await page.emulateMedia({ colorScheme: null, reducedMotion: null });
   await page.evaluate(() => {
-    if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference('light');
+    const officeAppearance = /** @type {typeof globalThis & { officeAppearance?: { setPreference(value: string): void } }} */ (globalThis).officeAppearance;
+    if (officeAppearance) officeAppearance.setPreference('light');
     else globalThis.document.documentElement.dataset.appearance = 'light';
   });
 
@@ -590,8 +617,11 @@ try {
   await page.getByRole('button', { name: new RegExp(mailbox.messages[0].subject.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).first().click();
   await page.getByRole('heading', { name: message.subject, exact: true }).waitFor({ state: 'visible' });
 
+  /** @type {Record<string, any> | undefined} */
   let draft;
+  /** @type {Record<string, any> | undefined} */
   let copiedDraft;
+  /** @type {Record<string, any> | undefined} */
   let replyDraft;
   try {
     draft = await emailAction(page, 'drafts', {
@@ -603,9 +633,9 @@ try {
       text: 'This local draft is reviewed and deleted without sending.',
     });
     assert.equal(draft.state, 'draft');
-    const priorDraftIds = new Set((await emailAction(page, 'drafts', { action: 'list' })).drafts.map(item => item.id));
+    const priorDraftIds = new Set((await emailAction(page, 'drafts', { action: 'list' })).drafts.map((/** @type {Record<string, any>} */ item) => item.id));
     await page.getByRole('button', { name: 'Reply', exact: true }).click();
-    replyDraft = await waitFor('reply draft', async () => (await emailAction(page, 'drafts', { action: 'list' })).drafts.find(item => !priorDraftIds.has(item.id)));
+    replyDraft = await waitFor('reply draft', async () => (await emailAction(page, 'drafts', { action: 'list' })).drafts.find((/** @type {Record<string, any>} */ item) => !priorDraftIds.has(item.id)));
     await page.getByRole('button', { name: 'Refresh drafts', exact: true }).click();
     const draftRow = page.getByRole('button', { name: draft.subject, exact: false });
     await draftRow.waitFor({ state: 'visible' });
@@ -614,7 +644,8 @@ try {
     await draftEditor.getByRole('heading', { name: draft.subject, exact: true }).waitFor({ state: 'visible' });
     if (emailScreenshots) {
       await page.evaluate(() => {
-        if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference('dark');
+        const officeAppearance = /** @type {typeof globalThis & { officeAppearance?: { setPreference(value: string): void } }} */ (globalThis).officeAppearance;
+        if (officeAppearance) officeAppearance.setPreference('dark');
         else globalThis.document.documentElement.dataset.appearance = 'dark';
       });
       await page.screenshot({ path: resolve(emailScreenshots, 'email-draft-dark.png'), animations: 'disabled' });
@@ -630,7 +661,8 @@ try {
       await page.screenshot({ path: resolve(emailScreenshots, 'email-draft-mobile-dark.png'), animations: 'disabled' });
       await page.setViewportSize({ width: 1440, height: 960 });
       await page.evaluate(() => {
-        if (globalThis.officeAppearance) globalThis.officeAppearance.setPreference('light');
+        const officeAppearance = /** @type {typeof globalThis & { officeAppearance?: { setPreference(value: string): void } }} */ (globalThis).officeAppearance;
+        if (officeAppearance) officeAppearance.setPreference('light');
         else globalThis.document.documentElement.dataset.appearance = 'light';
       });
     }
@@ -638,7 +670,7 @@ try {
     const emailFileInput = draftEditor.locator('input[type="file"]');
     await emailFileInput.setInputFiles(uploadFixture);
     const draftWithAttachment = await waitFor('Email draft attachment metadata', async () => {
-      const value = await emailAction(page, 'drafts', { action: 'get', id: draft.id });
+      const value = await emailAction(page, 'drafts', { action: 'get', id: draft?.id });
       return value.attachments.length === 1 ? value : undefined;
     });
     assert.equal(draftWithAttachment.attachments[0].filename, 'frontend-proof.txt');
@@ -665,7 +697,7 @@ try {
     await draftEditor.getByRole('button', { name: 'Remove attachment frontend-proof.txt', exact: true }).click();
     await draftEditor.getByRole('button', { name: 'Save draft', exact: true }).click();
     await waitFor('removed Email draft attachment', async () => {
-      const value = await emailAction(page, 'drafts', { action: 'get', id: draft.id });
+      const value = await emailAction(page, 'drafts', { action: 'get', id: draft?.id });
       return value.attachments.length === 0;
     });
 
@@ -673,9 +705,9 @@ try {
     await draftEditor.getByRole('button', { name: 'Confirm copy', exact: true }).click();
     copiedDraft = await waitFor('copied Email draft', async () => {
       const value = await emailAction(page, 'drafts', { action: 'list' });
-      return value.drafts.find(item => item.id !== draft.id && item.subject === draft.subject);
+      return value.drafts.find((/** @type {Record<string, any>} */ item) => item.id !== draft?.id && item.subject === draft?.subject);
     });
-    assert.notEqual(copiedDraft.id, draft.id, 'The Email copy action reused the source draft identity');
+    assert.notEqual(copiedDraft?.id, draft?.id, 'The Email copy action reused the source draft identity');
 
     const futureLocalTime = await page.evaluate(() => {
       const future = new Date(Date.now() + 15 * 60_000);
@@ -685,7 +717,7 @@ try {
     await scheduleInput.fill(futureLocalTime);
     await draftEditor.getByRole('button', { name: 'Save draft', exact: true }).click();
     const savedForSchedule = await waitFor('saved Email schedule time', async () => {
-      const value = await emailAction(page, 'drafts', { action: 'get', id: copiedDraft.id });
+      const value = await emailAction(page, 'drafts', { action: 'get', id: copiedDraft?.id });
       return value.sendAt ? value : undefined;
     });
     assert.equal(savedForSchedule.state, 'draft');
@@ -696,7 +728,7 @@ try {
     await review.getByLabel('I checked the sender, recipients, content and attachments', { exact: true }).check();
     await review.getByRole('button', { name: 'Confirm scheduled send', exact: true }).click();
     const scheduledDraft = await waitFor('scheduled Email draft', async () => {
-      const value = await emailAction(page, 'drafts', { action: 'get', id: copiedDraft.id });
+      const value = await emailAction(page, 'drafts', { action: 'get', id: copiedDraft?.id });
       return value.state === 'scheduled' ? value : undefined;
     });
     assert.equal(scheduledDraft.sendAt, savedForSchedule.sendAt);
@@ -706,7 +738,7 @@ try {
     await cancelSchedule.waitFor({ state: 'visible' });
     await cancelSchedule.click();
     const cancelledDraft = await waitFor('cancelled Email schedule', async () => {
-      const value = await emailAction(page, 'drafts', { action: 'get', id: copiedDraft.id });
+      const value = await emailAction(page, 'drafts', { action: 'get', id: copiedDraft?.id });
       return value.state === 'draft' && value.sendAt === undefined ? value : undefined;
     });
     assert.ok(cancelledDraft.revision > scheduledDraft.revision, 'Cancelling the schedule did not advance the draft revision');
@@ -717,14 +749,14 @@ try {
     await review.getByLabel('I checked the sender, recipients, content and attachments', { exact: true }).check();
     await review.getByRole('button', { name: 'Confirm send', exact: true }).click();
     const uncertainDraft = await waitFor('read-only demo send rejection', async () => {
-      const value = await emailAction(page, 'drafts', { action: 'get', id: copiedDraft.id });
+      const value = await emailAction(page, 'drafts', { action: 'get', id: copiedDraft?.id });
       return value.state === 'uncertain' ? value : undefined;
     });
     assert.match(uncertainDraft.error ?? '', /405|read-only/iu, 'The demo send did not retain the read-only transport failure');
     await draftEditor.getByText('Outcome uncertain — check mailbox', { exact: true }).waitFor({ state: 'visible' });
   } finally {
     const currentDrafts = draft ? await emailAction(page, 'drafts', { action: 'list' }).catch(() => ({ drafts: [] })) : { drafts: [] };
-    for (const candidate of currentDrafts.drafts.filter(item => item.id === draft?.id || item.id === copiedDraft?.id || item.id === replyDraft?.id)) {
+    for (const candidate of currentDrafts.drafts.filter((/** @type {Record<string, any>} */ item) => item.id === draft?.id || item.id === copiedDraft?.id || item.id === replyDraft?.id)) {
       await emailAction(page, 'drafts', {
         action: 'delete', id: candidate.id, revision: candidate.revision, confirmed: true,
       }).catch(() => undefined);
@@ -732,7 +764,7 @@ try {
   }
   const draftList = await emailAction(page, 'drafts', { action: 'list' });
   assert.ok(
-    !draftList.drafts.some(item => item.id === draft.id || item.id === copiedDraft?.id),
+    !draftList.drafts.some((/** @type {Record<string, any>} */ item) => item.id === draft?.id || item.id === copiedDraft?.id),
     'The Email verification drafts were not deleted',
   );
 
@@ -830,7 +862,7 @@ try {
 
   await moreActions.click();
   const exportedSessionKey = await sessionItem.getAttribute('data-row-key');
-  assert(exportedSessionKey?.startsWith('session:'), 'The exported conversation had no native session identity');
+  assert(typeof exportedSessionKey === 'string' && exportedSessionKey.startsWith('session:'), 'The exported conversation had no native session identity');
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('menuitem', { name: 'Download session log', exact: true }).click();
   const downloadDialog = page.getByRole('dialog', { name: 'Session download started', exact: true });
@@ -880,6 +912,7 @@ try {
   await mutableSession.click();
   await page.getByRole('textbox').last().waitFor({ state: 'visible' });
 
+  /** @param {string} prompt */
   const createCompletedWorkspaceSession = async prompt => {
     const createCount = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length;
     const previousKey = await page.locator('[role="treeitem"][aria-selected="true"][data-row-key^="session:"]').getAttribute('data-row-key');
@@ -901,15 +934,17 @@ try {
     assert(key?.startsWith('session:'), 'The completed workspace session had no native row key');
     const row = page.locator(`[role="treeitem"][data-row-key="${key}"]`);
     await waitFor('completed reorderable workspace session', async () => row.getAttribute('draggable').then(value => value === 'true'));
-    return { key, row };
+    return { key: /** @type {string} */ (key), row };
   };
   const reorderFirst = await createCompletedWorkspaceSession('Create the first local session for the native reorder proof.');
   const reorderSecond = await createCompletedWorkspaceSession('Create the second local session for the native reorder proof.');
   const renderedReorderFacts = await page.evaluate(([firstKey, secondKey]) => {
+    /** @param {string} key */
     const describe = key => {
       const row = globalThis.document.querySelector(`[data-row-key="${key}"]`);
       const ancestors = [];
       let node = row?.parentElement ?? null;
+      /** @type {string | null} */
       let groupKey = null;
       while (node !== null && ancestors.length < 8) {
         const header = node.querySelector(':scope [data-row-key^="workspace:"]');
@@ -978,7 +1013,7 @@ try {
     'The account launch over a persisted native session made a model request');
   const persistedSource = page.locator(`[role="treeitem"][data-row-key="${dragSource.key}"]`);
   const searchSessions = page.getByRole('button', { name: 'Search sessions', exact: true });
-  await waitFor('workspace browser after reload', async () => persistedSource.isVisible() || searchSessions.isVisible());
+  await waitFor('workspace browser after reload', async () => await persistedSource.isVisible() || await searchSessions.isVisible());
   if (!await persistedSource.isVisible()) {
     await searchSessions.click();
     const searchInput = page.getByPlaceholder('Search session names', { exact: true });
@@ -995,9 +1030,13 @@ try {
   });
 
   const scopePage = await context.newPage();
+  /** @type {Array<Record<string, any>>} */
   const trashPreviewRequests = [];
+  /** @type {Array<Record<string, any>>} */
   const folderMutationRequests = [];
+  /** @type {Array<Record<string, any>>} */
   const imageRequests = [];
+  /** @type {Array<Record<string, any>>} */
   const scopedMailboxActions = [];
   scopePage.on('pageerror', error => { pageErrors.push(error.message); });
   scopePage.on('console', message => {
@@ -1096,7 +1135,7 @@ try {
   await newAccountCheckbox.waitFor({ state: 'visible' });
   assert.equal(await newAccountCheckbox.isChecked(), false);
   assert.equal(await moveSelected.isDisabled(), true, 'The old account UID remained selected after the folder changed');
-  await moveSelected.evaluate(element => { element.click(); });
+  await moveSelected.evaluate(element => { if (element instanceof HTMLElement) element.click(); });
   assert.equal(trashPreviewRequests.length, 0, 'A disabled stale selection reached trash preview');
   await newAccountCheckbox.check();
   await moveSelected.click();

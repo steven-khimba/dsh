@@ -10,6 +10,7 @@ import { transformScheduleViewClient } from '../runtime/patch-schedule-view.mjs'
 import { buildFrontend } from './build-frontend.mjs';
 import { exportWorkspaceShell } from './export-workspace-shell.mjs';
 
+/** @param {import('node:child_process').SpawnSyncReturns<Buffer>} result @param {string} target */
 export function assertSuccessfulCompile(result, target) {
   if (result.error) throw new Error(`${target} compiler failed to start.`, { cause: result.error });
   if (result.signal) throw new Error(`${target} compiler was terminated by ${result.signal}.`);

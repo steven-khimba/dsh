@@ -28,17 +28,25 @@ const REQUIRED_CHUNKS = new Set([
   'client.terminal.js', 'client.pdf.js', 'client.excel.js', 'client.frontmatter-fields.js',
 ]);
 
+/** @typedef {{ id: string, url: string }} BootEntry */
+/** @typedef {{ phase?: string, url: string, entries?: string[] }} BootBatch */
+/** @typedef {{ release: { version: string }, rev: string, entries: BootEntry[], batches: BootBatch[] }} BootGraph */
+/** @typedef {{ source: string, bytes: Buffer }} Bundle */
+/** @typedef {{ source: string, bytes: Buffer, owner: string, fileName: string }} ChunkBundle */
+
+/** @param {string | Buffer | Uint8Array} value */
 const sha256 = value => createHash('sha256').update(value).digest('hex');
+/** @param {string} value */
 const htmlEscapeUrl = value => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
 
-/** Read the native graph from the structured index injection. */
+/** Read the native graph from the structured index injection. @param {string} html @returns {BootGraph} */
 export function parseWorkspaceBootGraph(html) {
   const match = /globalThis\["__DSH_BOOT__"\]\s*=\s*(\{[\s\S]*?\})<\/script>/u.exec(html);
   if (!match) throw new Error('Workspace shell export did not contain the native boot graph.');
-  return JSON.parse(match[1]);
+  return /** @type {BootGraph} */ (JSON.parse(match[1]));
 }
 
-/** Replace both JSON and HTML-attribute forms of native plugin routes. */
+/** Replace both JSON and HTML-attribute forms of native plugin routes. @param {string} html @param {Map<string, string>} resources */
 export function rewriteWorkspaceShellResources(html, resources) {
   let output = html;
   for (const [source, asset] of resources) {
@@ -54,6 +62,7 @@ export function rewriteWorkspaceShellResources(html, resources) {
   return output;
 }
 
+/** @param {BootEntry} row @param {string} fileName */
 function nativeChunkUrl(row, fileName) {
   const marker = '/??';
   const resourceStart = row.url.indexOf(marker);
@@ -64,7 +73,7 @@ function nativeChunkUrl(row, fileName) {
   return `${row.url.slice(0, resourceStart)}/${row.id}/${fileName}?${row.url.slice(revisionStart + 1)}`;
 }
 
-/** Fail closed if the capture is not the hosted, owner-authorised native shell. */
+/** Fail closed if the capture is not the hosted, owner-authorised native shell. @param {string} html @param {BootGraph} graph @param {string} expectedVersion */
 export function validateWorkspaceShellDocument(html, graph, expectedVersion) {
   if (graph?.release?.version !== expectedVersion) {
     throw new Error(`Workspace shell release ${String(graph?.release?.version)} does not match pinned ${expectedVersion}.`);
@@ -80,7 +89,9 @@ export function validateWorkspaceShellDocument(html, graph, expectedVersion) {
   const batched = graph.batches.flatMap(batch => batch.entries ?? []);
   assert.deepEqual(new Set(batched), new Set(roster), 'Workspace shell batches do not cover the exact graph roster.');
   for (const row of [...graph.entries, ...graph.batches]) {
-    if (typeof row.url !== 'string' || !row.url.startsWith('plugins/')) throw new Error(`Workspace shell graph has an invalid plugin URL for ${String(row.id ?? row.phase)}.`);
+    if (typeof row.url !== 'string' || !row.url.startsWith('plugins/')) {
+      throw new Error(`Workspace shell graph has an invalid plugin URL for ${String('id' in row ? row.id : row.phase)}.`);
+    }
   }
   const globals = new Set([...html.matchAll(/globalThis\["([^"]+)"\]/gu)].map(match => match[1]));
   assert.deepEqual(globals, EXPECTED_GLOBALS, 'Workspace shell index injections changed unexpectedly.');
@@ -96,24 +107,28 @@ async function freePort() {
   server.unref();
   await new Promise((resolvePromise, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolvePromise);
+    server.listen(0, '127.0.0.1', () => resolvePromise(undefined));
   });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Could not allocate a workspace shell fixture port.');
-  await new Promise((resolvePromise, reject) => { server.close(error => error ? reject(error) : resolvePromise()); });
+  await new Promise((resolvePromise, reject) => { server.close(error => error ? reject(error) : resolvePromise(undefined)); });
   return address.port;
 }
 
+/** @param {number} port */
 function startGatewayFixture(port) {
+  /** @type {string[]} */
   const unexpected = [];
+  /** @type {Map<string, unknown>} */
   const units = new Map();
-  const server = createServer(async (request, response) => {
+  /** @param {import('node:http').IncomingMessage} request @param {import('node:http').ServerResponse} response */
+  const handleRequest = async (request, response) => {
     try {
       const url = new URL(request.url ?? '/', 'http://fixture.invalid');
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const bytes = Buffer.concat(chunks);
-      const body = bytes.length ? JSON.parse(bytes.toString('utf8')) : undefined;
+      const body = bytes.length ? /** @type {{ id?: unknown, method?: string, tables?: string[], name?: string }} */ (JSON.parse(bytes.toString('utf8'))) : undefined;
       let result;
       if (url.pathname.startsWith('/mcp/') && request.method === 'POST') {
         if (body?.id === undefined) { response.writeHead(202); response.end(); return; }
@@ -131,8 +146,9 @@ function startGatewayFixture(port) {
         response.end();
         return;
       } else if (url.pathname === '/units/open' && request.method === 'POST') {
+        if (!body?.name) throw new Error('Workspace shell unit fixture requires a unit name.');
         result = { tables: Object.fromEntries((body?.tables ?? []).map(name => [name, {}])), global: null };
-        units.set(body?.name, result);
+        units.set(body.name, result);
       } else if (url.pathname.startsWith('/units/') && request.method === 'GET' && units.has(url.pathname.slice('/units/'.length))) {
         result = units.get(url.pathname.slice('/units/'.length));
       } else if (url.pathname.startsWith('/units/') && request.method === 'POST' && units.has(url.pathname.slice('/units/'.length))) {
@@ -155,6 +171,14 @@ function startGatewayFixture(port) {
       response.writeHead(500, { 'content-type': 'text/plain' });
       response.end(error instanceof Error ? error.message : String(error));
     }
+  };
+  const server = createServer((request, response) => {
+    handleRequest(request, response).catch(error => {
+      if (response.destroyed) return;
+      if (response.headersSent) { response.destroy(error instanceof Error ? error : undefined); return; }
+      response.writeHead(500, { 'content-type': 'text/plain' });
+      response.end(error instanceof Error ? error.message : String(error));
+    });
   });
   return new Promise((resolvePromise, reject) => {
     server.once('error', reject);
@@ -162,6 +186,7 @@ function startGatewayFixture(port) {
   });
 }
 
+/** @param {string} origin @param {import('node:child_process').ChildProcess} child @param {() => string} output @param {number} [timeoutMs] */
 async function waitForReady(origin, child, output, timeoutMs = 90_000) {
   const deadline = Date.now() + timeoutMs;
   let last;
@@ -177,23 +202,30 @@ async function waitForReady(origin, child, output, timeoutMs = 90_000) {
   throw new Error(`Timed out waiting for workspace shell fixture: ${String(last ?? 'unknown')}\n${output()}`);
 }
 
+/** @param {import('node:http').Server} server */
 async function closeServer(server) {
   server.closeAllConnections();
-  await new Promise(resolvePromise => { server.close(() => { resolvePromise(); }); });
+  await new Promise(resolvePromise => { server.close(() => { resolvePromise(undefined); }); });
 }
 
+/** @param {import('node:child_process').ChildProcess | undefined} child @param {string} origin */
 async function stopFixture(child, origin) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   await fetch(`${origin}/__bridge/stop`, { method: 'POST', signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
   if (child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, 'exit').then(() => true);
   if (await Promise.race([exited, new Promise(resolvePromise => { setTimeout(() => { resolvePromise(false); }, 5_000); })])) return;
-  try { process.kill(-child.pid, 'SIGTERM'); } catch { child.kill('SIGTERM'); }
+  if (child.pid) {
+    try { process.kill(-child.pid, 'SIGTERM'); } catch { child.kill('SIGTERM'); }
+  } else child.kill('SIGTERM');
   if (await Promise.race([exited, new Promise(resolvePromise => { setTimeout(() => { resolvePromise(false); }, 5_000); })])) return;
-  try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+  if (child.pid) {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+  } else child.kill('SIGKILL');
   await exited;
 }
 
+/** @param {string} source @param {string} destination */
 async function copyFrontendDist(source, destination) {
   await mkdir(destination, { recursive: true });
   for (const entry of await readdir(source, { withFileTypes: true })) {
@@ -205,7 +237,9 @@ async function copyFrontendDist(source, destination) {
   }
 }
 
+/** @template T, R @param {T[]} values @param {number} limit @param {(value: T, index: number) => Promise<R>} operation @returns {Promise<R[]>} */
 async function mapLimit(values, limit, operation) {
+  /** @type {R[]} */
   const result = new Array(values.length);
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(limit, values.length) }, async () => {
@@ -218,8 +252,9 @@ async function mapLimit(values, limit, operation) {
 }
 
 /** Build a static carrier for the real Harness shell; runtime APIs remain container-owned. */
+/** @param {{ root?: string }} [options] */
 export async function exportWorkspaceShell({ root = resolve('.') } = {}) {
-  const upstream = JSON.parse(await readFile(join(root, 'upstream.lock.json'), 'utf8'));
+  const upstream = /** @type {{ npmVersion: string }} */ (JSON.parse(await readFile(join(root, 'upstream.lock.json'), 'utf8')));
   const temp = await mkdtemp(join(tmpdir(), 'dsh-workspace-shell-'));
   const home = join(temp, 'home');
   const workspace = join(temp, 'workspace');
@@ -227,6 +262,7 @@ export async function exportWorkspaceShell({ root = resolve('.') } = {}) {
   const [bridgePort, nativePort, gatewayPort] = await Promise.all([freePort(), freePort(), freePort()]);
   const bridgeOrigin = `http://127.0.0.1:${bridgePort}`;
   const { server: fixture, unexpected } = await startGatewayFixture(gatewayPort);
+  /** @type {import('node:child_process').ChildProcess | undefined} */
   let child;
   let output = '';
   try {
@@ -251,7 +287,7 @@ export async function exportWorkspaceShell({ root = resolve('.') } = {}) {
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {
+    for (const stream of [child.stdout, child.stderr]) stream?.on('data', chunk => {
       output = `${output}${chunk.toString().replace(/([?&]token=)[^\s&]+/gu, '$1[redacted]')}`.slice(-40_000);
     });
     await waitForReady(bridgeOrigin, child, () => output);
@@ -279,6 +315,7 @@ export async function exportWorkspaceShell({ root = resolve('.') } = {}) {
       return { source, bytes };
     });
     const chunkPattern = /require\.async\([`'"]\.\/(client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js)[`'"]\)/gu;
+    /** @type {ChunkBundle[]} */
     const chunks = [];
     for (const row of graph.entries) {
       const entry = rawBundles.find(bundle => bundle.source === row.url);
@@ -287,6 +324,7 @@ export async function exportWorkspaceShell({ root = resolve('.') } = {}) {
       const seen = new Set();
       while (queue.length) {
         const fileName = queue.shift();
+        if (!fileName) continue;
         if (seen.has(fileName)) continue;
         seen.add(fileName);
         const source = nativeChunkUrl(row, fileName);

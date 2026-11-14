@@ -9,6 +9,7 @@ export { CrmEstateBridge, CrmOfficeBridge } from './crm-integration.js';
 export { EstateJob } from './estate-agents.js';
 export { EstateContainer } from './estate-container.js';
 import { Hono } from 'hono';
+import type { MiddlewareHandler } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
@@ -24,6 +25,7 @@ import { handlePropertyResultRequest, propertyFiles, propertyResults } from './p
 import { userTheme, themeWorkspace } from './theme.js';
 import { accountProfile, agencyExperienceEnabled } from './account-profile.js';
 import { WORKSPACE_SAVE_INCOMPLETE } from './workspace.js';
+import type { Workspace } from './workspace.js';
 import { officePanelDocument } from './office-panel-document.js';
 import { criticalAppearanceCspSource } from './critical-appearance.js';
 import type { AppBindings, Env, WorkspaceRecord } from './types.js';
@@ -218,10 +220,11 @@ app.get('/office-panel', async c => {
     { userId: p.userId, organisationId: p.organisationId! }, profile ?? undefined);
 });
 app.use('/api/*', authenticated);
-app.use('/api/*', (c, next) => {
+const apiOrganisationContext: MiddlewareHandler<AppBindings> = (c, next) => {
   if (c.req.path === '/api/organisation' || c.req.path === '/api/preferences/theme') return next();
   return organisationContext(c, next);
-});
+};
+app.use('/api/*', apiOrganisationContext);
 app.route('/api/estate-agents', estateAgents);
 app.route('/api/drafts', drafts);
 app.route('/api/email', email);
@@ -278,7 +281,11 @@ app.get('/api/today', async c => {
 });
 app.get('/api/workspace', async c => {
   const w = await privateWorkspace(c.env, c.get('principal')); const stub = c.env.WORKSPACES.getByName(w.id);
-  await stub.initialise(w.id); return c.json({ id: w.id, ...await stub.status() });
+  await stub.initialise(w.id);
+  // Durable Object RPC calls are promises at runtime, but the generated stub
+  // type is not exposed as PromiseLike to typescript-eslint.
+  const status = await (stub.status() as unknown as Promise<Awaited<ReturnType<Workspace['status']>>>);
+  return c.json({ id: w.id, ...status });
 });
 app.post('/api/workspace/launch', async c => {
   const input = z.object({

@@ -4,11 +4,13 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "allowJs": true,
-    "checkJs": false,
+    "checkJs": true,
+    "noImplicitAny": false,
     "noEmit": true,
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["**/*.js", "**/*.mjs"],
+  "files": ["http-proxy.d.mts"],
+  "include": ["**/*.js", "**/*.mjs", "**/*.cjs"],
   "exclude": ["node_modules"]
 }

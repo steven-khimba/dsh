@@ -10,22 +10,35 @@ const dataRoot=resolve(process.env.OFFICE_SMOKE_DATA??'.data/smoke');
 await mkdir(dataRoot, { recursive: true });
 await mkdir('.data/smoke', { recursive: true });
 await build({ entryPoints: ['apps/gateway/src/workspace-store.ts'], outfile: '.data/smoke/store.mjs', bundle: true, platform: 'node', format: 'esm' });
-const { WorkspaceStore } = await import('../.data/smoke/store.mjs');
+const storeModulePath = '../.data/smoke/store.mjs';
+const { WorkspaceStore } = /** @type {{ WorkspaceStore: new (storage: object) => {
+ * createSession(input: unknown): unknown, listSessions(): unknown, claimPrompt(input: unknown): unknown,
+ * completePrompt(input: unknown): unknown, releasePrompt(input: unknown): unknown, append(id: string, input: unknown): unknown,
+ * readEvents(id: string, offset: number, limit: number): unknown, session(id: string): unknown,
+ * openUnit(input: unknown): unknown, mutateUnit(name: string, input: unknown): unknown, loadUnit(name: string): unknown
+ * } }} */ (await import(storeModulePath));
 await build({ entryPoints: ['apps/gateway/src/email-mock.ts'], outfile: '.data/smoke/email-mock.mjs', bundle: true, platform: 'node', format: 'esm' });
-const { estateDemoMail } = await import('../.data/smoke/email-mock.mjs');
+const emailModulePath = '../.data/smoke/email-mock.mjs';
+const { estateDemoMail } = /** @type {{ estateDemoMail(request: Request): Response }} */ (await import(emailModulePath));
 const db = new DatabaseSync(resolve(dataRoot,'state.sqlite'));
-const storage = { sql: { exec(query, ...bindings) { const s = db.prepare(query); return { toArray: () => s.columns().length ? s.all(...bindings) : (s.run(...bindings), []) }; } },
+/** @typedef {string | number | bigint | null | Uint8Array} SqlValue */
+/** @param {string} query @param {SqlValue[]} bindings */
+const executeSql = (query, ...bindings) => { const statement = db.prepare(query); const rows = statement.columns().length ? statement.all(...bindings) : (statement.run(...bindings), []); return { toArray: () => rows }; };
+const storage = { sql: { exec: executeSql },
+  /** @template T @param {() => T} callback @returns {T} */
   transactionSync(callback) { db.exec('BEGIN'); try { const result = callback(); db.exec('COMMIT'); return result; } catch (e) { db.exec('ROLLBACK'); throw e; } } };
 // Durable Object exec runs immediately, even if the caller doesn't inspect its cursor.
-storage.sql.exec = (query, ...bindings) => { const statement = db.prepare(query); const rows = statement.columns().length ? statement.all(...bindings) : (statement.run(...bindings), []); return { toArray: () => rows }; };
+storage.sql.exec = executeSql;
 const store = new WorkspaceStore(storage);
+/** @typedef {{ id: string, filename: string, bytes: number, digest: string, contentType: string, kind?: string, version: number, body: Buffer }} FixtureFile */
+/** @type {Map<string, FixtureFile>} */
 const files = new Map();
 const fixtureFilesPath = resolve(dataRoot, 'files.json');
 try {
-  const saved = JSON.parse(await readFile(fixtureFilesPath, 'utf8'));
+  const saved = /** @type {Array<Omit<FixtureFile, 'body'> & { body: string }>} */ (JSON.parse(await readFile(fixtureFilesPath, 'utf8')));
   for (const file of saved) files.set(file.id, { ...file, body: Buffer.from(file.body, 'base64') });
 } catch (error) {
-  if (error.code !== 'ENOENT') throw error;
+  if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
 }
 const runLeases = new Set();
 const failNextRunEnd = new Set();
@@ -40,6 +53,7 @@ const recoveryMarkers = {
   early: resolve(dataRoot, 'workspace', 'recovery-early-steer-side-effect.txt'),
   rateLimit: resolve(dataRoot, 'workspace', 'recovery-rate-limit-side-effect.txt'),
 };
+/** @type {Map<string, import('node:http').ServerResponse>} */
 const heldRecoveryStreams = new Map();
 const recoveryState = {
   modelRequests: 0,
@@ -57,35 +71,44 @@ const recoveryState = {
   cancelInterruptedStreams: 0,
   failedRunEnds: 0,
 };
+/** @param {import('node:http').ServerResponse} res @param {string} event @param {unknown} data */
 function sse(res, event, data) { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
+/** @param {import('node:http').ServerResponse} res @param {unknown} contentBlock */
 function startResponse(res, contentBlock) {
   sse(res, 'message_start', { type: 'message_start', message: { id: `msg_${crypto.randomUUID()}`, type: 'message', role: 'assistant', model: 'deepseek-flash', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
   sse(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: contentBlock });
 }
+/** @param {import('node:http').ServerResponse} res @param {string} stopReason */
 function endResponse(res, stopReason) {
   sse(res, 'content_block_stop', { type: 'content_block_stop', index: 0 });
   sse(res, 'message_delta', { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 8 } });
   sse(res, 'message_stop', { type: 'message_stop' });
   res.end();
 }
+/** @param {import('node:http').ServerResponse} res @param {string} text */
 function textResponse(res, text) {
   startResponse(res, { type: 'text', text: '' });
   sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } });
   endResponse(res, 'end_turn');
 }
+/** @param {import('node:http').ServerResponse} res @param {string} description @param {string} command @param {Record<string, unknown>} [options] */
 function toolResponse(res, description, command, options = {}) {
   toolUseResponse(res, 'bash', { description, command, ...options });
 }
+/** @param {import('node:http').ServerResponse} res @param {string} name @param {Record<string, unknown>} input */
 function toolUseResponse(res, name, input) {
   const toolId = `toolu_${crypto.randomUUID()}`;
   startResponse(res, { type: 'tool_use', id: toolId, name, input: {} });
   sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } });
   endResponse(res, 'tool_use');
 }
-const fixture = createServer(async (req, res) => {
+/** @param {import('node:http').IncomingMessage} req @param {import('node:http').ServerResponse} res */
+const handleFixtureRequest = async (req, res) => {
   try {
-    const url = new URL(req.url, 'http://localhost'); const chunks = []; for await (const chunk of req) chunks.push(chunk); const bytes = Buffer.concat(chunks);
-    const body = bytes.length && req.headers['content-type']?.startsWith('application/json') ? JSON.parse(bytes) : undefined;
+    const url = new URL(req.url ?? '/', 'http://localhost'); const chunks = []; for await (const chunk of req) chunks.push(chunk); const bytes = Buffer.concat(chunks);
+    const body = bytes.length && req.headers['content-type']?.startsWith('application/json')
+      ? /** @type {Record<string, unknown> & { id?: unknown, method?: string, sessionId?: string, messages?: unknown[] }} */ (JSON.parse(bytes.toString('utf8')))
+      : undefined;
     let result;
     if (url.pathname.startsWith('/email-demo/')) {
       const response = estateDemoMail(new Request(`http://office.internal${req.url}`, { method: req.method }));
@@ -93,23 +116,24 @@ const fixture = createServer(async (req, res) => {
       res.end(await response.text()); return;
     }
     if (url.pathname === '/files' && req.method === 'GET') result = [...files.values()].reverse().map(({ body: _body, ...r }) => r);
-    else if (url.pathname === '/files' && req.method === 'POST') { const id = crypto.randomUUID(); const filename = decodeURIComponent(req.headers['x-filename']); const contentType = req.headers['content-type'] ?? 'application/octet-stream'; const digest = createHash('sha256').update(bytes).digest('hex'); result = { id, filename, bytes: bytes.length, digest, contentType, kind: req.headers['x-file-kind'], version: ++fileVersion }; files.set(id, { ...result, body: bytes }); await saveFixtureFiles(); }
+    else if (url.pathname === '/files' && req.method === 'POST') { const id = crypto.randomUUID(); const filenameHeader = req.headers['x-filename']; const filename = decodeURIComponent(Array.isArray(filenameHeader) ? filenameHeader[0] ?? '' : filenameHeader ?? ''); const contentType = req.headers['content-type'] ?? 'application/octet-stream'; const kindHeader = req.headers['x-file-kind']; const kind = Array.isArray(kindHeader) ? kindHeader[0] : kindHeader; const digest = createHash('sha256').update(bytes).digest('hex'); result = { id, filename, bytes: bytes.length, digest, contentType, kind, version: ++fileVersion }; files.set(id, { ...result, body: bytes }); await saveFixtureFiles(); }
     else if (url.pathname.startsWith('/files/') && req.method === 'DELETE') {
       const id = url.pathname.slice(7);
       const target = files.get(id);
       const current = target && [...files.values()].reverse().find(file => file.filename === target.filename);
       const deleted = current?.id === id && current.kind !== 'attachment' && String(current.version) === req.headers['x-file-version'];
-      if (deleted) { for (const file of files.values()) if (file.filename === target.filename) files.delete(file.id); await saveFixtureFiles(); }
+      if (deleted && target) { for (const file of files.values()) if (file.filename === target.filename) files.delete(file.id); await saveFixtureFiles(); }
       result = { deleted };
     }
     else if (url.pathname.startsWith('/files/')) { res.end(files.get(url.pathname.slice(7))?.body); return; }
     else if (url.pathname.startsWith('/mcp/')) {
       if (req.method !== 'POST') { res.writeHead(405);res.end();return; }
-      if (body.id === undefined) { res.writeHead(202); res.end(); return; }
+      if (body?.id === undefined) { res.writeHead(202); res.end(); return; }
       result = { jsonrpc: '2.0', id: body.id, result: body.method === 'initialize' ? { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'office-test', version: '1' } } : body.method === 'tools/list' ? { tools: [] } : {} };
     }
-    else if (url.pathname === '/run/start') { runLeases.add(body.sessionId); result = { ok: true }; }
+    else if (url.pathname === '/run/start' && body?.sessionId) { runLeases.add(body.sessionId); result = { ok: true }; }
     else if (url.pathname === '/run/end') {
+      if (!body?.sessionId) throw new Error('Run end fixture requires a session id.');
       if (failNextRunEnd.delete(body.sessionId)) {
         recoveryState.failedRunEnds += 1;
         res.writeHead(503); res.end('Transient fixture failure'); return;
@@ -120,17 +144,19 @@ const fixture = createServer(async (req, res) => {
     else if (url.pathname === '/prompt-receipts/claim') result = store.claimPrompt(body);
     else if (url.pathname === '/prompt-receipts/complete') result = store.completePrompt(body);
     else if (url.pathname === '/prompt-receipts/release') result = store.releasePrompt(body);
-    else if (url.pathname.startsWith('/sessions/')) { const [, , id, operation] = url.pathname.split('/'); result = operation === 'append' ? store.append(id, body) : operation === 'events' ? store.readEvents(id, Number(url.searchParams.get('offset')), Number(url.searchParams.get('limit'))) : store.session(id); }
+    else if (url.pathname.startsWith('/sessions/')) { const [, , id, operation] = url.pathname.split('/'); if (!id) throw new Error('Session fixture requires an id.'); result = operation === 'append' ? store.append(id, body) : operation === 'events' ? store.readEvents(id, Number(url.searchParams.get('offset')), Number(url.searchParams.get('limit'))) : store.session(id); }
     else if (url.pathname === '/units/open') result = store.openUnit(body);
     else if (url.pathname.startsWith('/units/')) result = req.method === 'POST' ? store.mutateUnit(url.pathname.slice(7), body) : store.loadUnit(url.pathname.slice(7));
     else if (url.pathname === '/models') result = { data: [{ id: 'deepseek-flash' }] };
     else if (url.pathname === '/fixture/recovery-state' && recoveryEnabled) result = recoveryState;
     else if (url.pathname === '/fixture/run-leases' && recoveryEnabled) result = [...runLeases];
     else if (url.pathname === '/fixture/fail-run-end' && recoveryEnabled && req.method === 'POST') {
+      if (!body?.sessionId) throw new Error('Run-end failure fixture requires a session id.');
       failNextRunEnd.add(body.sessionId); result = { ok: true };
     }
     else if (url.pathname.startsWith('/fixture/recovery-stream/') && recoveryEnabled) {
       const scenario = url.pathname.split('/').at(-1);
+      if (!scenario) throw new Error('Recovery stream fixture requires a scenario.');
       const stream = heldRecoveryStreams.get(scenario);
       if (req.method === 'POST' && stream) stream.end();
       result = { held: Boolean(stream) };
@@ -265,11 +291,21 @@ const fixture = createServer(async (req, res) => {
     }
     else { res.writeHead(404); res.end('Fixture route missing'); return; }
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result));
-  } catch (e) { console.error('Fixture:', req.url, e.message); res.writeHead(500); res.end('Fixture failure'); }
+  } catch (e) { console.error('Fixture:', req.url, e instanceof Error ? e.message : String(e)); res.writeHead(500); res.end('Fixture failure'); }
+};
+const fixture = createServer((req, res) => {
+  handleFixtureRequest(req, res).catch(error => {
+    console.error('Unhandled fixture request:', req.url, error);
+    if (res.destroyed) return;
+    if (res.headersSent) { res.destroy(error instanceof Error ? error : undefined); return; }
+    res.writeHead(500);
+    res.end('Fixture failure');
+  });
 });
-await new Promise(resolve => { fixture.listen(fixturePort, '127.0.0.1', resolve); });
+await new Promise(resolvePromise => { fixture.listen(fixturePort, '127.0.0.1', () => resolvePromise(undefined)); });
 const env = { ...process.env, DSH_HOME: resolve(dataRoot,'home'), OFFICE_WORKSPACE_ROOT: resolve(dataRoot,'workspace'), OFFICE_GATEWAY: `http://127.0.0.1:${fixturePort}`, OFFICE_PUBLIC_URL: `http://localhost:${bridgePort}`, OFFICE_BRIDGE_HOST: '127.0.0.1', OFFICE_BRIDGE_PORT: String(bridgePort) };
 const bridge = spawn(process.execPath, ['runtime/bridge.mjs'], { env, stdio: 'inherit', detached: true });
+/** @type {NodeJS.Timeout | undefined} */
 let stopTimer;
 function stop() {
   if (stopTimer || bridge.exitCode !== null || bridge.signalCode !== null) return;

@@ -32,6 +32,10 @@ const agencyDirectoryTable = 'crm_agencies';
 const fullApprovalTable = 'crm_full_release_approvals';
 const peopleApprovalTable = 'crm_people_release_approvals';
 
+function parseJson(value: string): unknown {
+  return JSON.parse(value) as unknown;
+}
+
 function isMissingTable(error: unknown, tableName: string): boolean {
   const message = error instanceof Error ? error.message : String(error);
   const marker = `no such table: ${tableName}`;
@@ -842,9 +846,11 @@ function renderResponse(value: unknown, status = 200): Response {
 
 async function brochureResult(env: Env, row: Reservation): Promise<Response> {
   await checkBrochureActor(env, row.agency_id, row.actor_user_id);
-  const brand = JSON.parse(row.brand_json) as unknown;
+  const brand = parseJson(row.brand_json);
   if (['queued','running','retry'].includes(row.status)) return renderResponse({ status: 'accepted', jobId: row.job_id, brand }, 202);
-  if (row.status === 'blocked') return renderResponse({ status: 'blocked', jobId: row.job_id, brand, issues: JSON.parse(row.issues_json) });
+  if (row.status === 'blocked') {
+    return renderResponse({ status: 'blocked', jobId: row.job_id, brand, issues: parseJson(row.issues_json) });
+  }
   if (row.status !== 'succeeded') return renderResponse({ status: 'failed', jobId: row.job_id, error: row.error || 'Estate render job failed.' });
   const files = await env.DB.prepare('SELECT id,kind,filename,content_type,storage_key,bytes,digest FROM crm_brochure_files WHERE job_id=? AND agency_id=? ORDER BY created_at,id').bind(row.job_id, row.agency_id).all<{ id: string; kind: string; filename: string; content_type: string; storage_key: string; bytes: number; digest: string }>();
   const artifacts = [];
@@ -868,7 +874,7 @@ async function brochureResult(env: Env, row: Reservation): Promise<Response> {
     artifacts.push(parsedArtifact.data);
   }
   await checkBrochureActor(env, row.agency_id, row.actor_user_id);
-  return renderResponse({ status: 'ready', jobId: row.job_id, brand, artifacts, issues: JSON.parse(row.issues_json) });
+  return renderResponse({ status: 'ready', jobId: row.job_id, brand, artifacts, issues: parseJson(row.issues_json) });
 }
 
 async function startBrochure(env: Env, agencyId: string, input: BrochureInput, requestDigest: string): Promise<Reservation> {
@@ -879,7 +885,7 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
   }
   const brandRow = await env.DB.prepare("SELECT id,version,revision,specification_json,source_asset_ids FROM estate_brand_versions WHERE organisation_id=? AND status='active'").bind(agencyId).first<{ id: string; version: number; revision: number; specification_json: string; source_asset_ids: string }>();
   if (!brandRow) throw new Error('active brand required');
-  const specification = JSON.parse(brandRow.specification_json);
+  const specification = parseJson(brandRow.specification_json);
   const sourceAssetIds = z.array(identifier).max(100).parse(JSON.parse(brandRow.source_asset_ids || '[]'));
   const brand = { id: brandRow.id, version: brandRow.version, revision: brandRow.revision, status: 'active', specification, digest: await sha256(JSON.stringify(canonical(specification))) };
   await checkBrochureActor(env, agencyId, input.requestedBy);
@@ -1056,7 +1062,7 @@ async function processBrochure(env: Env, row: Reservation, deadlineAt: number): 
       validatedFiles.push({ file, artifact: parsedArtifact.data, bytes });
     }
     const complete = dshBrochureRenderResponseSchema.safeParse({
-      status: 'ready', jobId: row.job_id, brand: JSON.parse(claimed.brand_json),
+      status: 'ready', jobId: row.job_id, brand: parseJson(claimed.brand_json),
       artifacts: validatedFiles.map(item => item.artifact), issues: output.result.issues,
     });
     if (!complete.success) throw new BrochurePermanentFailure('The renderer returned an incomplete artifact manifest');

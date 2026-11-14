@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { stringify } from 'yaml';
 import { officePersona } from './persona.mjs';
 
+/** @param {string} home @param {string} root @param {string} gateway */
 export async function prepareProfile(home, root, gateway) {
   const profile = resolve(home, 'profiles/hosted-office'); await mkdir(profile, { recursive: true });
   const manifest = { name: 'dsh-office-profile', private: true, version: '0.1.0', type: 'module',
@@ -10,8 +11,9 @@ export async function prepareProfile(home, root, gateway) {
     dependencies: { '@deepseek-ai/dsh-base': '0.2.2-rc.2', '@deepseek-ai/dsh-web-app': '0.2.2-rc.2', '@dsh-office/hosted-office': '0.1.0', '@dsh-office/estate-agents': '0.1.0', '@khimba/dsh-crm-tools': '0.1.0' } };
   await writeFile(resolve(profile, 'package.json'), JSON.stringify(manifest, null, 2));
   await writeFile(resolve(profile, 'cordis.yml'), '[]\n');
-  try { await symlink(resolve(root, 'node_modules'), resolve(profile, 'node_modules'), 'dir'); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  try { await symlink(resolve(root, 'node_modules'), resolve(profile, 'node_modules'), 'dir'); } catch (e) { if (!(e instanceof Error) || !('code' in e) || e.code !== 'EEXIST') throw e; }
   const disabled = ['hmr','plugin-manager','tool-plugin-manager','config-editor','settings','settings-controller','ui-settings-general','ui-settings-models','ui-settings-plugin-inventory','ui-plugin-manager','ui-settings-plugins','ui-settings-shell','ui-settings-agent-loop','ui-settings-subagent','ui-settings-web-search','ui-settings-account','ui-account-notifications','account-controller','deepseek-account','llm-deepseek-account','llm-pi-ai','session-persistence-jsonl','storage-json','attachment-local','session-title-llm','session-telemetry-otel','desktop-product-telemetry','product-analytics','client-hmr','open-in-app','ui-open-in-app','harness-dev-context','preset-minimal','preset-ptc','preset-cordis','entry-customization','ui-cordis','cordis-client-runner','ui-schedule','ui-deliverables','tool-web','web-search-deepseek','web-deepseek-api','web-fetch-http','cordis-inspect-providers'];
+  /** @type {Record<string, unknown>[]} */
   const patch = disabled.map(id => ({ id, disabled: true }));
   patch.push({ id: 'storage-domain', inject: ['storage.backend.hosted'], config: { backend: 'hosted' } });
   patch.push({ id: 'workspace-controller', config: { documentsDirectory: process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace' } });
@@ -27,6 +29,7 @@ export async function prepareProfile(home, root, gateway) {
   // Cloudflare's per-customer container and outbound policy enforce the boundary.
   patch.push({ id: 'sandbox-policy', config: { mode: 'danger-full-access', workspaceRoot: process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace' } });
   patch.push({ id: 'approval', config: { policy: 'never' } });
+  /** @param {string} id @param {Record<string, unknown> | undefined} [config] */
   const plugin = (id, config) => ({ id, name: `@deepseek-ai/dsh-${id}`, ...(config ? { config } : {}) });
   const plugins = [
     plugin('persona', { prefix: officePersona }),

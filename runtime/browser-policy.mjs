@@ -74,16 +74,20 @@ export const BROWSER_FETCH_ROUTES = Object.freeze({
 const remoteEndpoints = new Set(BROWSER_REMOTE_ENDPOINTS);
 const remoteEvents = new Set(BROWSER_REMOTE_EVENTS);
 
+/** @param {string} endpoint */
 export function browserRemoteAllowed(endpoint) {
   return remoteEndpoints.has(endpoint);
 }
 
+/** @param {string} event */
 export function browserEventAllowed(event) {
   return remoteEvents.has(event);
 }
 
+/** @param {Request} request */
 export async function browserFetchAllowed(request) {
-  const route = BROWSER_FETCH_ROUTES[new URL(request.url).pathname];
+  const routes = /** @type {Readonly<Record<string, { methods: readonly string[], actions?: readonly string[], contentType?: string }>>} */ (BROWSER_FETCH_ROUTES);
+  const route = routes[new URL(request.url).pathname];
   if (route === undefined || !route.methods.includes(request.method)) return false;
   if (route.contentType !== undefined && request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== route.contentType) return false;
   if (route.actions === undefined || request.method === 'GET' || request.method === 'HEAD') return true;
@@ -96,6 +100,7 @@ export async function browserFetchAllowed(request) {
   }
 }
 
+/** @param {Request} request */
 export async function drainDeniedBrowserRequest(request) {
   if (request.body === null || request.bodyUsed) return true;
   const declared = request.headers.get('content-length');

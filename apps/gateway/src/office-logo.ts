@@ -47,7 +47,7 @@ officeLogo.put('/', async c => {
 
   let bytes;
   try {
-    const logo = await images.input(new Blob([source]).stream())
+    const logo = await images.input(new Blob([source]).stream() as ReadableStream<Uint8Array>)
       .transform({ width: 640, height: 240, fit: 'scale-down' })
       .output({ format: 'image/webp', quality: 90, anim: false });
     const response = logo.response();

@@ -419,7 +419,7 @@ export function withPropertyWorkContext(body: Record<string, unknown>, context: 
   const system = typeof current === 'string'
     ? `${current}\n\n${notice}`
     : Array.isArray(current)
-      ? [...current, { type: 'text', text: notice }]
+      ? [...(current as unknown[]), { type: 'text', text: notice }]
       : notice;
   return { ...body, system };
 }

@@ -11,6 +11,12 @@ const runtimeBase = 'http://127.0.0.1:8080';
 const fixtureBase = 'http://127.0.0.1:8799';
 let smokeOutput = '';
 
+/** @typedef {{ type?: string, text?: string }} MessageBlock */
+/** @typedef {{ seq: number, type: string, data: { message?: { content?: MessageBlock[] }, failure?: { code?: string }, retry?: number, maxRetries?: number, name?: string, reason?: { kind?: string, reason?: { kind?: string } } } }} RuntimeEvent */
+/** @typedef {{ sessionId: string }} SessionValue */
+/** @typedef {{ id: string, filename: string }} FixtureFile */
+/** @typedef {{ failedRunEnds: number, [key: string]: unknown }} RecoveryState */
+
 const smoke = spawn(process.execPath, ['scripts/smoke.mjs'], {
   cwd: resolve('.'),
   env: { ...process.env, OFFICE_SMOKE_DATA: dataRoot, OFFICE_SMOKE_RECOVERY: '1' },
@@ -20,6 +26,13 @@ for (const stream of [smoke.stdout, smoke.stderr]) stream.on('data', chunk => {
   smokeOutput = `${smokeOutput}${chunk}`.slice(-20_000);
 });
 
+/**
+ * @template T
+ * @param {string} name
+ * @param {() => Promise<T> | T} fn
+ * @param {number} [timeoutMs]
+ * @returns {Promise<NonNullable<T>>}
+ */
 async function waitFor(name, fn, timeoutMs = 45_000) {
   const deadline = Date.now() + timeoutMs;
   let lastError;
@@ -27,9 +40,10 @@ async function waitFor(name, fn, timeoutMs = 45_000) {
     try { const value = await fn(); if (value) return value; } catch (error) { lastError = error; }
     await new Promise(resolve => { setTimeout(resolve, 25); });
   }
-  throw new Error(`Timed out waiting for ${name}${lastError ? `: ${lastError.message}` : ''}\n${smokeOutput}`);
+  throw new Error(`Timed out waiting for ${name}${lastError instanceof Error ? `: ${lastError.message}` : ''}\n${smokeOutput}`);
 }
 
+/** @param {string} method @param {Record<string, unknown>} request @returns {Promise<SessionValue>} */
 async function rpc(method, request) {
   const response = await fetch(`${runtimeBase}/api/${method}`, {
     method: 'POST',
@@ -37,11 +51,13 @@ async function rpc(method, request) {
     body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method, payload: { args: { request } } }),
     signal: AbortSignal.timeout(30_000),
   });
-  const envelope = await response.json();
+  const envelope = /** @type {{ result?: { ok?: boolean, error?: unknown, value?: SessionValue } }} */ (await response.json());
   assert.equal(envelope.result?.ok, true, JSON.stringify(envelope.result?.error));
+  assert.ok(envelope.result?.value);
   return envelope.result.value;
 }
 
+/** @param {string} sessionId */
 async function steerSession(sessionId) {
   await rpc('session/prompt', {
     sessionId, requestId: crypto.randomUUID(), mode: 'steer',
@@ -49,26 +65,31 @@ async function steerSession(sessionId) {
   });
 }
 
+/** @param {string} path @param {string} [method] @returns {Promise<unknown>} */
 async function fixtureJson(path, method = 'GET') {
   const response = await fetch(`${fixtureBase}${path}`, { method, signal: AbortSignal.timeout(5_000) });
   assert.equal(response.ok, true);
   return response.json();
 }
 
+/** @param {string} sessionId @returns {Promise<RuntimeEvent[]>} */
 async function events(sessionId) {
-  return fixtureJson(`/sessions/${sessionId}/events?offset=0&limit=1000`);
+  return /** @type {Promise<RuntimeEvent[]>} */ (fixtureJson(`/sessions/${sessionId}/events?offset=0&limit=1000`));
 }
 
+/** @param {string} scenario @param {string} [method] */
 async function recoveryStream(scenario, method = 'GET') {
-  return (await fixtureJson(`/fixture/recovery-stream/${scenario}`, method)).held;
+  return /** @type {{ held: boolean }} */ (await fixtureJson(`/fixture/recovery-stream/${scenario}`, method)).held;
 }
 
+/** @returns {Promise<string[]>} */
 async function runLeases() {
-  return fixtureJson('/fixture/run-leases');
+  return /** @type {Promise<string[]>} */ (fixtureJson('/fixture/run-leases'));
 }
 
+/** @param {RuntimeEvent | undefined} event */
 function messageText(event) {
-  return event.data?.message?.content?.filter(block => block.type === 'text').map(block => block.text).join('') ?? '';
+  return event?.data.message?.content?.filter(block => block.type === 'text').map(block => block.text).join('') ?? '';
 }
 
 try {
@@ -92,7 +113,7 @@ try {
   const automaticReplies = automaticEvents.filter(event => event.type === 'assistant/message').map(messageText).filter(Boolean);
   const retry = automaticEvents.find(event => event.type === 'llm/retry');
   assert.ok(retry, 'Interrupted stream must schedule a durable retry');
-  assert.equal(retry.data.failure.code, 'STREAM_CLOSED');
+  assert.equal(retry.data.failure?.code, 'STREAM_CLOSED');
   assert.equal(retry.data.retry, 1);
   assert.equal(retry.data.maxRetries, 2);
   assert.equal(automaticEvents.filter(event => event.type === 'llm/retry-started').length, 1);
@@ -110,7 +131,7 @@ try {
     return history.some(event => event.type === 'llm/retry') ? history : undefined;
   });
   const steerRetry = steerRetryEvents.find(event => event.type === 'llm/retry');
-  assert.equal(steerRetry.data.failure.code, 'STREAM_CLOSED');
+  assert.equal(steerRetry?.data.failure?.code, 'STREAM_CLOSED');
 
   await steerSession(steered.sessionId);
 
@@ -128,7 +149,7 @@ try {
   assert.equal(settledSteeredEvents.filter(event => event.type === 'tool/call' && event.data.name === 'bash').length, 1);
   assert.equal(settledSteeredEvents.filter(event => event.type === 'tool/result').length, 1);
   assert.ok(settledSteeredEvents.some(event => event.type === 'turn/end'
-    && event.data.reason.kind === 'aborted'
+    && event.data.reason?.kind === 'aborted'
     && event.data.reason.reason?.kind === 'hook'), 'Superseded turn must end as an explicit hook cancellation');
   assert.ok(finalEvents.every((event, index) => event.seq === index), 'Session log must remain contiguous');
 
@@ -161,7 +182,7 @@ try {
     content: [{ type: 'text', text: 'RATE_LIMIT_STEER_RECOVERY: create the marker with bash, then confirm completion.' }],
   });
   const rateLimitRetry = await waitFor('rate limit retry', async () => (await events(rateLimited.sessionId)).find(event => event.type === 'llm/retry'));
-  assert.equal(rateLimitRetry.data.failure.code, 'RATE_LIMIT');
+  assert.equal(rateLimitRetry.data.failure?.code, 'RATE_LIMIT');
   await steerSession(rateLimited.sessionId);
   const rateLimitedEvents = await waitFor('steered completion after a rate limit', async () => {
     const history = await events(rateLimited.sessionId);
@@ -183,14 +204,14 @@ try {
   await rpc('session/cancel', { sessionId: cancelled.sessionId });
   const cancelledEvents = await waitFor('cancelled retry turn', async () => {
     const history = await events(cancelled.sessionId);
-    return history.some(event => event.type === 'turn/end' && event.data.reason.kind === 'aborted') ? history : undefined;
+    return history.some(event => event.type === 'turn/end' && event.data.reason?.kind === 'aborted') ? history : undefined;
   });
   await new Promise(resolve => { setTimeout(resolve, 1_300); });
   const settledCancelledEvents = await events(cancelled.sessionId);
   assert.equal(cancelledEvents.filter(event => event.type === 'llm/retry').length, 1);
   assert.equal(settledCancelledEvents.filter(event => event.type === 'llm/retry-started').length, 0, 'Cancellation must stop the pending retry');
 
-  const state = await (await fetch(`${fixtureBase}/fixture/recovery-state`)).json();
+  const state = /** @type {RecoveryState} */ (await (await fetch(`${fixtureBase}/fixture/recovery-state`)).json());
   assert.deepEqual(state, {
     modelRequests: 14,
     autoPostToolRequests: 2,
@@ -215,7 +236,7 @@ try {
   });
   await waitFor('the owning turn to end with the background job still running', async () => {
     const history = await events(lease.sessionId);
-    return history.some(event => event.type === 'turn/end' && event.data.reason.kind === 'completed');
+    return history.some(event => event.type === 'turn/end' && event.data.reason?.kind === 'completed');
   });
   // Let the idle checkpoint finish before checking its lease decision.
   await new Promise(resolvePromise => { setTimeout(resolvePromise, 150); });
@@ -230,10 +251,10 @@ try {
   await writeFile(resolve(dataRoot, 'release-background-lease'), '');
   await waitFor('the detached job to save and retry lease release', async () => {
     if ((await runLeases()).includes(lease.sessionId)) return false;
-    const manifest = await (await fetch(`${fixtureBase}/files`, { signal: AbortSignal.timeout(5_000) })).json();
+    const manifest = /** @type {FixtureFile[]} */ (await (await fetch(`${fixtureBase}/files`, { signal: AbortSignal.timeout(5_000) })).json());
     return manifest.some(file => file.filename === 'lease-marker.txt');
   });
-  const retryState = await (await fetch(`${fixtureBase}/fixture/recovery-state`, { signal: AbortSignal.timeout(5_000) })).json();
+  const retryState = /** @type {RecoveryState} */ (await (await fetch(`${fixtureBase}/fixture/recovery-state`, { signal: AbortSignal.timeout(5_000) })).json());
   assert.equal(retryState.failedRunEnds, 1, 'The first lease release must fail before retry succeeds');
 
   const background = await rpc('session/create', { cwd: resolve(dataRoot, 'workspace') });
@@ -260,11 +281,11 @@ try {
   assert.equal(stopped.status, 200, JSON.stringify(stopResult));
   assert.deepEqual(stopResult, { ok: true, liveJobs: 0 }, 'Stop must not acknowledge while any background job is live');
   const stoppedEvents = await events(stopping.sessionId);
-  assert.ok(stoppedEvents.some(event => event.type === 'turn/end' && event.data.reason.kind === 'aborted'),
+  assert.ok(stoppedEvents.some(event => event.type === 'turn/end' && event.data.reason?.kind === 'aborted'),
     'Stop must persist the terminal event before acknowledging the save');
   assert.equal(await readFile(resolve(dataRoot, 'workspace/background-marker.txt'), 'utf8'), 'started\n',
     'Detached work must not continue after stop begins');
-  const manifest = await (await fetch(`${fixtureBase}/files`, { signal: AbortSignal.timeout(5_000) })).json();
+  const manifest = /** @type {FixtureFile[]} */ (await (await fetch(`${fixtureBase}/files`, { signal: AbortSignal.timeout(5_000) })).json());
   const saved = manifest.filter(file => file.filename === 'stop-marker.txt').at(-1);
   assert.ok(saved, 'Stop must persist the tool file before acknowledging the save');
   assert.equal(await (await fetch(`${fixtureBase}/files/${saved.id}`, { signal: AbortSignal.timeout(5_000) })).text(), 'started\n');
@@ -274,7 +295,7 @@ try {
 
   const receipt = {
     passed: true, automaticSessionId: automatic.sessionId, steeredSessionId: steered.sessionId,
-    durableRetry: true, retryCode: retry.data.failure.code, retryLimit: retry.data.maxRetries,
+    durableRetry: true, retryCode: retry.data.failure?.code, retryLimit: retry.data.maxRetries,
     automaticRetryCompleted: automaticReplies[0],
     completedToolCalls: 4, sideEffectLines: 4, latestInstruction: messageText(replies.at(-1)),
     staleRetryToolPrevented: true, preRetrySteeringHonoured: true, rateLimitSteeringHonoured: true, queuedFollowupPreserved: true,

@@ -20,7 +20,41 @@ export const frontendBoundaryRule = {
   create(context) {
     const filename = context.filename;
     const source = layer(filename);
+    const sourceCode = context.sourceCode;
     function report(node, reason) { context.report({ node, messageId: 'boundary', data: { reason } }); }
+    function propertyName(node) {
+      if (!node.computed && node.property.type === 'Identifier') return node.property.name;
+      return node.computed && node.property.type === 'Literal' && typeof node.property.value === 'string'
+        ? node.property.value : '';
+    }
+    function isUnshadowed(identifier) {
+      let scope = sourceCode.getScope(identifier);
+      while (scope) {
+        const variable = scope.set.get(identifier.name);
+        if (variable) return variable.defs.length === 0;
+        scope = scope.upper;
+      }
+      return true;
+    }
+    function isReference(identifier) {
+      let scope = sourceCode.getScope(identifier);
+      while (scope) {
+        if (scope.references.some(reference => reference.identifier === identifier)
+          || scope.through.some(reference => reference.identifier === identifier)) return true;
+        scope = scope.upper;
+      }
+      return false;
+    }
+    function isGlobalObject(node) {
+      return node.type === 'Identifier'
+        && ['globalThis', 'self', 'window'].includes(node.name)
+        && isUnshadowed(node);
+    }
+    function operationName(node) {
+      if (node.type === 'Identifier') return isUnshadowed(node) ? node.name : '';
+      if (node.type === 'MemberExpression' && isGlobalObject(node.object)) return propertyName(node);
+      return '';
+    }
     function imported(node, name) {
       if (typeof name !== 'string') return;
       if (/^(?:node:|@cloudflare\/)/u.test(name)) report(node, 'Browser code cannot import server or Node implementations.');
@@ -52,18 +86,26 @@ export const frontendBoundaryRule = {
         } else imported(node, node.source.value);
       },
       CallExpression(node) {
-        const callee = node.callee;
-        const name = callee.type === 'Identifier' ? callee.name
-          : callee.type === 'MemberExpression' && !callee.computed && callee.property.type === 'Identifier' ? callee.property.name : '';
+        const name = node.callee.type === 'MemberExpression' && propertyName(node.callee) === 'postMessage'
+          ? 'postMessage' : operationName(node.callee);
         if (source.kind !== 'adapters' && ['fetch', 'postMessage', 'WebSocket', 'EventSource'].includes(name)) {
           report(node, 'Network and cross-frame operations belong in adapters.');
         }
       },
+      NewExpression(node) {
+        const name = operationName(node.callee);
+        if (source.kind !== 'adapters' && ['WebSocket', 'EventSource'].includes(name)) {
+          report(node, 'Network and cross-frame operations belong in adapters.');
+        }
+      },
+      Identifier(node) {
+        if (source.kind === 'adapters' || !['localStorage', 'sessionStorage', '__ModuleLoader__'].includes(node.name)) return;
+        if (isReference(node) && isUnshadowed(node)) report(node, 'Storage and Harness globals belong in adapters.');
+      },
       MemberExpression(node) {
-        const name = !node.computed && node.property.type === 'Identifier' ? node.property.name : '';
-        const objectName = node.object.type === 'Identifier' ? node.object.name : '';
-        if (source.kind !== 'adapters' && (['localStorage', 'sessionStorage', '__ModuleLoader__'].includes(name)
-          || ['localStorage', 'sessionStorage'].includes(objectName))) {
+        const name = propertyName(node);
+        if (source.kind !== 'adapters' && isGlobalObject(node.object)
+          && ['localStorage', 'sessionStorage', '__ModuleLoader__'].includes(name)) {
           report(node, 'Storage and Harness globals belong in adapters.');
         }
       },

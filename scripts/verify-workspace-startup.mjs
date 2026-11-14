@@ -10,6 +10,7 @@ const require = createRequire(import.meta.url);
 const createProxyServer = require('http-proxy').createProxyServer;
 const frontend = join(root, 'dist/frontend');
 const shellPath = join(frontend, 'workspace-shell.html');
+/** @type {{ resources: Array<{ kind: string; asset: string; source: string }> }} */
 const manifest = JSON.parse(await readFile(join(root, 'dist/frontend-build/workspace-shell.json'), 'utf8'));
 const lazyChunks = manifest.resources.filter(resource => resource.kind === 'chunk');
 assert.equal(lazyChunks.length, 4, 'Workspace shell lazy-chunk roster changed');
@@ -17,26 +18,33 @@ const output = join(root, 'output/playwright/workspace-startup');
 const workspaceId = '0123456789abcdef0123456789abcdef';
 const organisationId = 'startup-org';
 const userId = 'startup-user';
+/** @type {Array<{ method?: string; path: string }>} */
 const nativeRequests = [];
+/** @type {Array<{ method?: string; path: string }>} */
 const accountRequests = [];
+/** @type {Array<{ method?: string; path: string }>} */
 const staticRequests = [];
+/** @type {Set<import('node:net').Socket>} */
 const openSockets = new Set();
+/** @type {Set<import('node:http').ServerResponse>} */
 const pendingNativeResponses = new Set();
 const nativeOrigin = process.env['OFFICE_STARTUP_NATIVE_ORIGIN'];
 const nativeTarget = nativeOrigin === undefined ? undefined : new URL(nativeOrigin).origin;
+/** @type {string[]} */
 const proxyErrors = [];
 const proxy = nativeTarget === undefined ? undefined : createProxyServer({ target: nativeTarget, ws: true, changeOrigin: true });
-proxy?.on('error', (error, _request, response) => {
+proxy?.on('error', (/** @type {unknown} */ error, /** @type {unknown} */ _request, /** @type {any} */ response) => {
   proxyErrors.push(error instanceof Error ? error.message : String(error));
   if (response && 'writeHead' in response && !response.headersSent) {
     response.writeHead(502, { 'content-type': 'text/plain' });
     response.end('Native startup proxy failed');
   } else if (response && 'destroy' in response) response.destroy();
 });
-let releaseNative;
+/** @type {() => void} */
+let releaseNative = () => {};
 let nativeReleased = false;
 let proxyNative = false;
-const nativeGate = new Promise(resolvePromise => { releaseNative = () => { nativeReleased = true; resolvePromise(); }; });
+const nativeGate = new Promise(resolvePromise => { releaseNative = () => { nativeReleased = true; resolvePromise(undefined); }; });
 
 const profile = {
   authenticated: true,
@@ -58,15 +66,18 @@ const contentTypes = new Map([
   ['.svg', 'image/svg+xml'], ['.png', 'image/png'], ['.woff2', 'font/woff2'],
 ]);
 
+/** @param {import('node:http').ServerResponse} response @param {unknown} value @param {Record<string, string>} [headers] */
 function json(response, value, headers = {}) {
   response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers });
   response.end(JSON.stringify(value));
 }
 
+/** @param {unknown} value */
 function bootstrapAttribute(value) {
   return Buffer.from(JSON.stringify(value)).toString('base64url');
 }
 
+/** @param {string} origin */
 async function panelDocument(origin) {
   const source = await readFile(join(frontend, 'index.html'), 'utf8');
   const attributes = [
@@ -80,6 +91,7 @@ async function panelDocument(origin) {
   return source.replace(/<html\b/iu, `<html ${attributes}`);
 }
 
+/** @param {string} pathname @param {import('node:http').ServerResponse} response */
 async function serveStatic(pathname, response) {
   const relative = pathname === '/workspace-shell' || pathname === '/' ? 'workspace-shell.html' : pathname.slice(1);
   const target = resolve(frontend, relative);
@@ -97,6 +109,7 @@ async function serveStatic(pathname, response) {
   }
 }
 
+/** @param {import('node:http').IncomingMessage} request @param {import('node:http').ServerResponse} response @param {URL} url */
 async function holdNative(request, response, url) {
   nativeRequests.push({ method: request.method, path: url.pathname });
   pendingNativeResponses.add(response);
@@ -115,9 +128,11 @@ async function holdNative(request, response, url) {
 
 await mkdir(output, { recursive: true });
 await readFile(shellPath);
-const server = createServer(async (request, response) => {
+/** @param {import('node:http').IncomingMessage} request @param {import('node:http').ServerResponse} response */
+const handleRequest = async (request, response) => {
   const origin = `http://${request.headers.host}`;
   const url = new URL(request.url ?? '/', origin);
+  /** @param {unknown} value @param {Record<string, string>} [headers] */
   const account = (value, headers) => { accountRequests.push({ method: request.method, path: url.pathname }); json(response, value, headers); };
   try {
     if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/workspace-shell'
@@ -155,7 +170,7 @@ const server = createServer(async (request, response) => {
     if (url.pathname === '/api/me' && request.method === 'GET') { account(profile); return; }
     if (url.pathname === '/api/today' && request.method === 'GET') {
       const section = url.searchParams.get('section');
-      assert.ok(['attention', 'work', 'schedule'].includes(section));
+      assert.ok(section !== null && ['attention', 'work', 'schedule'].includes(section));
       account({ section, items: [], updatedAt: new Date(0).toISOString(), ...(section === 'work' ? { drafts: [] } : {}) }, {
         'x-office-organisation': organisationId,
       });
@@ -179,6 +194,14 @@ const server = createServer(async (request, response) => {
     response.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
     response.end(error instanceof Error ? error.message : String(error));
   }
+};
+const server = createServer((request, response) => {
+  handleRequest(request, response).catch(error => {
+    if (response.destroyed) return;
+    if (response.headersSent) { response.destroy(error instanceof Error ? error : undefined); return; }
+    response.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+    response.end(error instanceof Error ? error.message : String(error));
+  });
 });
 server.on('connection', socket => {
   openSockets.add(socket);
@@ -188,28 +211,35 @@ server.on('upgrade', (request, socket, head) => {
   const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
   nativeRequests.push({ method: 'WEBSOCKET', path: url.pathname });
   // Intentionally leave the handshake pending behind the same explicit gate.
-  void nativeGate.then(() => {
+  nativeGate.then(() => {
     if (socket.destroyed) return;
     if (proxyNative && proxy) {
       request.headers.origin = nativeTarget;
       proxy.ws(request, socket, head);
     } else socket.destroy();
+  }).catch(error => {
+    if (!socket.destroyed) socket.destroy(error instanceof Error ? error : undefined);
   });
 });
 
 await new Promise((resolvePromise, reject) => {
   server.once('error', reject);
-  server.listen(0, '127.0.0.1', resolvePromise);
+  server.listen(0, '127.0.0.1', () => { resolvePromise(undefined); });
 });
 const address = server.address();
 assert.ok(address && typeof address === 'object');
 const origin = `http://127.0.0.1:${address.port}`;
 
+/** @type {Array<[string, import('playwright').BrowserType]>} */
 const browsers = [['chromium', chromium], ['webkit', webkit]];
+/** @type {Array<[string, { width: number; height: number }]>} */
 const viewports = [['desktop', { width: 1440, height: 960 }], ['mobile', { width: 390, height: 844 }]];
+/** @type {Array<Record<string, unknown>>} */
 const results = [];
+/** @type {Record<string, unknown> | undefined} */
 let eventual;
 
+/** @param {import('playwright').Page} page */
 async function openCalendar(page) {
   const labelled = page.getByRole('button', { name: 'Calendar', exact: true }).first();
   if (!await labelled.isVisible().catch(() => false)) {
@@ -244,6 +274,7 @@ try {
       for (const [viewportName, viewport] of viewports) {
         const context = await browser.newContext({ viewport });
         const page = await context.newPage();
+        /** @type {string[]} */
         const pageErrors = [];
         page.on('pageerror', error => { pageErrors.push(error.message); });
         const startedAt = performance.now();
@@ -256,13 +287,15 @@ try {
         await status.waitFor({ state: 'visible', timeout: 1_000 });
         await assert.doesNotReject(() => status.getByText('Connecting to your workspace…', { exact: true }).waitFor());
         assert.equal(nativeReleased, false);
+        /** @type {string[] | undefined} */
         let lazyAssets;
         if (viewportName === 'desktop') {
           const staticOffset = staticRequests.length;
           await page.evaluate(async sources => {
-            const transport = globalThis.__DSH_TRANSPORT__;
+            const transport = /** @type {typeof globalThis & { __DSH_TRANSPORT__?: { loadBundle?: (source: string) => Promise<unknown> } }} */ (globalThis).__DSH_TRANSPORT__;
             if (!transport || typeof transport.loadBundle !== 'function') throw new Error('Static transport bundle loader is unavailable');
-            await Promise.all(sources.map(source => transport.loadBundle(source)));
+            const loadBundle = transport.loadBundle.bind(transport);
+            await Promise.all(sources.map(source => loadBundle(source)));
           }, lazyChunks.map(resource => resource.source));
           lazyAssets = staticRequests.slice(staticOffset).map(request => request.path);
           assert.deepEqual(new Set(lazyAssets), new Set(lazyChunks.map(resource => resource.asset)),
@@ -309,6 +342,7 @@ try {
     try {
       const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
       const page = await context.newPage();
+      /** @type {string[]} */
       const pageErrors = [];
       page.on('pageerror', error => { pageErrors.push(error.message); });
       await page.goto(`${origin}/workspace-shell`, { waitUntil: 'domcontentloaded', timeout: 15_000 });
@@ -373,5 +407,5 @@ try {
   releaseNative();
   for (const response of pendingNativeResponses) response.destroy();
   for (const socket of openSockets) socket.destroy();
-  await new Promise(resolvePromise => { server.close(() => resolvePromise()); });
+  await new Promise(resolvePromise => { server.close(() => resolvePromise(undefined)); });
 }

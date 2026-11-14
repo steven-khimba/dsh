@@ -8,6 +8,12 @@ const hostname = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{
 const bucketName = z.string().regex(/^[a-z][a-z0-9-]+$/);
 const optionalBucketName = z.union([bucketName, z.literal('')]).default('');
 const settingsSchema = z.object({ environment:z.enum(['staging','production']),cloudflareAccountId:z.string().regex(/^[a-f0-9]{32}$/),zoneName:hostname,appOrigin:z.url(),legacyAppOrigin:z.url().optional(),workspaceDomain:hostname,workspaceRouting:z.enum(['subdomain','shared']).default('subdomain'),databaseId:z.uuid(),databaseName:z.string().regex(/^[a-z][a-z0-9-]+$/),bucketName,bucketJurisdiction:z.enum(['default','eu','fedramp']).default('default'),traceBucketName:optionalBucketName,traceBucketJurisdiction:z.enum(['eu','fedramp']).default('eu'),googleLoginClientId:z.string().default(''),googleClientId:z.string().default(''),microsoftClientId:z.string().default(''),microsoftTenant:z.string().default('organizations'),modelProvider:z.enum(['deepseek','openrouter']).default('deepseek'),deepseekModel:z.string().min(1).default('deepseek-flash'),openrouterModel:z.string().min(1).default('deepseek/deepseek-v4.1-flash-1017'),estateGuidedOrganisations:z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/)).default([]),estateVoiceDailyMinutes:z.number().int().positive().max(1440).default(120),estateMaxInstances:z.number().int().min(1).max(100).default(3),maxInstances:z.number().int().min(1).max(100).default(10),setupOnly:z.boolean().default(false),workspaceRoutingEnabled:z.boolean().default(false),preserveRemoteSecrets:z.boolean().default(false) }).strict();
+/** @typedef {{ environment: 'staging' | 'production', cloudflareAccountId: string, zoneName: string, appOrigin: string, legacyAppOrigin?: string, workspaceDomain: string, workspaceRouting: 'subdomain' | 'shared', databaseId: string, databaseName: string, bucketName: string, bucketJurisdiction: 'default' | 'eu' | 'fedramp', traceBucketName: string, traceBucketJurisdiction: 'eu' | 'fedramp', googleLoginClientId: string, googleClientId: string, microsoftClientId: string, microsoftTenant: string, modelProvider: 'deepseek' | 'openrouter', deepseekModel: string, openrouterModel: string, estateGuidedOrganisations: string[], estateVoiceDailyMinutes: number, estateMaxInstances: number, maxInstances: number, setupOnly: boolean, workspaceRoutingEnabled: boolean, preserveRemoteSecrets: boolean }} DeploymentSettings */
+/** @typedef {{ binding: string, service: string, entrypoint?: string }} ServiceBinding */
+/** @typedef {{ binding: string, bucket_name: string, jurisdiction?: string }} BucketBinding */
+/** @typedef {{ class_name: string, max_instances: number, image_vars?: Record<string, string> }} ContainerBinding */
+/** @typedef {{ name?: string, account_id?: string, services: ServiceBinding[], vars: Record<string, string>, d1_databases: Array<Record<string, unknown>>, r2_buckets: BucketBinding[], containers: ContainerBinding[], secrets?: { required: string[] }, routes?: Array<Record<string, string | boolean>> }} WranglerConfig */
+/** @param {DeploymentSettings} settings */
 export function requiredSecretNames(settings) {
   if(settings.setupOnly)return ['TOKEN_ENCRYPTION_KEYS'];
   if(!settings.googleLoginClientId?.trim())throw new Error('Configure Google sign-in before activation');
@@ -17,7 +23,9 @@ export function requiredSecretNames(settings) {
   if(settings.microsoftClientId?.trim())required.push('MICROSOFT_CLIENT_SECRET');
   return required;
 }
+/** @param {string} originHostname @param {DeploymentSettings} settings */
 export function workerRoutes(originHostname, settings) {
+  /** @type {Array<Record<string, string | boolean>>} */
   const routes=[{pattern:originHostname,custom_domain:true}];
   if (settings.legacyAppOrigin) routes.push({ pattern: new URL(settings.legacyAppOrigin).hostname, custom_domain: true });
   const attachWorkspaceRoutes = settings.workspaceRouting === 'shared'
@@ -29,8 +37,10 @@ export function workerRoutes(originHostname, settings) {
   );
   return routes;
 }
+/** @param {string} [environment] @returns {Promise<{ settings: DeploymentSettings, config: WranglerConfig, path: string }>} */
 export async function configuration(environment = 'staging') {
   if (!['staging','production'].includes(environment)) throw new Error('Choose staging or production');
+  /** @type {DeploymentSettings} */
   const settings = settingsSchema.parse(JSON.parse(await readFile(`deployment.${environment}.json`, 'utf8')));
   if (settings.environment !== environment) throw new Error('Deployment environment does not match');
   requiredSecretNames(settings);
@@ -46,6 +56,7 @@ export async function configuration(environment = 'staging') {
     }
   }
   if (settings.zoneName === 'example.com' || origin.hostname.includes('example.com')) throw new Error('Replace the example domain before deployment');
+  /** @type {WranglerConfig} */
   const config = JSON.parse(await readFile('wrangler.jsonc','utf8'));
   config.name = `dsh-office-${environment}`; config.account_id = settings.cloudflareAccountId;
   config.services=config.services.map(service=>service.binding==='CRM'?{...service,service:`estate-crm-${environment}`,entrypoint:'CrmService'}:service);
@@ -74,16 +85,19 @@ export async function configuration(environment = 'staging') {
   config.routes=workerRoutes(origin.hostname,settings);
   const path=resolve(`.wrangler.${environment}.json`);await writeFile(path,JSON.stringify(config,null,2)+'\n');return{settings,config,path};
 }
+/** @param {string[]} args @param {import('node:child_process').SpawnSyncOptions} [options] */
 export function command(args, options={}) {
   const node=resolve('node_modules/node/bin/node');
   const result=spawnSync(node,args,{stdio:'inherit',env:{...process.env,PATH:`${resolve('node_modules/node/bin')}:${process.env.PATH}`},...options});
   if(result.error)throw result.error;if(result.status!==0)throw new Error(`Command failed: ${args[0]} (${result.status})`);return result;
 }
+/** @param {string} output */
 export function parseRemoteSecretNames(output) {
   let listed;try{listed=JSON.parse(output);}catch{throw new Error('Could not verify the deployed secret names; Wrangler returned an unreadable response');}
   if(!Array.isArray(listed)||listed.some(item=>!item||typeof item.name!=='string'||item.type!=='secret_text'))throw new Error('Could not verify the deployed secret names; Wrangler returned an unexpected response');
   return new Set(listed.map(item=>item.name));
 }
+/** @param {string} path */
 export function remoteSecretNames(path) {
   const node=resolve('node_modules/node/bin/node');
   const result=spawnSync(node,['node_modules/wrangler/bin/wrangler.js','secret','list','--format','json','--config',path],{encoding:'utf8',env:{...process.env,NO_COLOR:'1',CI:'true',PATH:`${resolve('node_modules/node/bin')}:${process.env.PATH}`}});
@@ -91,6 +105,7 @@ export function remoteSecretNames(path) {
   if(result.status!==0)throw new Error('Could not verify the deployed secret names. Authenticate Wrangler for the exact target account and retry');
   return parseRemoteSecretNames(result.stdout);
 }
+/** @param {unknown} values @param {DeploymentSettings} settings @param {boolean} [preserveRemoteSecrets] @param {Set<string>} [remoteNames] */
 export function validateSecrets(values, settings, preserveRemoteSecrets=false, remoteNames=new Set()) {
   if(!values||Array.isArray(values)||typeof values!=='object')throw new Error('Secrets file must contain a JSON object');
   if(Object.keys(values).some(name=>!secretNames.includes(name)))throw new Error('Secrets file includes an unexpected key; remove it before upload');
@@ -103,9 +118,10 @@ export function validateSecrets(values, settings, preserveRemoteSecrets=false, r
   if(missing.length)throw new Error(`Missing secret values: ${missing.join(', ')}`);
   return supplied;
 }
+/** @param {string} environment @param {DeploymentSettings} settings @param {boolean} [preserveRemoteSecrets] @param {Set<string>} [remoteNames] */
 export async function secrets(environment, settings, preserveRemoteSecrets=false, remoteNames=new Set()) {
   const path=resolve(`.secrets.${environment}.json`);let source='{}';let values;
-  try{source=await readFile(path,'utf8');}catch(e){if(e.code!=='ENOENT'||!preserveRemoteSecrets)throw e;}
+  try{source=await readFile(path,'utf8');}catch(e){if(!(e instanceof Error && 'code' in e && e.code==='ENOENT')||!preserveRemoteSecrets)throw e;}
   try{values=JSON.parse(source);}catch{throw new Error('Secrets file must contain valid JSON; values have not been printed');}
   return{path,values:validateSecrets(values,settings,preserveRemoteSecrets,remoteNames)};
 }

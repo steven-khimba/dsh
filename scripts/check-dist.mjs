@@ -127,7 +127,7 @@ export async function auditFrontend(root) {
     }
   } catch (error) { errors.push(`Frontend build audit failed: ${error instanceof Error ? error.message : String(error)}`); }
   try { await stat(join(root, 'apps/gateway/public')); errors.push('Retired gateway frontend directory has returned.'); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error; }
   return errors;
 }
 

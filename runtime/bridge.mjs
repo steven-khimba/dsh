@@ -8,6 +8,13 @@ import httpProxy from 'http-proxy';
 import { prepareProfile } from './profile.mjs';
 import { promptResponse } from './prompt-response.js';
 
+/** @typedef {import('node:http').IncomingMessage} IncomingMessage */
+/** @typedef {import('node:http').ServerResponse<IncomingMessage>} ServerResponse */
+/** @typedef {{ ok: boolean, status: number, body: string }} StopResult */
+/** @typedef {{ sessionId: string, requestId: string, fingerprint: string, owner: string }} PromptDescriptor */
+/** @typedef {{ status: number, contentType?: string, response: string }} PromptResult */
+/** @typedef {{ state?: string, status?: number, contentType?: string, response?: string }} ReceiptResult */
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const home = process.env.DSH_HOME ?? '/data/dsh';
 const workspace = process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace';
@@ -19,15 +26,20 @@ const target = `http://127.0.0.1:${nativePort}`;
 const ansiPattern = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 await mkdir(workspace, { recursive: true });
 await prepareProfile(home, root, gateway);
-let cookie; let failure; let closing = false; let quiescing = false; let quiesceRequest;
+/** @type {string | undefined} */ let cookie;
+/** @type {string | undefined} */ let failure;
+let closing = false; let quiescing = false;
+/** @type {Promise<StopResult> | undefined} */ let quiesceRequest;
 const promptOwner = randomUUID();
+/** @type {Map<string, { fingerprint: string, operation: Promise<PromptResult> }>} */
 const promptRequests = new Map();
 const native = spawn(process.execPath, [resolve(root, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), '--profile', 'hosted-office', '--no-open', '--host', '127.0.0.1', '--port', String(nativePort), '--public-url', publicURL.origin], {
   cwd: workspace, stdio: ['ignore', 'pipe', 'pipe'],
   env: { ...process.env, DSH_HOME: home, OFFICE_GATEWAY: gateway, OFFICE_WORKSPACE_ROOT: workspace,
     OFFICE_GATEWAY_PLACEHOLDER: 'container-identity-is-verified-at-the-gateway', DSH_TELEMETRY_DISABLED: '1', DSH_PERMISSION_MODE: 'danger-full-access' },
 });
-let resolveReady; const ready = new Promise(resolve => { resolveReady = resolve; });
+/** @type {(ready: boolean) => void} */ let resolveReady = () => {};
+const ready = new Promise(resolve => { resolveReady = resolve; });
 let output = '';
 native.stdout.on('data', chunk => {
   output += chunk.toString();
@@ -49,23 +61,31 @@ native.on('exit', code => { failure = `Harness exited (${code})`; resolveReady(f
 const proxy = httpProxy.createProxyServer({ target, ws: true, changeOrigin: true });
 proxy.on('error', (_error, _req, res) => { if ('writeHead' in res && !res.headersSent) { res.writeHead(502); res.end('Harness connection interrupted. Reopen your workspace.'); } else res.destroy(); });
 proxy.on('proxyRes', response => { delete response.headers['set-cookie']; response.headers['cache-control'] = 'private, no-store'; });
+/** @param {IncomingMessage} req */
 function prepare(req) { req.headers.cookie = cookie; req.headers.host = `127.0.0.1:${nativePort}`; if (req.headers.origin) req.headers.origin = target; delete req.headers.authorization; }
+/** @param {unknown} value @returns {string} */
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
-  return JSON.stringify(value);
+  if (value && typeof value === 'object') {
+    const record = /** @type {Record<string, unknown>} */ (value);
+    return `{${Object.keys(record).sort().map(key => `${JSON.stringify(key)}:${canonical(record[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'undefined';
 }
+/** @param {string} path @param {PromptDescriptor | (PromptDescriptor & PromptResult)} body @returns {Promise<ReceiptResult>} */
 async function receipt(path, body) {
   const response = await fetch(`${gateway}/prompt-receipts/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
   if (!response.ok) throw new Error(`Prompt receipt ${path} failed (${response.status})`);
-  return response.json();
+  return /** @type {Promise<ReceiptResult>} */ (response.json());
 }
+/** @param {ServerResponse} res @param {PromptResult} result @param {unknown} rpcId */
 function sendPromptResponse(res, result, rpcId) {
   let body=result.response;
   try { const envelope=JSON.parse(body);if(envelope&&typeof envelope==='object'&&envelope.result){envelope.type='server-response';envelope.rpcId=rpcId;body=JSON.stringify(envelope);} } catch { /* Preserve non-JSON upstream diagnostics. */ }
   res.writeHead(result.status, { 'content-type': result.contentType ?? 'application/json', 'cache-control': 'no-store' });
   res.end(body);
 }
+/** @returns {Promise<StopResult>} */
 function quiesceNative() {
   if (quiesceRequest) return quiesceRequest;
   quiescing = true;
@@ -90,6 +110,7 @@ function quiesceNative() {
   })();
   return quiesceRequest;
 }
+/** @param {IncomingMessage} req @param {ServerResponse} res */
 async function handleRequest(req, res) {
   if (req.url === '/__bridge/ready') { await ready; res.writeHead(cookie ? 200 : 503); res.end(cookie ? 'ready' : failure); return; }
   if (req.url === '/__bridge/stop' && req.method === 'POST') {
@@ -100,13 +121,13 @@ async function handleRequest(req, res) {
   if (!cookie) { res.writeHead(503, { 'retry-after': '2' }); res.end(failure ?? 'Starting your saved workspace…'); return; }
   if (quiescing) { res.writeHead(409); res.end('Workspace is stopping'); return; }
   prepare(req);
-  if (req.method === 'POST' && new URL(req.url, target).pathname === '/api/session/prompt') {
+  if (req.method === 'POST' && new URL(req.url ?? '/', target).pathname === '/api/session/prompt') {
     // Upstream acknowledges inbox insertion before its asynchronous event writer drains.
     // Make the hosted HTTP acknowledgement a real persistence barrier.
     try {
       let length=0;const chunks=[];
       for await(const chunk of req){length+=chunk.length;if(length>72*1024*1024){res.writeHead(413);res.end('Prompt exceeds the upload limit');return;}chunks.push(chunk);}
-      const bytes=Buffer.concat(chunks);let rpc;try{rpc=JSON.parse(bytes);}catch{rpc=undefined;}
+      const bytes=Buffer.concat(chunks);let rpc;try{rpc=JSON.parse(bytes.toString('utf8'));}catch{rpc=undefined;}
       const request=rpc?.payload?.args?.request;
       if(!request||typeof request.sessionId!=='string'||typeof request.requestId!=='string') { res.writeHead(400,{'content-type':'application/json'});res.end(JSON.stringify({result:{ok:false,error:{code:'gateway/invalid-request',message:'This message is missing its retry identity.',details:{}}}}));return; }
       const fingerprint=createHash('sha256').update(canonical(request)).digest('hex');
@@ -116,16 +137,19 @@ async function handleRequest(req, res) {
       if(active&&active.fingerprint!==fingerprint){sendPromptResponse(res,{status:409,contentType:'application/json',response:JSON.stringify({result:{ok:false,error:{code:'gateway/conflict',message:'This message retry ID was already used for different content.',details:{}}}})},rpc.rpcId);return;}
       let operation=active?.operation;
       if(!operation){
-        operation=(async()=>{
+        const created=(async()=>{
           const claimed=await receipt('claim',descriptor);
           if(claimed.state==='conflict') return {status:409,contentType:'application/json',response:JSON.stringify({result:{ok:false,error:{code:'gateway/conflict',message:'This message retry ID was already used for different content.',details:{}}}})};
-          if(claimed.state==='complete') return {status:claimed.status,contentType:claimed.contentType,response:claimed.response};
+          if(claimed.state==='complete') {
+            if(typeof claimed.status!=='number'||typeof claimed.response!=='string'||claimed.contentType!==undefined&&typeof claimed.contentType!=='string') throw new Error('Completed prompt receipt is invalid');
+            return {status:claimed.status,...(claimed.contentType===undefined?{}:{contentType:claimed.contentType}),response:claimed.response};
+          }
           // Live duplicate callers share promptRequests above. A later exact
           // retry can be forwarded safely: both the durable receipt and the
           // native controller use requestId to reconcile an acceptance whose
           // response or flush acknowledgement was lost.
           const headers={...req.headers};delete headers['transfer-encoding'];delete headers['connection'];
-          const response=await fetch(`${target}${req.url}`,{method:'POST',headers,body:bytes,signal:AbortSignal.timeout(120000)});
+          const response=await fetch(`${target}${req.url}`,{method:'POST',headers:/** @type {HeadersInit} */ (headers),body:bytes,signal:AbortSignal.timeout(120000)});
           const text=await response.text(),outcome=promptResponse(text);
           if(outcome.disposition==='rejected'){await receipt('release',descriptor).catch(()=>{});return {status:response.status,contentType:response.headers.get('content-type')??'application/json',response:text};}
           if(outcome.disposition==='ambiguous')return {status:response.status,contentType:response.headers.get('content-type')??'application/json',response:text};
@@ -135,7 +159,8 @@ async function handleRequest(req, res) {
           await receipt('complete',{...descriptor,...result});
           return result;
         })();
-        promptRequests.set(key,{fingerprint,operation});void operation.finally(()=>promptRequests.delete(key)).catch(()=>{});
+        operation=created;
+        promptRequests.set(key,{fingerprint,operation:created});void created.finally(()=>promptRequests.delete(key)).catch(()=>{});
       }
       sendPromptResponse(res,await operation,rpc.rpcId);
     }catch{if(!res.headersSent){res.writeHead(503);res.end('Your message could not be confirmed saved. Reopen the conversation before retrying.');}}

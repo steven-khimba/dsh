@@ -23,6 +23,7 @@ const facade = [
   exportAnchor,
 ].join('');
 
+/** @param {string} source */
 export function transformScheduleViewClient(source) {
   if (source.startsWith(marker)) return source;
   if (createHash('sha256').update(source).digest('hex') !== upstreamHash) {

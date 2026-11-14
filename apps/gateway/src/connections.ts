@@ -11,6 +11,7 @@ import type { AppBindings, ConnectionRecord, Env, Provider } from './types.js';
 const connectInput = z.object({ capabilities: z.array(z.enum(['mail', 'calendar', 'calendar-write', 'calendar-shared-write', 'files', 'sharepoint'])).min(1).max(6) }).strict();
 const tokenSchema = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1).optional(), expires_in: z.number().positive(), scope: z.string().optional() });
 const identitySchema = z.object({ sub: z.string().optional(), id: z.string().optional(), email: z.string().optional(), email_verified: z.boolean().optional(), mail: z.string().nullable().optional(), userPrincipalName: z.string().optional() });
+const storedScopesSchema = z.array(z.string());
 async function providerResponse<T>(response: Response, schema: z.ZodType<T>, message: string, requestSignal: AbortSignal): Promise<T> {
   try {
     const bytes = await boundedBody(response, 1024 * 1024);
@@ -29,7 +30,7 @@ connections.get('/', async c => {
   const p = c.get('principal'); await membership(c.env, p);
   const rows = await c.env.DB.prepare('SELECT id,provider,email,scopes,status,updated_at FROM connections WHERE organisation_id=? AND user_id=?')
     .bind(p.organisationId, p.userId).all();
-  return c.json({ connections: rows.results.map(r => ({ ...r, scopes: JSON.parse(String(r.scopes)) })) });
+  return c.json({ connections: rows.results.map(r => ({ ...r, scopes: storedScopesSchema.parse(JSON.parse(String(r.scopes))) })) });
 });
 connections.post('/:provider/connect', async c => {
   const provider = z.enum(['google', 'microsoft']).parse(c.req.param('provider'));
@@ -45,7 +46,8 @@ connections.post('/:provider/connect', async c => {
   if (!config.clientId || !config.clientSecret) throw new HTTPException(503, { message: 'This connection is not configured yet' });
   const previous = await c.env.DB.prepare('SELECT * FROM connections WHERE organisation_id=? AND user_id=? AND provider=?')
     .bind(p.organisationId, p.userId, provider).first<ConnectionRecord>();
-  const scopes = [...new Set([...requestedScopes(c.env, provider, input.capabilities), ...JSON.parse(previous?.status === 'connected' ? previous.scopes : '[]') as string[]])];
+  const storedScopes = storedScopesSchema.parse(JSON.parse(previous?.status === 'connected' ? previous.scopes : '[]'));
+  const scopes = [...new Set([...requestedScopes(c.env, provider, input.capabilities), ...storedScopes])];
   if (provider === 'microsoft' && hasScope(scopes, 'Sites.Read.All')) await membership(c.env, p, ['owner', 'admin']);
   const state = randomToken(); const verifier = randomToken(); const browser = randomToken();
   const payload: ConnectionState = { provider, verifier, browserHash: await hash(browser), scopes, organisationId: p.organisationId!, userId: p.userId, expectedGeneration: previous?.generation ?? 0 };

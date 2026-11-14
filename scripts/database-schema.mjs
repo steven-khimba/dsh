@@ -151,7 +151,8 @@ export async function verifyDatabaseSchema(configPath) {
   let actual;
   try {
     const result = command(['node_modules/wrangler/bin/wrangler.js', 'd1', 'execute', 'DB', '--remote', '--config', configPath, '--json', '--command', schemaMetadataQuery], { encoding: 'utf8', stdio: 'pipe' });
-    actual = queryResult.parse(JSON.parse(result.stdout))[0].results;
+    const commandResult = /** @type {{ stdout: string | Buffer }} */ (result);
+    actual = queryResult.parse(JSON.parse(String(commandResult.stdout)))[0].results;
   } catch (error) {
     throw new Error('Could not verify the target D1 schema. Confirm Wrangler access and the configured database binding.', { cause: error });
   }

@@ -5,6 +5,11 @@ import tseslint from 'typescript-eslint';
 import reactHooks from 'eslint-plugin-react-hooks';
 import frontendRules from './scripts/frontend-rules.mjs';
 
+// React Hooks' published plugin type includes a nested `configs.flat` helper
+// that is not an ESLint plugin config entry. Register only the plugin surface
+// used by this repository so JavaScript typechecking can verify the config.
+const reactHooksPlugin = { meta: reactHooks.meta, rules: reactHooks.rules };
+
 const unusedVariables = {
   args: 'all',
   argsIgnorePattern: '^_',
@@ -59,7 +64,7 @@ export default defineConfig(
     languageOptions: { globals: globals.nodeBuiltin },
   },
   {
-    files: ['runtime/**/*.{js,mjs}'],
+    files: ['runtime/**/*.{js,mjs}', 'scripts/**/*.{js,mjs}', 'shared/**/*.{js,mjs}'],
     plugins: { '@typescript-eslint': tseslint.plugin },
     languageOptions: {
       parser: tseslint.parser,
@@ -108,7 +113,7 @@ export default defineConfig(
   {
     files: ['apps/frontend/src/**/*.{ts,tsx}'],
     extends: [tseslint.configs.strictTypeChecked],
-    plugins: { 'react-hooks': reactHooks, frontend: frontendRules },
+    plugins: { 'react-hooks': reactHooksPlugin, frontend: frontendRules },
     languageOptions: { globals: globals.browser },
     rules: {
       ...reactHooks.configs.recommended.rules,
@@ -122,6 +127,9 @@ export default defineConfig(
   {
     files: ['apps/gateway/src/**/*.ts', 'packages/*/src/**/*.ts'],
     rules: {
+      '@typescript-eslint/no-unsafe-assignment': 'error',
+      '@typescript-eslint/no-unsafe-member-access': 'error',
+      '@typescript-eslint/no-unsafe-argument': 'error',
       '@typescript-eslint/no-unsafe-call': 'error',
       '@typescript-eslint/no-unsafe-return': 'error',
     },

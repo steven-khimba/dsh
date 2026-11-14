@@ -3,6 +3,7 @@ import { z } from 'zod';
 export interface SqlExecutor { exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[] }; }
 export interface SqlDatabase { sql: SqlExecutor; transactionSync<T>(callback: () => T): T; }
 const identifier = z.string().min(1).max(256);
+const sessionHeader = z.looseObject({ id: identifier });
 const event = z.looseObject({ seq: z.number().int().nonnegative() });
 const unitName = z.string().max(64).regex(/^[a-z][a-z0-9_]*$/);
 const tableName = z.string().max(64).regex(/^[a-z][a-z0-9_]*$/);
@@ -14,6 +15,8 @@ const MAX_METADATA_BYTES = 256 * 1024 * 1024;
 const MAX_PROMPT_RECEIPTS = 100_000;
 const MAX_STORAGE_UNITS = 64;
 const utf8Bytes = (value: string | null | undefined): number => value === null || value === undefined ? 0 : new TextEncoder().encode(value).length;
+const parseJson = (value: string): unknown => JSON.parse(value) as unknown;
+const emptyRecord = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
 const object = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -90,7 +93,7 @@ function launchBindingBoundary(db: SqlDatabase, sessionId: string, inherited: nu
   ).toArray();
   if (rows.length !== 3) return null;
   try {
-    return launchBootstrapHistory.safeParse(rows.map(row => JSON.parse(row.event) as unknown)).success ? 3 : null;
+    return launchBootstrapHistory.safeParse(rows.map(row => parseJson(row.event))).success ? 3 : null;
   } catch {
     return null;
   }
@@ -215,10 +218,10 @@ export class WorkspaceStore {
   session(id: string) {
     identifier.parse(id);
     const row = this.db.sql.exec<{ id: string; header: string; inherited: number; next_seq: number }>('SELECT * FROM office_sessions WHERE id=?', id).toArray()[0];
-    return row ? { header: JSON.parse(row.header), inheritedEventCount: row.inherited, eventCount: row.next_seq, revision: String(row.next_seq) } : null;
+    return row ? { header: sessionHeader.parse(parseJson(row.header)), inheritedEventCount: row.inherited, eventCount: row.next_seq, revision: String(row.next_seq) } : null;
   }
   createSession(input: unknown) {
-    const value = z.object({ header: z.looseObject({ id: identifier }), inheritedEventCount: z.number().int().nonnegative().default(0) }).parse(input);
+    const value = z.object({ header: sessionHeader, inheritedEventCount: z.number().int().nonnegative().default(0) }).parse(input);
     if (this.db.sql.exec('SELECT id FROM office_tombstones WHERE kind=? AND id=?', 'session', value.header.id).toArray().length) throw new Error('Session was deleted');
     if (this.session(value.header.id)) throw new Error('Session already exists');
     if (this.db.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM office_sessions').toArray()[0]!.count >= 500) throw new Error('Delete an old conversation before creating another');
@@ -234,9 +237,10 @@ export class WorkspaceStore {
           ORDER BY event.seq DESC LIMIT 1) AS title_event
       FROM office_sessions session ORDER BY session.id
     `).toArray().map(row => {
-      const title = row.title_event === null ? undefined : JSON.parse(row.title_event)?.data?.title;
+      const titleEvent = row.title_event === null ? undefined : object(parseJson(row.title_event));
+      const title = object(titleEvent?.data)?.title;
       return {
-        header: JSON.parse(row.header), inheritedEventCount: row.inherited, eventCount: row.next_seq,
+        header: sessionHeader.parse(parseJson(row.header)), inheritedEventCount: row.inherited, eventCount: row.next_seq,
         revision: String(row.next_seq), title: typeof title === 'string' ? title : 'Untitled conversation',
       };
     });
@@ -261,7 +265,7 @@ export class WorkspaceStore {
     const sessionId = identifier.parse(id);
     const row = this.db.sql.exec<{ header: string }>('SELECT header FROM office_sessions WHERE id=?', sessionId).toArray()[0];
     if (!row) throw new Error('The claimed conversation is unavailable');
-    const header = sessionLineageHeader.parse(JSON.parse(row.header));
+    const header = sessionLineageHeader.parse(parseJson(row.header));
     if (header.id !== sessionId) throw new Error('Invalid subagent session lineage');
     return header;
   }
@@ -347,7 +351,7 @@ export class WorkspaceStore {
         'SELECT next_seq,inherited,header FROM office_sessions WHERE id=?', value.sessionId,
       ).toArray()[0];
       if (!session) throw new Error('Session not found');
-      if (sessionLineageHeader.parse(JSON.parse(session.header)).origin === 'subagent') {
+      if (sessionLineageHeader.parse(parseJson(session.header)).origin === 'subagent') {
         throw new Error('A delegated conversation cannot be linked directly');
       }
       const boundary = value.bindingMode === 'launch'
@@ -378,7 +382,7 @@ export class WorkspaceStore {
       'SELECT result_refs_json FROM office_sessions WHERE id=?', sessionId,
     ).toArray()[0];
     if (!row) throw new Error('Session not found');
-    return z.array(propertyResultReference).max(50).parse(JSON.parse(row.result_refs_json));
+    return z.array(propertyResultReference).max(50).parse(parseJson(row.result_refs_json));
   }
   propertyResult(id: string, referenceId: string): PropertyResultReference | null {
     const reference = z.uuid().parse(referenceId);
@@ -423,7 +427,7 @@ export class WorkspaceStore {
       if (eventValue.seq !== session.next_seq) throw new Error('Session sequence gap');
       if (session.next_seq >= 50000) throw new Error('Conversation event limit reached. Start a new conversation');
       if (new TextEncoder().encode(eventJson).length > 512 * 1024) throw new Error('Session event is too large');
-      const previous = z.array(propertyResultReference).max(50).parse(JSON.parse(session.result_refs_json));
+      const previous = z.array(propertyResultReference).max(50).parse(parseJson(session.result_refs_json));
       if (previous.length + artifacts.length > 50) throw new Error('This conversation has reached its private result reference limit');
       const additions = artifacts.map((artifact, index) => {
         if (eventValue.data.files[index]!.path !== `/workspace/${artifact.filename}`) {
@@ -454,7 +458,7 @@ export class WorkspaceStore {
   readEvents(id: string, offset = 0, length = 1000) {
     if (!this.session(id)) throw new Error('Session not found');
     z.number().int().nonnegative().parse(offset); z.number().int().min(1).max(1000).parse(length);
-    return this.db.sql.exec<{ event: string }>('SELECT event FROM office_events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?', id, offset, length).toArray().map(r => JSON.parse(r.event) as unknown);
+    return this.db.sql.exec<{ event: string }>('SELECT event FROM office_events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?', id, offset, length).toArray().map(r => parseJson(r.event));
   }
   append(id: string, input: unknown) {
     const events = z.array(event).max(1000).parse(input);
@@ -581,7 +585,7 @@ export class WorkspaceStore {
         if (!rows.length) break;
         for (const row of rows) {
           if (row.unit === 'workspace') {
-            const value = object(JSON.parse(row.value) as unknown);
+            const value = object(parseJson(row.value));
             if (!value) continue;
             let changed = false;
             for (const key of ['sessionIds', 'archivedSessionIds', 'pinnedSessionIds']) {
@@ -596,7 +600,7 @@ export class WorkspaceStore {
             continue;
           }
           if (row.unit === 'schedule' && row.table_name === 'tasks') {
-            const cleaned = cleanScheduleSessionReference(JSON.parse(row.value) as unknown, id);
+            const cleaned = cleanScheduleSessionReference(parseJson(row.value), id);
             if (cleaned.remove) {
               this.reserveMetadata(-utf8Bytes(row.value));
               this.db.sql.exec('DELETE FROM office_records WHERE unit=? AND table_name=? AND record_key=?', row.unit, row.table_name, row.record_key);
@@ -622,7 +626,7 @@ export class WorkspaceStore {
       const existing = this.db.sql.exec<{ descriptor: string }>('SELECT descriptor FROM office_units WHERE name=?', spec.name).toArray()[0];
       const next = JSON.stringify(spec);
       if (existing) {
-        const current = storedDescriptor.parse(JSON.parse(existing.descriptor));
+        const current = storedDescriptor.parse(parseJson(existing.descriptor));
         if (current.name !== spec.name) throw new Error('Storage descriptor identity mismatch');
         if (current.version !== spec.version) throw new Error('Storage version mismatch');
         const storedTables = this.db.sql.exec<{ table_name: string }>(
@@ -646,13 +650,13 @@ export class WorkspaceStore {
   loadUnit(name: string) {
     const row = this.db.sql.exec<{ descriptor: string }>('SELECT descriptor FROM office_units WHERE name=?', name).toArray()[0];
     if (!row) throw new Error('Storage unit not found');
-    const spec = storedDescriptor.parse(JSON.parse(row.descriptor));
+    const spec = storedDescriptor.parse(parseJson(row.descriptor));
     if (spec.name !== name) throw new Error('Storage descriptor identity mismatch');
-    const tables: Record<string, Record<string, unknown>> = Object.create(null);
-    for (const t of spec.tables) tables[t] = Object.create(null);
+    const tables = emptyRecord<Record<string, unknown>>();
+    for (const t of spec.tables) tables[t] = emptyRecord<unknown>();
     let global: unknown = null;
     for (const r of this.db.sql.exec<{ table_name: string; record_key: string; value: string }>('SELECT * FROM office_records WHERE unit=?', name).toArray()) {
-      if (r.table_name === '$global') global = JSON.parse(r.value); else if (tables[r.table_name]) tables[r.table_name]![r.record_key] = JSON.parse(r.value);
+      if (r.table_name === '$global') global = parseJson(r.value); else if (tables[r.table_name]) tables[r.table_name]![r.record_key] = parseJson(r.value);
     }
     return { tables, global };
   }
@@ -664,7 +668,7 @@ export class WorkspaceStore {
     ]).parse(input);
     const row = this.db.sql.exec<{ descriptor: string }>('SELECT descriptor FROM office_units WHERE name=?', name).toArray()[0];
     if (!row) throw new Error('Storage unit not found');
-    const spec = storedDescriptor.parse(JSON.parse(row.descriptor));
+    const spec = storedDescriptor.parse(parseJson(row.descriptor));
     if (spec.name !== name) throw new Error('Storage descriptor identity mismatch');
     if (change.op === 'global' ? !spec.hasGlobal : !spec.tables.includes(change.table)) throw new Error('Undeclared storage table');
     this.db.transactionSync(() => {

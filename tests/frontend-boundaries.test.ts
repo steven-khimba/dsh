@@ -16,8 +16,15 @@ const lint = new ESLint({
 describe('frontend dependency boundaries', () => {
   it.each([
     ['features/people/invalid.ts', 'fetch("/api/me");'],
+    ['features/people/invalid.ts', 'globalThis["fetch"]("/api/me");'],
+    ['features/people/invalid.ts', 'new WebSocket("wss://example.com");'],
+    ['features/people/invalid.ts', 'new window["EventSource"]("/api/events");'],
     ['shared/invalid.ts', 'window.postMessage({});'],
+    ['shared/invalid.ts', 'globalThis.parent["postMessage"]({});'],
+    ['shared/invalid.ts', 'iframe.contentWindow.postMessage({});'],
     ['shared/invalid.ts', 'window.localStorage.getItem("private");'],
+    ['shared/invalid.ts', 'const storage = localStorage; storage.getItem("private");'],
+    ['shared/invalid.ts', 'const storage = globalThis["sessionStorage"]; storage.getItem("private");'],
     ['shared/invalid.ts', 'import fs from "node:fs";'],
     ['shared/invalid.ts', 'const name = "x"; import(name);'],
     ['shared/invalid.ts', 'import { createOfficeClient } from "../adapters/office-client.js";'],
@@ -33,8 +40,29 @@ describe('frontend dependency boundaries', () => {
   });
 
   it('allows a typed adapter to own browser operations', async () => {
-    const result = await lint.lintText('export const load = () => fetch("/api/me");', {
+    const result = await lint.lintText(`
+      export const load = () => fetch("/api/me");
+      export const connect = () => new WebSocket("wss://example.com");
+      export const loadStored = () => localStorage.getItem("private");
+    `, {
       filePath: 'apps/frontend/src/adapters/account.ts',
+    });
+    expect(result.flatMap(item => item.messages)).toEqual([]);
+  });
+
+  it('allows locally shadowed browser global names', async () => {
+    const result = await lint.lintText(`
+      const fetch = () => "local";
+      const WebSocket = class {};
+      const localStorage = { getItem: () => null };
+      fetch(); new WebSocket(); localStorage.getItem();
+    `, { filePath: 'apps/frontend/src/shared/local.ts' });
+    expect(result.flatMap(item => item.messages)).toEqual([]);
+  });
+
+  it('allows browser global names as plain object property keys', async () => {
+    const result = await lint.lintText('export const labels = { localStorage: "browser", sessionStorage: "browser" };', {
+      filePath: 'apps/frontend/src/shared/local.ts',
     });
     expect(result.flatMap(item => item.messages)).toEqual([]);
   });

@@ -35,6 +35,25 @@ type WorkspaceReadyFailure = 'native_exit' | 'missing_launch_token' | 'auth_exch
 type WorkspaceStartupMode = 'cold' | 'warm' | 'unknown';
 type WorkspaceStartupPhase = 'preparation' | 'container' | 'native_ready';
 
+function sendWebSocketMessage(socket: WebSocket, value: unknown): void {
+  if (typeof value === 'string' || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    socket.send(value);
+    return;
+  }
+  socket.close(1003, 'Unsupported message payload');
+}
+
+function byteStream(source: ReadableStream<unknown>): ReadableStream<Uint8Array> {
+  // Fetch response bodies are byte streams. Cloudflare's declarations expose
+  // them as unknown here, so preserve the platform contract without adding a
+  // transforming stream to every proxied response.
+  return source as ReadableStream<Uint8Array>;
+}
+
+function isTurnEndEvent(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && 'type' in value && value.type === 'turn/end';
+}
+
 class WorkspaceStartupTiming {
   private readonly startedAt = performance.now();
   private phaseStartedAt = this.startedAt;
@@ -727,10 +746,10 @@ export class Workspace extends Container<Env> {
   }
   async todaySchedule() {
     await this.record();
-    const tasks: Record<string, unknown> = Object.create(null);
+    const tasks = Object.create(null) as Record<string, unknown>;
     for (const row of this.ctx.storage.sql.exec<{ record_key: string; value: string }>(
       "SELECT record_key,value FROM office_records WHERE unit='schedule' AND table_name='tasks'",
-    ).toArray()) tasks[row.record_key] = JSON.parse(row.value);
+    ).toArray()) tasks[row.record_key] = JSON.parse(row.value) as unknown;
     return todayScheduleItems(tasks, Date.now());
   }
   async stopWorkspace(force = false): Promise<void> {
@@ -886,10 +905,10 @@ export class Workspace extends Container<Env> {
       server.addEventListener('message', e => {
         commandQueue = commandQueue.then(async () => {
           if (!await sessionLive()) { closeUnauthorised(); return; }
-          if (this.browserSockets.has(server)) upstream.send(e.data);
+          if (this.browserSockets.has(server)) sendWebSocketMessage(upstream, e.data);
         }).catch(closeUnauthorised);
       });
-      upstream.addEventListener('message', e => server.send(e.data));
+      upstream.addEventListener('message', e => sendWebSocketMessage(server, e.data));
       server.addEventListener('close', () => { clearInterval(timer); this.browserSockets.delete(server); upstream.close(1000); });
       upstream.addEventListener('close', () => { clearInterval(timer); this.browserSockets.delete(server); server.close(1000); });
       server.addEventListener('error', () => upstream.close(1011));
@@ -897,7 +916,7 @@ export class Workspace extends Container<Env> {
         return new Response(null, { status: 101, webSocket: client });
       }
       if (response.body && response.headers.get('content-type')?.includes('text/event-stream')) {
-      const reader = response.body.getReader(); let controller: ReadableStreamDefaultController<Uint8Array>;
+      const reader = byteStream(response.body).getReader(); let controller: ReadableStreamDefaultController<Uint8Array>;
       let closed = false;
       const finish = () => { if (closed) return; closed = true; clearInterval(timer); this.browserStreams.delete(finish); reader.cancel().catch(() => undefined); try { controller.close(); } catch { /* The stream may already have been cancelled by its consumer. */ } };
       const timer = setInterval(() => { void sessionLive().then(live => { if (!live) finish(); }).catch(finish); }, 30000);
@@ -906,7 +925,7 @@ export class Workspace extends Container<Env> {
         return new Response(stream, { status: response.status, headers: response.headers });
       }
       if (response.body) {
-        const reader = response.body.getReader();
+        const reader = byteStream(response.body).getReader();
         let settled = false;
         const settle = () => {
           if (settled) return;
@@ -1351,7 +1370,7 @@ export class Workspace extends Container<Env> {
         if (epoch !== await this.ctx.storage.get('epoch')) return new Response('Stale runtime', { status: 403 });
         if (this.bindingSessions.has(id)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
         const result = this.store.append(id, body);
-        if (this.env.TRACE_ARCHIVE && Array.isArray(body) && (JSON.stringify(body).length >= 1024 * 1024 || body.some(item => item?.type === 'turn/end'))) {
+        if (this.env.TRACE_ARCHIVE && Array.isArray(body) && (JSON.stringify(body).length >= 1024 * 1024 || body.some(isTurnEndEvent))) {
           this.ctx.waitUntil(this.drainTraceArchive());
         }
         return Response.json(result);
@@ -1476,10 +1495,10 @@ export class Workspace extends Container<Env> {
       const isEventStream = upstream.ok && upstream.headers.get('content-type')?.toLowerCase().includes('text/event-stream');
       const shouldNormalise = connection.provider === 'openrouter' && isEventStream;
       const inspectedBody = shouldNormalise
-        ? normaliseOpenRouterSse(upstream.body, onDiagnostic)
+        ? normaliseOpenRouterSse(byteStream(upstream.body), onDiagnostic)
         : isEventStream
-          ? observeAnthropicSse(upstream.body, onDiagnostic)
-          : upstream.body;
+          ? observeAnthropicSse(byteStream(upstream.body), onDiagnostic)
+          : byteStream(upstream.body);
       const reader = inspectedBody.getReader();
       const stream = new ReadableStream({
         pull: async c => { try { const r = await reader.read(); if (r.done) { this.inflight.delete(controller); if (!terminalLogged) logTerminal(upstream.ok ? 'model_request_transport_finished' : 'model_request_provider_failed', { status: upstream.status, completionVerified: false }); c.close(); } else c.enqueue(r.value); } catch (e) { this.inflight.delete(controller); logTerminal('model_request_stream_failed', { category: e instanceof Error ? e.name : 'Unknown' }); c.error(e); } },

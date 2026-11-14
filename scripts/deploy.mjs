@@ -4,6 +4,13 @@ import { preflight } from './preflight.mjs';
 import { mkdir,writeFile,rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 const environment=process.argv[2]??'staging';
+/** @param {unknown} error */
+const errorMessage = error => error instanceof Error ? error.message : String(error);
+/** @param {unknown} error */
+const errorCauseCode = error => error instanceof Error && error.cause && typeof error.cause === 'object' && 'code' in error.cause ? error.cause.code : undefined;
+/** @param {unknown} value */
+const deploymentHealth = value => value && typeof value === 'object' ? value : {};
+/** @type {string | undefined} */
 let secretUpload;
 try{
   const{settings,path,secret}=await preflight(environment);
@@ -21,10 +28,10 @@ try{
   for(let attempt=0;attempt<6;attempt++){
     try{
       const response=await fetch(`${settings.appOrigin}/health`,{signal:AbortSignal.timeout(15000)});if(!response.ok)throw new Error(`Deployed health endpoint returned ${response.status}`);
-      const health=await response.json();if(health.service!=='dsh-office'||health.setupRequired!==settings.setupOnly)throw new Error('Deployed host did not return the expected service and setup state');
+      const health=deploymentHealth(await response.json());if(!('service' in health)||health.service!=='dsh-office'||!('setupRequired' in health)||health.setupRequired!==settings.setupOnly)throw new Error('Deployed host did not return the expected service and setup state');
       healthError=undefined;break;
     }catch(e){healthError=e;if(attempt<5)await new Promise(resolve=>{setTimeout(resolve,5000);});}
   }
-  if(healthError)throw new Error(`Deployment uploaded, but health verification is pending (${healthError.cause?.code??healthError.message}). Check DNS/TLS and the deployed version before repeating the upload.`);
+  if(healthError)throw new Error(`Deployment uploaded, but health verification is pending (${String(errorCauseCode(healthError)??errorMessage(healthError))}). Check DNS/TLS and the deployed version before repeating the upload.`);
   console.log(settings.setupOnly?`Published at ${settings.appOrigin} in setup-only mode. Sign-in and workspace access are disabled until provider and wildcard-domain setup is completed.`:`Worker health verified at ${settings.appOrigin}. Complete the signed-in acceptance checks in docs/OPERATIONS.md before inviting customers.`);
-}catch(e){console.error(e.message);process.exitCode=1;}finally{if(secretUpload)await rm(secretUpload,{force:true});}
+}catch(e){console.error(errorMessage(e));process.exitCode=1;}finally{if(secretUpload)await rm(secretUpload,{force:true});}

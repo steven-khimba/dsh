@@ -29,7 +29,9 @@ export async function fetchCataloguePhoto(url: string, remainingBytes: number, f
       await response.body?.cancel();
       throw response.ok && reportedType === contentType ? tooLarge() : unavailable();
     }
-    const reader = response.body?.getReader();
+    // Fetch bodies are byte streams, although the combined Workers and DOM
+    // declarations expose the chunk type as `any`.
+    const reader = (response.body as ReadableStream<Uint8Array> | null)?.getReader();
     if (!reader) throw unavailable();
     const chunks: Uint8Array[] = [];
     let length = 0;

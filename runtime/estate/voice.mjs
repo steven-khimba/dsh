@@ -9,10 +9,12 @@ const maximumBytes = 50 * 1024 * 1024;
 const maximumDuration = 1200;
 const formats = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,wav';
 
+/** @param {string} message @param {number} [status] */
 function invalid(message, status = 422) {
   return Object.assign(new Error(message), { permanent: true, status });
 }
 
+/** @param {string} command @param {string[]} args @param {AbortSignal} signal @returns {Promise<string>} */
 function mediaCommand(command, args, signal) {
   return new Promise((resolve, reject) => {
     const timeout = AbortSignal.timeout(120_000);
@@ -27,6 +29,7 @@ function mediaCommand(command, args, signal) {
   });
 }
 
+/** @param {string} source @param {string} target @param {AbortSignal} signal */
 export async function normaliseAudio(source, target, signal) {
   const count = await mediaCommand('ffprobe', [
     '-v', 'error', '-protocol_whitelist', 'file,pipe', '-format_whitelist', formats,
@@ -49,6 +52,7 @@ export async function normaliseAudio(source, target, signal) {
   return duration;
 }
 
+/** @param {string} work @param {AbortSignal} signal */
 export async function transcribeVoice(work, signal) {
   const gateway = process.env.ESTATE_VOICE_URL ?? 'http://office.internal/voice/';
   const source = resolve(work, 'source.audio'), target = resolve(work, 'normalised.flac');
@@ -65,14 +69,17 @@ export async function transcribeVoice(work, signal) {
       else done(null, chunk);
     },
   });
-  await pipeline(Readable.fromWeb(response.body), limit, createWriteStream(source, { flags: 'wx', mode: 0o600 }), { signal });
+  const body = /** @type {import('node:stream/web').ReadableStream<Uint8Array>} */ (/** @type {unknown} */ (response.body));
+  await pipeline(Readable.fromWeb(body), limit, createWriteStream(source, { flags: 'wx', mode: 0o600 }), { signal });
   const duration = await normaliseAudio(source, target, signal);
   const { size } = await stat(target);
   if (!size || size > maximumBytes) throw invalid('The normalised recording exceeds the processing limit.', 413);
-  const transcript = await fetch(new URL('transcribe', gateway), {
+  /** @type {RequestInit & { duplex: 'half' }} */
+  const upload = {
     method: 'POST', headers: { 'content-type': 'audio/flac', 'content-length': String(size), 'x-audio-duration': String(duration) },
-    body: createReadStream(target), duplex: 'half', signal, redirect: 'error',
-  });
+    body: /** @type {BodyInit} */ (/** @type {unknown} */ (createReadStream(target))), duplex: 'half', signal, redirect: 'error',
+  };
+  const transcript = await fetch(new URL('transcribe', gateway), upload);
   if ([403, 404].includes(transcript.status)) throw invalid('Transcription is no longer available for this recording.');
   if (transcript.status === 422) {
     const detail = await transcript.json().catch(() => ({}));

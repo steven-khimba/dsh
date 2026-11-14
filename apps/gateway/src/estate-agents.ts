@@ -327,7 +327,8 @@ export async function estateAgentRequestForPrincipal(request:Request,env:Env,pri
 }
 estateAgents.use('*',async(c,next)=>{if(!['GET','HEAD'].includes(c.req.method)&&(c.req.header('content-type')??'').startsWith('application/json'))await boundedBody(c.req.raw.clone(),256*1024);await next();});
 async function uploadSignature(request: Request): Promise<Uint8Array> {
-  const reader = request.clone().body?.getReader();
+  // Request bodies are byte streams; Workers' merged body type loses the chunk type.
+  const reader = (request.clone().body as ReadableStream<Uint8Array> | null)?.getReader();
   const signature = new Uint8Array(4096);
   if (!reader) return signature.subarray(0, 0);
   let offset = 0;
@@ -536,7 +537,7 @@ estateAgents.get('/properties/:id/assets/:assetId/thumbnail', async c => {
     throw new HTTPException(404, { message: 'Property thumbnail not found' });
   }
   try {
-    const thumbnail = await images.input(original.body)
+    const thumbnail = await images.input(original.body as ReadableStream<Uint8Array>)
       .transform({ width: 768, height: 768, fit: 'scale-down' })
       .output({ format: 'image/webp', quality: 75, anim: false });
     const response = thumbnail.response();

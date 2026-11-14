@@ -73,7 +73,9 @@ export function integerLimit(value: string | undefined, fallback: number, maximu
 export async function boundedBody(response: Response | Request, maximum: number): Promise<Uint8Array<ArrayBuffer>> {
   if (!Number.isSafeInteger(maximum) || maximum < 1) throw new Error('Invalid deployment limit');
   if (Number(response.headers.get('content-length') ?? 0) > maximum) throw new HTTPException(413, { message: 'File or response is too large' });
-  const reader = response.body?.getReader();
+  // Fetch bodies are byte streams, although the combined Workers and DOM
+  // declarations expose the chunk type as `any`.
+  const reader = (response.body as ReadableStream<Uint8Array> | null)?.getReader();
   if (!reader) return new Uint8Array();
   const chunks: Uint8Array[] = []; let size = 0;
   try {
