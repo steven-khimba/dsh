@@ -4,6 +4,12 @@ import { decodeEntityRouteSegment, encodeEntityRouteSegment } from '../../contra
 
 const recordRoute = /^#people\/([^/]+)\/([^/]+)$/u;
 
+export const directory: Readonly<Record<PartyKind, { readonly tab: string; readonly singular: string; readonly plural: string }>> = {
+  person: { tab: 'People', singular: 'person', plural: 'people' },
+  organisation: { tab: 'Organisations', singular: 'organisation', plural: 'organisations' },
+  party_group: { tab: 'Groups', singular: 'group', plural: 'groups' },
+};
+
 export type PeopleRoute = { readonly screen: 'directory' } | { readonly screen: 'staff' } | { readonly screen: 'record'; readonly organisationId: string; readonly id: string };
 
 export function parsePeopleRoute(hash: string): PeopleRoute {

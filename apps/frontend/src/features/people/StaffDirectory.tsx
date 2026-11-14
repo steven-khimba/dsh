@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { PeopleClient, StaffMember } from '../../adapters/people-client.js';
+import type { PartyKind, PeopleClient, StaffMember } from '../../adapters/people-client.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { errorMessage } from '../../shared/Status.js';
+import { PeopleTabs } from './PeopleTabs.js';
 
 const roleLabels: Readonly<Record<string, string>> = { owner: 'Owner', admin: 'Administrator', member: 'Member' };
 
-export function StaffDirectory({ client, onBack }: {
+export function StaffDirectory({ client, onSelectTab }: {
   readonly client: PeopleClient;
-  readonly onBack: () => void;
+  readonly onSelectTab: (kind: PartyKind) => void;
 }) {
   const [staff, setStaff] = useState<readonly StaffMember[]>();
   const [failure, setFailure] = useState<string>();
@@ -27,8 +28,8 @@ export function StaffDirectory({ client, onBack }: {
     return staff?.filter(member => [member.name, member.email, member.phone, ...member.roles.map(role => roleLabels[role] ?? role)].some(value => value?.toLocaleLowerCase('en-IE').includes(term)));
   }, [staff, query]);
   return <>
-    <PageHeader title="Staff"><button type="button" className="people-back" onClick={onBack}>← People</button></PageHeader>
-    <p className="muted">Active users in this agency and their organisation roles.</p>
+    <PageHeader title="Staff" description="Active users in this agency and their organisation roles." />
+    <PeopleTabs current="staff" onSelect={tab => { if (tab !== 'staff') onSelectTab(tab); }} />
     <label className="staff-search">Search staff<input type="search" maxLength={320} value={query} onChange={event => { setQuery(event.currentTarget.value); }} placeholder="Name, email, phone or role" /></label>
     {failure ? <><p className="people-error" role="alert">{failure}</p><button type="button" className="people-secondary" onClick={() => { setStaff(undefined); setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button></> : staff === undefined ? <p role="status">Loading staff…</p> : <>
       <p role="status" className="people-status">{visible?.length === 0 ? query.trim() ? 'No staff match this search.' : 'No active staff in this agency.' : `${String(visible?.length)} ${visible?.length === 1 ? 'staff member' : 'staff members'}`}</p>

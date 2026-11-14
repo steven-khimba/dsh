@@ -7,15 +7,11 @@ import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { PartyEditor } from './editors.js';
 import { ActivityPanel, HistoryPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, type PrivacyOutcome } from './panels.js';
-import { canManagePeople, errorMessage, idempotencyFor, linkedRecordHash, localDateToday, parsePeopleRoute, peopleRecordHash } from './model.js';
+import { canManagePeople, directory, errorMessage, idempotencyFor, linkedRecordHash, localDateToday, parsePeopleRoute, peopleRecordHash } from './model.js';
+import { PeopleTabs } from './PeopleTabs.js';
 import { StaffDirectory } from './StaffDirectory.js';
 import './people.css';
 
-const directory = {
-  person: { tab: 'People', singular: 'person', plural: 'people' },
-  organisation: { tab: 'Organisations', singular: 'organisation', plural: 'organisations' },
-  party_group: { tab: 'Groups', singular: 'group', plural: 'groups' },
-} as const;
 const entityNames: Readonly<Record<string, string>> = { company: 'Company', partnership: 'Partnership', trust: 'Trust', public_body: 'Public body', charity: 'Charity', other: 'Other' };
 const purposeNames: Readonly<Record<string, string>> = { purchasers: 'Purchasers', owners: 'Owners', applicants: 'Applicants', tenants: 'Tenants', other: 'Other' };
 const channelNames: Readonly<Record<string, string>> = { email: 'Email', telephone: 'Telephone', post: 'Post', none: 'None' };
@@ -95,7 +91,7 @@ function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArch
   };
   return <>
     <PageHeader title={directory[kind].tab} />
-    <nav className="people-tabs" aria-label="People record types">{(Object.keys(directory) as PartyKind[]).map(value => <button type="button" aria-current={kind === value ? 'page' : undefined} key={value} onClick={() => { setKind(value); if (value !== 'person') setArchivedOnly(false); }}>{directory[value].tab}</button>)}<button type="button" onClick={onStaff}>Staff</button></nav>
+    <PeopleTabs current={kind} onSelect={value => { if (value === 'staff') onStaff(); else { setKind(value); if (value !== 'person') setArchivedOnly(false); } }} />
     <form className="people-directory-toolbar" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); }}>
       <label className="visually-hidden" htmlFor="people-directory-query">Search {directory[kind].plural}</label>
       <div className="people-directory-search">
@@ -334,7 +330,7 @@ export function PeoplePage(props: FeatureProps) {
         props.onNavigate(peopleRecordHash(organisationId, record.id));
       }} onCreate={() => { directoryScroll.current = window.scrollY; setEditing({ scope: directoryScope, kind }); }} onAccessLost={handleDirectoryAccessLost} onStaff={() => { props.onNavigate('#people/staff'); }} />
     </div>
-    {route.screen === 'staff' ? <StaffDirectory key={directoryScope} client={client} onBack={() => { props.onNavigate('#people'); }} /> : null}
+    {route.screen === 'staff' ? <StaffDirectory key={directoryScope} client={client} onSelectTab={value => { setKind(value); if (value !== 'person') setArchivedOnly(false); props.onNavigate('#people'); }} /> : null}
     {editorContent}
     {recordContent}
     {currentPrivacyOutcome ? <PrivacyOutcomePanel client={client} outcome={currentPrivacyOutcome} onUpdated={handlePrivacyOutcome} /> : null}
