@@ -10,6 +10,16 @@ type Receive = (event: { readonly origin: string; readonly source: unknown; read
 
 const clientSourcePath = resolve(dirname(fileURLToPath(import.meta.url)), '../packages/hosted-office/src/client/index.ts');
 
+describe('native hosted-office slot contracts', () => {
+  it('does not register an incompatible sidebar guide chain override', async () => {
+    const source = await readFile(clientSourcePath, 'utf8');
+    const registrations = [...source.matchAll(/ctx\.slots\.register\(\{(?<options>[\s\S]{0,500}?name:\s*'sidebar\.right\.tab\.guide'[\s\S]{0,500}?)\},/gu)];
+    for (const registration of registrations) {
+      expect(registration.groups?.['options']).toContain('select:');
+    }
+  });
+});
+
 async function loadActualAccountPanelReceive(): Promise<(args: Record<string, unknown>) => Receive> {
   const source = await readFile(clientSourcePath, 'utf8');
   const startMarker = '          const receive = (event: MessageEvent<unknown>) => {';

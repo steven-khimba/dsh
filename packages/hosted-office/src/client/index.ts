@@ -85,7 +85,7 @@ interface ClientContext extends LaunchContext {
       whenDraftExists?: 'keep' | 'replace' | 'append';
     }): void;
   };
-  sidebarRight: LaunchContext['sidebarRight'] & PropertyWorkSidebarController & { hide(tabId: string): void };
+  sidebarRight: LaunchContext['sidebarRight'] & PropertyWorkSidebarController;
   sidebarRightTabs: {
     register(definition: {
       id: string;
@@ -475,20 +475,6 @@ moduleWindow.__ModuleLoader__.load({
 
     function Empty(): null {
       return null;
-    }
-
-    function RemovedSidebarStart(ctx: ClientContext): (props: {
-      hooks: { tabInfo(): { tab: { id: string; kind: string; visible: boolean } } };
-    }) => unknown {
-      return function OfficeRemovedSidebarStart(props): unknown {
-        const { tab } = props.hooks.tabInfo();
-        React.useLayoutEffect(() => {
-          // Use the native hide operation so restored and floating Start tabs
-          // return to the conversation without affecting real resource tabs.
-          if (tab.visible && tab.kind === 'guide') ctx.sidebarRight.hide(tab.id);
-        }, [tab.id, tab.kind, tab.visible]);
-        return h('span', { hidden: true });
-      };
     }
 
     function createIcon(path: string): (props: Record<string, unknown>) => unknown {
@@ -1940,11 +1926,6 @@ moduleWindow.__ModuleLoader__.load({
           keepMounted: true,
           title: () => 'Property',
         }), 'hosted-office: property work tab');
-        ctx.slots.inject('sidebar.right.tab.guide', () => ctx.slots.register({
-          name: 'sidebar.right.tab.guide',
-          id: 'office-remove-start',
-          priority: -100,
-        }, RemovedSidebarStart(ctx) as (props: Record<string, unknown>) => unknown));
         ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
           key: PROPERTY_WORK_TAB_ID,
