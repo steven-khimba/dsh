@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, ty
 import type { FeatureProps } from '../../contracts/application.js';
 import { canCreateProperty } from '../../contracts/capabilities.js';
 import { createDraftController, type DraftStatus, type RemoteDraft } from '../../adapters/private-drafts.js';
-import { createMarketingClient, createMarketingOperationId, startVoiceRecording, type AssetKind, type MarketingAsset, type VoiceDraft, type VoiceRecording } from '../../adapters/marketing-client.js';
-import { moveVoiceRecording, readVoiceRecording, voiceStorageScope, type StoredVoiceRecording } from '../../adapters/voice-storage.js';
+import { createMarketingClient, createMarketingOperationId, startVoiceRecording, type AssetKind, type CreateMarketingPropertyInput, type MarketingAsset, type VoiceDraft, type VoiceRecording } from '../../adapters/marketing-client.js';
+import { moveVoiceRecording, readVoiceRecording, removeVoiceRecording, voiceStorageScope, type StoredVoiceRecording } from '../../adapters/voice-storage.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
+import { ConfirmDialog } from '../../shared/Dialog.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { propertyCreateSubmissionFingerprint } from './model.js';
 import { encodeEntityRouteSegment } from '../../contracts/entity-route.js';
@@ -23,9 +24,51 @@ const restoredValues = (value: Readonly<Record<string, unknown>>): CreateValues 
   category: typeof value['category'] === 'string' ? value['category'] : 'residential',
   listingType: value['listingType'] === 'letting' || value['listingType'] === 'auction' ? value['listingType'] : 'sale',
 });
-interface PendingCreateOperation { readonly fingerprint: string; readonly key: string }
-const restoredOperation = (value: Readonly<Record<string, unknown>>): PendingCreateOperation | undefined => typeof value['createOperationFingerprint'] === 'string' && typeof value['createOperationKey'] === 'string'
-  ? { fingerprint: value['createOperationFingerprint'], key: value['createOperationKey'] } : undefined;
+interface PendingCreateOperation {
+  readonly fingerprint: string;
+  readonly key: string;
+  readonly input?: CreateMarketingPropertyInput;
+  readonly assetIds?: readonly string[];
+  readonly voiceDraftId?: string;
+  readonly propertyId?: string;
+}
+
+const createInput = (value: CreateValues): CreateMarketingPropertyInput => ({
+  address: value.address,
+  category: value.category || null,
+  marketingType: value.listingType === 'letting' ? 'letting' : 'sale',
+  isAuction: value.listingType === 'auction',
+});
+
+const restoredOperation = (value: Readonly<Record<string, unknown>>): PendingCreateOperation | undefined => {
+  const fingerprint = value['createOperationFingerprint'], key = value['createOperationKey'];
+  if (typeof fingerprint !== 'string' || typeof key !== 'string') return undefined;
+  const rawInput = value['createOperationInput'];
+  let input: CreateMarketingPropertyInput | undefined;
+  if (typeof rawInput === 'object' && rawInput !== null && !Array.isArray(rawInput)) {
+    const candidate = rawInput as Record<string, unknown>;
+    if (typeof candidate['address'] === 'string'
+      && (candidate['category'] === null || typeof candidate['category'] === 'string')
+      && (candidate['marketingType'] === 'sale' || candidate['marketingType'] === 'letting')
+      && typeof candidate['isAuction'] === 'boolean') {
+      input = {
+        address: candidate['address'], category: candidate['category'],
+        marketingType: candidate['marketingType'], isAuction: candidate['isAuction'],
+      };
+    }
+  }
+  const rawAssetIds = value['createOperationAssetIds'];
+  const assetIds = Array.isArray(rawAssetIds) && rawAssetIds.every((id): id is string => typeof id === 'string')
+    ? rawAssetIds : undefined;
+  const voiceDraftId = typeof value['createOperationVoiceDraftId'] === 'string'
+    ? value['createOperationVoiceDraftId'] : undefined;
+  const propertyId = typeof value['createOperationPropertyId'] === 'string'
+    ? value['createOperationPropertyId'] : undefined;
+  return {
+    fingerprint, key, ...(input ? { input } : {}), ...(assetIds ? { assetIds } : {}),
+    ...(voiceDraftId ? { voiceDraftId } : {}), ...(propertyId ? { propertyId } : {}),
+  };
+};
 
 function DraftMaterials({ client, assets, setAssets, disabled }: { readonly client: ReturnType<typeof createMarketingClient>; readonly assets: readonly MarketingAsset[]; readonly setAssets: (assets: readonly MarketingAsset[]) => void; readonly disabled: boolean }) {
   const [kind, setKind] = useState<AssetKind>('particulars'), [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>();
@@ -49,7 +92,7 @@ function DraftMaterials({ client, assets, setAssets, disabled }: { readonly clie
 
 function DraftVoice({ client, scope, drafts, setDrafts, disabled }: { readonly client: ReturnType<typeof createMarketingClient>; readonly scope: string; readonly drafts: readonly VoiceDraft[]; readonly setDrafts: (drafts: readonly VoiceDraft[]) => void; readonly disabled: boolean }) {
   const [recording, setRecording] = useState<VoiceRecording>(), [recovery, setRecovery] = useState<StoredVoiceRecording>(), [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>();
-  useEffect(() => { queueMicrotask(() => { Promise.all([client.voiceDrafts(), readVoiceRecording(scope)]).then(([remote, local]) => { setDrafts(remote); setRecovery(local); }).catch((error: unknown) => { setFailure(errorText(error)); }); }); }, [client, scope, setDrafts]);
+  useEffect(() => { queueMicrotask(() => { readVoiceRecording(scope).then(setRecovery).catch((error: unknown) => { setFailure(errorText(error)); }); }); }, [scope]);
   useEffect(() => () => { recording?.cancel(); }, [recording]);
   const stage = async (file: File, id = createMarketingOperationId()) => { setBusy(true); setFailure(undefined); try { await client.stageVoiceDraft(undefined, file, id, scope); setDrafts(await client.voiceDrafts()); setRecovery(await readVoiceRecording(scope)); } catch (error) { setFailure(errorText(error)); setRecovery(await readVoiceRecording(scope).catch(() => undefined)); } finally { setBusy(false); } };
   const stop = useCallback(async () => { if (!recording) return; setBusy(true); setFailure(undefined); try { const file = await recording.stop(); const id = recording.draftId; setRecording(undefined); await client.stageVoiceDraft(undefined, file, id, scope); setDrafts(await client.voiceDrafts()); } catch (error) { setRecording(undefined); setFailure(errorText(error)); setRecovery(await readVoiceRecording(scope).catch(() => undefined)); } finally { setBusy(false); } }, [client, recording, scope, setDrafts]);
@@ -60,51 +103,138 @@ function DraftVoice({ client, scope, drafts, setDrafts, disabled }: { readonly c
     if (!chunks.length || recovery.expectedChunks !== undefined && chunks.length !== recovery.expectedChunks) { setFailure('The device copy is incomplete. Use the synced private draft if it is listed below.'); return; }
     await stage(new File(chunks.map(chunk => chunk.blob), recovery.filename, { type: recovery.contentType }), recovery.id);
   };
-  const discard = async (draft: VoiceDraft) => { setBusy(true); try { await client.discardVoiceDraft(draft.id); setDrafts(await client.voiceDrafts()); } catch (error) { setFailure(errorText(error)); } finally { setBusy(false); } };
+  const discard = async (draft: VoiceDraft) => { setBusy(true); try { await client.discardVoiceDraft(draft.id); await removeVoiceRecording(scope, draft.id); setDrafts(await client.voiceDrafts()); setRecovery(await readVoiceRecording(scope)); } catch (error) { setFailure(errorText(error)); } finally { setBusy(false); } };
   return <section className="mk-panel"><div className="mk-panel-heading"><div><h2>Voice note</h2><p>Record or upload privately. The newest saved recording will be attached when the property is created.</p></div><label className="mk-button mk-button--secondary">Upload recording<input className="mk-visually-hidden" type="file" accept=".m4a,.mp4,.mp3,.wav,.webm" disabled={disabled || busy || Boolean(recording)} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) stage(file).catch(() => undefined); }}/></label></div><div className="mk-actions">{recording ? <button className="mk-button" type="button" disabled={busy} onClick={() => { stop().catch(() => undefined); }}>Stop recording</button> : <button className="mk-button mk-button--secondary" type="button" disabled={disabled || busy} onClick={() => { startVoiceRecording(scope).then(setRecording).catch((error: unknown) => { setFailure(errorText(error)); }); }}>Record voice note</button>}</div>{failure ? <p className="mk-status mk-status--error" role="alert">{failure}</p> : null}{recovery ? <div className="mk-callout mk-callout--warning"><strong>Recording recovery available</strong><p>{recovery.filename} is saved on this device.</p><button className="mk-button mk-button--secondary" type="button" disabled={disabled || busy || Boolean(recording)} onClick={() => { recover().catch(() => undefined); }}>Resume private upload</button></div> : null}{drafts.length ? <ul className="mk-list">{drafts.map((draft, index) => <li key={draft.id}><span><strong>{draft.filename}</strong><small>{index === 0 ? 'Will be attached to the new property' : 'Private recording saved'}</small></span><button className="mk-text-button mk-text-button--danger" type="button" disabled={disabled || busy} onClick={() => { discard(draft).catch(() => undefined); }}>Discard</button></li>)}</ul> : <p className="mk-empty">No private recording saved.</p>}</section>;
 }
 
 function AuthorisedCreatePropertyPage(props: FeatureProps) {
   const client = useMemo(() => createMarketingClient(props.client), [props.client]), organisationId = props.profile.organisationId;
-  const [values, setValues] = useState<CreateValues>(initialValues), [assets, setAssets] = useState<readonly MarketingAsset[]>([]), [voiceDrafts, setVoiceDrafts] = useState<readonly VoiceDraft[]>([]), [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>(), [createdId, setCreatedId] = useState<string>(), [draftStatus, setDraftStatus] = useState<DraftStatus>({ state: 'empty' });
+  const [values, setValues] = useState<CreateValues>(initialValues), [assets, setAssets] = useState<readonly MarketingAsset[]>([]), [voiceDrafts, setVoiceDrafts] = useState<readonly VoiceDraft[]>([]), [busy, setBusy] = useState(false), [restored, setRestored] = useState(false), [sourcesLoaded, setSourcesLoaded] = useState(false), [restoreFailure, setRestoreFailure] = useState<string>(), [sourceFailure, setSourceFailure] = useState<string>(), [loadAttempt, setLoadAttempt] = useState(0), [failure, setFailure] = useState<string>(), [createdId, setCreatedId] = useState<string>(), [pendingPropertyId, setPendingPropertyId] = useState<string>(), [confirmDiscard, setConfirmDiscard] = useState(false), [draftStatus, setDraftStatus] = useState<DraftStatus>({ state: 'empty' });
   const createOperation = useRef<PendingCreateOperation | undefined>(undefined);
-  const draft = useMemo(() => organisationId ? createDraftController({ request: (path, options) => props.client.request(path, { ...(options.method ? { method: options.method } : {}), ...(options.headers ? { headers: options.headers } : {}), ...(options.body ? { body: options.body } : {}) }), identity: { userId: props.profile.user.id, organisationId }, id: 'property-create', kind: 'property-create', onStatus: setDraftStatus }) : undefined, [organisationId, props.client, props.profile.user.id]);
-  useEffect(() => { if (!draft) return; queueMicrotask(() => { draft.restore().then(snapshot => { if (snapshot) { setValues(restoredValues(snapshot.data)); createOperation.current = restoredOperation(snapshot.data); } }).catch((error: unknown) => { setFailure(errorText(error)); }); }); return () => { draft.dispose(); }; }, [draft]);
-  useEffect(() => { queueMicrotask(() => { client.draftMaterials().then(setAssets).catch((error: unknown) => { setFailure(errorText(error)); }); }); }, [client]);
-  const draftData = (value: CreateValues): Record<string, unknown> => ({ address: value.address, category: value.category, listingType: value.listingType });
-  const change = (next: CreateValues) => { setValues(next); createOperation.current = undefined; draft?.change(draftData(next)); };
+  const submitting = useRef(false);
+  const draft = useMemo(() => {
+    if (!organisationId) return undefined;
+    return createDraftController({ request: (path, options) => props.client.request(path, { ...(options.method ? { method: options.method } : {}), ...(options.headers ? { headers: options.headers } : {}), ...(options.body ? { body: options.body } : {}) }), identity: { userId: props.profile.user.id, organisationId }, id: 'property-create', kind: 'property-create', onStatus: status => { setDraftStatus(status); if (loadAttempt > 0 && status.state === 'saved') setRestoreFailure(undefined); } });
+  }, [loadAttempt, organisationId, props.client, props.profile.user.id]);
+  useEffect(() => () => { draft?.dispose(); }, [draft]);
+  useEffect(() => { if (!draft) return; let active = true; queueMicrotask(() => { draft.restore().then(snapshot => { if (!active) return; if (snapshot) { setValues(restoredValues(snapshot.data)); createOperation.current = restoredOperation(snapshot.data); setPendingPropertyId(createOperation.current?.propertyId); } setRestored(true); }).catch((error: unknown) => { if (active) setRestoreFailure(errorText(error)); }); }); return () => { active = false; }; }, [draft, loadAttempt]);
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      Promise.all([client.draftMaterials(), props.profile.estateAgents?.voiceEnabled === true ? client.voiceDrafts() : Promise.resolve([] as readonly VoiceDraft[])])
+        .then(([materials, recordings]) => { if (active) { setAssets(materials); setVoiceDrafts(recordings); setSourcesLoaded(true); } })
+        .catch((error: unknown) => { if (active) setSourceFailure(errorText(error)); });
+    });
+    return () => { active = false; };
+  }, [client, loadAttempt, props.profile.estateAgents?.voiceEnabled]);
+  const draftData = (value: CreateValues, operation?: PendingCreateOperation): Record<string, unknown> => ({
+    address: value.address, category: value.category, listingType: value.listingType,
+    ...(operation ? {
+      createOperationFingerprint: operation.fingerprint,
+      createOperationKey: operation.key,
+      ...(operation.input ? { createOperationInput: operation.input } : {}),
+      ...(operation.assetIds ? { createOperationAssetIds: operation.assetIds } : {}),
+      ...(operation.voiceDraftId ? { createOperationVoiceDraftId: operation.voiceDraftId } : {}),
+      ...(operation.propertyId ? { createOperationPropertyId: operation.propertyId } : {}),
+    } : {}),
+  });
+  const change = (next: CreateValues) => {
+    if (pendingPropertyId) return;
+    setValues(next); createOperation.current = undefined; draft?.change(draftData(next));
+  };
   const resolve = (current: RemoteDraft | null | undefined, next: CreateValues, preserveOperation: boolean) => {
     if (!preserveOperation) createOperation.current = undefined;
     const operation = preserveOperation ? createOperation.current : undefined;
-    draft?.resolveConflict(current, operation ? { ...draftData(next), createOperationFingerprint: operation.fingerprint, createOperationKey: operation.key } : draftData(next));
+    draft?.resolveConflict(current, draftData(next, operation));
+    setPendingPropertyId(operation?.propertyId);
     setDraftStatus({ state: 'editing' });
   };
   const propertyRoute = (id: string) => `#properties/${encodeEntityRouteSegment(organisationId ?? '')}/${encodeEntityRouteSegment(id)}/overview`;
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!organisationId || !draft || draftStatus.state === 'conflict') return;
+    if (submitting.current || !restored || !sourcesLoaded || !organisationId || !draft || draftStatus.state === 'conflict') return;
+    submitting.current = true;
     setBusy(true); setFailure(undefined);
     try {
-      const input = { address: values.address, category: values.category || null, marketingType: values.listingType === 'letting' ? 'letting' as const : 'sale' as const, isAuction: values.listingType === 'auction' };
-      const fingerprint = propertyCreateSubmissionFingerprint(input, assets.map(asset => asset.id), voiceDrafts[0]?.id);
-      if (createOperation.current?.fingerprint !== fingerprint) createOperation.current = { fingerprint, key: createMarketingOperationId() };
-      const operation = createOperation.current;
-      draft.change({ ...draftData(values), createOperationFingerprint: operation.fingerprint, createOperationKey: operation.key });
-      const snapshot = await draft.flush();
-      const property = await client.createProperty(input, operation.key);
+      const input = createInput(values);
+      const selectedAssetIds = assets.map(asset => asset.id), selectedVoiceDraftId = voiceDrafts[0]?.id;
+      const fingerprint = propertyCreateSubmissionFingerprint(input, selectedAssetIds, selectedVoiceDraftId);
+      const savedOperation = createOperation.current;
+      let operation: PendingCreateOperation & { readonly input: CreateMarketingPropertyInput; readonly assetIds: readonly string[] };
+      if (savedOperation?.input !== undefined && savedOperation.assetIds !== undefined) {
+        operation = { ...savedOperation, input: savedOperation.input, assetIds: savedOperation.assetIds };
+      } else if (!savedOperation || savedOperation.propertyId === undefined && savedOperation.fingerprint !== fingerprint) {
+        operation = {
+          fingerprint, key: createMarketingOperationId(), input, assetIds: selectedAssetIds,
+          ...(selectedVoiceDraftId ? { voiceDraftId: selectedVoiceDraftId } : {}),
+        };
+      } else {
+        operation = {
+          ...savedOperation, input, assetIds: selectedAssetIds,
+          ...(savedOperation.voiceDraftId || !selectedVoiceDraftId ? {} : { voiceDraftId: selectedVoiceDraftId }),
+        };
+      }
+      createOperation.current = operation;
+      draft.change(draftData(values, operation));
+      let snapshot = await draft.flush();
+      let propertyId = operation.propertyId;
+      if (!propertyId) {
+        if (!snapshot || snapshot.dirty) {
+          throw new Error('The recovery details could not be synced, so the property was not created. Check your connection and try again.');
+        }
+        const property = await client.createProperty(operation.input, operation.key);
+        propertyId = property.id;
+        operation = { ...operation, propertyId };
+        createOperation.current = operation;
+        setPendingPropertyId(propertyId);
+        draft.change(draftData(values, operation));
+        snapshot = await draft.flush();
+      }
+      if (!snapshot || snapshot.dirty) {
+        throw new Error('The property was created, but its recovery details could not be synced. Try finishing setup again.');
+      }
+      if (operation.assetIds.length) await client.attachDraftMaterials(propertyId, operation.assetIds);
+      if (operation.voiceDraftId) {
+        await client.bindVoiceDraft(operation.voiceDraftId, propertyId);
+        await moveVoiceRecording({ organisationId, userId: props.profile.user.id, propertyId, draftId: operation.voiceDraftId });
+      }
+      await draft.committed(snapshot);
       createOperation.current = undefined;
-      setCreatedId(property.id); await draft.committed(snapshot);
-      const attachmentFailures: string[] = [];
-      if (assets.length) await client.attachDraftMaterials(property.id, assets.map(asset => asset.id)).catch(() => { attachmentFailures.push('The private source files remain available to attach later.'); });
-      const voice = voiceDrafts[0];
-      if (voice) await Promise.all([client.bindVoiceDraft(voice.id, property.id), moveVoiceRecording({ organisationId, userId: props.profile.user.id, propertyId: property.id, draftId: voice.id })]).catch(() => { attachmentFailures.push('The private recording remains available to recover later.'); });
-      if (attachmentFailures.length) { setFailure(`Property created. ${attachmentFailures.join(' ')}`); return; }
-      props.onNavigate(propertyRoute(property.id));
-    } catch (error) { setFailure(errorText(error)); } finally { setBusy(false); }
+      setPendingPropertyId(undefined);
+      setCreatedId(propertyId);
+      props.onNavigate(propertyRoute(propertyId));
+    } catch (error) { setFailure(errorText(error)); } finally { submitting.current = false; setBusy(false); }
+  };
+  const discardRemainingSources = async () => {
+    const operation = createOperation.current;
+    if (submitting.current || !operation?.propertyId || !draft || !organisationId || draftStatus.state === 'conflict') return;
+    submitting.current = true; setBusy(true); setFailure(undefined);
+    try {
+      const [privateAssets, privateVoiceDrafts] = await Promise.all([
+        client.draftMaterials(),
+        operation.voiceDraftId ? client.voiceDrafts() : Promise.resolve([] as readonly VoiceDraft[]),
+      ]);
+      const pendingAssetIds = new Set(operation.assetIds ?? []);
+      for (const asset of privateAssets) if (pendingAssetIds.has(asset.id)) await client.deleteDraftMaterial(asset.id);
+      if (operation.voiceDraftId && privateVoiceDrafts.some(item => item.id === operation.voiceDraftId)) {
+        await client.discardVoiceDraft(operation.voiceDraftId);
+      }
+      if (operation.voiceDraftId) {
+        await removeVoiceRecording(voiceStorageScope(organisationId, props.profile.user.id, null), operation.voiceDraftId);
+      }
+      const snapshot = draft.snapshot();
+      await draft.committed(snapshot);
+      createOperation.current = undefined;
+      setPendingPropertyId(undefined);
+      setConfirmDiscard(false);
+      setCreatedId(operation.propertyId);
+      props.onNavigate(propertyRoute(operation.propertyId));
+    } catch (error) { setFailure(errorText(error)); } finally { submitting.current = false; setBusy(false); }
   };
   if (!organisationId) return <section className="mk-page"><PageHeader title="Add property" /><p className="mk-status mk-status--error" role="alert">Choose an agency before adding a property.</p></section>;
   const voiceScope = voiceStorageScope(organisationId, props.profile.user.id, null);
-  return <section className="mk-page"><PageHeader title="Add property" description="Start with the address and listing type. Source material remains private until creation." />{failure ? <p className="mk-status mk-status--error" role="alert">{failure}</p> : null}{createdId ? <button className="mk-button" type="button" onClick={() => { props.onNavigate(propertyRoute(createdId)); }}>Continue to property</button> : <><form className="mk-panel mk-copy-grid" onSubmit={event => { submit(event).catch(() => undefined); }}><label className="mk-field"><span>Property address</span><input autoComplete="street-address" required value={values.address} disabled={busy} onChange={event => { change({ ...values, address: event.target.value }); }}/></label><label className="mk-field"><span>Property category</span><select required value={values.category} disabled={busy} onChange={event => { change({ ...values, category: event.target.value }); }}><option value="residential">Residential</option><option value="commercial">Commercial</option><option value="land">Land</option><option value="development">Development</option><option value="other">Other</option></select></label><label className="mk-field"><span>Listing type</span><select value={values.listingType} disabled={busy} onChange={event => { change({ ...values, listingType: event.target.value as CreateValues['listingType'] }); }}><option value="sale">For sale</option><option value="letting">To let</option><option value="auction">Auction</option></select></label>{draftStatus.state === 'conflict' ? <div className="mk-callout mk-callout--warning"><strong>This form changed on another device.</strong><div className="mk-actions"><button className="mk-button mk-button--secondary" type="button" onClick={() => { resolve(draftStatus.current, values, true); }}>Keep this device</button>{draftStatus.current ? <button className="mk-button mk-button--secondary" type="button" onClick={() => { const remote = restoredValues(draftStatus.current?.data ?? {}); setValues(remote); resolve(draftStatus.current, remote, false); }}>Use saved version</button> : null}</div></div> : null}<div className="mk-actions"><button className="mk-button mk-button--secondary" type="button" disabled={busy} onClick={() => { props.onNavigate('#properties'); }}>Cancel</button><button className="mk-button" type="submit" disabled={busy || draftStatus.state === 'conflict'}>{busy ? 'Creating property…' : 'Create property'}</button></div></form><DraftMaterials client={client} assets={assets} setAssets={setAssets} disabled={busy}/>{props.profile.estateAgents?.voiceEnabled === true ? <DraftVoice client={client} scope={voiceScope} drafts={voiceDrafts} setDrafts={setVoiceDrafts} disabled={busy}/> : null}</>}</section>;
+  const recovering = pendingPropertyId !== undefined, loading = !restored || !sourcesLoaded;
+  return <section className="mk-page"><PageHeader title="Add property" description="Start with the address and listing type. Source material remains private until creation." />{failure ? <p className="mk-status mk-status--error" role="alert">{failure}</p> : null}{restoreFailure || sourceFailure ? <div className="mk-callout mk-callout--warning" role="alert"><strong>Your private draft could not be restored safely.</strong><p>{restoreFailure ?? sourceFailure}</p><button className="mk-button mk-button--secondary" type="button" onClick={() => { setRestored(false); setSourcesLoaded(false); setRestoreFailure(undefined); setSourceFailure(undefined); setLoadAttempt(value => value + 1); }}>Retry private draft</button></div> : loading ? <p role="status" className="mk-status">Restoring your private property draft…</p> : null}{createdId ? <button className="mk-button" type="button" onClick={() => { props.onNavigate(propertyRoute(createdId)); }}>Continue to property</button> : <><form className="mk-panel mk-copy-grid" onSubmit={event => { submit(event).catch(() => undefined); }}><label className="mk-field"><span>Property address</span><input autoComplete="street-address" required value={values.address} disabled={loading || busy || recovering} onChange={event => { change({ ...values, address: event.target.value }); }}/></label><label className="mk-field"><span>Property category</span><select required value={values.category} disabled={loading || busy || recovering} onChange={event => { change({ ...values, category: event.target.value }); }}><option value="residential">Residential</option><option value="commercial">Commercial</option><option value="land">Land</option><option value="development">Development</option><option value="other">Other</option></select></label><label className="mk-field"><span>Listing type</span><select value={values.listingType} disabled={loading || busy || recovering} onChange={event => { change({ ...values, listingType: event.target.value as CreateValues['listingType'] }); }}><option value="sale">For sale</option><option value="letting">To let</option><option value="auction">Auction</option></select></label>{recovering ? <div className="mk-callout mk-callout--warning"><strong>The property was created, but its private source material still needs to be linked.</strong><p>Finish the existing property setup before starting another property. If the remaining private sources are no longer needed, discard them and continue to the property.</p></div> : null}{draftStatus.state === 'conflict' ? <div className="mk-callout mk-callout--warning"><strong>This form changed on another device.</strong><div className="mk-actions"><button className="mk-button mk-button--secondary" type="button" onClick={() => { resolve(draftStatus.current, values, true); }}>Keep this device</button>{draftStatus.current && !recovering ? <button className="mk-button mk-button--secondary" type="button" onClick={() => { const remote = restoredValues(draftStatus.current?.data ?? {}); setValues(remote); resolve(draftStatus.current, remote, false); }}>Use saved version</button> : null}</div></div> : null}<div className="mk-actions"><button className="mk-button mk-button--secondary" type="button" disabled={busy} onClick={() => { props.onNavigate('#properties'); }}>Cancel</button>{recovering ? <button className="mk-button mk-button--secondary" type="button" disabled={busy || draftStatus.state === 'conflict'} onClick={() => { setConfirmDiscard(true); }}>Discard remaining private sources</button> : null}<button className="mk-button" type="submit" disabled={loading || busy || draftStatus.state === 'conflict'}>{busy ? (recovering ? 'Finishing setup…' : 'Creating property…') : recovering ? 'Finish property setup' : 'Create property'}</button></div></form>{recovering || loading ? null : <><DraftMaterials client={client} assets={assets} setAssets={setAssets} disabled={busy}/>{props.profile.estateAgents?.voiceEnabled === true ? <DraftVoice client={client} scope={voiceScope} drafts={voiceDrafts} setDrafts={setVoiceDrafts} disabled={busy}/> : null}</>}</>}<ConfirmDialog open={confirmDiscard} title="Discard remaining private sources?" confirmLabel="Discard sources and continue" cancelLabel="Keep sources" destructive busy={busy} onClose={() => { setConfirmDiscard(false); }} onConfirm={() => { discardRemainingSources().catch(() => undefined); }}><p>This permanently removes only the source files and recording that are still private. Sources already linked to the created property are kept.</p></ConfirmDialog></section>;
 }
 
 export function CreatePropertyPage(props: FeatureProps) {

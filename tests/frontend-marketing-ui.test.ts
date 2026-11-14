@@ -9,7 +9,7 @@ let origin = '';
 let closeServer: (() => Promise<void>) | undefined;
 let source = '';
 
-type HarnessMode = 'marketing' | 'marketing-booleans' | 'create' | 'create-conflict' | 'marketing-job' | 'marketing-pending' | 'marketing-conflict' | 'marketing-conflict-same' | 'marketing-adoption-race' | 'guided-campaign' | 'brand-job';
+type HarnessMode = 'marketing' | 'marketing-booleans' | 'create' | 'create-conflict' | 'create-recovery' | 'create-recovery-conflict' | 'create-uncertain' | 'marketing-job' | 'marketing-pending' | 'marketing-conflict' | 'marketing-conflict-same' | 'marketing-adoption-race' | 'guided-campaign' | 'brand-job';
 async function pageWithHarness(mode: HarnessMode): Promise<Page> {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -41,8 +41,10 @@ beforeAll(async () => {
         const campaign = { id:'campaign-1', propertyId:'property-1', brandVersionId:'brand-1', version:2, revision:4, propertyRevision:4, status:'ready', content, issues:[], photoOrder:['photo-1','photo-2'], crops:{'photo-1':'top'}, assetIds:['photo-1','photo-2'], stale:false, approvalEligible:true, files:[] };
         const detail = { property, assets, campaigns:[campaign], campaignPage:{hasMore:false,nextCursor:null}, jobs:[], history:[] };
         const profile = { authenticated:true, user:{id:'user-1',email:'user@example.test'}, organisationId:'org-1', organisations:[{id:'org-1',name:'Agency',role:'owner'}], agencyExperience:true, estateAgents:{enabled:true,voiceEnabled:false}, crmScope:'full' };
-        const createKeys = [], draftWrites = [], retryPaths = [], campaignUpdateRequests = [], factConfirmations = [];
-        let activeMode = '', propertyReads = 0, brandReads = 0, staleLoadAborts = 0, releaseStaleProperty, lastSavedCampaign, lastSavedJob;
+        const createKeys = [], createBodies = [], draftWrites = [], retryPaths = [], campaignUpdateRequests = [], factConfirmations = [], attachmentTargets = [], voiceTargets = [], navigations = [];
+        let activeMode = '', propertyReads = 0, brandReads = 0, staleLoadAborts = 0, releaseStaleProperty, lastSavedCampaign, lastSavedJob, recoveryDraft, recoveryMaterialAttached = false, recoveryVoiceBinds = 0, recoveryDraftDeletes = 0, draftMaterialDeletes = 0, voiceDraftDeletes = 0, uncertainReloaded = false, propertyWasCreated = false, recoveryConflictTriggered = false, mountedRoot;
+        const recoveryAsset = { id:'asset-recovery', kind:'particulars', filename:'recovery.pdf', contentType:'application/pdf', bytes:128 };
+        const recoveryVoice = { id:'00000000-0000-4000-8000-000000000099', filename:'recovery.webm', contentType:'audio/webm', updatedAt:1, expectedChunks:1, uploadedChunks:1, complete:true };
         const runningJob = { id:'job-1', type:'campaign_render', targetId:'campaign-1', status:'running' };
         const failedJob = { ...runningJob, status:'failed', error:'Generation stopped.' };
         const pendingCampaign = { ...campaign, revision:3, status:'generating', content:{ headline:'', description:'', features:[], socialCaptions:[], approvalEmail:'' }, photoOrder:[], crops:{}, approvalEligible:false };
@@ -105,29 +107,60 @@ beforeAll(async () => {
               lastSavedCampaign = saved; lastSavedJob = job;
               return { campaign:saved, job };
             }
-            if (path === '/api/estate-agents/draft-material/assets') return { assets:[] };
+            if (path === '/api/estate-agents/draft-material/assets') {
+              if (activeMode === 'create-uncertain' && uncertainReloaded) await new Promise(resolve => setTimeout(resolve, 200));
+              return { assets:activeMode.startsWith('create-recovery') && !recoveryMaterialAttached || activeMode === 'create-uncertain' && uncertainReloaded ? [recoveryAsset] : [] };
+            }
+            if (path === '/api/estate-agents/voice-drafts') {
+              if (activeMode === 'create-uncertain' && uncertainReloaded) await new Promise(resolve => setTimeout(resolve, 200));
+              return { drafts:activeMode.startsWith('create-recovery') && recoveryVoiceBinds < 2 || activeMode === 'create-uncertain' && uncertainReloaded ? [recoveryVoice] : [] };
+            }
+            if (path === '/api/estate-agents/draft-material/assets/' + recoveryAsset.id && method === 'DELETE') { draftMaterialDeletes += 1; return { ok:true }; }
+            if (path === '/api/estate-agents/voice-drafts/' + recoveryVoice.id && method === 'DELETE') { voiceDraftDeletes += 1; return { ok:true }; }
+            if (path === '/api/estate-agents/properties/property-created/draft-material' && method === 'POST') {
+              attachmentTargets.push(JSON.parse(String(init.body)));
+              recoveryMaterialAttached = true;
+              return { assets:[recoveryAsset] };
+            }
+            if (path === '/api/estate-agents/voice-drafts/' + recoveryVoice.id + '/bind' && method === 'POST') {
+              voiceTargets.push(JSON.parse(String(init.body)));
+              recoveryVoiceBinds += 1;
+              if (activeMode === 'create-recovery' && recoveryVoiceBinds === 1) throw new Error('Voice binding interrupted.');
+              return { draft:{ ...recoveryVoice, propertyId:'property-created' } };
+            }
             if (path === '/api/drafts/property-create') {
               if (method === 'GET') {
+                if (activeMode.startsWith('create-recovery') || activeMode === 'create-uncertain') {
+                  if (!recoveryDraft) throw Object.assign(new Error('missing'), { status:404 });
+                  return { draft:recoveryDraft };
+                }
                 if (activeMode === 'create-conflict') {
                   await new Promise(resolve => setTimeout(resolve, 350));
                   return { draft:{ data:{address:'Remote House',category:'land',listingType:'sale'}, baseRevision:null, revision:'remote-1' } };
                 }
                 throw Object.assign(new Error('missing'), { status:404 });
               }
-              if (method === 'DELETE') return { ok:true };
+              if (method === 'DELETE') { if (activeMode.startsWith('create-recovery') || activeMode === 'create-uncertain') { recoveryDraft = undefined; recoveryDraftDeletes += 1; } return { ok:true }; }
               const body = JSON.parse(String(init.body));
               draftWrites.push(body);
+              if (activeMode === 'create-recovery-conflict' && propertyWasCreated && !recoveryConflictTriggered) {
+                recoveryConflictTriggered = true;
+                throw { code:'draft_conflict', current:{ data:{ address:'Colleague House', category:'land', listingType:'sale' }, baseRevision:null, revision:'colleague-2' } };
+              }
+              if (activeMode.startsWith('create-recovery') || activeMode === 'create-uncertain') recoveryDraft = { data:body.data, baseRevision:body.baseRevision, revision:body.writeId };
               return { draft:{ data:body.data, baseRevision:body.baseRevision, revision:body.writeId } };
             }
             if (path === '/api/estate-agents/properties' && method === 'POST') {
               createKeys.push(new Headers(init.headers).get('x-idempotency-key'));
+              createBodies.push(JSON.parse(String(init.body)));
+              if (activeMode.startsWith('create-recovery')) { propertyWasCreated = true; return { property:{ ...property, id:'property-created', address:JSON.parse(String(init.body)).address } }; }
               throw new Error('Connection lost after submission.');
             }
             throw new Error('Unexpected request: ' + method + ' ' + path);
           },
           cancelPending(){}, dispose(){},
         };
-        const props = { client:office, profile, hash:'#properties/org-1/property-1/marketing', onNavigate(){}, async onLaunch(){}, async onProfileChange(){}, async onLinkChat(){} };
+        const props = { client:office, profile, hash:'#properties/org-1/property-1/marketing', onNavigate(hash){ navigations.push(hash); }, async onLaunch(){}, async onProfileChange(){}, async onLinkChat(){} };
         let navigateJourney = () => {};
         function GuidedJourney() {
           const [hash, setHash] = React.useState('#properties');
@@ -137,18 +170,27 @@ beforeAll(async () => {
         }
         window.MarketingHarness = {
           createKeys,
+          createBodies,
           draftWrites,
           retryPaths,
           campaignUpdateRequests,
           factConfirmations,
+          attachmentTargets,
+          voiceTargets,
+          navigations,
+          recovery: () => ({ recoveryDraft, recoveryMaterialAttached, recoveryVoiceBinds, recoveryDraftDeletes, draftMaterialDeletes, voiceDraftDeletes }),
           counts: () => ({ propertyReads, brandReads, staleLoadAborts }),
           releaseStale: () => { releaseStaleProperty?.(); },
           navigate: hash => { navigateJourney(hash); },
           mount(mode) {
             activeMode = mode;
-            const root = createRoot(document.getElementById('root'));
-            root.render(mode === 'brand-job' ? <AgencyBrandPage {...props}/> : mode === 'guided-campaign' ? <GuidedJourney/> : mode === 'marketing-booleans' ? <MarketingPage {...props} hash="#properties/org-1/property-1/overview"/> : mode.startsWith('marketing') ? <MarketingPage {...props}/> : <CreatePropertyPage {...props} hash="#properties/new"/>);
+            profile.estateAgents.voiceEnabled = mode.startsWith('create-recovery') || mode === 'create-uncertain';
+            if (mode.startsWith('create-recovery') && !recoveryDraft && recoveryDraftDeletes === 0) recoveryDraft = { data:{ address:'Recovery House', category:'residential', listingType:'sale' }, baseRevision:null, revision:'recovery-1' };
+            mountedRoot?.unmount();
+            mountedRoot = createRoot(document.getElementById('root'));
+            mountedRoot.render(mode === 'brand-job' ? <AgencyBrandPage {...props}/> : mode === 'guided-campaign' ? <GuidedJourney/> : mode === 'marketing-booleans' ? <MarketingPage {...props} hash="#properties/org-1/property-1/overview"/> : mode.startsWith('marketing') ? <MarketingPage {...props}/> : <CreatePropertyPage {...props} hash="#properties/new"/>);
           },
+          remount() { if (activeMode === 'create-uncertain') uncertainReloaded = true; this.mount(activeMode); },
         };
       `,
     },
@@ -293,29 +335,171 @@ describe('frontend marketing browser interactions', () => {
     } finally { await page.close(); }
   });
 
-  it('resolves property-create draft conflicts against the fresh remote baseline', async () => {
-    const localPage = await pageWithHarness('create-conflict');
+  it('guards duplicate submits and preserves the saved operation while changed sources load after reload', async () => {
+    const page = await pageWithHarness('create-uncertain');
     try {
-      const address = localPage.getByLabel('Property address');
+      const address = page.getByLabel('Property address');
+      await expect.poll(() => address.isEnabled()).toBe(true);
+      await address.fill('Uncertain House');
+      await page.locator('form').evaluate((form: HTMLFormElement) => { form.requestSubmit(); form.requestSubmit(); });
+      await expect.poll(async () => page.getByRole('alert').textContent()).toContain('Connection lost after submission.');
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { createKeys: string[] } }).MarketingHarness.createKeys.length)).toBe(1);
+
+      await page.evaluate(() => { (window as unknown as { MarketingHarness: { remount(): void } }).MarketingHarness.remount(); });
+      await expect.poll(() => page.getByLabel('Property address').inputValue()).toBe('Uncertain House');
+      expect(await page.getByRole('button', { name: 'Create property' }).isDisabled()).toBe(true);
+      await expect.poll(() => page.getByText('recovery.pdf', { exact: true }).count()).toBe(1);
+      await page.getByRole('button', { name: 'Create property' }).click();
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { createKeys: string[] } }).MarketingHarness.createKeys.length)).toBe(2);
+
+      const result = await page.evaluate(() => {
+        const harness = (window as unknown as { MarketingHarness: {
+          createKeys: string[];
+          createBodies: Array<Record<string, unknown>>;
+          recovery(): { recoveryDraft?: { data: Record<string, unknown> } };
+        } }).MarketingHarness;
+        return { keys:harness.createKeys, bodies:harness.createBodies, recovery:harness.recovery() };
+      });
+      expect(result.keys[1]).toBe(result.keys[0]);
+      expect(result.bodies).toEqual([
+        { address:'Uncertain House', category:'residential', marketingType:'sale', isAuction:false },
+        { address:'Uncertain House', category:'residential', marketingType:'sale', isAuction:false },
+      ]);
+      expect(result.recovery.recoveryDraft?.data).toMatchObject({ createOperationAssetIds:[] });
+      expect(result.recovery.recoveryDraft?.data).not.toHaveProperty('createOperationVoiceDraftId');
+    } finally { await page.close(); }
+  });
+
+  it('recovers the same created property after a partial material bind and reload', async () => {
+    const page = await pageWithHarness('create-recovery');
+    try {
+      await expect.poll(() => page.getByLabel('Property address').inputValue()).toBe('Recovery House');
+      await expect.poll(() => page.getByText('recovery.pdf', { exact: true }).count()).toBe(1);
+      await page.getByRole('button', { name: 'Create property' }).click();
+      await expect.poll(async () => page.getByRole('alert').textContent()).toContain('Voice binding interrupted.');
+
+      const first = await page.evaluate(() => {
+        const harness = (window as unknown as { MarketingHarness: {
+          createKeys: string[];
+          attachmentTargets: Array<{ assetIds: string[] }>;
+          voiceTargets: Array<{ propertyId: string }>;
+          recovery(): { recoveryDraft?: { data: Record<string, unknown> }; recoveryDraftDeletes: number };
+        } }).MarketingHarness;
+        return {
+          keys: harness.createKeys,
+          attachments: harness.attachmentTargets,
+          voices: harness.voiceTargets,
+          recovery: harness.recovery(),
+        };
+      });
+      expect(first.keys).toHaveLength(1);
+      expect(first.attachments).toEqual([{ assetIds: ['asset-recovery'] }]);
+      expect(first.voices).toEqual([{ propertyId: 'property-created' }]);
+      expect(first.recovery.recoveryDraft?.data).toMatchObject({
+        createOperationPropertyId: 'property-created',
+        createOperationAssetIds: ['asset-recovery'],
+        createOperationVoiceDraftId: '00000000-0000-4000-8000-000000000099',
+      });
+      expect(first.recovery.recoveryDraftDeletes).toBe(0);
+      await expect.poll(() => page.getByLabel('Property address').isDisabled()).toBe(true);
+
+      await page.evaluate(() => {
+        (window as unknown as { MarketingHarness: { remount(): void } }).MarketingHarness.remount();
+      });
+      await expect.poll(() => page.getByRole('button', { name: 'Finish property setup' }).count()).toBe(1);
+      await expect.poll(() => page.getByLabel('Property address').isDisabled()).toBe(true);
+      await page.getByRole('button', { name: 'Finish property setup' }).click();
+      await expect.poll(async () => page.evaluate(() => {
+        const harness = (window as unknown as { MarketingHarness: { navigations: string[] } }).MarketingHarness;
+        return harness.navigations.at(-1);
+      })).toBe('#properties/org-1/property-created/overview');
+
+      const final = await page.evaluate(() => {
+        const harness = (window as unknown as { MarketingHarness: {
+          createKeys: string[];
+          attachmentTargets: Array<{ assetIds: string[] }>;
+          voiceTargets: Array<{ propertyId: string }>;
+          recovery(): { recoveryDraft?: unknown; recoveryDraftDeletes: number };
+        } }).MarketingHarness;
+        return {
+          keys: harness.createKeys,
+          attachments: harness.attachmentTargets,
+          voices: harness.voiceTargets,
+          recovery: harness.recovery(),
+        };
+      });
+      expect(final.keys).toHaveLength(1);
+      expect(final.attachments).toEqual([
+        { assetIds: ['asset-recovery'] },
+        { assetIds: ['asset-recovery'] },
+      ]);
+      expect(final.voices).toEqual([
+        { propertyId: 'property-created' },
+        { propertyId: 'property-created' },
+      ]);
+      expect(final.recovery.recoveryDraft).toBeUndefined();
+      expect(final.recovery.recoveryDraftDeletes).toBe(1);
+    } finally { await page.close(); }
+  });
+
+  it('can discard only the still-private recovery sources and continue to the existing property', async () => {
+    const page = await pageWithHarness('create-recovery');
+    try {
+      await expect.poll(() => page.getByText('recovery.pdf', { exact: true }).count()).toBe(1);
+      await page.getByRole('button', { name: 'Create property' }).click();
+      await expect.poll(async () => page.getByRole('alert').textContent()).toContain('Voice binding interrupted.');
+      await page.getByRole('button', { name: 'Discard remaining private sources' }).click();
+      const dialog = page.getByRole('alertdialog', { name: 'Discard remaining private sources?' });
+      await dialog.getByRole('button', { name: 'Discard sources and continue' }).click();
+      await expect.poll(async () => page.evaluate(() => {
+        const harness = (window as unknown as { MarketingHarness: { navigations: string[] } }).MarketingHarness;
+        return harness.navigations.at(-1);
+      })).toBe('#properties/org-1/property-created/overview');
+      const result = await page.evaluate(() => {
+        const harness = (window as unknown as { MarketingHarness: {
+          createKeys: string[];
+          recovery(): { recoveryDraft?: unknown; recoveryDraftDeletes: number; draftMaterialDeletes: number; voiceDraftDeletes: number };
+        } }).MarketingHarness;
+        return { createCount:harness.createKeys.length, ...harness.recovery() };
+      });
+      expect(result).toMatchObject({ createCount:1, recoveryDraftDeletes:1, draftMaterialDeletes:0, voiceDraftDeletes:1 });
+      expect(result.recoveryDraft).toBeUndefined();
+    } finally { await page.close(); }
+  });
+
+  it('cannot abandon a created property when its recovery-envelope write conflicts', async () => {
+    const page = await pageWithHarness('create-recovery-conflict');
+    try {
+      await expect.poll(() => page.getByText('recovery.pdf', { exact: true }).count()).toBe(1);
+      await page.getByRole('button', { name: 'Create property' }).click();
+      await expect.poll(() => page.getByText('This form changed on another device.').count()).toBe(1);
+      expect(await page.getByRole('button', { name: 'Use saved version' }).count()).toBe(0);
+      expect(await page.getByRole('button', { name: 'Discard remaining private sources' }).isDisabled()).toBe(true);
+      expect(await page.getByLabel('Property address').isDisabled()).toBe(true);
+      await page.getByRole('button', { name: 'Keep this device' }).click();
+      await page.getByRole('button', { name: 'Finish property setup' }).click();
+      await expect.poll(async () => page.evaluate(() => {
+        const harness = (window as unknown as { MarketingHarness: { navigations: string[] } }).MarketingHarness;
+        return harness.navigations.at(-1);
+      })).toBe('#properties/org-1/property-created/overview');
+      expect(await page.evaluate(() => (window as unknown as { MarketingHarness: { createKeys: string[] } }).MarketingHarness.createKeys.length)).toBe(1);
+    } finally { await page.close(); }
+  });
+
+  it('waits for the initial property-create draft restore before accepting edits', async () => {
+    const page = await pageWithHarness('create-conflict');
+    try {
+      const address = page.getByLabel('Property address');
+      expect(await address.isDisabled()).toBe(true);
+      await expect.poll(() => address.inputValue()).toBe('Remote House');
+      await expect.poll(() => address.isEnabled()).toBe(true);
       await address.fill('Local House');
-      await expect.poll(async () => localPage.getByText('This form changed on another device.').count()).toBe(1);
-      await localPage.getByRole('button', { name: 'Keep this device' }).click();
       expect(await address.inputValue()).toBe('Local House');
-      await expect.poll(async () => localPage.evaluate(() => {
+      await expect.poll(async () => page.evaluate(() => {
         const writes = (window as unknown as { MarketingHarness: { draftWrites: Array<{ revision: string | null }> } }).MarketingHarness.draftWrites;
         return writes.some(write => write.revision === 'remote-1');
       }), { timeout: 3_000 }).toBe(true);
-    } finally { await localPage.context().close(); }
-
-    const remotePage = await pageWithHarness('create-conflict');
-    try {
-      const address = remotePage.getByLabel('Property address');
-      await address.fill('Another Local House');
-      await expect.poll(async () => remotePage.getByText('This form changed on another device.').count()).toBe(1);
-      await remotePage.getByRole('button', { name: 'Use saved version' }).click();
-      await expect.poll(() => address.inputValue()).toBe('Remote House');
-      expect(await remotePage.getByLabel('Property category').inputValue()).toBe('land');
-    } finally { await remotePage.context().close(); }
+    } finally { await page.context().close(); }
   });
 
   it('polls active marketing and brand jobs and exposes the existing retry operation', async () => {

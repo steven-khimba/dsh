@@ -145,10 +145,50 @@ describe('greenfield database configuration', () => {
       .toThrow(/missing trigger estate_job_asset_guard.*missing column estate_assets\.delete_requested_at/);
   });
 
-  it('accepts the complete schema with additional database metadata', () => {
+  it('accepts the complete schema with Cloudflare-managed database metadata', () => {
     const raw = freshDatabase();
-    raw.exec('CREATE TABLE deployment_metadata (id TEXT PRIMARY KEY);');
-    expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all())).not.toThrow();
+    const actual = raw.prepare(schemaMetadataQuery).all().concat({
+      kind: 'table', table_name: '_cf_internal', name: '_cf_internal',
+      declared_type: null, required: null, primary_key: null, default_value: null,
+      definition: 'CREATE TABLE _cf_internal (key TEXT PRIMARY KEY)',
+    });
+    expect(() => assertDatabaseSchema(schema, actual)).not.toThrow();
+  });
+
+  it.each([
+    {
+      kind: 'table', table_name: 'deployment_metadata', name: 'deployment_metadata',
+      declared_type: null, required: null, primary_key: null, default_value: null,
+      definition: 'CREATE TABLE deployment_metadata (id TEXT PRIMARY KEY)',
+    },
+    {
+      kind: 'column', table_name: 'organisations', name: 'legacy_flag',
+      declared_type: 'INTEGER', required: 0, primary_key: 0, default_value: null, definition: null,
+    },
+    {
+      kind: 'index', table_name: 'organisations', name: 'legacy_organisation_index',
+      declared_type: null, required: null, primary_key: null, default_value: null,
+      definition: 'CREATE INDEX legacy_organisation_index ON organisations(name)',
+    },
+    {
+      kind: 'trigger', table_name: 'organisations', name: 'legacy_organisation_trigger',
+      declared_type: null, required: null, primary_key: null, default_value: null,
+      definition: 'CREATE TRIGGER legacy_organisation_trigger AFTER INSERT ON organisations BEGIN SELECT 1; END',
+    },
+    {
+      kind: 'trigger', table_name: 'organisations', name: '_cf_disguised_application_trigger',
+      declared_type: null, required: null, primary_key: null, default_value: null,
+      definition: 'CREATE TRIGGER _cf_disguised_application_trigger AFTER INSERT ON organisations BEGIN SELECT 1; END',
+    },
+    {
+      kind: 'view', table_name: 'active_organisations', name: 'active_organisations',
+      declared_type: null, required: null, primary_key: null, default_value: null,
+      definition: 'CREATE VIEW active_organisations AS SELECT id, name FROM organisations',
+    },
+  ])('rejects unexpected $kind metadata before deployment', unexpected => {
+    const raw = freshDatabase();
+    const actual = raw.prepare(schemaMetadataQuery).all().concat(unexpected);
+    expect(() => assertDatabaseSchema(schema, actual)).toThrow(`unexpected ${unexpected.kind}`);
   });
 
   it('rejects an otherwise compatible database while the retired property master remains', () => {

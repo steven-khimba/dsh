@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import sharp from 'sharp';
+import { PDFDocument } from 'pdf-lib';
 
 function assert(condition, message) { if (!condition) throw new Error(message); }
 const exportValidator = await build({ entryPoints: ['apps/gateway/src/estate-exports.ts'], bundle: true, platform: 'node', format: 'esm', write: false });
@@ -55,7 +56,17 @@ const mock = createServer(async (request,response) => {
   else if (input.system?.startsWith('Create a strict')) { value=brandSpec('svg-logo'); value.layouts.sales.windowCard={...value.layouts.sales.windowCard,width:210,height:297,orientation:'portrait'}; value.layouts.lettings.windowCard={...value.layouts.lettings.windowCard,width:210,height:297,orientation:'portrait'}; value.imagery.overlayOpacity=.05; }
   else if (input.system?.startsWith('Write an Irish')) value={headline:'Elegant two-bedroom Dublin home with bright living spaces, a refined finish and convenient access to established local amenities',description:'A confirmed two bedroom home available to let.',features:['Two bedrooms'],socialCaptions:['10 Qualification Street is available to let.'],approvalEmail:'Please review the attached pack.'};
   else if (input.system?.startsWith('Extract candidate')&&input.prompt?.includes('malformed-extraction-response.pdf')) value=[];
-  else if (input.system?.startsWith('Extract candidate')&&input.prompt?.includes('provenance-check.pdf')) { const payload=JSON.parse(input.prompt.replace(/^Input:\s*/,''));const page=payload.sources[0].pages.find(item=>item.text.trim());const quote=page.text.replace(/\s+/g,' ').trim().split(' ').slice(0,4).join(' ');const trivial=page.text.match(/\d/)?.[0]??page.text.trim()[0];value={suggestions:[{field:'description',value:quote,sourceAssetId:'provenance',page:page.page,sourceText:quote,confidence:.9},{field:'wrongPage',value:quote,sourceAssetId:'provenance',page:page.page+99,sourceText:quote,confidence:.9},{field:'bedrooms',value:Number(trivial)||3,sourceAssetId:'provenance',page:page.page,sourceText:trivial,confidence:.99},{field:'description',value:quote,sourceAssetId:'provenance',page:page.page,sourceText:'x'.repeat(1001),confidence:.9}],conflicts:[]}; }
+  else if (input.system?.startsWith('Extract candidate')&&input.prompt?.includes('provenance-check.pdf')) {
+    const payload=JSON.parse(input.prompt.replace(/^Input:\s*/,''));
+    const page=payload.sources[0].pages.find(item=>item.text.includes('Bedrooms: 2'));
+    assert(page,'The provenance fixture lost its labelled bedroom evidence');
+    value={suggestions:[
+      {field:'bedrooms',value:2,sourceAssetId:'provenance',page:page.page,sourceText:'Bedrooms: 2',confidence:.9},
+      {field:'bedrooms',value:2,sourceAssetId:'provenance',page:page.page+99,sourceText:'Bedrooms: 2',confidence:.9},
+      {field:'bedrooms',value:2,sourceAssetId:'provenance',page:page.page,sourceText:'2',confidence:.99},
+      {field:'bedrooms',value:2,sourceAssetId:'provenance',page:page.page,sourceText:'x'.repeat(1001),confidence:.9},
+    ],conflicts:[]};
+  }
   else if (input.system?.startsWith('Extract candidate')&&input.prompt?.includes('voice-note.txt')) {
     const payload=JSON.parse(input.prompt.replace(/^Input:\s*/,''));
     assert(payload.sources[0].text.includes(voiceTranscript.segments[0].text),'Transcript text was absent from the fact extraction prompt');
@@ -158,8 +169,9 @@ try {
   assert(manyPhotoOutputBytes<=20*1024*1024,`Editorial 60-photo pack exceeded 20 MiB: ${manyPhotoOutputBytes}`);assert(manyPhotoPreviews.length===17,'Editorial 60-photo pack did not preserve all gallery pages');
   const brochure=campaign.value.files.find(file=>file.filename==='property-brochure.pdf');const malformedExtraction=await job({jobId:'qualification-extract-bad1',type:'property-extraction',organisationId:'qualification',payload:{assetIds:['bad-extraction']},assets:[{id:'bad-extraction',filename:'malformed-extraction-response.pdf',kind:'particulars',contentType:'application/pdf',dataBase64:brochure.dataBase64}]});
   assert(malformedExtraction.status===422&&malformedExtraction.value.retryable===false&&malformedExtraction.value.error.includes('required output schema'),'Malformed fact-extraction envelope was not rejected permanently');
-  const provenance=await job({jobId:'qualification-provenance1',type:'property-extraction',organisationId:'qualification',payload:{assetIds:['provenance']},assets:[{id:'provenance',filename:'provenance-check.pdf',kind:'particulars',contentType:'application/pdf',dataBase64:brochure.dataBase64}]});
-  assert(provenance.status===200,JSON.stringify(provenance.value));assert(provenance.value.result.suggestions.length===1&&provenance.value.result.suggestions[0].field==='description','Valid page-level evidence was not retained');assert(provenance.value.result.conflicts.some(item=>item.field==='source_validation'),'Wrong-page or trivial evidence was not rejected');
+  const provenancePdf=await PDFDocument.create();provenancePdf.addPage().drawText('Bedrooms: 2');
+  const provenance=await job({jobId:'qualification-provenance1',type:'property-extraction',organisationId:'qualification',payload:{assetIds:['provenance']},assets:[{id:'provenance',filename:'provenance-check.pdf',kind:'particulars',contentType:'application/pdf',dataBase64:Buffer.from(await provenancePdf.save()).toString('base64')}]});
+  assert(provenance.status===200,JSON.stringify(provenance.value));assert(provenance.value.result.suggestions.length===1&&provenance.value.result.suggestions[0].field==='bedrooms'&&provenance.value.result.suggestions[0].value===2&&provenance.value.result.suggestions[0].page===1,'Valid page-level evidence was not retained');assert(provenance.value.result.conflicts.some(item=>item.field==='source_validation'),'Wrong-page or trivial evidence was not rejected');
   const voiceExtraction = await job({ jobId: 'qualification-voice-facts-01', type: 'property-extraction', organisationId: 'qualification', payload: {}, assets: [
     { id: 'transcript-fixture', filename: 'voice-note.txt', kind: 'transcript', contentType: 'text/plain', dataBase64: Buffer.from('[00:00:00] '+voiceTranscript.segments[0].text).toString('base64') },
   ] });

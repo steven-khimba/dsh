@@ -14,6 +14,31 @@ const MAX_METADATA_BYTES = 256 * 1024 * 1024;
 const MAX_PROMPT_RECEIPTS = 100_000;
 const MAX_STORAGE_UNITS = 64;
 const utf8Bytes = (value: string | null | undefined): number => value === null || value === undefined ? 0 : new TextEncoder().encode(value).length;
+const object = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+
+function cleanScheduleSessionReference(value: unknown, sessionId: string): { value?: unknown; remove: boolean } {
+  const task = object(value);
+  if (!task) return { remove: false };
+  const target = object(task.target);
+  const pending = object(task.pendingDelivery);
+  if (task.sessionId === sessionId
+    || (target?.kind === 'session' || target?.kind === 'new_once') && target.sessionId === sessionId) {
+    return { remove: true };
+  }
+  const involved = Array.isArray(task.involvedSessionIds) && task.involvedSessionIds.includes(sessionId);
+  const staleRecurringReservation = target?.kind === 'new' && pending?.targetSessionId === sessionId;
+  if (!involved && !staleRecurringReservation) {
+    if (pending?.targetSessionId === sessionId) return { remove: true };
+    return { remove: false };
+  }
+  const cleaned = { ...task };
+  if (involved) cleaned.involvedSessionIds = (task.involvedSessionIds as unknown[]).filter(candidate => candidate !== sessionId);
+  if (staleRecurringReservation) delete cleaned.pendingDelivery;
+  return { remove: false, value: cleaned };
+}
 interface StoredPromptReceipt extends Record<string, SqlStorageValue> {
   session_id: string; request_id: string; fingerprint: string; owner: string; state: 'pending' | 'complete';
   status: number | null; response: string | null; content_type: string | null;
@@ -545,16 +570,49 @@ export class WorkspaceStore {
       this.db.sql.exec('DELETE FROM office_events WHERE session_id=?', id);
       this.db.sql.exec('DELETE FROM office_prompt_receipts WHERE session_id=?', id);
       this.db.sql.exec('DELETE FROM office_sessions WHERE id=?', id);
-      // Derived UI records must not retain a deleted conversation's title or content.
-      for (const row of this.db.sql.exec<{ unit: string; table_name: string; record_key: string; value: string }>('SELECT * FROM office_records').toArray()) {
-        if(row.unit==='workspace') {
-          const value=JSON.parse(row.value);
-          for(const key of ['sessionIds','archivedSessionIds','pinnedSessionIds'])if(Array.isArray(value[key]))value[key]=value[key].filter((sessionId:unknown)=>sessionId!==id);
-          const next=JSON.stringify(value);this.reserveMetadata(new TextEncoder().encode(next).length-new TextEncoder().encode(row.value).length);
-          this.db.sql.exec('UPDATE office_records SET value=? WHERE unit=? AND table_name=? AND record_key=?',next,row.unit,row.table_name,row.record_key);
-          continue;
+      // Remove only declared session references. Searching arbitrary JSON text
+      // would delete unrelated records whose user-authored content merely names
+      // the same identifier (notably Schedule titles and prompts).
+      let recordRowId = 0;
+      while (true) {
+        const rows = this.db.sql.exec<{ row_id: number; unit: string; table_name: string; record_key: string; value: string }>(
+          'SELECT rowid AS row_id,* FROM office_records WHERE rowid>? ORDER BY rowid LIMIT 16', recordRowId,
+        ).toArray();
+        if (!rows.length) break;
+        for (const row of rows) {
+          if (row.unit === 'workspace') {
+            const value = object(JSON.parse(row.value) as unknown);
+            if (!value) continue;
+            let changed = false;
+            for (const key of ['sessionIds', 'archivedSessionIds', 'pinnedSessionIds']) {
+              if (!Array.isArray(value[key]) || !value[key].includes(id)) continue;
+              value[key] = value[key].filter((sessionId: unknown) => sessionId !== id);
+              changed = true;
+            }
+            if (!changed) continue;
+            const next = JSON.stringify(value);
+            this.reserveMetadata(utf8Bytes(next) - utf8Bytes(row.value));
+            this.db.sql.exec('UPDATE office_records SET value=? WHERE unit=? AND table_name=? AND record_key=?', next, row.unit, row.table_name, row.record_key);
+            continue;
+          }
+          if (row.unit === 'schedule' && row.table_name === 'tasks') {
+            const cleaned = cleanScheduleSessionReference(JSON.parse(row.value) as unknown, id);
+            if (cleaned.remove) {
+              this.reserveMetadata(-utf8Bytes(row.value));
+              this.db.sql.exec('DELETE FROM office_records WHERE unit=? AND table_name=? AND record_key=?', row.unit, row.table_name, row.record_key);
+            } else if (cleaned.value !== undefined) {
+              const next = JSON.stringify(cleaned.value);
+              this.reserveMetadata(utf8Bytes(next) - utf8Bytes(row.value));
+              this.db.sql.exec('UPDATE office_records SET value=? WHERE unit=? AND table_name=? AND record_key=?', next, row.unit, row.table_name, row.record_key);
+            }
+            continue;
+          }
+          if (row.table_name === 'sessions' && row.record_key === id) {
+            this.reserveMetadata(-utf8Bytes(row.value));
+            this.db.sql.exec('DELETE FROM office_records WHERE unit=? AND table_name=? AND record_key=?', row.unit,row.table_name,row.record_key);
+          }
         }
-        if (row.record_key === id || row.value.includes(JSON.stringify(id))) { this.reserveMetadata(-new TextEncoder().encode(row.value).length); this.db.sql.exec('DELETE FROM office_records WHERE unit=? AND table_name=? AND record_key=?', row.unit,row.table_name,row.record_key); }
+        recordRowId = rows[rows.length - 1]!.row_id;
       }
     });
   }

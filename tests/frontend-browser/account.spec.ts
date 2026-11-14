@@ -341,7 +341,7 @@ test('Today keeps a same-account snapshot visible while its return refresh is pe
   const office = page.frameLocator('#office-panel-proof');
   await expect(office.getByText('Cached property')).toBeVisible();
   await office.locator('html').evaluate(() => { location.hash = '#settings'; });
-  await expect(office.getByRole('heading', { name: 'Settings' })).toBeVisible();
+  await expect(office.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
 
   holdAttention = true;
   await office.locator('html').evaluate(() => { location.hash = '#today'; });

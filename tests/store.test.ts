@@ -167,13 +167,81 @@ describe('ordered durable sessions', () => {
     for (const id of ['a', 'b']) store.createSession({ header: { id } });
     store.openUnit({ name: 'workspace', version: 1, tables: ['workspaces'], hasGlobal: true });
     store.mutateUnit('workspace', { op: 'put', table: 'workspaces', key: 'root', value: { title: 'My workspace', path: '/workspace', sessionIds: ['a', 'b'] } });
+    store.mutateUnit('workspace', { op: 'put', table: 'workspaces', key: 'primitive', value: null });
     store.mutateUnit('workspace', { op: 'global', value: { initialized: true, workspaceIds: ['root'], archivedSessionIds: ['a'], pinnedSessionIds: ['a', 'b'] } });
     store.openUnit({ name: 'session_projcache', version: 1, tables: ['sessions'], hasGlobal: false });
     store.mutateUnit('session_projcache', { op: 'put', table: 'sessions', key: 'a', value: { title: 'Private title' } });
     store.deleteSession('a');
-    expect(store.loadUnit('workspace')).toEqual({ tables: { workspaces: { root: { title: 'My workspace', path: '/workspace', sessionIds: ['b'] } } }, global: { initialized: true, workspaceIds: ['root'], archivedSessionIds: [], pinnedSessionIds: ['b'] } });
+    expect(store.loadUnit('workspace')).toEqual({ tables: { workspaces: { root: { title: 'My workspace', path: '/workspace', sessionIds: ['b'] }, primitive: null } }, global: { initialized: true, workspaceIds: ['root'], archivedSessionIds: [], pinnedSessionIds: ['b'] } });
     expect(store.loadUnit('session_projcache').tables.sessions).toEqual({});
     expect(store.session('b')).not.toBeNull();
+  });
+  it('preserves schedules that only mention or historically involve a deleted conversation', () => {
+    const store = new WorkspaceStore(database().storage as any);
+    for (const id of ['a', 'b']) store.createSession({ header: { id } });
+    store.openUnit({ name: 'schedule', version: 2, tables: ['tasks'], hasGlobal: false });
+    const scheduledAt = '2099-01-01T00:00:00.000Z';
+    store.mutateUnit('schedule', { op: 'put', table: 'tasks', key: 'retained', value: {
+      status: 'active', record: { id: 'retained', title: 'Retained', prompt: 'Review conversation a', scheduledAt },
+      target: { kind: 'session', sessionId: 'b' }, involvedSessionIds: ['a', 'b'],
+    } });
+    store.mutateUnit('schedule', { op: 'put', table: 'tasks', key: 'removed', value: {
+      status: 'active', record: { id: 'removed', title: 'Removed', prompt: 'Deliver', scheduledAt },
+      target: { kind: 'session', sessionId: 'a' }, involvedSessionIds: ['a'],
+    } });
+    store.mutateUnit('schedule', { op: 'put', table: 'tasks', key: 'text-only', value: {
+      status: 'active', record: { id: 'text-only', title: 'a', prompt: 'a', scheduledAt },
+      target: { kind: 'new', create: {} }, involvedSessionIds: [],
+    } });
+    store.mutateUnit('schedule', { op: 'put', table: 'tasks', key: 'recurring-reservation', value: {
+      status: 'active', record: { id: 'recurring-reservation', title: 'Recurring', prompt: 'Run', scheduledAt },
+      target: { kind: 'new', create: {} }, involvedSessionIds: [], pendingDelivery: { targetSessionId: 'a' },
+    } });
+
+    store.deleteSession('a');
+
+    expect(store.loadUnit('schedule').tables.tasks).toEqual({
+      retained: {
+        status: 'active', record: { id: 'retained', title: 'Retained', prompt: 'Review conversation a', scheduledAt },
+        target: { kind: 'session', sessionId: 'b' }, involvedSessionIds: ['b'],
+      },
+      'text-only': {
+        status: 'active', record: { id: 'text-only', title: 'a', prompt: 'a', scheduledAt },
+        target: { kind: 'new', create: {} }, involvedSessionIds: [],
+      },
+      'recurring-reservation': {
+        status: 'active', record: { id: 'recurring-reservation', title: 'Recurring', prompt: 'Run', scheduledAt },
+        target: { kind: 'new', create: {} }, involvedSessionIds: [],
+      },
+    });
+  });
+  it('cleans session references in bounded record pages', () => {
+    const db = database();
+    const recordPageQueries: string[] = [];
+    const storage = {
+      ...db.storage,
+      sql: { exec: (query: string, ...bindings: any[]) => {
+        if (query.includes('SELECT rowid AS row_id,* FROM office_records')) recordPageQueries.push(query);
+        return db.storage.sql.exec(query, ...bindings);
+      } },
+    };
+    const store = new WorkspaceStore(storage as any);
+    store.createSession({ header: { id: 'a' } });
+    store.openUnit({ name: 'bulk', version: 1, tables: ['items'], hasGlobal: false });
+    for (let index = 0; index < 120; index += 1) {
+      store.mutateUnit('bulk', { op: 'put', table: 'items', key: String(index), value: { index } });
+    }
+    store.openUnit({ name: 'schedule', version: 2, tables: ['tasks'], hasGlobal: false });
+    store.mutateUnit('schedule', { op: 'put', table: 'tasks', key: 'late-task', value: {
+      status: 'active', target: { kind: 'session', sessionId: 'a' }, involvedSessionIds: ['a'],
+    } });
+
+    store.deleteSession('a');
+
+    expect(store.loadUnit('schedule').tables.tasks).toEqual({});
+    expect(store.loadUnit('bulk').tables.items).toHaveProperty('119');
+    expect(recordPageQueries.length).toBeGreaterThanOrEqual(2);
+    expect(recordPageQueries.every(query => query.includes('LIMIT 16'))).toBe(true);
   });
   it('limits KV writes to declared tables and requires the current version', () => {
     const store = new WorkspaceStore(database().storage as any); store.openUnit({ name: 'workspaces', version: 1, tables: ['items'], hasGlobal: false });

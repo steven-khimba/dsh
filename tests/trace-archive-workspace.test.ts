@@ -143,6 +143,35 @@ describe('workspace trace archive', () => {
     expect(lines.some(line => line.event?.data?.title === 'Before capture')).toBe(false);
   });
 
+  it('archives only declared native attachment blocks, not digest-shaped message text', async () => {
+    const fixture = await createWorkspaceFixture();
+    enableTraceStorage(fixture);
+    const saved = await fixture.workspace.putArtifact(
+      '__attachments__/declared.txt', new TextEncoder().encode('exact bytes'), 'text/plain', 'attachment',
+    );
+    (fixture.files as any).get = vi.fn(async () => ({ body: new Blob(['exact bytes']).stream() }));
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: 'typed-attachment-chat', createdAt: 1000 } });
+    await runtimeRequest(fixture.workspace, '/sessions/typed-attachment-chat/append', [{
+      seq: 0, time: 2000, type: 'user/message',
+      data: { content: [{ type: 'text', text: `A checksum in prose: sha256:${saved.digest}` }] },
+    }]);
+
+    let lines = await exportedLines(await fixture.workspace.traceDownload('typed-attachment-chat'));
+    expect(lines[0].manifest.attachments).toEqual([]);
+
+    await runtimeRequest(fixture.workspace, '/sessions/typed-attachment-chat/append', [{
+      seq: 1, time: 3000, type: 'user/message', data: { content: [{
+        type: 'file', attachment: {
+          attachmentId: `sha256:${saved.digest}`, name: 'declared.txt', mediaType: 'text/plain', bytes: saved.bytes,
+        },
+      }] },
+    }]);
+    lines = await exportedLines(await fixture.workspace.traceDownload('typed-attachment-chat'));
+    expect(lines[0].manifest.attachments).toEqual([
+      expect.objectContaining({ digest: saved.digest, available: true, source: { artifactId: saved.id, filename: '__attachments__/declared.txt' } }),
+    ]);
+  });
+
   it('rejects a stale event append that resumes after trace preparation', async () => {
     const fixture = await createWorkspaceFixture();
     enableTraceStorage(fixture);
@@ -267,6 +296,49 @@ describe('workspace trace archive', () => {
     expect(fixture.values.has('trace:v1:tombstone:deleted-chat')).toBe(true);
   });
 
+  it('purges only unreferenced attachments with a bounded structural history scan', async () => {
+    const fixture = await createWorkspaceFixture();
+    enableTraceStorage(fixture);
+    const retained = await fixture.workspace.putArtifact(
+      '__attachments__/retained.txt', new TextEncoder().encode('retained'), 'text/plain', 'attachment',
+    );
+    const proseOnly = await fixture.workspace.putArtifact(
+      '__attachments__/prose-only.txt', new TextEncoder().encode('prose only'), 'text/plain', 'attachment',
+    );
+    const deletedSessionOnly = await fixture.workspace.putArtifact(
+      '__attachments__/deleted-session.txt', new TextEncoder().encode('deleted session'), 'text/plain', 'attachment',
+    );
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: 'attachment-survivor', createdAt: 1000 } });
+    await runtimeRequest(fixture.workspace, '/sessions/attachment-survivor/append', Array.from({ length: 101 }, (_, seq) => ({
+      seq, time: 2000 + seq, type: 'user/message',
+      data: { content: [{ type: 'text', text: seq === 0 ? `Checksum sha256:${proseOnly.digest}` : `Message ${seq}` }] },
+    })));
+    await runtimeRequest(fixture.workspace, '/sessions/attachment-survivor/append', [{
+      seq: 101, time: 2200, type: 'user/message', data: { content: [{
+        type: 'file', attachment: { attachmentId: `sha256:${retained.digest}`, name: 'retained.txt', mediaType: 'text/plain', bytes: retained.bytes },
+      }] },
+    }]);
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: 'attachment-deleted', createdAt: 3000 } });
+    await runtimeRequest(fixture.workspace, '/sessions/attachment-deleted/append', [{
+      seq: 0, time: 4000, type: 'user/message', data: { content: [{
+        type: 'file', attachment: {
+          attachmentId: `sha256:${deletedSessionOnly.digest}`, name: 'deleted-session.txt', mediaType: 'text/plain', bytes: deletedSessionOnly.bytes,
+        },
+      }] },
+    }]);
+    const exec = vi.spyOn((fixture.workspace as any).ctx.storage.sql, 'exec');
+
+    await fixture.workspace.deleteHistory('attachment-deleted');
+
+    expect(fixture.workspace.listArtifacts()).toEqual([
+      expect.objectContaining({ id: retained.id, status: 'ready' }),
+    ]);
+    expect(fixture.files.delete).toHaveBeenCalledTimes(2);
+    const historyQueries = exec.mock.calls.filter(([query]) => String(query).includes('SELECT rowid AS row_id,event FROM office_events'));
+    expect(historyQueries.length).toBeGreaterThanOrEqual(2);
+    expect(historyQueries.every(([query]) => String(query).includes('LIMIT 16'))).toBe(true);
+  });
+
   it('preserves local history when archive deletion fails and removes it after retry', async () => {
     const fixture = await createWorkspaceFixture();
     const r2 = enableTraceStorage(fixture);
@@ -299,6 +371,38 @@ describe('workspace trace archive', () => {
     expect([...r2.objects.keys()].some(key => key.includes('/retry-delete-chat/'))).toBe(false);
     expect([...r2.objects.keys()].some(key => key.includes('/healthy-during-delete-retry/'))).toBe(true);
     expect(fixture.values.get('trace:v1:tombstone:retry-delete-chat')).toEqual(expect.objectContaining({ purgedAt: expect.any(Number) }));
+  });
+
+  it('holds the launch gate after runtime stop until conversation deletion finishes', async () => {
+    const fixture = await createWorkspaceFixture();
+    enableTraceStorage(fixture);
+    const sessionId = 'maintenance-gated-chat';
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: sessionId, createdAt: 1000 } });
+    let deletionReached!: () => void;
+    let finishDeletion!: () => void;
+    const reached = new Promise<void>(resolve => { deletionReached = resolve; });
+    const paused = new Promise<void>(resolve => { finishDeletion = resolve; });
+    const original = TraceArchive.prototype.deleteSession;
+    vi.spyOn(TraceArchive.prototype, 'deleteSession').mockImplementation(async function (this: TraceArchive, ...args) {
+      deletionReached();
+      await paused;
+      return original.apply(this, args);
+    });
+    const startRuntime = vi.spyOn(fixture.workspace as any, 'startRuntime').mockResolvedValue(undefined);
+
+    const deletion = fixture.workspace.deleteHistory(sessionId);
+    await reached;
+
+    await expect(fixture.workspace.launch()).rejects.toThrow('Workspace is unavailable');
+    expect((await fixture.workspace.proxy(new Request('http://office.internal/'), 'a'.repeat(43), 'b'.repeat(43))).status).toBe(409);
+    await fixture.workspace.prewarm('signed-in-session');
+    expect(await fixture.workspace.listSchedules('warmAfterSignIn')).toEqual([]);
+    expect(startRuntime).not.toHaveBeenCalled();
+
+    finishDeletion();
+    await deletion;
+    await expect(fixture.workspace.launch()).resolves.toBeUndefined();
+    expect(startRuntime).toHaveBeenCalledOnce();
   });
 
   it('scans new attachment history once per session and leaves caught-up sessions idle', async () => {

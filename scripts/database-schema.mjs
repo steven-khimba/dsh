@@ -7,7 +7,8 @@ export const schemaMetadataQuery = `
 SELECT type AS kind, tbl_name AS table_name, name, NULL AS declared_type,
   NULL AS required, NULL AS primary_key, NULL AS default_value, sql AS definition
 FROM sqlite_master
-WHERE type IN ('table', 'index', 'trigger') AND substr(name, 1, 7) <> 'sqlite_'
+WHERE type IN ('table', 'index', 'trigger', 'view') AND substr(name, 1, 7) <> 'sqlite_'
+  AND tbl_name NOT GLOB '_cf_*'
 UNION ALL
 SELECT 'column', tbl.name, col.name, upper(col.type), col."notnull", col.pk, col.dflt_value, NULL
 FROM sqlite_master AS tbl JOIN pragma_table_info(tbl.name) AS col
@@ -15,7 +16,7 @@ WHERE tbl.type = 'table' AND substr(tbl.name, 1, 7) <> 'sqlite_' AND tbl.name NO
 `.trim();
 
 const metadata = z.array(z.object({
-  kind: z.enum(['table', 'index', 'trigger', 'column']),
+  kind: z.enum(['table', 'index', 'trigger', 'view', 'column']),
   table_name: z.string(),
   name: z.string(),
   declared_type: z.string().nullable(),
@@ -25,6 +26,16 @@ const metadata = z.array(z.object({
   definition: z.string().nullable(),
 }));
 const queryResult = z.tuple([z.object({ success: z.literal(true), results: metadata })]);
+
+const migrationPauseTriggers = new Map(
+  ['estate_campaigns', 'estate_campaign_files', 'estate_campaign_approvals'].flatMap(table =>
+    ['insert', 'update', 'delete'].map(operation => {
+      const name = `${table}_migration_pause_${operation}`;
+      const definition = `CREATE TRIGGER ${name} BEFORE ${operation.toUpperCase()} ON ${table}
+BEGIN SELECT RAISE(ABORT,'Estate campaign migration in progress'); END`;
+      return [name, { table, definition }];
+    })),
+);
 
 function splitTableClauses(definition) {
   const open = definition.indexOf('(');
@@ -104,7 +115,9 @@ export function assertDatabaseSchema(schema, actual) {
   }
 
   const key = ({ kind, table_name, name }) => `${kind}:${table_name}:${name}`;
-  const present = new Map(metadata.parse(actual).map(row => [key(row), row]));
+  const supplied = metadata.parse(actual).filter(row => !row.table_name.startsWith('_cf_'));
+  const present = new Map(supplied.map(row => [key(row), row]));
+  const requiredKeys = new Set(required.map(key));
   const problems = [];
   if ([...present.values()].some(row => row.kind === 'table' && row.name === 'estate_properties')) {
     problems.push('retired estate_properties table remains; delete the incompatible database state before deployment');
@@ -116,6 +129,14 @@ export function assertDatabaseSchema(schema, actual) {
     else if (found.declared_type !== row.declared_type || found.required !== row.required
       || found.primary_key !== row.primary_key || found.default_value !== row.default_value
       || normaliseSql(found.definition, row.kind) !== normaliseSql(row.definition, row.kind)) problems.push(`different definition for ${label}`);
+  }
+  for (const row of present.values()) {
+    if (requiredKeys.has(key(row))) continue;
+    const pause = row.kind === 'trigger' ? migrationPauseTriggers.get(row.name) : undefined;
+    if (pause && row.table_name === pause.table
+      && normaliseSql(row.definition, row.kind) === normaliseSql(pause.definition, row.kind)) continue;
+    const label = `${row.kind} ${row.kind === 'column' ? `${row.table_name}.` : ''}${row.name}`;
+    problems.push(`unexpected ${label}`);
   }
   if (problems.length) throw new Error(`Target D1 schema is incompatible with db/schema.sql: ${problems.join(', ')}.`);
 }

@@ -1228,6 +1228,9 @@ describe('workspace lifecycle races', () => {
     await expect(workspace.deleteArtifact(artifact.id, artifact.version)).rejects.toMatchObject({ name: 'WorkspaceSaveIncompleteError' });
     expect(workspace.listArtifacts()).toHaveLength(1);
     expect(files.delete).not.toHaveBeenCalled();
+    const startRuntime = vi.spyOn(workspace as any, 'startRuntime').mockResolvedValue(undefined);
+    await expect(workspace.launch()).resolves.toBeUndefined();
+    expect(startRuntime).toHaveBeenCalledOnce();
 
     flush.mockResolvedValue(new Response('{"ok":true}'));
     await expect(workspace.deleteArtifact(artifact.id, artifact.version)).resolves.toBe(true);
@@ -1252,6 +1255,32 @@ describe('workspace lifecycle races', () => {
 
     await expect(workspace.deleteArtifact(restored.id, restored.version)).resolves.toBe(true);
     expect(workspace.listArtifacts()).toEqual([]);
+  });
+  it('serialises concurrent destructive file operations and blocks launch until both finish', async () => {
+    const { workspace, files } = await fixture();
+    const first = await workspace.putArtifact('first.txt', new TextEncoder().encode('first'), 'text/plain', 'generated', 'current');
+    const second = await workspace.putArtifact('second.txt', new TextEncoder().encode('second'), 'text/plain', 'generated', 'current');
+    let deletionStarted!: () => void;
+    let finishDeletion!: () => void;
+    const started = new Promise<void>(resolve => { deletionStarted = resolve; });
+    const paused = new Promise<void>(resolve => { finishDeletion = resolve; });
+    files.delete.mockImplementationOnce(async () => { deletionStarted(); await paused; });
+    const startRuntime = vi.spyOn(workspace as any, 'startRuntime').mockResolvedValue(undefined);
+
+    const firstDeletion = workspace.deleteArtifact(first.id, first.version);
+    await started;
+    const secondDeletion = workspace.deleteArtifact(second.id, second.version);
+    await Promise.resolve();
+
+    expect(files.delete).toHaveBeenCalledTimes(1);
+    await expect(workspace.launch()).rejects.toThrow('Workspace is unavailable');
+    expect(startRuntime).not.toHaveBeenCalled();
+
+    finishDeletion();
+    await expect(Promise.all([firstDeletion, secondDeletion])).resolves.toEqual([true, true]);
+    expect(files.delete).toHaveBeenCalledTimes(2);
+    expect(workspace.listArtifacts()).toEqual([]);
+    await expect(workspace.launch()).resolves.toBeUndefined();
   });
   it('does not delete conversation attachments through the account file API', async () => {
     const { workspace, files } = await fixture();

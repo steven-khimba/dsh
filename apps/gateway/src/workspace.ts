@@ -9,6 +9,7 @@ import { handleMcp } from './mcp.js';
 import { consumeModelRequest } from './db.js';
 import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext, type ModelStreamDiagnostic } from './model.js';
 import { nextScheduleWakeAt, todayScheduleItems } from './workspace-schedule.js';
+import { attachmentDigestsInEvent } from './workspace-attachments.js';
 import { handleEstateRuntimeRequest } from './estate-runtime-bridge.js';
 import { CurrentPropertyWorkUnavailable, currentPropertyWorkModelContext, handleCrmRuntimeRequest } from './crm-integration.js';
 import { estateDemoMail } from './email-mock.js';
@@ -186,6 +187,8 @@ export class Workspace extends Container<Env> {
   private prewarmVersion = 0;
   private artifactWrites = new Map<string, Promise<SavedArtifact>>();
   private bindingSessions = new Set<string>();
+  private maintenanceTail: Promise<void> = Promise.resolve();
+  private maintenanceOperations = 0;
   constructor(ctx: ConstructorParameters<typeof Container<Env>>[0], env: Env) {
     super(ctx, env);
     this.store = new WorkspaceStore(ctx.storage);
@@ -263,11 +266,14 @@ export class Workspace extends Container<Env> {
           let scanOffset = scanStart;
           while (scanOffset < session.eventCount) {
             const rows = this.ctx.storage.sql.exec<{ seq: number; event: string }>(
-              'SELECT seq,event FROM office_events WHERE session_id=? AND seq>=? AND seq<? ORDER BY seq LIMIT 100',
+              'SELECT seq,event FROM office_events WHERE session_id=? AND seq>=? AND seq<? ORDER BY seq LIMIT 16',
               session.header.id, scanOffset, session.eventCount,
             ).toArray();
             if (!rows.length) throw new Error('Trace attachment source has a sequence gap');
-            for (const row of rows) for (const match of row.event.matchAll(/sha256:([a-f0-9]{64})/gu)) digests.add(match[1]!);
+            for (const row of rows) {
+              const event = JSON.parse(row.event) as unknown;
+              for (const digest of attachmentDigestsInEvent(event)) digests.add(digest);
+            }
             scanOffset = rows[rows.length - 1]!.seq + 1;
           }
           const recorded = digests.size ? await archive.attachmentReferences(session.header.id) : new Set<string>();
@@ -393,7 +399,7 @@ export class Workspace extends Container<Env> {
   }
   async prewarm(sessionHash: string): Promise<void> {
     await this.record();
-    if (this.stopping || this.deleting) return;
+    if (this.stopping || this.deleting || this.maintenanceOperations) return;
     if (this.starting || this.ctx.container?.running) {
       this.renewActivityTimeout();
       return;
@@ -412,7 +418,7 @@ export class Workspace extends Container<Env> {
       const pending = await this.listSchedules('warmAfterSignIn');
       // An alarm may already have read its callback rows before Stop removes
       // them. Fence both callbacks waiting on authority and those not yet begun.
-      if (!session || version !== this.prewarmVersion || this.stopping || this.deleting
+      if (!session || version !== this.prewarmVersion || this.stopping || this.deleting || this.maintenanceOperations
         || !pending.some(row => (row.payload as { sessionHash?: string } | undefined)?.sessionHash === sessionHash)) return;
       await this.launch();
     } catch (error) {
@@ -422,9 +428,9 @@ export class Workspace extends Container<Env> {
     }
   }
   async launch(): Promise<void> {
-    if (this.deleting) throw new Error('Workspace is unavailable');
+    if (this.deleting || this.maintenanceOperations) throw new Error('Workspace is unavailable');
     if (this.stopping) await this.stopping;
-    if (this.deleting) throw new Error('Workspace is unavailable');
+    if (this.deleting || this.maintenanceOperations) throw new Error('Workspace is unavailable');
     if (this.starting) return this.starting;
     const timing = new WorkspaceStartupTiming();
     this.starting = this.startRuntime(timing).then(() => {
@@ -844,20 +850,20 @@ export class Workspace extends Container<Env> {
   }
   async proxy(request: Request, sessionHash: string, workspaceGrantHash: string): Promise<Response> {
     const sessionLive = () => this.browserAuthorised(sessionHash, workspaceGrantHash);
-    if (this.stopping || this.deleting) return new Response('Workspace is stopping', { status: 409 });
+    if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
     // Publish the request before awaiting authority so a concurrent stop cannot
     // complete and relaunch the Container between validation and forwarding.
     this.proxyRequests += 1;
     let bodyOwnsRequest = false;
     try {
       if (!await sessionLive()) return new Response('Session expired', { status: 401 });
-      if (this.stopping || this.deleting) return new Response('Workspace is stopping', { status: 409 });
+      if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
       await this.record();
-      if (this.stopping || this.deleting) return new Response('Workspace is stopping', { status: 409 });
+      if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
       await this.launch();
-      if (this.stopping || this.deleting) return new Response('Workspace is stopping', { status: 409 });
+      if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
       if (!await sessionLive()) return new Response('Session expired', { status: 401 });
-      if (this.stopping || this.deleting) return new Response('Workspace is stopping', { status: 409 });
+      if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
       const response = await this.containerFetch(request, 8080);
       if (!await sessionLive()) {
         if (response.webSocket) { response.webSocket.accept(); response.webSocket.close(1008, 'Session expired'); }
@@ -1076,34 +1082,79 @@ export class Workspace extends Container<Env> {
     return handleMockCalendarRequest(request, this.ctx.storage, DEFAULT_MOCK_CALENDAR_PRESET);
   }
   async deleteArtifact(id: string, version: number): Promise<boolean> {
-    await this.record();
-    const row = this.ctx.storage.sql.exec<ArtifactHead>('SELECT *,rowid AS version FROM office_artifacts WHERE id=? AND status=?', id, 'ready').toArray()[0];
-    if (!row || row.kind !== 'generated' || row.version !== version) return false;
-    const beforeStop = this.currentArtifact(row.filename);
-    if (!beforeStop || beforeStop.id !== id || beforeStop.version !== version) return false;
-    await this.stopWorkspace();
-    const current = this.currentArtifact(row.filename);
-    if (!current || current.kind !== 'generated' || current.id !== id || current.version !== version) return false;
-    this.ctx.storage.sql.exec('UPDATE office_artifacts SET status=? WHERE filename=?', 'deleted', row.filename);
-    await this.purgeDeleted();
-    return true;
+    return this.withMaintenance(async () => {
+      await this.record();
+      const row = this.ctx.storage.sql.exec<ArtifactHead>('SELECT *,rowid AS version FROM office_artifacts WHERE id=? AND status=?', id, 'ready').toArray()[0];
+      if (!row || row.kind !== 'generated' || row.version !== version) return false;
+      const beforeStop = this.currentArtifact(row.filename);
+      if (!beforeStop || beforeStop.id !== id || beforeStop.version !== version) return false;
+      await this.stopWorkspace();
+      const current = this.currentArtifact(row.filename);
+      if (!current || current.kind !== 'generated' || current.id !== id || current.version !== version) return false;
+      this.ctx.storage.sql.exec('UPDATE office_artifacts SET status=? WHERE filename=?', 'deleted', row.filename);
+      await this.purgeDeleted();
+      return true;
+    });
   }
   async deleteHistory(id: string) {
-    await this.record(); await this.stopWorkspace();
-    const archive = await this.traces();
-    await this.scheduleTraceDrain();
-    await archive.deleteSession(id);
-    this.store.deleteSession(id);
-    for(const row of this.ctx.storage.sql.exec<Artifact>("SELECT * FROM office_artifacts WHERE kind='attachment' AND status='ready'").toArray()) {
-      if(!this.ctx.storage.sql.exec('SELECT seq FROM office_events WHERE instr(event,?)>0 LIMIT 1',`sha256:${row.digest}`).toArray().length)this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='deleted' WHERE id=?",row.id);
-    }
-    await this.purgeDeleted();
+    return this.withMaintenance(async () => {
+      await this.record(); await this.stopWorkspace();
+      const archive = await this.traces();
+      await this.scheduleTraceDrain();
+      await archive.deleteSession(id);
+      this.store.deleteSession(id);
+      await this.reconcileScheduleWake();
+      // Mark-and-sweep inside one synchronous transaction keeps the scan
+      // atomic without retaining every workspace digest in Durable Object
+      // memory. SQL writes are rolled back if a malformed historical event
+      // interrupts the scan, so ready attachments never become stranded in
+      // the transient marker state.
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec(
+          "UPDATE office_artifacts SET status='retention-scan' WHERE kind='attachment' AND status='ready'",
+        );
+        let eventRowId = 0;
+        while (true) {
+          const rows = this.ctx.storage.sql.exec<{ row_id: number; event: string }>(
+            'SELECT rowid AS row_id,event FROM office_events WHERE rowid>? ORDER BY rowid LIMIT 16', eventRowId,
+          ).toArray();
+          if (!rows.length) break;
+          for (const row of rows) {
+            const event = JSON.parse(row.event) as unknown;
+            for (const digest of attachmentDigestsInEvent(event)) {
+              this.ctx.storage.sql.exec(
+                "UPDATE office_artifacts SET status='ready' WHERE kind='attachment' AND status='retention-scan' AND digest=?",
+                digest,
+              );
+            }
+          }
+          eventRowId = rows[rows.length - 1]!.row_id;
+        }
+        this.ctx.storage.sql.exec(
+          "UPDATE office_artifacts SET status='deleted' WHERE kind='attachment' AND status='retention-scan'",
+        );
+      });
+      await this.purgeDeleted();
+    });
+  }
+  private withMaintenance<T>(operation: () => Promise<T>): Promise<T> {
+    this.maintenanceOperations += 1;
+    const result = this.maintenanceTail.then(operation, operation);
+    this.maintenanceTail = result.then(() => undefined, () => undefined);
+    return result.finally(() => { this.maintenanceOperations -= 1; });
   }
   async deleteWorkspace(workspaceId: string) {
+    return this.withMaintenance(() => this.deleteWorkspaceUnderMaintenance(workspaceId));
+  }
+  private async deleteWorkspaceUnderMaintenance(workspaceId: string) {
     if (!/^[a-f0-9]{32}$/.test(workspaceId)) throw new Error('Invalid workspace');
     const current = await this.ctx.storage.get<string>('workspaceId');
     if (current && current !== workspaceId) throw new Error('Workspace identity mismatch');
     if (!current) await this.ctx.storage.put('workspaceId', workspaceId);
+    if (await this.ctx.storage.get('deletionComplete')) {
+      await this.ctx.storage.delete('deletionPending');
+      return;
+    }
     const pending = await this.ctx.storage.get<{ workspaceId: string }>('deletionPending');
     if (pending && pending.workspaceId !== workspaceId) throw new Error('Workspace identity mismatch');
     if (!pending) {
@@ -1121,6 +1172,9 @@ export class Workspace extends Container<Env> {
     await this.completeWorkspaceDeletion(workspaceId);
   }
   async resumeWorkspaceDeletion(): Promise<boolean> {
+    return this.withMaintenance(() => this.resumeWorkspaceDeletionUnderMaintenance());
+  }
+  private async resumeWorkspaceDeletionUnderMaintenance(): Promise<boolean> {
     if (await this.ctx.storage.get('deletionComplete')) {
       // A crash may occur between these two final durable writes. Do not redo
       // completed R2/local cleanup merely because the intent still exists.

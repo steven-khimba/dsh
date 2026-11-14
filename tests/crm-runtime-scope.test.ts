@@ -63,6 +63,18 @@ describe('property-bound CRM runtime scope', () => {
     expect(scopeCrmRuntimeOperation('record.create', { kind: 'task', data: {} }, instruction).kind).toBe('deny');
   });
 
+  it('does not omit malformed optional ownership links from the scope check', () => {
+    expect(scopeCrmRuntimeOperation('record.create', {
+      kind: 'enquiry', data: { propertyId: 'property-a', instructionId: 'not/an-id' },
+    }, instruction).kind).toBe('deny');
+    expect(scopeCrmRuntimeOperation('record.create', {
+      kind: 'enquiry', data: { propertyId: '', instructionId: 'instruction-a' },
+    }, instruction).kind).toBe('deny');
+    expect(scopeCrmRuntimeOperation('record.update', {
+      kind: 'property', id: 'property-a', data: { parentPropertyId: '' },
+    }, instruction).kind).toBe('deny');
+  });
+
   it('requires an exact property or instruction owner for document search', () => {
     expect(scopeCrmRuntimeOperation('document.search', { ownerKind: 'instruction', ownerId: 'instruction-a' }, instruction).kind).toBe('authorise');
     expect(scopeCrmRuntimeOperation('document.search', { classification: 'contract' }, instruction).kind).toBe('deny');

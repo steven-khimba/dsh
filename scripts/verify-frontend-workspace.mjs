@@ -194,8 +194,10 @@ async function verifyMobilePageHeader(page, heading) {
   await waitFor('compact mobile page header', async () => {
     const panel = await page.locator('[data-center-col] [data-global-panel]').boundingBox();
     const title = await heading.boundingBox();
-    return panel && title && Math.abs(title.y - panel.y - 10) < 1
-      && Math.abs(title.x - panel.x - 52) < 1 && title.height === 28;
+    assert(panel && title && Math.abs(title.y - panel.y - 10) < 1
+      && Math.abs(title.x - panel.x - 52) < 1 && title.height === 28,
+    `Mobile header geometry differs: ${JSON.stringify({ panel, title })}`);
+    return true;
   }, 5_000);
   const opener = page.locator('[data-sidebar-opener]').first();
   const title = await heading.boundingBox();
