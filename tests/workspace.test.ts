@@ -1380,6 +1380,25 @@ describe('workspace lifecycle races', () => {
       filename: '__attachments__/report.txt', contentType: 'text/plain',
     });
   });
+  it('keeps visualization artefacts internal while allowing versioned runtime cleanup', async () => {
+    const { workspace, files } = await fixture();
+    const bytes = new TextEncoder().encode('<main>Private chart</main>');
+    await expect(workspace.putArtifact('chart.html', bytes, 'text/html', 'visualization')).rejects.toThrow('Reserved file name');
+    await expect(workspace.putArtifact('__visualizations__/chart.html', bytes, 'text/html', 'generated')).rejects.toThrow('Reserved file name');
+    const visual = await workspace.putArtifact('__visualizations__/chart.html', bytes, 'text/html', 'visualization', 'current');
+    await expect(workspace.deleteArtifact(visual.id, visual.version)).resolves.toBe(false);
+    expect(files.delete).not.toHaveBeenCalled();
+    const stale = await workspace.runtimeRequest(new Request(`http://office.internal/files/${visual.id}`, {
+      method: 'DELETE', headers: { 'x-file-version': String(visual.version - 1) },
+    }), 'current');
+    expect(await stale.json()).toEqual({ deleted: false });
+    const removed = await workspace.runtimeRequest(new Request(`http://office.internal/files/${visual.id}`, {
+      method: 'DELETE', headers: { 'x-file-version': String(visual.version) },
+    }), 'current');
+    expect(await removed.json()).toEqual({ deleted: true });
+    expect(workspace.listArtifacts()).toEqual([]);
+    expect(files.delete).toHaveBeenCalledTimes(1);
+  });
   it('only accepts native removal for the current saved version and allows recreation', async () => {
     const { workspace, files } = await fixture();
     const save = (text: string) => workspace.putArtifact('draft.txt', new TextEncoder().encode(text), 'text/plain', 'generated', 'current');

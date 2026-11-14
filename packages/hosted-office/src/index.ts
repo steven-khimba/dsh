@@ -19,6 +19,7 @@ import { installHostedEmail } from './hosted-email.js';
 import { installExactPresent } from './present.js';
 import { TraceCorrelation } from './trace-correlation.js';
 import { installMockCalendar } from './mock-calendar.js';
+import { apply as applyVisualize } from '@nagi-ovo/dsh-visualize';
 export const name = 'hosted-office';
 export const inject = ['storage'];
 const SHUTDOWN_TIMEOUT_MS = 50_000;
@@ -44,6 +45,9 @@ export async function apply(ctx: Context) {
   await ctx.plugin({ name: 'office-deliverable-routes', inject: nativeDeliverables.inject, apply: nativeDeliverables.apply });
   await ctx.plugin(SessionRecoveryGuard);
   await ctx.plugin(TraceCorrelation);
+  await ctx.inject(['tools', 'skills', 'fs'], visualizeContext => {
+    applyVisualize(visualizeContext, { maxFragmentBytes: 750000, style: 'whale', selfRepair: true });
+  });
   await ctx.plugin(RemotePersistence);
   await ctx.plugin(DurableAttachments, { dshHome: process.env.DSH_HOME, maxMessageImageBytes: 52428800 });
   await ctx.inject(['workspaceRegistry'], async ctx => {

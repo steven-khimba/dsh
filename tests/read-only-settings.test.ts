@@ -45,4 +45,15 @@ describe('hosted read-only settings', () => {
     const hostedPreset = patch.find(row => row.id === 'preset-standard');
     expect(hostedPreset?.config?.plugins?.some(plugin => plugin.id === 'tool-cordis')).toBe(false);
   });
+
+  it('pins visualization inside the hosted bundle without exposing plugin management', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-visualize-profile-')); temporary.push(home);
+    const profile = await prepareProfile(home, process.cwd(), 'http://office.internal');
+    const hostedManifest = JSON.parse(await readFile(join(process.cwd(), 'packages/hosted-office/package.json'), 'utf8')) as { dependencies?: Record<string, string> };
+    const patch = parse(await readFile(join(profile, 'cordis.patch.yml'), 'utf8')) as Array<{
+      insert?: Array<{ id?: string; name?: string; config?: Record<string, unknown> }>;
+    }>;
+    expect(hostedManifest.dependencies?.['@nagi-ovo/dsh-visualize']).toBe('https://codeload.github.com/Nagi-ovo/dsh-visualize/tar.gz/bd7b6f92b2fda248551f4141484cdaf27c7d5f78');
+    expect(patch.flatMap(row => row.insert ?? []).some(row => row.id === 'dsh-visualize')).toBe(false);
+  });
 });

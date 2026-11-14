@@ -39,7 +39,7 @@ export function createWorkspaceClient(client: OfficeClient) {
           || typeof item['created_at'] !== 'number') throw new Error('A saved file could not be read.');
         return { id: item['id'], filename: item['filename'], bytes: item['bytes'], kind: item['kind'], version: Number(item['version']), createdAt: item['created_at'] * 1000 };
       });
-      const currentFiles = [...files.filter(file => file.kind !== 'attachment').reduce((byFilename, file) => {
+      const currentFiles = [...files.filter(file => file.kind !== 'attachment' && file.kind !== 'visualization').reduce((byFilename, file) => {
         const current = byFilename.get(file.filename);
         if (!current || current.version < file.version) byFilename.set(file.filename, file);
         return byFilename;

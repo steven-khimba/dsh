@@ -16,7 +16,7 @@ pdfplumber==0.11.10
 pillow==13.0.0
 pycparser==3.12
 pydyf==0.13.0
-pypdf==7.0.1
+pypdf==7.1.0
 pypdfium2==5.15.2
 Pyphen==0.18.1
 python-dateutil==4.0.0

@@ -958,7 +958,10 @@ export class Workspace extends Container<Env> {
     const workspace = await this.record();
     if (filename.length > 512 || filename.split('/').some(p => !p || p === '.' || p === '..')) throw new Error('Invalid file path');
     for (const part of filename.split('/')) safeFilename(part);
-    if ((kind === 'attachment') !== filename.startsWith('__attachments__/')) throw new Error('Reserved file name');
+    const attachment = filename.startsWith('__attachments__/');
+    const visualization = filename.startsWith('__visualizations__/');
+    if ((kind === 'attachment') !== attachment || (kind === 'visualization') !== visualization
+      || kind !== 'attachment' && kind !== 'visualization' && (attachment || visualization)) throw new Error('Reserved file name');
     const max = integerLimit(this.env.MAX_FILE_BYTES, 52428800, 52428800);
     if (bytes.byteLength > max) throw new Error('File exceeds the 50 MB limit');
     const digest = await sha256Hex(bytes);
@@ -1045,12 +1048,12 @@ export class Workspace extends Container<Env> {
     await this.record();
     if (epoch !== await this.ctx.storage.get('epoch') || this.deletionCleanup) return new Response('Stale runtime', { status: 403 });
     const artifact = this.ctx.storage.sql.exec<Artifact>(
-      "SELECT * FROM office_artifacts WHERE id=? AND status='ready' AND kind<>'attachment'", id,
+      "SELECT * FROM office_artifacts WHERE id=? AND status='ready' AND kind IN ('generated','visualization')", id,
     ).toArray()[0];
     const current = artifact && this.currentArtifact(artifact.filename);
     if (!current || current.id !== id || String(current.version) !== version) return Response.json({ deleted: false });
     const removed = this.ctx.storage.sql.exec<Artifact>(
-      "UPDATE office_artifacts SET status='removed' WHERE filename=? AND status='ready' AND kind<>'attachment' RETURNING *",
+      "UPDATE office_artifacts SET status='removed' WHERE filename=? AND status='ready' AND kind IN ('generated','visualization') RETURNING *",
       artifact.filename,
     ).toArray();
     for (const row of removed) {
@@ -1075,12 +1078,12 @@ export class Workspace extends Container<Env> {
   async deleteArtifact(id: string, version: number): Promise<boolean> {
     await this.record();
     const row = this.ctx.storage.sql.exec<ArtifactHead>('SELECT *,rowid AS version FROM office_artifacts WHERE id=? AND status=?', id, 'ready').toArray()[0];
-    if (!row || row.kind === 'attachment' || row.version !== version) return false;
+    if (!row || row.kind !== 'generated' || row.version !== version) return false;
     const beforeStop = this.currentArtifact(row.filename);
     if (!beforeStop || beforeStop.id !== id || beforeStop.version !== version) return false;
     await this.stopWorkspace();
     const current = this.currentArtifact(row.filename);
-    if (!current || current.kind === 'attachment' || current.id !== id || current.version !== version) return false;
+    if (!current || current.kind !== 'generated' || current.id !== id || current.version !== version) return false;
     this.ctx.storage.sql.exec('UPDATE office_artifacts SET status=? WHERE filename=?', 'deleted', row.filename);
     await this.purgeDeleted();
     return true;
@@ -1210,7 +1213,9 @@ export class Workspace extends Container<Env> {
     if (path === '/files' && request.method === 'GET') return Response.json(this.listArtifacts());
     if (path === '/files' && request.method === 'POST') {
       const bytes = await boundedBody(request, integerLimit(this.env.MAX_FILE_BYTES, 52428800, 52428800));
-      return Response.json(await this.putArtifact(decodeURIComponent(request.headers.get('x-filename') ?? ''), bytes, request.headers.get('content-type') ?? 'application/octet-stream', request.headers.get('x-file-kind') === 'attachment' ? 'attachment' : 'generated',epoch));
+      const requestedKind = request.headers.get('x-file-kind');
+      const kind = requestedKind === 'attachment' || requestedKind === 'visualization' ? requestedKind : 'generated';
+      return Response.json(await this.putArtifact(decodeURIComponent(request.headers.get('x-filename') ?? ''), bytes, request.headers.get('content-type') ?? 'application/octet-stream', kind,epoch));
     }
     if (path.startsWith('/files/') && request.method === 'GET') return this.artifact(path.slice(7));
     if (path.startsWith('/files/') && request.method === 'DELETE') return this.removeRuntimeArtifact(path.slice(7), request.headers.get('x-file-version'), epoch);

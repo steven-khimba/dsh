@@ -29,6 +29,7 @@ function document(graph = {
 <script>globalThis["__DSH_SHORTCUTS_CONFIG__"] = {}</script>
 <script>globalThis["__DSH_DOCUMENT_PREVIEW_CONFIG__"] = {}</script>
 <script>globalThis["__DSH_REMOTE_ACCESS__"] = {"type":"baseline","owner":true}</script>
+<script>globalThis["__DSH_VISUALIZE_CONFIG__"] = {"style":"whale"}</script>
 <script>globalThis["__DSH_CONNECTION_RECOVERY__"] = {}</script>
 </head></html>`;
 }

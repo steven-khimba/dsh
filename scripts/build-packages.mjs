@@ -48,9 +48,10 @@ export async function buildPackages() {
   const clientEntry = 'packages/hosted-office/dist/client/index.js';
   const nativeSchedule = transformScheduleViewClient(await readFile('node_modules/@deepseek-ai/dsh-client-ui-schedule/lib/client.js', 'utf8'));
   const nativeDeliverables = await readFile('node_modules/@deepseek-ai/dsh-client-ui-deliverables/lib/client.js', 'utf8');
+  const visualizeClient = await readFile('packages/hosted-office/node_modules/@nagi-ovo/dsh-visualize/lib/client.js', 'utf8');
   const frontend = await readFile('dist/frontend-build/workspace.js', 'utf8');
   const officeClient = await readFile(clientEntry, 'utf8');
-  const assembled = `/*! @deepseek-ai/dsh-client-ui-schedule — MIT licensed native client factory */\n${nativeSchedule}\n/*! @deepseek-ai/dsh-client-ui-deliverables — MIT licensed native client factory */\n${nativeDeliverables}\n/*! DSH Office owned workspace views */\n${frontend}\n${officeClient}`;
+  const assembled = `/*! @deepseek-ai/dsh-client-ui-schedule — MIT licensed native client factory */\n${nativeSchedule}\n/*! @deepseek-ai/dsh-client-ui-deliverables — MIT licensed native client factory */\n${nativeDeliverables}\n/*! @nagi-ovo/dsh-visualize — BSD-3-Clause licensed client factory */\n${visualizeClient}\n/*! DSH Office owned workspace views */\n${frontend}\n${officeClient}`;
   // Minify after assembling every factory so the native clients benefit too.
   // Keep their licence notices and the build audit's workspace banner inline.
   const client = await transform(assembled, { minify: true, platform: 'browser', target: 'es2023', legalComments: 'inline' });

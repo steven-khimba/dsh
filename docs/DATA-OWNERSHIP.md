@@ -43,6 +43,15 @@ explicitly approved CRM records, and survive deletion of the private conversatio
 Publication records exact source bytes and identity and does not make private
 runtime storage available to other agency members.
 
+Visualization cards are derived private conversation artefacts owned by that
+same individual organisation-scoped runtime. Their HTML, image bytes and patch
+manifests are stored under the runtime's private visualization directory and
+checkpointed through the existing workspace artefact service as internal
+`visualization` objects. They are not user documents, CRM records or shared
+property materials. The account Files view excludes them, while conversation
+replay and the visualization tool may read them. Workspace deletion removes them
+with the existing workspace artefacts; no database table is introduced.
+
 The mock calendar belongs to that same individual organisation-scoped workspace.
 Its synthetic events are stored in the existing Workspace Durable Object
 key-value store; no database table or provider record is created. Its readable

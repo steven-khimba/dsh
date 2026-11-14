@@ -9,6 +9,46 @@ beforeEach(async () => { vi.resetModules(); files = await import('../packages/ho
 const dirs: string[]=[];
 afterEach(async()=>{vi.restoreAllMocks();vi.unstubAllEnvs();vi.unstubAllGlobals();for(const dir of dirs.splice(0))await rm(dir,{recursive:true,force:true});});
 it.each(['../escape','/escape','a/../../escape','a\\escape','a/./escape'])('refuses saved file traversal %s',filename=>{expect(()=>files.fileTarget({filename,kind:'generated'})).toThrow();});
+it('checkpoints and restores private visualization cards outside the user workspace', async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-viz-workspace-')));
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-viz-home-')));
+  dirs.push(workspace, home);
+  vi.stubEnv('OFFICE_WORKSPACE_ROOT', workspace);
+  vi.stubEnv('DSH_HOME', home);
+  const cardPath = join(home, 'visualize', 'sessions', 'session-1', 'summary.html');
+  const imagePath = join(home, 'visualize', 'sessions', 'session-1', 'images', `${'a'.repeat(64)}.png`);
+  await mkdir(join(cardPath, '..'), { recursive: true });
+  await mkdir(join(imagePath, '..'), { recursive: true });
+  await writeFile(cardPath, '<main>Private chart</main>');
+  await writeFile(imagePath, new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+  const records = new Map<string, { id: string; filename: string; bytes: number; kind: string; digest: string; contentType: string; version: number; body: Uint8Array }>();
+  vi.stubGlobal('fetch', vi.fn(async (url: URL, init?: RequestInit) => {
+    if (init?.method === 'POST') {
+      const headers = new Headers(init.headers);
+      const filename = decodeURIComponent(headers.get('x-filename')!);
+      const body = new Uint8Array(await new Response(init.body).arrayBuffer());
+      const record = { id: crypto.randomUUID(), filename, bytes: body.byteLength, kind: headers.get('x-file-kind')!,
+        digest: createHash('sha256').update(body).digest('hex'), contentType: headers.get('content-type')!, version: records.size + 1, body };
+      records.set(record.id, record);
+      return Response.json(record);
+    }
+    if (url.pathname === '/files') return Response.json([...records.values()].map(({ body: _body, ...record }) => record));
+    return new Response(records.get(url.pathname.slice('/files/'.length))?.body);
+  }));
+
+  await files.syncFiles();
+
+  expect([...records.values()].map(record => [record.filename, record.kind]).sort()).toEqual([
+    [`__visualizations__/sessions/session-1/images/${'a'.repeat(64)}.png`, 'visualization'],
+    ['__visualizations__/sessions/session-1/summary.html', 'visualization'],
+  ]);
+  await rm(join(home, 'visualize'), { recursive: true, force: true });
+  vi.resetModules();
+  files = await import('../packages/hosted-office/src/files.js');
+  await files.hydrateFiles();
+  expect(await readFile(cardPath, 'utf8')).toBe('<main>Private chart</main>');
+  expect(new Uint8Array(await readFile(imagePath))).toEqual(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+});
 it('restores the newest physical file only, even when older versions were source downloads',async()=>{
   const dir=await realpath(await mkdtemp(join(tmpdir(),'dsh-files-')));dirs.push(dir);vi.stubEnv('OFFICE_WORKSPACE_ROOT',dir);
   const data='new generated version';const digest=createHash('sha256').update(data).digest('hex');

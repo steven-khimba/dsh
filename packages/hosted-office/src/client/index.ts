@@ -325,6 +325,10 @@ moduleWindow.__ModuleLoader__.load({
       style: string;
       mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceProfileSource, css: string): void;
     };
+    const visualize = require('@nagi-ovo/dsh-visualize') as unknown as {
+      inject?: readonly string[];
+      apply(context: unknown): void;
+    };
     const h = React.createElement;
     let officeContext: OfficeContext | null = null;
     let pendingSignOut = false;
@@ -1697,12 +1701,14 @@ moduleWindow.__ModuleLoader__.load({
       inject: Array.from(new Set([
         ...(nativeSchedule.inject ?? []),
         ...(nativeDeliverables.inject ?? []),
+        ...(visualize.inject ?? []),
         'slots', 'connection', 'layout', 'sessions', 'theme', 'uiWorkspace', 'workspaces', 'sidebarRight', 'sidebarRightTabs',
       ])),
       apply(ctx: ClientContext) {
         try {
         applyNativeScheduleBridge(ctx, nativeSchedule, () => createOfficeSchedulePage(React, nativeSchedule.__officeScheduleView));
         applyDeliverableUx(ctx, nativeDeliverables);
+        visualize.apply(ctx);
         frontend.mountOfficeViews(ctx, contextStore, frontend.style);
         ctx.effect(installStyles, 'hosted-office: client styles');
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');

@@ -14,10 +14,11 @@ const maxBytes = () => {
 };
 const workspaceRoot = () => process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace';
 const attachmentRoot = () => resolve(process.env.DSH_HOME ?? '/data/dsh', 'attachments');
+const visualizationRoot = () => resolve(process.env.DSH_HOME ?? '/data/dsh', 'visualize');
 interface Artifact { id: string; filename: string; bytes: number; digest: string; kind: string; version: number; }
 interface SavedArtifact extends Artifact { contentType: string; }
 const known = new Map<string, Omit<Artifact, 'bytes'>>();
-const fileKey = (row: Pick<Artifact,'filename'|'kind'>) => `${row.kind === 'attachment' ? 'attachment' : 'workspace'}/${row.filename}`;
+const fileKey = (row: Pick<Artifact,'filename'|'kind'>) => `${row.kind === 'attachment' ? 'attachment' : row.kind === 'visualization' ? 'visualization' : 'workspace'}/${row.filename}`;
 let fileOperations: Promise<void> = Promise.resolve();
 function queueFileOperation(operation: () => Promise<void>): Promise<void> {
   const work = fileOperations.then(operation);
@@ -26,11 +27,17 @@ function queueFileOperation(operation: () => Promise<void>): Promise<void> {
 }
 export function fileTarget(row: Pick<Artifact, 'filename' | 'kind'>): string {
   const attachment = row.kind === 'attachment';
+  const visualization = row.kind === 'visualization';
   if (attachment && !row.filename.startsWith('__attachments__/')) throw new Error('Invalid attachment path');
-  const name = attachment ? row.filename.slice('__attachments__/'.length) : row.filename;
+  if (visualization && !row.filename.startsWith('__visualizations__/')) throw new Error('Invalid visualization path');
+  if (!attachment && !visualization && (row.filename.startsWith('__attachments__/') || row.filename.startsWith('__visualizations__/'))) {
+    throw new Error('Reserved saved file path');
+  }
+  const name = attachment ? row.filename.slice('__attachments__/'.length)
+    : visualization ? row.filename.slice('__visualizations__/'.length) : row.filename;
   const unsafePart = (part: string) => !part || part === '.' || part === '..' || [...part].some(character => character.charCodeAt(0) <= 31);
   if (!name || name.includes('\\') || name.split('/').some(unsafePart)) throw new Error('Unsafe saved file path');
-  const root = attachment ? attachmentRoot() : workspaceRoot();
+  const root = attachment ? attachmentRoot() : visualization ? visualizationRoot() : workspaceRoot();
   const target = resolve(root, name);
   if (!target.startsWith(resolve(root) + sep)) throw new Error('File is outside workspace');
   return target;
@@ -57,7 +64,7 @@ async function restoreFiles(signal?: AbortSignal): Promise<void> {
     const previous = known.get(key);
     if (previous?.id === row.id && previous.version === row.version) continue;
     if (row.bytes > maxBytes()) throw new Error('Saved file exceeds limit');
-    const path = fileTarget(row); const root = row.kind === 'attachment' ? attachmentRoot() : workspaceRoot();
+    const path = fileTarget(row); const root = row.kind === 'attachment' ? attachmentRoot() : row.kind === 'visualization' ? visualizationRoot() : workspaceRoot();
     await safeParents(path, root);
     // Do not overwrite a local edit with a remotely downloaded version during a task.
     try {
@@ -94,13 +101,13 @@ async function restoreFiles(signal?: AbortSignal): Promise<void> {
     }
   }
 }
-export async function persistFile(path: string, filename: string, kind: 'generated' | 'attachment') {
+export async function persistFile(path: string, filename: string, kind: 'generated' | 'attachment' | 'visualization') {
   return persistFileWithSignal(path, filename, kind);
 }
-async function persistFileWithSignal(path: string, filename: string, kind: 'generated' | 'attachment', signal?: AbortSignal) {
+async function persistFileWithSignal(path: string, filename: string, kind: 'generated' | 'attachment' | 'visualization', signal?: AbortSignal) {
   signal?.throwIfAborted();
   const target = fileTarget({ filename, kind });
-  const root = kind === 'attachment' ? attachmentRoot() : workspaceRoot();
+  const root = kind === 'attachment' ? attachmentRoot() : kind === 'visualization' ? visualizationRoot() : workspaceRoot();
   const rootReal = await realpath(root);
   const pathReal = await realpath(path);
   if (rootReal !== resolve(root) || pathReal !== target || !pathReal.startsWith(`${rootReal}${sep}`)) {
@@ -163,23 +170,28 @@ let syncing: Promise<void> | undefined;
 let requestedSyncGeneration = 0;
 async function scanFiles(signal?: AbortSignal): Promise<void> {
   const seen = new Set<string>();
-  async function visit(dir: string) {
-    for (const item of await readdir(dir, { withFileTypes: true })) {
+  async function visit(root: string, dir: string, kind: 'generated' | 'visualization') {
+    let items;
+    try { items = await readdir(dir, { withFileTypes: true }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+    for (const item of items) {
       signal?.throwIfAborted();
       if (item.isSymbolicLink() || item.name === '.git') continue;
       const path = resolve(dir, item.name);
-      if (item.isDirectory()) { await visit(path); continue; }
+      if (item.isDirectory()) { await visit(root, path, kind); continue; }
       if (!item.isFile()) continue;
-      const filename = relative(workspaceRoot(), path).split(sep).join('/');
-      const key = fileKey({ kind: 'generated', filename });
+      const relativeName = relative(root, path).split(sep).join('/');
+      const filename = kind === 'visualization' ? `__visualizations__/${relativeName}` : relativeName;
+      const key = fileKey({ kind, filename });
       seen.add(key);
       if (seen.size > 5000) throw new Error('Workspace has too many files');
       if ((await lstat(path)).size > maxBytes()) throw new Error(`${filename} exceeds the 50 MB file limit`);
       const digest = createHash('sha256').update(await readFile(path)).digest('hex');
-      if (known.get(key)?.digest !== digest) await persistFileWithSignal(path, filename, 'generated', signal);
+      if (known.get(key)?.digest !== digest) await persistFileWithSignal(path, filename, kind, signal);
     }
   }
-  await visit(workspaceRoot());
+  await visit(workspaceRoot(), workspaceRoot(), 'generated');
+  await visit(visualizationRoot(), visualizationRoot(), 'visualization');
   // Publish new names before removing old names, so a failed rename save
   // cannot remove the only durable copy. Attachments have a separate lifecycle.
   for (const [key, artifact] of known) {

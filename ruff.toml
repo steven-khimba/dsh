@@ -1,5 +1,5 @@
 target-version = "py311"
-required-version = "==0.17.4"
+required-version = "==0.17.5"
 line-length = 120
 src = ["runtime"]
 extend-exclude = [

@@ -15,7 +15,7 @@ const EXPORT_ORIGIN = 'https://workspace-export.invalid';
 const SHELL_ASSET = '/workspace-shell';
 const EXPECTED_GLOBALS = new Set([
   '__DSH_BOOT__', '__DSH_SHORTCUTS_CONFIG__', '__DSH_DOCUMENT_PREVIEW_CONFIG__',
-  '__DSH_REMOTE_ACCESS__', '__DSH_CONNECTION_RECOVERY__',
+  '__DSH_REMOTE_ACCESS__', '__DSH_CONNECTION_RECOVERY__', '__DSH_VISUALIZE_CONFIG__',
 ]);
 const REQUIRED_ENTRIES = new Set([
   '@deepseek-ai/dsh-client-modules', '@deepseek-ai/dsh-api-session-controller',

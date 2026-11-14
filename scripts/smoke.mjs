@@ -1,7 +1,7 @@
 // Local integration fixture: no provider credentials and no customer data.
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
@@ -20,9 +20,17 @@ const storage = { sql: { exec(query, ...bindings) { const s = db.prepare(query);
 storage.sql.exec = (query, ...bindings) => { const statement = db.prepare(query); const rows = statement.columns().length ? statement.all(...bindings) : (statement.run(...bindings), []); return { toArray: () => rows }; };
 const store = new WorkspaceStore(storage);
 const files = new Map();
+const fixtureFilesPath = resolve(dataRoot, 'files.json');
+try {
+  const saved = JSON.parse(await readFile(fixtureFilesPath, 'utf8'));
+  for (const file of saved) files.set(file.id, { ...file, body: Buffer.from(file.body, 'base64') });
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
 const runLeases = new Set();
 const failNextRunEnd = new Set();
-let fileVersion = 0;
+let fileVersion = Math.max(0, ...[...files.values()].map(file => file.version));
+const saveFixtureFiles = () => writeFile(fixtureFilesPath, `${JSON.stringify([...files.values()].map(file => ({ ...file, body: file.body.toString('base64') })), null, 2)}\n`);
 const recoveryEnabled = process.env.OFFICE_SMOKE_RECOVERY === '1';
 const fixturePort = Number(process.env.OFFICE_SMOKE_GATEWAY_PORT ?? 8799);
 const bridgePort = Number(process.env.OFFICE_BRIDGE_PORT ?? 8080);
@@ -66,9 +74,12 @@ function textResponse(res, text) {
   endResponse(res, 'end_turn');
 }
 function toolResponse(res, description, command, options = {}) {
+  toolUseResponse(res, 'bash', { description, command, ...options });
+}
+function toolUseResponse(res, name, input) {
   const toolId = `toolu_${crypto.randomUUID()}`;
-  startResponse(res, { type: 'tool_use', id: toolId, name: 'bash', input: {} });
-  sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ description, command, ...options }) } });
+  startResponse(res, { type: 'tool_use', id: toolId, name, input: {} });
+  sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } });
   endResponse(res, 'tool_use');
 }
 const fixture = createServer(async (req, res) => {
@@ -82,13 +93,13 @@ const fixture = createServer(async (req, res) => {
       res.end(await response.text()); return;
     }
     if (url.pathname === '/files' && req.method === 'GET') result = [...files.values()].reverse().map(({ body: _body, ...r }) => r);
-    else if (url.pathname === '/files' && req.method === 'POST') { const id = crypto.randomUUID(); const filename = decodeURIComponent(req.headers['x-filename']); const contentType = req.headers['content-type'] ?? 'application/octet-stream'; const digest = createHash('sha256').update(bytes).digest('hex'); result = { id, filename, bytes: bytes.length, digest, contentType, kind: req.headers['x-file-kind'], version: ++fileVersion }; files.set(id, { ...result, body: bytes }); }
+    else if (url.pathname === '/files' && req.method === 'POST') { const id = crypto.randomUUID(); const filename = decodeURIComponent(req.headers['x-filename']); const contentType = req.headers['content-type'] ?? 'application/octet-stream'; const digest = createHash('sha256').update(bytes).digest('hex'); result = { id, filename, bytes: bytes.length, digest, contentType, kind: req.headers['x-file-kind'], version: ++fileVersion }; files.set(id, { ...result, body: bytes }); await saveFixtureFiles(); }
     else if (url.pathname.startsWith('/files/') && req.method === 'DELETE') {
       const id = url.pathname.slice(7);
       const target = files.get(id);
       const current = target && [...files.values()].reverse().find(file => file.filename === target.filename);
       const deleted = current?.id === id && current.kind !== 'attachment' && String(current.version) === req.headers['x-file-version'];
-      if (deleted) for (const file of files.values()) if (file.filename === target.filename) files.delete(file.id);
+      if (deleted) { for (const file of files.values()) if (file.filename === target.filename) files.delete(file.id); await saveFixtureFiles(); }
       result = { deleted };
     }
     else if (url.pathname.startsWith('/files/')) { res.end(files.get(url.pathname.slice(7))?.body); return; }
@@ -215,6 +226,28 @@ const fixture = createServer(async (req, res) => {
         const marker = automatic ? 'auto-once' : 'steer-once';
         const markerPath = automatic ? recoveryMarkers.automatic : recoveryMarkers[rateLimited ? 'rateLimit' : transcript.includes('EARLY_STEER_RECOVERY') ? 'early' : 'steered'];
         toolResponse(res, 'Create the recovery marker once', `printf '${marker}\\n' >> ${JSON.stringify(markerPath)}`);
+        return;
+      }
+      if (messages.includes('VISUALIZE_PLUGIN_UPDATE')) {
+        if (messages.includes('"new_str":"script-restored"')) textResponse(res, 'VISUALIZE_PLUGIN_UPDATED');
+        else {
+          const path = /saved copy at ([^)]+\.html)\)/u.exec(messages)?.[1];
+          if (!path) throw new Error('Visualization update fixture could not find the created card path');
+          toolUseResponse(res, 'visualize', {
+            action: 'update', path, title: 'Hosted visualization proof', mode: 'inline',
+            old_str: 'script-ready', new_str: 'script-restored',
+          });
+        }
+        return;
+      }
+      if (messages.includes('VISUALIZE_PLUGIN_PROOF')) {
+        if (messages.includes('tool_result')) textResponse(res, 'VISUALIZE_PLUGIN_READY');
+        else toolUseResponse(res, 'visualize', {
+          action: 'create',
+          title: 'Hosted visualization proof',
+          mode: 'inline',
+          fragment: '<section style="padding:24px;background:var(--viz-surface);color:var(--viz-text)"><h2 style="margin:0 0 12px">Hosted visualization proof</h2><img data-viz-src="viz-proof.png" alt="Embedded proof" width="1" height="1"><button id="viz-proof-button" type="button">Run interaction</button><output id="viz-proof-output" style="display:block;margin-top:12px">script-pending</output><script>const button=document.getElementById("viz-proof-button");const output=document.getElementById("viz-proof-output");output.textContent="script-ready";button.addEventListener("click",()=>{output.textContent="interaction-ready"})</script></section>',
+        });
         return;
       }
       const fixtureText = messages.includes('SCROLL_TABLE_PROOF')
