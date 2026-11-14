@@ -1,4 +1,5 @@
 import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -68,6 +69,29 @@ describe('dist freshness gate', () => {
     await writeFile(join(metadata, 'asset-manifest.json'), JSON.stringify({ script: '/office-assets/account-HASH.js', stylesheet: '/office-assets/account-HASH.css', mobileLoginScript: '/office-assets/mobile-login-HASH.js', mobileLoginStylesheet: '/office-assets/mobile-login-HASH.css' }));
     const inputs = { account: { inputs: {} }, workspace: { inputs: {} } };
     await writeFile(join(metadata, 'metafile.json'), JSON.stringify(inputs));
+    const nativePrefix = '/office-assets/native/1234567890abcdef1234';
+    await mkdir(join(output, nativePrefix), { recursive: true });
+    const plugin = 'window.__ModuleLoader__.load({});';
+    const pluginPath = `${nativePrefix}/plugin-test.js`;
+    await writeFile(join(output, pluginPath), plugin);
+    const chunks = ['client.terminal.js', 'client.pdf.js', 'client.excel.js', 'client.frontmatter-fields.js'].map(name => ({
+      kind: 'chunk', source: `plugins/@scope/test/${name}?rev=123456789abc`,
+      asset: `${nativePrefix}/${name}`, sha256: createHash('sha256').update(`/* ${name} */`).digest('hex'), bytes: `/* ${name} */`.length,
+      body: `/* ${name} */`,
+    }));
+    for (const chunk of chunks) await writeFile(join(output, chunk.asset), chunk.body);
+    const shell = `<html><head><base href="/"><script src="${pluginPath}"></script><script data-dsh-static-transport></script><script>globalThis["__DSH_CONNECTION_RECOVERY__"]={"generationReadyTimeoutMs":150000}</script></head></html>`;
+    await writeFile(join(output, 'workspace-shell.html'), shell);
+    await writeFile(join(metadata, 'workspace-shell.json'), JSON.stringify({
+      version: 1, shell: '/workspace-shell', shellSha256: createHash('sha256').update(shell).digest('hex'),
+      assetPrefix: nativePrefix, release: { version: 'test', commit: 'test' }, profileHash: 'a'.repeat(64),
+      graphRev: '123456789abc', graphHash: 'b'.repeat(64),
+      entries: ['@dsh-office/hosted-office', '@deepseek-ai/dsh-client-ui-directory-picker-browse'],
+      resources: [
+        { kind: 'plugin', source: 'plugins/test', asset: pluginPath, sha256: createHash('sha256').update(plugin).digest('hex'), bytes: plugin.length },
+        ...chunks.map(({ body: _body, ...chunk }) => chunk),
+      ],
+    }));
     await expect(auditFrontend(root)).resolves.toEqual([]);
     if (mutation === 'retired-source') inputs.account.inputs = { 'apps/gateway/public/app.js': {} };
     if (mutation === 'duplicate-react') inputs.workspace.inputs = { 'node_modules/react/index.js': {} };

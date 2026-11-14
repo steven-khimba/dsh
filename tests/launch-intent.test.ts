@@ -140,7 +140,8 @@ describe('office launch destinations', () => {
         intent: 'account', section: 'properties', destination,
       }), env)).status).toBe(403);
     }
-    expect(stub.launch).toHaveBeenCalledOnce();
+    expect(stub.warm).toHaveBeenCalledOnce();
+    expect(stub.launch).not.toHaveBeenCalled();
   });
   it('verifies and binds an instruction-scoped property launch', async () => {
     const { env, stub } = await environment();

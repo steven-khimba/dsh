@@ -18,7 +18,7 @@ The rewrite has one DSH-owned source package and two browser entry points:
 Both outputs are built by the repository's esbuild pipeline. The Worker serves
 `dist/frontend`; hashed modules live under the reserved `/office-assets/`
 namespace. Stable native theme assets and existing brochure fonts live in
-`apps/frontend/public`. Workspace factories and build metadata remain outside
+`apps/frontend/public`. Intermediate workspace factories and build metadata remain outside
 the published tree in `dist/frontend-build`. The build audit rejects retired
 entry points, missing document assets and duplicated workspace React/router
 code. The old `apps/gateway/public` implementation has been removed. The workspace
@@ -140,6 +140,25 @@ Drafts, Settings connections do not await workspace or team responses, and close
 brochure settings do not fetch their editor data. Calendar requests are keyed by
 the actual date interval and selected sources, so selecting another day in an
 already loaded interval updates the agenda locally.
+
+### Native shell startup
+
+The build exports the existing pinned Harness web document and its client graph
+from the same hosted profile used by the runtime. This changes delivery, not
+the frontend, React runtime, navigation or conversation controller. The gateway
+serves the document only after validating the workspace grant, account identity,
+organisation membership and request origin. Its versioned code assets contain
+no customer state and may be cached publicly; the personalised document remains
+private and uncached.
+
+Account entry asks the owning Workspace Durable Object to warm its runtime and
+issues the launch grant without waiting for native readiness. The Durable Object
+owns that background work and coalesces concurrent launches. Native RPC and
+WebSocket traffic retain their readiness barrier, authorisation and browser
+operation policy. Account-owned screens can render while native stores hydrate;
+chat and mutating launches still wait for authoritative state. The export holds
+no property, People, account or conversation data. An absent export fails closed
+instead of falling back to a blocking native document request.
 
 ### Workspace URL state
 

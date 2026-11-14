@@ -193,7 +193,10 @@ export interface LaunchWorkspace {
 }
 
 export interface LaunchContext {
-  layout: { selectPanel(id: string | null): void };
+  layout: {
+    selectPanel(id: string | null): void;
+    beginNavigation(): AbortSignal;
+  };
   sessions: {
     list: SnapshotStore<{ phase: string; byId: Record<string, LaunchSession | undefined> }>;
     refresh(): Promise<void>;
@@ -298,14 +301,10 @@ export async function resolvePrivateWorkspace(ctx: {
 }
 
 async function prepareLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, signal: AbortSignal): Promise<void> {
-  if (intent.intent === 'account') {
-    // Wait until the native persisted-selection inputs are available before
-    // selecting the static panel. The panel selection itself supersedes any
-    // still-pending first-use navigation through the layout controller.
-    await waitFor(ctx.sessions.list, state => state.phase === 'ready', signal);
-    await waitFor(ctx.workspaces.list, state => state.phase === 'ready', signal);
-    return;
-  }
+  // Account panels are static shell destinations. Their validated navigation
+  // can fence native selection restoration without waiting for remote-backed
+  // Session or Workspace stores; mutating launches still hydrate below.
+  if (intent.intent === 'account') return;
   if (intent.intent === 'schedule' || intent.intent === 'properties' || intent.intent === 'email') return;
   await waitFor(ctx.sessions.list, state => state.phase === 'ready', signal);
   if (intent.sessionId) {
@@ -385,7 +384,19 @@ async function applyPreparedLaunchIntent(
 ): Promise<void> {
   if (intent.intent === 'account') {
     if (!ctx.accountNavigation) throw new Error('Account navigation is unavailable.');
-    await ctx.accountNavigation.open(intent.section, intent.destination, signal);
+    // Native persisted-Session restoration also uses beginNavigation(). Starting
+    // this navigation cancels that restoration, while a later user selection
+    // cancels this signal before a delayed panel registration can steal focus.
+    const navigation = AbortSignal.any([signal, ctx.layout.beginNavigation()]);
+    try {
+      await ctx.accountNavigation.open(intent.section, intent.destination, navigation);
+    } catch (error) {
+      // A newer native navigation intentionally supersedes this volatile panel
+      // choice. Consume its authorised receipt without surfacing a startup
+      // failure or retrying the stale destination on the next page load.
+      if (!signal.aborted && navigation.aborted) return;
+      throw error;
+    }
     return;
   }
   if (intent.intent === 'schedule' || intent.intent === 'properties' || intent.intent === 'email') {

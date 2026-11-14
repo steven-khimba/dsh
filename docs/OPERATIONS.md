@@ -1,5 +1,26 @@
 # Deployment and operation
 
+## Workspace startup
+
+The gateway serves the built native Harness interface after workspace-session
+authorisation, while the existing Workspace Durable Object starts its runtime
+in the background. The single native shell shows connection progress; account
+screens do not wait for chat/session hydration. Native APIs and conversations
+retain their readiness and authorisation barriers. The five-minute idle timeout
+is unchanged.
+
+The package build exports the pinned hosted-profile client graph and versioned
+static assets together with the account frontend. Do not deploy a hand-copied
+native shell or mix assets from another runtime/profile build. The build audit
+checks the export; its metadata stays in `dist/frontend-build`. A missing shell
+returns a 503 instead of silently reverting to the slow document path.
+
+Each shared native startup attempt logs one metadata-only
+`workspace_start_terminal` event, including `outcome`, cold/warm `mode`,
+`totalMs`, `preparationMs`, `containerMs` and `nativeReadyMs`. Concurrent callers
+share that attempt and diagnostic. Failure records add the error category only;
+they exclude credentials, identities, content and raw error messages.
+
 ## Required configuration
 
 Use a separate staging environment before enabling a customer beta. Copy `deployment.example.json` to `deployment.staging.json` and supply the Cloudflare account ID, zone, account origin, workspace domain, D1 database ID, Google login client ID and selected model provider. Office connector client IDs are optional and separate from Google sign-in. The account host and wildcard workspace host must be different in the default `subdomain` routing mode. Set `workspaceRouting: "shared"` to serve private workspaces at the account origin, with account controls at `/account`. New shared-mode installations attach only the account custom domain and select the workspace from the authenticated user and organisation. When migrating an existing subdomain installation, keep `workspaceRoutingEnabled: true` so recognised old workspace UI bookmarks remain attached and enter through the account origin. Unrelated legacy API and asset paths are rejected, as are mutations sent to an old host. The settings files are ignored by Git.

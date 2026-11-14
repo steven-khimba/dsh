@@ -65,6 +65,9 @@ interface OfficeContext {
 }
 
 interface ClientContext extends LaunchContext {
+  connection: {
+    generation: SnapshotStore<unknown | undefined>;
+  };
   layout: LaunchContext['layout'] & {
     panelInfo: SnapshotStore<{ activePanelId: string | null }>;
   };
@@ -123,6 +126,10 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-office-starter:focus-visible{outline:2px solid var(--office-accent,var(--dsw-focus-ring-color));outline-offset:2px}
 [data-composer-dock] button[aria-label$="of context used" i],[data-composer-dock] button[aria-label^="Usage" i]{display:none!important}
 [data-office-draft-status]{box-sizing:border-box;display:block;width:100%;padding:4px 15px 0;color:var(--dsw-alias-label-secondary);font:12px/17px var(--dsh-font-family-text,system-ui)}
+.dsh-office-startup-status{box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:8px;min-height:32px;padding:6px 12px;border-top:.5px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary);font:12px/18px var(--dsh-font-family-text,system-ui)}
+.dsh-office-startup-status::before{content:"";box-sizing:border-box;width:10px;height:10px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;animation:dsh-office-startup-spin .8s linear infinite}
+@keyframes dsh-office-startup-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.dsh-office-startup-status::before{animation:none;border-right-color:currentColor;opacity:.65}}
 /* Toolbar classes from the pinned Harness workspace browser. */
 .bhn1Oq_sectionHeader,.bhn1Oq_rail > .bhn1Oq_search{display:none!important}
 .dsh-office-panel-message{box-sizing:border-box;display:grid;place-items:center;width:100%;height:100%;padding:32px;color:var(--dsw-alias-label-secondary);font:14px/20px var(--dsh-font-family-text,system-ui)}
@@ -1593,6 +1600,24 @@ moduleWindow.__ModuleLoader__.load({
       };
     }
 
+    function WorkspaceStartupStatus(ctx: ClientContext): () => unknown {
+      return function OfficeWorkspaceStartupStatus(): unknown {
+        const generation = React.useSyncExternalStore(
+          ctx.connection.generation.subscribe,
+          ctx.connection.generation.getSnapshot,
+          ctx.connection.generation.getSnapshot,
+        );
+        // Connection recovery remains automatic and authoritative. This slot
+        // only makes the real native readiness boundary visible to the user.
+        if (generation !== undefined) return null;
+        return h('div', {
+          className: 'dsh-office-startup-status',
+          role: 'status',
+          'aria-live': 'polite',
+        }, 'Connecting to your workspace…');
+      };
+    }
+
     function installStyles(): () => void {
       const previous = document.getElementById(STYLE_ID);
       if (previous !== null) return () => undefined;
@@ -1660,7 +1685,7 @@ moduleWindow.__ModuleLoader__.load({
       inject: Array.from(new Set([
         ...(nativeSchedule.inject ?? []),
         ...(nativeDeliverables.inject ?? []),
-        'slots', 'layout', 'sessions', 'theme', 'uiWorkspace', 'workspaces', 'sidebarRight', 'sidebarRightTabs',
+        'slots', 'connection', 'layout', 'sessions', 'theme', 'uiWorkspace', 'workspaces', 'sidebarRight', 'sidebarRightTabs',
       ])),
       apply(ctx: ClientContext) {
         try {
@@ -1670,6 +1695,10 @@ moduleWindow.__ModuleLoader__.load({
         ctx.effect(installStyles, 'hosted-office: client styles');
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
+        ctx.slots.inject('shell.bottom', () => ctx.slots.register(
+          { name: 'shell.bottom' },
+          WorkspaceStartupStatus(ctx),
+        ));
         ctx.effect(() => installNativeDraftRecovery(ctx, () => draftIdentity(officeContext), contextStore.subscribe), 'hosted-office: private drafts');
         ctx.effect(() => installNativeAppearanceBridge({
           theme: ctx.theme,

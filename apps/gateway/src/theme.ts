@@ -17,6 +17,9 @@ export function themeWorkspace(response: Response, appearance: AppearancePrefere
   response.headers.delete('content-length');
   const assetRoot = stylesheetPath.slice(0, -'office-theme.css'.length);
   return new HTMLRewriter()
+    // Native RPC and WebSocket URLs are relative to the document base. Static
+    // asset URLs are absolute, while local development retains /workspace/.
+    .on('base', { element(element) { element.setAttribute('href', assetRoot); } })
     .on('html', { element(element) {
       element.setAttribute('data-office-theme', 'dsh');
       element.setAttribute('data-appearance-preference', appearance);

@@ -133,13 +133,18 @@ app.use('*', async (c, next) => {
       ?? c.json({ error: 'This old workspace link is not a recognised Reagent screen.' }, 404);
   }
   if (url.origin !== c.env.APP_ORIGIN) return c.json({ error: 'Unknown host' }, 404);
+  // ASSETS decodes URL paths before lookup. Keep the build-only owner document
+  // inaccessible through both literal and encoded account asset aliases.
+  if (isWorkspaceShellAsset(url.pathname)) return c.notFound();
   if (c.env.WORKSPACE_ROUTING === 'shared' && c.env.SETUP_ONLY !== 'true' && isSharedWorkspacePath(url.pathname)) {
     return workspaceRequest(c.req.raw, c.env);
   }
   await next();
   c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
   const publicIllustration = url.pathname === estateWelcomeImage && [200, 304].includes(c.res.status);
-  c.header('Cache-Control', publicIllustration ? 'public, max-age=86400' : 'no-store');
+  const nativeBuildAsset = /^\/office-assets\/native\/[a-f0-9]{16,64}\//u.test(url.pathname)
+    && [200, 304].includes(c.res.status);
+  c.header('Cache-Control', nativeBuildAsset ? 'public, max-age=31536000, immutable' : publicIllustration ? 'public, max-age=86400' : 'no-store');
   const ancestor = c.get('officePanelAncestor') ?? "'none'";
   c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self' ${criticalAppearanceCspSource}; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
@@ -295,7 +300,10 @@ app.post('/api/workspace/launch', async c => {
   const launchIntent = verified ? {
     intent: 'property' as const, ...verified, ...(input.prompt ? { prompt: input.prompt } : {}),
   } : input;
-  await stub.launch();
+  // Account screens are gateway-owned and can open while the native Host boots.
+  // Task launches still wait: their native mutation must not race readiness.
+  if (input.intent === 'account') await stub.warm();
+  else await stub.launch();
   const ticket = randomToken();
   await c.env.DB.prepare('INSERT INTO workspace_tickets(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)')
     .bind(await hash(ticket), w.id, p.sessionHash, now() + 60, Object.keys(launchIntent).length ? JSON.stringify(launchIntent) : null).run();
@@ -403,6 +411,14 @@ app.get('/account/*', c => {
 });
 app.get('*', c => c.env.ASSETS.fetch(c.req.raw));
 
+function isWorkspaceShellAsset(pathname: string): boolean {
+  try {
+    const decoded = new URL(decodeURIComponent(pathname), 'https://internal.invalid').pathname
+      .replace(/\/+/gu, '/').replace(/^\/account(?=\/)/u, '');
+    return /^\/workspace-shell(?:\.html)?\/?$/u.test(decoded);
+  } catch { return true; }
+}
+
 function workspaceOrigin(env: Env, id: string): string {
   if (env.WORKSPACE_ROUTING === 'shared') return env.APP_ORIGIN;
   return env.ENVIRONMENT === 'local' ? `http://w-${id}.localhost:8787` : `https://w-${id}.${env.WORKSPACE_DOMAIN}`;
@@ -480,7 +496,7 @@ async function openSharedWorkspace(request: Request, env: Env): Promise<Response
   const workspace = await privateWorkspace(env, principal);
   const stub = env.WORKSPACES.getByName(workspace.id);
   await stub.initialise(workspace.id);
-  await stub.launch();
+  await stub.warm();
   const token = randomToken();
   const crmAccess = await getCrmAccess(env, { userId: principal.userId, organisationId: principal.organisationId });
   const agencyExperience = organisation.enabled === 1 && agencyExperienceEnabled(env, principal.organisationId);
@@ -689,8 +705,32 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     }
     return new Response(null, { status: 405, headers: { ...headers, allow: 'POST, DELETE' } });
   }
-  if (['/office-theme.css', '/appearance.js', '/paper-tokens.css'].includes(url.pathname) && ['GET', 'HEAD'].includes(request.method)) {
+  if ((['/office-theme.css', '/appearance.js', '/paper-tokens.css'].includes(url.pathname)
+    || /^\/office-assets\/native\/[a-f0-9]{16,64}\//u.test(url.pathname)) && ['GET', 'HEAD'].includes(request.method)) {
     return env.ASSETS.fetch(new Request(`${env.APP_ORIGIN}${url.pathname}`, { method: request.method }));
+  }
+  if (['GET', 'HEAD'].includes(request.method) && ['/', '/index.html'].includes(url.pathname)) {
+    // This is the same pinned Harness client served by the Container, exported
+    // at build time. Only its static document moves to the edge; native RPC,
+    // chat, transport recovery and all mutable state retain their owners.
+    const [shell, theme] = await Promise.all([
+      env.ASSETS.fetch(new Request(`${env.APP_ORIGIN}/workspace-shell`)),
+      userTheme(env, allowed.user_id),
+    ]);
+    if (!shell.ok || !shell.headers.get('content-type')?.includes('text/html')) {
+      throw new HTTPException(503, { message: 'The workspace interface is unavailable. Please reload to retry.' });
+    }
+    const shellHeaders = new Headers(shell.headers);
+    shellHeaders.delete('set-cookie');
+    shellHeaders.delete('content-length');
+    shellHeaders.set('cache-control', 'private, no-store');
+    shellHeaders.set('referrer-policy', 'no-referrer');
+    shellHeaders.set('x-content-type-options', 'nosniff');
+    shellHeaders.set('content-security-policy', "frame-ancestors 'self'");
+    const response = themeWorkspace(new Response(shell.body, { headers: shellHeaders }), theme.appearance,
+      local ? '/workspace/office-theme.css' : '/office-theme.css',
+      env.WORKSPACE_ROUTING === 'shared' ? '/office-storage-guard.js' : undefined);
+    return request.method === 'HEAD' ? new Response(null, { headers: response.headers }) : response;
   }
   const headers = new Headers(request.headers); headers.delete('cookie'); headers.delete('authorization');
   for (const name of [...headers.keys()]) if (name.startsWith('x-office-') || name.startsWith('cf-access-')) headers.delete(name);
@@ -702,12 +742,6 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   const outgoing = new Headers(upstream.headers); outgoing.delete('set-cookie'); outgoing.set('cache-control', 'private, no-store'); outgoing.set('referrer-policy', 'no-referrer'); outgoing.set('x-content-type-options', 'nosniff');
   if(!outgoing.has('content-security-policy'))outgoing.set('content-security-policy',"frame-ancestors 'self'");
   const response = new Response(upstream.body, { status: upstream.status, headers: outgoing });
-  if (request.method === 'GET' && ['/', '/index.html'].includes(url.pathname) && upstream.status === 200 && outgoing.get('content-type')?.includes('text/html')) {
-    const theme = await userTheme(env, allowed.user_id);
-    const guard = env.WORKSPACE_ROUTING === 'shared' ? '/office-storage-guard.js' : undefined;
-    return themeWorkspace(response, theme.appearance,
-      local ? '/workspace/office-theme.css' : '/office-theme.css', guard);
-  }
   return response;
 }
 export default {

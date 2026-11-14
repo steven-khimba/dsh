@@ -40,6 +40,7 @@ describe('office appearance preferences', () => {
   it('primes the native shell with the authoritative appearance before loading Paper CSS', async () => {
     const attributes: Record<string, string> = {};
     const head: string[] = [];
+    const base: Record<string, string> = {};
     class Rewriter {
       handlers = new Map<string, { element(element: { setAttribute(name: string, value: string): void; removeAttribute(name: string): void; append?(html: string): void; prepend?(html: string): void }): void }>();
       on(selector: string, handler: { element(element: { setAttribute(name: string, value: string): void; removeAttribute(name: string): void; append?(html: string): void; prepend?(html: string): void }): void }) {
@@ -47,6 +48,7 @@ describe('office appearance preferences', () => {
         return this;
       }
       transform(response: Response) {
+        this.handlers.get('base')?.element({ setAttribute: (name, value) => { base[name] = value; }, removeAttribute: name => { delete base[name]; } });
         this.handlers.get('html')?.element({ setAttribute: (name, value) => { attributes[name] = value; }, removeAttribute: name => { delete attributes[name]; } });
         this.handlers.get('head')?.element({
           setAttribute: () => undefined,
@@ -61,6 +63,7 @@ describe('office appearance preferences', () => {
     const response = themeWorkspace(new Response('<!doctype html>', { headers: { 'content-length': '15' } }),
       'dark', '/workspace/office-theme.css', '/office-storage-guard.js');
     expect(response.headers.has('content-length')).toBe(false);
+    expect(base).toEqual({ href: '/workspace/' });
     expect(attributes).toEqual({ 'data-office-theme': 'dsh', 'data-appearance-preference': 'dark', 'data-appearance': 'dark' });
     expect(head.join('')).toContain('<style data-office-first-paint>');
     expect(head.join('').indexOf('<style data-office-first-paint>')).toBeLessThan(head.join('').indexOf('<script src="/workspace/appearance.js">'));

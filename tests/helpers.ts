@@ -46,14 +46,14 @@ export async function environment() {
     propertyResult: vi.fn(async (_sessionId: string, _referenceId: string) => new Response('Private result not found', { status: 404 })),
     propertyFiles: vi.fn(async () => []),
     propertyFile: vi.fn(async (_artifactId: string, _artifactVersion: number, _digest: string, _bytes: number) => new Response('Private file not found', { status: 404 })),
-    status: vi.fn(async () => ({ artifacts: [], conversations: [], runtime: 'stopped' })), launch: vi.fn(),
+    status: vi.fn(async () => ({ artifacts: [], conversations: [], runtime: 'stopped' })), launch: vi.fn(), warm: vi.fn(),
     fetch: vi.fn(async (_request: Request) => new Response('native ui')), artifact: vi.fn(async () => new Response('private file')),
     putArtifact: vi.fn(async (filename: string) => ({ id: 'artifact', filename })), stopWorkspace: vi.fn(), revokeBrowserSessions: vi.fn(),
     deleteHistory: vi.fn(), deleteWorkspace: vi.fn(), deleteArtifact: vi.fn(async () => true), resumeWorkspaceDeletion: vi.fn(async () => false), purgeDeleted: vi.fn(),
   };
   const grants = { access: vi.fn(async () => 'test-provider-token'), save: vi.fn(), disconnect: vi.fn() };
   const env = { ENVIRONMENT: 'test', APP_ORIGIN: 'https://office.example.com', WORKSPACE_DOMAIN: 'workspaces.example.com', DB: db.d1, WORKSPACES: { getByName: vi.fn(() => stub) }, GRANTS: { getByName: vi.fn(() => grants) },
-    GOOGLE_LOGIN_CLIENT_ID: '123-test.apps.googleusercontent.com', GOOGLE_LOGIN_CLIENT_SECRET: 'google-login-test', TOKEN_ENCRYPTION_KEYS: JSON.stringify({ v1: Buffer.alloc(32, 7).toString('base64url') }), GOOGLE_CLIENT_ID: 'google-test', GOOGLE_CLIENT_SECRET: 'google-test-secret', MICROSOFT_CLIENT_ID: 'ms-test', MICROSOFT_CLIENT_SECRET: 'ms-test-secret', MICROSOFT_TENANT: 'organizations', DEEPSEEK_API_KEY: 'test-model', DEEPSEEK_MODEL: 'deepseek-flash', MAX_FILE_BYTES: '52428800', MAX_STORAGE_BYTES: '1073741824', MAX_RUN_SECONDS: '900', ASSETS: { fetch: async () => new Response('account ui') }, FILES: {} } as unknown as Env;
+    GOOGLE_LOGIN_CLIENT_ID: '123-test.apps.googleusercontent.com', GOOGLE_LOGIN_CLIENT_SECRET: 'google-login-test', TOKEN_ENCRYPTION_KEYS: JSON.stringify({ v1: Buffer.alloc(32, 7).toString('base64url') }), GOOGLE_CLIENT_ID: 'google-test', GOOGLE_CLIENT_SECRET: 'google-test-secret', MICROSOFT_CLIENT_ID: 'ms-test', MICROSOFT_CLIENT_SECRET: 'ms-test-secret', MICROSOFT_TENANT: 'organizations', DEEPSEEK_API_KEY: 'test-model', DEEPSEEK_MODEL: 'deepseek-flash', MAX_FILE_BYTES: '52428800', MAX_STORAGE_BYTES: '1073741824', MAX_RUN_SECONDS: '900', ASSETS: { fetch: async (request: Request) => new Response(new URL(request.url).pathname === '/workspace-shell' ? 'native ui' : 'account ui', { headers: { 'content-type': 'text/html' } }) }, FILES: {} } as unknown as Env;
   db.raw.prepare('INSERT INTO organisations VALUES(?,?,?,?,NULL)').run('org-a','Organisation A',2,now());
   db.raw.prepare('INSERT INTO organisations VALUES(?,?,?,?,NULL)').run('org-b','Organisation B',2,now());
   for (const [user, org] of [['alice','org-a'],['bob','org-b']]) {

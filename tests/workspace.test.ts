@@ -898,6 +898,118 @@ describe('workspace lifecycle races', () => {
     expect(forwarded).not.toHaveBeenCalled();
     timeout.mockRestore();
   });
+  it('records non-overlapping cold-start stage durations once for a shared launch', async () => {
+    const { workspace } = await fixture();
+    vi.spyOn(workspace as any, 'getState').mockResolvedValue({ status: 'stopped' });
+    let clock = 0;
+    const performanceNow = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const originalRecord = (workspace as any).record.bind(workspace);
+    vi.spyOn(workspace as any, 'record').mockImplementation(() => {
+      clock += 17;
+      return originalRecord();
+    });
+    const diagnostic = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    Object.assign(workspace, {
+      startAndWaitForPorts: vi.fn(async () => { clock += 30; }),
+      checkpointRuntime: vi.fn(async () => { clock += 42; return new Response('ready'); }),
+    });
+
+    const first = workspace.launch();
+    const shared = workspace.launch();
+    await Promise.all([first, shared]);
+
+    const events = diagnostic.mock.calls
+      .map(([message]) => JSON.parse(String(message)) as Record<string, unknown>)
+      .filter(event => event.event === 'workspace_start_terminal');
+    expect(events).toEqual([{
+      event: 'workspace_start_terminal', outcome: 'success', mode: 'cold', totalMs: 89,
+      preparationMs: 17, containerMs: 30, nativeReadyMs: 42,
+    }]);
+    expect(Number(events[0]!.preparationMs) + Number(events[0]!.containerMs) + Number(events[0]!.nativeReadyMs))
+      .toBe(events[0]!.totalMs);
+    diagnostic.mockRestore();
+    performanceNow.mockRestore();
+  });
+  it('warms in the Durable Object lifetime without waiting and coalesces an overlapping launch', async () => {
+    const { workspace } = await fixture();
+    let releaseStart!: () => void;
+    const heldStart = new Promise<void>(resolve => { releaseStart = resolve; });
+    const start = vi.fn(async () => heldStart);
+    let background: Promise<unknown> | undefined;
+    const waitUntil = vi.fn((promise: Promise<unknown>) => { background = promise; });
+    Object.assign((workspace as any).ctx, { waitUntil });
+    Object.assign(workspace, {
+      startAndWaitForPorts: start,
+      checkpointRuntime: vi.fn().mockResolvedValue(new Response('ready')),
+    });
+
+    await expect(workspace.warm()).resolves.toBeUndefined();
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(background).toBeInstanceOf(Promise);
+    const shared = workspace.launch();
+    expect(start).toHaveBeenCalledTimes(1);
+    releaseStart();
+
+    await expect(shared).resolves.toBeUndefined();
+    await expect(background).resolves.toBeUndefined();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+  it('contains a background warm failure after launch emits its single terminal diagnostic', async () => {
+    const { workspace } = await fixture();
+    let background: Promise<unknown> | undefined;
+    Object.assign((workspace as any).ctx, {
+      waitUntil: vi.fn((promise: Promise<unknown>) => { background = promise; }),
+    });
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    Object.assign(workspace, {
+      startAndWaitForPorts: vi.fn().mockRejectedValue(new Error('private warm failure')),
+      destroy: vi.fn().mockResolvedValue(undefined),
+    });
+
+    await expect(workspace.warm()).resolves.toBeUndefined();
+    await expect(background).resolves.toBeUndefined();
+
+    const events = diagnostic.mock.calls
+      .map(([message]) => JSON.parse(String(message)) as Record<string, unknown>)
+      .filter(event => event.event === 'workspace_start_terminal');
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ outcome: 'failure', mode: 'cold', category: 'Error' });
+    expect(diagnostic.mock.calls.flat().join(' ')).not.toContain('private warm failure');
+    diagnostic.mockRestore();
+  });
+  it('records a safe terminal failure without exposing the underlying diagnostic', async () => {
+    const { workspace } = await fixture();
+    vi.spyOn(workspace as any, 'getState').mockResolvedValue({ status: 'stopped' });
+    let clock = 0;
+    const performanceNow = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const originalRecord = (workspace as any).record.bind(workspace);
+    vi.spyOn(workspace as any, 'record').mockImplementation(() => {
+      clock += 11;
+      return originalRecord();
+    });
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    Object.assign(workspace, {
+      startAndWaitForPorts: vi.fn(async () => {
+        clock += 23;
+        throw new Error('provider included a private startup diagnostic');
+      }),
+      destroy: vi.fn().mockResolvedValue(undefined),
+    });
+
+    await expect(workspace.launch()).rejects.toThrow('provider included a private startup diagnostic');
+
+    const events = diagnostic.mock.calls
+      .map(([message]) => JSON.parse(String(message)) as Record<string, unknown>)
+      .filter(event => event.event === 'workspace_start_terminal');
+    expect(events).toEqual([{
+      event: 'workspace_start_terminal', outcome: 'failure', mode: 'cold', category: 'Error', totalMs: 34,
+      preparationMs: 11, containerMs: 23, nativeReadyMs: 0,
+    }]);
+    expect(diagnostic.mock.calls.flat().join(' ')).not.toContain('private startup diagnostic');
+    diagnostic.mockRestore();
+    performanceNow.mockRestore();
+  });
   it('drains a stopped runtime onStop before publishing its replacement epoch', async () => {
     const { workspace, values } = await fixture();
     (workspace as any).testPendingStop = true;

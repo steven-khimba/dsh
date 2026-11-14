@@ -8,6 +8,7 @@ import { patchPanelPrefetch } from '../runtime/patch-panel-prefetch.mjs';
 import { patchPresentedResults } from '../runtime/patch-presented-results.mjs';
 import { transformScheduleViewClient } from '../runtime/patch-schedule-view.mjs';
 import { buildFrontend } from './build-frontend.mjs';
+import { exportWorkspaceShell } from './export-workspace-shell.mjs';
 
 export function assertSuccessfulCompile(result, target) {
   if (result.error) throw new Error(`${target} compiler failed to start.`, { cause: result.error });
@@ -50,6 +51,7 @@ export async function buildPackages() {
   const frontend = await readFile('dist/frontend-build/workspace.js', 'utf8');
   const officeClient = await readFile(clientEntry, 'utf8');
   await writeFile(clientEntry, `/*! @deepseek-ai/dsh-client-ui-schedule — MIT licensed native client factory */\n${nativeSchedule}\n/*! @deepseek-ai/dsh-client-ui-deliverables — MIT licensed native client factory */\n${nativeDeliverables}\n/*! DSH Office owned workspace views */\n${frontend}\n${officeClient}`);
+  await exportWorkspaceShell();
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await buildPackages();
