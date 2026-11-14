@@ -35,7 +35,7 @@ function canonicalPropertyHash(hash: string): string | undefined {
 }
 
 function canonicalPeopleHash(hash: string): string | undefined {
-  if (hash === '#people/staff') return hash;
+  if (hash === '#people/staff' || hash === '#people/organisations' || hash === '#people/groups') return hash;
   const parts = hash.slice(1).split('/');
   if (parts.length !== 3 || parts[0] !== 'people') return undefined;
   const organisationId = decodeEntityRouteSegment(parts[1] ?? '');
@@ -49,7 +49,7 @@ function canonicalPeopleHash(hash: string): string | undefined {
 export function destinationOrganisation(pathname: string): string | undefined {
   const hash = `#${pathname.replace(/^(?:#\/?|\/)/u, '')}`;
   const canonical = hash.startsWith('#people/') ? canonicalPeopleHash(hash) : canonicalPropertyHash(hash);
-  return canonical && canonical !== '#people/staff' ? decodeEntityRouteSegment(canonical.split('/')[1] ?? '') : undefined;
+  return canonical && !['#people/staff', '#people/organisations', '#people/groups'].includes(canonical) ? decodeEntityRouteSegment(canonical.split('/')[1] ?? '') : undefined;
 }
 
 export function resolveAccountLocation(value: string, access: AccountAccess): AccountLocation {

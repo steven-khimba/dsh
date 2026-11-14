@@ -379,6 +379,11 @@ export function PropertyDetail({
     !sectionAvailable || route.section === "overview" || route.section === "marketing"
       ? []
       : collections[route.section];
+  const workContextOpen = route.section === "work" || selected !== null;
+  const canOpenSources = canLoadPropertySourceMaterials(
+    property,
+    props.profile.estateAgents?.enabled === true,
+  );
   return (
     <article className="property-detail">
       <PageHeader title={summary.title} />
@@ -458,7 +463,7 @@ export function PropertyDetail({
         />
       ) : null}
       {work ? (
-        <details className="property-context" open={route.section === "overview" || route.section === "work"}>
+        <details className="property-context" open={workContextOpen}>
           <summary>{selected ? `${humanise(selected.serviceType)} instruction · ${humanise(selected.status)}` : "Property work & instructions"}</summary>
           <div className="property-section-heading">
             <div>
@@ -617,6 +622,9 @@ export function PropertyDetail({
                 property={property}
                 client={client}
                 onPreview={() => { navigate("marketing"); }}
+                {...(canOpenSources ? { onOpenSources: () => {
+                  props.onNavigate(`${propertyHash(route.organisationId, property.id, null, "marketing")}/sources`);
+                } } : {})}
                 onSaved={(updated) => {
                   updateProperty(updated);
                   refreshData();

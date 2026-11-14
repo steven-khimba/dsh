@@ -27,27 +27,32 @@ const stageLabel: Readonly<Record<VideoJobStage, string>> = {
   rendering: 'Rendering', uploading: 'Uploading outputs', validating: 'Validating', ready: 'Ready',
 };
 
+type VideoDurationKey = '30' | '60';
+type DurationSceneValues<T> = Readonly<Record<VideoDurationKey, Readonly<Record<string, T>>>>;
+
 interface VideoEditorState {
   readonly durations: ReadonlySet<SocialVideoDuration>;
   readonly musicId: string;
   readonly narrationEnabled: boolean;
   readonly voiceId: string;
   readonly photoIds: readonly string[];
-  readonly captions: Readonly<Record<string, string>>;
-  readonly framings: Readonly<Record<string, SocialVideoFraming>>;
+  readonly captions: DurationSceneValues<string>;
+  readonly framings: DurationSceneValues<SocialVideoFraming>;
   readonly scripts: Readonly<Record<string, string>>;
 }
 
 function editorFromCampaign(campaign: EstateCampaign | undefined, options: SocialVideoOptions | undefined, photoIds: readonly string[]): VideoEditorState {
   const video = campaign?.video;
-  const captions: Record<string, string> = {}, framings: Record<string, SocialVideoFraming> = {}, scripts: Record<string, string> = {};
+  const captions: Record<VideoDurationKey, Record<string, string>> = { '30': {}, '60': {} };
+  const framings: Record<VideoDurationKey, Record<string, SocialVideoFraming>> = { '30': {}, '60': {} };
+  const scripts: Record<string, string> = {};
   for (const key of ['30', '60'] as const) {
     const plan = video?.videos[key];
     if (!plan) continue;
     scripts[key] = plan.script.map(sentence => sentence.text).join('\n');
     for (const scene of plan.scenes) {
-      captions[scene.assetId] = scene.caption.lines.join(' ');
-      framings[scene.assetId] = scene.framing;
+      captions[key][scene.assetId] = scene.caption.lines.join(' ');
+      framings[key][scene.assetId] = scene.framing;
     }
   }
   return {
@@ -73,8 +78,8 @@ function editorMatchesCampaign(campaign: EstateCampaign, editor: VideoEditorStat
     if (!plan) continue;
     if ((editor.scripts[key] ?? '') !== plan.script.map(sentence => sentence.text).join('\n')) return false;
     for (const scene of plan.scenes) {
-      if ((editor.captions[scene.assetId] ?? '') !== scene.caption.lines.join(' ')) return false;
-      if ((editor.framings[scene.assetId] ?? 'fill') !== scene.framing) return false;
+      if ((editor.captions[key][scene.assetId] ?? '') !== scene.caption.lines.join(' ')) return false;
+      if ((editor.framings[key][scene.assetId] ?? 'fill') !== scene.framing) return false;
     }
   }
   return true;
@@ -87,9 +92,9 @@ function plansFromEditor(campaign: EstateCampaign, editor: VideoEditorState): Re
     if (!plan) continue;
     const scenes: SocialVideoScene[] = plan.scenes.map(scene => ({
       assetId: scene.assetId,
-      framing: editor.framings[scene.assetId] ?? scene.framing,
+      framing: editor.framings[key][scene.assetId] ?? scene.framing,
       focus: scene.focus,
-      caption: { lines: (editor.captions[scene.assetId] ?? scene.caption.lines.join(' ')).split(/\n/).map(line => line.trim()).filter(Boolean).slice(0, 2) },
+      caption: { lines: (editor.captions[key][scene.assetId] ?? scene.caption.lines.join(' ')).split(/\n/).map(line => line.trim()).filter(Boolean).slice(0, 2) },
     }));
     const script = (editor.scripts[key] ?? '').split(/\n/).map(line => line.trim()).filter(Boolean)
       .map(line => ({ text: line, factKeys: plan.script.find(sentence => sentence.text === line)?.factKeys ?? [] }));
@@ -131,10 +136,11 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
   const [campaigns, setCampaigns] = useState<readonly EstateCampaign[]>([]);
   const [page, setPage] = useState<{ hasMore: boolean; nextCursor: number | null }>({ hasMore: false, nextCursor: null });
   const [jobs, setJobs] = useState<readonly EstateJob[]>([]);
-  const [editor, setEditor] = useState<VideoEditorState>(() => ({ durations: new Set([30, 60]), musicId: '', narrationEnabled: true, voiceId: '', photoIds: [], captions: {}, framings: {}, scripts: {} }));
+  const [editor, setEditor] = useState<VideoEditorState>(() => ({ durations: new Set([30, 60]), musicId: '', narrationEnabled: true, voiceId: '', photoIds: [], captions: { '30': {}, '60': {} }, framings: { '30': {}, '60': {} }, scripts: {} }));
   const [showEditor, setShowEditor] = useState(false);
   const [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>(), [confirmApproval, setConfirmApproval] = useState(false);
   const generation = useRef(0);
+  const editorTouched = useRef(false);
   const latest = campaigns[0];
   const activeJob = jobs.find(job => job.type === 'campaign_render' && (!latest || job.targetId === latest.id) && isActiveJob(job.status));
 
@@ -151,12 +157,12 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
         setPage(value.campaignPage);
         setJobs(value.jobs);
         setOptions(opts);
-        if (!value.campaigns.some(candidate => candidate.id === latest?.id)) setEditor(currentEditor => currentEditor.photoIds.length ? currentEditor : editorFromCampaign(value.campaigns.find(campaign => campaign.family === 'social_video'), opts, photoIds));
+        if (!editorTouched.current) setEditor(editorFromCampaign(value.campaigns.find(campaign => campaign.family === 'social_video'), opts, photoIds));
       }
     } catch (error) {
       if (current === generation.current) setFailure(message(error));
     }
-  }, [client, property.id, options, latest?.id, photoIds]);
+  }, [client, property.id, options, photoIds]);
 
   useEffect(() => { queueMicrotask(() => { load().catch(() => undefined); }); }, [load]);
   // Poll while a video generation is active; progress survives refreshes because
@@ -182,6 +188,7 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
       const result = await client.createSocialVideo(property.id, property.revision, input, createMarketingOperationId());
       setCampaigns(current => [result.campaign, ...current.filter(campaign => campaign.id !== result.campaign.id)]);
       setJobs(current => [result.job, ...current.filter(job => job.id !== result.job.id)]);
+      editorTouched.current = false;
       setShowEditor(false);
     } catch (error) { setFailure(message(error)); } finally { setBusy(false); }
   };
@@ -197,6 +204,7 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
       const result = await client.updateSocialVideo(latest.id, latest.revision, edit, createMarketingOperationId());
       setCampaigns(current => [result.campaign, ...current.filter(campaign => campaign.id !== result.campaign.id)]);
       setJobs(current => [result.job, ...current.filter(job => job.id !== result.job.id)]);
+      editorTouched.current = false;
       setShowEditor(false);
     } catch (error) { setFailure(message(error)); } finally { setBusy(false); }
   };
@@ -216,11 +224,12 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
     } catch (error) { setFailure(message(error)); } finally { setBusy(false); }
   };
   const toggleDuration = (duration: SocialVideoDuration) => { setEditor(current => {
+    editorTouched.current = true;
     const next = new Set(current.durations);
     if (next.has(duration)) next.delete(duration); else next.add(duration);
     return next.size ? { ...current, durations: next } : current;
   }); };
-  const togglePhoto = (id: string) => { setEditor(current => ({ ...current, photoIds: current.photoIds.includes(id) ? current.photoIds.filter(photo => photo !== id) : [...current.photoIds, id] })); };
+  const togglePhoto = (id: string) => { editorTouched.current = true; setEditor(current => ({ ...current, photoIds: current.photoIds.includes(id) ? current.photoIds.filter(photo => photo !== id) : [...current.photoIds, id] })); };
 
   if (!options.enabled) {
     return <section className="mk-panel"><div className="mk-panel-heading"><div><h2>Social video</h2><p>Short vertical videos with curated music and optional narration are not enabled for this agency yet.</p></div></div></section>;
@@ -240,12 +249,12 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
         : photos.length < 3 ? <div className="mk-callout mk-callout--warning"><strong>At least three photographs</strong><p>Add usable property photographs first.</p></div>
         : <div className="mk-video-form">
           <fieldset className="mk-field"><legend>Durations</legend><div className="mk-actions">{([30, 60] as const).map(duration => <label key={duration} className="mk-check"><input type="checkbox" checked={editor.durations.has(duration)} disabled={editorBusy} onChange={() => { toggleDuration(duration); }}/><span>{String(duration)} seconds</span></label>)}</div></fieldset>
-          <label className="mk-field mk-field--short"><span>Music</span><select value={editor.musicId} disabled={editorBusy} onChange={event => { setEditor(current => ({ ...current, musicId: event.target.value })); }}>
+          <label className="mk-field mk-field--short"><span>Music</span><select value={editor.musicId} disabled={editorBusy} onChange={event => { editorTouched.current = true; setEditor(current => ({ ...current, musicId: event.target.value })); }}>
             {musicTracks.map(track => <option key={track.id} value={track.id}>{track.name} · {track.mood}</option>)}
           </select>{editor.musicId ? (() => { const sample = client.musicSampleUrl(editor.musicId); return sample ? <audio className="mk-video-sample" controls preload="none" src={sample}/> : null; })() : null}</label>
           <div className="mk-field mk-field--short"><span>Narration</span><div className="mk-actions">
-            <label className="mk-check"><input type="checkbox" checked={editor.narrationEnabled} disabled={editorBusy} onChange={event => { setEditor(current => ({ ...current, narrationEnabled: event.target.checked })); }}/><span>AI narration</span></label>
-            {editor.narrationEnabled ? <select aria-label="Narration voice" value={editor.voiceId} disabled={editorBusy || !options.narrationConfigured} onChange={event => { setEditor(current => ({ ...current, voiceId: event.target.value })); }}>
+            <label className="mk-check"><input type="checkbox" checked={editor.narrationEnabled} disabled={editorBusy} onChange={event => { editorTouched.current = true; setEditor(current => ({ ...current, narrationEnabled: event.target.checked })); }}/><span>AI narration</span></label>
+            {editor.narrationEnabled ? <select aria-label="Narration voice" value={editor.voiceId} disabled={editorBusy || !options.narrationConfigured} onChange={event => { editorTouched.current = true; setEditor(current => ({ ...current, voiceId: event.target.value })); }}>
               {(options.voices ?? []).map(voice => <option key={voice.id} value={voice.id}>{voice.name} · {voice.accent}</option>)}
             </select> : null}
           </div></div>
@@ -273,13 +282,13 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
           return <div key={key} className="mk-video-editor-duration"><h4>{String(duration)} seconds</h4>
             <ol className="mk-video-scenes">{plan.scenes.map((scene, index) => <li key={scene.assetId}>
               <strong>{photoName(scene.assetId)}</strong>
-              <label className="mk-field"><span>Caption</span><input value={editor.captions[scene.assetId] ?? ''} disabled={editorBusy} onChange={event => { setEditor(current => ({ ...current, captions: { ...current.captions, [scene.assetId]: event.target.value } })); }}/></label>
-              <label className="mk-field mk-field--short"><span>Framing</span><select value={editor.framings[scene.assetId] ?? 'fill'} disabled={editorBusy} onChange={event => { setEditor(current => ({ ...current, framings: { ...current.framings, [scene.assetId]: event.target.value as SocialVideoFraming } })); }}>
+              <label className="mk-field"><span>Caption</span><input value={editor.captions[key][scene.assetId] ?? ''} disabled={editorBusy} onChange={event => { editorTouched.current = true; setEditor(current => ({ ...current, captions: { ...current.captions, [key]: { ...current.captions[key], [scene.assetId]: event.target.value } } })); }}/></label>
+              <label className="mk-field mk-field--short"><span>Framing</span><select value={editor.framings[key][scene.assetId] ?? 'fill'} disabled={editorBusy} onChange={event => { editorTouched.current = true; setEditor(current => ({ ...current, framings: { ...current.framings, [key]: { ...current.framings[key], [scene.assetId]: event.target.value as SocialVideoFraming } } })); }}>
                 <option value="fill">Fill</option><option value="fit">Fit</option>
               </select></label>
               <small>Scene {String(index + 1)}</small>
             </li>)}</ol>
-            {latest.video.narration.enabled ? <label className="mk-field"><span>Narration script · one sentence per line</span><textarea rows={5} value={editor.scripts[key] ?? ''} disabled={editorBusy} onChange={event => { setEditor(current => ({ ...current, scripts: { ...current.scripts, [key]: event.target.value } })); }}/></label> : null}
+            {latest.video.narration.enabled ? <label className="mk-field"><span>Narration script · one sentence per line</span><textarea rows={5} value={editor.scripts[key] ?? ''} disabled={editorBusy} onChange={event => { editorTouched.current = true; setEditor(current => ({ ...current, scripts: { ...current.scripts, [key]: event.target.value } })); }}/></label> : null}
           </div>;
         })}
         <div className="mk-actions"><button className="mk-button" type="button" disabled={editorBusy} onClick={() => { saveEdits().catch(() => undefined); }}>Save changes and regenerate</button></div>
@@ -294,7 +303,7 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
         <div className="actions"><button className="secondary" type="button" disabled={busy} onClick={() => { setConfirmApproval(false); }}>Continue review</button><button type="button" disabled={editorBusy || editorDirty || !latest?.approvalEligible} onClick={() => { approve().catch(() => undefined); }}>Approve videos</button></div>
       </Dialog>
     </section>
-    {campaigns.length > 1 ? <section className="mk-panel"><h2>Video version history</h2><ol className="mk-timeline">{campaigns.map(campaign => <li key={campaign.id}><span>Version {String(campaign.version)}</span><strong>{campaign.status}</strong>{campaign.status === 'approved' ? <VideoDownloads campaign={campaign}/> : campaign.status === 'ready' ? <GhostIconButton icon="refresh" label={`Regenerate from version ${String(campaign.version)}`} onClick={() => { setEditor(editorFromCampaign(campaign, options, photoIds)); setShowEditor(true); }}/> : null}</li>)}</ol>{page.hasMore ? <button className="mk-button mk-button--secondary" type="button" disabled={busy} onClick={() => { loadOlder().catch(() => undefined); }}>Load older versions</button> : null}</section> : null}
+    {campaigns.length > 1 ? <section className="mk-panel"><h2>Video version history</h2><ol className="mk-timeline">{campaigns.map(campaign => <li key={campaign.id}><span>Version {String(campaign.version)}</span><strong>{campaign.status}</strong>{campaign.status === 'approved' ? <VideoDownloads campaign={campaign}/> : campaign.status === 'ready' ? <GhostIconButton icon="refresh" label={`Regenerate from version ${String(campaign.version)}`} onClick={() => { editorTouched.current = true; setEditor(editorFromCampaign(campaign, options, photoIds)); setShowEditor(true); }}/> : null}</li>)}</ol>{page.hasMore ? <button className="mk-button mk-button--secondary" type="button" disabled={busy} onClick={() => { loadOlder().catch(() => undefined); }}>Load older versions</button> : null}</section> : null}
   </div>;
 }
 

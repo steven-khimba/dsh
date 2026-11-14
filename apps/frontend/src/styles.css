@@ -48,3 +48,27 @@ button:disabled { cursor:default; opacity:.55 }
 .embedded-account > main:not(.calendar-main) { padding: 28px 40px; }
 @media(max-width:767px){.embedded-account > main:not(.calendar-main){padding:10px 20px 24px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition-duration:.01ms!important}}
+
+/* Shared editor and decision surfaces. Native dialog keeps focus and Escape. */
+.office-dialog { box-sizing:border-box; padding:0; overscroll-behavior:contain; }
+.office-dialog .dialog-heading { position:sticky; top:0; z-index:2; margin:0; padding:20px 24px; border-bottom:1px solid var(--line); background:var(--surface); }
+.dialog-body { padding:24px; min-width:0; }
+.dialog-body > .actions:last-child { position:sticky; bottom:-24px; padding:16px 0 0; background:var(--surface); }
+.office-dialog--editor { width:min(880px,calc(100% - 32px)); }
+.file-list li { grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:16px; }
+.file-list li > strong { overflow-wrap:anywhere; }
+.file-list li > span { grid-column:1; }
+.file-list li > .actions { grid-column:2; grid-row:1 / span 2; }
+.file-actions { position:relative; }
+.file-actions summary { cursor:pointer; min-height:44px; display:flex; align-items:center; color:var(--blue); }
+.file-actions[open] button { display:block; }
+@media(max-width:767px) {
+  input,select,textarea { font-size:16px; }
+  .office-dialog { max-height:calc(100dvh - 24px); }
+  .office-dialog--editor { width:100%; max-height:100dvh; height:100dvh; border-radius:0; }
+  .office-dialog .dialog-heading { padding:16px 20px; }
+  .dialog-body { padding:20px; }
+  .dialog-body > .actions:last-child { bottom:-20px; }
+  .file-list li { grid-template-columns:minmax(0,1fr); }
+  .file-list li > .actions { grid-column:1; grid-row:auto; }
+}

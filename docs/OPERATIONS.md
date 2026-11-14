@@ -95,6 +95,12 @@ Wait for the Worker and estate container rollout to complete. With a pilot accou
 
 To roll back the interface, remove the agency ID from `estateGuidedOrganisations` and disable new voice intake for that agency. Keep the compatible Worker, container and database schema so existing transcripts, drafts and jobs remain readable and recoverable.
 
+The property social-video generator has a separate, default-empty organisation
+allowlist and additional provider, media-licensing and human-review gates. Follow
+[the social-video release and operations runbook](SOCIAL-VIDEO-OPERATIONS.md)
+before configuring or enabling it. Ordinary guided-workspace enablement does not
+authorise social-video activation.
+
 ## Email demo inbox
 
 Email opens the native **dsh-email** workbench (`dsh-email@0.25.0`, panel `dsh-email.workbench`). The hosted integration uses the package's stock application assembly and browser client, with its supported fetch adapter supplying a fixed estate-agency demo account. The former custom inbox renderer is no longer used. Google/Microsoft connections remain managed separately; this demo does not authorise or connect a real mailbox.

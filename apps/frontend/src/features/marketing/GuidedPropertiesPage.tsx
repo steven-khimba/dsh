@@ -65,7 +65,7 @@ function PropertyCard({ property, organisationId, onNavigate }: {
   ].filter(Boolean);
   const price = property.price === null || property.price === undefined ? 'Price not added' : `€${property.price.toLocaleString('en-IE')}`;
   const action = property.workflow?.action ?? (property.status === 'approved' ? 'View marketing pack' : property.status === 'campaign_ready' ? 'Review marketing' : 'Continue preparation');
-  return <li><a className="mk-panel" href={href} onClick={event => { event.preventDefault(); onNavigate(href); }}>
+  return <li><a className="mk-property-row" href={href} onClick={event => { event.preventDefault(); onNavigate(href); }}>
     {cover ? <img src={cover} alt="" loading="lazy"/> : <span className="mk-file-mark" aria-hidden="true">HOME</span>}
     <span><small>{categoryLabel(property.category)} · {listingLabel(property)}</small><strong>{property.address || 'Untitled property'}</strong><span>{price}{property.priceQualifier ? ` · ${property.priceQualifier}` : ''}</span><small>{facts.length ? facts.join(' · ') : 'Add the property details'}</small></span>
     <span><span className="mk-badge mk-badge--neutral">{title(property.status || 'draft')}</span>{updated !== undefined ? <small>Updated {new Intl.DateTimeFormat('en-IE', { dateStyle: 'medium' }).format(estateDate(updated))}</small> : null}<strong>{action} →</strong></span>
@@ -128,13 +128,15 @@ export function GuidedPropertiesPage(props: FeatureProps) {
   const clearFilters = () => { setQuery(''); setAppliedQuery(''); setType(''); setCategory(''); setWorkflow(''); resetPage(); };
   const add = canCreate ? <button className="mk-button" type="button" onClick={() => { props.onNavigate('#properties/new'); }}>Add property</button> : null;
   return <section className="mk-page" aria-labelledby="guided-properties-title" aria-busy={pending || searchPending}>
-    <PageHeader id="guided-properties-title" title="Properties" description="Shared with your agency" actions={<div className="mk-actions"><button className="mk-button mk-button--secondary" type="button" onClick={() => { props.onNavigate('#agency-brand'); }}>Agency brand</button>{add}</div>} />
-    <div className="mk-panel"><form className="mk-copy-grid mk-guided-property-filters" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); resetPage(); }}>
-      <label className="mk-field"><span>Search properties</span><input type="search" maxLength={200} placeholder="Search by address…" value={query} onChange={event => { setQuery(event.target.value); }}/></label>
+    <PageHeader id="guided-properties-title" title="Properties" description="Shared with your agency" actions={add} />
+    <div className="mk-directory-tools"><form className="mk-directory-search" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); resetPage(); }}>
+      <label className="mk-field"><span className="mk-visually-hidden">Search properties</span><input type="search" maxLength={200} placeholder="Search by address…" value={query} onChange={event => { setQuery(event.target.value); }}/></label>
+    </form><details className="mk-filter-disclosure" open={filtered}><summary>Filters{filtered ? ` · ${String([type, category, workflow].filter(Boolean).length)}` : ''}</summary><form className="mk-guided-property-filters" onSubmit={event => { event.preventDefault(); }}>
       <label className="mk-field"><span>Property category</span><select value={category} onChange={event => { setCategory(event.target.value as GuidedPropertyCategory | ''); resetPage(); }}><option value="">All categories</option>{categories.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <label className="mk-field"><span>Listing type</span><select value={type} onChange={event => { setType(event.target.value as GuidedPropertyListType | ''); resetPage(); }}><option value="">All listing types</option>{listingTypes.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <label className="mk-field"><span>Preparation status</span><select value={workflow} onChange={event => { setWorkflow(event.target.value as GuidedPropertyWorkflowFilter | ''); resetPage(); }}><option value="">All statuses</option>{workflowFilters.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
-    </form></div>
+      {filtered ? <button className="mk-text-button" type="button" onClick={clearFilters}>Clear filters</button> : null}
+    </form></details><button className="mk-text-button mk-brand-link" type="button" onClick={() => { props.onNavigate('#agency-brand'); }}>Agency brand</button></div>
     {pending || searchPending ? <p role="status">Updating properties…</p> : null}
     {failure ? <div className="mk-panel"><ErrorNotice message={failure}/><button className="mk-button mk-button--secondary" type="button" onClick={() => { setRetry(value => value + 1); }}>Try again</button></div> : null}
     {!pending && !failure && terminalEmpty && !filtered ? <><div className="mk-panel"><h2>Add your first property</h2><p>Start with an address. Add photographs, documents or a voice note when you are ready.</p>{add}</div><aside className="mk-panel"><h2>Make every property feel like your brand</h2><p>Set your logo, colours and contact details once.</p><button className="mk-button mk-button--secondary" type="button" onClick={() => { props.onNavigate('#agency-brand'); }}>Set up agency brand →</button></aside></> : null}

@@ -88,6 +88,7 @@ for (const access of [
     } else await expect(page.getByRole('link', { name: 'Team', exact: true })).toHaveCount(0);
     await page.getByRole('link', { name: 'History & audit', exact: true }).click();
     await expect(page.getByText('CRM audit history', { exact: true })).toHaveCount(access.elevated ? 1 : 0);
+    await expect(page.getByText('No saved conversations yet', { exact: true })).toBeVisible();
     await page.getByRole('link', { name: 'Advanced', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Connector setup' })).toHaveCount(access.elevated ? 1 : 0);
     if (!access.elevated) {
@@ -409,34 +410,32 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
     await expect(page.getByRole('button', { name: 'Remove logo' }).first()).toBeVisible();
     await expectNoHorizontalOverflow(page, `${String(width)}px agency settings`);
 
-    await page.getByRole('link', { name: 'Connections', exact: true }).click();
+    await page.getByLabel('Settings section').selectOption('connections');
     const google = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Google Workspace' }) });
     await google.getByText('Granted access', { exact: true }).click();
     await expect(google.getByText('owner@example.test', { exact: true })).toBeVisible();
     await expectNoHorizontalOverflow(page, `${String(width)}px connection settings`);
 
-    await page.getByRole('link', { name: 'Team', exact: true }).click();
+    await page.getByLabel('Settings section').selectOption('team');
     await expect(page.getByText('colleague@example.test', { exact: true })).toBeVisible();
-    await page.getByRole('link', { name: 'Advanced', exact: true }).click();
+    await page.getByLabel('Settings section').selectOption('advanced');
     const connectorSetup = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Connector setup' }) });
     await connectorSetup.getByText('Set up Google Workspace', { exact: true }).click();
-    await page.getByRole('link', { name: 'Team', exact: true }).click();
+    await page.getByLabel('Settings section').selectOption('team');
     const roleSelect = page.getByLabel('Role');
     await expect(roleSelect).toBeVisible();
     expect(await roleSelect.evaluate(element => element.getBoundingClientRect().height), `${String(width)}px role select height`).toBeGreaterThanOrEqual(44);
 
     if (width === 320) {
-      const navigation = page.getByRole('navigation', { name: 'Settings sections' });
+      const navigation = page.getByLabel('Settings section');
+      await expect(navigation).toBeVisible();
+      expect(await navigation.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
       for (const [label, route] of [
         ['Account & appearance', 'account'], ['Agency', 'agency'], ['Connections', 'connections'],
         ['Team', 'team'], ['History & audit', 'history'], ['Advanced', 'advanced'],
       ] as const) {
-        const link = navigation.getByRole('link', { name: label, exact: true });
-        await link.scrollIntoViewIfNeeded();
-        await expect(link).toBeInViewport();
-        await link.focus();
-        await page.keyboard.press('Enter');
-        await expect(link).toHaveAttribute('aria-current', 'page');
+        await navigation.selectOption({ label });
+        await expect(navigation).toHaveValue(route);
         await expect.poll(() => page.evaluate(() => location.hash)).toBe(`#settings/${route}`);
       }
     }
@@ -444,23 +443,28 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
     await page.screenshot({ path: testInfo.outputPath(`settings-owner-${String(width)}.png`), fullPage: true });
   }
 
-  await page.setViewportSize({ width: 320, height: 844 });
-  await page.getByRole('link', { name: 'Connections', exact: true }).click();
+  await page.setViewportSize({ width: 320, height: 667 });
+  await page.getByLabel('Settings section').selectOption('connections');
   const google = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Google Workspace' }) });
   await google.getByRole('button', { name: 'Manage access' }).click();
   const consent = page.getByRole('dialog', { name: 'Connect Google Workspace' });
   await expect(consent).toBeVisible();
-  await expect(consent.getByRole('button', { name: 'Continue to sign in' })).toBeVisible();
+  await expect(consent.getByText('Already granted', { exact: true })).toHaveCount(2);
+  await expect(consent.getByRole('button', { name: 'Request additional access' })).toBeDisabled();
+  for (const target of [consent.getByRole('button', { name: 'Cancel' }), consent.getByRole('button', { name: 'Request additional access' })])
+    expect(await target.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
   await expectNoHorizontalOverflow(page, '320px provider consent dialog');
-  await page.screenshot({ path: testInfo.outputPath('settings-provider-dialog-320.png') });
+  await page.screenshot({ path: testInfo.outputPath('settings-provider-dialog-320-short.png') });
   await consent.getByRole('button', { name: 'Cancel' }).click();
 
-  await page.getByRole('link', { name: 'Advanced', exact: true }).click();
+  await page.getByLabel('Settings section').selectOption('advanced');
   await page.getByRole('button', { name: 'Delete workspace data' }).click();
   const destructive = page.getByRole('alertdialog', { name: 'Delete all saved work?' });
   await expect(destructive).toBeVisible();
   await expect(destructive.getByRole('button', { name: 'Delete all saved work', exact: true })).toBeVisible();
+  for (const target of [destructive.getByRole('button', { name: 'Cancel' }), destructive.getByRole('button', { name: 'Delete all saved work', exact: true })])
+    expect(await target.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
   await expectNoHorizontalOverflow(page, '320px destructive dialog');
-  await page.screenshot({ path: testInfo.outputPath('settings-destructive-dialog-320.png') });
+  await page.screenshot({ path: testInfo.outputPath('settings-destructive-dialog-320-short.png') });
   await destructive.getByRole('button', { name: 'Cancel' }).click();
 });

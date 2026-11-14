@@ -55,14 +55,25 @@ const controller = {
     if (!draft) throw new Error('Draft not found.');
     return draft;
   },
-  async createDraft() {
+  async createDraft(fields: { readonly account: string; readonly to: string; readonly cc: string; readonly subject: string; readonly text: string; readonly html?: string; readonly sendAt?: string }) {
     createCalls += 1;
     const draft: EmailDraft = {
-      id: `new-draft-${String(createCalls)}`, revision: 1, account: '', to: '', cc: '', subject: '', text: '',
+      id: `new-draft-${String(createCalls)}`, revision: 1, account: fields.account, to: fields.to, cc: fields.cc, subject: fields.subject, text: fields.text,
+      ...(fields.html === undefined ? {} : { html: fields.html }),
+      ...(fields.sendAt === undefined ? {} : { sendAt: fields.sendAt }),
       attachments: [], state: 'draft', createdAt: timestamp, updatedAt: timestamp,
     };
     drafts = [...drafts, draft];
     document.documentElement.dataset.createCalls = String(createCalls);
+    return draft;
+  },
+  async replyDraft(account: string, folder: string, uid: number, replyAll: boolean) {
+    createCalls += 1;
+    const draft: EmailDraft = {
+      id: `reply-draft-${String(createCalls)}`, revision: 1, account, to: replyAll ? 'aoife@example.test, team@example.test' : 'aoife@example.test', cc: '', subject: 'Re: Viewing request', text: '',
+      attachments: [], state: 'draft', createdAt: timestamp, updatedAt: timestamp, reply: { folder, uid, mode: replyAll ? 'reply-all' : 'reply' },
+    };
+    drafts = [...drafts, draft];
     return draft;
   },
   async deleteDraft(id: string, revision: number) {

@@ -139,7 +139,9 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-mobile-topbar,.dsh-mobile-nav,.dsh-mobile-more{box-sizing:border-box;font-family:var(--dsh-font-family-text,system-ui)}
 @media(max-width:767px){
   :root{--dsh-frame-header-inset:calc(52px + env(safe-area-inset-top,0px));--dsh-frame-footer-inset:calc(64px + env(safe-area-inset-bottom,0px));--dsh-frame-leading-clearance:0px}
-  html:has(.dsh-mobile-shell) [data-sidebar-drawer] button[aria-label="Toggle left sidebar"]{display:none!important}
+  html:has(.dsh-mobile-shell) [data-shell-leading]{display:none!important}
+  html:has(.dsh-mobile-shell) [data-sidebar-mask],
+  html:has(.dsh-mobile-shell) [data-sidebar-mask]+div{display:none!important}
   html:has(.dsh-mobile-shell) [data-center-col],html:has(.dsh-mobile-shell) [data-rightbar-col]{padding-top:var(--dsh-frame-header-inset);min-height:0}
   .dsh-mobile-shell{display:block;position:relative;z-index:40;min-height:calc(64px + env(safe-area-inset-bottom,0px));background:var(--dsw-alias-bg-layer-1)}
   .dsh-mobile-topbar{position:fixed;z-index:42;inset:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:12px;height:var(--dsh-frame-header-inset);padding:calc(4px + env(safe-area-inset-top,0px)) max(14px,env(safe-area-inset-right,0px)) 4px max(14px,env(safe-area-inset-left,0px));border-bottom:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 94%,transparent);backdrop-filter:blur(18px)}

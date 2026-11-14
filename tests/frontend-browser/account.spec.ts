@@ -179,6 +179,59 @@ test('Today remains readable in the selected light and dark appearances', async 
   }
 });
 
+test('Today keeps a primary work queue and compact mobile rows', async ({ page }) => {
+  await page.route('**/api/me', route => route.fulfill({ json: profile({ theme: { appearance: 'light' } }) }));
+  await routeToday(page, 'Long property address, Dublin 2, Ireland');
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const message = event.data as { readonly type?: unknown } | null;
+      if (message?.type === 'dsh-office:panel-ready' || message?.type === 'dsh-office:signout-ready')
+        frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin);
+    });
+    frame.id = 'office-panel-proof';
+    frame.src = '/office-panel#today';
+    frame.style.width = '1100px';
+    frame.style.height = '760px';
+    frame.style.border = '0';
+    document.body.replaceChildren(frame);
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  await expect(office.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+  const desktop = await office.locator('.today-grid').evaluate(element => {
+    const attention = element.querySelector<HTMLElement>('.today-section--attention')?.getBoundingClientRect();
+    const secondary = element.querySelector<HTMLElement>('.today-secondary')?.getBoundingClientRect();
+    if (!attention || !secondary) throw new Error('Today columns are missing');
+    return { attentionWidth: attention.width, secondaryWidth: secondary.width, secondaryDisplay: getComputedStyle(element.querySelector('.today-secondary')!).display };
+  });
+  expect(desktop.attentionWidth).toBeGreaterThan(desktop.secondaryWidth);
+  expect(desktop.secondaryDisplay).toBe('grid');
+  await office.locator('.today-dashboard').screenshot({ path: '/tmp/dsh-today-desktop.png' });
+
+  await page.locator('#office-panel-proof').evaluate((frame: HTMLIFrameElement) => { frame.style.width = '390px'; });
+  await expect.poll(() => office.locator('.today-grid').evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length)).toBe(1);
+  const mobile = await office.locator('.today-dashboard').evaluate(element => {
+    const row = element.querySelector<HTMLElement>('.today-section--attention .work-list a');
+    const action = element.querySelector<HTMLElement>('.today-section--attention .today-section__action');
+    const meta = element.querySelector<HTMLElement>('.today-property-address');
+    if (!row || !action || !meta) throw new Error('Today mobile controls are missing');
+    return {
+      actionHeight: action.getBoundingClientRect().height,
+      metaFontSize: getComputedStyle(meta).fontSize,
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      rowHeight: row.getBoundingClientRect().height,
+    };
+  });
+  expect(mobile.actionHeight).toBeGreaterThanOrEqual(44);
+  expect(mobile.rowHeight).toBeGreaterThanOrEqual(48);
+  expect(mobile.metaFontSize).toBe('14px');
+  expect(mobile.overflow).toBeLessThanOrEqual(0);
+  await office.locator('.today-dashboard').screenshot({ path: '/tmp/dsh-today-mobile.png' });
+});
+
 test('embedded account shows its destination while checking access', async ({ page }) => {
   let releaseProfile: (() => void) | undefined;
   const profileReady = new Promise<void>(resolve => { releaseProfile = resolve; });
@@ -517,6 +570,7 @@ test('All files keeps complete work, source upload and confirmed deletion reacha
   await expect(office.getByText('supporting notes.txt', { exact: true })).toBeVisible();
 
   const sourceRow = office.getByRole('listitem').filter({ hasText: 'source-data.json' });
+  await sourceRow.getByText('Actions', { exact: true }).click();
   await sourceRow.getByRole('button', { name: 'Delete' }).click();
   const confirmation = office.getByRole('alertdialog', { name: 'Delete source-data.json?' });
   await expect(confirmation).toBeVisible();

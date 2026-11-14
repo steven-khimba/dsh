@@ -232,6 +232,9 @@ test("instruction retries retain their generated timestamp and idempotency key",
   await page.goto(
     "/account-proof#properties/proof-org/property-create/overview",
   );
+  const propertyContext = page.locator("details.property-context");
+  await expect(propertyContext).not.toHaveAttribute("open");
+  await propertyContext.locator("summary").click();
   await page.getByRole("button", { name: "Create instruction" }).click();
   const form = page.locator(".instruction-composer form");
   await form.getByLabel("Service").selectOption("sale");

@@ -98,6 +98,8 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 .office-schedule__button--primary { border-color: transparent; color: var(--accent-label, #fff); background: var(--office-accent, var(--dsw-alias-state-business-primary)); }
 .office-schedule__button--primary:hover { background: var(--office-accent-hover, var(--office-accent, var(--dsw-alias-state-business-primary))); }
 .office-schedule__button--danger { color: var(--dsw-alias-state-error-primary, #b42318); }
+.office-schedule__button--destructive { border-color: transparent; color: #fff; background: var(--dsw-alias-state-error-primary, #b42318); }
+.office-schedule__button--destructive:hover { background: var(--dsw-alias-state-error-primary, #b42318); filter: brightness(.92); }
 .office-schedule__button:disabled, .office-schedule__button[aria-disabled="true"] { opacity: .55; cursor: default; transform: none; }
 .office-schedule__icon { display: block; flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .office-schedule__toolbar { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; padding: 0 40px; }
@@ -148,6 +150,7 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
   .office-schedule__body--detail .office-schedule__list-pane { display: none; }
 }
 @media (max-width: 767px) {
+  .office-schedule { height: 100%; }
   .office-schedule__header { align-items: flex-start; flex-direction: column; gap: 18px; padding: 10px 20px 20px; }
   html:has(.dsh-mobile-shell) .office-schedule__header { align-items: center; flex-direction: row; justify-content: flex-end; gap: 10px; padding: 10px 16px 12px; }
   html:has(.dsh-mobile-shell) .office-schedule__heading { display: none; }
@@ -158,7 +161,21 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
   .office-schedule__clear { width: 100%; }
   .office-schedule__row { grid-template-columns: auto minmax(0, 1fr); gap: 12px; padding: 15px; }
   .office-schedule__next { grid-column: 2; justify-items: start; }
-  .office-schedule__detail-pane { padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+  .office-schedule--detail > .office-schedule__header,
+  .office-schedule--detail > .office-schedule__toolbar { display: none; }
+  .office-schedule--detail .office-schedule__body { flex: 1 1 auto; min-height: 0; }
+  .office-schedule__detail-pane { display: flex; height: 100%; overflow: hidden; padding-bottom: 0; }
+  .office-schedule__detail-pane > aside { flex: 1 1 auto; width: 100%; min-height: 0; }
+  .office-schedule__detail-pane :where(button) { min-height: 44px; }
+  .office-schedule__dialog-backdrop { align-items: end; padding: 12px; }
+  .office-schedule__dialog { padding: 20px; border-radius: 16px; }
+  .office-schedule__dialog-actions { flex-direction: column; }
+  .office-schedule__dialog-actions .office-schedule__button { width: 100%; min-height: 44px; }
+  [data-office-schedule-delete-dialog] button { min-height: 44px; }
+  [data-office-schedule-delete-dialog] button:last-child:not([aria-label]) {
+    color: #fff;
+    background: var(--dsw-alias-state-error-primary, #b42318);
+  }
 }
 @media (pointer: coarse) { .office-schedule :where(button, input) { min-height: 44px; } }
 @media (prefers-reduced-motion: reduce) { .office-schedule *, .office-schedule *::before, .office-schedule *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }
@@ -209,6 +226,7 @@ export function createOfficeSchedulePage(
     const clearCancel = React.useRef<FocusTarget | null>(null);
     const now = nativeView.useRelativeClock();
     const detail = nativeView.useTaskDetail(props, catalog, selectedId ?? undefined);
+    const detailVisible = manualOpen || detail.task !== undefined;
     const rows = React.useMemo(
       () => filterScheduleRecords(catalog.records, filter, search, nativeView),
       [catalog.records, filter, search],
@@ -237,6 +255,24 @@ export function createOfficeSchedulePage(
       if (clearConfirm) clearCancel.current?.focus({ preventScroll: true });
     }, [clearConfirm]);
 
+    React.useEffect(() => {
+      if (!detailVisible) return undefined;
+      const marker = 'data-office-schedule-delete-dialog';
+      const annotate = (): void => {
+        for (const dialog of document.querySelectorAll<HTMLElement>('[role="dialog"]')) {
+          const title = dialog.querySelector('h1, h2, h3');
+          if (title?.textContent?.trim() === props.t('delete.title')) dialog.setAttribute(marker, '');
+        }
+      };
+      annotate();
+      const observer = new MutationObserver(annotate);
+      observer.observe(document.body, { childList: true, subtree: true });
+      return () => {
+        observer.disconnect();
+        document.querySelectorAll(`[${marker}]`).forEach(dialog => dialog.removeAttribute(marker));
+      };
+    }, [detailVisible, props.t]);
+
     const closeDetails = (): void => {
       setSelectedId(null);
       setManualOpen(false);
@@ -261,10 +297,8 @@ export function createOfficeSchedulePage(
       system: Intl.DateTimeFormat().resolvedOptions().timeZone,
       label: (zone: string) => nativeView.zoneLabel(zone, t),
     };
-    const detailVisible = manualOpen || detail.task !== undefined;
-
     return React.createElement('section', {
-      className: 'office-schedule',
+      className: `office-schedule${detailVisible ? ' office-schedule--detail' : ''}`,
       'aria-label': t('title'),
       'data-office-schedule-page': '',
       'data-testid': 'office-schedule-page',
@@ -453,7 +487,7 @@ export function createOfficeSchedulePage(
         onClick: () => setClearConfirm(false),
       }, t('delete.cancel')),
       React.createElement('button', {
-        className: 'office-schedule__button office-schedule__button--danger',
+        className: 'office-schedule__button office-schedule__button--danger office-schedule__button--destructive',
         type: 'button',
         'aria-disabled': clearing,
         onClick: confirmClear,

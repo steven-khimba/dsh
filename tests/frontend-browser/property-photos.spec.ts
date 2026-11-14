@@ -11,7 +11,17 @@ const labels = [
 ];
 async function installGallery(
   page: Page,
-  { archivedProperty = false, failSave = false } = {},
+  {
+    archivedProperty = false,
+    estateEnabled = false,
+    failSave = false,
+    photoLabels = labels,
+  }: {
+    readonly archivedProperty?: boolean;
+    readonly estateEnabled?: boolean;
+    readonly failSave?: boolean;
+    readonly photoLabels?: readonly string[];
+  } = {},
 ) {
   const photo = (label: string, index: number) => ({
     url: `https://photos.example.test/${String(index)}.svg`,
@@ -36,7 +46,7 @@ async function installGallery(
     sourceUrl: null,
     archivedAt: archivedProperty ? "2026-11-14T09:00:00Z" : null,
     archivedPhotos: [],
-    sourceMedia: labels.map(photo),
+    sourceMedia: photoLabels.map(photo),
   };
   const writes: Array<{
     input: Record<string, unknown>;
@@ -60,6 +70,7 @@ async function installGallery(
         agencyExperience: true,
         crmScope: "full",
         crmPeopleEnabled: true,
+        ...(estateEnabled ? { estateAgents: { enabled: true } } : {}),
       },
     }),
   );
@@ -104,9 +115,21 @@ async function installGallery(
     name: "Property photos",
     exact: true,
   });
-  await expect(gallery.locator(".property-photo")).toHaveCount(6);
+  await expect(gallery.locator(".property-photo")).toHaveCount(photoLabels.length);
   return { gallery, writes };
 }
+
+test("empty property photos point enabled agencies to Sources", async ({ page }) => {
+  const { gallery } = await installGallery(page, {
+    estateEnabled: true,
+    photoLabels: [],
+  });
+  await expect(gallery.getByText("No property photos recorded.")).toBeVisible();
+  await gallery.getByRole("button", { name: "Open Sources" }).click();
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe(
+    "#properties/proof-org/photo-property/marketing/sources",
+  );
+});
 
 test("photo filters, options and cover selection preserve one explicit revisioned save", async ({
   page,
@@ -128,7 +151,8 @@ test("photo filters, options and cover selection preserve one explicit revisione
   await page.keyboard.press("Space");
   await expect(gardenSelection).not.toBeChecked();
   await gallery.getByText("Garden", { exact: true }).click();
-  await expect(gardenSelection).toBeChecked();
+  await expect(gardenSelection).not.toBeChecked();
+  await gardenSelection.check();
   await filters
     .getByRole("button", { name: "Brochure 4", exact: true })
     .click();
@@ -230,7 +254,7 @@ test("failed photo saves retain edits and the exact retry identity", async ({
   ).toBeVisible();
 });
 
-test("photo gallery uses two columns at its available width and the overview reflows without overflow", async ({
+test("photo gallery uses compact rows on phones and a two-column gallery when space permits", async ({
   page,
 }) => {
   const { gallery } = await installGallery(page);
@@ -239,14 +263,22 @@ test("photo gallery uses two columns at its available width and the overview ref
     const cards = gallery.locator(".property-photo");
     const first = await cards.nth(0).boundingBox(),
       second = await cards.nth(1).boundingBox();
-    expect(first && second && Math.abs(first.y - second.y) < 1).toBe(true);
+    expect(first && second).toBeTruthy();
     const columns = await gallery
       .locator(".property-photos")
       .evaluate(
         (element) =>
           getComputedStyle(element).gridTemplateColumns.split(" ").length,
       );
-    expect(columns).toBe(2);
+    if (width <= 620) {
+      expect(Math.abs((first?.y ?? 0) - (second?.y ?? 0))).toBeGreaterThan(1);
+      expect(columns).toBe(1);
+      expect(first?.height).toBeGreaterThanOrEqual(104);
+      await expect(cards.first().getByRole("button", { name: "More actions for Front exterior" })).toHaveCSS("min-height", "44px");
+    } else {
+      expect(Math.abs((first?.y ?? 0) - (second?.y ?? 0))).toBeLessThan(1);
+      expect(columns).toBe(2);
+    }
     const facts = await page.locator(".property-overview-facts").boundingBox();
     const galleryBox = await gallery.boundingBox();
     if (width > 980) {

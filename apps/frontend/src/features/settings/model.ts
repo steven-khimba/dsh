@@ -19,6 +19,21 @@ export function connectionCapabilities(provider: ConnectionProvider, elevated: b
   return common;
 }
 
+export function grantedConnectionCapabilities(scopes: readonly string[]): ReadonlySet<ConnectionCapability> {
+  const granted = new Set<ConnectionCapability>();
+  for (const rawScope of scopes) {
+    const scope = rawScope.toLowerCase();
+    if (scope.endsWith('gmail.readonly') || scope.endsWith('mail.read') || scope.endsWith('mail.read.shared')) granted.add('mail');
+    if (scope.endsWith('calendar.events.readonly') || scope.endsWith('calendar.readonly') || scope.endsWith('calendars.read')) granted.add('calendar');
+    if (scope.endsWith('calendar.events') || scope.endsWith('calendars.readwrite')) granted.add('calendar-write');
+    if (scope.endsWith('calendars.readwrite.shared')) granted.add('calendar-shared-write');
+    if (scope.endsWith('drive.readonly') || scope.endsWith('documents.readonly') || scope.endsWith('spreadsheets.readonly')
+      || scope.endsWith('presentations.readonly') || scope.endsWith('files.read')) granted.add('files');
+    if (scope.endsWith('sites.read.all')) granted.add('sharepoint');
+  }
+  return granted;
+}
+
 export function canRemoveMember(actor: 'owner' | 'admin' | 'member', member: OfficeMember): boolean {
   return member.role !== 'owner' && (actor === 'owner' || actor === 'admin' && member.role === 'member');
 }

@@ -141,8 +141,9 @@ function Section({ id, refreshToken = 0, ...props }: FeatureProps & { readonly i
     onLaunch(input).catch((error: unknown) => { setLaunchFailure(errorMessage(error)); }).finally(() => { setLaunching(false); });
   };
   const work = snapshot && id === 'work' && profile.organisationId ? continuedWork(snapshot, profile.organisationId) : [];
+  const itemCount = snapshot ? (id === 'work' ? work.length : snapshot.items.length) : undefined;
   return <section className={`today-section today-section--${id}`} aria-labelledby={`today-${id}`} aria-busy={loading}>
-    <header className="section-heading"><div><h2 id={`today-${id}`}>{labels[id][0]}</h2><p className="muted">{labels[id][1]}</p></div>
+    <header className="section-heading"><div><div className="today-section__title"><h2 id={`today-${id}`}>{labels[id][0]}</h2>{itemCount !== undefined ? <span className="today-section__count" aria-label={`${String(itemCount)} ${itemCount === 1 ? 'item' : 'items'}`}>{itemCount}</span> : null}</div><p className="muted">{labels[id][1]}</p></div>
       {id === 'attention' ? <a className="today-section__action" href="#properties/new" onClick={event => { event.preventDefault(); onNavigate('#properties/new'); }}>Add property</a>
         : id === 'work' ? <button type="button" className="text-button today-section__action" disabled={!profile.modelConfigured || launching} onClick={() => { launch({ intent: 'new' }); }}>New chat</button>
           : <a className="today-section__action" href="#scheduled" onClick={event => { event.preventDefault(); onNavigate('#scheduled'); }}>View tasks</a>}
@@ -153,13 +154,13 @@ function Section({ id, refreshToken = 0, ...props }: FeatureProps & { readonly i
     {id === 'work' && snapshot?.propertyDraftsUnavailable ? <p role="status" className="error-panel">Property drafts are temporarily unavailable. Your other private work is still shown.</p> : null}
     {!snapshot && loading ? <div className="today-loading" role="status"><span className="visually-hidden">Loading {labels[id][0].toLowerCase()}…</span><div aria-hidden="true"><span /><span /><span /></div></div> : null}
     {snapshot && !(id === 'attention' && snapshot.attentionIncomplete)
-      && (id === 'work' ? work.length === 0 : snapshot.items.length === 0) ? <p className="muted">{labels[id][2]}</p> : null}
+      && (id === 'work' ? work.length === 0 : snapshot.items.length === 0) ? <p className="today-empty">{labels[id][2]}</p> : null}
     <ul className="work-list">{id === 'work' ? work.map(item => <li key={item.id}>
       {item.href ? <a href={item.href} onClick={event => { event.preventDefault(); if (item.href) onNavigate(item.href); }}><strong>{item.title}</strong><span>Private draft · {displayTime(item.updatedAt)}</span></a>
         : <button type="button" className="text-button row-button" disabled={!profile.modelConfigured || launching} onClick={() => { launch({ sessionId: item.id }); }}><strong>{item.title}</strong><span>{item.hasDraft ? 'Private draft · ' : ''}{displayTime(item.updatedAt)}</span></button>}
       {item.files?.length ? <div className="file-links">{item.files.map(file => <a key={file.id} href={`/api/files/${encodeURIComponent(file.id)}`} download>{file.filename}</a>)}</div> : null}
     </li>) : snapshot?.items.map(item => <li key={'propertyId' in item ? item.propertyId : item.id}>
-      {'propertyId' in item ? <a href={attentionDestination(profile.organisationId ?? '', item.propertyId, item.stage)} onClick={event => { event.preventDefault(); onNavigate(attentionDestination(profile.organisationId ?? '', item.propertyId, item.stage)); }}><strong className="today-property-address" title={item.address}>{item.address.split(',').slice(0, 2).join(',')}</strong><span>{item.action}</span></a>
+      {'propertyId' in item ? <a href={attentionDestination(profile.organisationId ?? '', item.propertyId, item.stage)} onClick={event => { event.preventDefault(); onNavigate(attentionDestination(profile.organisationId ?? '', item.propertyId, item.stage)); }}><strong>{item.action}</strong><span className="today-property-address" title={item.address}>{item.address.split(',').slice(0, 2).join(',')}</span></a>
         : 'timezone' in item ? <><strong>{item.title}</strong><span>{item.running ? 'Delivery in progress' : item.scheduledAt && Date.parse(item.scheduledAt) < Date.parse(snapshot.updatedAt) ? 'Waiting to deliver' : item.scheduledAt ? `Next: ${displayTime(item.scheduledAt, item.timezone)} (${item.timezone})` : 'Delivered to chat'}</span>
           {item.lastDelivery && item.scheduledAt ? <span>Last delivered {displayTime(item.lastDelivery.deliveredAt, item.timezone)}</span> : null}
           {item.lastDelivery?.targetSessionId ? <button type="button" className="text-button" disabled={!profile.modelConfigured || launching} onClick={() => { if (item.lastDelivery?.targetSessionId) launch({ sessionId: item.lastDelivery.targetSessionId }); }}>Open chat</button> : null}</> : null}

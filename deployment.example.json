@@ -23,5 +23,12 @@
   "preserveRemoteSecrets": false,
   "estateGuidedOrganisations": [],
   "estateVoiceDailyMinutes": 120,
+  "estateSocialVideoOrganisations": [],
+  "estateSocialVideoMusic": {
+    "schemaVersion": 1,
+    "tracks": []
+  },
+  "estateSocialVideoDailyGenerations": 10,
+  "estateSocialVideoDailyNarrationCharacters": 50000,
   "estateMaxInstances": 3
 }

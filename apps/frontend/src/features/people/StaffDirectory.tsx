@@ -5,6 +5,11 @@ import { errorMessage } from '../../shared/Status.js';
 import { PeopleTabs } from './PeopleTabs.js';
 
 const roleLabels: Readonly<Record<string, string>> = { owner: 'Owner', admin: 'Administrator', member: 'Member' };
+const staffEmailHref = (value: string): string | undefined => /^[^\s@]+@[^\s@]+$/u.test(value.trim()) ? `mailto:${value.trim()}` : undefined;
+const staffTelephoneHref = (value: string): string | undefined => {
+  const number = value.trim().replace(/(?!^)\+/gu, '').replace(/[^\d+]/gu, '');
+  return number.replace(/\D/gu, '').length >= 3 ? `tel:${number}` : undefined;
+};
 
 export function StaffDirectory({ client, onSelectTab }: {
   readonly client: PeopleClient;
@@ -36,8 +41,8 @@ export function StaffDirectory({ client, onSelectTab }: {
       <ul className="staff-directory">{visible?.map(member => <li key={member.id}>
         <h2>{member.name}</h2>
         <dl>
-          <div><dt>Email</dt><dd>{member.email ?? 'Not recorded'}</dd></div>
-          <div><dt>Phone</dt><dd>{member.phone ?? 'Not recorded'}</dd></div>
+          <div><dt>Email</dt><dd>{member.email ? staffEmailHref(member.email) ? <a href={staffEmailHref(member.email)}>{member.email}</a> : member.email : 'Not recorded'}</dd></div>
+          <div><dt>Phone</dt><dd>{member.phone ? staffTelephoneHref(member.phone) ? <a href={staffTelephoneHref(member.phone)}>{member.phone}</a> : member.phone : 'Not recorded'}</dd></div>
           <div><dt>Roles</dt><dd>{member.roles.length ? <ul className="staff-roles">{member.roles.map(role => <li key={role}>{roleLabels[role] ?? role}</li>)}</ul> : 'No roles recorded'}</dd></div>
         </dl>
       </li>)}</ul>

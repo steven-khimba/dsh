@@ -152,6 +152,7 @@ test('a mutation response for another People record is never adopted under the o
   await page.goto('/account-proof#people/proof-org/person-1');
   await page.getByRole('button', { name: 'Manage record', exact: true }).click();
   await page.getByRole('button', { name: 'Archive person' }).click();
+  await page.getByRole('dialog', { name: 'Archive person' }).getByRole('button', { name: 'Archive person' }).click();
   await expect(page.getByRole('alert')).toContainText('different or older People record');
   await expect(page.getByRole('heading', { name: 'Grace Hopper' })).toHaveCount(0);
 });
@@ -298,7 +299,7 @@ test('returning to a retained directory resumes an interrupted pagination read',
   await page.getByLabel('Search People').fill('retained search draft');
   await page.getByRole('button', { name: 'Load more' }).click();
   await firstPageRequest;
-  await page.getByRole('button', { name: /Ada Lovelace/u }).click();
+  await page.getByRole('link', { name: /Ada Lovelace/u }).click();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   await page.getByRole('button', { name: 'All people' }).click();
   await expect(page.getByText('Ada Lovelace', { exact: true })).toBeVisible();
@@ -399,7 +400,7 @@ test('returning from a record preserves the People directory state without refet
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect.poll(() => directoryReads).toBe(initialDirectoryReads + 1);
   const searchedDirectoryReads = directoryReads;
-  await page.getByRole('button', { name: /Ada Lovelace/ }).click();
+  await page.getByRole('link', { name: /Ada Lovelace/ }).click();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   await page.getByRole('button', { name: 'All people' }).click();
   await expect(page.getByLabel('Search people')).toHaveValue('Ada');
@@ -451,10 +452,11 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   await page.goto('/account-proof#people');
   await expect(page.getByText('Ada Lovelace', { exact: true })).toBeVisible();
   const initialDirectoryReads = directoryReads;
-  await page.getByRole('button', { name: /Ada Lovelace/u }).click();
+  await page.getByRole('link', { name: /Ada Lovelace/u }).click();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   await page.getByRole('button', { name: 'Manage record', exact: true }).click();
-  const moreActions = page.getByRole('dialog', { name: 'Manage record' });
+  await page.getByRole('button', { name: 'Privacy and personal data' }).click();
+  let moreActions = page.getByRole('dialog', { name: 'Privacy and personal data' });
   await expect(moreActions.getByRole('heading', { name: 'Privacy operations' })).toBeVisible();
   const operation = page.getByLabel('Operation');
   const reason = page.getByLabel('Reason for the audit record');
@@ -474,12 +476,17 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   await confirmExport.click();
   await expect(operation).toBeDisabled();
   await expect(reason).toBeDisabled();
-  await moreActions.getByRole('button', { name: 'Close Manage record' }).click();
+  await moreActions.getByRole('button', { name: 'Close Privacy and personal data' }).click();
   await page.getByRole('button', { name: 'Manage record', exact: true }).click();
+  await page.getByRole('button', { name: 'Privacy and personal data' }).click();
+  moreActions = page.getByRole('dialog', { name: 'Privacy and personal data' });
   await expect(operation).toBeDisabled();
   releaseFirstConfirm?.();
   await expect(page.getByText('Privacy operation completed.')).toBeVisible();
 
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: 'Manage record', exact: true }).click();
+  await page.getByRole('button', { name: 'Privacy and personal data' }).click();
   await operation.selectOption('anonymise');
   await reason.fill('Current anonymisation request');
   await page.getByRole('button', { name: 'Review privacy operation' }).click();
@@ -489,9 +496,8 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   expect(confirmKeys[1]).not.toBe('');
   expect(confirmKeys[1]).not.toBe(confirmKeys[0]);
   await expect(page.getByText('Privacy operation completed.')).toBeVisible();
-  await expect(page.getByRole('alert')).toContainText('People record no longer exists.');
+  await page.getByRole('button', { name: 'Done' }).click();
   await expect(page.getByText('Ada Lovelace', { exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'All people' }).click();
   await expect.poll(() => directoryReads).toBeGreaterThan(initialDirectoryReads);
   await expect(page.getByText('Ada Lovelace', { exact: true })).toHaveCount(0);
 });
@@ -628,6 +634,7 @@ test('an activity refresh after saving a note retries page one and replaces stal
     authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
     organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }], crmScope: 'full', crmPeopleEnabled: true, agencyExperience: true,
   } }));
+  await page.route('**/api/crm/staff', route => route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { staff: [{ id: 'staff-1', name: 'Grace Hopper', email: 'grace@example.test', phone: null, roles: ['member'] }] } }));
   await page.route('**/api/crm/operations/*', async route => {
     const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
     const body = route.request().postDataJSON() as { input: { after?: string } };
@@ -640,7 +647,7 @@ test('an activity refresh after saving a note retries page one and replaces stal
       if (noteSaved && !refreshFailed) { refreshFailed = true; await route.fulfill({ status: 503, json: { error: 'Activity refresh unavailable' } }); return; }
       result = noteSaved
         ? { activities: [{ id: 'new-note', type: 'saved_note', summary: 'Newly saved note', createdAt: '2026-11-13T13:00:00.000Z' }] }
-        : { activities: [{ id: 'old-note', type: 'saved_note', summary: 'Old first-page note', createdAt: '2026-11-13T12:00:00.000Z' }], next: 'old-next-page' };
+        : { activities: [{ id: 'old-note', type: 'saved_note', summary: 'Old first-page note', createdAt: '2026-11-13T12:00:00.000Z', createdBy: 'staff-1' }], next: 'old-next-page' };
     } else if (operation === 'relationship.listFor') result = { records: [] };
     else throw new Error(`Unexpected CRM operation ${operation}`);
     await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result } });
@@ -650,6 +657,7 @@ test('an activity refresh after saving a note retries page one and replaces stal
   await page.getByRole('tab', { name: 'Activity', exact: true }).click();
   const activity = page.getByRole('tabpanel', { name: 'Activity' });
   await expect(activity.getByText('Old first-page note')).toBeVisible();
+  await expect(activity.getByText('Recorded by Grace Hopper')).toBeVisible();
   await activity.getByLabel('Add a note to the shared record').fill('Newly saved note');
   await activity.getByRole('button', { name: 'Save to shared record' }).click();
   await expect(activity.getByRole('alert')).toContainText('Activity refresh unavailable');
@@ -695,11 +703,11 @@ test('relationship and activity pagination retries reuse the failed page cursor'
   await page.goto('/account-proof#people/proof-org/person-1');
   await page.getByRole('tab', { name: 'Relationships', exact: true }).click();
   const relationships = page.getByRole('tabpanel', { name: 'Relationships' });
-  await expect(relationships.getByRole('button', { name: 'First property', exact: true })).toBeVisible();
+  await expect(relationships.getByRole('link', { name: 'First property', exact: true })).toBeVisible();
   await relationships.getByRole('button', { name: 'Load more relationships' }).click();
   await expect(relationships.getByRole('alert')).toContainText('Relationship page unavailable');
   await relationships.getByRole('button', { name: 'Try again' }).click();
-  await expect(relationships.getByRole('button', { name: 'Second property', exact: true })).toBeVisible();
+  await expect(relationships.getByRole('link', { name: 'Second property', exact: true })).toBeVisible();
   expect(relationshipAfters.filter(after => after !== undefined)).toEqual(['relationship-next', 'relationship-next']);
 
   await page.getByRole('tab', { name: 'Activity', exact: true }).click();
@@ -735,7 +743,8 @@ test('a successful merge leaves the survivor ready for another search', async ({
 
   await page.goto('/account-proof#people/proof-org/person-1');
   await page.getByRole('button', { name: 'Manage record', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Manage record' }).getByRole('heading', { name: 'Merge a duplicate person' })).toBeVisible();
+  await page.getByRole('button', { name: 'Merge a duplicate person' }).click();
+  await expect(page.getByRole('dialog', { name: 'Merge a duplicate person' })).toBeVisible();
   await page.getByLabel('Search for the duplicate person').fill('Ada');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('button', { name: 'Ada Byron' }).click();
@@ -834,6 +843,7 @@ test('People overview exposes preferred contact actions and copies the record li
   expect(await page.evaluate(() => (window as unknown as { copiedLink: string }).copiedLink)).toContain('/account#people/proof-org/person-1');
   await page.getByRole('button', { name: 'Manage record' }).click();
   const dialog = page.getByRole('dialog', { name: 'Manage record' });
-  await expect(dialog.getByText('Record maintenance', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Archive person', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Merge a duplicate person', { exact: true })).toBeVisible();
   await expect(dialog.getByText('Privacy and personal data', { exact: true })).toBeVisible();
 });

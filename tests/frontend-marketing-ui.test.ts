@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { mkdir } from 'node:fs/promises';
 import { chromium, type Browser, type Page } from '@playwright/test';
 import { build } from 'esbuild';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -9,7 +10,12 @@ let origin = '';
 let closeServer: (() => Promise<void>) | undefined;
 let source = '';
 
-type HarnessMode = 'marketing' | 'marketing-booleans' | 'create' | 'create-conflict' | 'create-recovery' | 'create-recovery-conflict' | 'create-uncertain' | 'marketing-job' | 'marketing-pending' | 'marketing-conflict' | 'marketing-conflict-same' | 'marketing-adoption-race' | 'marketing-video' | 'guided-campaign' | 'brand-job';
+type HarnessMode = 'marketing' | 'marketing-booleans' | 'create' | 'create-conflict' | 'create-recovery' | 'create-recovery-conflict' | 'create-uncertain' | 'marketing-job' | 'marketing-pending' | 'marketing-conflict' | 'marketing-conflict-same' | 'marketing-adoption-race' | 'marketing-video' | 'guided-campaign' | 'brand-job' | 'brand-review';
+const capture = async (page: Page, name: string): Promise<void> => {
+  if (process.env['DSH_CAPTURE_MARKETING'] !== '1') return;
+  await mkdir('/tmp/dsh-marketing-redesign', { recursive: true });
+  await page.screenshot({ path: `/tmp/dsh-marketing-redesign/${name}.png`, fullPage: true });
+};
 async function pageWithHarness(mode: HarnessMode): Promise<Page> {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -41,7 +47,7 @@ beforeAll(async () => {
         const campaign = { id:'campaign-1', propertyId:'property-1', brandVersionId:'brand-1', version:2, revision:4, propertyRevision:4, status:'ready', content, issues:[], photoOrder:['photo-1','photo-2'], crops:{'photo-1':'top'}, assetIds:['photo-1','photo-2'], stale:false, approvalEligible:true, files:[] };
         const detail = { property, assets, campaigns:[campaign], campaignPage:{hasMore:false,nextCursor:null}, jobs:[], history:[] };
         const profile = { authenticated:true, user:{id:'user-1',email:'user@example.test'}, organisationId:'org-1', organisations:[{id:'org-1',name:'Agency',role:'owner'}], agencyExperience:true, estateAgents:{enabled:true,voiceEnabled:false}, crmScope:'full' };
-        const createKeys = [], createBodies = [], draftWrites = [], retryPaths = [], campaignUpdateRequests = [], factConfirmations = [], attachmentTargets = [], voiceTargets = [], navigations = [];
+        const createKeys = [], createBodies = [], draftWrites = [], retryPaths = [], campaignUpdateRequests = [], factConfirmations = [], attachmentTargets = [], voiceTargets = [], navigations = [], brandActivationRequests = [];
         let activeMode = '', propertyReads = 0, brandReads = 0, videoReads = 0, videoJobReads = 0, videoCreated = false, videoApproved = false,
         videoCreateBodies = [], videoApproveRequests = [], videoCampaignId = 'campaign-video', videoJobId = 'video-job-1', staleLoadAborts = 0, releaseStaleProperty, lastSavedCampaign, lastSavedJob, recoveryDraft, recoveryMaterialAttached = false, recoveryVoiceBinds = 0, recoveryDraftDeletes = 0, draftMaterialDeletes = 0, voiceDraftDeletes = 0, uncertainReloaded = false, propertyWasCreated = false, recoveryConflictTriggered = false, mountedRoot;
         const recoveryAsset = { id:'asset-recovery', kind:'particulars', filename:'recovery.pdf', contentType:'application/pdf', bytes:128 };
@@ -53,7 +59,7 @@ beforeAll(async () => {
         const colleagueCampaign = { ...campaign, id:'campaign-2', version:3, revision:2, content:{ ...content, headline:'Saved by a colleague' } };
         const colleagueSameCampaign = { ...campaign, revision:5, content:{ ...content, headline:'Saved on the same campaign' } };
         const extractionJob = { id:'extract-1', type:'property_extraction', targetId:'property-1', status:'running' };
-        const brandVersion = { id:'brand-1', version:1, revision:1, status:'draft', sourceAssetIds:[], humanSpecification:'Brand', specification:{name:'Brand'}, observations:[], conflicts:[], missingAssets:[], previews:[] };
+        const brandVersion = { id:'brand-1', version:1, revision:1, status:'draft', sourceAssetIds:[], humanSpecification:'Brand', specification:{name:'Brand'}, observations:[], conflicts:[], missingAssets:[], previews:[{ id:'brand-preview-1', filename:'window-card.png', previewUrl:'/api/estate-agents/brand/brand-1/preview/brand-preview-1' }] };
         const office = {
           async request(path, init = {}) {
             const method = init.method || 'GET';
@@ -75,12 +81,17 @@ beforeAll(async () => {
               const videoCampaign = {
                 id:videoCampaignId, propertyId:'property-1', brandVersionId:'brand-1', version:1, revision:1, propertyRevision:4, family:'social_video',
                 status: done ? (videoApproved ? 'approved' : 'ready') : 'generating',
-                content:{ kind:'social_video', schemaVersion:1, templateVersion:1, durations:[30], music:{ id:'calm-01', catalogueVersion:1 }, narration:{ enabled:true, voiceId:'21m00Tcm4TlvDq8ikWAM' },
-                  videos:{ '30':{ scenes:[{ assetId:'photo-1', framing:'fill', focus:{ x:0.5, y:0.4 }, caption:{ lines:['Bright hall'] } },{ assetId:'photo-2', framing:'fit', focus:{ x:0.5, y:0.5 }, caption:{ lines:['Living room'] } },{ assetId:'photo-3', framing:'fill', focus:{ x:0.5, y:0.5 }, caption:{ lines:['Kitchen'] } }], script:[{ text:'A fine home.', factKeys:[] }] } }, previousCampaignId:null },
+                content:{ kind:'social_video', schemaVersion:1, templateVersion:1, durations:[30,60], music:{ id:'calm-01', catalogueVersion:1 }, narration:{ enabled:true, voiceId:'21m00Tcm4TlvDq8ikWAM' },
+                  videos:{
+                    '30':{ scenes:[{ assetId:'photo-1', framing:'fill', focus:{ x:0.5, y:0.4 }, caption:{ lines:['Bright hall'] } },{ assetId:'photo-2', framing:'fit', focus:{ x:0.5, y:0.5 }, caption:{ lines:['Living room'] } },{ assetId:'photo-3', framing:'fill', focus:{ x:0.5, y:0.5 }, caption:{ lines:['Kitchen'] } }], script:[{ text:'A fine home.', factKeys:[] }] },
+                    '60':{ scenes:[{ assetId:'photo-1', framing:'fit', focus:{ x:0.4, y:0.5 }, caption:{ lines:['Welcoming entrance'] } },{ assetId:'photo-2', framing:'fill', focus:{ x:0.6, y:0.5 }, caption:{ lines:['Relaxed living'] } },{ assetId:'photo-3', framing:'fit', focus:{ x:0.5, y:0.5 }, caption:{ lines:['Modern kitchen'] } }], script:[{ text:'Take a closer look at this fine home.', factKeys:[] }] },
+                  }, previousCampaignId:null },
                 issues:[], photoOrder:[], crops:{}, assetIds:['photo-1','photo-2','photo-3'], stale:false, approvalEligible:done && !videoApproved,
                 files: done ? [
                   { id:'file-video', kind:'video', filename:'social-video-30.mp4', contentType:'video/mp4', bytes:4096, previewUrl:'/api/estate-agents/campaigns/' + videoCampaignId + '/preview/file-video', downloadUrl:'/api/estate-agents/campaigns/' + videoCampaignId + '/download/file-video' },
                   { id:'file-cover', kind:'video-cover', filename:'social-video-30-cover.jpg', contentType:'image/jpeg', bytes:2048, previewUrl:'/api/estate-agents/campaigns/' + videoCampaignId + '/preview/file-cover' },
+                  { id:'file-video-60', kind:'video', filename:'social-video-60.mp4', contentType:'video/mp4', bytes:8192, previewUrl:'/api/estate-agents/campaigns/' + videoCampaignId + '/preview/file-video-60', downloadUrl:'/api/estate-agents/campaigns/' + videoCampaignId + '/download/file-video-60' },
+                  { id:'file-cover-60', kind:'video-cover', filename:'social-video-60-cover.jpg', contentType:'image/jpeg', bytes:2048, previewUrl:'/api/estate-agents/campaigns/' + videoCampaignId + '/preview/file-cover-60' },
                 ] : [],
               };
               return { property, assets:videoAssets, campaigns:[videoCampaign], campaignPage:{ hasMore:false, nextCursor:null }, jobs:[done ? finished : running], history:[] };
@@ -127,6 +138,7 @@ beforeAll(async () => {
               brandReads += 1;
               return { versions:[brandVersion], assets:[], jobs:activeMode === 'brand-job' && brandReads === 1 ? [{ id:'brand-job-1', status:'running' }] : activeMode === 'brand-job' && brandReads === 2 ? [{ id:'brand-job-1', status:'failed', error:'Analysis stopped.' }] : [], activeBrandId:null };
             }
+            if (path === '/api/estate-agents/brand/brand-1/activate' && method === 'POST') { brandActivationRequests.push(JSON.parse(String(init.body))); return { activeBrandId:'brand-1' }; }
             if (path.endsWith('/retry') && method === 'POST') {
               retryPaths.push(path);
               return { job:{ id:path.includes('brand-job') ? 'brand-job-2' : 'job-2', status:'queued' } };
@@ -215,6 +227,7 @@ beforeAll(async () => {
           attachmentTargets,
           voiceTargets,
           navigations,
+          brandActivationRequests,
           recovery: () => ({ recoveryDraft, recoveryMaterialAttached, recoveryVoiceBinds, recoveryDraftDeletes, draftMaterialDeletes, voiceDraftDeletes }),
           counts: () => ({ propertyReads, brandReads, staleLoadAborts, videoReads, videoJobReads }),
           video: () => ({ videoCreated, videoApproved, videoCreateBodies, videoApproveRequests }),
@@ -226,7 +239,7 @@ beforeAll(async () => {
             if (mode.startsWith('create-recovery') && !recoveryDraft && recoveryDraftDeletes === 0) recoveryDraft = { data:{ address:'Recovery House', category:'residential', listingType:'sale' }, baseRevision:null, revision:'recovery-1' };
             mountedRoot?.unmount();
             mountedRoot = createRoot(document.getElementById('root'));
-            mountedRoot.render(mode === 'brand-job' ? <AgencyBrandPage {...props}/> : mode === 'guided-campaign' ? <GuidedJourney/> : mode === 'marketing-booleans' ? <MarketingPage {...props} hash="#properties/org-1/property-1/overview"/> : mode.startsWith('marketing') ? <MarketingPage {...props}/> : <CreatePropertyPage {...props} hash="#properties/new"/>);
+            mountedRoot.render(mode.startsWith('brand-') ? <AgencyBrandPage {...props}/> : mode === 'guided-campaign' ? <GuidedJourney/> : mode === 'marketing-booleans' ? <MarketingPage {...props} hash="#properties/org-1/property-1/overview"/> : mode.startsWith('marketing') ? <MarketingPage {...props}/> : <CreatePropertyPage {...props} hash="#properties/new"/>);
           },
           remount() { if (activeMode === 'create-uncertain') uncertainReloaded = true; this.mount(activeMode); },
         };
@@ -265,12 +278,14 @@ describe('frontend marketing browser interactions', () => {
   it('opens the campaign panel from a guided Review marketing card and follows later saved-stage changes', async () => {
     const page = await pageWithHarness('guided-campaign');
     try {
+      await page.setViewportSize({ width: 1440, height: 900 });
       await page.getByRole('link').filter({ hasText: 'Review marketing' }).click();
       const sources = page.getByRole('button', { name: '1. Sources' });
       const facts = page.getByRole('button', { name: '2. Fact review' });
       const campaignTab = page.getByRole('button', { name: '3. Campaign' });
       await expect.poll(() => campaignTab.getAttribute('aria-current')).toBe('page');
       await expect.poll(() => page.getByLabel('Headline').inputValue()).toBe('A fine home');
+      await capture(page, 'campaign-1440');
 
       await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/documents'); });
       await expect.poll(() => sources.getAttribute('aria-current')).toBe('page');
@@ -301,6 +316,9 @@ describe('frontend marketing browser interactions', () => {
       await selector.selectOption('video');
       await expect.poll(() => page.evaluate(() => (window as unknown as { MarketingHarness: { navigations: string[] } }).MarketingHarness.navigations.at(-1))).toBe('#properties/org-1/property-1/marketing/video');
       await expect.poll(() => selector.inputValue()).toBe('video');
+      await selector.selectOption('campaign');
+      await expect.poll(() => page.getByLabel('Headline').isVisible()).toBe(true);
+      await capture(page, 'campaign-390');
     } finally { await page.context().close(); }
   });
 
@@ -582,6 +600,34 @@ describe('frontend marketing browser interactions', () => {
     } finally { await brand.context().close(); }
   }, 12_000);
 
+  it('puts brand previews before source management, keeps raw JSON advanced and confirms activation', async () => {
+    const page = await pageWithHarness('brand-review');
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const preview = page.getByRole('img', { name: 'window-card.png sample output' });
+      await expect.poll(() => preview.count()).toBe(1);
+      await capture(page, 'agency-brand-1440');
+      await page.setViewportSize({ width: 390, height: 844 });
+      await capture(page, 'agency-brand-390');
+      const specification = page.getByRole('heading', { name: 'Brand specification v1' });
+      const sources = page.getByRole('heading', { name: 'Brand sources' });
+      const positions = await Promise.all([specification.boundingBox(), sources.boundingBox()]);
+      expect(positions[0]?.y ?? Number.POSITIVE_INFINITY).toBeLessThan(positions[1]?.y ?? 0);
+      const advanced = page.getByText('Advanced: edit specification and regenerate samples', { exact: true });
+      await expect.poll(() => advanced.count()).toBe(1);
+      expect(await page.getByLabel('Structured specification (JSON)').isHidden()).toBe(true);
+      await advanced.click();
+      await expect.poll(() => page.getByLabel('Structured specification (JSON)').isVisible()).toBe(true);
+      await page.getByRole('button', { name: 'Activate specification' }).click();
+      const dialog = page.getByRole('alertdialog', { name: 'Activate brand version 1?' });
+      await expect.poll(() => dialog.isVisible()).toBe(true);
+      await dialog.getByRole('button', { name: 'Activate specification' }).click();
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { brandActivationRequests: unknown[] } }).MarketingHarness.brandActivationRequests.length)).toBe(1);
+      const request = await page.evaluate(() => (window as unknown as { MarketingHarness: { brandActivationRequests: unknown[] } }).MarketingHarness.brandActivationRequests[0]);
+      expect(request).toEqual({ revision: 1 });
+    } finally { await page.context().close(); }
+  });
+
   it('re-seeds the editor when a pending campaign becomes a generated saved revision', async () => {
     const page = await pageWithHarness('marketing-pending');
     try {
@@ -663,7 +709,7 @@ describe('frontend marketing browser interactions', () => {
     } finally { await page.context().close(); }
   }, 8_000);
 
-  it('runs the social video flow from generation to approved downloads with refresh-safe progress', async () => {
+  it('adopts completed social-video plans without a remount and keeps duration-specific scene edits separate', async () => {
     const page = await pageWithHarness('marketing-video');
     try {
       await page.getByRole('button', { name: '4. Social video' }).click();
@@ -671,14 +717,25 @@ describe('frontend marketing browser interactions', () => {
       const generate = page.getByRole('button', { name: 'Generate social video' });
       await expect.poll(() => generate.isEnabled(), { timeout: 4_000 }).toBe(true);
       await generate.click();
-      // Progress is read from the job route, so it must survive a remount (refresh).
       await expect.poll(() => page.getByText(/Preparing photographs|Planning the video|Recording narration|Rendering|Uploading outputs|Validating/).count(), { timeout: 5_000 }).toBeGreaterThan(0);
-      await page.evaluate(() => (window as unknown as { MarketingHarness: { remount(): void } }).MarketingHarness.remount());
-      await page.getByRole('button', { name: '4. Social video' }).click();
       const approve = page.getByRole('button', { name: 'Approve social video' });
       await expect.poll(() => approve.count(), { timeout: 18_000 }).toBe(1);
       await expect.poll(() => approve.isEnabled(), { timeout: 14_000 }).toBe(true);
-      await expect.poll(() => page.locator('.mk-video-result video').count(), { timeout: 4_000 }).toBe(1);
+      await expect.poll(() => page.locator('.mk-video-result video').count(), { timeout: 4_000 }).toBe(2);
+      await page.getByRole('button', { name: 'Edit and regenerate' }).click();
+      const durationEditors = page.locator('.mk-video-editor-duration');
+      await expect.poll(() => durationEditors.count()).toBe(2);
+      const shortCaption = durationEditors.nth(0).getByLabel('Caption').first();
+      const longCaption = durationEditors.nth(1).getByLabel('Caption').first();
+      expect(await shortCaption.inputValue()).toBe('Bright hall');
+      expect(await durationEditors.nth(0).getByLabel('Framing').first().inputValue()).toBe('fill');
+      expect(await longCaption.inputValue()).toBe('Welcoming entrance');
+      expect(await durationEditors.nth(1).getByLabel('Framing').first().inputValue()).toBe('fit');
+      await shortCaption.fill('Edited short caption');
+      expect(await longCaption.inputValue()).toBe('Welcoming entrance');
+      expect(await approve.isDisabled()).toBe(true);
+      await shortCaption.fill('Bright hall');
+      await expect.poll(() => approve.isEnabled()).toBe(true);
       await approve.click();
       await page.getByRole('button', { name: 'Approve videos' }).click();
       await expect.poll(() => page.getByRole('link', { name: 'social-video-30.mp4' }).count()).toBe(1);

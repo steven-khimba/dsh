@@ -83,6 +83,7 @@ interface CampaignSnapshot { property?:{id?:unknown;revision?:unknown}; brand?:{
 interface EstateRuntimeInput { type:'brand-analysis'|'property-extraction'|'property-assistant'|'campaign-render'; organisationId:string; payload:unknown; assets:Array<{id:string;filename:string;kind:string;contentType:string;dataBase64:string}> }
 interface BrokerUploadReceipt { id:string;key:string;filename:string;kind:string;contentType:string;bytes:number;digest:string }
 interface EstateRuntimeOutput { result:unknown; files?:Array<{filename:string;kind:string;contentType:string;dataBase64:string}>; uploads?:BrokerUploadReceipt[] }
+interface SocialVideoNarrationCheckpoint { key:string; audioReceiptId:string; timing:string }
 
 const allowedContentTypes = new Set([
   'application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','image/png','image/jpeg','image/svg+xml',
@@ -93,6 +94,10 @@ const estateCampaignMaxBytes=20*1024*1024;
 const estateCampaignPageDefault=20;
 const estateCampaignPageMaximum=50;
 const d1AssetQueryChunkSize=90;
+const socialVideoNarrationTiming=z.object({
+  cacheKey:z.string().length(64),modelId:z.string().min(1).max(100),voiceId:z.string().min(8).max(200),
+  totalSeconds:z.number().nonnegative().max(60),sentences:z.array(z.object({text:z.string(),factKeys:z.array(z.string()),start:z.number().nonnegative(),end:z.number().nonnegative()}).loose()).max(60),
+}).loose();
 const recoverableEstateJobCondition=`(
   job.status IN ('queued','retry','running')
   OR (
@@ -1107,6 +1112,43 @@ registerEstateVoice(estateAgents, {
   ),
 });
 
+/**
+ * Load narration retained by the immediately preceding campaign version. The
+ * runtime still matches the cache key against the exact synthesis identity, so
+ * unrelated edits cannot reuse an incompatible recording.
+ */
+async function inheritedSocialVideoNarration(env:EstateEnv,organisationId:string,targetCampaignId:string,sourceCampaignId:unknown):Promise<SocialVideoNarrationCheckpoint[]>{
+  if(typeof sourceCampaignId!=='string'||!z.uuid().safeParse(sourceCampaignId).success)return[];
+  const files=await env.DB.prepare(`
+    SELECT file.id,file.campaign_id,file.kind,file.filename,file.content_type,file.storage_key,file.bytes,file.digest
+    FROM estate_campaign_files file
+    JOIN estate_campaigns source ON source.id=file.campaign_id AND source.organisation_id=file.organisation_id
+    JOIN estate_campaigns target ON target.id=? AND target.organisation_id=source.organisation_id AND target.property_id=source.property_id
+    WHERE source.id=? AND source.organisation_id=?
+      AND json_extract(source.content_json,'$.kind')='social_video'
+      AND file.kind IN ('video-narration','video-narration-timing')
+  `).bind(targetCampaignId,sourceCampaignId,organisationId).all<CampaignFileRow>();
+  const byFilename=new Map(files.results.map(file=>[file.filename,file]));
+  const checkpoints:SocialVideoNarrationCheckpoint[]=[];
+  for(const duration of [30,60] as const){
+    const audio=byFilename.get(`social-video-${String(duration)}-narration.mp3`);
+    const timing=byFilename.get(`social-video-${String(duration)}-timing.json`);
+    if(!audio||!timing||audio.kind!=='video-narration'||audio.content_type!=='audio/mpeg'||timing.kind!=='video-narration-timing'||timing.content_type!=='application/json')continue;
+    if(timing.bytes<1||timing.bytes>20000||!/^[0-9a-f]{64}$/.test(timing.digest))continue;
+    const object=await env.FILES.get(timing.storage_key);
+    if(!object)continue;
+    if(typeof object.size==='number'&&object.size!==timing.bytes){await object.body.cancel();continue;}
+    try{
+      const bytes=await boundedBody(new Response(object.body),20000);
+      if(bytes.length!==timing.bytes||await sha256Hex(bytes)!==timing.digest)continue;
+      const timingText=new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(bytes);
+      const parsed=socialVideoNarrationTiming.safeParse(JSON.parse(timingText));
+      if(parsed.success)checkpoints.push({key:parsed.data.cacheKey,audioReceiptId:audio.id,timing:timingText});
+    }catch{/* Invalid retained artefacts fall back to fresh synthesis. */}
+  }
+  return checkpoints;
+}
+
 export class EstateJob extends DurableObject<EstateEnv> {
   // Job objects and social-video organisation coordinators share this class but
   // never a role: namespaced identities keep their storage keys separate, and
@@ -1174,7 +1216,14 @@ export class EstateJob extends DurableObject<EstateEnv> {
         // from prior attempts of the same job.
         const family = await this.env.DB.prepare("SELECT json_extract(content_json,'$.kind') AS kind, status FROM estate_campaigns WHERE id=? AND organisation_id=?").bind(job.target_id, job.organisation_id).first<{ kind: string | null; status: string }>();
         if (!family || family.kind !== 'social_video' || family.status !== 'generating') throw new Error('Permanent job failure: The social video campaign is no longer generating.');
-        const checkpoints = await this.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(job.organisation_id)).svCheckpoints({ organisationId: job.organisation_id, jobId: job.id }).catch(() => []);
+        const retryCheckpoints:SocialVideoNarrationCheckpoint[] = await this.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(job.organisation_id)).svCheckpoints({ organisationId: job.organisation_id, jobId: job.id }).catch(() => []);
+        const inheritedCheckpoints=await inheritedSocialVideoNarration(this.env,job.organisation_id,job.target_id,snapshot.sourceCampaignId).catch(()=>[]);
+        const checkpointKeys=new Set<string>();
+        const checkpoints=[...inheritedCheckpoints,...retryCheckpoints].filter(checkpoint=>{
+          if(checkpointKeys.has(checkpoint.key))return false;
+          checkpointKeys.add(checkpoint.key);
+          return true;
+        });
         const output = await Promise.resolve(this.env.ESTATE_CONTAINERS.getByName(id).run(id, {
           type: 'campaign-render' as EstateRuntimeInput['type'], organisationId: job.organisation_id,
           payload: { ...snapshot, socialVideo: { ...(snapshot.socialVideo as Record<string, unknown>), checkpoints } },

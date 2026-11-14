@@ -215,10 +215,17 @@ describe('Office schedule page', () => {
     const selected = hooks.render(Page, props);
     const detail = elements(selected).find(element => element.type === facade.TaskDetail);
 
+    expect(selected.props?.className).toBe('office-schedule office-schedule--detail');
     expect(detail?.props?.task).toBe(activeTask);
     expect(detail?.props?.authoritative).toBe(true);
     expect(detail?.props?.controllerMarker).toBe((props as Readonly<Record<string, unknown>>).hostActions);
     expect(facade.useTaskDetail).toHaveBeenLastCalledWith(props, snapshot, activeTask.id);
+  });
+
+  it('keeps the phone editor full-height with persistent 44px actions', () => {
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('.office-schedule--detail > .office-schedule__toolbar { display: none; }');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('.office-schedule__detail-pane :where(button) { min-height: 44px; }');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('.office-schedule__detail-pane { display: flex; height: 100%; overflow: hidden; padding-bottom: 0; }');
   });
 
   it('keeps manual creation on the injected mutation observed by other schedule surfaces', async () => {

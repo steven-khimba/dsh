@@ -25,11 +25,13 @@ export function PhotosPanel({
   client,
   onSaved,
   onPreview,
+  onOpenSources,
 }: {
   readonly property: CatalogueProperty;
   readonly client: PropertyClient;
   readonly onSaved: (property: CatalogueProperty) => void;
   readonly onPreview?: () => void;
+  readonly onOpenSources?: () => void;
 }) {
   const selectionId = useId();
   const [photos, setPhotos] = useState<EditablePhoto[]>(() =>
@@ -197,7 +199,27 @@ export function PhotosPanel({
       setSaving(false);
     }
   };
-  if (!photos.length) return null;
+  if (!photos.length)
+    return (
+      <section
+        className="property-panel property-photos-panel property-photos-panel--empty"
+        aria-labelledby="property-photos-heading"
+      >
+        <header className="photo-section-heading">
+          <h2 id="property-photos-heading">Photos</h2>
+        </header>
+        <p className="photo-empty">No property photos recorded.</p>
+        {onOpenSources ? (
+          <button
+            type="button"
+            className="secondary"
+            onClick={onOpenSources}
+          >
+            Open Sources
+          </button>
+        ) : null}
+      </section>
+    );
   const showOptions = (photo: EditablePhoto) => {
     setActionUrl(photo.url);
     setRoomLabel(photo.roomLabel);
@@ -375,16 +397,7 @@ export function PhotosPanel({
                   ) : (
                     <span className="photo-drag-spacer" />
                   )}
-                  {photo.archived ? (
-                    <span className="photo-room-label">{label}</span>
-                  ) : (
-                    <label
-                      className="photo-room-label"
-                      htmlFor={`${selectionId}-${String(index)}`}
-                    >
-                      {label}
-                    </label>
-                  )}
+                  <span className="photo-room-label">{label}</span>
                   <button
                     className="photo-options-button"
                     type="button"

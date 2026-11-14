@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { OfficeClient } from '../apps/frontend/src/adapters/office-client.js';
 import type { AuthenticatedOfficeProfile } from '../apps/frontend/src/contracts/account.js';
 import { SettingsPage, settingsSectionFromHash } from '../apps/frontend/src/features/settings/SettingsPage.js';
-import { canRemoveMember, connectionCapabilities } from '../apps/frontend/src/features/settings/model.js';
+import { canRemoveMember, connectionCapabilities, grantedConnectionCapabilities } from '../apps/frontend/src/features/settings/model.js';
 
 const member = { id: 'member-1', email: 'member@example.com', role: 'member' as const, status: 'active' as const };
 
@@ -18,6 +18,18 @@ describe('frontend settings gates', () => {
     expect(connectionCapabilities('google', true).map(item => item.id)).toEqual(['mail', 'calendar', 'calendar-write', 'files']);
     expect(connectionCapabilities('microsoft', false).map(item => item.id)).toEqual(['mail', 'calendar', 'calendar-write', 'files', 'calendar-shared-write']);
     expect(connectionCapabilities('microsoft', true).map(item => item.id)).toContain('sharepoint');
+  });
+
+  it('maps provider scopes onto already granted consent choices', () => {
+    expect([...grantedConnectionCapabilities([
+      'https://www.googleapis.com/auth/calendar.events.readonly',
+      'https://www.googleapis.com/auth/drive.readonly',
+    ])]).toEqual(['calendar', 'files']);
+    expect([...grantedConnectionCapabilities([
+      'https://graph.microsoft.com/Mail.Read.Shared',
+      'https://graph.microsoft.com/Calendars.ReadWrite.Shared',
+      'https://graph.microsoft.com/Sites.Read.All',
+    ])]).toEqual(['mail', 'calendar-shared-write', 'sharepoint']);
   });
 
   it('matches the current member-removal role boundary', () => {

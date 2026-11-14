@@ -44,13 +44,18 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
   const [startupAttempt, setStartupAttempt] = useState(0);
   const draftsRequest = useRef<Promise<EmailDraftList> | undefined>(undefined);
   const draftsAbort = useRef<AbortController | undefined>(undefined);
+  const composeAbort = useRef<AbortController | undefined>(undefined);
   const runtimeGeneration = useRef(0);
+  const composeGeneration = useRef<number>();
 
   useEffect(() => {
     let active = true;
     const generation = ++runtimeGeneration.current;
     const controller = createController({ organisationId });
     draftsRequest.current = undefined;
+    composeGeneration.current = undefined;
+    composeAbort.current?.abort();
+    composeAbort.current = undefined;
     controller.accounts().then(value => {
       if (!active) return;
       setRuntime({ organisationId, controller });
@@ -63,6 +68,7 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
     return () => {
       active = false;
       draftsAbort.current?.abort();
+      composeAbort.current?.abort();
       if (runtimeGeneration.current === generation) runtimeGeneration.current += 1;
       controller.close().catch(() => undefined);
     };
@@ -103,6 +109,35 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
     loadDrafts().catch(() => undefined);
   };
   const openDraft = (id: string) => { setRequestedDraft(id); setTab('drafts'); loadDrafts().catch(() => undefined); };
+  const compose = async () => {
+    if (!controller || composeGeneration.current !== undefined || !confirmDraftDiscard(draftDirty, 'compose')) return;
+    const generation = runtimeGeneration.current;
+    const abort = new AbortController();
+    composeGeneration.current = generation;
+    composeAbort.current = abort;
+    setDraftBusy(true);
+    setError('');
+    try {
+      const account = defaultAccount || accounts[0]?.name || '';
+      const draft = await controller.createDraft({ account, to: '', cc: '', subject: '', text: '' }, abort.signal);
+      const list = await controller.listDrafts(abort.signal);
+      if (abort.signal.aborted || runtimeGeneration.current !== generation || composeGeneration.current !== generation) return;
+      setDrafts(list);
+      setDraftsError('');
+      setRequestedDraft(draft.id);
+      setDraftDirty(false);
+      setTab('drafts');
+    } catch (reason) {
+      if (!abort.signal.aborted && runtimeGeneration.current === generation && composeGeneration.current === generation)
+        setError(reason instanceof Error ? reason.message : 'A new draft could not be created.');
+    } finally {
+      if (composeGeneration.current === generation) {
+        composeGeneration.current = undefined;
+        composeAbort.current = undefined;
+        setDraftBusy(false);
+      }
+    }
+  };
   const openInbox = () => {
     if (!confirmDraftDiscard(draftDirty, 'inbox')) return;
     draftsAbort.current?.abort();
@@ -117,11 +152,17 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
   const reportDraftDirty = useCallback((value: boolean) => { setDraftDirty(value); }, []);
   const reportDraftBusy = useCallback((value: boolean) => { setDraftBusy(value); }, []);
 
+  const headerActions = <div className="email-page-actions">
+    {tab === 'drafts' ? <GhostIconButton icon="left" label="Back to mailbox" disabled={draftBusy} onClick={openInbox} /> : null}
+    <button type="button" disabled={!controller || draftBusy} onClick={showDrafts}>Drafts</button>
+    <button type="button" className="primary" disabled={!controller || draftBusy} onClick={() => { compose().catch(() => undefined); }}>Compose</button>
+  </div>;
+
   return <section className="email-page" aria-labelledby="email-title" aria-busy={loading}>
     <PageHeader
       id="email-title"
       title="Email"
-      {...(tab === 'drafts' ? { actions: <GhostIconButton icon="left" label="Back to mailbox" disabled={draftBusy} onClick={openInbox} /> } : {})}
+      {...(!loading && controller ? { actions: headerActions } : {})}
     />
     {error ? <p className="email-alert error" role="alert">{error}</p> : null}
     {loading ? <div className="email-empty"><p role="status">Loading your email…</p></div>

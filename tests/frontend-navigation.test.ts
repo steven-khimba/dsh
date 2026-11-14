@@ -52,6 +52,8 @@ describe("frontend account navigation", () => {
     expect(destinationOrganisation("/people/org:one/person:one")).toBe("org:one");
     expect(destinationOrganisation("/people/staff")).toBeUndefined();
     expect(resolveAccountLocation("#people/staff", access)).toEqual({ section: "people", hash: "#people/staff", redirected: false });
+    expect(resolveAccountLocation("#people/organisations", access)).toEqual({ section: "people", hash: "#people/organisations", redirected: false });
+    expect(resolveAccountLocation("#people/groups", access)).toEqual({ section: "people", hash: "#people/groups", redirected: false });
   });
   it("maps old links onto canonical subordinate destinations", () => {
     const redirects = new Map([

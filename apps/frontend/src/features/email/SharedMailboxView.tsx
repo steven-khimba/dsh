@@ -69,8 +69,8 @@ export function SharedMailboxView({ organisationId, mailbox, createClient = crea
         {error && !selected ? <p className="email-alert error" role="alert">{error}</p> : null}
         {loading ? <p role="status">Loading messages…</p> : null}
         {!loading && !error && page?.messages.length === 0 ? <div className="email-empty"><p>No messages in this inbox.</p></div> : null}
-        <ul className="email-rows">{page?.messages.map(message => <li key={message.id} className={selected === message.id ? 'selected' : ''}>
-          <button type="button" onClick={() => { setSelected(message.id); setDetail(undefined); setError(''); }}>
+        <ul className="email-rows">{page?.messages.map(message => <li key={message.id} className={[selected === message.id ? 'selected' : '', message.unread ? 'is-unread' : ''].filter(Boolean).join(' ')}>
+          <button type="button" aria-current={selected === message.id ? 'true' : undefined} onClick={() => { setSelected(message.id); setDetail(undefined); setError(''); }}>
             <strong>{message.unread ? <span className="email-unread" aria-label="Unread">●</span> : null}{message.subject || '(No subject)'}</strong>
             <span>{message.from}</span><span>{message.snippet}</span><time>{displayDate(message.date)}</time>
           </button>

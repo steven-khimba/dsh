@@ -20,13 +20,22 @@ it('builds every deployable runtime image with browser enforcement', () => {
       traceBucketName: 'office-fixture-traces', traceBucketJurisdiction: 'eu',
       googleLoginClientId: 'fixture-login',
     };
-    for (const environment of ['staging', 'production']) writeFileSync(join(directory, `deployment.${environment}.json`), JSON.stringify({ ...publicSettings, environment }));
+    for (const environment of ['staging', 'production']) writeFileSync(join(directory, `deployment.${environment}.json`), JSON.stringify({
+      ...publicSettings,
+      environment,
+      ...(environment === 'production' ? {
+        estateSocialVideoOrganisations: ['pilot-agency'],
+        estateSocialVideoDailyGenerations: 12,
+        estateSocialVideoDailyNarrationCharacters: 60_000,
+      } : {}),
+    }));
     const moduleUrl = new URL('../scripts/config.mjs', import.meta.url).href;
-    const script = `process.chdir(${JSON.stringify(directory)}); const {configuration}=await import(${JSON.stringify(moduleUrl)}); for(const environment of ['staging','production']) {const {config}=await configuration(environment); console.log(JSON.stringify({environment,values:config.containers.map(container=>container.image_vars?.DSH_ENABLE_BROWSER_PRODUCT_POLICY??null),trace:config.r2_buckets.find(bucket=>bucket.binding==='TRACE_ARCHIVE')}));}`;
-    const results = execFileSync(resolve('node_modules/node/bin/node'), ['--input-type=module', '-e', script], { encoding: 'utf8' }).trim().split('\n').map(line => JSON.parse(line) as { environment: string; values: (string | null)[]; trace: { binding: string; bucket_name: string; jurisdiction: string } });
+    const script = `process.chdir(${JSON.stringify(directory)}); const {configuration}=await import(${JSON.stringify(moduleUrl)}); for(const environment of ['staging','production']) {const {config}=await configuration(environment); console.log(JSON.stringify({environment,values:config.containers.map(container=>container.image_vars?.DSH_ENABLE_BROWSER_PRODUCT_POLICY??null),trace:config.r2_buckets.find(bucket=>bucket.binding==='TRACE_ARCHIVE'),socialVideo:{organisations:config.vars.ESTATE_SOCIAL_VIDEO_ORGS,music:config.vars.ESTATE_SOCIAL_VIDEO_MUSIC,dailyGenerations:config.vars.ESTATE_SOCIAL_VIDEO_DAILY_GENERATIONS,dailyNarrationCharacters:config.vars.ESTATE_SOCIAL_VIDEO_DAILY_NARRATION_CHARACTERS}}));}`;
+    const results = execFileSync(resolve('node_modules/node/bin/node'), ['--input-type=module', '-e', script], { encoding: 'utf8' }).trim().split('\n').map(line => JSON.parse(line) as { environment: string; values: (string | null)[]; trace: { binding: string; bucket_name: string; jurisdiction: string }; socialVideo: Record<string, string> });
+    const socialVideo = { organisations: '', music: '{"schemaVersion":1,"tracks":[]}', dailyGenerations: '10', dailyNarrationCharacters: '50000' };
     expect(results).toEqual([
-      { environment: 'staging', values: ['1', '1'], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' } },
-      { environment: 'production', values: ['1', '1'], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' } },
+      { environment: 'staging', values: ['1', '1'], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' }, socialVideo },
+      { environment: 'production', values: ['1', '1'], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' }, socialVideo: { ...socialVideo, organisations: 'pilot-agency', dailyGenerations: '12', dailyNarrationCharacters: '60000' } },
     ]);
     expect(readFileSync('runtime/Dockerfile', 'utf8')).toMatch(/RUN DSH_ENABLE_BROWSER_PRODUCT_POLICY=\$\{DSH_ENABLE_BROWSER_PRODUCT_POLICY\} node runtime\/prepare\.mjs/u);
   } finally { rmSync(directory, { recursive: true, force: true }); }
@@ -37,7 +46,8 @@ const allNames = new Set([
   'GOOGLE_CLIENT_SECRET',
   'MICROSOFT_CLIENT_SECRET',
   'DEEPSEEK_API_KEY',
-  'OPENROUTER_API_KEY'
+  'OPENROUTER_API_KEY',
+  'ELEVENLABS_API_KEY'
 ]);
 type SecretSettings = Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId'>;
 const settings = (overrides: Partial<SecretSettings> = {}): SecretSettings => ({
@@ -115,6 +125,12 @@ describe('deployment secret recovery', () => {
     expect(validateSecrets({ GOOGLE_CLIENT_SECRET: 'google-secret' }, google, true, openrouterNames))
       .toEqual({ GOOGLE_CLIENT_SECRET: 'google-secret' });
   });
+
+  it('accepts ElevenLabs as an optional deployment secret', () => {
+    expect(requiredSecretNames(settings())).not.toContain('ELEVENLABS_API_KEY');
+    expect(validateSecrets({ ELEVENLABS_API_KEY: 'elevenlabs-key' }, settings(), true, allNames))
+      .toEqual({ ELEVENLABS_API_KEY: 'elevenlabs-key' });
+  });
 });
 
 describe('deployment workspace routing', () => {
@@ -167,5 +183,17 @@ describe('deployment identity configuration', () => {
       microsoftClientId: '',
     });
     expect(`${wranglerSource}\n${exampleSource}`).not.toMatch(/auth0/i);
+  });
+});
+
+describe('deployment social-video configuration', () => {
+  it('keeps the feature disabled by default and exposes bounded operating limits', () => {
+    const example = JSON.parse(readFileSync('deployment.example.json', 'utf8')) as Record<string, unknown>;
+    expect(example).toMatchObject({
+      estateSocialVideoOrganisations: [],
+      estateSocialVideoMusic: { schemaVersion: 1, tracks: [] },
+      estateSocialVideoDailyGenerations: 10,
+      estateSocialVideoDailyNarrationCharacters: 50_000,
+    });
   });
 });

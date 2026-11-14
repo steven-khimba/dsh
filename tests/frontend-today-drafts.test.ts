@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attentionDestination, continuedWork } from '../apps/frontend/src/features/today/TodayPage.js';
+import { attentionDestination, continuedWork, displayTime } from '../apps/frontend/src/features/today/TodayPage.js';
 import { propertyDetailsDraftId, propertyDraftInstruction } from '../apps/frontend/src/contracts/property-drafts.js';
 
 describe('Today private draft destinations', () => {
@@ -35,5 +35,14 @@ describe('Today private draft destinations', () => {
 
   it.each(['property-details:property-1', 'property-details:instruction:', 'property-details:instruction:x/foreign', `property-details:instruction:${'x'.repeat(129)}`])('does not interpret %s as an instruction identity', id => {
     expect(propertyDraftInstruction(id)).toBeUndefined();
+  });
+});
+
+ describe('Today dates', () => {
+  it('uses a consistent date and time and handles missing or invalid dates', () => {
+    expect(displayTime(undefined)).toBe('');
+    expect(displayTime('not-a-date')).toBe('');
+    expect(displayTime('2026-11-14T12:30:00Z', 'UTC')).toContain('12:30');
+    expect(displayTime('2026-11-14T12:30:00Z', 'invalid-zone')).toBe('');
   });
 });

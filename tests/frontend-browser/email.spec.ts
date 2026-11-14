@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
 
-test('mobile opens a message and returns to the inbox, including read errors', async ({ page }) => {
+test('mobile opens a message and returns to the inbox, including read errors', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 700 });
   await page.goto('/email-proof?mailbox=1');
   await page.getByRole('button', { name: /Viewing request/u }).click();
   await expect(page.getByRole('region', { name: 'Messages' })).toBeHidden();
   await expect(page.getByText('Can I arrange a viewing?')).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath('email-reader-mobile.png') });
   await page.getByRole('button', { name: 'Back to messages' }).click();
   await expect(page.getByRole('button', { name: /Viewing request/u })).toBeVisible();
   await page.getByRole('button', { name: /Viewing request/u }).click();
@@ -52,6 +53,27 @@ test('Email startup can retry a failed account read without remounting the retai
   expect(await page.evaluate(() => Number(document.documentElement.dataset.controllerCloses ?? '0'))).toBeGreaterThan(previousCloses);
 });
 
+test('a connected mailbox keeps drafts and compose reachable, including a reply draft', async ({ page }) => {
+  await page.goto('/email-proof?mailbox=1');
+  await expect(page.getByRole('button', { name: 'Drafts', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Compose', exact: true }).dblclick();
+  await expect(page.getByRole('heading', { name: 'Untitled draft', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Sending account')).toHaveValue('proof');
+  expect(await page.evaluate(() => document.documentElement.dataset.createCalls)).toBe('1');
+
+  await page.getByRole('button', { name: 'Back to mailbox', exact: true }).click();
+  await page.getByRole('button', { name: /Viewing request/u }).click();
+  await page.getByRole('button', { name: 'Reply', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Re: Viewing request', exact: true })).toBeVisible();
+  await expect(page.getByText('This draft replies in the original thread. Its sending account and subject remain fixed.')).toBeVisible();
+  await page.getByLabel('Message').fill('Keep this reply.');
+  page.once('dialog', dialog => { expect(dialog.message()).toBe('Discard unsaved edits and create a new draft?'); dialog.dismiss().catch(() => undefined); });
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await expect(page.getByLabel('Message')).toHaveValue('Keep this reply.');
+});
+
 test('returning to Drafts does not restore a deleted draft from the initial list', async ({ page }) => {
   await page.goto('/email-proof');
   await page.getByRole('button', { name: 'Open local drafts' }).click();
@@ -87,7 +109,24 @@ test('Inbox requires confirmation before discarding unsaved draft edits', async 
   await expect(page.getByRole('heading', { name: 'No mailbox connected' })).toBeVisible();
 });
 
-test('desktop reader keeps secondary actions accessible and fits the workspace', async ({ page }) => {
+test('draft deletion uses a focused confirmation dialog and mobile shows either the list or editor', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/email-proof');
+  await page.getByRole('button', { name: 'Open local drafts' }).click();
+  await page.getByRole('button', { name: /Saved subject/u }).click();
+  await expect(page.getByRole('region', { name: 'Draft editor' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Local drafts · 1' })).toBeHidden();
+  await page.getByRole('button', { name: 'Back to drafts', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Local drafts · 1' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Draft editor' })).toBeHidden();
+  await page.getByRole('button', { name: /Saved subject/u }).click();
+  await page.getByRole('button', { name: 'Delete local draft', exact: true }).click();
+  await expect(page.getByRole('alertdialog', { name: 'Delete local draft?' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('alertdialog', { name: 'Delete local draft?' })).toBeHidden();
+});
+
+test('desktop reader keeps secondary actions accessible and fits the workspace', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1024, height: 735 });
   await page.goto('/email-proof?mailbox=1');
   await page.getByRole('button', { name: /Viewing request/u }).click();
@@ -99,5 +138,6 @@ test('desktop reader keeps secondary actions accessible and fits the workspace',
   const bounds = await page.locator('.email-workbench').boundingBox();
   expect(bounds).not.toBeNull();
   expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(736);
+  await page.screenshot({ path: testInfo.outputPath('email-reader-desktop.png') });
   await expect(page.getByRole('region', { name: 'Messages', exact: true })).toBeVisible();
 });

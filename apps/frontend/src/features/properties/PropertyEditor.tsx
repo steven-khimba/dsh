@@ -453,24 +453,31 @@ export function PropertyEditor({
             </button>
           </div>
         ) : null}
-        <div className="property-form-grid">
-          {input("title", "Listing title", { required: true })}
-          {input("internalReference", "Internal reference", { required: true })}
-          {input("subtype", "Property subtype")}
-          {property.category === "residential" ? (
-            <>
-              {input("bedrooms", "Bedrooms", {
-                type: "number",
-                min: "0",
-                step: "1",
-              })}
-              {input("bathrooms", "Bathrooms", {
-                type: "number",
-                min: "0",
-                step: "1",
-              })}
-            </>
-          ) : null}
+        <section className="property-editor__group" aria-labelledby="property-editor-details">
+          <h2 id="property-editor-details">Property details</h2>
+          <div className="property-form-grid">
+            {input("title", "Listing title", { required: true })}
+            {input("internalReference", "Internal reference", { required: true })}
+            {input("subtype", "Property subtype")}
+            {property.category === "residential" ? (
+              <>
+                {input("bedrooms", "Bedrooms", {
+                  type: "number",
+                  min: "0",
+                  step: "1",
+                })}
+                {input("bathrooms", "Bathrooms", {
+                  type: "number",
+                  min: "0",
+                  step: "1",
+                })}
+              </>
+            ) : null}
+          </div>
+        </section>
+        <section className="property-editor__group" aria-labelledby="property-editor-location">
+          <h2 id="property-editor-location">Location</h2>
+          <div className="property-form-grid">
           <label className="wide">
             Street address (one line per row)
             <textarea
@@ -487,6 +494,11 @@ export function PropertyEditor({
           {input("countyOrRegion", "County or region")}
           {input("postalCode", "Eircode or postcode")}
           {input("countryCode", "Country code", { required: true })}
+          </div>
+        </section>
+        <section className="property-editor__group" aria-labelledby="property-editor-listing">
+          <h2 id="property-editor-listing">Listing and pricing</h2>
+          <div className="property-form-grid">
           {input("buildingArea", "Building area (m²)", {
             type: "number",
             min: "0.01",
@@ -553,8 +565,8 @@ export function PropertyEditor({
               }}
             />
           </label>
-        </div>
-        <div className="property-assist">
+          </div>
+          <div className="property-assist">
           <button
             type="button"
             className="secondary"
@@ -602,7 +614,8 @@ export function PropertyEditor({
               </button>
             </div>
           ) : null}
-        </div>
+          </div>
+        </section>
         <Status message={feedback} error={Boolean(feedback && !saving)} />
         <div className="property-actions">
           <button type="button" className="secondary" onClick={onCancel}>

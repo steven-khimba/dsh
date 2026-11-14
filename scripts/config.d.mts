@@ -15,6 +15,10 @@ export interface DeploymentSettings {
   googleLoginClientId: string;
   microsoftClientId: string;
   appOrigin: string;
+  estateSocialVideoOrganisations: string[];
+  estateSocialVideoMusic: { schemaVersion: 1; tracks: Array<Record<string, unknown>> };
+  estateSocialVideoDailyGenerations: number;
+  estateSocialVideoDailyNarrationCharacters: number;
   [key: string]: unknown;
 }
 

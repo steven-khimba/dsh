@@ -764,6 +764,7 @@ try {
       return new Date(future.getTime() - future.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
     });
     const scheduleInput = draftEditor.getByLabel('Schedule (optional, this device’s timezone)', { exact: true });
+    if (!await scheduleInput.isVisible()) await draftEditor.locator('summary', { hasText: 'More options' }).click();
     await scheduleInput.fill(futureLocalTime);
     await draftEditor.getByRole('button', { name: 'Save draft', exact: true }).click();
     const savedForSchedule = await waitFor('saved Email schedule time', async () => {
@@ -848,8 +849,25 @@ try {
   await taskDetail.getByRole('heading', { name: 'Frontend schedule proof', exact: true }).waitFor({ state: 'visible' });
   await taskDetail.getByRole('textbox', { name: 'Task name', exact: true }).fill('Frontend schedule proof edited');
   await taskDetail.getByRole('textbox', { name: 'What should happen?', exact: true }).fill('Return the edited brief local fixture response for the assembled schedule proof.');
-  await taskDetail.getByRole('button', { name: 'Save changes', exact: true }).click();
+  const saveSchedule = taskDetail.getByRole('button', { name: 'Save changes', exact: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await waitFor('phone schedule editor to fill the workspace', async () => {
+    const bounds = await taskDetail.boundingBox();
+    return bounds !== null && bounds.x < 1 && bounds.width >= 389;
+  });
+  assert.equal(await page.locator('[data-sidebar-mask] + div').isVisible(), false,
+    'The desktop sidebar still covers the agency phone editor');
+  assert.equal(await page.locator('.office-schedule__toolbar').isVisible(), false,
+    'The phone schedule editor did not replace the list controls');
+  const scheduleDetailBounds = await page.locator('.office-schedule__detail-pane').boundingBox();
+  const scheduleSaveBounds = await saveSchedule.boundingBox();
+  assert(scheduleDetailBounds && scheduleSaveBounds && scheduleSaveBounds.height >= 44
+    && scheduleSaveBounds.y + scheduleSaveBounds.height <= scheduleDetailBounds.y + scheduleDetailBounds.height,
+  `The phone schedule actions are not persistent 44px controls: ${JSON.stringify({ scheduleDetailBounds, scheduleSaveBounds })}`);
+  if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'schedule-editor-mobile.png') });
+  await saveSchedule.click();
   await taskDetail.getByRole('heading', { name: 'Frontend schedule proof edited', exact: true }).waitFor({ state: 'visible' });
+  await page.setViewportSize({ width: 1440, height: 960 });
   await taskDetail.getByRole('button', { name: 'Scheduled task actions', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Run now', exact: true }).click();
   await waitFor('native schedule run request', () => browserRequests.some(request => request.method === 'POST' && request.path === '/api/schedule/run'));
@@ -857,11 +875,25 @@ try {
   await taskDetail.locator('section[aria-label="Saved delivery record"]').first().waitFor({ state: 'visible', timeout: 60_000 });
   await taskDetail.getByRole('tab', { name: 'Rules', exact: true }).click();
   await waitFor('schedule actions after local delivery', async () => taskDetail.getByRole('button', { name: 'Scheduled task actions', exact: true }).isEnabled());
+  await page.setViewportSize({ width: 390, height: 844 });
+  await waitFor('phone schedule detail to fill the workspace', async () => {
+    const bounds = await taskDetail.boundingBox();
+    return bounds !== null && bounds.x < 1 && bounds.width >= 389;
+  });
   await taskDetail.getByRole('button', { name: 'Scheduled task actions', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Delete task', exact: true }).click();
-  const deleteTaskDialog = page.getByRole('dialog', { name: 'Delete this task?', exact: true });
-  await deleteTaskDialog.getByRole('button', { name: 'Confirm deletion', exact: true }).click();
+  const deleteTaskDialog = page.getByRole('dialog', { name: 'Delete this scheduled task?', exact: true });
+  await deleteTaskDialog.waitFor({ state: 'visible' });
+  await page.waitForTimeout(200);
+  const keepSchedule = deleteTaskDialog.getByRole('button', { name: 'Keep scheduled task', exact: true });
+  const deleteSchedule = deleteTaskDialog.getByRole('button', { name: 'Delete scheduled task', exact: true });
+  const [keepBounds, deleteBounds] = await Promise.all([keepSchedule.boundingBox(), deleteSchedule.boundingBox()]);
+  assert(keepBounds && deleteBounds && keepBounds.height >= 44 && deleteBounds.height >= 44,
+    `The phone schedule dialog actions are below 44px: ${JSON.stringify({ keepBounds, deleteBounds })}`);
+  if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'schedule-delete-dialog-mobile.png') });
+  await deleteSchedule.click();
   await page.getByRole('button', { name: 'Frontend schedule proof edited', exact: true }).waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1440, height: 960 });
 
   await page.waitForTimeout(1_000);
   const sessionItems = page.getByRole('treeitem');

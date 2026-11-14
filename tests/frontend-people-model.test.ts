@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { canManagePeople, idempotencyFor, linkedRecordHash, parsePeopleRoute, peopleRecordHash } from '../apps/frontend/src/features/people/model.js';
+import { canManagePeople, idempotencyFor, linkedRecordHash, parsePeopleRoute, peopleDirectoryHash, peopleRecordHash } from '../apps/frontend/src/features/people/model.js';
 import { appendExternalSourceRow, externalSourceRows, serialiseExternalSourceRows } from '../apps/frontend/src/features/people/editors.js';
 import type { AuthenticatedOfficeProfile } from '../apps/frontend/src/contracts/account.js';
 
@@ -15,15 +15,21 @@ const profile = (role: 'owner' | 'admin' | 'member', scope: 'full' | 'catalogue_
 describe('frontend People model', () => {
   it('accepts only canonical organisation-scoped record routes', () => {
     expect(parsePeopleRoute('#people/staff')).toEqual({ screen: 'staff' });
+    expect(parsePeopleRoute('#people')).toEqual({ screen: 'directory', kind: 'person' });
+    expect(parsePeopleRoute('#people/organisations')).toEqual({ screen: 'directory', kind: 'organisation' });
+    expect(parsePeopleRoute('#people/groups')).toEqual({ screen: 'directory', kind: 'party_group' });
     expect(parsePeopleRoute('#people/org-1/person-1')).toEqual({ screen: 'record', organisationId: 'org-1', id: 'person-1' });
-    expect(parsePeopleRoute('#people/org-1/person/extra')).toEqual({ screen: 'directory' });
-    expect(parsePeopleRoute('#people//person-1')).toEqual({ screen: 'directory' });
+    expect(parsePeopleRoute('#people/org-1/person/extra')).toEqual({ screen: 'directory', kind: 'person' });
+    expect(parsePeopleRoute('#people//person-1')).toEqual({ screen: 'directory', kind: 'person' });
+    expect(peopleDirectoryHash('person')).toBe('#people');
+    expect(peopleDirectoryHash('organisation')).toBe('#people/organisations');
+    expect(peopleDirectoryHash('party_group')).toBe('#people/groups');
     expect(peopleRecordHash('org-1', 'person-1')).toBe('#people/org-1/person-1');
     expect(peopleRecordHash('org:1', 'person:1')).toBe('#people/org%3A1/person%3A1');
     expect(parsePeopleRoute('#people/org%3A1/person%3A1')).toEqual({ screen: 'record', organisationId: 'org:1', id: 'person:1' });
     expect(parsePeopleRoute('#people/org:1/person:1')).toEqual({ screen: 'record', organisationId: 'org:1', id: 'person:1' });
     for (const unsafe of ['#people/org-1/person%2F1', '#people/org-1/person%5C1', '#people/org-1/%2E%2E', '#people/org-1/person%252F1']) {
-      expect(parsePeopleRoute(unsafe)).toEqual({ screen: 'directory' });
+      expect(parsePeopleRoute(unsafe)).toEqual({ screen: 'directory', kind: 'person' });
     }
   });
 

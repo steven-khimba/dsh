@@ -1904,6 +1904,9 @@ test("property-wide work and relationship pages remain reachable", async ({
 
   await page.goto("/account-proof#properties/proof-org/property-paged/overview");
 
+  const propertyContext = page.locator("details.property-context");
+  await expect(propertyContext).not.toHaveAttribute("open");
+  await propertyContext.locator("summary").click();
   await expect(page.getByLabel("Instruction")).toHaveValue("");
   await expect(page.getByText("Alice Owner", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Load more people" }).click();

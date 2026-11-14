@@ -1,7 +1,7 @@
 # Property social video generator — implementation handoff
 
 **Date:** 14 November 2026  
-**Status:** Implemented in this repository (milestones 1–5) with automated gateway, runtime and browser qualification. Production enablement remains incomplete by design: licensed music tracks, the auditioned voice allowlist, live ElevenLabs qualification, the three-property production benchmark and platform compatibility checks are outstanding (see §10). The organisation allowlist is empty, so the feature is disabled everywhere until those items are completed.
+**Status:** Implemented locally (milestones 1–5) with automated gateway, runtime and browser qualification. Production enablement remains incomplete: licensed music tracks, the auditioned voice allowlist, live ElevenLabs qualification, the three-property production benchmark and platform compatibility checks are outstanding (see §10). The organisation allowlist defaults to empty; live configuration has not been verified.
 
 ## 0. Implementation record (14 November 2026)
 
@@ -21,17 +21,17 @@
 - Storage saturation is bounded by the coordinator's output reservation plus the existing 1 GiB database trigger at commit; uncommitted objects are reclaimed through the deletion queue. Retention of superseded versions remains a product decision recorded here.
 - Internal artefacts are rejected by an explicit allowlist on public routes (the download predicate now excludes `video-narration`, `video-narration-timing`, `video-render-manifest`), not hidden by the UI; file views emit no URLs for them.
 - The "property-wide" wording was corrected in implementation: the family predicate keeps the organisation scope (`organisation_id, property_id, version`).
+- A subsequent review fixed editor state on completion and per-duration edits, narration reuse across versions and shortened-script identity, model-output repair, duplicate vision requests, and interrupted upload recovery. Deployment settings and explicitly test-only synthetic music are documented in [test assets](SOCIAL-VIDEO-TEST-ASSETS.md).
 
 ### Verification status
 
-- `npm test`: 1,144 tests green (115 files), including the new suites.
-- `npm run lint`, root/backend/frontend/runtime (strict) typechecks: clean.
-- `npm run test:estate-runtime`: the social-video qualification passes end to end (`ESTATE_SOCIAL_VIDEO_ONLY=1` prints the contract list). **Environment note:** this machine's local Python cannot load WeasyPrint's native libraries (`libgobject`), which breaks the pre-existing brochure suite on HEAD as well; `ESTATE_SKIP_PYTHON=1` documents that skip explicitly in the summary. CI/containers are unaffected and must leave both toggles unset.
-- `npm run check` end-to-end and the four remaining named scripts (`test:frontend:browser`, `test:browser-policy`, `test:frontend:workspace`, full `test:estate-runtime`) still need a final clean-machine run.
+- `npm run check` passed, including 1,167 tests in 119 files, lint, typechecks and build.
+- `npm run test:frontend:browser` passed 369 tests; browser-policy and frontend-workspace checks passed with local fixtures, not staging.
+- The social-video runtime qualification passed with mocked providers. The full runtime suite remains unqualified: this Mac needs a native-library path for WeasyPrint and, when loaded, three existing brochure tests fail. A clean container or CI run is still required without skip flags.
 
 ### Not done (production enablement per §10)
 
-Licensed music tracks (the checked-in catalogue is empty by design), the product owner's auditioned voice allowlist (a placeholder premade set ships in `runtime/estate/social-video/voices.json`), live ElevenLabs qualification, the three-property production benchmark with measured timings/costs, real-device media review, private Instagram/TikTok compatibility checks and `ESTATE_SOCIAL_VIDEO_ORGS` configuration. The feature stays disabled everywhere until these are completed; mock tests do not substitute for that qualification.
+Licensed music tracks (the deployment catalogue defaults to empty; synthetic test tracks are available), the product owner's auditioned voice allowlist (a placeholder premade set ships in `runtime/estate/social-video/voices.json`), live ElevenLabs qualification, the three-property production benchmark with measured timings/costs, real-device media review, private Instagram/TikTok compatibility checks and `ESTATE_SOCIAL_VIDEO_ORGS` configuration. Keep the feature disabled until these are completed; mock tests do not substitute for that qualification.
 
 ## 1. Outcome and agreed scope
 
@@ -659,6 +659,9 @@ Report missing live-provider or platform checks as incomplete. Mock tests do not
 ## 10. Deployment, rollback and completion
 
 Keep the feature behind a server-controlled organisation allowlist, disabled by default.
+Use the [social-video release and operations runbook](SOCIAL-VIDEO-OPERATIONS.md)
+for the concrete configuration, qualification, monitoring, cleanup and rollback
+procedure and its acceptance-record template.
 
 Before activation:
 

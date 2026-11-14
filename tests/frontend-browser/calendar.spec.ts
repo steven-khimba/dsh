@@ -52,6 +52,7 @@ test('revoked access during event deletion clears stale calendar state', async (
   await expect(page.getByText('Morning briefing', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /Morning briefing/u }).last().click();
   await page.getByRole('dialog', { name: 'Edit event' }).getByRole('button', { name: 'Delete event' }).click();
+  await page.getByRole('alertdialog', { name: 'Delete calendar event?' }).getByRole('button', { name: 'Delete event' }).click();
 
   await expect(page.getByRole('alert')).toContainText('Calendar access was revoked.');
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -151,7 +152,30 @@ test('Calendar edits and deletes an existing event', async ({ page }) => {
   await expect(page.getByText('Team briefing', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /Team briefing/u }).last().click();
   await page.getByRole('dialog', { name: 'Edit event' }).getByRole('button', { name: 'Delete event' }).click();
+  const confirmation = page.getByRole('alertdialog', { name: 'Delete calendar event?' });
+  await expect(confirmation).toContainText('This permanently removes “Team briefing”');
+  await confirmation.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByText('Team briefing', { exact: true })).toBeVisible();
+  await page.getByRole('dialog', { name: 'Edit event' }).getByRole('button', { name: 'Delete event' }).click();
+  await page.getByRole('alertdialog', { name: 'Delete calendar event?' }).getByRole('button', { name: 'Delete event' }).click();
   await expect(page.getByText('Team briefing', { exact: true })).toHaveCount(0);
+});
+
+test('Calendar delete confirmation remains usable on a short phone', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 667 });
+  await page.goto('/calendar-proof');
+  await page.getByRole('button', { name: /Morning briefing/u }).last().click();
+  const editor = page.getByRole('dialog', { name: 'Edit event' });
+  await editor.getByRole('button', { name: 'Delete event' }).click();
+  const confirmation = page.getByRole('alertdialog', { name: 'Delete calendar event?' });
+  await expect(confirmation).toBeVisible();
+  await expect(confirmation).toContainText('Morning briefing');
+  for (const target of [confirmation.getByRole('button', { name: 'Cancel' }), confirmation.getByRole('button', { name: 'Delete event' })])
+    expect(await target.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  if (testInfo.project.name === 'chromium') await page.screenshot({ path: testInfo.outputPath('calendar-delete-dialog-320-short.png') });
+  await confirmation.getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor).toBeVisible();
 });
 
 test('Calendar canonicalises a legacy all-day end without extending its inclusive date', async ({ page }) => {
@@ -394,11 +418,22 @@ test('Calendar keeps a midnight day-grid selection at 00:00', async ({ page }) =
   const timeline = page.getByLabel('Day view');
   const scroller = timeline.locator('.calendar-timeline__scroll');
   await scroller.evaluate(element => { element.scrollTop = 0; });
-  const day = timeline.locator('.calendar-time-day');
-  const box = await day.boundingBox();
-  expect(box).not.toBeNull();
-  await page.mouse.dblclick((box?.x ?? 0) + 10, (box?.y ?? 0) + 2);
+  const slot = timeline.getByRole('button', { name: /Add event on/u });
+  await slot.click({ position: { x: 10, y: 2 } });
   await expect(page.getByRole('dialog', { name: 'Add event' }).getByLabel('Starts')).toHaveValue(/T00:00$/u);
+});
+
+test('Calendar time slots support keyboard time selection and restore focus', async ({ page }) => {
+  await page.goto('/calendar-proof');
+  await page.getByRole('group', { name: 'Calendar view' }).getByRole('button', { name: 'Day', exact: true }).click();
+  const slot = page.getByLabel('Day view').getByRole('button', { name: /Add event on/u });
+  await slot.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(slot).toHaveAttribute('aria-label', /at 09:30/u);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog', { name: 'Add event' }).getByLabel('Starts')).toHaveValue(/T09:30$/u);
+  await page.getByRole('button', { name: 'Close event editor' }).click();
+  await expect(slot).toBeFocused();
 });
 
 test('Calendar renders distinct month, week and day views on phones and tablets', async ({ page }, testInfo) => {
@@ -415,6 +450,15 @@ test('Calendar renders distinct month, week and day views on phones and tablets'
     await lastDate.click();
     await expect(lastDate).toHaveAttribute('aria-pressed', 'true');
     await page.getByRole('button', { name: 'Today', exact: true }).click();
+    if (width < 768) {
+      for (const control of [
+        page.getByRole('button', { name: 'Today', exact: true }),
+        page.getByRole('button', { name: 'Calendars', exact: true }),
+        page.getByRole('button', { name: 'Day details', exact: true }),
+        page.getByRole('button', { name: 'Refresh events', exact: true }),
+        ...(['Month', 'Week', 'Day'] as const).map(name => viewPicker.getByRole('button', { name, exact: true })),
+      ]) expect(await control.evaluate(element => element.getBoundingClientRect().height), `${String(width)}px control height`).toBeGreaterThanOrEqual(44);
+    }
 
     for (const view of ['Week', 'Day'] as const) {
       await viewPicker.getByRole('button', { name: view, exact: true }).click();
@@ -430,6 +474,9 @@ test('Calendar renders distinct month, week and day views on phones and tablets'
         await expect(selectedPickerDay).toHaveClass(/selected/u);
         await expect(selectedPickerDay).toHaveAttribute('aria-pressed', 'true');
         await expect(page.locator('.calendar-agenda')).toBeVisible();
+        const allDayEvent = timeline.getByRole('button', { name: /Team leave/u });
+        await expect(allDayEvent).toBeVisible();
+        expect(await allDayEvent.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
         if (width === 390 && testInfo.project.name === 'chromium') await page.screenshot({ path: '.data/calendar-mobile-week.png', fullPage: true });
         continue;
@@ -447,6 +494,7 @@ test('Calendar renders distinct month, week and day views on phones and tablets'
       expect(geometry.contentHeight).toBeGreaterThan(geometry.viewportHeight);
       const briefing = timeline.getByRole('button', { name: /Morning briefing/u });
       await briefing.scrollIntoViewIfNeeded();
+      if (width < 768) expect(await briefing.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
       await briefing.click();
       await expect(page.getByRole('dialog', { name: 'Edit event' })).toBeVisible();
       await page.getByRole('button', { name: 'Close event editor' }).click();

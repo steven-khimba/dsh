@@ -29,10 +29,16 @@ test('Staff under People shows agency contact details and roles on mobile and su
       return bounds.left >= 0 && bounds.right <= window.innerWidth && bounds.height >= 44;
     })).toBe(true);
   }
+  await page.getByRole('button', { name: 'Organisations', exact: true }).click();
+  await expect(page).toHaveURL(/#people\/organisations$/u);
+  await page.getByRole('button', { name: 'Groups', exact: true }).click();
+  await expect(page).toHaveURL(/#people\/groups$/u);
   await page.getByRole('button', { name: 'Staff', exact: true }).click();
+  await expect(page).toHaveURL(/#people\/staff$/u);
   await expect(page.getByRole('heading', { name: 'Staff', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   await expect(page.getByText('ada@example.test', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'ada@example.test' })).toHaveAttribute('href', 'mailto:ada@example.test');
   await expect(page.getByText('Administrator', { exact: true })).toBeVisible();
   await expect(page.getByText('Not recorded', { exact: true })).toHaveCount(2);
   await page.getByLabel('Search staff').fill('grace@');
@@ -42,6 +48,7 @@ test('Staff under People shows agency contact details and roles on mobile and su
   await expect(page.getByRole('status').filter({ hasText: 'No staff match' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole('button', { name: 'People', exact: true }).click();
+  await expect(page).toHaveURL(/#people$/u);
   await expect(page.getByRole('button', { name: 'Staff', exact: true })).toBeVisible();
 });
 

@@ -555,6 +555,33 @@ describe('social video generation job', () => {
     expect(svCleanupReceipts).not.toHaveBeenCalled();
   });
 
+  it('offers verified narration from the source campaign to an edited version', async () => {
+    const { env, db, campaignId, jobId, containerRun } = await videoJobEnvironment();
+    const sourceCampaignId=crypto.randomUUID(),audioId=crypto.randomUUID(),timingId=crypto.randomUUID();
+    const audio=new TextEncoder().encode('retained narration audio');
+    const cacheKey='b'.repeat(64);
+    const timing=new TextEncoder().encode(JSON.stringify({cacheKey,modelId:'eleven_multilingual_v2',voiceId:'21m00Tcm4TlvDq8ikWAM',totalSeconds:2,sentences:[{text:'Welcome home.',factKeys:[],start:0,end:2}]}));
+    db.raw.prepare("UPDATE estate_campaigns SET version=2 WHERE id=?").run(campaignId);
+    db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,asset_ids,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,1,1,'ready',?,?,'alice',1,'alice',1)")
+      .run(sourceCampaignId,'org-a','p1','brand-1',JSON.stringify({kind:'social_video'}),'[]');
+    db.raw.prepare('INSERT INTO estate_campaign_files(id,organisation_id,campaign_id,kind,filename,content_type,storage_key,bytes,digest,created_at) VALUES(?,?,?,?,?,?,?,?,?,1)')
+      .run(audioId,'org-a',sourceCampaignId,'video-narration','social-video-30-narration.mp3','audio/mpeg','source-audio',audio.length,await sha256Hex(audio));
+    db.raw.prepare('INSERT INTO estate_campaign_files(id,organisation_id,campaign_id,kind,filename,content_type,storage_key,bytes,digest,created_at) VALUES(?,?,?,?,?,?,?,?,?,1)')
+      .run(timingId,'org-a',sourceCampaignId,'video-narration-timing','social-video-30-timing.json','application/json','source-timing',timing.length,await sha256Hex(timing));
+    const snapshot=JSON.parse((db.raw.prepare('SELECT snapshot_json FROM estate_jobs WHERE id=?').get(jobId) as any).snapshot_json);
+    snapshot.sourceCampaignId=sourceCampaignId;
+    db.raw.prepare('UPDATE estate_jobs SET snapshot_json=? WHERE id=?').run(JSON.stringify(snapshot),jobId);
+    (env as unknown as {FILES?:unknown}).FILES=filesBucket(new Map([['source-timing',timing],['source-audio',audio]]));
+    containerRun.mockRejectedValue(new Error('stop after inspecting input'));
+    const values=new Map<string,unknown>();
+    const storage={get:async(key:string)=>values.get(key),put:async(key:string,value:unknown)=>{values.set(key,value);},delete:async(key:string)=>{values.delete(key);},setAlarm:vi.fn()};
+    const job=new EstateJob({storage} as any,env);
+    await job.enqueue(jobId);
+    await job.alarm();
+    const runCall=containerRun.mock.calls[0] as unknown as [string,{payload:{socialVideo:{checkpoints:Array<{key:string;audioReceiptId:string;timing:string}>}}}];
+    expect(runCall[1].payload.socialVideo.checkpoints).toEqual([{key:cacheKey,audioReceiptId:audioId,timing:new TextDecoder().decode(timing)}]);
+  });
+
   it('keeps provisional uploads for a retryable attempt and cleans them up after exhaustion', async () => {
     const { env, db, campaignId, jobId, coordinator, containerRun, svCleanupReceipts } = await videoJobEnvironment();
     containerRun.mockRejectedValue(new Error('Container burst'));
@@ -647,7 +674,7 @@ describe('social video estate broker', () => {
     } as unknown as Env;
     const ctx = { storage: { get: async (key: string) => values.get(key), put: async (key: string, value: unknown) => { values.set(key, value); }, delete: async (key: string) => { values.delete(key); }, list: vi.fn(async () => new Map()), deleteAll: vi.fn(async () => undefined) } } as unknown as DurableObjectState<object>;
     const container = new EstateContainer(ctx, env);
-    return { container, env, r2, values, jobRow };
+    return { container, env, r2, values, jobRow, files };
   }
   const brokerRequest = (path: string, init: RequestInit = {}) => new Request(`http://office.internal${path}`, init);
 
@@ -661,6 +688,24 @@ describe('social video estate broker', () => {
     expect(good.status).toBe(200);
     expect(new Uint8Array(await good.arrayBuffer())).toHaveLength(2048);
     expect((await container.estateBroker(brokerRequest('/estate/source/unknown'), 'job-a', 'epoch-a')).status).toBe(403);
+  });
+  it('streams inherited narration only through the explicit source campaign boundary', async () => {
+    const {container,env,jobRow,files}=await brokerSetup();
+    const sourceCampaignId=crypto.randomUUID(),audioId=crypto.randomUUID(),audio=new TextEncoder().encode('inherited audio');
+    jobRow.snapshot_json=JSON.stringify({...JSON.parse(jobRow.snapshot_json),sourceCampaignId});
+    files.set('inherited-audio-key',audio);
+    const digest=await sha256Hex(audio);
+    (env as any).DB={prepare:vi.fn((sql:string)=>({bind:(...values:unknown[])=>({first:async()=>{
+      if(sql.includes('FROM estate_campaign_files'))return values[1]===audioId&&values[3]===sourceCampaignId?{storage_key:'inherited-audio-key',bytes:audio.length,digest,content_type:'audio/mpeg'}:null;
+      return jobRow;
+    },all:async()=>({results:[]}),run:async()=>({success:true})})}))};
+    const response=await container.estateBroker(brokerRequest(`/estate/artifact/${audioId}`),'job-a','epoch-a');
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(audio);
+    expect((await container.estateBroker(brokerRequest(`/estate/artifact/${crypto.randomUUID()}`),'job-a','epoch-a')).status).toBe(404);
+    jobRow.snapshot_json=JSON.stringify({...JSON.parse(jobRow.snapshot_json),sourceCampaignId:crypto.randomUUID()});
+    expect((await container.estateBroker(brokerRequest(`/estate/artifact/${audioId}`),'job-a','epoch-a')).status).toBe(404);
+    expect((env.DB.prepare as any).mock.calls.some(([sql]:[string])=>sql.includes('target.property_id=source.property_id'))).toBe(true);
   });
   it('reserves narration quota before dispatching to the provider and never refunds failures', async () => {
     const reserve = vi.fn(async () => ({ ok: false, used: 50_000 }));
@@ -704,6 +749,26 @@ describe('social video estate broker', () => {
     const badDigest = await container.estateBroker(brokerRequest('/estate/upload', { method: 'POST', headers: { 'x-filename': 'social-video-60.mp4', 'x-kind': 'video', 'x-content-type': 'video/mp4', 'x-bytes': String(bytes.length), 'x-digest': digest }, body: new Uint8Array(bytes) }), 'job-a', 'epoch-a');
     expect(badDigest.status).toBe(422); // unrequested duration
     expect(values.size).toBe(4); // jobId + epoch + receipt + identity, with no orphaned intent
+  });
+  it('completes a persisted upload intent when object storage was interrupted', async () => {
+    const { container, r2, values } = await brokerSetup();
+    const bytes = mp4Bytes();
+    const digest = await sha256Hex(bytes);
+    const upload = () => container.estateBroker(brokerRequest('/estate/upload', { method: 'POST', headers: { 'x-filename': 'social-video-30.mp4', 'x-kind': 'video', 'x-content-type': 'video/mp4', 'x-bytes': String(bytes.length), 'x-digest': digest }, body: new Uint8Array(bytes) }), 'job-a', 'epoch-a');
+    r2.put.mockRejectedValueOnce(new Error('interrupted before object storage completed'));
+
+    await expect(upload()).rejects.toThrow('interrupted before object storage completed');
+    const receiptId = values.get(`sv:identity:${digest}:social-video-30.mp4`);
+    expect(receiptId).toEqual(expect.any(String));
+    expect(values.get(`sv:receipt:${String(receiptId)}`)).toMatchObject({ verified: false });
+
+    const retry = await upload();
+    expect(retry.status).toBe(200);
+    const receipt = await retry.json() as any;
+    expect(receipt.id).toBe(receiptId);
+    expect(values.get(`sv:receipt:${String(receiptId)}`)).toMatchObject({ verified: true });
+    expect(r2.put).toHaveBeenCalledTimes(2);
+    expect(r2.put).toHaveBeenLastCalledWith(receipt.key, expect.any(Uint8Array), { httpMetadata: { contentType: 'video/mp4' } });
   });
   it('forwards validated progress with the running attempt', async () => {
     const progress = vi.fn(async () => undefined);

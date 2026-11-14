@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   applyNativeScheduleBridge,
   OFFICE_SCHEDULE_CATALOG_COPY,
+  OFFICE_SCHEDULE_COPY,
   officeScheduleDictionaries,
   type ScheduleComponent,
 } from '../packages/hosted-office/src/client/schedule-ux-bridge.js';
@@ -18,6 +19,9 @@ describe('native schedule registration bridge', () => {
     expect(result.fr).toEqual(source.fr);
     expect(source.en.panel).toBe('Automation tasks');
     expect(OFFICE_SCHEDULE_CATALOG_COPY['trigger.other']).toBe('{count} scheduled tasks');
+    expect(OFFICE_SCHEDULE_COPY['delete.confirm']).toBe('Delete scheduled task');
+    expect(OFFICE_SCHEDULE_COPY['delete.description']).toContain('delivered to chats stay available');
+    expect(OFFICE_SCHEDULE_COPY['toast.deleted']).toBe('Scheduled task deleted.');
   });
 
   it('wraps only main:schedules and preserves service receivers and callback props', () => {

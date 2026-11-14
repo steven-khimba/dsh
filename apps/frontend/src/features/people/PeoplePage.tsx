@@ -7,7 +7,7 @@ import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { PartyEditor } from './editors.js';
 import { ActivityPanel, HistoryPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, relationshipRoleNames, type PrivacyOutcome } from './panels.js';
-import { canManagePeople, directory, errorMessage, idempotencyFor, linkedRecordHash, localDateToday, parsePeopleRoute, peopleRecordHash } from './model.js';
+import { canManagePeople, directory, errorMessage, idempotencyFor, linkedRecordHash, localDateToday, parsePeopleRoute, peopleDirectoryHash, peopleRecordHash } from './model.js';
 import { PeopleTabs } from './PeopleTabs.js';
 import { StaffDirectory } from './StaffDirectory.js';
 import './people.css';
@@ -48,8 +48,9 @@ function addressText(address: PostalAddress): string {
   return [...address.lines, address.localityOrTownland, address.townOrCity, address.countyOrRegion, address.postalCode, address.countryCode].filter(Boolean).join(', ');
 }
 
-function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArchivedOnly, active, refreshToken, onOpen, onCreate, onAccessLost, onStaff }: {
+function Directory({ kind, setKind, client, organisationId, scopeIdentity, archivedOnly, setArchivedOnly, active, refreshToken, onOpen, onCreate, onAccessLost, onStaff }: {
   readonly kind: PartyKind; readonly setKind: (kind: PartyKind) => void; readonly client: ReturnType<typeof createPeopleClient>;
+  readonly organisationId: string;
   readonly scopeIdentity: string;
   readonly archivedOnly: boolean; readonly setArchivedOnly: (value: boolean) => void; readonly active: boolean; readonly refreshToken: number;
   readonly onOpen: (record: PartyRecord) => void; readonly onCreate: () => void; readonly onAccessLost: () => void; readonly onStaff: () => void;
@@ -113,7 +114,7 @@ function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArch
     </form>
     <p className="people-status" role="status">{loading && records.length === 0 ? `Loading ${directory[kind].plural}…` : failure && records.length === 0 ? '' : appliedQuery ? `${String(records.length)} ${records.length === 1 ? directory[kind].singular : directory[kind].plural} shown.` : ''}</p>
     {failure ? <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Try again</button></> : null}
-    {!loading && !failure && records.length === 0 ? <p className="people-empty">{archivedOnly ? 'No archived people found.' : appliedQuery ? `No ${directory[kind].plural} match this search.` : `There are no ${directory[kind].plural} in this agency yet.`}</p> : <ul className="people-directory-list">{records.map(record => <li key={record.id}><button type="button" onPointerEnter={() => { if (!dataSavingEnabled()) client.prefetchDetail(record.id); }} onFocus={() => { if (!dataSavingEnabled()) client.prefetchDetail(record.id); }} onClick={() => { onOpen(record); }}><span><strong>{peopleRecordName(record)}</strong>{metadata(record) && <small>{metadata(record)}</small>}</span><span aria-hidden="true">→</span></button></li>)}</ul>}
+    {!loading && !failure && records.length === 0 ? <p className="people-empty">{archivedOnly ? 'No archived people found.' : appliedQuery ? `No ${directory[kind].plural} match this search.` : `There are no ${directory[kind].plural} in this agency yet.`}</p> : <ul className="people-directory-list">{records.map(record => <li key={record.id}><a href={peopleRecordHash(organisationId, record.id)} onPointerEnter={() => { if (!dataSavingEnabled()) client.prefetchDetail(record.id); }} onFocus={() => { if (!dataSavingEnabled()) client.prefetchDetail(record.id); }} onClick={event => { event.preventDefault(); onOpen(record); }}><span><strong>{peopleRecordName(record)}</strong>{metadata(record) && <small>{metadata(record)}</small>}</span><span aria-hidden="true">→</span></a></li>)}</ul>}
     {cursor && <button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Load more</button>}
   </>;
 }
@@ -192,9 +193,10 @@ function RelationshipSummary({ client, record, organisationId, active, onOpen, o
   </section>;
 }
 
-function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacyReceipt }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly onBack: () => void; readonly onEdit: () => void; readonly onReload: (committed?: PartyRecord) => Promise<void>; readonly onPrivacyReceipt: (outcome: PrivacyOutcome) => void }) {
+function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onReload, onPrivacyReceipt, onPrivacyDone }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly privacyOutcome?: PrivacyOutcome; readonly onBack: () => void; readonly onEdit: () => void; readonly onReload: (committed?: PartyRecord) => Promise<void>; readonly onPrivacyReceipt: (outcome: PrivacyOutcome) => void; readonly onPrivacyDone: () => void }) {
   type RecordSection = 'overview' | 'relationships' | 'activity' | 'history';
-  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [activeSection, setActiveSection] = useState<RecordSection>('overview'); const [visitedSections, setVisitedSections] = useState<ReadonlySet<RecordSection>>(() => new Set<RecordSection>(['overview'])); const [moreOpen, setMoreOpen] = useState(false); const [moreMounted, setMoreMounted] = useState(false); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile); const sectionId = useId();
+  type ManageView = 'menu' | 'archive' | 'merge' | 'privacy';
+  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [activeSection, setActiveSection] = useState<RecordSection>('overview'); const [visitedSections, setVisitedSections] = useState<ReadonlySet<RecordSection>>(() => new Set<RecordSection>(['overview'])); const [moreOpen, setMoreOpen] = useState(false); const [moreMounted, setMoreMounted] = useState(false); const [manageView, setManageView] = useState<ManageView>('menu'); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile); const sectionId = useId();
   const canArchive = record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined;
   const canMerge = management && record.kind === 'person' && !record.archivedAt;
   const showMore = management || (record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined);
@@ -219,7 +221,7 @@ function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacy
     try { const saved = await client.archivePerson(record.id, record.revision, archiveKey.current); await onReload(saved); setMoreOpen(false); } catch (error) { setFailure(errorMessage(error)); setArchiving(false); }
   };
   return <>
-    <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={!record.archivedAt || showMore ? <>{!record.archivedAt ? <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button> : null}{showMore ? <button type="button" className="people-secondary" onClick={() => { setMoreMounted(true); setMoreOpen(true); }}>Manage record</button> : null}</> : undefined}>
+    <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={!record.archivedAt || showMore ? <>{!record.archivedAt ? <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button> : null}{showMore ? <button type="button" className="people-secondary" onClick={() => { setManageView('menu'); setMoreMounted(true); setMoreOpen(true); }}>Manage record</button> : null}</> : undefined}>
       <button type="button" className="people-back" onClick={onBack}>← All {directory[record.kind].plural}</button>
     </PageHeader>
     {record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
@@ -236,13 +238,18 @@ function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacy
       <div id={`${sectionId}-activity-panel`} role="tabpanel" aria-labelledby={`${sectionId}-activity-tab`} hidden={activeSection !== 'activity'}>{visitedSections.has('activity') ? <ActivityPanel client={client} record={record} /> : null}</div>
       <div id={`${sectionId}-history-panel`} role="tabpanel" aria-labelledby={`${sectionId}-history-tab`} hidden={activeSection !== 'history'}>{visitedSections.has('history') && activeSection === 'history' ? <HistoryPanel key={`${organisationId}:${record.id}:${String(record.revision)}`} client={client} record={record} /> : null}</div>
     </div>
-    {moreMounted ? <Dialog open={moreOpen} title="Manage record" onClose={() => { setMoreOpen(false); }}>
+    {moreMounted ? <Dialog open={moreOpen} {...(manageView === 'menu' ? {} : { presentation: 'editor' as const })} title={manageView === 'menu' ? 'Manage record' : manageView === 'archive' ? 'Archive person' : manageView === 'merge' ? 'Merge a duplicate person' : 'Privacy and personal data'} onClose={() => { setMoreOpen(false); }}>
       <div className="people-more-dialog">
-        {canArchive || canMerge ? <div className="people-action-group"><strong>Record maintenance</strong><p className="people-action-group__intro">Archive this record or reconcile a confirmed duplicate.</p>
-          {canArchive ? <section key="archive" className="people-dialog-section people-archive"><h3>Archive person</h3><p>Move this record out of the current People directory while keeping its CRM history.</p><button type="button" className="people-secondary" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive person</button>{detail.archiveBlockedReason ? <p>{detail.archiveBlockedReason}</p> : null}</section> : null}
-          {canMerge ? <MergePanel key="merge" client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /> : null}
-        </div> : null}
-        {management ? <div className="people-action-group people-action-group--sensitive"><strong>Privacy and personal data</strong><p className="people-action-group__intro">Export, anonymise or delete personal data through the reviewed privacy workflow.</p><PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} /></div> : null}
+        {manageView === 'menu' ? <div className="people-manage-options">
+          {canArchive ? <button type="button" onClick={() => { setManageView('archive'); }}><strong>Archive person</strong><span>Move this record out of the current directory while keeping its CRM history.</span></button> : null}
+          {canMerge ? <button type="button" onClick={() => { setManageView('merge'); }}><strong>Merge a duplicate person</strong><span>Review two confirmed duplicate records before combining them.</span></button> : null}
+          {management ? <button type="button" onClick={() => { setManageView('privacy'); }}><strong>Privacy and personal data</strong><span>Export, anonymise or delete personal data through a reviewed workflow.</span></button> : null}
+        </div> : <>
+          <button type="button" className="people-back" onClick={() => { setManageView('menu'); }}>← Manage options</button>
+          {manageView === 'archive' ? <section className="people-dialog-section people-archive"><p>Move this record out of the current People directory while keeping its CRM history.</p><button type="button" className="people-secondary" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive person</button>{detail.archiveBlockedReason ? <p>{detail.archiveBlockedReason}</p> : null}</section> : null}
+          {manageView === 'merge' ? <MergePanel key="merge" client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /> : null}
+          {manageView === 'privacy' ? privacyOutcome ? <><PrivacyOutcomePanel client={client} outcome={privacyOutcome} onUpdated={onPrivacyReceipt} /><div className="people-actions"><button type="button" onClick={() => { setMoreOpen(false); onPrivacyDone(); }}>Done</button></div></> : <PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} /> : null}
+        </>}
       </div>
     </Dialog> : null}
   </>;
@@ -250,7 +257,7 @@ function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacy
 
 export function PeoplePage(props: FeatureProps) {
   const client = useMemo(() => createPeopleClient(props.client), [props.client]); const route = parsePeopleRoute(props.hash);
-  const [kind, setKind] = useState<PartyKind>('person'); const [archivedOnly, setArchivedOnly] = useState(false); const [detail, setDetail] = useState<{ readonly scope: string; readonly value: PartyDetail }>(); const [preview, setPreview] = useState<{ readonly scope: string; readonly record: PartyRecord }>(); const [editing, setEditing] = useState<{ readonly scope: string; readonly kind: PartyKind; readonly detail?: PartyDetail }>(); const [failure, setFailure] = useState<{ readonly scope: string; readonly message: string }>(); const [privacyOutcome, setPrivacyOutcome] = useState<{ readonly scope: string; readonly value: PrivacyOutcome }>(); const [attempt, setAttempt] = useState(0); const [directoryRefresh, setDirectoryRefresh] = useState(0); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined); const directoryScroll = useRef<number | undefined>(undefined); const revisionFloor = useRef<{ readonly scope: string; readonly record: PartyRecord } | undefined>(undefined);
+  const [archivedOnly, setArchivedOnly] = useState(false); const [detail, setDetail] = useState<{ readonly scope: string; readonly value: PartyDetail }>(); const [preview, setPreview] = useState<{ readonly scope: string; readonly record: PartyRecord }>(); const [editing, setEditing] = useState<{ readonly scope: string; readonly kind: PartyKind; readonly detail?: PartyDetail }>(); const [failure, setFailure] = useState<{ readonly scope: string; readonly message: string }>(); const [privacyOutcome, setPrivacyOutcome] = useState<{ readonly scope: string; readonly value: PrivacyOutcome }>(); const [attempt, setAttempt] = useState(0); const [directoryRefresh, setDirectoryRefresh] = useState(0); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined); const directoryScroll = useRef<number | undefined>(undefined); const revisionFloor = useRef<{ readonly scope: string; readonly record: PartyRecord } | undefined>(undefined);
   const organisationId = props.profile.organisationId;
   const userId = props.profile.user.id;
   const handleDirectoryAccessLost = useCallback(() => {
@@ -268,7 +275,7 @@ export function PeoplePage(props: FeatureProps) {
         const problem = floor ? committedRecordProblem(value.record, { id: floor.id, kind: floor.kind, minimumRevision: floor.revision }) : undefined;
         if (problem) throw new Error(problem);
         if (revisionFloor.current?.scope === scope) revisionFloor.current = undefined;
-        setDetail({ scope, value }); setKind(value.record.kind);
+        setDetail({ scope, value });
         setPreview(current => current?.scope === scope ? undefined : current);
         setFailure(current => current?.scope === scope ? undefined : current);
       }
@@ -290,13 +297,18 @@ export function PeoplePage(props: FeatureProps) {
   const currentPreview = preview && preview.scope === recordScope ? preview.record : undefined;
   const currentPrivacyOutcome = privacyOutcome && privacyOutcome.scope === recordScope ? privacyOutcome.value : undefined;
   const directoryActive = route.screen === 'directory' && currentEditing === undefined;
-  const handlePrivacyOutcome = useCallback((outcome: PrivacyOutcome) => {
+  const directoryKind = route.screen === 'directory' ? route.kind : 'person';
+  const handlePrivacyOutcome = (outcome: PrivacyOutcome) => {
     if (!recordScope) return;
     setPrivacyOutcome({ scope: recordScope, value: outcome });
-    if (outcome.operation !== 'export' && (outcome.receipt.status === 'pending_purge' || outcome.receipt.status === 'completed')) {
-      client.cancelPrefetches(); setDirectoryRefresh(value => value + 1); setDetail(current => current?.scope === recordScope ? undefined : current); setPreview(current => current?.scope === recordScope ? undefined : current); setFailure(current => current?.scope === recordScope ? undefined : current); setAttempt(value => value + 1);
+  };
+  const finishPrivacyOutcome = () => {
+    if (!recordScope || !currentPrivacyOutcome) return;
+    setPrivacyOutcome(current => current?.scope === recordScope ? undefined : current);
+    if (currentPrivacyOutcome.operation !== 'export' && (currentPrivacyOutcome.receipt.status === 'pending_purge' || currentPrivacyOutcome.receipt.status === 'completed')) {
+      client.cancelPrefetches(); setDirectoryRefresh(value => value + 1); setDetail(current => current?.scope === recordScope ? undefined : current); setPreview(current => current?.scope === recordScope ? undefined : current); setFailure(current => current?.scope === recordScope ? undefined : current); props.onNavigate('#people');
     }
-  }, [client, recordScope, setAttempt, setDetail, setDirectoryRefresh, setFailure, setPreview, setPrivacyOutcome]);
+  };
   useLayoutEffect(() => {
     if (!directoryActive || directoryScroll.current === undefined) return;
     const top = directoryScroll.current;
@@ -374,12 +386,12 @@ export function PeoplePage(props: FeatureProps) {
           throw error;
         }
       };
-      recordContent = <RecordView key={pageScope} props={props} client={client} detail={currentDetail} onBack={() => { setDetail(current => current?.scope === pageScope ? undefined : current); props.onNavigate('#people'); }} onEdit={() => { setEditing({ scope: pageScope, kind: currentDetail.record.kind, detail: currentDetail }); }} onReload={reload} onPrivacyReceipt={handlePrivacyOutcome} />;
+      recordContent = <RecordView key={pageScope} props={props} client={client} detail={currentDetail} {...(currentPrivacyOutcome === undefined ? {} : { privacyOutcome: currentPrivacyOutcome })} onBack={() => { setDetail(current => current?.scope === pageScope ? undefined : current); props.onNavigate(peopleDirectoryHash(currentDetail.record.kind)); }} onEdit={() => { setEditing({ scope: pageScope, kind: currentDetail.record.kind, detail: currentDetail }); }} onReload={reload} onPrivacyReceipt={handlePrivacyOutcome} onPrivacyDone={finishPrivacyOutcome} />;
     }
   }
   return <>
     <div hidden={!directoryActive} aria-hidden={!directoryActive || undefined}>
-      <Directory kind={kind} setKind={setKind} client={client} scopeIdentity={directoryScope} archivedOnly={archivedOnly} setArchivedOnly={setArchivedOnly} active={directoryActive} refreshToken={directoryRefresh} onOpen={record => {
+      <Directory kind={directoryKind} setKind={value => { if (value !== 'person') setArchivedOnly(false); props.onNavigate(peopleDirectoryHash(value)); }} client={client} organisationId={organisationId} scopeIdentity={directoryScope} archivedOnly={archivedOnly} setArchivedOnly={setArchivedOnly} active={directoryActive} refreshToken={directoryRefresh} onOpen={record => {
         const scope = recordScopeKey(userId, organisationId, record.id);
         directoryScroll.current = window.scrollY;
         window.scrollTo({ top: 0, behavior: 'auto' });
@@ -387,11 +399,10 @@ export function PeoplePage(props: FeatureProps) {
         setPreview({ scope, record });
         client.prefetchDetail(record.id);
         props.onNavigate(peopleRecordHash(organisationId, record.id));
-      }} onCreate={() => { directoryScroll.current = window.scrollY; setEditing({ scope: directoryScope, kind }); }} onAccessLost={handleDirectoryAccessLost} onStaff={() => { props.onNavigate('#people/staff'); }} />
+      }} onCreate={() => { directoryScroll.current = window.scrollY; setEditing({ scope: directoryScope, kind: directoryKind }); }} onAccessLost={handleDirectoryAccessLost} onStaff={() => { props.onNavigate('#people/staff'); }} />
     </div>
-    {route.screen === 'staff' ? <StaffDirectory key={directoryScope} client={client} onSelectTab={value => { setKind(value); if (value !== 'person') setArchivedOnly(false); props.onNavigate('#people'); }} /> : null}
+    {route.screen === 'staff' ? <StaffDirectory key={directoryScope} client={client} onSelectTab={value => { if (value !== 'person') setArchivedOnly(false); props.onNavigate(peopleDirectoryHash(value)); }} /> : null}
     {editorContent}
     {recordContent}
-    {currentPrivacyOutcome ? <PrivacyOutcomePanel client={client} outcome={currentPrivacyOutcome} onUpdated={handlePrivacyOutcome} /> : null}
   </>;
 }

@@ -80,10 +80,17 @@ const socialVideoCheckpoints = new Map();
 let narrationRequests = 0;
 let visionRequests = 0;
 const narrationOverrun = { enabled: false };
+/** @type {number[]} */
+const narrationDurationOverrides = [];
 /** @type {{ poor: string[], duplicates: Record<string, string> }} */
 const visionOverrides = { poor: [], duplicates: {} };
-/** @type {SocialVideoPlan | undefined} */
+/** @type {unknown} */
 let copyOverride;
+/** @type {unknown} */
+let repairOverride;
+/** @type {{ sentences: Array<{text: string, factKeys: string[]}> } | undefined} */
+let shorteningOverride;
+let modelRepairRequests = 0;
 /** @param {string} text @param {number} [totalSeconds] */
 function mockNarrationAlignment(text, totalSeconds) {
   const characters = [...text];
@@ -168,7 +175,7 @@ const handleMockRequest = async (request,response) => {
     const body = JSON.parse((await readRaw(request)).toString('utf8'));
     narrationRequests += 1;
     const text = String(body.text ?? '');
-    const alignment = mockNarrationAlignment(text, narrationOverrun.enabled ? 120 : undefined);
+    const alignment = mockNarrationAlignment(text, narrationDurationOverrides.shift() ?? (narrationOverrun.enabled ? 120 : undefined));
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ audioBase64: narrationAudioBytes.toString('base64'), alignment }));
     return;
@@ -225,6 +232,11 @@ const handleMockRequest = async (request,response) => {
       vertical: 'good',
     })) };
   }
+  else if (input.system?.startsWith('Repair an invalid')) {
+    modelRepairRequests += 1;
+    value = repairOverride ?? {};
+    repairOverride = undefined;
+  }
   else if (input.system?.startsWith('Plan a property social video')) {
     if (copyOverride) { value = copyOverride; copyOverride = undefined; }
     else {
@@ -243,7 +255,8 @@ const handleMockRequest = async (request,response) => {
   }
   else if (input.system?.startsWith('Shorten a property video narration')) {
     const payload = JSON.parse(String(input.prompt));
-    value = { sentences: payload.sentences };
+    value = shorteningOverride ?? { sentences: payload.sentences };
+    shorteningOverride = undefined;
   }
   else if (input.system?.startsWith('Inspect estate')&&input.prompt?.includes('malformed-vision-response.png')) value={observations:'invalid',conflicts:[]};
   else if (input.system?.startsWith('Create a strict')) { value=brandSpec('svg-logo'); value.layouts.sales.windowCard={...value.layouts.sales.windowCard,width:210,height:297,orientation:'portrait'}; value.layouts.lettings.windowCard={...value.layouts.lettings.windowCard,width:210,height:297,orientation:'portrait'}; value.imagery.overlayOpacity=.05; }
@@ -451,12 +464,14 @@ try {
     ]);
     visionOverrides.duplicates = { [houseSources[5] ? houseSources[5].id : '']: houseSources[1] ? houseSources[1].id : '' };
     visionOverrides.poor = [houseSources[6] ? houseSources[6].id : ''];
+    const visionBeforeHouse = visionRequests;
     const socialVideoInput = sources => ({ durations: [30, 60], music: { id: 'calm-fixture', catalogueVersion: 1, excerptOffsetSeconds: { '30': 0, '60': 0 }, sha256: sha256(musicTrackBytes), bytes: musicTrackBytes.length }, narration: { enabled: true, voiceId: '21m00Tcm4TlvDq8ikWAM' }, templateVersion: 1, sources });
     const house = await job({ jobId: 'qualification-social-house-01', type: 'campaign-render', organisationId: 'qualification', payload: { mode: 'social_video', property: socialVideoProperty, brand: socialVideoBrand, socialVideo: socialVideoInput(houseSources) }, assets: [] });
     assert(house.status === 200, `House fixture failed: ${JSON.stringify(house.value)}`);
     const houseElapsed = Date.now() - houseElapsedStart;
     assert(houseElapsed < 12 * 60 * 1000, `House fixture exceeded the 12-minute deadline: ${String(Math.round(houseElapsed / 1000))}s`);
     const houseContent = socialVideoContent(house);
+    assert(visionRequests - visionBeforeHouse === 1, `House photographs were analysed more than once: ${String(visionRequests - visionBeforeHouse)} vision calls`);
     assert(houseContent.durations.includes(30) && houseContent.durations.includes(60), 'House content lost its requested durations');
     const houseUploads = videoUploads(house);
     assert(exportManifestComplete(houseUploads.map(file => ({ filename: file.filename, kind: file.kind, contentType: file.contentType })), 'social_video', [30, 60]), `House uploads did not form a complete manifest: ${JSON.stringify(houseUploads.map(file => [file.filename, file.kind, file.contentType]))}`);
@@ -506,13 +521,14 @@ try {
 
     const largeSources = await seedPhotoAssets('large', Array.from({ length: 30 }, () => ({ width: 3024, height: 4032 })));
     const largeElapsedStart = Date.now();
+    const visionBeforeLarge = visionRequests;
     const large = await job({ jobId: 'qualification-social-large-01', type: 'campaign-render', organisationId: 'qualification', payload: { mode: 'social_video', property: socialVideoProperty, brand: socialVideoBrand, socialVideo: socialVideoInput(largeSources) }, assets: [] });
     assert(large.status === 200, `Large fixture failed: ${JSON.stringify(large.value)}`);
     assert(Date.now() - largeElapsedStart < 12 * 60 * 1000, 'Large fixture exceeded the 12-minute deadline');
     const largeVideo = socialVideoContent(large).videos['60'];
     assert(largeVideo, 'Large fixture 60s plan was missing');
     assert(largeVideo.scenes.length >= 10, 'Large fixture lost its editorial scene count');
-    assert(visionRequests >= 2, `Thirty candidate photographs were not analysed in bounded batches: ${String(visionRequests)} request(s)`);
+    assert(visionRequests - visionBeforeLarge === 2, `Thirty candidate photographs were not analysed in exactly two bounded batches: ${String(visionRequests - visionBeforeLarge)} request(s)`);
 
     // Rejections: oversized decode, ungrounded numbers, caption overflow, narration overrun.
     const hugeBytes = await fixturePhoto(0, { width: 9000, height: 6000 });
@@ -536,6 +552,31 @@ try {
     const generatedOverrun = await job({ jobId: 'qualification-social-overrun2', type: 'campaign-render', organisationId: 'qualification', payload: { mode: 'social_video', property: socialVideoProperty, brand: socialVideoBrand, socialVideo: { ...socialVideoInput(apartmentSources), durations: [30] } }, assets: [] });
     assert(generatedOverrun.status === 422 && /shortened/u.test(String(generatedOverrun.value.error)), `Generated narration overrun did not fail after the shortening pass: ${JSON.stringify(generatedOverrun.value)}`);
     narrationOverrun.enabled = false;
+
+    // A successful shortening pass publishes the exact spoken script and keys
+    // the retained audio to that final text, while preserving the source key
+    // needed to reuse it on an infrastructure retry.
+    copyOverride = { videos: { '30': { scenes: apartmentSources.map(source => ({ assetId: source.id, framing: 'fill', focus: { x: 0.5, y: 0.4 }, caption: { lines: ['Scene'] } })), script: [{ text: 'This generated narration is intentionally much too long for the available speaking window and needs a successful shortening pass before it can be rendered.', factKeys: [] }] } } };
+    shorteningOverride = { sentences: [{ text: 'A shorter spoken script.', factKeys: [] }] };
+    narrationDurationOverrides.push(120, 5);
+    const shortened = await job({ jobId: 'qualification-social-shortened1', type: 'campaign-render', organisationId: 'qualification', payload: { mode: 'social_video', property: socialVideoProperty, brand: socialVideoBrand, socialVideo: { ...socialVideoInput(apartmentSources), durations: [30] } }, assets: [] });
+    assert(shortened.status === 200, `Successfully shortened narration failed: ${JSON.stringify(shortened.value)}`);
+    assert(socialVideoContent(shortened).videos['30']?.script[0]?.text === 'A shorter spoken script.', 'Published campaign content did not preserve the exact shortened narration');
+    const shortenedTiming = videoUploads(shortened).find(file => file.filename === 'social-video-30-timing.json');
+    assert(shortenedTiming, 'Shortened narration timing artefact was missing');
+    const shortenedTimingBytes = [...socialVideoUploads.values()].find(receipt => receipt.id === shortenedTiming.id)?.data;
+    assert(shortenedTimingBytes, 'Shortened narration timing was not retained by the broker');
+    const shortenedTimingValue = JSON.parse(shortenedTimingBytes.toString('utf8'));
+    assert(shortenedTimingValue.sentences?.[0]?.text === 'A shorter spoken script.' && shortenedTimingValue.cacheKey !== shortenedTimingValue.sourceKey, 'Shortened narration timing used the original script cache identity');
+
+    // Invalid model output gets one repair call, then fails permanently rather
+    // than repeating the same job as an infrastructure retry.
+    const repairsBefore = modelRepairRequests;
+    copyOverride = { videos: { '30': { scenes: [], script: [] } } };
+    repairOverride = { videos: { '30': { scenes: [], script: [] } } };
+    const invalidPlan = await job({ jobId: 'qualification-social-plan-repair1', type: 'campaign-render', organisationId: 'qualification', payload: { mode: 'social_video', property: socialVideoProperty, brand: socialVideoBrand, socialVideo: { ...apartmentInput, narration: { enabled: false, voiceId: null } } }, assets: [] });
+    assert(invalidPlan.status === 422 && invalidPlan.value.retryable === false && /after one repair attempt/u.test(String(invalidPlan.value.error)), `Invalid plan did not fail permanently after one repair: ${JSON.stringify(invalidPlan.value)}`);
+    assert(modelRepairRequests - repairsBefore === 1, `Invalid plan made ${String(modelRepairRequests - repairsBefore)} repair requests instead of one`);
 
     // Repeated identical uploads stay idempotent at the broker.
     const repeatedUpload = await fetch(`http://127.0.0.1:${String(mockPort)}/estate/upload`, { method: 'POST', headers: { 'x-filename': 'social-video-30.mp4', 'x-kind': 'video', 'x-content-type': 'video/mp4', 'x-bytes': String(apartmentStored.data.length), 'x-digest': sha256(apartmentStored.data) }, body: new Uint8Array(apartmentStored.data) });

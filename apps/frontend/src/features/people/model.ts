@@ -10,16 +10,20 @@ export const directory: Readonly<Record<PartyKind, { readonly tab: string; reado
   party_group: { tab: 'Groups', singular: 'group', plural: 'groups' },
 };
 
-export type PeopleRoute = { readonly screen: 'directory' } | { readonly screen: 'staff' } | { readonly screen: 'record'; readonly organisationId: string; readonly id: string };
+export type PeopleRoute = { readonly screen: 'directory'; readonly kind: PartyKind } | { readonly screen: 'staff' } | { readonly screen: 'record'; readonly organisationId: string; readonly id: string };
+
+export const peopleDirectoryHash = (kind: PartyKind): string => kind === 'person' ? '#people' : kind === 'organisation' ? '#people/organisations' : '#people/groups';
 
 export function parsePeopleRoute(hash: string): PeopleRoute {
   if (hash === '#people/staff') return { screen: 'staff' };
+  if (hash === '#people/organisations') return { screen: 'directory', kind: 'organisation' };
+  if (hash === '#people/groups') return { screen: 'directory', kind: 'party_group' };
   const match = recordRoute.exec(hash);
   const organisationId = match?.[1] ? decodeEntityRouteSegment(match[1]) : undefined;
   const id = match?.[2] ? decodeEntityRouteSegment(match[2]) : undefined;
   return organisationId !== undefined && id !== undefined
     ? { screen: 'record', organisationId, id }
-    : { screen: 'directory' };
+    : { screen: 'directory', kind: 'person' };
 }
 
 export const peopleRecordHash = (organisationId: string, id: string): string => `#people/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(id)}`;

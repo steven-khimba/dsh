@@ -47,9 +47,10 @@ async function boundedProviderJson(response: Response): Promise<unknown> {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes));
 }
 
-interface UploadReceipt { id: string; key: string; filename: string; kind: string; contentType: string; bytes: number; digest: string; epoch: string }
+interface UploadReceipt { id: string; key: string; filename: string; kind: string; contentType: string; bytes: number; digest: string; epoch: string; verified: boolean }
 const brokerSnapshotSchema = z.object({
   mode: z.literal('social_video'),
+  sourceCampaignId: z.uuid().optional(),
   socialVideo: z.object({
     durations: z.array(z.union([z.literal(30), z.literal(60)])).min(1).max(2),
     music: z.looseObject({ id: z.string().min(1).max(100), sha256: z.string().length(64), bytes: z.number().int().positive() }),
@@ -262,11 +263,33 @@ export class EstateContainer extends Container<Env> {
     const artifactMatch = /^\/estate\/artifact\/([A-Za-z0-9-]{8,100})$/.exec(path);
     if (request.method === 'GET' && artifactMatch) {
       // Retry attempts of the same job may reuse retained internal artefacts.
-      const receipt = await this.ctx.storage.get<{ key: string; filename: string; contentType: string }>(`sv:receipt:${artifactMatch[1]}`);
-      if (!receipt) return new Response('Artefact not found', { status: 404 });
-      const object = await this.env.FILES.get(receipt.key);
+      const receipt = await this.ctx.storage.get<Pick<UploadReceipt, 'key' | 'filename' | 'contentType' | 'verified'>>(`sv:receipt:${artifactMatch[1]}`);
+      if (receipt?.verified) {
+        const object = await this.env.FILES.get(receipt.key);
+        if (!object) return new Response('Artefact could not be restored', { status: 503 });
+        return new Response(object.body, { headers: { 'content-type': receipt.contentType, 'cache-control': 'no-store' } });
+      }
+      // A regenerated campaign may reuse narration from its explicit source
+      // campaign. Resolve the opaque file id inside the organisation/property
+      // boundary; storage keys never cross the broker contract.
+      if (!snapshot.data.sourceCampaignId) return new Response('Artefact not found', { status: 404 });
+      const inherited = await this.env.DB.prepare(`
+        SELECT file.storage_key,file.bytes,file.digest,file.content_type
+        FROM estate_campaign_files file
+        JOIN estate_campaigns source ON source.id=file.campaign_id AND source.organisation_id=file.organisation_id
+        JOIN estate_campaigns target ON target.id=? AND target.organisation_id=source.organisation_id AND target.property_id=source.property_id
+        WHERE file.id=? AND file.organisation_id=? AND source.id=?
+          AND file.kind='video-narration' AND file.content_type='audio/mpeg'
+          AND json_extract(source.content_json,'$.kind')='social_video'
+      `).bind(row.target_id,artifactMatch[1],job.organisation_id,snapshot.data.sourceCampaignId).first<{storage_key:string;bytes:number;digest:string;content_type:string}>();
+      if (!inherited) return new Response('Artefact not found', { status: 404 });
+      if (!Number.isSafeInteger(inherited.bytes)||inherited.bytes<1||inherited.bytes>2*1024*1024||!/^[0-9a-f]{64}$/.test(inherited.digest)) return new Response('Artefact failed integrity validation', { status: 503 });
+      const object = await this.env.FILES.get(inherited.storage_key);
       if (!object) return new Response('Artefact could not be restored', { status: 503 });
-      return new Response(object.body, { headers: { 'content-type': receipt.contentType, 'cache-control': 'no-store' } });
+      if(typeof object.size==='number'&&object.size!==inherited.bytes){await object.body.cancel();return new Response('Artefact failed integrity validation',{status:503});}
+      const bytes=await boundedBody(new Response(object.body),2*1024*1024);
+      if(bytes.length!==inherited.bytes||await sha256Hex(bytes)!==inherited.digest)return new Response('Artefact failed integrity validation',{status:503});
+      return new Response(bytes, { headers: { 'content-type': inherited.content_type, 'cache-control': 'no-store' } });
     }
 
     if (request.method === 'POST' && path === '/estate/narration') {
@@ -346,17 +369,27 @@ export class EstateContainer extends Container<Env> {
       const existingId = await this.ctx.storage.get<string>(`sv:identity:${identity}`);
       if (existingId) {
         const existing = await this.ctx.storage.get<UploadReceipt>(`sv:receipt:${existingId}`);
-        // A repeated identical upload returns the existing verified receipt; a
-        // conflicting attempt to reuse an output identity is rejected.
-        if (!existing || existing.bytes !== declaredBytes) return Response.json({ error: 'This output identity is already claimed' }, { status: 409 });
+        // A repeated identical upload returns the existing verified receipt. If
+        // the first request stopped after persisting its intent, the retry
+        // completes the same attempt-scoped object before returning it.
+        if (!existing || existing.bytes !== declaredBytes || existing.filename !== filename || existing.kind !== kind
+          || existing.contentType !== contentType || existing.digest !== digest) {
+          return Response.json({ error: 'This output identity is already claimed' }, { status: 409 });
+        }
         const bytes = await boundedBody(request, cap);
         if (bytes.length !== declaredBytes || await sha256Hex(bytes) !== digest) return Response.json({ error: 'Repeated upload did not match its receipt' }, { status: 409 });
+        if (!existing.verified) {
+          await this.env.FILES.put(existing.key, bytes, { httpMetadata: { contentType } });
+          const verified = { ...existing, verified: true };
+          await this.ctx.storage.put(`sv:receipt:${existingId}`, verified);
+          return Response.json(this.receiptView(verified));
+        }
         return Response.json(this.receiptView(existing));
       }
       // Persist the upload intent before accepting bytes.
       const id = crypto.randomUUID();
       const key = `estate/${job.organisation_id}/campaign/${row.target_id}/${jobId}/${epoch}/${digest}-${encodeURIComponent(filename)}`;
-      const receipt: UploadReceipt = { id, key, filename, kind, contentType, bytes: declaredBytes, digest, epoch };
+      const receipt: UploadReceipt = { id, key, filename, kind, contentType, bytes: declaredBytes, digest, epoch, verified: false };
       await this.ctx.storage.put(`sv:receipt:${id}`, receipt);
       await this.ctx.storage.put(`sv:identity:${identity}`, id);
       const bytes = await boundedBody(request, cap);
@@ -366,8 +399,10 @@ export class EstateContainer extends Container<Env> {
         return Response.json({ error: 'Output failed integrity validation' }, { status: 422 });
       }
       await this.env.FILES.put(key, bytes, { httpMetadata: { contentType } });
+      const verified = { ...receipt, verified: true };
+      await this.ctx.storage.put(`sv:receipt:${id}`, verified);
       console.log(JSON.stringify({ event: 'social_video_upload', jobId, kind, bytes: declaredBytes }));
-      return Response.json(this.receiptView(receipt));
+      return Response.json(this.receiptView(verified));
     }
 
     return new Response('Not permitted', { status: 403 });

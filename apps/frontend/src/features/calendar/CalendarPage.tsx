@@ -4,6 +4,7 @@ import { OfficeRequestError, type OfficeClient } from '../../adapters/office-cli
 import type { FeatureProps } from '../../contracts/application.js';
 import { usePanelActive } from '../../adapters/panel-activity.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
+import { ConfirmDialog } from '../../shared/Dialog.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { localDateTimeInputIso, localDateTimeInputValue } from '../../shared/date-time.js';
 import { calendarRouteHash, parseCalendarRoute, type CalendarView } from './route.js';
@@ -213,6 +214,7 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
   const dialogRef = useRef<HTMLElement>(null);
   const closeRef = useRef(onClose);
   const [validation, setValidation] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const suggestedStart = !state.timeSelected && state.date.getHours() === 0 && state.date.getMinutes() === 0
     ? new Date(state.date.getFullYear(), state.date.getMonth(), state.date.getDate(), 9)
     : state.date;
@@ -274,9 +276,13 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
         <label>Location<input name="location" disabled={readOnly} defaultValue={event?.location ?? ''} /></label>
         <label>Notes<textarea name="notes" rows={3} disabled={readOnly} defaultValue={event?.notes ?? ''} /></label>
         {validation || requestError ? <p id="calendar-editor-error" className="calendar-dialog__error" role="alert">{validation || requestError}</p> : null}
-        <footer>{!readOnly && onDelete ? <button type="button" className="calendar-button danger ghost" disabled={busy} onClick={() => { onDelete().catch(() => undefined); }}>Delete event</button> : <span />}
+        <footer>{!readOnly && onDelete ? <button type="button" className="calendar-button danger ghost" disabled={busy} onClick={() => { setConfirmDelete(true); }}>Delete event</button> : <span />}
           <div>{readOnly ? <button type="button" className="calendar-button primary" onClick={onClose}>Close</button> : <><button type="button" className="calendar-button ghost" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="calendar-button primary" disabled={busy}>{busy ? 'Saving…' : 'Save event'}</button></>}</div></footer>
       </form>
+      <ConfirmDialog open={confirmDelete} title="Delete calendar event?" confirmLabel="Delete event" destructive busy={busy}
+        onClose={() => { if (!busy) setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); onDelete?.().catch(() => undefined); }}>
+        <p>This permanently removes “{event?.title}” from its calendar.</p>
+      </ConfirmDialog>
     </section>
   </div>;
 }
@@ -291,6 +297,7 @@ function TimelineView({ view, selected, eventsByDay, sourceById, canWrite, onSel
   readonly onOpen: (state: EditorState, trigger?: HTMLElement) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [slotMinutes, setSlotMinutes] = useState<Readonly<Record<string, number>>>({});
   const days = useMemo(() => {
     const start = view === 'week' ? startOfWeek(selected) : startOfDay(selected);
     return Array.from({ length: view === 'week' ? 7 : 1 }, (_, index) => addDays(start, index));
@@ -310,12 +317,28 @@ function TimelineView({ view, selected, eventsByDay, sourceById, canWrite, onSel
     <div ref={scrollRef} className="calendar-timeline__scroll">
       <div className="calendar-timeline__body">
         <div className="calendar-time-rail" aria-hidden="true">{Array.from({ length: 24 }, (_, hour) => <span key={hour} style={{ top: `${String((hour / 24) * 100)}%` }}>{String(hour).padStart(2, '0')}:00</span>)}</div>
-        {days.map(day => <div key={dateKey(day)} className={['calendar-time-day', sameDay(day, new Date()) && 'today'].filter(Boolean).join(' ')} onDoubleClick={mouseEvent => {
-          if (!canWrite || mouseEvent.target !== mouseEvent.currentTarget) return;
-          const bounds = mouseEvent.currentTarget.getBoundingClientRect();
-          const minutes = Math.min(23 * 60 + 30, Math.max(0, Math.round((((mouseEvent.clientY - bounds.top) / bounds.height) * 24 * 60) / 30) * 30));
-          onOpen({ date: new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.min(23, Math.floor(minutes / 60)), minutes % 60), timeSelected: true });
-        }}>{layoutTimedEvents(day, eventsByDay.get(dateKey(day)) ?? []).map(segment => {
+        {days.map(day => {
+          const key = dateKey(day), chosenMinutes = slotMinutes[key] ?? 9 * 60;
+          const chosenTime = `${String(Math.floor(chosenMinutes / 60)).padStart(2, '0')}:${String(chosenMinutes % 60).padStart(2, '0')}`;
+          const openAt = (minutes: number, trigger: HTMLElement) => { onOpen({ date: new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.min(23, Math.floor(minutes / 60)), minutes % 60), timeSelected: true }, trigger); };
+          return <div key={key} className={['calendar-time-day', sameDay(day, new Date()) && 'today'].filter(Boolean).join(' ')}>
+          <button type="button" className="calendar-slot-control" disabled={!canWrite} data-slot-label={`Add at ${chosenTime}`}
+            style={{ '--calendar-slot-top': `${String((chosenMinutes / 1440) * 100)}%` } as CSSProperties}
+            aria-label={`Add event on ${dayTitle(day)} at ${chosenTime}. Use the up and down arrow keys to change the time.`}
+            onKeyDown={keyboardEvent => {
+              if (!['ArrowUp', 'ArrowDown'].includes(keyboardEvent.key)) return;
+              keyboardEvent.preventDefault();
+              const next = Math.min(23 * 60 + 30, Math.max(0, chosenMinutes + (keyboardEvent.key === 'ArrowDown' ? 30 : -30)));
+              setSlotMinutes(current => ({ ...current, [key]: next }));
+            }}
+            onClick={mouseEvent => {
+              if (mouseEvent.detail === 0) { openAt(chosenMinutes, mouseEvent.currentTarget); return; }
+              const bounds = mouseEvent.currentTarget.getBoundingClientRect();
+              const minutes = Math.min(23 * 60 + 30, Math.max(0, Math.round((((mouseEvent.clientY - bounds.top) / bounds.height) * 24 * 60) / 30) * 30));
+              setSlotMinutes(current => ({ ...current, [key]: minutes }));
+              openAt(minutes, mouseEvent.currentTarget);
+            }} />
+          {layoutTimedEvents(day, eventsByDay.get(key) ?? []).map(segment => {
           const source = sourceById.get(segment.event.calendarId);
           const style = {
             '--calendar-color': source?.color ?? 'var(--accent)',
@@ -323,7 +346,8 @@ function TimelineView({ view, selected, eventsByDay, sourceById, canWrite, onSel
             left: `calc(${String((segment.column / segment.columns) * 100)}% + 2px)`, width: `calc(${String(100 / segment.columns)}% - 4px)`,
           } as CSSProperties;
           return <button type="button" key={segment.event.id} className={['calendar-timed-event', segment.height <= (45 / 1440) * 100 && 'compact', segment.startsBefore && 'starts-before', segment.endsAfter && 'ends-after'].filter(Boolean).join(' ')} style={style} onClick={clickEvent => { onOpen({ event: segment.event, date: new Date(segment.event.start) }, clickEvent.currentTarget); }} title={`${eventTime(segment.event)} · ${segment.event.title}`}><time>{segment.startsBefore ? '↥ ' : ''}{eventTime(segment.event)}</time><strong>{segment.event.title}</strong>{view === 'day' && segment.event.location ? <small>{segment.event.location}</small> : null}</button>;
-        })}</div>)}
+        })}</div>;
+        })}
       </div>
     </div>
   </div>;
@@ -512,7 +536,7 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
     />
     <div className="calendar-toolbar">
       <div className="calendar-toolbar__period"><GhostIconButton icon="left" label={`Previous ${periodName}`} onClick={() => { move(-1); }} /><button type="button" className="calendar-button ghost" onClick={today}>Today</button><GhostIconButton icon="right" label={`Next ${periodName}`} onClick={() => { move(1); }} /><h2>{periodTitle}</h2></div>
-      <div className="calendar-toolbar__actions"><button type="button" className="calendar-button ghost calendar-panel-toggle" aria-expanded={sourcesOpen} aria-controls="calendar-sources" onClick={() => { sourcesChoiceMade.current = true; setSourcesOpen(value => !value); }}>Calendars</button><div className="calendar-view-switcher" role="group" aria-label="Calendar view">{(['month', 'week', 'day'] as const).map(option => <button type="button" key={option} aria-pressed={view === option} onClick={() => { changeView(option); }}>{option[0]?.toUpperCase()}{option.slice(1)}</button>)}</div><button type="button" className="calendar-button ghost calendar-panel-toggle" aria-expanded={agendaOpen} aria-controls="calendar-agenda" onClick={() => { agendaChoiceMade.current = true; setAgendaOpen(value => !value); }}>Day details</button><GhostIconButton icon="refresh" label="Refresh events" onClick={() => { refresh().catch(() => undefined); }} disabled={loading || !client} /></div>
+      <div className="calendar-toolbar__actions"><button type="button" className="calendar-button ghost calendar-panel-toggle" aria-expanded={sourcesOpen} aria-controls="calendar-sources" onClick={() => { sourcesChoiceMade.current = true; setSourcesOpen(value => !value); }}><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/></svg><span>Calendars</span></button><div className="calendar-view-switcher" role="group" aria-label="Calendar view">{(['month', 'week', 'day'] as const).map(option => <button type="button" key={option} aria-pressed={view === option} onClick={() => { changeView(option); }}>{option[0]?.toUpperCase()}{option.slice(1)}</button>)}</div><button type="button" className="calendar-button ghost calendar-panel-toggle" aria-expanded={agendaOpen} aria-controls="calendar-agenda" onClick={() => { agendaChoiceMade.current = true; setAgendaOpen(value => !value); }}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg><span>Day details</span></button><GhostIconButton icon="refresh" label="Refresh events" onClick={() => { refresh().catch(() => undefined); }} disabled={loading || !client} /></div>
     </div>
     {!owner || error ? <p className="calendar-alert" role="alert">{owner ? error : 'Choose an organisation to open the calendar.'}</p> : null}
     <div className={`calendar-layout calendar-layout--${view}${sourcesOpen ? ' sources-open' : ''}${agendaOpen ? ' agenda-open' : ''}`}>
