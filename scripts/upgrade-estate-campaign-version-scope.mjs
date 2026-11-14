@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { configuration } from './config.mjs';
@@ -102,6 +101,7 @@ export async function campaignSchemaUpgrade(argv = process.argv.slice(2)) {
 
   const { settings, path } = await configuration(environment);
   const execute = sql => wrangler(['d1', 'execute', settings.databaseName, '--remote', '--command', sql, '--config', path, '--json']);
+  const executeOperation = () => wrangler(['d1', 'execute', settings.databaseName, '--remote', '--file', operationPath, '--config', path, '--json']);
   const beforeRow = oneRow(execute(preflightSql), 'Campaign upgrade preflight');
   const before = assertReadyForCampaignSchemaUpgrade(beforeRow);
   if (!apply) {
@@ -114,9 +114,8 @@ export async function campaignSchemaUpgrade(argv = process.argv.slice(2)) {
   if (typeof bookmark !== 'string' || !bookmark) throw new Error('Could not obtain a D1 Time Travel bookmark; no migration was attempted.');
   process.stdout.write(`Recovery bookmark: ${bookmark}\n`);
 
-  const operation = await readFile(operationPath, 'utf8');
   try {
-    execute(operation);
+    executeOperation();
     const verification = execute(verificationSql);
     assertCampaignSchemaUpgradeVerified(verification, before);
   } catch (error) {
