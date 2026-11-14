@@ -75,6 +75,7 @@ function canonicalPropertyDestination(destination: string): string | undefined {
 }
 
 function canonicalPeopleDestination(destination: string): string | undefined {
+  if (destination === '#people/staff') return destination;
   const parts = destination.slice(1).split('/');
   if (parts.length !== 3 || parts[0] !== 'people') return undefined;
   const organisationId = decodeEntityRouteSegment(parts[1] ?? '');

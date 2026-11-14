@@ -122,6 +122,7 @@ describe('native account navigation consolidation', () => {
       '#properties/org/property%252Fone/overview',
     ]) expect(resolveAccountNavigation('properties', destination, allAccess)?.destination).toBe('#properties');
     expect(resolveAccountNavigation('people', '#people/org/person%2Fone', allAccess)?.destination).toBe('#people');
+    expect(resolveAccountNavigation('people', '#people/staff', allAccess)?.destination).toBe('#people/staff');
     expect(resolveAccountNavigation('properties', '#properties/org/property/unknown', allAccess)?.destination)
       .toBe('#properties');
     expect(resolveAccountNavigation('properties', '#properties/org/property/instructions/instruction-1/unknown', allAccess)?.destination)

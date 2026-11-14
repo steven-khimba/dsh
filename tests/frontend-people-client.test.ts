@@ -35,6 +35,18 @@ const personData: PersonData = {
 const person = { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: personData };
 
 describe('frontend People client', () => {
+  it('reads staff contact details and all recorded organisation roles', async () => {
+    const { client, requests } = officeResponding([{ staff: [
+      { id: 'staff-1', name: 'Ada', email: 'ada@example.test', phone: null, roles: ['admin', 'sales'] },
+      { id: 'staff-2', name: 'Grace', email: null, phone: '01 234 5678', roles: [] },
+    ] }]);
+    expect(await createPeopleClient(client).staff()).toEqual([
+      { id: 'staff-1', name: 'Ada', email: 'ada@example.test', phone: null, roles: ['admin', 'sales'] },
+      { id: 'staff-2', name: 'Grace', email: null, phone: '01 234 5678', roles: [] },
+    ]);
+    expect(requests[0]?.path).toBe('/api/crm/staff');
+  });
+
   it('reuses one bounded prefetched detail read and consumes it once', async () => {
     let detailRequests = 0;
     const detail = { record: person, linkedParties: [], archiveBlockedReason: null };

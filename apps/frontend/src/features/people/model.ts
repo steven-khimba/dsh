@@ -4,9 +4,10 @@ import { decodeEntityRouteSegment, encodeEntityRouteSegment } from '../../contra
 
 const recordRoute = /^#people\/([^/]+)\/([^/]+)$/u;
 
-export type PeopleRoute = { readonly screen: 'directory' } | { readonly screen: 'record'; readonly organisationId: string; readonly id: string };
+export type PeopleRoute = { readonly screen: 'directory' } | { readonly screen: 'staff' } | { readonly screen: 'record'; readonly organisationId: string; readonly id: string };
 
 export function parsePeopleRoute(hash: string): PeopleRoute {
+  if (hash === '#people/staff') return { screen: 'staff' };
   const match = recordRoute.exec(hash);
   const organisationId = match?.[1] ? decodeEntityRouteSegment(match[1]) : undefined;
   const id = match?.[2] ? decodeEntityRouteSegment(match[2]) : undefined;

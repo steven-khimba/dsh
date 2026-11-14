@@ -85,7 +85,7 @@ interface ClientContext extends LaunchContext {
       whenDraftExists?: 'keep' | 'replace' | 'append';
     }): void;
   };
-  sidebarRight: LaunchContext['sidebarRight'] & PropertyWorkSidebarController;
+  sidebarRight: LaunchContext['sidebarRight'] & PropertyWorkSidebarController & { hide(tabId: string): void };
   sidebarRightTabs: {
     register(definition: {
       id: string;
@@ -127,6 +127,9 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-office-starter:focus-visible{outline:2px solid var(--office-accent,var(--dsw-focus-ring-color));outline-offset:2px}
 [data-composer-dock] button[aria-label$="of context used" i],[data-composer-dock] button[aria-label^="Usage" i]{display:none!important}
 [data-office-draft-status]{box-sizing:border-box;display:block;width:100%;padding:4px 15px 0;color:var(--dsw-alias-label-secondary);font:12px/17px var(--dsh-font-family-text,system-ui)}
+/* Keep the blank mobile chat within reach. Auto margin uses spare space but
+   yields when the keyboard or a long draft makes the scrollport shorter. */
+@media(max-width:767px){[data-conversation-content][data-content-phase="hero"] [data-conversation-scroll]{justify-content:flex-start}[data-conversation-content][data-content-phase="hero"] [data-conversation-scroll]>[data-composer-seat]{margin-top:auto;padding-bottom:max(16px,env(safe-area-inset-bottom,0px))}}
 .dsh-office-startup-status{box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:8px;min-height:32px;padding:6px 12px;border-top:.5px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary);font:12px/18px var(--dsh-font-family-text,system-ui)}
 .dsh-office-startup-status::before{content:"";box-sizing:border-box;width:10px;height:10px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;animation:dsh-office-startup-spin .8s linear infinite}
 @keyframes dsh-office-startup-spin{to{transform:rotate(360deg)}}
@@ -472,6 +475,20 @@ moduleWindow.__ModuleLoader__.load({
 
     function Empty(): null {
       return null;
+    }
+
+    function RemovedSidebarStart(ctx: ClientContext): (props: {
+      hooks: { tabInfo(): { tab: { id: string; kind: string; visible: boolean } } };
+    }) => unknown {
+      return function OfficeRemovedSidebarStart(props): unknown {
+        const { tab } = props.hooks.tabInfo();
+        React.useLayoutEffect(() => {
+          // Use the native hide operation so restored and floating Start tabs
+          // return to the conversation without affecting real resource tabs.
+          if (tab.visible && tab.kind === 'guide') ctx.sidebarRight.hide(tab.id);
+        }, [tab.id, tab.kind, tab.visible]);
+        return h('span', { hidden: true });
+      };
     }
 
     function createIcon(path: string): (props: Record<string, unknown>) => unknown {
@@ -1923,6 +1940,11 @@ moduleWindow.__ModuleLoader__.load({
           keepMounted: true,
           title: () => 'Property',
         }), 'hosted-office: property work tab');
+        ctx.slots.inject('sidebar.right.tab.guide', () => ctx.slots.register({
+          name: 'sidebar.right.tab.guide',
+          id: 'office-remove-start',
+          priority: -100,
+        }, RemovedSidebarStart(ctx) as (props: Record<string, unknown>) => unknown));
         ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
           key: PROPERTY_WORK_TAB_ID,
@@ -1972,6 +1994,7 @@ moduleWindow.__ModuleLoader__.load({
         ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name', priority: -100 }, OfficeName));
         ctx.slots.inject('sidebar.settings', () => ctx.slots.register({ name: 'sidebar.settings', priority: -100 }, AccountFooter(ctx)));
         ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', priority: -100 }, HeroBrand));
+        ctx.slots.inject('conversation.hero.agentPreset', () => ctx.slots.register({ name: 'conversation.hero.agentPreset', priority: -100 }, Empty));
 
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock',

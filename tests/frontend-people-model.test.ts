@@ -14,6 +14,7 @@ const profile = (role: 'owner' | 'admin' | 'member', scope: 'full' | 'catalogue_
 
 describe('frontend People model', () => {
   it('accepts only canonical organisation-scoped record routes', () => {
+    expect(parsePeopleRoute('#people/staff')).toEqual({ screen: 'staff' });
     expect(parsePeopleRoute('#people/org-1/person-1')).toEqual({ screen: 'record', organisationId: 'org-1', id: 'person-1' });
     expect(parsePeopleRoute('#people/org-1/person/extra')).toEqual({ screen: 'directory' });
     expect(parsePeopleRoute('#people//person-1')).toEqual({ screen: 'directory' });

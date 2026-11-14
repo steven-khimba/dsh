@@ -3,6 +3,14 @@ import type { OfficeClient } from './office-client.js';
 export type PartyKind = 'person' | 'organisation' | 'party_group';
 export type RelationshipRecordKind = PartyKind | 'property' | 'instruction' | 'sale_transaction' | 'letting_transaction';
 
+export interface StaffMember {
+  readonly id: string;
+  readonly name: string;
+  readonly email: string | null;
+  readonly phone: string | null;
+  readonly roles: readonly string[];
+}
+
 export interface ContactProvenance {
   readonly source: string;
   readonly sourceReference: string | null;
@@ -161,7 +169,7 @@ export interface PeopleClient {
   searchPeople(query: string, limit: number, signal?: AbortSignal): Promise<readonly PartyRecord[]>;
   save(kind: PartyKind, input: { readonly id?: string; readonly expectedRevision?: number; readonly data: PartyData }, idempotencyKey: string, signal?: AbortSignal): Promise<PartyRecord>;
   archivePerson(id: string, expectedRevision: number, idempotencyKey: string, signal?: AbortSignal): Promise<PartyRecord>;
-  staff(signal?: AbortSignal): Promise<readonly { readonly id: string; readonly name: string }[]>;
+  staff(signal?: AbortSignal): Promise<readonly StaffMember[]>;
   consentDocuments(id: string, signal?: AbortSignal): Promise<readonly { readonly id: string; readonly filename: string }[]>;
   listRelationships(kind: PartyKind, id: string, after?: string, signal?: AbortSignal): Promise<RelationshipPage>;
   searchProperties(query: string, signal?: AbortSignal): Promise<readonly LinkedRecord[]>;
@@ -483,7 +491,10 @@ export function createPeopleClient(client: OfficeClient): PeopleClient {
     async staff(signal) {
       const response = object(await client.request<unknown>('/api/crm/staff', signal === undefined ? {} : { signal }));
       return Array.isArray(response['staff']) ? response['staff'].map(value => {
-        const member = object(value); return { id: string(member['id']), name: string(member['name'], string(member['id'])) };
+        const member = object(value); return { id: string(member['id']), name: string(member['name'], string(member['id'])),
+          email: nullableString(member['email']), phone: nullableString(member['phone']),
+          roles: Array.isArray(member['roles']) ? member['roles'].filter((role): role is string => typeof role === 'string' && role.trim().length > 0) : [],
+        };
       }).filter(member => member.id !== '') : [];
     },
     async consentDocuments(id, signal) {

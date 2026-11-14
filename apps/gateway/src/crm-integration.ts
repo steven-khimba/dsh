@@ -261,15 +261,19 @@ crmAccountRoutes.get('/staff', async c => {
   const peopleScope = access.crmScope === 'full'
     ? "a.release_scope='full'"
     : `(a.release_scope='catalogue_demo' AND ${peopleReleaseApproval})`;
-  const staff = await db.prepare(`SELECT u.id,u.name
+  const staff = await db.prepare(`SELECT u.id,u.name,u.email,m.role
     FROM memberships m JOIN users u ON u.id=m.user_id
     JOIN memberships viewer ON viewer.organisation_id=m.organisation_id AND viewer.user_id=? AND viewer.status='active'
     JOIN organisations o ON o.id=m.organisation_id AND o.deleted_at IS NULL
     JOIN crm_agencies a ON a.agency_id=m.organisation_id AND a.enabled=1
     WHERE m.organisation_id=? AND m.status='active' ${releaseQualificationClause(c.env.ENVIRONMENT)}
       AND ${peopleScope}
-    ORDER BY u.name COLLATE NOCASE,u.id`).bind(principal.userId, agencyId).all<{ id: string; name: string }>();
-  return staff.results.length ? accountResponse(json({ staff: staff.results }), agencyId) : unavailable();
+    ORDER BY u.name COLLATE NOCASE,u.id`).bind(principal.userId, agencyId).all<{ id: string; name: string; email: string; role: string }>();
+  // Account identity and access remain owned by users/memberships. No phone is
+  // recorded in that directory yet; never infer a CRM contact by name or email.
+  return staff.results.length ? accountResponse(json({ staff: staff.results.map(member => ({
+    id: member.id, name: member.name, email: member.email, phone: null, roles: [member.role],
+  })) }), agencyId) : unavailable();
 });
 crmAccountRoutes.get('/provider-connections', async c => {
   const principal = c.get('principal');

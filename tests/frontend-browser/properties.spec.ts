@@ -922,6 +922,7 @@ test("photo drag order and brochure selection are saved together", async ({ page
   await expect(cards.first()).toHaveAttribute("data-photo-url", imageUrls[1] ?? "");
   await expect(cards.nth(1)).toHaveAttribute("data-photo-url", imageUrls[2] ?? "");
   await expect(cards.nth(2)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
+  await page.getByRole("button", { name: "Reorder", exact: true }).click();
   await page.getByRole("button", { name: "Move Front earlier" }).click();
   await expect(cards.nth(1)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
   const gardenHandle = page.getByRole("button", { name: "Drag Garden to reorder" });

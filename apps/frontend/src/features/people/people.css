@@ -50,3 +50,16 @@
   .people-record-aside{padding:24px 0 0;border-top:1px solid var(--line);border-left:0}
   .people-record-overview .people-summary dl>div{gap:4px;padding:12px 0}
 }
+
+.staff-search { display:grid; gap:6px; max-width:520px; margin:20px 0; }
+.staff-directory { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:16px; padding:0; list-style:none; }
+.staff-directory > li { min-width:0; padding:20px; border:1px solid var(--line); border-radius:12px; background:var(--surface); }
+.staff-directory h2 { margin:0 0 16px; font-size:18px; }
+.staff-directory dl { display:grid; gap:14px; margin:0; }
+.staff-directory dt { color:var(--muted); font-size:13px; margin-bottom:4px; }
+.staff-directory dd { margin:0; overflow-wrap:anywhere; }
+.staff-roles { display:flex; flex-wrap:wrap; gap:6px; padding:0; list-style:none; }
+.staff-roles li { padding:3px 8px; border-radius:6px; background:var(--soft); font-size:13px; }
+
+.people-tabs { overflow-x:auto; }
+.people-tabs button { flex:none; white-space:nowrap; }

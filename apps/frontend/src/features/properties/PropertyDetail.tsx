@@ -609,6 +609,7 @@ export function PropertyDetail({
                 key={`${property.id}-${String(property.revision)}`}
                 property={property}
                 client={client}
+                onPreview={() => { navigate("marketing"); }}
                 onSaved={(updated) => {
                   updateProperty(updated);
                   refreshData();

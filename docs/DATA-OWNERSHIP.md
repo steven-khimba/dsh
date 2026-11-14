@@ -86,6 +86,13 @@ Recognised facts update the typed record; additional facts retain provenance in
 its material claims. Review/proposal metadata uses the existing CRM metadata
 facility. No replacement property or People table is introduced.
 
+Staff under People is a read-only view of the existing account directory. DSH's
+`users` owns signed-in user identity, name and email; `memberships` owns their
+active organisation access and role. `/api/crm/staff` retains its People access,
+current agency and release checks. This is not a CRM contact record, and no
+user-to-contact link is inferred. Phone is currently unrecorded in that owner
+and is returned as null. No new persistence, schema or migration is introduced.
+
 ## Changes and concurrency
 
 Canonical mutations use CRM revision compare-and-swap and CRM idempotency receipts.

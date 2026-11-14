@@ -195,7 +195,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(await getCrmAccess(env, principal)).toEqual({ crmScope: 'catalogue_demo', crmPeopleEnabled: true });
     const staff = await list();
     expect(staff.status).toBe(200);
-    expect(await staff.json()).toEqual({ staff: [{ id: 'alice', name: 'alice' }] });
+    expect(await staff.json()).toEqual({ staff: [{ id: 'alice', name: 'alice', email: 'alice@example.com', phone: null, roles: ['owner'] }] });
     expect((await app.fetch(accountRequest('/api/crm/provider-connections'), env)).status).toBe(403);
     db.raw.prepare("DELETE FROM crm_people_release_approvals WHERE agency_id='org-a'").run();
     expect((await list()).status).toBe(403);
@@ -216,7 +216,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('x-office-organisation')).toBe('org-a');
     expect(response.headers.get('cache-control')).toContain('no-store');
-    expect(await response.json()).toEqual({ staff: [{ id: 'alice', name: 'alice' }] });
+    expect(await response.json()).toEqual({ staff: [{ id: 'alice', name: 'alice', email: 'alice@example.com', phone: null, roles: ['owner'] }] });
   });
 
   it('identifies provider grants owned by the current administrator', async () => {

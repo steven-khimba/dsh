@@ -7,6 +7,7 @@ import { PageHeader } from '../../shared/PageHeader.js';
 import { PartyEditor } from './editors.js';
 import { ActivityPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, type PrivacyOutcome } from './panels.js';
 import { canManagePeople, errorMessage, idempotencyFor, linkedRecordHash, localDateToday, parsePeopleRoute, peopleRecordHash } from './model.js';
+import { StaffDirectory } from './StaffDirectory.js';
 import './people.css';
 
 const directory = {
@@ -40,11 +41,11 @@ function addressText(address: PostalAddress): string {
   return [...address.lines, address.localityOrTownland, address.townOrCity, address.countyOrRegion, address.postalCode, address.countryCode].filter(Boolean).join(', ');
 }
 
-function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArchivedOnly, active, refreshToken, onOpen, onCreate, onAccessLost }: {
+function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArchivedOnly, active, refreshToken, onOpen, onCreate, onAccessLost, onStaff }: {
   readonly kind: PartyKind; readonly setKind: (kind: PartyKind) => void; readonly client: ReturnType<typeof createPeopleClient>;
   readonly scopeIdentity: string;
   readonly archivedOnly: boolean; readonly setArchivedOnly: (value: boolean) => void; readonly active: boolean; readonly refreshToken: number;
-  readonly onOpen: (record: PartyRecord) => void; readonly onCreate: () => void; readonly onAccessLost: () => void;
+  readonly onOpen: (record: PartyRecord) => void; readonly onCreate: () => void; readonly onAccessLost: () => void; readonly onStaff: () => void;
 }) {
   const [query, setQuery] = useState(''); const [appliedQuery, setAppliedQuery] = useState('');
   const scope = `${scopeIdentity}\u0000${kind}\u0000${kind === 'person' && archivedOnly ? 'archived' : 'current'}\u0000${appliedQuery}\u0000${String(refreshToken)}`;
@@ -93,7 +94,7 @@ function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArch
   };
   return <>
     <PageHeader title={directory[kind].tab} actions={<button type="button" onClick={onCreate}>Add {directory[kind].singular}</button>} />
-    <nav className="people-tabs" aria-label="People record types">{(Object.keys(directory) as PartyKind[]).map(value => <button type="button" aria-current={kind === value ? 'page' : undefined} key={value} onClick={() => { setKind(value); if (value !== 'person') setArchivedOnly(false); }}>{directory[value].tab}</button>)}</nav>
+    <nav className="people-tabs" aria-label="People record types">{(Object.keys(directory) as PartyKind[]).map(value => <button type="button" aria-current={kind === value ? 'page' : undefined} key={value} onClick={() => { setKind(value); if (value !== 'person') setArchivedOnly(false); }}>{directory[value].tab}</button>)}<button type="button" onClick={onStaff}>Staff</button></nav>
     <form className="people-directory-search" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); }}><label>Search {directory[kind].plural}<input type="search" maxLength={320} autoComplete="off" placeholder={kind === 'party_group' ? 'Group name' : 'Name, email, telephone or address'} value={query} onChange={event => { setQuery(event.currentTarget.value); }} /></label><button type="submit" className="people-secondary">Search</button>{kind === 'person' && <button type="button" className="people-secondary" aria-pressed={archivedOnly} onClick={() => { setArchivedOnly(!archivedOnly); }}>{archivedOnly ? 'Show current people' : 'Show archived people'}</button>}</form>
     <p className="people-status" role="status">{loading && records.length === 0 ? `Loading ${directory[kind].plural}…` : failure && records.length === 0 ? '' : appliedQuery ? `${String(records.length)} ${records.length === 1 ? directory[kind].singular : directory[kind].plural} shown.` : ''}</p>
     {failure ? <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Try again</button></> : null}
@@ -321,8 +322,9 @@ export function PeoplePage(props: FeatureProps) {
         setPreview({ scope, record });
         client.prefetchDetail(record.id);
         props.onNavigate(peopleRecordHash(organisationId, record.id));
-      }} onCreate={() => { directoryScroll.current = window.scrollY; setEditing({ scope: directoryScope, kind }); }} onAccessLost={handleDirectoryAccessLost} />
+      }} onCreate={() => { directoryScroll.current = window.scrollY; setEditing({ scope: directoryScope, kind }); }} onAccessLost={handleDirectoryAccessLost} onStaff={() => { props.onNavigate('#people/staff'); }} />
     </div>
+    {route.screen === 'staff' ? <StaffDirectory key={directoryScope} client={client} onBack={() => { props.onNavigate('#people'); }} /> : null}
     {editorContent}
     {recordContent}
     {currentPrivacyOutcome ? <PrivacyOutcomePanel client={client} outcome={currentPrivacyOutcome} onUpdated={handlePrivacyOutcome} /> : null}
