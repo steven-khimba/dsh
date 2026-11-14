@@ -801,6 +801,7 @@ test("instruction mutations stay hidden until validation and recover against the
 test("a detail mutation refreshes the retained directory before return", async ({ page }) => {
   const current = property("property-archive", "Archive me", 2);
   let archived = false;
+  let archiveInput: unknown;
   let listReads = 0;
   await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
   await page.route("**/api/crm/operations/*", async (route) => {
@@ -827,6 +828,7 @@ test("a detail mutation refreshes the retained directory before return", async (
       return;
     }
     if (operation === "property.archive") {
+      archiveInput = route.request().postDataJSON();
       archived = true;
       await fulfilOperation(route, {});
       return;
@@ -837,21 +839,40 @@ test("a detail mutation refreshes the retained directory before return", async (
     }
     await fulfilOperation(route, {});
   });
-  page.on("dialog", (dialog) => {
-    dialog.accept().catch(() => undefined);
-  });
-
   await page.goto("/account-proof#properties");
   await expect(page.getByRole("link", { name: /Archive me/ })).toBeVisible();
   const initialListReads = listReads;
   await page.getByRole("link", { name: /Archive me/ }).click();
-  await page.getByText("More actions", { exact: true }).click();
   await page.getByRole("button", { name: "Archive property" }).click();
+  const confirmation = page.getByRole("alertdialog", { name: "Archive property?" });
+  await expect(confirmation).toBeVisible();
+  expect(archived).toBe(false);
+  await confirmation.getByRole("button", { name: "Archive property", exact: true }).click();
   await expect.poll(() => archived).toBe(true);
-  await page.getByRole("button", { name: "Back to properties" }).click();
+  expect(JSON.stringify(archiveInput)).toContain('"expectedRevision":2');
   await expect.poll(() => listReads).toBe(initialListReads + 1);
   await expect(page.getByRole("link", { name: /Archive me/ })).toHaveCount(0);
   await expect(page.getByText("No properties are available yet.")).toBeVisible();
+});
+
+test("archive explains a CRM eligibility block without sending a mutation", async ({ page }) => {
+  const reason = "Set the listing status to inactive, withdrawn, sold or let before archiving this property.";
+  const current = { ...property("property-blocked", "Active property", 2), archiveBlockedReason: reason };
+  let archiveCalls = 0;
+  await page.route("**/api/me", route => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
+    if (operation === "property.archive") archiveCalls += 1;
+    if (operation === "property.work.get") return fulfilOperation(route, { property: current, instructions: [], selectedInstruction: null, counts: {} });
+    if (operation === "relationship.listFor") return fulfilOperation(route, { records: [], nextCursor: null });
+    return fulfilOperation(route, {});
+  });
+  await page.goto("/account-proof#properties/proof-org/property-blocked/overview");
+  await page.getByRole("button", { name: "Archive property" }).click();
+  const dialog = page.getByRole("dialog", { name: "Cannot archive property" });
+  await expect(dialog.getByText(reason)).toBeVisible();
+  await dialog.getByRole("button", { name: "OK" }).click();
+  expect(archiveCalls).toBe(0);
 });
 
 test("photo drag order and brochure selection are saved together", async ({ page }) => {

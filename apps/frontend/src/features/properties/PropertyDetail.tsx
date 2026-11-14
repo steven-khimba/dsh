@@ -9,6 +9,7 @@ import type {
 } from "../../adapters/property-client.js";
 import { OfficeRequestError } from "../../adapters/office-client.js";
 import { GhostIconButton } from "../../shared/GhostIconButton.js";
+import { ConfirmDialog, Dialog } from "../../shared/Dialog.js";
 import {
   canLoadPropertySourceMaterials,
   canReviewPropertyMarketing,
@@ -126,6 +127,9 @@ export function PropertyDetail({
     readonly message: string;
   }>();
   const [editing, setEditing] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [archiveError, setArchiveError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [instructionState, setInstructionState] = useState<{
     readonly key: string;
@@ -342,17 +346,22 @@ export function PropertyDetail({
     setRefresh((value) => value + 1);
   };
   const archive = async () => {
-    if (!confirm("Archive this property? Its history will remain in CRM."))
-      return;
+    if (archiveBusy || property.archiveBlockedReason) return;
+    setArchiveBusy(true);
+    setArchiveError("");
     try {
       await client.mutate(
         "property.archive",
         { id: property.id, expectedRevision: property.revision },
         idempotencyKey("property-archive"),
       );
-      refreshData();
+      setArchiveOpen(false);
+      onDataChanged();
+      props.onNavigate("#properties");
     } catch (error) {
-      setFailureState({ client, message: errorMessage(error) });
+      setArchiveError(errorMessage(error));
+    } finally {
+      setArchiveBusy(false);
     }
   };
   const activeCollections =
@@ -368,15 +377,7 @@ export function PropertyDetail({
           Properties
         </button>
         {!property.archivedAt && property.archiveBlockedReason !== undefined ? (
-          <details className="property-more" onKeyDown={(event) => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); } }} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}>
-            <summary aria-label="More property actions" title="More property actions">
-              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>
-            </summary>
-            <div className="property-more__content">
-              <button type="button" className="text-button" disabled={Boolean(property.archiveBlockedReason)} aria-describedby={property.archiveBlockedReason ? "property-archive-reason" : undefined} onClick={() => { archive().catch((error: unknown) => { setFailureState({ client, message: errorMessage(error) }); }); }}>Archive property</button>
-              {property.archiveBlockedReason ? <p id="property-archive-reason">{property.archiveBlockedReason}</p> : null}
-            </div>
-          </details>
+          <GhostIconButton icon="archive" label="Archive property" onClick={() => { setArchiveError(""); setArchiveOpen(true); }} />
         ) : null}
       </div>
       {failure ? <Status message={failure} error /> : null}
@@ -713,6 +714,16 @@ export function PropertyDetail({
           ) : null}
         </>
       ) : null}
+      {property.archiveBlockedReason ? (
+        <Dialog open={archiveOpen} title="Cannot archive property" onClose={() => { setArchiveOpen(false); }}>
+          <div className="dialog-copy"><p>{property.archiveBlockedReason}</p></div>
+          <div className="actions"><button type="button" onClick={() => { setArchiveOpen(false); }}>OK</button></div>
+        </Dialog>
+      ) : (
+        <ConfirmDialog open={archiveOpen} title="Archive property?" confirmLabel="Archive property" destructive busy={archiveBusy} error={archiveError} onClose={() => { setArchiveOpen(false); }} onConfirm={() => { archive().catch((error: unknown) => { setArchiveError(errorMessage(error)); }); }}>
+          <p>This removes the property from the active list. Its history will remain in CRM.</p>
+        </ConfirmDialog>
+      )}
     </article>
   );
 }
