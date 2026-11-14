@@ -112,7 +112,7 @@
   .settings-layout { display:block; max-width:100% }
   .settings-navigation { display:none }
   .settings-mobile-section { display:grid; gap:7px; margin-bottom:10px; padding-bottom:18px; border-bottom:1px solid var(--line); color:var(--muted); font-size:.78rem; font-weight:700 }
-  .settings-mobile-section select { width:100%; min-height:48px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--ink); font:inherit; font-size:1rem; font-weight:680 }
+  .settings-mobile-section select { width:100%; height:48px; min-height:48px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--ink); font:inherit; font-size:1rem; font-weight:680 }
   .settings-connection-grid,.settings-fields { grid-template-columns:1fr }
   .settings-connection+.settings-connection { padding:24px 0 0; border:0; border-top:1px solid var(--line) }
   .settings-fields label:first-child,.settings-fields .wide { grid-column:auto }

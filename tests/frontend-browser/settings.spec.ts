@@ -173,9 +173,9 @@ test('provider consent is explicit and disconnect requires confirmation', async 
   await page.getByRole('link', { name: 'Advanced', exact: true }).click();
   const setup = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Connector setup' }) });
   await setup.getByText('Set up Google Workspace', { exact: true }).click();
-  await expect(setup.getByText('http://localhost:4387/connections/google/callback', { exact: true })).toBeVisible();
+  await expect(setup.getByText(/^http:\/\/localhost:\d+\/connections\/google\/callback$/u)).toBeVisible();
   await setup.getByText('Set up Microsoft 365', { exact: true }).click();
-  await expect(setup.getByText('http://localhost:4387/connections/microsoft/callback', { exact: true })).toBeVisible();
+  await expect(setup.getByText(/^http:\/\/localhost:\d+\/connections\/microsoft\/callback$/u)).toBeVisible();
 });
 
 test('provider connection submits only the consent choices selected by the user', async ({ page }) => {
@@ -410,24 +410,24 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
     await expect(page.getByRole('button', { name: 'Remove logo' }).first()).toBeVisible();
     await expectNoHorizontalOverflow(page, `${String(width)}px agency settings`);
 
-    await page.getByLabel('Settings section').selectOption('connections');
+    await page.getByLabel('Settings section', { exact: true }).selectOption('connections');
     const google = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Google Workspace' }) });
     await google.getByText('Granted access', { exact: true }).click();
     await expect(google.getByText('owner@example.test', { exact: true })).toBeVisible();
     await expectNoHorizontalOverflow(page, `${String(width)}px connection settings`);
 
-    await page.getByLabel('Settings section').selectOption('team');
+    await page.getByLabel('Settings section', { exact: true }).selectOption('team');
     await expect(page.getByText('colleague@example.test', { exact: true })).toBeVisible();
-    await page.getByLabel('Settings section').selectOption('advanced');
+    await page.getByLabel('Settings section', { exact: true }).selectOption('advanced');
     const connectorSetup = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Connector setup' }) });
     await connectorSetup.getByText('Set up Google Workspace', { exact: true }).click();
-    await page.getByLabel('Settings section').selectOption('team');
+    await page.getByLabel('Settings section', { exact: true }).selectOption('team');
     const roleSelect = page.getByLabel('Role');
     await expect(roleSelect).toBeVisible();
     expect(await roleSelect.evaluate(element => element.getBoundingClientRect().height), `${String(width)}px role select height`).toBeGreaterThanOrEqual(44);
 
     if (width === 320) {
-      const navigation = page.getByLabel('Settings section');
+      const navigation = page.getByLabel('Settings section', { exact: true });
       await expect(navigation).toBeVisible();
       expect(await navigation.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
       for (const [label, route] of [
@@ -444,7 +444,7 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
   }
 
   await page.setViewportSize({ width: 320, height: 667 });
-  await page.getByLabel('Settings section').selectOption('connections');
+  await page.getByLabel('Settings section', { exact: true }).selectOption('connections');
   const google = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Google Workspace' }) });
   await google.getByRole('button', { name: 'Manage access' }).click();
   const consent = page.getByRole('dialog', { name: 'Connect Google Workspace' });
@@ -457,7 +457,7 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
   await page.screenshot({ path: testInfo.outputPath('settings-provider-dialog-320-short.png') });
   await consent.getByRole('button', { name: 'Cancel' }).click();
 
-  await page.getByLabel('Settings section').selectOption('advanced');
+  await page.getByLabel('Settings section', { exact: true }).selectOption('advanced');
   await page.getByRole('button', { name: 'Delete workspace data' }).click();
   const destructive = page.getByRole('alertdialog', { name: 'Delete all saved work?' });
   await expect(destructive).toBeVisible();

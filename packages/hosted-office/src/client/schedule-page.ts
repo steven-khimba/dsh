@@ -51,6 +51,28 @@ interface DialogKeyEvent extends KeyEvent {
   readonly target: unknown;
 }
 
+interface MarkerElement {
+  readonly textContent?: string | null;
+  querySelector(selector: string): MarkerElement | null;
+  setAttribute(name: string, value: string): void;
+  removeAttribute(name: string): void;
+}
+
+interface BrowserDocument {
+  readonly body: unknown;
+  querySelectorAll(selector: string): ArrayLike<MarkerElement>;
+}
+
+interface BrowserMutationObserver {
+  observe(target: unknown, options: Readonly<{ childList: boolean; subtree: boolean }>): void;
+  disconnect(): void;
+}
+
+interface ScheduleBrowserRuntime {
+  readonly document?: BrowserDocument;
+  readonly MutationObserver?: new (listener: () => void) => BrowserMutationObserver;
+}
+
 export type ScheduleStatusFilter = ScheduleRecord['status'] | 'all';
 
 export function filterScheduleRecords(
@@ -257,19 +279,23 @@ export function createOfficeSchedulePage(
 
     React.useEffect(() => {
       if (!detailVisible) return undefined;
+      const browser = globalThis as unknown as ScheduleBrowserRuntime;
+      const browserDocument = browser.document;
+      const Observer = browser.MutationObserver;
+      if (browserDocument === undefined || Observer === undefined) return undefined;
       const marker = 'data-office-schedule-delete-dialog';
       const annotate = (): void => {
-        for (const dialog of document.querySelectorAll<HTMLElement>('[role="dialog"]')) {
+        for (const dialog of Array.from(browserDocument.querySelectorAll('[role="dialog"]'))) {
           const title = dialog.querySelector('h1, h2, h3');
           if (title?.textContent?.trim() === props.t('delete.title')) dialog.setAttribute(marker, '');
         }
       };
       annotate();
-      const observer = new MutationObserver(annotate);
-      observer.observe(document.body, { childList: true, subtree: true });
+      const observer = new Observer(annotate);
+      observer.observe(browserDocument.body, { childList: true, subtree: true });
       return () => {
         observer.disconnect();
-        document.querySelectorAll(`[${marker}]`).forEach(dialog => dialog.removeAttribute(marker));
+        for (const dialog of Array.from(browserDocument.querySelectorAll(`[${marker}]`))) dialog.removeAttribute(marker);
       };
     }, [detailVisible, props.t]);
 

@@ -230,6 +230,11 @@ test('Today keeps a primary work queue and compact mobile rows', async ({ page }
   expect(mobile.metaFontSize).toBe('14px');
   expect(mobile.overflow).toBeLessThanOrEqual(0);
   await office.locator('.today-dashboard').screenshot({ path: '/tmp/dsh-today-mobile.png' });
+  for (const width of [1440, 1024, 768, 320]) {
+    await page.locator('#office-panel-proof').evaluate((frame: HTMLIFrameElement, value) => { frame.style.width = `${String(value)}px`; }, width);
+    await expect.poll(() => office.locator('body').evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  }
+
 });
 
 test('embedded account shows its destination while checking access', async ({ page }) => {
@@ -330,9 +335,9 @@ test('a successful profile downgrade removes privileged controls and disabled de
   });
   const office = page.frameLocator('#office-panel-proof');
   await expect(office.getByRole('heading', { name: 'Your team' })).toBeVisible();
-  await office.getByRole('link', { name: 'Agency', exact: true }).click();
+  await office.getByLabel('Settings section', { exact: true }).selectOption('agency');
   await expect(office.getByRole('heading', { name: 'Office logo' })).toBeVisible();
-  await office.getByRole('link', { name: 'Team', exact: true }).click();
+  await office.getByLabel('Settings section', { exact: true }).selectOption('team');
   await expect(office.getByRole('heading', { name: 'Your team' })).toBeVisible();
 
   const reads = profileReads;
@@ -571,7 +576,7 @@ test('All files keeps complete work, source upload and confirmed deletion reacha
 
   const sourceRow = office.getByRole('listitem').filter({ hasText: 'source-data.json' });
   await sourceRow.getByText('Actions', { exact: true }).click();
-  await sourceRow.getByRole('button', { name: 'Delete' }).click();
+  await sourceRow.getByRole('button', { name: 'Delete source-data.json', exact: true }).click();
   const confirmation = office.getByRole('alertdialog', { name: 'Delete source-data.json?' });
   await expect(confirmation).toBeVisible();
   expect(deleted).toEqual([]);

@@ -728,6 +728,9 @@ label {
     grid-template-columns: 1fr;
     gap: 0;
   }
+  .property-overview-grid > .property-photos-panel .property-photos {
+    grid-template-columns: 1fr;
+  }
   .property-photos-panel .property-photo {
     display: grid;
     grid-template-columns: 104px minmax(0, 1fr);

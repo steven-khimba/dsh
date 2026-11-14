@@ -51,6 +51,8 @@ describe("frontend account navigation", () => {
     expect(destinationOrganisation("/properties/org%3Aone/property%3Aone/overview")).toBe("org:one");
     expect(destinationOrganisation("/people/org:one/person:one")).toBe("org:one");
     expect(destinationOrganisation("/people/staff")).toBeUndefined();
+    expect(destinationOrganisation("/people/organisations")).toBeUndefined();
+    expect(destinationOrganisation("/people/groups")).toBeUndefined();
     expect(resolveAccountLocation("#people/staff", access)).toEqual({ section: "people", hash: "#people/staff", redirected: false });
     expect(resolveAccountLocation("#people/organisations", access)).toEqual({ section: "people", hash: "#people/organisations", redirected: false });
     expect(resolveAccountLocation("#people/groups", access)).toEqual({ section: "people", hash: "#people/groups", redirected: false });

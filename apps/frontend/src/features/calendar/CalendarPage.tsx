@@ -224,6 +224,19 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
   useEffect(() => { if (readOnly) dialogRef.current?.querySelector<HTMLButtonElement>('button')?.focus(); }, [readOnly]);
   useEffect(() => {
     const dialog = dialogRef.current;
+    if (confirmDelete) {
+      const confirmation = dialog?.querySelector<HTMLDialogElement>('.office-dialog');
+      const trapConfirmationFocus = (keyboardEvent: KeyboardEvent) => {
+        if (keyboardEvent.key !== 'Tab' || !confirmation) return;
+        const focusable = [...confirmation.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')];
+        if (focusable.length === 0) return;
+        const activeIndex = focusable.findIndex(element => element === document.activeElement);
+        const nextIndex = activeIndex === -1 ? 0 : (activeIndex + (keyboardEvent.shiftKey ? -1 : 1) + focusable.length) % focusable.length;
+        keyboardEvent.preventDefault(); focusable[nextIndex]?.focus();
+      };
+      document.addEventListener('keydown', trapConfirmationFocus);
+      return () => { document.removeEventListener('keydown', trapConfirmationFocus); };
+    }
     const onKeyDown = (keyboardEvent: KeyboardEvent) => {
       if (keyboardEvent.key === 'Escape' && !busy) { keyboardEvent.preventDefault(); closeRef.current(); return; }
       if (keyboardEvent.key !== 'Tab' || !dialog) return;
@@ -238,7 +251,7 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
     };
     document.addEventListener('keydown', onKeyDown);
     return () => { document.removeEventListener('keydown', onKeyDown); };
-  }, [busy]);
+  }, [busy, confirmDelete]);
   const submit = (formEvent: SyntheticEvent<HTMLFormElement>) => {
     formEvent.preventDefault();
     if (readOnly) return;
@@ -279,10 +292,10 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
         <footer>{!readOnly && onDelete ? <button type="button" className="calendar-button danger ghost" disabled={busy} onClick={() => { setConfirmDelete(true); }}>Delete event</button> : <span />}
           <div>{readOnly ? <button type="button" className="calendar-button primary" onClick={onClose}>Close</button> : <><button type="button" className="calendar-button ghost" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="calendar-button primary" disabled={busy}>{busy ? 'Saving…' : 'Save event'}</button></>}</div></footer>
       </form>
-      <ConfirmDialog open={confirmDelete} title="Delete calendar event?" confirmLabel="Delete event" destructive busy={busy}
+      {confirmDelete ? <ConfirmDialog open title="Delete calendar event?" confirmLabel="Delete event" destructive busy={busy}
         onClose={() => { if (!busy) setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); onDelete?.().catch(() => undefined); }}>
         <p>This permanently removes “{event?.title}” from its calendar.</p>
-      </ConfirmDialog>
+      </ConfirmDialog> : null}
     </section>
   </div>;
 }

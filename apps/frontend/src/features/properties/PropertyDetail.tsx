@@ -717,7 +717,7 @@ export function PropertyDetail({
             property,
             props.profile.estateAgents?.enabled === true,
           ) ? (
-            <details className="property-marketing-workflow" open><summary>Sources, facts & campaigns</summary>{props.renderMarketing?.()}</details>
+            <div className="property-marketing-workflow">{props.renderMarketing?.()}</div>
           ) : property.archivedAt ? (
             <section className="property-panel">
               <h2>Property marketing</h2>

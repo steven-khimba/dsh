@@ -46,7 +46,7 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
   const draftsAbort = useRef<AbortController | undefined>(undefined);
   const composeAbort = useRef<AbortController | undefined>(undefined);
   const runtimeGeneration = useRef(0);
-  const composeGeneration = useRef<number>();
+  const composeGeneration = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     let active = true;
@@ -58,6 +58,7 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
     composeAbort.current = undefined;
     controller.accounts().then(value => {
       if (!active) return;
+      setDraftBusy(false);
       setRuntime({ organisationId, controller });
       setDrafts(undefined);
       setDraftsError('');
@@ -117,6 +118,7 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
     composeAbort.current = abort;
     setDraftBusy(true);
     setError('');
+    let openedDraft = false;
     try {
       const account = defaultAccount || accounts[0]?.name || '';
       const draft = await controller.createDraft({ account, to: '', cc: '', subject: '', text: '' }, abort.signal);
@@ -127,14 +129,18 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
       setRequestedDraft(draft.id);
       setDraftDirty(false);
       setTab('drafts');
+      openedDraft = true;
     } catch (reason) {
       if (!abort.signal.aborted && runtimeGeneration.current === generation && composeGeneration.current === generation)
         setError(reason instanceof Error ? reason.message : 'A new draft could not be created.');
     } finally {
       if (composeGeneration.current === generation) {
-        composeGeneration.current = undefined;
         composeAbort.current = undefined;
         setDraftBusy(false);
+        if (openedDraft) setTimeout(() => {
+          if (composeGeneration.current === generation) composeGeneration.current = undefined;
+        }, 0);
+        else composeGeneration.current = undefined;
       }
     }
   };
@@ -155,7 +161,7 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
   const headerActions = <div className="email-page-actions">
     {tab === 'drafts' ? <GhostIconButton icon="left" label="Back to mailbox" disabled={draftBusy} onClick={openInbox} /> : null}
     <button type="button" disabled={!controller || draftBusy} onClick={showDrafts}>Drafts</button>
-    <button type="button" className="primary" disabled={!controller || draftBusy} onClick={() => { compose().catch(() => undefined); }}>Compose</button>
+    <button type="button" className="primary" disabled={!controller || draftBusy} onClick={event => { if (event.detail > 1) return; compose().catch(() => undefined); }}>Compose</button>
   </div>;
 
   return <section className="email-page" aria-labelledby="email-title" aria-busy={loading}>

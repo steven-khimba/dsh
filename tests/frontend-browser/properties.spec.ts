@@ -956,7 +956,7 @@ test("photo drag order and brochure selection are saved together", async ({ page
     && checkboxBounds.y + checkboxBounds.height <= photoBounds.y + photoBounds.height).toBe(true);
   await checkbox.uncheck();
   const handle = front.getByRole("button", { name: "Drag Front to reorder" });
-  const target = cards.filter({ has: page.getByAltText("Garden") });
+  const target = cards.filter({ has: page.getByAltText("Kitchen") });
   await handle.scrollIntoViewIfNeeded();
   const from = await handle.boundingBox();
   const to = await target.locator(".property-photo-media").boundingBox();
@@ -966,9 +966,11 @@ test("photo drag order and brochure selection are saved together", async ({ page
   await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 8 });
   await page.mouse.up();
   await expect(cards.first()).toHaveAttribute("data-photo-url", imageUrls[1] ?? "");
-  await expect(cards.nth(1)).toHaveAttribute("data-photo-url", imageUrls[2] ?? "");
-  await expect(cards.nth(2)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
+  await expect(cards.nth(1)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
+  await expect(cards.nth(2)).toHaveAttribute("data-photo-url", imageUrls[2] ?? "");
   await page.getByRole("button", { name: "Reorder", exact: true }).click();
+  await page.getByRole("button", { name: "Move Front later" }).click();
+  await expect(cards.nth(2)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
   await page.getByRole("button", { name: "Move Front earlier" }).click();
   await expect(cards.nth(1)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
   const gardenHandle = page.getByRole("button", { name: "Drag Garden to reorder" });
@@ -1063,12 +1065,16 @@ test("guided property directory preserves search, workflow filters and cursor pa
   await expect(page.getByRole("button", { name: "Add property" })).toBeVisible();
   const list = page.getByRole("list", { name: "Properties" });
   await expect(list.getByText("1 First Street")).toBeVisible();
-  await expect(list.getByText("Updated 10 Nov 2026")).toBeVisible();
+  await expect(list.getByText("Updated 10 Nov 2026")).toHaveCount(1);
 
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });
+    const filterDisclosure = page.locator("details.mk-filter-disclosure");
+    if (!(await filterDisclosure.evaluate((element) => element.hasAttribute("open")))) {
+      await filterDisclosure.locator("summary").click();
+    }
     const geometry = await page.evaluate(() => {
-      const fields = [...document.querySelectorAll<HTMLElement>(".mk-guided-property-filters input,.mk-guided-property-filters select")]
+      const fields = [...document.querySelectorAll<HTMLElement>(".mk-directory-search input,.mk-guided-property-filters select")]
         .map(element => ({ height: element.getBoundingClientRect().height, left: element.getBoundingClientRect().left, right: element.getBoundingClientRect().right }));
       const card = document.querySelector<HTMLElement>(".mk-list > li > a")?.getBoundingClientRect();
       const pagerButtons = [...document.querySelectorAll<HTMLElement>('nav[aria-label="Property pages"] button')]
@@ -1697,6 +1703,77 @@ test("archived property detail never mounts mutable marketing sources", async ({
       }),
   );
   expect(estateRequests).toBe(0);
+});
+
+test("brochure approval is reviewed and confirmed against the inspected revision", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const selectedProperty = property("property-brochure-approval", "Approval House", 6);
+  const approvedOperations: string[] = [];
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { ...profile, estateAgents: { enabled: true, voiceEnabled: false } } }),
+  );
+  await page.route("**/api/estate-agents/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/estate-agents/status") {
+      await route.fulfill({ json: { activeBrandId: "brand-1" } });
+      return;
+    }
+    await route.fulfill({
+      json: {
+        property: {
+          id: selectedProperty.id,
+          address: selectedProperty.address,
+          marketingType: "sale",
+          status: "draft",
+          factsStatus: "confirmed",
+          facts: {},
+          factSuggestions: [],
+          factConflicts: [],
+          revision: selectedProperty.revision,
+        },
+        assets: [],
+        campaigns: [],
+        campaignPage: { hasMore: false, nextCursor: null },
+        jobs: [],
+        history: [],
+      },
+    });
+  });
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    const result =
+      operation === "property.work.get"
+        ? { property: selectedProperty, instructions: [], selectedInstruction: null, counts: {} }
+        : operation === "brochure.list"
+          ? { brochures: [{ id: "brochure-ready", revision: 8, status: "ready", artifacts: [], snapshot: { source: {} } }], next: null }
+          : operation === "brochure.options"
+            ? { propertyRevision: selectedProperty.revision, source: { instructions: [] } }
+            : operation === "brochure.approval.propose"
+              ? { proposalId: "proposal-brochure", expiresAt: "2026-11-15T12:00:00.000Z" }
+              : operation === "proposal.inspect"
+                ? { payload: { revision: 8, artifactDigests: ["sha256:brochure"] } }
+                : operation === "brochure.approve"
+                  ? (approvedOperations.push(operation), { id: "brochure-ready", status: "approved" })
+                  : {};
+    await fulfilOperation(route, result);
+  });
+
+  await page.goto(
+    "/account-proof#properties/proof-org/property-brochure-approval/marketing",
+  );
+  await expect(page.getByRole("heading", { name: "Approval House" })).toBeVisible();
+  await page.getByRole("button", { name: "Review brochure approval" }).click();
+  await expect(page.getByRole("heading", { name: "Approval review" })).toBeVisible();
+  await expect(page.getByText(/revision 8, 1 rendered artefact digest/u)).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Approve brochure" }).click();
+  await expect(page.getByText("Brochure approved.")).toBeVisible();
+  expect(approvedOperations).toEqual(["brochure.approve"]);
 });
 
 test("a successful letting mutation resets once and refreshes work", async ({

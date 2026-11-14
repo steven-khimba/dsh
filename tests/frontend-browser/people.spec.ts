@@ -152,7 +152,7 @@ test('a mutation response for another People record is never adopted under the o
   await page.goto('/account-proof#people/proof-org/person-1');
   await page.getByRole('button', { name: 'Manage record', exact: true }).click();
   await page.getByRole('button', { name: 'Archive person' }).click();
-  await page.getByRole('dialog', { name: 'Archive person' }).getByRole('button', { name: 'Archive person' }).click();
+  await page.getByRole('dialog', { name: 'Archive person' }).getByRole('button', { name: 'Archive person', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('different or older People record');
   await expect(page.getByRole('heading', { name: 'Grace Hopper' })).toHaveCount(0);
 });
@@ -456,7 +456,7 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   await page.getByRole('button', { name: 'Manage record', exact: true }).click();
   await page.getByRole('button', { name: 'Privacy and personal data' }).click();
-  let moreActions = page.getByRole('dialog', { name: 'Privacy and personal data' });
+  const moreActions = page.getByRole('dialog', { name: 'Privacy and personal data' });
   await expect(moreActions.getByRole('heading', { name: 'Privacy operations' })).toBeVisible();
   const operation = page.getByLabel('Operation');
   const reason = page.getByLabel('Reason for the audit record');
@@ -478,8 +478,6 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   await expect(reason).toBeDisabled();
   await moreActions.getByRole('button', { name: 'Close Privacy and personal data' }).click();
   await page.getByRole('button', { name: 'Manage record', exact: true }).click();
-  await page.getByRole('button', { name: 'Privacy and personal data' }).click();
-  moreActions = page.getByRole('dialog', { name: 'Privacy and personal data' });
   await expect(operation).toBeDisabled();
   releaseFirstConfirm?.();
   await expect(page.getByText('Privacy operation completed.')).toBeVisible();

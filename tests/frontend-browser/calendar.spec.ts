@@ -174,7 +174,11 @@ test('Calendar delete confirmation remains usable on a short phone', async ({ pa
     expect(await target.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   if (testInfo.project.name === 'chromium') await page.screenshot({ path: testInfo.outputPath('calendar-delete-dialog-320-short.png') });
-  await confirmation.getByRole('button', { name: 'Cancel' }).click();
+  await confirmation.getByRole('button', { name: 'Cancel' }).focus();
+  await page.keyboard.press('Tab');
+  await expect.poll(() => confirmation.evaluate(dialog => dialog.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(confirmation).toHaveCount(0);
   await expect(editor).toBeVisible();
 });
 

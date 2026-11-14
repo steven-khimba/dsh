@@ -324,7 +324,7 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
     <PageHeader title="Settings" description="Manage your organisation, team and saved data." />
     <div className="settings-layout">
     <nav className="settings-navigation" aria-label="Settings sections">{settingsSections.map(([section, label]) => <a id={`settings-nav-${section}`} key={section} href={`#settings/${section}`} aria-current={activeSection === section ? 'page' : undefined} onClick={event => { event.preventDefault(); onNavigate(`#settings/${section}`); }}>{label}</a>)}</nav>
-    <label className="settings-mobile-section">Settings section<select value={activeSection} onChange={event => { onNavigate(`#settings/${event.target.value}`); }}>{settingsSections.map(([section, label]) => <option key={section} value={section}>{label}</option>)}</select></label>
+    <div className="settings-mobile-section"><label htmlFor="settings-section-select">Settings section</label><select id="settings-section-select" value={activeSection} onChange={event => { onNavigate(`#settings/${event.target.value}`); }}>{settingsSections.map(([section, label]) => <option key={section} value={section}>{label}</option>)}</select></div>
     <div className="settings-content">
     <div className="settings-section" hidden={!show('account')} aria-labelledby="settings-nav-account">
     {onSignOut ? <SettingsPanel title="Your account"><div className="settings-row"><p className="settings-account">{profile.user.email}</p><button type="button" className="settings-button quiet" disabled={signingOut} onClick={onSignOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div></SettingsPanel> : null}

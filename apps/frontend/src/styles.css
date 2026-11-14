@@ -72,3 +72,9 @@ button:disabled { cursor:default; opacity:.55 }
   .file-list li { grid-template-columns:minmax(0,1fr); }
   .file-list li > .actions { grid-column:1; grid-row:auto; }
 }
+
+.office-dialog .settings-consent > .actions,
+.office-dialog .people-actions:last-child,
+.office-dialog .photo-dialog-actions {
+  position:sticky; bottom:0; z-index:2; padding-block:16px; background:var(--surface);
+}

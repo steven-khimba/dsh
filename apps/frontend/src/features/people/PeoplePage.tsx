@@ -221,7 +221,7 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
     try { const saved = await client.archivePerson(record.id, record.revision, archiveKey.current); await onReload(saved); setMoreOpen(false); } catch (error) { setFailure(errorMessage(error)); setArchiving(false); }
   };
   return <>
-    <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={!record.archivedAt || showMore ? <>{!record.archivedAt ? <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button> : null}{showMore ? <button type="button" className="people-secondary" onClick={() => { setManageView('menu'); setMoreMounted(true); setMoreOpen(true); }}>Manage record</button> : null}</> : undefined}>
+    <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={!record.archivedAt || showMore ? <>{!record.archivedAt ? <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button> : null}{showMore ? <button type="button" className="people-secondary" onClick={() => { setMoreMounted(true); setMoreOpen(true); }}>Manage record</button> : null}</> : undefined}>
       <button type="button" className="people-back" onClick={onBack}>← All {directory[record.kind].plural}</button>
     </PageHeader>
     {record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
@@ -248,7 +248,7 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
           <button type="button" className="people-back" onClick={() => { setManageView('menu'); }}>← Manage options</button>
           {manageView === 'archive' ? <section className="people-dialog-section people-archive"><p>Move this record out of the current People directory while keeping its CRM history.</p><button type="button" className="people-secondary" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive person</button>{detail.archiveBlockedReason ? <p>{detail.archiveBlockedReason}</p> : null}</section> : null}
           {manageView === 'merge' ? <MergePanel key="merge" client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /> : null}
-          {manageView === 'privacy' ? privacyOutcome ? <><PrivacyOutcomePanel client={client} outcome={privacyOutcome} onUpdated={onPrivacyReceipt} /><div className="people-actions"><button type="button" onClick={() => { setMoreOpen(false); onPrivacyDone(); }}>Done</button></div></> : <PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} /> : null}
+          {manageView === 'privacy' ? privacyOutcome ? <><PrivacyOutcomePanel client={client} outcome={privacyOutcome} onUpdated={onPrivacyReceipt} /><div className="people-actions"><button type="button" onClick={() => { setManageView('menu'); setMoreOpen(false); onPrivacyDone(); }}>Done</button></div></> : <PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} /> : null}
         </>}
       </div>
     </Dialog> : null}

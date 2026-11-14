@@ -128,13 +128,15 @@ export function PhotosPanel({
     setDraggedPhoto(photo.url);
     setDragTarget(undefined);
   };
+  const photoAtPoint = (x: number, y: number) =>
+    document
+      .elementFromPoint(x, y)
+      ?.closest<HTMLElement>('[data-photo-url][data-photo-active="true"]')
+      ?.dataset["photoUrl"];
   const continueDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
     const source = draggedPhotoRef.current;
     if (!source) return;
-    const element = document.elementFromPoint(event.clientX, event.clientY);
-    const target = element?.closest<HTMLElement>(
-      '[data-photo-url][data-photo-active="true"]',
-    )?.dataset["photoUrl"];
+    const target = photoAtPoint(event.clientX, event.clientY);
     if (!target || target === source) {
       dragTargetRef.current = undefined;
       setDragTarget(undefined);
@@ -148,7 +150,10 @@ export function PhotosPanel({
     apply: boolean,
   ) => {
     const source = draggedPhotoRef.current;
-    const target = dragTargetRef.current;
+    const pointTarget = photoAtPoint(event.clientX, event.clientY);
+    const target =
+      dragTargetRef.current ??
+      (pointTarget && pointTarget !== source ? pointTarget : undefined);
     draggedPhotoRef.current = undefined;
     dragTargetRef.current = undefined;
     setDraggedPhoto(undefined);
@@ -203,10 +208,10 @@ export function PhotosPanel({
     return (
       <section
         className="property-panel property-photos-panel property-photos-panel--empty"
-        aria-labelledby="property-photos-heading"
+        aria-label="Property photos"
       >
         <header className="photo-section-heading">
-          <h2 id="property-photos-heading">Photos</h2>
+          <h2>Photos</h2>
         </header>
         <p className="photo-empty">No property photos recorded.</p>
         {onOpenSources ? (

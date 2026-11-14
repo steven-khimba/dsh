@@ -140,6 +140,12 @@
   .calendar-day__events>span { font-size: 0; }
   .calendar-day__events>span::after { content: ''; display: block; width: 6px; height: 6px; border-radius: 50%; background: var(--calendar-color); }
 }
+@media (max-width:900px) {
+  .calendar-toolbar { flex-wrap:wrap; padding-block:8px 12px }
+  .calendar-toolbar__period { flex:1 1 100% }
+  .calendar-toolbar__period h2 { min-width:0; margin-left:auto; text-align:right; overflow-wrap:anywhere }
+  .calendar-toolbar__actions { width:100%; min-width:0; justify-content:flex-end }
+}
 @media (max-width: 767px) {
   .embedded-account > main.calendar-main { overflow-y: auto; }
   .calendar-page { height: auto; min-height: 100%; }
@@ -147,11 +153,11 @@
   .calendar-toolbar { flex-wrap: wrap; padding: 8px 16px 12px; }
   .calendar-toolbar__period { flex: 1 1 100%; }
   .calendar-toolbar__period h2 { min-width: 0; margin-left: auto; font-size: 15px; text-align: right; overflow-wrap: anywhere; }
-  .calendar-toolbar__actions { width: 100%; justify-content: space-between; }
+  .calendar-toolbar__actions { width:100%; min-width:0; justify-content:space-between }
   .calendar-toolbar__actions .calendar-panel-toggle { width:44px; min-width:44px; min-height:44px; justify-content:center; padding-inline:0 }
   .calendar-toolbar__actions .calendar-panel-toggle>span { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap }
-  .calendar-view-switcher { flex: 1; }
-  .calendar-view-switcher button { flex: 1; min-height:44px; }
+  .calendar-view-switcher { flex:1; min-width:0 }
+  .calendar-view-switcher button { flex:1; min-width:0; min-height:44px; padding-inline:2px }
   .calendar-toolbar .ghost-icon-button,.calendar-toolbar .calendar-button { min-height:44px }
   .calendar-layout { display: flex; flex-direction: column; overflow: visible; }
   .calendar-sources { display: flex; gap: 8px; overflow-x: auto; padding: 12px 16px; border-right: 0; border-bottom: 1px solid var(--calendar-line); }
@@ -162,7 +168,7 @@
   .calendar-source-dot { margin-top: 0; }
   .calendar-month { flex: none; grid-template-rows: 30px auto; overflow: visible; }
   .calendar-weekdays span { justify-content: center; padding-inline: 2px; }
-  .calendar-grid { grid-template-rows: repeat(6, minmax(54px, auto)); }
+  .calendar-grid { grid-template-rows:repeat(6,minmax(50px,auto)) }
   .calendar-day { padding: 4px; }
   .calendar-day__events { display: flex; flex-wrap: wrap; gap: 3px; }
   .calendar-day__events>span { padding: 0; border: 0; background: transparent; }

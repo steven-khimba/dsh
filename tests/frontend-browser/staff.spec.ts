@@ -30,11 +30,11 @@ test('Staff under People shows agency contact details and roles on mobile and su
     })).toBe(true);
   }
   await page.getByRole('button', { name: 'Organisations', exact: true }).click();
-  await expect(page).toHaveURL(/#people\/organisations$/u);
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe('#people/organisations');
   await page.getByRole('button', { name: 'Groups', exact: true }).click();
-  await expect(page).toHaveURL(/#people\/groups$/u);
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe('#people/groups');
   await page.getByRole('button', { name: 'Staff', exact: true }).click();
-  await expect(page).toHaveURL(/#people\/staff$/u);
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe('#people/staff');
   await expect(page.getByRole('heading', { name: 'Staff', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   await expect(page.getByText('ada@example.test', { exact: true })).toBeVisible();
@@ -48,7 +48,7 @@ test('Staff under People shows agency contact details and roles on mobile and su
   await expect(page.getByRole('status').filter({ hasText: 'No staff match' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole('button', { name: 'People', exact: true }).click();
-  await expect(page).toHaveURL(/#people$/u);
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe('#people');
   await expect(page.getByRole('button', { name: 'Staff', exact: true })).toBeVisible();
 });
 

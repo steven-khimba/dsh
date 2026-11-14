@@ -65,7 +65,7 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
   const files = workspace?.files ?? [];
   const renderFiles = (items: readonly WorkspaceFile[], allowDelete = false) => items.length ? <ul className="work-list file-list">{items.map(file => <li key={file.id}>
     <strong>{file.filename}</strong><span>{Math.max(1, Math.round(file.bytes / 1024))} KB · {new Date(file.createdAt).toLocaleDateString('en-IE')}</span>
-    <div className="actions"><a href={`/api/files/${encodeURIComponent(file.id)}`} download aria-label={`Download ${file.filename}`}>Download</a>{allowDelete ? <details className="file-actions"><summary aria-label={`Actions for ${file.filename}`}>Actions</summary><button type="button" className="text-button danger-text" disabled={busy} onClick={() => { setRemove(file); }}>Delete</button></details> : null}</div>
+    <div className="actions"><a href={`/api/files/${encodeURIComponent(file.id)}`} download aria-label={`Download ${file.filename}`}>Download</a>{allowDelete ? <details className="file-actions"><summary aria-label={`Actions for ${file.filename}`}>Actions</summary><button type="button" className="text-button danger-text" aria-label={`Delete ${file.filename}`} disabled={busy} onClick={() => { setRemove(file); }}>Delete</button></details> : null}</div>
   </li>)}</ul> : <p className="muted">Nothing here yet.</p>;
   return <>
     <PageHeader
