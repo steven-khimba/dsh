@@ -46,6 +46,10 @@ const controller = {
       messages: [{ uid: 1, subject: options.query ? `Result for ${options.query}` : 'Viewing request', from: [{ name: 'Aoife', address: 'aoife@example.test' }], to: [], date: timestamp, seen: !options.unreadOnly, flagged: false, flagsSupported: true }],
     };
   },
+  async read() {
+    if (parameters.has('read-fail')) throw new Error('Message unavailable.');
+    return { uid: 1, subject: 'Viewing request', from: [{ name: 'Aoife', address: 'aoife@example.test' }], to: [], date: timestamp, text: 'Can I arrange a viewing?', attachments: [] };
+  },
   async getDraft(id: string) {
     const draft = drafts.find(value => value.id === id);
     if (!draft) throw new Error('Draft not found.');

@@ -1,5 +1,23 @@
 import { expect, test, type Page } from '@playwright/test';
 
+test('mobile opens a message and returns to the inbox, including read errors', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.goto('/email-proof?mailbox=1');
+  await page.getByRole('button', { name: /Viewing request/u }).click();
+  await expect(page.getByRole('region', { name: 'Messages' })).toBeHidden();
+  await expect(page.getByText('Can I arrange a viewing?')).toBeInViewport();
+  await page.getByRole('button', { name: 'Back to messages' }).click();
+  await expect(page.getByRole('button', { name: /Viewing request/u })).toBeVisible();
+  await page.getByRole('button', { name: /Viewing request/u }).click();
+  await expect(page.getByText('Can I arrange a viewing?')).toBeVisible();
+
+  await page.goto('/email-proof?mailbox=1&read-fail=1');
+  await page.getByRole('button', { name: /Viewing request/u }).click();
+  await expect(page.getByRole('alert')).toHaveText('Message unavailable.');
+  await page.getByRole('button', { name: 'Back to messages' }).click();
+  await expect(page.getByRole('button', { name: /Viewing request/u })).toBeVisible();
+});
+
 test('Email keeps its page structure visible while the runtime starts', async ({ page }) => {
   await page.goto('/email-proof?slow=1');
 
