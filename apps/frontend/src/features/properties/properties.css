@@ -153,8 +153,8 @@ label {
   font-weight: 700;
 }
 .property-card__body {
-  display: grid;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   gap: 7px;
   padding: 18px;
 }
@@ -174,8 +174,13 @@ label {
   letter-spacing: 0.05em;
 }
 .property-card__facts {
+  display: flex;
+  align-items: center;
+  gap: 14px;
   min-height: 1.2em;
 }
+.property-card__facts > span { display: inline-flex; align-items: center; gap: 5px; }
+.property-card__facts svg { width: 18px; height: 18px; flex: none; }
 .property-card__footer {
   display: flex;
   justify-content: space-between;

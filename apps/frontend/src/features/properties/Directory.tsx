@@ -80,13 +80,17 @@ function PropertyCard({
         </span>
         <strong>{property.title}</strong>
         {property.address && property.address !== property.title ? (
-          <span>{property.address}</span>
+          <span>{property.address.replace(/,\s*IE\s*$/i, "")}</span>
         ) : null}
         <span className="property-card__facts">
-          {property.bedrooms !== null ? `${String(property.bedrooms)} bed` : ""}
-          {property.bathrooms !== null
-            ? ` · ${String(property.bathrooms)} bath`
-            : ""}
+          {property.bedrooms !== null ? <span aria-label={`${String(property.bedrooms)} bedrooms`}>
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 18v-7m18 7v-7M3 15h18M5 11V7a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v4M3 11h18M8 8h3m2 0h3" /></svg>
+            {property.bedrooms}
+          </span> : null}
+          {property.bathrooms !== null ? <span aria-label={`${String(property.bathrooms)} bathrooms`}>
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12h18v2a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5v-2ZM6 12V5a2 2 0 0 1 4 0M7 19l-1 2m11-2 1 2" /></svg>
+            {property.bathrooms}
+          </span> : null}
         </span>
         <span className="property-card__footer">
           <span>{property.priceDisplay ?? "Price on enquiry"}</span>
