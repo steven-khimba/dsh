@@ -1,4 +1,5 @@
 import type { OfficeClient } from "./office-client.js";
+import { createAuditClient, type AuditCursor, type AuditPage } from "./audit-client.js";
 import { propertyDetailsDraftId } from "../contracts/property-drafts.js";
 import {
   createDraftController,
@@ -335,6 +336,7 @@ export interface PropertyClient {
     instructionId?: string,
   ): void;
   cancelPrefetches(): void;
+  history(propertyId: string, before?: AuditCursor, signal?: AbortSignal): Promise<AuditPage>;
   loadSelectedInstruction(
     propertyId: string,
     instruction: PropertyInstruction,
@@ -391,6 +393,7 @@ export interface PropertyClient {
 }
 
 export function createPropertyClient(client: OfficeClient): PropertyClient {
+  const audit = createAuditClient(client);
   const operation = async (
     name: string,
     input: JsonRecord,
@@ -611,6 +614,7 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
       }
     },
     cancelPrefetches: clearPrefetches,
+    async history(propertyId, before, signal) { return audit.recordHistory("property", propertyId, before, signal); },
     async loadSelectedInstruction(propertyId, instruction, signal) {
       const fullValue = object(
         await operation(

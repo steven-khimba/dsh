@@ -487,7 +487,8 @@ crmAccountRoutes.post('/operations/:operation', async c => {
   }
   if (name === 'brochure.create') return accountResponse(json({ error: 'Open the property in Properties to create its brochure.' }, 403), current.agencyId);
   // The CRM checks current membership and release scope against its primary directory.
-  const human = ['property.catalogue.edit', 'property.catalogue.assist', 'property.catalogue.photos.save'].includes(name) || dshHumanConfirmationOperations.has(name);
+  const human = ['property.catalogue.edit', 'property.catalogue.assist', 'property.catalogue.photos.save', 'record.history', 'audit.search'].includes(name)
+    || dshHumanConfirmationOperations.has(name);
   return accountResponse(await crmFetch(c.env, crmRequest(c.req.raw, current, human, `/crm/v1/operations/${name}`)), current.agencyId);
 });
 function actor(principal: Principal, requireActiveMembership = false) {
@@ -576,8 +577,12 @@ async function providerAccess(request: Request, env: Env): Promise<Response> {
   if (row instanceof Response) return row;
   try {
     const accessToken = await env.GRANTS.getByName(row.id).access(row.id, row.generation);
+    // Vault access may refresh asynchronously. Re-authorise the connection
+    // owner and exact generation before releasing the resulting credential.
+    const current = await providerMetadata({ ...input, capabilities: [input.capability] }, env);
+    if (current instanceof Response) return current;
     // GrantVault guarantees at least sixty seconds of validity before returning.
-    return json({ accessToken, expiresAt: new Date(Date.now() + 60_000).toISOString(), provider: row.provider, generation: row.generation });
+    return json({ accessToken, expiresAt: new Date(Date.now() + 60_000).toISOString(), provider: current.provider, generation: current.generation });
   } catch { return json({ error: 'Connection requires authentication' }, 409); }
 }
 

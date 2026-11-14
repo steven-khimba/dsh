@@ -1,4 +1,5 @@
 import type { OfficeClient } from './office-client.js';
+import { createAuditClient, type AuditCursor, type AuditPage, type AuditSearchFilters } from './audit-client.js';
 
 export type Appearance = 'system' | 'light' | 'dark';
 export type ConnectionProvider = 'google' | 'microsoft';
@@ -62,6 +63,7 @@ export interface SettingsClient {
   setVoiceEnabled(enabled: boolean): Promise<boolean>;
   loadBrochureStyle(): Promise<VersionedBrochureStyle>;
   saveBrochureStyle(value: VersionedBrochureStyle): Promise<VersionedBrochureStyle>;
+  searchAudit(filters: AuditSearchFilters, before?: AuditCursor, signal?: AbortSignal): Promise<AuditPage>;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -141,6 +143,7 @@ function parseStyle(value: unknown): VersionedBrochureStyle {
 }
 
 export function createSettingsClient(client: OfficeClient): SettingsClient {
+  const audit = createAuditClient(client);
   return {
     async loadConnections() {
       const response = record(await client.request<unknown>('/connections'));
@@ -197,6 +200,7 @@ export function createSettingsClient(client: OfficeClient): SettingsClient {
     },
     async loadBrochureStyle() { return parseStyle(await client.request<unknown>('/api/crm/brochure-style')); },
     async saveBrochureStyle(value) { return parseStyle(await client.request<unknown>('/api/crm/brochure-style', json('PUT', value))); },
+    async searchAudit(filters, before, signal) { return audit.search(filters, before, signal); },
   };
 }
 

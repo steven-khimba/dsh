@@ -63,6 +63,18 @@
 .settings-member-list span { display:grid; gap:3px; min-width:0 }
 .settings-member-list strong { overflow-wrap:anywhere }
 .settings-member-list small { color:var(--muted); text-transform:capitalize }
+.settings-audit form { margin-top:18px }
+.settings-audit .settings-fields label:first-child { grid-column:auto }
+.settings-audit-list { display:grid; margin:18px 0; padding-left:24px }
+.settings-audit-list li { padding:12px 0 16px 8px; border-bottom:1px solid var(--line) }
+.settings-audit-list header { display:flex; justify-content:space-between; gap:12px }
+.settings-audit-list time,.settings-audit-list small { color:var(--muted); font-size:.78rem }
+.settings-audit-list small { display:block; margin-top:4px; overflow-wrap:anywhere }
+.settings-audit-meta { margin:8px 0 0; color:var(--muted); font-size:.82rem; overflow-wrap:anywhere }
+.settings-audit-list dl { display:grid; gap:6px; margin:12px 0 0 }
+.settings-audit-list dl>div { display:grid; grid-template-columns:minmax(120px,.7fr) 2fr; gap:12px }
+.settings-audit-list dt { color:var(--muted) }
+.settings-audit-list dd { margin:0; overflow-wrap:anywhere }
 .settings-danger-zone { border-color:light-dark(#d8adad,#6f3434) }
 .settings-toast { position:fixed; z-index:12; right:20px; bottom:20px; max-width:min(420px,calc(100vw - 40px)); margin:0; padding:12px 16px; border:1px solid var(--line); border-radius:7px; background:var(--surface); box-shadow:0 8px 30px rgb(0 0 0/.18) }
 .settings-toast.error { border-color:light-dark(#d8adad,#6f3434); color:light-dark(#982626,#ff8585) }
@@ -77,4 +89,5 @@
   .settings-member-list li { align-items:flex-start; flex-direction:column }
   .settings-member-list .settings-button { align-self:stretch }
   .settings-toast { bottom:86px }
+  .settings-audit-list dl>div { grid-template-columns:1fr; gap:3px }
 }

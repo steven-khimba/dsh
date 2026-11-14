@@ -80,6 +80,7 @@ for (const access of [
     await expect(page.getByRole('heading', { name: 'Connector setup' })).toHaveCount(access.elevated ? 1 : 0);
     await expect(page.getByRole('button', { name: 'Enable voice notes' })).toHaveCount(access.elevated ? 1 : 0);
     await expect(page.getByText('Brochure style', { exact: true })).toHaveCount(access.brochure ? 1 : 0);
+    await expect(page.getByText('CRM audit history', { exact: true })).toHaveCount(access.elevated ? 1 : 0);
 
     if (access.elevated) {
       await expect(page.getByLabel('Role').getByRole('option', { name: 'Administrator' })).toHaveCount(access.adminInvite ? 1 : 0);
@@ -88,6 +89,40 @@ for (const access of [
     }
   });
 }
+
+test('administrators can search CRM audit history from the account surface', async ({ page }) => {
+  await routeSettings(page, () => profile('admin'));
+  let auditCalls = 0;
+  await page.route('**/api/crm/operations/audit.search', route => {
+    auditCalls += 1;
+    expect(route.request().postDataJSON()).toEqual({ input: {
+      actor: 'staff-1', kind: 'person', limit: 50,
+      ...(auditCalls === 2 ? { before: { at: '2026-11-14T09:30:00.000Z', key: 'history-1' } } : {}),
+    } });
+    return scoped(route, { result: auditCalls === 1 ? { events: [{
+      id: 'history-1', source: 'history', action: 'updated', kind: 'person', recordId: 'person-1', actor: 'staff-1',
+      at: '2026-11-14T09:30:00.000Z', details: { changes: [{ field: 'displayName', before: 'Ada', after: 'Ada Lovelace' }] },
+    }], next: { at: '2026-11-14T09:30:00.000Z', key: 'history-1' } } : { events: [{
+      id: 'audit-1', source: 'audit', action: 'operation.failed', kind: 'person', recordId: 'person-1', actor: 'staff-1',
+      at: '2026-11-13T09:30:00.000Z', details: { operation: 'person.update', code: 'conflict', requestId: 'request-1' },
+    }], next: null } });
+  });
+  await page.goto('/account-proof#/settings');
+  await page.getByText('CRM audit history', { exact: true }).click();
+  await page.getByLabel('Record type').fill('person');
+  await page.getByLabel('Staff ID').fill('staff-1');
+  await page.getByRole('button', { name: 'Search audit history' }).click();
+  const audit = page.locator('details.settings-audit');
+  await expect(audit.getByText('Updated')).toBeVisible();
+  await expect(audit.getByText('staff-1 · person · person-1')).toBeVisible();
+  await expect(audit.getByText('Ada Lovelace')).toBeVisible();
+  await page.getByLabel('Staff ID').fill('staff-2');
+  await page.getByRole('button', { name: 'Load earlier events' }).click();
+  await expect(audit.getByText('Operation failed')).toBeVisible();
+  await expect(audit.getByText('Operation: person.update · Code: conflict · Request ID: request-1')).toBeVisible();
+  expect(auditCalls).toBe(2);
+  await page.screenshot({ path: '/tmp/dsh-admin-audit-search.png', fullPage: true });
+});
 
 test('provider consent is explicit and disconnect requires confirmation', async ({ page }) => {
   let connected = true;

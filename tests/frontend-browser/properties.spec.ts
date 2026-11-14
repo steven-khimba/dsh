@@ -875,6 +875,45 @@ test("archive explains a CRM eligibility block without sending a mutation", asyn
   expect(archiveCalls).toBe(0);
 });
 
+test("property history is lazy, paginated and keeps a failed earlier-page read recoverable", async ({ page }) => {
+  const current = property("property-history", "History property", 3);
+  let historyCalls = 0;
+  await page.route("**/api/me", route => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
+    if (operation === "property.work.get") return fulfilOperation(route, { property: current, instructions: [], selectedInstruction: null, counts: {} });
+    if (operation === "relationship.listFor") return fulfilOperation(route, { records: [], nextCursor: null });
+    if (operation === "record.history") {
+      historyCalls += 1;
+      const input = (route.request().postDataJSON() as { input: Record<string, unknown> }).input;
+      expect(input).toMatchObject({ kind: "property", id: current.id, limit: 30 });
+      if (historyCalls === 2) return route.fulfill({ status: 503, headers: { "x-office-organisation": "proof-org" }, json: { error: "History temporarily unavailable." } });
+      return fulfilOperation(route, historyCalls === 1 ? { events: [{
+        id: "history-1", source: "history", action: "updated", kind: "property", recordId: current.id,
+        actor: "staff-1", at: "2026-11-14T09:30:00.000Z", details: { changes: [{ field: "details.bedrooms", before: 2, after: 3 }] },
+      }], next: { at: "2026-11-14T09:30:00.000Z", id: "history-1" } } : { events: [{
+        id: "history-0", source: "history", action: "created", kind: "property", recordId: current.id,
+        actor: "staff-2", at: "2026-11-13T09:30:00.000Z", details: null,
+      }], next: null });
+    }
+    return fulfilOperation(route, {});
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/account-proof#properties/proof-org/property-history/overview");
+  await expect(page.getByText("Record history", { exact: true })).toBeVisible();
+  expect(historyCalls).toBe(0);
+  await page.getByText("Record history", { exact: true }).click();
+  await expect(page.getByText("Details bedrooms", { exact: true })).toBeVisible();
+  await expect(page.getByText("2 → 3", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Load earlier history" }).click();
+  await expect(page.getByRole("alert")).toContainText("History temporarily unavailable.");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("Created", { exact: true })).toBeVisible();
+  expect(historyCalls).toBe(3);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await page.screenshot({ path: "/tmp/dsh-property-history-mobile.png", fullPage: true });
+});
+
 test("photo drag order and brochure selection are saved together", async ({ page }) => {
   const imageUrls = ["front", "kitchen", "garden"].map(name => `https://photos.example.test/${name}.svg`);
   const photos = imageUrls.map((url, index) => ({

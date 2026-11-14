@@ -586,6 +586,35 @@ describe('standalone CRM DSH consumer boundary', () => {
     const allowed = await call(); expect(allowed.status).toBe(200); expect(await allowed.json()).toMatchObject({ accessToken: 'test-provider-token', provider: 'google', generation: 1 });
   });
 
+  it.each([
+    ['an owner is revoked', "UPDATE memberships SET status='inactive' WHERE organisation_id='org-a' AND user_id='alice'", 403],
+    ['the connection generation changes', "UPDATE connections SET generation=2 WHERE id='connection-a'", 409],
+  ] as const)('does not release a provider token after %s during vault access', async (_description, mutation, expectedStatus) => {
+    const { env, db, grants } = await environment();
+    db.raw.prepare(`INSERT INTO connections(id,organisation_id,user_id,provider,subject,email,scopes,status,generation,created_at,updated_at)
+      VALUES('connection-a','org-a','alice','google','subject','alice@example.com',?,'connected',1,?,?)`)
+      .run(JSON.stringify(['https://www.googleapis.com/auth/calendar.events']), now(), now());
+    let enterAccess!: () => void, releaseAccess!: () => void;
+    const accessStarted = new Promise<void>(resolve => { enterAccess = resolve; });
+    const accessGate = new Promise<void>(resolve => { releaseAccess = resolve; });
+    grants.access.mockImplementationOnce(async () => {
+      enterAccess();
+      await accessGate;
+      return 'must-not-be-released';
+    });
+    const bridge = new CrmOfficeBridge(undefined as never, env);
+    const pending = bridge.fetch(new Request('https://dsh.internal/crm/provider-access', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ agencyId: 'org-a', userId: 'alice', connectionId: 'connection-a', provider: 'google', generation: 1, capability: 'calendar.write' }),
+    }));
+    await accessStarted;
+    db.raw.prepare(mutation).run();
+    releaseAccess();
+    const response = await pending;
+    expect(response.status).toBe(expectedStatus);
+    expect(await response.text()).not.toContain('must-not-be-released');
+  });
+
   it('bounds private provider credential requests before parsing them', async () => {
     const { env, grants } = await environment();
     const bridge = new CrmOfficeBridge(undefined as never, env);

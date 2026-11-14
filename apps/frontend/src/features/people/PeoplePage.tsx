@@ -5,7 +5,7 @@ import { OfficeRequestError } from '../../adapters/office-client.js';
 import { Dialog } from '../../shared/Dialog.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { PartyEditor } from './editors.js';
-import { ActivityPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, type PrivacyOutcome } from './panels.js';
+import { ActivityPanel, HistoryPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, type PrivacyOutcome } from './panels.js';
 import { canManagePeople, errorMessage, idempotencyFor, linkedRecordHash, localDateToday, parsePeopleRoute, peopleRecordHash } from './model.js';
 import { StaffDirectory } from './StaffDirectory.js';
 import './people.css';
@@ -133,7 +133,7 @@ function ContactRoles({ client, record }: { readonly client: ReturnType<typeof c
 }
 
 function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacyReceipt }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly onBack: () => void; readonly onEdit: () => void; readonly onReload: (committed?: PartyRecord) => Promise<void>; readonly onPrivacyReceipt: (outcome: PrivacyOutcome) => void }) {
-  type RecordSection = 'overview' | 'relationships' | 'activity';
+  type RecordSection = 'overview' | 'relationships' | 'activity' | 'history';
   const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [activeSection, setActiveSection] = useState<RecordSection>('overview'); const [visitedSections, setVisitedSections] = useState<ReadonlySet<RecordSection>>(() => new Set<RecordSection>(['overview'])); const [moreOpen, setMoreOpen] = useState(false); const [moreMounted, setMoreMounted] = useState(false); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile); const sectionId = useId();
   const showMore = management || (record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined);
   const selectSection = (section: RecordSection) => {
@@ -141,7 +141,7 @@ function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacy
     setVisitedSections(current => current.has(section) ? current : new Set([...current, section]));
   };
   const navigateSections = (event: ReactKeyboardEvent<HTMLButtonElement>, section: RecordSection) => {
-    const sections: readonly RecordSection[] = ['overview', 'relationships', 'activity'];
+    const sections: readonly RecordSection[] = ['overview', 'relationships', 'activity', 'history'];
     const current = sections.indexOf(section);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? sections.length - 1 : event.key === 'ArrowRight' ? (current + 1) % sections.length : event.key === 'ArrowLeft' ? (current - 1 + sections.length) % sections.length : -1;
     if (next < 0) return;
@@ -162,7 +162,7 @@ function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacy
     </PageHeader>
     {record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
     <nav className="people-record-tabs" role="tablist" aria-label="People record sections">{([
-      ['overview', 'Overview'], ['relationships', 'Relationships'], ['activity', 'Activity'],
+      ['overview', 'Overview'], ['relationships', 'Relationships'], ['activity', 'Activity'], ['history', 'History'],
     ] as const).map(([value, label]) => <button id={`${sectionId}-${value}-tab`} type="button" role="tab" aria-selected={activeSection === value} aria-controls={`${sectionId}-${value}-panel`} tabIndex={activeSection === value ? 0 : -1} key={value} onClick={() => { selectSection(value); }} onKeyDown={event => { navigateSections(event, value); }}>{label}</button>)}</nav>
     <div className="people-record-content">
       <div id={`${sectionId}-overview-panel`} role="tabpanel" aria-labelledby={`${sectionId}-overview-tab`} hidden={activeSection !== 'overview'}>
@@ -172,6 +172,7 @@ function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacy
       </div>
       {visitedSections.has('relationships') ? <div id={`${sectionId}-relationships-panel`} role="tabpanel" aria-labelledby={`${sectionId}-relationships-tab`} hidden={activeSection !== 'relationships'}><RelationshipsPanel client={client} record={record} organisationId={organisationId} onNavigate={props.onNavigate} onChanged={onReload} canEditRestricted={props.profile.crmScope === 'full'} /></div> : null}
       {visitedSections.has('activity') ? <div id={`${sectionId}-activity-panel`} role="tabpanel" aria-labelledby={`${sectionId}-activity-tab`} hidden={activeSection !== 'activity'}><ActivityPanel client={client} record={record} /></div> : null}
+      {visitedSections.has('history') ? <div id={`${sectionId}-history-panel`} role="tabpanel" aria-labelledby={`${sectionId}-history-tab`} hidden={activeSection !== 'history'}>{activeSection === 'history' ? <HistoryPanel key={`${organisationId}:${record.id}:${String(record.revision)}`} client={client} record={record} /> : null}</div> : null}
     </div>
     {moreMounted ? <Dialog open={moreOpen} title="More actions" onClose={() => { setMoreOpen(false); }}>
       <div className="people-more-dialog">

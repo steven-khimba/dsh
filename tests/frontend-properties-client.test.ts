@@ -87,6 +87,17 @@ function office(response: unknown) {
 }
 
 describe("frontend property client", () => {
+  it("reads property history without creating another property data source", async () => {
+    const { request, officeClient } = office({ result: { events: [{
+      id: "history-1", source: "history", action: "updated", kind: "property", recordId: "property-1",
+      actor: "staff-1", at: "2026-11-14T09:30:00.000Z", details: { fromRevision: 2, toRevision: 3 },
+    }], next: null } });
+    await expect(createPropertyClient(officeClient).history("property-1")).resolves.toMatchObject({
+      items: [{ id: "history-1", kind: "property", recordId: "property-1" }], next: null,
+    });
+    expect(request.mock.calls[0]?.[0]).toBe("/api/crm/operations/record.history");
+  });
+
   it("uses the existing catalogue operation and validates its result", async () => {
     const { request, officeClient } = office({
       result: {

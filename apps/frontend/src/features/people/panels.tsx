@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ActivityItem, LinkedRecord, MergeProposal, PartyRecord, PeopleClient, PrivacyReceipt, RelationshipData, RelationshipItem, RelationshipRecord } from '../../adapters/people-client.js';
+import type { AuditCursor, AuditEvent, AuditValue } from '../../adapters/audit-client.js';
 import { peopleRecordName } from '../../adapters/people-client.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { errorMessage, idempotencyFor, linkedRecordHash, localDateToday } from './model.js';
@@ -12,6 +13,26 @@ const activityNames: Readonly<Record<string, string>> = { saved_note: 'Shared no
 const nullable = (value: string): string | null => value.trim() || null;
 const candidateName = (record: PartyRecord | LinkedRecord): string => record.kind !== 'property' && 'revision' in record ? peopleRecordName(record) : record.name;
 interface ReadFailure { readonly message: string; readonly after?: string }
+
+const auditAction = (value: string): string => value
+  .replaceAll('.', ' ').replaceAll('_', ' ').replace(/([a-z])([A-Z])/gu, '$1 $2')
+  .replace(/\bId\b/gu, 'ID').replace(/^./u, character => character.toUpperCase());
+function auditValue(value: AuditValue | undefined): string {
+  if (value === undefined) return 'not recorded';
+  if (value === null) return 'empty';
+  if (typeof value === 'string') return value || 'empty';
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return JSON.stringify(value);
+}
+
+function HistoryEvent({ event }: { readonly event: AuditEvent }) {
+  const revisions = event.details && typeof event.details['fromRevision'] === 'number' && typeof event.details['toRevision'] === 'number'
+    ? `Revision ${String(event.details['fromRevision'])} → ${String(event.details['toRevision'])}` : undefined;
+  return <li><div><strong>{auditAction(event.action)}</strong><time dateTime={event.at}>{new Date(event.at).toLocaleString('en-IE')}</time></div>
+    <small>Recorded by {event.actor}</small>
+    {event.changes.length > 0 ? <dl>{event.changes.map(item => <div key={item.field}><dt>{auditAction(item.field)}</dt><dd>{item.redacted ? 'Changed — value hidden for privacy' : <>{auditValue(item.before)} <span aria-hidden="true">→</span> {auditValue(item.after)}</>}</dd></div>)}</dl> : revisions ? <p>{revisions}</p> : null}
+  </li>;
+}
 
 function RelationshipForm({ initial, targetKind, onSave, onCancel }: { readonly initial?: RelationshipRecord; readonly targetKind: string; readonly onSave: (data: RelationshipData) => Promise<void>; readonly onCancel: () => void }) {
   const seed: RelationshipData = initial?.data ?? { fromPartyId: '', targetKind, targetId: '', role: '', effectiveFrom: null, effectiveTo: null, capacity: null, authorityEvidenceDocumentIds: [], ownershipShareBasisPoints: null };
@@ -118,6 +139,43 @@ export function ActivityPanel({ client, record }: { readonly client: PeopleClien
   const save = async () => { const text = note.trim(); if (!text) return; setBusy(true); setFailure(undefined); pending.current = idempotencyFor(pending.current, { text, revision: record.revision }); try { await client.addNote(record, text, pending.current.key); pending.current = undefined; setNote(''); await load(); } catch (error) { setFailure(errorMessage(error)); setBusy(false); } };
   return <section className="people-section"><h2>Shared notes and activity</h2><p>This timeline is shared with everyone in your agency who can access this People record.</p>
     {record.archivedAt ? <p>Shared activity is unavailable for an archived People record.</p> : <><form onSubmit={event => { event.preventDefault(); save().catch(() => undefined); }}><label>Add a note to the shared record<textarea rows={3} maxLength={2000} required value={note} onChange={event => { setNote(event.currentTarget.value); }} /></label><button type="submit" disabled={busy}>Save to shared record</button></form>{failure && <p role="alert" className="people-error">{failure}</p>}{readFailure ? <><p role="alert" className="people-error">{readFailure.message}</p><button type="button" className="people-secondary" disabled={busy} onClick={() => { load(readFailure.after).catch(() => undefined); }}>Try again</button></> : null}{activities.length === 0 && busy ? <p role="status">Loading shared activity…</p> : !readFailure && activities.length === 0 ? <p>No shared notes or activity yet.</p> : activities.length > 0 ? <ol className="people-timeline">{activities.map(item => <li key={item.id}><div><strong>{activityNames[item.type] ?? 'Activity'}</strong><time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString('en-IE')}</time></div><p>{item.summary}</p>{item.createdBy && <small>Recorded by {item.createdBy}</small>}</li>)}</ol> : null}{cursor && !readFailure && <button type="button" className="people-secondary" disabled={busy} onClick={() => { load(cursor).catch(() => undefined); }}>Load earlier activity</button>}</>}
+  </section>;
+}
+
+export function HistoryPanel({ client, record }: { readonly client: PeopleClient; readonly record: PartyRecord }) {
+  const [events, setEvents] = useState<readonly AuditEvent[]>([]);
+  const [next, setNext] = useState<AuditCursor | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [failure, setFailure] = useState<string>();
+  const pending = useRef<AbortController | undefined>(undefined);
+  const load = async (before?: AuditCursor) => {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    setLoading(true); setFailure(undefined);
+    try {
+      const result = await client.history(record, before, controller.signal);
+      if (pending.current !== controller) return;
+      setEvents(current => before ? [...current, ...result.items] : result.items);
+      setNext(result.next);
+    } catch (error) { if (!controller.signal.aborted) setFailure(errorMessage(error)); }
+    finally { if (pending.current === controller) { pending.current = undefined; setLoading(false); } }
+  };
+  useEffect(() => {
+    const controller = new AbortController();
+    pending.current = controller;
+    client.history(record, undefined, controller.signal).then(result => {
+      if (pending.current === controller) { setEvents(result.items); setNext(result.next); setLoading(false); }
+    }).catch((error: unknown) => {
+      if (pending.current === controller && !controller.signal.aborted) { setFailure(errorMessage(error)); setLoading(false); }
+    });
+    return () => { pending.current?.abort(); pending.current = undefined; };
+  }, [client, record]);
+  return <section className="people-section"><h2>Record history</h2><p>Changes to this shared CRM record, including who made them and when.</p>
+    {failure ? <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" disabled={loading} onClick={() => { load(next ?? undefined).catch(() => undefined); }}>Try again</button></> : null}
+    {events.length > 0 ? <ol className="people-timeline people-history">{events.map(event => <HistoryEvent key={`${event.source}:${event.id}`} event={event} />)}</ol>
+      : loading ? <p role="status">Loading record history…</p> : !failure ? <p>No history has been recorded for this record.</p> : null}
+    {next && !failure ? <button type="button" className="people-secondary" disabled={loading} onClick={() => { load(next).catch(() => undefined); }}>Load earlier history</button> : null}
   </section>;
 }
 

@@ -24,6 +24,7 @@ import { BrochurePanel, BrochureReviews } from "./BrochurePanels.js";
 import { PropertyEditor } from "./PropertyEditor.js";
 import { PhotosPanel } from "./PhotosPanel.js";
 import { RelationshipsPanel } from "./RelationshipsPanel.js";
+import { HistoryPanel } from "./HistoryPanel.js";
 import { InstructionComposer } from "./InstructionComposer.js";
 import { WorkCollectionPanel } from "./WorkCollectionPanel.js";
 import { Composer, LettingComposer, OfferComposer } from "./WorkComposers.js";
@@ -624,6 +625,7 @@ export function PropertyDetail({
                   readOnly={Boolean(property.archivedAt)}
                 />
               ) : null}
+              <HistoryPanel key={`${route.organisationId}:${property.id}:${String(property.revision)}`} client={client} propertyId={property.id} />
             </>
           )}
         </>

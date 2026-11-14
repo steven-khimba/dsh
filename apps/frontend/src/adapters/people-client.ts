@@ -1,4 +1,5 @@
 import type { OfficeClient } from './office-client.js';
+import { createAuditClient, type AuditCursor, type AuditPage } from './audit-client.js';
 
 export type PartyKind = 'person' | 'organisation' | 'party_group';
 export type RelationshipRecordKind = PartyKind | 'property' | 'instruction' | 'sale_transaction' | 'letting_transaction';
@@ -183,6 +184,7 @@ export interface PeopleClient {
   confirmPrivacy(proposalId: string, idempotencyKey: string, signal?: AbortSignal): Promise<PrivacyReceipt>;
   privacyStatus(operationId: string, signal?: AbortSignal): Promise<PrivacyReceipt>;
   documentContent(documentId: string, signal?: AbortSignal): Promise<{ readonly filename: string; readonly contentType: string; readonly contentBase64: string }>;
+  history(record: PartyRecord, before?: AuditCursor, signal?: AbortSignal): Promise<AuditPage>;
 }
 
 const object = (value: unknown, message = 'The CRM response was not valid.'): Record<string, unknown> => {
@@ -399,6 +401,7 @@ async function operation(client: OfficeClient, name: string, input: Readonly<Rec
 }
 
 export function createPeopleClient(client: OfficeClient): PeopleClient {
+  const audit = createAuditClient(client);
   interface PrefetchEntry {
     readonly controller: AbortController;
     readonly promise: Promise<PartyDetail>;
@@ -527,6 +530,7 @@ export function createPeopleClient(client: OfficeClient): PeopleClient {
       const next = optionalString(result['next']);
       return { activities, ...(next === undefined ? {} : { next }) };
     },
+    async history(record, before, signal) { return audit.recordHistory(record.kind, record.id, before, signal); },
     async addNote(record, text, key, signal) { await write(async () => { await operation(client, 'party.note.create', { targetKind: record.kind, targetId: record.id, targetRevision: record.revision, text }, key, signal); }); },
     async roleBadges(id, onDate, signal) {
       const result = await operation(client, 'role.badges', { partyId: id, onDate }, undefined, signal);

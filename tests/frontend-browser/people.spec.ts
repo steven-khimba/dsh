@@ -22,6 +22,8 @@ test('record loading keeps navigation and the record structure available', async
   let releaseDetail: (() => void) | undefined;
   const detailResponse = new Promise<void>(resolve => { releaseDetail = resolve; });
   const operations: string[] = [];
+  let historyCalls = 0;
+  let sharedNoteCreated = false;
 
   await page.route('**/api/me', route => route.fulfill({ json: {
     authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
@@ -39,6 +41,13 @@ test('record loading keeps navigation and the record structure available', async
       };
     } else if (operation === 'relationship.listFor') result = { records: [] };
     else if (operation === 'party.activity.list') result = { activities: [] };
+    else if (operation === 'record.history') {
+      historyCalls += 1;
+      result = { events: [
+        ...(sharedNoteCreated ? [{ id: 'history-2', source: 'history', action: 'shared_note_created', kind: 'person', recordId: 'person-1', actor: 'staff-1', at: '2026-11-14T09:31:00.000Z', details: {} }] : []),
+        { id: 'history-1', source: 'history', action: 'updated', kind: 'person', recordId: 'person-1', actor: 'staff-1', at: '2026-11-14T09:30:00.000Z', details: { changes: [{ field: 'preferredChannel', before: null, after: 'email' }, { field: 'displayName', redacted: true }] } },
+      ], next: null };
+    }
     else if (operation === 'role.badges') result = [];
     else throw new Error(`Unexpected CRM operation ${operation}`);
     await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result } }).catch(() => undefined);
@@ -60,6 +69,21 @@ test('record loading keeps navigation and the record structure available', async
   await expect(page.getByRole('tabpanel', { name: 'Activity' })).toBeVisible();
   await expect(page.getByRole('tabpanel', { name: 'Overview' })).toBeHidden();
   await expect(page.getByRole('tabpanel', { name: 'Relationships' })).toBeHidden();
+  await page.getByRole('tab', { name: 'History', exact: true }).click();
+  await expect.poll(() => operations.includes('record.history')).toBe(true);
+  const history = page.getByRole('tabpanel', { name: 'History' });
+  await expect(history.getByText('Updated')).toBeVisible();
+  await expect(history.getByText('Preferred channel')).toBeVisible();
+  await expect(history.getByText('empty → email')).toBeVisible();
+  await expect(history.getByText('Changed — value hidden for privacy')).toBeVisible();
+  await expect(history.getByText('Recorded by staff-1')).toBeVisible();
+  const callsBeforeReactivation = historyCalls;
+  sharedNoteCreated = true;
+  await page.getByRole('tab', { name: 'Activity', exact: true }).click();
+  await page.getByRole('tab', { name: 'History', exact: true }).click();
+  await expect.poll(() => historyCalls).toBeGreaterThan(callsBeforeReactivation);
+  await expect(history.getByText('Shared note created')).toBeVisible();
+  await page.screenshot({ path: '/tmp/dsh-people-history.png', fullPage: true });
 });
 test('a record retry clears its scoped error after loading succeeds', async ({ page }) => {
   let allowDetail = false;

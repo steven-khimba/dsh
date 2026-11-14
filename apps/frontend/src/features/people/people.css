@@ -51,6 +51,13 @@
   .people-record-overview .people-summary dl>div{gap:4px;padding:12px 0}
 }
 
+.people-history small{display:block;margin-top:4px}
+.people-history dl{display:grid;gap:6px;margin:12px 0 0}
+.people-history dl>div{display:grid;grid-template-columns:minmax(120px,.7fr) 2fr;gap:12px}
+.people-history dt{color:var(--muted)}
+.people-history dd{margin:0;overflow-wrap:anywhere}
+@media(max-width:720px){.people-history dl>div{grid-template-columns:1fr;gap:3px}}
+
 .staff-search { display:grid; gap:6px; max-width:520px; margin:20px 0; }
 .staff-directory { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:16px; padding:0; list-style:none; }
 .staff-directory > li { min-width:0; padding:20px; border:1px solid var(--line); border-radius:12px; background:var(--surface); }
