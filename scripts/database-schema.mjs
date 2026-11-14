@@ -118,6 +118,7 @@ export function assertDatabaseSchema(schema, actual) {
   const supplied = metadata.parse(actual).filter(row => !row.table_name.startsWith('_cf_'));
   const present = new Map(supplied.map(row => [key(row), row]));
   const requiredKeys = new Set(required.map(key));
+  const ownedTables = new Set(required.filter(row => row.kind === 'table').map(row => row.name));
   const problems = [];
   if ([...present.values()].some(row => row.kind === 'table' && row.name === 'estate_properties')) {
     problems.push('retired estate_properties table remains; delete the incompatible database state before deployment');
@@ -132,6 +133,10 @@ export function assertDatabaseSchema(schema, actual) {
   }
   for (const row of present.values()) {
     if (requiredKeys.has(key(row))) continue;
+    // CRM shares this D1 database and owns its directory schema separately.
+    // This verifier owns DSH tables and their attached objects, not every
+    // persistent object in the shared database.
+    if (!ownedTables.has(row.table_name)) continue;
     const pause = row.kind === 'trigger' ? migrationPauseTriggers.get(row.name) : undefined;
     if (pause && row.table_name === pause.table
       && normaliseSql(row.definition, row.kind) === normaliseSql(pause.definition, row.kind)) continue;

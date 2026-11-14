@@ -124,9 +124,23 @@ service are invisible to the guards. Recorded approvals are prose: a reviewer
 must still verify that each quoted approval is a real user instruction for the
 exact table name and purpose.
 
-`db/schema.sql` is the only DSH D1 database schema source. Fresh installs do not
-run a cutover sequence. Existing D1 databases must match that schema before
-deployment. Private workspace Durable Object storage retains supported historical
+`db/schema.sql` is the only DSH-owned D1 schema source. Fresh DSH installs do not
+run a cutover sequence. Existing D1 databases must match that schema for every
+DSH-owned table, column, constraint, index and trigger before deployment. The
+deployment verifier also rejects unexpected columns, indexes and triggers attached
+to those tables and always rejects the retired `estate_properties` master.
+
+CRM shares the same D1 database for its agency directory, release approvals,
+provider coordination and recovery metadata. Its `db/0001_crm_directory.sql`
+explicitly targets the existing DSH D1 database, and its
+`scripts/deployment-config.mjs` derives the database binding from DSH's deployment
+settings. Those additional objects and the existing migration registry are owned
+and evolved by CRM's migrations, not by DSH's schema or deploy verifier. DSH must
+not delete them, copy their declarations into its own schema, or infer that an
+object is invalid solely because it is absent from `db/schema.sql`. This documents
+existing shared storage; it approves no new table or migration operation.
+
+Private workspace Durable Object storage retains supported historical
 data through additive, idempotent upgrades; it must not require conversation deletion.
 
 The approved one-shot production campaign constraint operation uses

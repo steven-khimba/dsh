@@ -157,11 +157,6 @@ describe('greenfield database configuration', () => {
 
   it.each([
     {
-      kind: 'table', table_name: 'deployment_metadata', name: 'deployment_metadata',
-      declared_type: null, required: null, primary_key: null, default_value: null,
-      definition: 'CREATE TABLE deployment_metadata (id TEXT PRIMARY KEY)',
-    },
-    {
       kind: 'column', table_name: 'organisations', name: 'legacy_flag',
       declared_type: 'INTEGER', required: 0, primary_key: 0, default_value: null, definition: null,
     },
@@ -180,15 +175,23 @@ describe('greenfield database configuration', () => {
       declared_type: null, required: null, primary_key: null, default_value: null,
       definition: 'CREATE TRIGGER _cf_disguised_application_trigger AFTER INSERT ON organisations BEGIN SELECT 1; END',
     },
-    {
-      kind: 'view', table_name: 'active_organisations', name: 'active_organisations',
-      declared_type: null, required: null, primary_key: null, default_value: null,
-      definition: 'CREATE VIEW active_organisations AS SELECT id, name FROM organisations',
-    },
   ])('rejects unexpected $kind metadata before deployment', unexpected => {
     const raw = freshDatabase();
     const actual = raw.prepare(schemaMetadataQuery).all().concat(unexpected);
     expect(() => assertDatabaseSchema(schema, actual)).toThrow(`unexpected ${unexpected.kind}`);
+  });
+
+  it('preserves the separate owner of CRM directory and migration metadata in the shared D1 database', () => {
+    const raw = freshDatabase();
+    const rows = [
+      { kind: 'table', table_name: 'crm_agencies', name: 'crm_agencies', definition: 'CREATE TABLE crm_agencies (agency_id TEXT PRIMARY KEY)' },
+      { kind: 'column', table_name: 'crm_agencies', name: 'agency_id', definition: null, declared_type: 'TEXT', primary_key: 1, required: 0 },
+      { kind: 'table', table_name: 'd1_migrations', name: 'd1_migrations', definition: 'CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY)' },
+      { kind: 'index', table_name: 'crm_agencies', name: 'crm_directory_index', definition: 'CREATE INDEX crm_directory_index ON crm_agencies(agency_id)' },
+      { kind: 'trigger', table_name: 'crm_agencies', name: 'crm_directory_guard', definition: 'CREATE TRIGGER crm_directory_guard BEFORE INSERT ON crm_agencies BEGIN SELECT 1; END' },
+      { kind: 'view', table_name: 'crm_directory_view', name: 'crm_directory_view', definition: 'CREATE VIEW crm_directory_view AS SELECT agency_id FROM crm_agencies' },
+    ].map(row => ({ declared_type: null, required: null, primary_key: null, default_value: null, ...row }));
+    expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all().concat(rows))).not.toThrow();
   });
 
   it('rejects an otherwise compatible database while the retired property master remains', () => {

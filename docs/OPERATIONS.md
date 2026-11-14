@@ -58,7 +58,7 @@ npm run db:remote -- staging
 
 Use `production` for a fresh production database. The command targets the database ID in the selected deployment settings. Run it once per database.
 
-`scripts/deploy.mjs` generates `.wrangler.staging.json` and checks the target D1 schema against `db/schema.sql` before uploading the Worker and Linux/amd64 images. The schema check reads metadata only. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
+`scripts/deploy.mjs` generates the selected environment's Wrangler configuration and checks DSH-owned D1 tables and their attached objects against `db/schema.sql` before uploading the Worker and Linux/amd64 images. The schema check reads metadata only. CRM's separately migrated directory/coordination objects share this database and remain under their own schema owner; see [Data ownership](DATA-OWNERSHIP.md). An unexpected column, index or trigger on a DSH-owned table still blocks deployment, as does the retired property master. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
 
 ### Campaign version-scope schema upgrade
 
