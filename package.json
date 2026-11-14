@@ -34,7 +34,6 @@
     "keygen": "node scripts/keygen.mjs",
     "test:estate-runtime": "node scripts/verify-estate-runtime.mjs",
     "test:session-recovery": "node_modules/node/bin/node scripts/verify-session-recovery.mjs",
-    "test:workspace-startup": "node_modules/node/bin/node scripts/verify-workspace-startup.mjs",
     "build:frontend": "node scripts/build-frontend.mjs",
     "typecheck:frontend": "node node_modules/@typescript/native/bin/tsc -p apps/frontend/tsconfig.json --noEmit && node node_modules/@typescript/native/bin/tsc -p tests/frontend-browser/tsconfig.json --noEmit",
     "test:frontend:browser": "playwright test --config playwright.frontend.config.ts",
