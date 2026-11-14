@@ -3,7 +3,7 @@ import { decodeEntityRouteSegment, encodeEntityRouteSegment } from './contracts/
 
 export type AccountSection = 'today' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar';
 export interface AccountLocation { readonly section: AccountSection; readonly hash: string; readonly redirected: boolean }
-export interface AccountAccess { readonly agencyExperience: boolean; readonly peopleEnabled: boolean; readonly crmScope?: 'full' | 'catalogue_demo' | null; readonly estateEnabled?: boolean }
+export interface AccountAccess { readonly agencyExperience: boolean; readonly peopleEnabled: boolean; readonly crmScope?: 'full' | 'catalogue_demo' | null; readonly estateEnabled?: boolean; readonly settingsElevated?: boolean }
 
 const propertyAliases: Readonly<Record<string, string>> = { details: 'overview', assets: 'documents', campaign: 'marketing', history: 'activity' };
 const propertySections = new Set(['overview', 'work', 'documents', 'marketing', 'activity']);
@@ -21,6 +21,9 @@ function canonicalPropertyHash(hash: string): string | undefined {
   if (parts.length === 4) {
     const section = propertyAliases[parts[3] ?? ''] ?? parts[3];
     return section && propertySections.has(section) ? `${root}/${section}` : undefined;
+  }
+  if (parts.length === 5 && parts[3] === 'marketing' && ['sources', 'facts', 'campaign', 'video'].includes(parts[4] ?? '')) {
+    return `${root}/marketing/${parts[4] ?? 'sources'}`;
   }
   if (parts.length !== 5 && parts.length !== 6 || parts[3] !== 'instructions') return undefined;
   const instructionId = parts[4] ? decodeEntityRouteSegment(parts[4]) : undefined;
@@ -54,7 +57,7 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
   const propertiesEnabled = Boolean(access.crmScope || access.estateEnabled);
   const home = access.agencyExperience ? 'today' : propertiesEnabled ? 'properties' : 'work';
   if (hash === '#' || hash === '#today') return { section: home, hash: `#${home}`, redirected: hash !== `#${home}` };
-  if (hash === '#connections') return { section: 'settings', hash: '#settings', redirected: true };
+  if (hash === '#connections') return { section: 'settings', hash: '#settings/connections', redirected: true };
   if (hash === '#chats') return { section: access.agencyExperience ? 'today' : 'work', hash: access.agencyExperience ? '#today' : '#work', redirected: true };
   if (hash === '#files') return { section: 'work', hash: '#work/files', redirected: true };
   if (hash === '#work/files') return { section: 'work', hash, redirected: false };
@@ -70,6 +73,14 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
   if (isCalendarRoute(hash)) return { section: 'calendar', hash, redirected: false };
   if (hash === '#email') return { section: 'email', hash, redirected: false };
   if (hash === '#scheduled') return { section: 'scheduled', hash, redirected: false };
+  if (/^#settings\/(?:account|agency|connections|team|history|advanced)$/u.test(hash)) {
+    const settingsSection = hash.slice('#settings/'.length);
+    const allowed = settingsSection !== 'agency' || access.agencyExperience || Boolean(access.crmScope);
+    const elevatedAllowed = settingsSection !== 'team' || access.settingsElevated === true;
+    return allowed && elevatedAllowed
+      ? { section: 'settings', hash, redirected: false }
+      : { section: 'settings', hash: '#settings/account', redirected: true };
+  }
   if (hash === '#settings') return { section: 'settings', hash, redirected: false };
   if (hash === '#agency-brand' && (access.agencyExperience || access.estateEnabled)) return { section: 'agency-brand', hash, redirected: false };
   return { section: home, hash: `#${home}`, redirected: true };

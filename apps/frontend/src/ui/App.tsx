@@ -77,7 +77,8 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
   const [failure, setFailure] = useState<string>();
   const unauthorized = useCallback(() => { reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); }, [reloadProfile]);
   const client = useOfficeClient(profile.organisationId ?? undefined, unauthorized);
-  const access = { agencyExperience: profile.agencyExperience === true, peopleEnabled: profile.crmPeopleEnabled === true || profile.crmScope === 'full', ...(profile.crmScope === undefined ? {} : { crmScope: profile.crmScope }), estateEnabled: profile.estateAgents?.enabled === true };
+  const activeOrganisation = profile.organisations.find(item => item.id === profile.organisationId);
+  const access = { agencyExperience: profile.agencyExperience === true, peopleEnabled: profile.crmPeopleEnabled === true || profile.crmScope === 'full', ...(profile.crmScope === undefined ? {} : { crmScope: profile.crmScope }), estateEnabled: profile.estateAgents?.enabled === true, settingsElevated: activeOrganisation?.role === 'owner' || activeOrganisation?.role === 'admin' };
   const route = resolveAccountLocation(`#${location.pathname.replace(/^\//u, '')}`, access);
   const previousSection = useRef<AccountSection | undefined>(undefined);
   useEffect(() => {
@@ -92,6 +93,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
       peopleEnabled: profile.crmPeopleEnabled === true || profile.crmScope === 'full',
       ...(profile.crmScope === undefined ? {} : { crmScope: profile.crmScope }),
       estateEnabled: profile.estateAgents?.enabled === true,
+      settingsElevated: activeOrganisation?.role === 'owner' || activeOrganisation?.role === 'admin',
     });
     if (destination.section !== route.section) {
       // The shell owns the destination tab. Preserve this tab's view and input.
@@ -99,7 +101,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
       return;
     }
     Promise.resolve(navigate(hash.replace(/^#\/?/u, '/'))).then(() => { document.querySelector<HTMLElement>('#main')?.focus(); }).catch((error: unknown) => { setFailure(errorMessage(error)); });
-  }, [host, navigate, profile, route.hash, route.section]);
+  }, [activeOrganisation?.role, host, navigate, profile, route.hash, route.section]);
   const onLaunch = useCallback(async (input: WorkspaceLaunch) => { await host.launch(client, input); }, [client, host]);
   const onLinkChat = useCallback(async (context: { readonly propertyId: string; readonly instructionId?: string }) => {
     if (!host.linkChat(context.propertyId, context.instructionId)) await host.launch(client, { intent: 'property', ...context });
@@ -147,11 +149,13 @@ function WorkspaceEntry({ profile, host, reloadProfile }: {
   const [attempt, setAttempt] = useState(0);
   const unauthorised = useCallback(() => { reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); }, [reloadProfile]);
   const client = useOfficeClient(profile.organisationId ?? undefined, unauthorised);
+  const activeOrganisation = profile.organisations.find(item => item.id === profile.organisationId);
   const access = {
     agencyExperience: profile.agencyExperience === true,
     peopleEnabled: profile.crmPeopleEnabled === true || profile.crmScope === 'full',
     ...(profile.crmScope === undefined ? {} : { crmScope: profile.crmScope }),
     estateEnabled: profile.estateAgents?.enabled === true,
+    settingsElevated: activeOrganisation?.role === 'owner' || activeOrganisation?.role === 'admin',
   };
   const route = resolveAccountLocation(`#${location.pathname.replace(/^\//u, '')}`, access);
   const entryKey = `${profile.user.id}:${profile.organisationId ?? ''}:${route.section}:${route.hash}:${String(attempt)}`;

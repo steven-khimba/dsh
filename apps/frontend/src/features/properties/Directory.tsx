@@ -80,7 +80,7 @@ function PropertyCard({
         </span>
         <strong>{property.title}</strong>
         {property.address && property.address !== property.title ? (
-          <span>{property.address.replace(/,\s*IE\s*$/i, "")}</span>
+          <span className="property-card__address">{property.address.replace(/,\s*IE\s*$/i, "")}</span>
         ) : null}
         <span className="property-card__facts">
           {property.bedrooms !== null ? <span aria-label={`${String(property.bedrooms)} bedrooms`}>
@@ -125,6 +125,7 @@ export function Directory({
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
   const [archivedOnly, setArchivedOnly] = useState(false);
+  const [view, setView] = useState<"list" | "gallery">("list");
   const [cursors, setCursors] = useState<readonly (string | undefined)[]>([]);
   const [after, setAfter] = useState<string>();
   const [refresh, setRefresh] = useState(0);
@@ -256,6 +257,10 @@ export function Directory({
           }}
         />
       </form>
+      <div className="property-directory__view" role="group" aria-label="Property view">
+        <button type="button" className="text-button" aria-pressed={view === "list"} onClick={() => { setView("list"); }}>List</button>
+        <button type="button" className="text-button" aria-pressed={view === "gallery"} onClick={() => { setView("gallery"); }}>Gallery</button>
+      </div>
       {visible.failure ? <Status message={visible.failure} error /> : null}
       {visible.loading && page ? <Status message="Updating properties…" /> : null}
       {!page && visible.loading ? (
@@ -272,7 +277,7 @@ export function Directory({
         />
       ) : (
         <>
-          <div className="property-grid">
+          <div className={`property-grid property-grid--${view}`}>
             {page.properties.map((property) => (
               <PropertyCard
                 key={property.id}

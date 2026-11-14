@@ -9,7 +9,7 @@ let origin = '';
 let closeServer: (() => Promise<void>) | undefined;
 let source = '';
 
-type HarnessMode = 'marketing' | 'marketing-booleans' | 'create' | 'create-conflict' | 'create-recovery' | 'create-recovery-conflict' | 'create-uncertain' | 'marketing-job' | 'marketing-pending' | 'marketing-conflict' | 'marketing-conflict-same' | 'marketing-adoption-race' | 'guided-campaign' | 'brand-job';
+type HarnessMode = 'marketing' | 'marketing-booleans' | 'create' | 'create-conflict' | 'create-recovery' | 'create-recovery-conflict' | 'create-uncertain' | 'marketing-job' | 'marketing-pending' | 'marketing-conflict' | 'marketing-conflict-same' | 'marketing-adoption-race' | 'marketing-video' | 'guided-campaign' | 'brand-job';
 async function pageWithHarness(mode: HarnessMode): Promise<Page> {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -42,7 +42,8 @@ beforeAll(async () => {
         const detail = { property, assets, campaigns:[campaign], campaignPage:{hasMore:false,nextCursor:null}, jobs:[], history:[] };
         const profile = { authenticated:true, user:{id:'user-1',email:'user@example.test'}, organisationId:'org-1', organisations:[{id:'org-1',name:'Agency',role:'owner'}], agencyExperience:true, estateAgents:{enabled:true,voiceEnabled:false}, crmScope:'full' };
         const createKeys = [], createBodies = [], draftWrites = [], retryPaths = [], campaignUpdateRequests = [], factConfirmations = [], attachmentTargets = [], voiceTargets = [], navigations = [];
-        let activeMode = '', propertyReads = 0, brandReads = 0, staleLoadAborts = 0, releaseStaleProperty, lastSavedCampaign, lastSavedJob, recoveryDraft, recoveryMaterialAttached = false, recoveryVoiceBinds = 0, recoveryDraftDeletes = 0, draftMaterialDeletes = 0, voiceDraftDeletes = 0, uncertainReloaded = false, propertyWasCreated = false, recoveryConflictTriggered = false, mountedRoot;
+        let activeMode = '', propertyReads = 0, brandReads = 0, videoReads = 0, videoJobReads = 0, videoCreated = false, videoApproved = false,
+        videoCreateBodies = [], videoApproveRequests = [], videoCampaignId = 'campaign-video', videoJobId = 'video-job-1', staleLoadAborts = 0, releaseStaleProperty, lastSavedCampaign, lastSavedJob, recoveryDraft, recoveryMaterialAttached = false, recoveryVoiceBinds = 0, recoveryDraftDeletes = 0, draftMaterialDeletes = 0, voiceDraftDeletes = 0, uncertainReloaded = false, propertyWasCreated = false, recoveryConflictTriggered = false, mountedRoot;
         const recoveryAsset = { id:'asset-recovery', kind:'particulars', filename:'recovery.pdf', contentType:'application/pdf', bytes:128 };
         const recoveryVoice = { id:'00000000-0000-4000-8000-000000000099', filename:'recovery.webm', contentType:'audio/webm', updatedAt:1, expectedChunks:1, uploadedChunks:1, complete:true };
         const runningJob = { id:'job-1', type:'campaign_render', targetId:'campaign-1', status:'running' };
@@ -56,8 +57,44 @@ beforeAll(async () => {
         const office = {
           async request(path, init = {}) {
             const method = init.method || 'GET';
+            if (path === '/api/estate-agents/social-video/options') {
+              return { enabled:true, durations:[30,60], defaultDurations:[30,60], music:[{ id:'calm-01', name:'Calm Fixture', mood:'calm', durationSeconds:95 }], voices:[{ id:'21m00Tcm4TlvDq8ikWAM', name:'Rachel', accent:'American' }], narrationConfigured:true, limits:{ dailyGenerations:10 } };
+            }
+            if (path.startsWith('/api/estate-agents/social-video/music/')) {
+              return { sample:true };
+            }
+            if (path.startsWith('/api/estate-agents/properties/property-1?campaignFamily=social_video')) {
+              videoReads += 1;
+              const videoAssets = [...assets, { id:'photo-3', kind:'photo', filename:'kitchen.jpg', contentType:'image/jpeg', bytes:100 }];
+              if (!videoCreated) return { property, assets:videoAssets, campaigns:[], campaignPage:{ hasMore:false, nextCursor:null }, jobs:[], history:[] };
+              const progressTicks = (videoReads - 1) * 2 + videoJobReads;
+              const stage = ['preparing','planning','narration','rendering','uploading','validating'][Math.min(5, progressTicks)];
+              const running = { id:videoJobId, type:'campaign_render', targetId:videoCampaignId, status:'running', progress:{ stage, duration:30 } };
+              const finished = { id:videoJobId, type:'campaign_render', targetId:videoCampaignId, status:'succeeded', progress:{ stage:'ready', duration:null } };
+              const done = progressTicks >= 6;
+              const videoCampaign = {
+                id:videoCampaignId, propertyId:'property-1', brandVersionId:'brand-1', version:1, revision:1, propertyRevision:4, family:'social_video',
+                status: done ? (videoApproved ? 'approved' : 'ready') : 'generating',
+                content:{ kind:'social_video', schemaVersion:1, templateVersion:1, durations:[30], music:{ id:'calm-01', catalogueVersion:1 }, narration:{ enabled:true, voiceId:'21m00Tcm4TlvDq8ikWAM' },
+                  videos:{ '30':{ scenes:[{ assetId:'photo-1', framing:'fill', focus:{ x:0.5, y:0.4 }, caption:{ lines:['Bright hall'] } },{ assetId:'photo-2', framing:'fit', focus:{ x:0.5, y:0.5 }, caption:{ lines:['Living room'] } },{ assetId:'photo-3', framing:'fill', focus:{ x:0.5, y:0.5 }, caption:{ lines:['Kitchen'] } }], script:[{ text:'A fine home.', factKeys:[] }] } }, previousCampaignId:null },
+                issues:[], photoOrder:[], crops:{}, assetIds:['photo-1','photo-2','photo-3'], stale:false, approvalEligible:done && !videoApproved,
+                files: done ? [
+                  { id:'file-video', kind:'video', filename:'social-video-30.mp4', contentType:'video/mp4', bytes:4096, previewUrl:'/api/estate-agents/campaigns/' + videoCampaignId + '/preview/file-video', downloadUrl:'/api/estate-agents/campaigns/' + videoCampaignId + '/download/file-video' },
+                  { id:'file-cover', kind:'video-cover', filename:'social-video-30-cover.jpg', contentType:'image/jpeg', bytes:2048, previewUrl:'/api/estate-agents/campaigns/' + videoCampaignId + '/preview/file-cover' },
+                ] : [],
+              };
+              return { property, assets:videoAssets, campaigns:[videoCampaign], campaignPage:{ hasMore:false, nextCursor:null }, jobs:[done ? finished : running], history:[] };
+            }
+            if (path === '/api/estate-agents/properties/property-1/social-videos' && method === 'POST') {
+              videoCreateBodies.push(JSON.parse(String(init.body)));
+              videoCreated = true; videoJobReads = 0;
+              return { campaign:{ id:videoCampaignId, propertyId:'property-1', brandVersionId:'brand-1', version:1, revision:1, propertyRevision:4, family:'social_video', status:'generating', content:{ kind:'social_video', schemaVersion:1, templateVersion:1, durations:JSON.parse(String(init.body)).durations, music:{ id:'calm-01', catalogueVersion:1 }, narration:{ enabled:true, voiceId:'21m00Tcm4TlvDq8ikWAM' }, videos:{}, previousCampaignId:null }, issues:[], photoOrder:[], crops:{}, assetIds:[], stale:false, approvalEligible:false, files:[] }, job:{ id:videoJobId, type:'campaign_render', targetId:videoCampaignId, status:'queued', progress:{ stage:'queued', duration:null } } };
+            }
+            if (path === '/api/estate-agents/jobs/' + videoJobId) { videoJobReads += 1; return { job:{ id:videoJobId, type:'campaign_render', targetId:videoCampaignId, status:videoJobReads >= 6 ? 'succeeded' : 'running', progress:{ stage:videoJobReads >= 6 ? 'ready' : ['preparing','planning','narration','rendering','uploading','validating'][Math.min(5, videoJobReads)], duration:30 } } }; }
+            if (path === '/api/estate-agents/campaigns/' + videoCampaignId + '/approve' && method === 'POST') { videoApproveRequests.push(JSON.parse(String(init.body))); videoApproved = true; return { campaign:{ id:videoCampaignId, status:'approved', revision:2, family:'social_video', approvalEligible:false } }; }
             if (path === '/api/estate-agents/properties/property-1') {
               propertyReads += 1;
+              if (activeMode === 'marketing-video') return { ...detail, assets:[...assets, { id:'photo-3', kind:'photo', filename:'kitchen.jpg', contentType:'image/jpeg', bytes:100 }] };
               if (activeMode === 'marketing-booleans') return { ...detail, property:{ ...property, facts:{ berExempt:{ value:' TRUE ', status:'proposed' } } } };
               if (activeMode === 'marketing-adoption-race') {
                 if (propertyReads === 1) return { ...detail, jobs:[extractionJob] };
@@ -165,7 +202,7 @@ beforeAll(async () => {
         function GuidedJourney() {
           const [hash, setHash] = React.useState('#properties');
           navigateJourney = setHash;
-          const journeyProps = { ...props, hash, onNavigate:setHash };
+          const journeyProps = { ...props, hash, onNavigate(nextHash){ navigations.push(nextHash); setHash(nextHash); } };
           return hash === '#properties' ? <GuidedPropertiesPage {...journeyProps}/> : <MarketingPage {...journeyProps}/>;
         }
         window.MarketingHarness = {
@@ -179,7 +216,8 @@ beforeAll(async () => {
           voiceTargets,
           navigations,
           recovery: () => ({ recoveryDraft, recoveryMaterialAttached, recoveryVoiceBinds, recoveryDraftDeletes, draftMaterialDeletes, voiceDraftDeletes }),
-          counts: () => ({ propertyReads, brandReads, staleLoadAborts }),
+          counts: () => ({ propertyReads, brandReads, staleLoadAborts, videoReads, videoJobReads }),
+          video: () => ({ videoCreated, videoApproved, videoCreateBodies, videoApproveRequests }),
           releaseStale: () => { releaseStaleProperty?.(); },
           navigate: hash => { navigateJourney(hash); },
           mount(mode) {
@@ -240,10 +278,29 @@ describe('frontend marketing browser interactions', () => {
       await expect.poll(() => facts.getAttribute('aria-current')).toBe('page');
       await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/marketing'); });
       await expect.poll(() => campaignTab.getAttribute('aria-current')).toBe('page');
+      await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/marketing/sources'); });
+      await expect.poll(() => sources.getAttribute('aria-current')).toBe('page');
+      await expect.poll(() => page.getByRole('heading', { name: 'Photos and documents' }).isVisible()).toBe(true);
+      await campaignTab.click();
+      await expect.poll(() => page.evaluate(() => (window as unknown as { MarketingHarness: { navigations: string[] } }).MarketingHarness.navigations.at(-1))).toBe('#properties/org-1/property-1/marketing/campaign');
+      await expect.poll(() => campaignTab.getAttribute('aria-current')).toBe('page');
       await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/instructions/instruction-1/documents'); });
       await expect.poll(() => sources.getAttribute('aria-current')).toBe('page');
       await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/instructions/instruction-1/marketing'); });
       await expect.poll(() => campaignTab.getAttribute('aria-current')).toBe('page');
+    } finally { await page.context().close(); }
+  });
+
+  it('uses the compact workflow selector on a phone and keeps the canonical tab route', async () => {
+    const page = await pageWithHarness('guided-campaign');
+    try {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/marketing/sources'); });
+      const selector = page.getByLabel('Marketing section');
+      await expect.poll(() => selector.isVisible()).toBe(true);
+      await selector.selectOption('video');
+      await expect.poll(() => page.evaluate(() => (window as unknown as { MarketingHarness: { navigations: string[] } }).MarketingHarness.navigations.at(-1))).toBe('#properties/org-1/property-1/marketing/video');
+      await expect.poll(() => selector.inputValue()).toBe('video');
     } finally { await page.context().close(); }
   });
 
@@ -605,4 +662,29 @@ describe('frontend marketing browser interactions', () => {
       await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { counts(): { propertyReads: number } } }).MarketingHarness.counts().propertyReads), { timeout: 4_000 }).toBeGreaterThanOrEqual(3);
     } finally { await page.context().close(); }
   }, 8_000);
+
+  it('runs the social video flow from generation to approved downloads with refresh-safe progress', async () => {
+    const page = await pageWithHarness('marketing-video');
+    try {
+      await page.getByRole('button', { name: '4. Social video' }).click();
+      await expect.poll(() => page.getByRole('heading', { name: 'Social video' }).count()).toBe(1);
+      const generate = page.getByRole('button', { name: 'Generate social video' });
+      await expect.poll(() => generate.isEnabled(), { timeout: 4_000 }).toBe(true);
+      await generate.click();
+      // Progress is read from the job route, so it must survive a remount (refresh).
+      await expect.poll(() => page.getByText(/Preparing photographs|Planning the video|Recording narration|Rendering|Uploading outputs|Validating/).count(), { timeout: 5_000 }).toBeGreaterThan(0);
+      await page.evaluate(() => (window as unknown as { MarketingHarness: { remount(): void } }).MarketingHarness.remount());
+      await page.getByRole('button', { name: '4. Social video' }).click();
+      const approve = page.getByRole('button', { name: 'Approve social video' });
+      await expect.poll(() => approve.count(), { timeout: 18_000 }).toBe(1);
+      await expect.poll(() => approve.isEnabled(), { timeout: 14_000 }).toBe(true);
+      await expect.poll(() => page.locator('.mk-video-result video').count(), { timeout: 4_000 }).toBe(1);
+      await approve.click();
+      await page.getByRole('button', { name: 'Approve videos' }).click();
+      await expect.poll(() => page.getByRole('link', { name: 'social-video-30.mp4' }).count()).toBe(1);
+      const created = await page.evaluate(() => (window as unknown as { MarketingHarness: { video(): { videoCreateBodies: unknown[]; videoApproved: boolean } } }).MarketingHarness.video());
+      expect(created.videoApproved).toBe(true);
+      expect(created.videoCreateBodies[0]).toMatchObject({ revision: 4, durations: [30, 60], musicId: 'calm-01', narration: { enabled: true, voiceId: '21m00Tcm4TlvDq8ikWAM' } });
+    } finally { await page.context().close(); }
+  }, 45_000);
 });

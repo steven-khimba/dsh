@@ -29,6 +29,9 @@ test('record loading keeps navigation and the record structure available', async
     authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
     organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }], crmScope: 'full', crmPeopleEnabled: true, agencyExperience: true,
   } }));
+  await page.route('**/api/crm/staff', route => route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: {
+    staff: [{ id: 'staff-1', name: 'Ada Reviewer', email: 'reviewer@example.test', phone: null, roles: ['member'] }],
+  } }));
   await page.route('**/api/crm/operations/*', async route => {
     const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
     operations.push(operation);
@@ -54,6 +57,7 @@ test('record loading keeps navigation and the record structure available', async
   });
 
   await page.goto('/account-proof#people/proof-org/person-1');
+  expect(await page.evaluate(() => window.innerWidth)).toBe(page.viewportSize()?.width);
   await expect(page.getByRole('button', { name: 'All people' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'People record' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Contact details' })).toBeVisible();
@@ -61,7 +65,7 @@ test('record loading keeps navigation and the record structure available', async
   releaseDetail?.();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   await expect.poll(() => operations.includes('role.badges')).toBe(true);
-  expect(operations.every(operation => operation === 'party.detail.get' || operation === 'role.badges')).toBe(true);
+  expect(operations.every(operation => ['party.detail.get', 'role.badges', 'relationship.listFor'].includes(operation))).toBe(true);
   await page.getByRole('tab', { name: 'Relationships', exact: true }).click();
   await expect.poll(() => operations.includes('relationship.listFor')).toBe(true);
   await page.getByRole('tab', { name: 'Activity', exact: true }).click();
@@ -76,7 +80,7 @@ test('record loading keeps navigation and the record structure available', async
   await expect(history.getByText('Preferred channel')).toBeVisible();
   await expect(history.getByText('empty → email')).toBeVisible();
   await expect(history.getByText('Changed — value hidden for privacy')).toBeVisible();
-  await expect(history.getByText('Recorded by staff-1')).toBeVisible();
+  await expect(history.getByText('Recorded by Ada Reviewer')).toBeVisible();
   const callsBeforeReactivation = historyCalls;
   sharedNoteCreated = true;
   await page.getByRole('tab', { name: 'Activity', exact: true }).click();
@@ -140,12 +144,13 @@ test('a mutation response for another People record is never adopted under the o
       } } });
       return;
     }
+    if (operation === 'relationship.listFor') { await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: { records: [] } } }).catch(() => undefined); return; }
     throw new Error(`Unexpected CRM operation ${operation}`);
   });
   page.on('dialog', dialog => { dialog.accept().catch(() => undefined); });
 
   await page.goto('/account-proof#people/proof-org/person-1');
-  await page.getByRole('button', { name: 'More actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Manage record', exact: true }).click();
   await page.getByRole('button', { name: 'Archive person' }).click();
   await expect(page.getByRole('alert')).toContainText('different or older People record');
   await expect(page.getByRole('heading', { name: 'Grace Hopper' })).toHaveCount(0);
@@ -177,6 +182,7 @@ test('a committed edit followed by a failed detail refresh offers a record retry
       } } });
       return;
     }
+    if (operation === 'relationship.listFor') { await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: { records: [] } } }).catch(() => undefined); return; }
     throw new Error(`Unexpected CRM operation ${operation}`);
   });
 
@@ -283,6 +289,7 @@ test('returning to a retained directory resumes an interrupted pagination read',
       await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: [] } });
       return;
     }
+    if (operation === 'relationship.listFor') { await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: { records: [] } } }).catch(() => undefined); return; }
     throw new Error(`Unexpected CRM operation ${operation}`);
   });
 
@@ -332,6 +339,7 @@ test('directory changes hide stale records and ignore superseded responses', asy
       }], nextCursor: null } } });
       return;
     }
+    if (operation === 'relationship.listFor') { await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: { records: [] } } }).catch(() => undefined); return; }
     throw new Error(`Unexpected CRM operation ${operation}`);
   });
 
@@ -376,6 +384,7 @@ test('returning from a record preserves the People directory state without refet
       await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: [] } });
       return;
     }
+    if (operation === 'relationship.listFor') { await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: { records: [] } } }).catch(() => undefined); return; }
     throw new Error(`Unexpected CRM operation ${operation}`);
   });
 
@@ -444,8 +453,8 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   const initialDirectoryReads = directoryReads;
   await page.getByRole('button', { name: /Ada Lovelace/u }).click();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
-  await page.getByRole('button', { name: 'More actions', exact: true }).click();
-  const moreActions = page.getByRole('dialog', { name: 'More actions' });
+  await page.getByRole('button', { name: 'Manage record', exact: true }).click();
+  const moreActions = page.getByRole('dialog', { name: 'Manage record' });
   await expect(moreActions.getByRole('heading', { name: 'Privacy operations' })).toBeVisible();
   const operation = page.getByLabel('Operation');
   const reason = page.getByLabel('Reason for the audit record');
@@ -465,8 +474,8 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   await confirmExport.click();
   await expect(operation).toBeDisabled();
   await expect(reason).toBeDisabled();
-  await moreActions.getByRole('button', { name: 'Close More actions' }).click();
-  await page.getByRole('button', { name: 'More actions', exact: true }).click();
+  await moreActions.getByRole('button', { name: 'Close Manage record' }).click();
+  await page.getByRole('button', { name: 'Manage record', exact: true }).click();
   await expect(operation).toBeDisabled();
   releaseFirstConfirm?.();
   await expect(page.getByText('Privacy operation completed.')).toBeVisible();
@@ -503,10 +512,17 @@ test('relationship edit uses a named icon while the end action remains visible',
     }] };
     else if (operation === 'party.activity.list') result = { activities: [] };
     else if (operation === 'role.badges') result = [];
+    else if (operation.startsWith('property.')) result = {};
     else throw new Error(`Unexpected CRM operation ${operation}`);
     await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result } });
   });
 
+  await page.goto('/account-proof#people/proof-org/person-1');
+  const preview = page.getByRole('tabpanel', { name: 'Overview' });
+  await expect(preview.getByRole('link', { name: '12 Main Street' })).toHaveAttribute('href', '#properties/proof-org/property-1');
+  await expect(preview.getByText('Owner', { exact: true })).toBeVisible();
+  await preview.getByRole('link', { name: '12 Main Street' }).click();
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe('#properties/proof-org/property-1');
   await page.goto('/account-proof#people/proof-org/person-1');
   await page.getByRole('tab', { name: 'Relationships', exact: true }).click();
   const edit = page.getByRole('button', { name: 'Edit relationship with 12 Main Street' });
@@ -551,7 +567,7 @@ test('retained People sections retry failed reads without losing mutation drafts
   await page.goto('/account-proof#people/proof-org/person-1');
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
 
-  const contactRoles = page.getByRole('tabpanel', { name: 'Overview' });
+  const contactRoles = page.getByRole('tabpanel', { name: 'Overview' }).locator('section').filter({ has: page.getByRole('heading', { name: 'Contact roles' }) });
   await expect(contactRoles.getByRole('alert')).toContainText('Contact roles unavailable');
   await expect(contactRoles.getByText('No current property roles.')).toHaveCount(0);
   const failedRoleReads = roleReads;
@@ -559,6 +575,13 @@ test('retained People sections retry failed reads without losing mutation drafts
   await contactRoles.getByRole('button', { name: 'Try again' }).click();
   await expect(contactRoles.getByLabel('Current roles')).toContainText('Landlord');
   expect(roleReads).toBeGreaterThan(failedRoleReads);
+
+  const relationshipPreview = page.getByRole('tabpanel', { name: 'Overview' }).locator('.people-relationship-summary');
+  await expect(relationshipPreview.getByRole('alert')).toContainText('Relationships unavailable');
+  relationshipsAvailable = true;
+  await relationshipPreview.getByRole('button', { name: 'Try again' }).click();
+  await expect(relationshipPreview.getByText('No relationships recorded.')).toBeVisible();
+  relationshipsAvailable = false;
 
   await page.getByRole('tab', { name: 'Relationships', exact: true }).click();
   const relationships = page.getByRole('tabpanel', { name: 'Relationships' });
@@ -618,7 +641,8 @@ test('an activity refresh after saving a note retries page one and replaces stal
       result = noteSaved
         ? { activities: [{ id: 'new-note', type: 'saved_note', summary: 'Newly saved note', createdAt: '2026-11-13T13:00:00.000Z' }] }
         : { activities: [{ id: 'old-note', type: 'saved_note', summary: 'Old first-page note', createdAt: '2026-11-13T12:00:00.000Z' }], next: 'old-next-page' };
-    } else throw new Error(`Unexpected CRM operation ${operation}`);
+    } else if (operation === 'relationship.listFor') result = { records: [] };
+    else throw new Error(`Unexpected CRM operation ${operation}`);
     await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result } });
   });
 
@@ -710,8 +734,8 @@ test('a successful merge leaves the survivor ready for another search', async ({
   });
 
   await page.goto('/account-proof#people/proof-org/person-1');
-  await page.getByRole('button', { name: 'More actions', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'More actions' }).getByRole('heading', { name: 'Merge a duplicate person' })).toBeVisible();
+  await page.getByRole('button', { name: 'Manage record', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Manage record' }).getByRole('heading', { name: 'Merge a duplicate person' })).toBeVisible();
   await page.getByLabel('Search for the duplicate person').fill('Ada');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('button', { name: 'Ada Byron' }).click();
@@ -739,6 +763,7 @@ test('the flat People record stays usable without horizontal overflow at phone a
       await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: ['vendor', 'landlord'] } });
       return;
     }
+    if (operation === 'relationship.listFor') { await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: { records: [] } } }).catch(() => undefined); return; }
     throw new Error(`Unexpected CRM operation ${operation}`);
   });
 
@@ -747,6 +772,14 @@ test('the flat People record stays usable without horizontal overflow at phone a
     await page.goto('/account-proof#people/proof-org/person-1');
     await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
     await expect(page.getByRole('tablist', { name: 'People record sections' })).toBeVisible();
+    for (const name of ['Overview', 'Relationships', 'Activity', 'History']) {
+      const tab = page.getByRole('tab', { name, exact: true });
+      await expect(tab).toBeVisible();
+      expect(await tab.evaluate(element => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.left >= 0 && bounds.right <= window.innerWidth && bounds.height >= 44;
+      })).toBe(true);
+    }
     const overview = page.getByRole('tabpanel', { name: 'Overview' });
     await expect(overview.getByRole('heading', { name: 'Contact details' })).toBeVisible();
     await expect(overview.getByRole('heading', { name: 'Contact roles' })).toBeVisible();
@@ -754,15 +787,53 @@ test('the flat People record stays usable without horizontal overflow at phone a
     await expect(page.locator('[role="tabpanel"] .panel .panel')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
-    await page.getByRole('button', { name: 'More actions', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'More actions' });
+    await page.getByRole('button', { name: 'Manage record', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Manage record' });
     await expect(dialog).toBeVisible();
     const bounds = await dialog.boundingBox();
     expect(bounds).not.toBeNull();
     expect(bounds!.x).toBeGreaterThanOrEqual(0);
     expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
-    await dialog.getByRole('button', { name: 'Close More actions' }).click();
+    await dialog.getByRole('button', { name: 'Close Manage record' }).click();
 
     if (viewport.width === 390) await page.screenshot({ path: '/tmp/people-redesign-mobile.png', fullPage: true });
   }
+});
+
+test('People overview exposes preferred contact actions and copies the record link', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.route('**/api/me', route => route.fulfill({ json: {
+    authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
+    organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }], crmScope: 'full', crmPeopleEnabled: true, agencyExperience: true,
+  } }));
+  await page.route('**/api/crm/operations/*', async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
+    let result: unknown;
+    if (operation === 'party.detail.get') result = { record: {
+      id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: {
+        ...editablePersonData('Ada Lovelace'), givenName: 'Augusta Ada', familyName: 'Lovelace',
+        emails: [{ value: 'old@example.test', label: null, preferred: false, provenance: null }, { value: 'ada@example.test', label: null, preferred: true, provenance: null }],
+        telephones: [{ value: '+353 1 555 0100', label: null, preferred: true, provenance: null }],
+      },
+    }, linkedParties: [], archiveBlockedReason: null };
+    else if (operation === 'role.badges') result = ['seller'];
+    else if (operation === 'relationship.listFor') result = { records: [] };
+    else throw new Error(`Unexpected CRM operation ${operation}`);
+    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result } });
+  });
+  await page.goto('/account-proof#people/proof-org/person-1');
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Email', exact: true })).toHaveAttribute('href', 'mailto:ada@example.test');
+  await expect(page.getByRole('link', { name: 'Call', exact: true })).toHaveAttribute('href', 'tel:+35315550100');
+  await expect(page.getByText('Augusta Ada Lovelace', { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { (window as unknown as { copiedLink: string }).copiedLink = value; } } });
+  });
+  await page.getByRole('button', { name: 'Copy person link' }).click();
+  await expect(page.getByText('Link copied.')).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { copiedLink: string }).copiedLink)).toContain('/account#people/proof-org/person-1');
+  await page.getByRole('button', { name: 'Manage record' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Manage record' });
+  await expect(dialog.getByText('Record maintenance', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Privacy and personal data', { exact: true })).toBeVisible();
 });

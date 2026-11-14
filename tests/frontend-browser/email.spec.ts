@@ -86,3 +86,18 @@ test('Inbox requires confirmation before discarding unsaved draft edits', async 
   await page.getByRole('button', { name: 'Back to mailbox' }).click();
   await expect(page.getByRole('heading', { name: 'No mailbox connected' })).toBeVisible();
 });
+
+test('desktop reader keeps secondary actions accessible and fits the workspace', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 735 });
+  await page.goto('/email-proof?mailbox=1');
+  await page.getByRole('button', { name: /Viewing request/u }).click();
+  await expect(page.getByText('Can I arrange a viewing?')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reply', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reply all', exact: true })).toBeHidden();
+  await page.getByText('More actions', { exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Reply all', exact: true })).toBeVisible();
+  const bounds = await page.locator('.email-workbench').boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(736);
+  await expect(page.getByRole('region', { name: 'Messages', exact: true })).toBeVisible();
+});

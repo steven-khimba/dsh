@@ -1,5 +1,13 @@
-.settings-page { display:grid; gap:16px }
-.settings-card { min-width:0; padding:22px; border:1px solid var(--line); border-radius:8px; background:var(--surface) }
+.settings-page { display:grid }
+.settings-layout { display:grid; grid-template-columns:minmax(170px,210px) minmax(0,780px); align-items:start; gap:clamp(28px,4vw,56px) }
+.settings-navigation { position:sticky; top:20px; display:grid; gap:4px; padding:8px; border:1px solid var(--line); border-radius:10px; background:var(--surface) }
+.settings-navigation a { display:flex; align-items:center; min-height:42px; padding:8px 12px; border-radius:7px; color:var(--muted); font-size:.875rem; font-weight:620; text-decoration:none }
+.settings-navigation a:hover { color:var(--ink); background:var(--paper) }
+.settings-navigation a[aria-current="page"] { color:var(--ink); background:var(--paper); box-shadow:inset 2px 0 var(--blue) }
+.settings-content,.settings-section { min-width:0 }
+.settings-section[hidden] { display:none }
+.settings-card { min-width:0; padding:24px 0; border:0; border-top:1px solid var(--line); background:transparent }
+.settings-page>.office-page-header { padding-bottom:24px }
 .settings-card>header { margin-bottom:18px }
 .settings-card h2,.settings-card h3 { margin:0 }
 .settings-card h2 { font-size:1rem }
@@ -22,8 +30,9 @@
 .settings-select { display:grid; gap:7px }
 .settings-select select,.settings-row select,.settings-form input,.settings-invite input,.settings-invite select,.settings-email-addresses input { min-height:44px; padding:9px 12px; border:1px solid var(--line); border-radius:6px; background:var(--paper); color:var(--ink); font:inherit }
 .settings-select select,.settings-row select,.settings-invite select { height:44px }
-.settings-connection-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px }
-.settings-connection { min-width:0; padding:18px; border:1px solid var(--line); border-radius:7px }
+.settings-connection-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px }
+.settings-connection { min-width:0 }
+.settings-connection+.settings-connection { padding-left:24px; border-left:1px solid var(--line) }
 .settings-connection .settings-row { align-items:flex-start }
 .settings-connection p { font-size:.875rem }
 .settings-status { flex:none; padding:5px 8px; border-radius:999px; background:var(--paper); color:var(--muted); font-size:.7rem; font-weight:700 }
@@ -39,6 +48,8 @@
 .settings-details summary:hover { color:var(--blue) }
 .settings-details>p { font-size:.875rem }
 .settings-setup { min-width:0 }
+.settings-setup summary { min-height:44px; display:list-item; align-content:center; cursor:pointer }
+.settings-setup ol { margin:4px 0 14px; padding-left:26px; line-height:1.5 }
 .settings-setup code { overflow-wrap:anywhere }
 .settings-consent fieldset { display:grid; gap:8px; margin:18px 0 0; padding:0; border:0 }
 .settings-choice { min-height:56px; display:grid; grid-template-columns:22px 1fr; align-items:start; gap:10px; padding:10px; border:1px solid var(--line); border-radius:6px }
@@ -80,12 +91,18 @@
 .settings-audit-list dl>div { display:grid; grid-template-columns:minmax(120px,.7fr) 2fr; gap:12px }
 .settings-audit-list dt { color:var(--muted) }
 .settings-audit-list dd { margin:0; overflow-wrap:anywhere }
-.settings-danger-zone { border-color:light-dark(#d8adad,#6f3434) }
+.settings-danger-zone h2 { color:light-dark(#982626,#ff8585) }
 .settings-toast { position:fixed; z-index:12; right:20px; bottom:20px; max-width:min(420px,calc(100vw - 40px)); margin:0; padding:12px 16px; border:1px solid var(--line); border-radius:7px; background:var(--surface); box-shadow:0 8px 30px rgb(0 0 0/.18) }
 .settings-toast.error { border-color:light-dark(#d8adad,#6f3434); color:light-dark(#982626,#ff8585) }
 .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0 }
 @media(max-width:720px) {
+  .settings-layout { display:block; max-width:100% }
+  .settings-navigation { position:static; grid-auto-flow:column; grid-auto-columns:max-content; width:calc(100% + 32px); min-width:0; max-width:calc(100% + 32px); overflow-x:auto; margin:0 -16px 8px; padding:0 16px 12px; border:0; border-bottom:1px solid var(--line); border-radius:0; background:transparent; scrollbar-width:none; contain:inline-size }
+  .settings-navigation::-webkit-scrollbar { display:none }
+  .settings-navigation a { min-height:44px; padding-inline:13px; border:1px solid var(--line); background:var(--surface); white-space:nowrap }
+  .settings-navigation a[aria-current="page"] { border-color:color-mix(in srgb,var(--blue) 50%,var(--line)); box-shadow:none }
   .settings-connection-grid,.settings-fields { grid-template-columns:1fr }
+  .settings-connection+.settings-connection { padding:24px 0 0; border:0; border-top:1px solid var(--line) }
   .settings-fields label:first-child,.settings-fields .wide { grid-column:auto }
   .settings-row { align-items:stretch; flex-direction:column }
   .settings-row>.settings-button,.settings-row>select { width:100% }
@@ -93,8 +110,7 @@
   .settings-email-address-list li,.settings-email-add { grid-template-columns:1fr }
   .settings-email-address-list .settings-button { justify-self:start }
   .settings-invite .settings-button,.settings-actions .settings-button { width:100% }
-  .settings-member-list li { align-items:flex-start; flex-direction:column }
-  .settings-member-list .settings-button { align-self:stretch }
+  .settings-member-list .settings-button { flex:none }
   .settings-toast { bottom:86px }
   .settings-audit-list dl>div { grid-template-columns:1fr; gap:3px }
 }

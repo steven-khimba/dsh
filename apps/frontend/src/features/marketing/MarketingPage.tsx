@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type SubmitEvent } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type SubmitEvent } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
 import type { OfficeClient } from '../../adapters/office-client.js';
 import { createDraftController, type DraftIdentity, type DraftStatus, type RemoteDraft } from '../../adapters/private-drafts.js';
@@ -8,6 +8,9 @@ import { ConfirmDialog, Dialog } from '../../shared/Dialog.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { booleanFactInputValue, buildFactRows, campaignEditorMatchesSaved, confirmedFacts, factValuePresent, isActiveJob, marketingPropertyId, marketingPropertyTab, reconcilePhotoOrder, type FactRow, type MarketingTab } from './model.js';
+
+// The social video editor is the heaviest marketing surface; load it on demand.
+const SocialVideoSection = lazy(() => import('./SocialVideoSection.js'));
 import './marketing.css';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : 'The marketing action failed.';
@@ -184,7 +187,7 @@ export function MarketingPage(props: FeatureProps & { readonly contextual?: bool
   const loadingHeader = props.contextual ? null : <PageHeader title="Property marketing" description="Source-backed details, agency-branded previews and approved exports." />;
   if (!propertyId) return <section className="mk-page">{loadingHeader}<Status error>Open marketing from a property record.</Status></section>;
   if (currentFailure && !currentDetail) return <section className="mk-page">{loadingHeader}<Status error>{currentFailure}</Status><button className="mk-button" type="button" onClick={() => { load().catch(() => undefined); }}>Try again</button></section>;
-  if (!currentDetail) return <section className="mk-page" aria-busy="true">{loadingHeader}<nav className="mk-tabs" aria-label="Marketing workflow"><button type="button" disabled aria-current={requestedTab === 'sources' ? 'page' : undefined}>1. Sources</button><button type="button" disabled aria-current={requestedTab === 'facts' ? 'page' : undefined}>2. Fact review</button><button type="button" disabled aria-current={requestedTab === 'campaign' ? 'page' : undefined}>3. Campaign</button></nav><section className="mk-panel"><h2>{requestedTab === 'sources' ? 'Property sources' : requestedTab === 'facts' ? 'Fact review' : 'Campaign'}</h2><p role="status">Loading sources, facts and campaign history…</p></section></section>;
+  if (!currentDetail) return <section className="mk-page" aria-busy="true">{loadingHeader}<label className="mk-tab-select"><span>Marketing section</span><select value={requestedTab} disabled><option value="sources">Sources</option><option value="facts">Fact review</option><option value="campaign">Campaign</option><option value="video">Social video</option></select></label><nav className="mk-tabs" aria-label="Marketing workflow"><button type="button" disabled aria-current={requestedTab === 'sources' ? 'page' : undefined}>1. Sources</button><button type="button" disabled aria-current={requestedTab === 'facts' ? 'page' : undefined}>2. Fact review</button><button type="button" disabled aria-current={requestedTab === 'campaign' ? 'page' : undefined}>3. Campaign</button><button type="button" disabled aria-current={requestedTab === 'video' ? 'page' : undefined}>4. Social video</button></nav><section className="mk-panel"><h2>{requestedTab === 'sources' ? 'Property sources' : requestedTab === 'facts' ? 'Fact review' : requestedTab === 'video' ? 'Social video' : 'Campaign'}</h2><p role="status">Loading sources, facts and campaign history…</p></section></section>;
   const detailValue = currentDetail;
   const confirm = async (facts: Readonly<Record<string, unknown>>) => { setBusy(true); setFailure(undefined); try { await client.confirmFacts(detailValue.property.id, detailValue.property.revision, facts, createMarketingOperationId()); await load(); } catch (error) { setFailure(message(error)); } finally { setBusy(false); } };
   const loadOlder = async () => {
@@ -198,10 +201,17 @@ export function MarketingPage(props: FeatureProps & { readonly contextual?: bool
   };
   const scope = voiceStorageScope(props.profile.organisationId ?? '', props.profile.user.id, detailValue.property.id);
   const draftContext: MarketingDraftContext = { office: props.client, identity: { organisationId: props.profile.organisationId ?? '', userId: props.profile.user.id } };
-  const selectTab = (next: MarketingTab) => { setTabState({ hash: props.hash, tab: next }); };
+  const selectTab = (next: MarketingTab) => {
+    setTabState({ hash: props.hash, tab: next });
+    if (/^#properties\/[^/]+\/[^/]+\/marketing(?:\/(?:sources|facts|campaign|video))?$/u.test(props.hash)) {
+      props.onNavigate(`${props.hash.replace(/\/marketing(?:\/(?:sources|facts|campaign|video))?$/u, '/marketing')}/${next}`);
+    }
+  };
   const revision = <span className={`mk-badge mk-badge--${detailValue.property.factsStatus === 'confirmed' ? 'good' : 'neutral'}`}>Revision {detailValue.property.revision}</span>;
   return <section className="mk-page">{props.contextual
     ? <header className="mk-page-heading"><div><h2>Marketing workflow</h2></div>{revision}</header>
     : <PageHeader title={detailValue.property.address} description="Source-backed details, agency-branded previews and approved exports." actions={revision} />}
-    <Status error>{failure}</Status><nav className="mk-tabs" aria-label="Marketing workflow"><button type="button" aria-current={tab === 'sources' ? 'page' : undefined} onClick={() => { selectTab('sources'); }}>1. Sources</button><button type="button" aria-current={tab === 'facts' ? 'page' : undefined} onClick={() => { selectTab('facts'); }}>2. Fact review</button><button type="button" aria-current={tab === 'campaign' ? 'page' : undefined} onClick={() => { selectTab('campaign'); }}>3. Campaign</button></nav>{tab === 'sources' ? <Sources detail={detailValue} client={client} voiceEnabled={props.profile.agencyExperience === true && props.profile.estateAgents?.voiceEnabled === true} voiceScope={scope} draftContext={draftContext} busy={busy} onBusy={setBusy} onReload={load} onJob={onJob}/> : tab === 'facts' ? <FactEditor key={`${detailValue.property.id}:${String(detailValue.property.revision)}`} detail={detailValue} busy={busy} onConfirm={confirm}/> : <CampaignEditor key={detailValue.property.id} detail={detailValue} client={client} brandActive={Boolean(activeBrandId)} busy={busy} onBusy={setBusy} onReload={load} onLoadOlder={loadOlder} onCampaign={onCampaign} onJob={onJob} onNavigate={props.onNavigate}/>}</section>;
+    <Status error>{failure}</Status><label className="mk-tab-select"><span>Marketing section</span><select value={tab} onChange={event => { selectTab(event.target.value as MarketingTab); }}><option value="sources">Sources</option><option value="facts">Fact review</option><option value="campaign">Campaign</option><option value="video">Social video</option></select></label><nav className="mk-tabs" aria-label="Marketing workflow"><button type="button" aria-current={tab === 'sources' ? 'page' : undefined} onClick={() => { selectTab('sources'); }}>1. Sources</button><button type="button" aria-current={tab === 'facts' ? 'page' : undefined} onClick={() => { selectTab('facts'); }}>2. Fact review</button><button type="button" aria-current={tab === 'campaign' ? 'page' : undefined} onClick={() => { selectTab('campaign'); }}>3. Campaign</button><button type="button" aria-current={tab === 'video' ? 'page' : undefined} onClick={() => { selectTab('video'); }}>4. Social video</button></nav>{tab === 'sources' ? <Sources detail={detailValue} client={client} voiceEnabled={props.profile.agencyExperience === true && props.profile.estateAgents?.voiceEnabled === true} voiceScope={scope} draftContext={draftContext} busy={busy} onBusy={setBusy} onReload={load} onJob={onJob}/> : tab === 'facts' ? <FactEditor key={`${detailValue.property.id}:${String(detailValue.property.revision)}`} detail={detailValue} busy={busy} onConfirm={confirm}/> : tab === 'video'
+    ? <Suspense fallback={<section className="mk-panel" aria-busy="true"><p role="status">Loading the social video editor…</p></section>}><SocialVideoSection {...props} detail={detailValue} brandActive={Boolean(activeBrandId)}/></Suspense>
+    : <CampaignEditor key={detailValue.property.id} detail={detailValue} client={client} brandActive={Boolean(activeBrandId)} busy={busy} onBusy={setBusy} onReload={load} onLoadOlder={loadOlder} onCampaign={onCampaign} onJob={onJob} onNavigate={props.onNavigate}/>}</section>;
 }

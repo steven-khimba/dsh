@@ -85,9 +85,6 @@ export const estateSocialVideoContentSchema = estateSocialVideoBase.extend({
   if (content.narration.enabled && Object.values(content.videos).some(plan => plan.script.length === 0)) {
     context.addIssue({ code: 'custom', path: ['videos'], message: 'Narration is enabled, so every video plan needs a script' });
   }
-  if (!content.narration.enabled && Object.values(content.videos).some(plan => plan.script.length > 0)) {
-    context.addIssue({ code: 'custom', path: ['videos'], message: 'Narration is disabled, so video plans must not carry a script' });
-  }
 });
 
 export type EstateSocialVideoConfig = z.infer<typeof estateSocialVideoConfigSchema>;

@@ -38,6 +38,14 @@ const sections: readonly PropertySection[] = [
   "marketing",
   "activity",
 ];
+
+export function availablePropertySections(profile: {
+  readonly crmScope?: string | null;
+  readonly estateAgents?: { readonly enabled?: boolean } | null;
+}): readonly PropertySection[] {
+  if (profile.crmScope === "full") return sections;
+  return profile.estateAgents?.enabled === true ? ["overview", "marketing"] : ["overview"];
+}
 const collections: Readonly<
   Record<
     Exclude<PropertySection, "overview" | "marketing">,
@@ -336,6 +344,8 @@ export function PropertyDetail({
   };
   const source = safeHttpsUrl(property.sourceUrl);
   const summary = propertySummary(property);
+  const availableSections = availablePropertySections(props.profile);
+  const sectionAvailable = availableSections.includes(route.section);
   const refreshData = () => {
     onDataChanged();
     setFailureState({ client, message: "" });
@@ -366,7 +376,7 @@ export function PropertyDetail({
     }
   };
   const activeCollections =
-    route.section === "overview" || route.section === "marketing"
+    !sectionAvailable || route.section === "overview" || route.section === "marketing"
       ? []
       : collections[route.section];
   return (
@@ -393,8 +403,14 @@ export function PropertyDetail({
           </div>
         </div>
       </header>
+      <label className="property-section-select">
+        <span>Property section</span>
+        <select value={sectionAvailable ? route.section : "overview"} onChange={(event) => { navigate(event.target.value as PropertySection); }}>
+          {availableSections.map((section) => <option value={section} key={section}>{humanise(section)}</option>)}
+        </select>
+      </label>
       <nav className="property-tabs" aria-label="Property work">
-        {sections.map((section) => (
+        {availableSections.map((section) => (
           <button
             type="button"
             key={section}
@@ -426,6 +442,11 @@ export function PropertyDetail({
           </button>
         ))}
       </nav>
+      {!sectionAvailable ? <section className="property-panel property-section-unavailable" role="status">
+        <h2>{humanise(route.section)} is unavailable</h2>
+        <p>This agency’s current CRM connection does not provide this property section.</p>
+        <button type="button" className="secondary" onClick={() => { navigate("overview", null); }}>Open overview</button>
+      </section> : null}
       {props.profile.crmScope !== "full" && route.section === "overview" &&
       (!selected || validatedInstruction) ? (
         <BrochurePanel
@@ -536,7 +557,7 @@ export function PropertyDetail({
           </button>
         </div>
       ) : null}
-      {route.section === "overview" ? (
+      {sectionAvailable && route.section === "overview" ? (
         <>
           {editing && property.editor ? (
             <PropertyEditor
@@ -561,7 +582,7 @@ export function PropertyDetail({
             />
           ) : (
             <>
-              <section className="property-panel">
+              <div className="property-overview-grid"><section className="property-panel property-overview-facts">
                 <div className="property-section-heading">
                   <h2>Property facts</h2>
                   {property.editor &&
@@ -578,21 +599,6 @@ export function PropertyDetail({
                   ) : null}
                 </div>
                 <Facts property={property} />
-                {property.editor?.description ? (
-                  <div className="listing-copy">
-                    <h3>Listing copy</h3>
-                    {property.editor.description
-                      .split(/\r?\n/u)
-                      .filter(Boolean)
-                      .map((line, index) => (
-                        <p key={`${String(index)}-${line.slice(0, 12)}`}>
-                          {line}
-                        </p>
-                      ))}
-                  </div>
-                ) : (
-                  <p>No listing copy recorded.</p>
-                )}
                 <div className="property-actions">
                   {source ? (
                     <a
@@ -615,7 +621,7 @@ export function PropertyDetail({
                   updateProperty(updated);
                   refreshData();
                 }}
-              />
+              /></div>
               {props.profile.crmScope === "full" ||
               props.profile.crmPeopleEnabled === true ? (
                 <RelationshipsPanel
@@ -625,12 +631,28 @@ export function PropertyDetail({
                   readOnly={Boolean(property.archivedAt)}
                 />
               ) : null}
+              <section className="property-panel property-listing-copy">
+                <h2>Listing copy</h2>
+                {property.editor?.description ? (
+                  <details className="listing-copy">
+                    <summary>Read listing copy</summary>
+                    {property.editor.description
+                      .split(/\r?\n/u)
+                      .filter(Boolean)
+                      .map((line, index) => (
+                        <p key={`${String(index)}-${line.slice(0, 12)}`}>
+                          {line}
+                        </p>
+                      ))}
+                  </details>
+                ) : <p>No listing copy recorded.</p>}
+              </section>
               <HistoryPanel key={`${route.organisationId}:${property.id}:${String(property.revision)}`} client={client} propertyId={property.id} />
             </>
           )}
         </>
       ) : null}
-      {route.section === "work" ? (
+      {sectionAvailable && route.section === "work" ? (
         <>
           {!selected || validatedInstruction ? (
             <Composer
@@ -658,7 +680,7 @@ export function PropertyDetail({
           ) : null}
         </>
       ) : null}
-      {route.section === "activity" ? (
+      {sectionAvailable && route.section === "activity" ? (
         !selected || validatedInstruction ? (
           <Composer
             kind="activity"
@@ -681,13 +703,13 @@ export function PropertyDetail({
           onSaved={refreshData}
         />
       ))}
-      {route.section === "marketing" ? (
+      {sectionAvailable && route.section === "marketing" ? (
         <>
           {canLoadPropertySourceMaterials(
             property,
             props.profile.estateAgents?.enabled === true,
           ) ? (
-            <details className="property-marketing-workflow"><summary>Sources, facts & campaigns</summary>{props.renderMarketing?.()}</details>
+            <details className="property-marketing-workflow" open><summary>Sources, facts & campaigns</summary>{props.renderMarketing?.()}</details>
           ) : property.archivedAt ? (
             <section className="property-panel">
               <h2>Property marketing</h2>

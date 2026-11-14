@@ -36,7 +36,7 @@ test('slow members do not delay displaying Connections', async ({ page }) => {
     await scoped(route, { organisationId: 'proof-org', members: [] });
   });
 
-  await page.goto('/account-proof#/settings');
+  await page.goto('/account-proof#/settings/connections');
   const google = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Google Workspace' }) });
   await expect(google.getByText('Connected', { exact: true })).toBeVisible();
   await expect(google.getByText('agent@example.test', { exact: true })).toBeVisible();
@@ -83,25 +83,28 @@ test('failed Connections and team reads recover independently in place', async (
     return scoped(route, { revision: 1, style: { name: 'Proof agency', colour: '#006385', logo: null } });
   });
 
-  await page.goto('/account-proof#/settings');
+  await page.goto('/account-proof#/settings/connections');
   const connections = page.getByRole('heading', { name: 'Connections' }).locator('..').locator('..');
-  const team = page.getByRole('heading', { name: 'Your team' }).locator('..').locator('..');
   await expect(connections.getByRole('alert')).toContainText('Connections couldn’t be loaded.');
-  await expect(team.getByRole('alert')).toContainText('Team members couldn’t be loaded.');
   await expect(connections.getByText('Available', { exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Team', exact: true }).click();
+  const team = page.getByRole('heading', { name: 'Your team' }).locator('..').locator('..');
+  await expect(team.getByRole('alert')).toContainText('Team members couldn’t be loaded.');
   await expect(team.getByText('colleague@example.test', { exact: true })).toHaveCount(0);
   expect(brochureRequests).toBe(0);
 
   const failedConnections = connectionRequests;
   const failedMembers = memberRequests;
   connectionsAvailable = true;
+  await page.getByRole('link', { name: 'Connections', exact: true }).click();
   await connections.getByRole('button', { name: 'Try again' }).click();
   await expect(connections.getByText('Connected', { exact: true })).toBeVisible();
   await expect(connections.getByText('agent@example.test', { exact: true })).toBeVisible();
-  await expect(team.getByRole('alert')).toBeVisible();
   expect(memberRequests).toBe(failedMembers);
 
   membersAvailable = true;
+  await page.getByRole('link', { name: 'Team', exact: true }).click();
+  await expect(team.getByRole('alert')).toBeVisible();
   await team.getByRole('button', { name: 'Try again' }).click();
   await expect(team.getByText('colleague@example.test', { exact: true })).toBeVisible();
   expect(connectionRequests).toBeGreaterThan(failedConnections);

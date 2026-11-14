@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
-import { createPeopleClient, peopleRecordName, type GroupData, type OrganisationData, type PartyData, type PartyDetail, type PartyKind, type PartyRecord, type PersonData, type PostalAddress } from '../../adapters/people-client.js';
+import { createPeopleClient, peopleRecordName, type GroupData, type OrganisationData, type PartyData, type PartyDetail, type PartyKind, type PartyRecord, type PersonData, type PostalAddress, type RelationshipItem } from '../../adapters/people-client.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
 import { Dialog } from '../../shared/Dialog.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { PartyEditor } from './editors.js';
-import { ActivityPanel, HistoryPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, type PrivacyOutcome } from './panels.js';
+import { ActivityPanel, HistoryPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, relationshipRoleNames, type PrivacyOutcome } from './panels.js';
 import { canManagePeople, directory, errorMessage, idempotencyFor, linkedRecordHash, localDateToday, parsePeopleRoute, peopleRecordHash } from './model.js';
 import { PeopleTabs } from './PeopleTabs.js';
 import { StaffDirectory } from './StaffDirectory.js';
@@ -32,6 +32,16 @@ function committedRecordProblem(record: PartyRecord, expected: { readonly id?: s
 }
 function preferred(values: readonly { readonly value: string; readonly preferred: boolean }[]): string | undefined {
   return values.find(value => value.preferred)?.value ?? values[0]?.value;
+}
+
+const emailHref = (value: string): string | undefined => /^[^\s@]+@[^\s@]+$/u.test(value.trim()) ? `mailto:${encodeURIComponent(value.trim()).replace('%40', '@')}` : undefined;
+const telephoneHref = (value: string): string | undefined => {
+  const number = value.trim().replace(/(?!^)\+/gu, '').replace(/[^\d+]/gu, '');
+  return number.replace(/\D/gu, '').length >= 3 ? `tel:${number}` : undefined;
+};
+function preferredContactHref(values: readonly { readonly value: string; readonly preferred: boolean }[], href: (value: string) => string | undefined): string | undefined {
+  return href(values.find(item => item.preferred && href(item.value) !== undefined)?.value ?? '')
+    ?? values.map(item => href(item.value)).find((value): value is string => value !== undefined);
 }
 
 function addressText(address: PostalAddress): string {
@@ -98,8 +108,8 @@ function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArch
         <input id="people-directory-query" type="search" maxLength={320} autoComplete="off" placeholder={`Search ${directory[kind].plural}`} value={query} onChange={event => { setQuery(event.currentTarget.value); }} />
         <GhostIconButton type="submit" icon="search" label="Search" disabled={loading} />
       </div>
-      <GhostIconButton type="button" icon="add" label={`Add ${directory[kind].singular}`} onClick={onCreate} />
-      {kind === 'person' ? <GhostIconButton type="button" icon="archive" label={archivedOnly ? 'Show current people' : 'Show archived people'} aria-pressed={archivedOnly} disabled={loading} onClick={() => { setArchivedOnly(!archivedOnly); }} /> : null}
+      <GhostIconButton type="button" className="people-directory-action" icon="add" label={`Add ${directory[kind].singular}`} onClick={onCreate} />
+      {kind === 'person' ? <GhostIconButton type="button" className="people-directory-action" icon="archive" label={archivedOnly ? 'Show current people' : 'Show archived people'} aria-pressed={archivedOnly} disabled={loading} onClick={() => { setArchivedOnly(!archivedOnly); }} /> : null}
     </form>
     <p className="people-status" role="status">{loading && records.length === 0 ? `Loading ${directory[kind].plural}…` : failure && records.length === 0 ? '' : appliedQuery ? `${String(records.length)} ${records.length === 1 ? directory[kind].singular : directory[kind].plural} shown.` : ''}</p>
     {failure ? <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Try again</button></> : null}
@@ -110,12 +120,32 @@ function Directory({ kind, setKind, client, scopeIdentity, archivedOnly, setArch
 
 function Summary({ detail, organisationId }: { readonly detail: PartyDetail; readonly organisationId: string }) {
   const record = detail.record; const data = record.data;
-  const facts: readonly [string, string | null | undefined][] = record.kind === 'person' ? (() => { const person = data as PersonData; return [['Name', [person.givenName, person.familyName].filter(Boolean).join(' ') || person.displayName], ['Email', person.emails.map(item => item.value + (item.preferred ? ' (preferred)' : '')).join(', ')], ['Telephone', person.telephones.map(item => item.value + (item.preferred ? ' (preferred)' : '')).join(', ')], ['Postal address', person.addresses.map(addressText).join('\n')], ['Preferred channel', person.preferredChannel ? channelNames[person.preferredChannel] : null], ['Source', person.source]]; })()
-    : record.kind === 'organisation' ? (() => { const organisation = data as OrganisationData; return [['Legal name', organisation.legalName], ['Trading name', organisation.tradingName], ['Entity type', entityNames[organisation.entityType]], ['Registration', [organisation.registrationJurisdiction, organisation.registrationNumber].filter(Boolean).join(' · ')], ['Email', organisation.emails.map(item => item.value).join(', ')], ['Telephone', organisation.telephones.map(item => item.value).join(', ')], ['Postal address', organisation.addresses.map(addressText).join('\n')]]; })()
+  const contactValues = (values: readonly { readonly value: string; readonly preferred: boolean }[], href: (value: string) => string | undefined): ReactNode => <span className="people-contact-values">{values.map((item, index) => {
+    const target = href(item.value);
+    return <span key={`${item.value}:${String(index)}`}>{target ? <a href={target}>{item.value}</a> : item.value}{item.preferred ? ' (preferred)' : ''}</span>;
+  })}</span>;
+  const heading = peopleRecordName(record);
+  const facts: readonly [string, ReactNode][] = record.kind === 'person' ? (() => { const person = data as PersonData; const fullName = [person.givenName, person.familyName].filter(Boolean).join(' '); return [['Full name', fullName && fullName !== heading ? fullName : null], ['Email', person.emails.length > 0 ? contactValues(person.emails, emailHref) : null], ['Telephone', person.telephones.length > 0 ? contactValues(person.telephones, telephoneHref) : null], ['Postal address', person.addresses.map(addressText).join('\n')], ['Preferred channel', person.preferredChannel ? channelNames[person.preferredChannel] : null], ['Source', person.source]]; })()
+    : record.kind === 'organisation' ? (() => { const organisation = data as OrganisationData; return [['Legal name', organisation.legalName !== heading ? organisation.legalName : null], ['Trading name', organisation.tradingName && organisation.tradingName !== heading ? organisation.tradingName : null], ['Entity type', entityNames[organisation.entityType]], ['Registration', [organisation.registrationJurisdiction, organisation.registrationNumber].filter(Boolean).join(' · ')], ['Email', organisation.emails.length > 0 ? contactValues(organisation.emails, emailHref) : null], ['Telephone', organisation.telephones.length > 0 ? contactValues(organisation.telephones, telephoneHref) : null], ['Postal address', organisation.addresses.map(addressText).join('\n')]]; })()
       : [['Purpose', purposeNames[(data as GroupData).purpose]]];
-  return <section className="people-summary"><h2>{record.kind === 'person' ? 'Contact details' : record.kind === 'organisation' ? 'Organisation details' : 'Group details'}</h2><dl>{facts.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+  const emails = record.kind === 'party_group' ? [] : (data as PersonData | OrganisationData).emails;
+  const telephones = record.kind === 'party_group' ? [] : (data as PersonData | OrganisationData).telephones;
+  const email = preferredContactHref(emails, emailHref);
+  const telephone = preferredContactHref(telephones, telephoneHref);
+  const recordHref = `/account${peopleRecordHash(organisationId, record.id)}`;
+  const [copyStatus, setCopyStatus] = useState<string>();
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(new URL(recordHref, window.location.origin).href);
+      setCopyStatus('Link copied.');
+    } catch { setCopyStatus('Could not copy the link.'); }
+  };
+  return <section className="people-summary"><h2>{record.kind === 'person' ? 'Contact details' : record.kind === 'organisation' ? 'Organisation details' : 'Group details'}</h2>
+    {email || telephone ? <div className="people-contact-actions" aria-label="Contact actions">{email ? <a href={email}>Email</a> : null}{telephone ? <a href={telephone}>Call</a> : null}</div> : null}
+    <dl>{facts.filter(([, value]) => value !== null && value !== undefined && value !== '').map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     {detail.linkedParties.length > 0 && <><h3>{record.kind === 'organisation' ? 'Associated people' : 'Members'}</h3><ul className="people-linked">{detail.linkedParties.map(party => { const href = linkedRecordHash(organisationId, party); return <li key={party.id}>{href === undefined ? <span>{party.name}</span> : <a href={href}>{party.name}</a>}<small>{party.kind.replaceAll('_', ' ')}</small></li>; })}</ul></>}
-    <a className="people-direct-link" target="_blank" rel="noopener" href={`/account${peopleRecordHash(organisationId, record.id)}`}>Open or copy this {typeName(record.kind)} link ↗</a>
+    <div className="people-record-link-actions"><a className="people-direct-link" target="_blank" rel="noopener" href={recordHref}>Open {typeName(record.kind)} in new tab ↗</a><button type="button" className="people-text-button" onClick={() => { copyLink().catch(() => undefined); }}>Copy {typeName(record.kind)} link</button></div>
+    <p className="people-copy-status" role="status">{copyStatus}</p>
   </section>;
 }
 
@@ -137,9 +167,36 @@ function ContactRoles({ client, record }: { readonly client: ReturnType<typeof c
     : <p>No current property roles.</p>;
 }
 
+function RelationshipSummary({ client, record, organisationId, active, onOpen, onNavigate }: { readonly client: ReturnType<typeof createPeopleClient>; readonly record: PartyRecord; readonly organisationId: string; readonly active: boolean; readonly onOpen: () => void; readonly onNavigate: (hash: string) => void }) {
+  const [attempt, setAttempt] = useState(0);
+  const scope = `${record.kind}\u0000${record.id}\u0000${String(attempt)}`;
+  const [result, setResult] = useState<{ readonly scope: string; readonly items?: readonly RelationshipItem[]; readonly failure?: string }>(() => ({ scope }));
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    client.listRelationships(record.kind, record.id, undefined, controller.signal).then(page => {
+      if (!controller.signal.aborted) setResult({ scope, items: page.records });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setResult({ scope, failure: errorMessage(error) });
+    });
+    return () => { controller.abort(); };
+  }, [active, client, record.id, record.kind, scope]);
+  const current = result.scope === scope ? result : { scope };
+  const { items, failure } = current;
+  const counterpart = (item: RelationshipItem) => item.relationship.data.fromPartyId === record.id ? item.target : item.party;
+  return <section className="people-relationship-summary"><h2>Relationships</h2>
+    {failure ? <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" onClick={() => { setAttempt(value => value + 1); }}>Try again</button></>
+      : items === undefined ? <p role="status" className="people-status">Loading relationships…</p>
+        : items.length === 0 ? <><p>No relationships recorded.</p><button type="button" className="people-text-button" onClick={onOpen}>View relationships</button></>
+          : <><ul>{items.slice(0, 3).map(item => { const other = counterpart(item); const href = linkedRecordHash(organisationId, other); const role = relationshipRoleNames[item.relationship.data.role] ?? item.relationship.data.role.replaceAll('_', ' '); return <li key={item.relationship.id}>{href ? <a href={href} onClick={event => { event.preventDefault(); onNavigate(href); }}>{other.name || 'Untitled record'}</a> : <span>{other.name || 'Untitled record'}</span>}<small>{role}</small></li>; })}</ul><button type="button" className="people-text-button" onClick={onOpen}>View all relationships</button></>}
+  </section>;
+}
+
 function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacyReceipt }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly onBack: () => void; readonly onEdit: () => void; readonly onReload: (committed?: PartyRecord) => Promise<void>; readonly onPrivacyReceipt: (outcome: PrivacyOutcome) => void }) {
   type RecordSection = 'overview' | 'relationships' | 'activity' | 'history';
   const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [activeSection, setActiveSection] = useState<RecordSection>('overview'); const [visitedSections, setVisitedSections] = useState<ReadonlySet<RecordSection>>(() => new Set<RecordSection>(['overview'])); const [moreOpen, setMoreOpen] = useState(false); const [moreMounted, setMoreMounted] = useState(false); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile); const sectionId = useId();
+  const canArchive = record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined;
+  const canMerge = management && record.kind === 'person' && !record.archivedAt;
   const showMore = management || (record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined);
   const selectSection = (section: RecordSection) => {
     setActiveSection(section);
@@ -162,7 +219,7 @@ function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacy
     try { const saved = await client.archivePerson(record.id, record.revision, archiveKey.current); await onReload(saved); setMoreOpen(false); } catch (error) { setFailure(errorMessage(error)); setArchiving(false); }
   };
   return <>
-    <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={!record.archivedAt || showMore ? <>{!record.archivedAt ? <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button> : null}{showMore ? <button type="button" className="people-secondary" onClick={() => { setMoreMounted(true); setMoreOpen(true); }}>More actions</button> : null}</> : undefined}>
+    <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={!record.archivedAt || showMore ? <>{!record.archivedAt ? <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button> : null}{showMore ? <button type="button" className="people-secondary" onClick={() => { setMoreMounted(true); setMoreOpen(true); }}>Manage record</button> : null}</> : undefined}>
       <button type="button" className="people-back" onClick={onBack}>← All {directory[record.kind].plural}</button>
     </PageHeader>
     {record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
@@ -172,18 +229,20 @@ function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacy
     <div className="people-record-content">
       <div id={`${sectionId}-overview-panel`} role="tabpanel" aria-labelledby={`${sectionId}-overview-tab`} hidden={activeSection !== 'overview'}>
         <div className="people-record-overview"><Summary detail={detail} organisationId={organisationId} />
-          {record.kind === 'person' ? <section className="people-record-aside"><h2>Contact roles</h2><ContactRoles client={client} record={record} /></section> : null}
+          <aside className="people-record-aside">{record.kind === 'person' ? <section><h2>Contact roles</h2><ContactRoles client={client} record={record} /></section> : null}{activeSection === 'overview' ? <RelationshipSummary client={client} record={record} organisationId={organisationId} active onNavigate={props.onNavigate} onOpen={() => { selectSection('relationships'); }} /> : null}</aside>
         </div>
       </div>
-      {visitedSections.has('relationships') ? <div id={`${sectionId}-relationships-panel`} role="tabpanel" aria-labelledby={`${sectionId}-relationships-tab`} hidden={activeSection !== 'relationships'}><RelationshipsPanel client={client} record={record} organisationId={organisationId} onNavigate={props.onNavigate} onChanged={onReload} canEditRestricted={props.profile.crmScope === 'full'} /></div> : null}
-      {visitedSections.has('activity') ? <div id={`${sectionId}-activity-panel`} role="tabpanel" aria-labelledby={`${sectionId}-activity-tab`} hidden={activeSection !== 'activity'}><ActivityPanel client={client} record={record} /></div> : null}
-      {visitedSections.has('history') ? <div id={`${sectionId}-history-panel`} role="tabpanel" aria-labelledby={`${sectionId}-history-tab`} hidden={activeSection !== 'history'}>{activeSection === 'history' ? <HistoryPanel key={`${organisationId}:${record.id}:${String(record.revision)}`} client={client} record={record} /> : null}</div> : null}
+      <div id={`${sectionId}-relationships-panel`} role="tabpanel" aria-labelledby={`${sectionId}-relationships-tab`} hidden={activeSection !== 'relationships'}>{visitedSections.has('relationships') ? <RelationshipsPanel client={client} record={record} organisationId={organisationId} onNavigate={props.onNavigate} onChanged={onReload} canEditRestricted={props.profile.crmScope === 'full'} /> : null}</div>
+      <div id={`${sectionId}-activity-panel`} role="tabpanel" aria-labelledby={`${sectionId}-activity-tab`} hidden={activeSection !== 'activity'}>{visitedSections.has('activity') ? <ActivityPanel client={client} record={record} /> : null}</div>
+      <div id={`${sectionId}-history-panel`} role="tabpanel" aria-labelledby={`${sectionId}-history-tab`} hidden={activeSection !== 'history'}>{visitedSections.has('history') && activeSection === 'history' ? <HistoryPanel key={`${organisationId}:${record.id}:${String(record.revision)}`} client={client} record={record} /> : null}</div>
     </div>
-    {moreMounted ? <Dialog open={moreOpen} title="More actions" onClose={() => { setMoreOpen(false); }}>
+    {moreMounted ? <Dialog open={moreOpen} title="Manage record" onClose={() => { setMoreOpen(false); }}>
       <div className="people-more-dialog">
-        {record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined ? <section key="archive" className="people-dialog-section people-archive"><h3>Archive person</h3><p>Move this record out of the current People directory while keeping its CRM history.</p><button type="button" className="people-secondary" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive person</button>{detail.archiveBlockedReason ? <p>{detail.archiveBlockedReason}</p> : null}</section> : null}
-        {management && record.kind === 'person' && !record.archivedAt ? <MergePanel key="merge" client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /> : null}
-        {management ? <PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} /> : null}
+        {canArchive || canMerge ? <div className="people-action-group"><strong>Record maintenance</strong><p className="people-action-group__intro">Archive this record or reconcile a confirmed duplicate.</p>
+          {canArchive ? <section key="archive" className="people-dialog-section people-archive"><h3>Archive person</h3><p>Move this record out of the current People directory while keeping its CRM history.</p><button type="button" className="people-secondary" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive person</button>{detail.archiveBlockedReason ? <p>{detail.archiveBlockedReason}</p> : null}</section> : null}
+          {canMerge ? <MergePanel key="merge" client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /> : null}
+        </div> : null}
+        {management ? <div className="people-action-group people-action-group--sensitive"><strong>Privacy and personal data</strong><p className="people-action-group__intro">Export, anonymise or delete personal data through the reviewed privacy workflow.</p><PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} /></div> : null}
       </div>
     </Dialog> : null}
   </>;
@@ -315,7 +374,7 @@ export function PeoplePage(props: FeatureProps) {
           throw error;
         }
       };
-      recordContent = <RecordView props={props} client={client} detail={currentDetail} onBack={() => { setDetail(current => current?.scope === pageScope ? undefined : current); props.onNavigate('#people'); }} onEdit={() => { setEditing({ scope: pageScope, kind: currentDetail.record.kind, detail: currentDetail }); }} onReload={reload} onPrivacyReceipt={handlePrivacyOutcome} />;
+      recordContent = <RecordView key={pageScope} props={props} client={client} detail={currentDetail} onBack={() => { setDetail(current => current?.scope === pageScope ? undefined : current); props.onNavigate('#people'); }} onEdit={() => { setEditing({ scope: pageScope, kind: currentDetail.record.kind, detail: currentDetail }); }} onReload={reload} onPrivacyReceipt={handlePrivacyOutcome} />;
     }
   }
   return <>

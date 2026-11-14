@@ -16,13 +16,14 @@ interface EmailDirectorySnapshot {
   readonly error: string;
 }
 
-function createEmailDirectory(source: WorkspaceProfileSource) {
+export function createEmailDirectory(source: WorkspaceProfileSource) {
   const initialOrganisationId = source.getSnapshot()?.organisationId;
   let snapshot: EmailDirectorySnapshot = {
     ...(initialOrganisationId ? { organisationId: initialOrganisationId } : {}),
     addresses: [], loading: Boolean(initialOrganisationId), error: '',
   };
   let request: AbortController | undefined;
+  let settledOrganisationId: string | undefined;
   const listeners = new Set<() => void>();
   const publish = (next: EmailDirectorySnapshot) => {
     snapshot = next;
@@ -32,16 +33,18 @@ function createEmailDirectory(source: WorkspaceProfileSource) {
     const organisationId = source.getSnapshot()?.organisationId;
     request?.abort();
     if (!organisationId) {
+      settledOrganisationId = undefined;
       publish({ addresses: [], loading: false, error: '' });
       return;
     }
+    if (snapshot.organisationId !== organisationId) settledOrganisationId = undefined;
     const abort = new AbortController();
     request = abort;
-    publish({ organisationId, addresses: snapshot.organisationId === organisationId ? snapshot.addresses : [], loading: true, error: '' });
+    publish({ organisationId, addresses: snapshot.organisationId === organisationId ? snapshot.addresses : [], loading: settledOrganisationId !== organisationId, error: '' });
     loadAgencyEmailAddresses(organisationId, abort.signal).then(addresses => {
-      if (!abort.signal.aborted) publish({ organisationId, addresses, loading: false, error: '' });
+      if (!abort.signal.aborted) { settledOrganisationId = organisationId; publish({ organisationId, addresses, loading: false, error: '' }); }
     }).catch((reason: unknown) => {
-      if (!abort.signal.aborted) publish({ organisationId, addresses: [], loading: false, error: reason instanceof Error ? reason.message : 'Agency email addresses could not be loaded.' });
+      if (!abort.signal.aborted) { settledOrganisationId = undefined; publish({ organisationId, addresses: [], loading: false, error: reason instanceof Error ? reason.message : 'Agency email addresses could not be loaded.' }); }
     }).finally(() => { if (request === abort) request = undefined; });
   };
   return {

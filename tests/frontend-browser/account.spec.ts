@@ -265,7 +265,7 @@ test('a successful profile downgrade removes privileged controls and disabled de
   await page.evaluate(() => {
     const frame = document.createElement('iframe');
     frame.id = 'office-panel-proof';
-    frame.src = '/office-panel#settings';
+    frame.src = '/office-panel#settings/team';
     addEventListener('message', event => {
       if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
       const message = event.data as { readonly type?: unknown } | null;
@@ -277,7 +277,10 @@ test('a successful profile downgrade removes privileged controls and disabled de
   });
   const office = page.frameLocator('#office-panel-proof');
   await expect(office.getByRole('heading', { name: 'Your team' })).toBeVisible();
+  await office.getByRole('link', { name: 'Agency', exact: true }).click();
   await expect(office.getByRole('heading', { name: 'Office logo' })).toBeVisible();
+  await office.getByRole('link', { name: 'Team', exact: true }).click();
+  await expect(office.getByRole('heading', { name: 'Your team' })).toBeVisible();
 
   const reads = profileReads;
   currentProfile = profile({
@@ -291,8 +294,10 @@ test('a successful profile downgrade removes privileged controls and disabled de
     frame.contentWindow?.postMessage({ type: 'dsh-office:refresh-profile' }, location.origin);
   });
   await expect.poll(() => profileReads).toBe(reads + 1);
+  await expect.poll(() => office.locator('html').evaluate(() => location.hash)).toBe('#/settings/account');
   await expect(office.getByRole('heading', { name: 'Your team' })).toHaveCount(0);
   await expect(office.getByRole('heading', { name: 'Office logo' })).toHaveCount(0);
+  await expect(office.getByRole('link', { name: 'Team', exact: true })).toHaveCount(0);
 
   await office.locator('html').evaluate(() => { location.hash = '#people'; });
   await expect.poll(() => office.locator('html').evaluate(() => location.hash)).toBe('#/today');

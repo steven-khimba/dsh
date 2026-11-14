@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ActivityItem, LinkedRecord, MergeProposal, PartyRecord, PeopleClient, PrivacyReceipt, RelationshipData, RelationshipItem, RelationshipRecord } from '../../adapters/people-client.js';
+import type { ActivityItem, LinkedRecord, MergeProposal, PartyRecord, PeopleClient, PrivacyReceipt, RelationshipData, RelationshipItem, RelationshipRecord, StaffMember } from '../../adapters/people-client.js';
 import type { AuditCursor, AuditEvent, AuditValue } from '../../adapters/audit-client.js';
 import { peopleRecordName } from '../../adapters/people-client.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { errorMessage, idempotencyFor, linkedRecordHash, localDateToday } from './model.js';
 
-const roleNames: Readonly<Record<string, string>> = { owner: 'Owner', landlord: 'Landlord', occupier: 'Occupier', tenant: 'Tenant', seller: 'Seller', purchaser: 'Purchaser', applicant: 'Applicant', guarantor: 'Guarantor', representative: 'Representative', director: 'Director', solicitor: 'Solicitor', executor: 'Executor', authorised_agent: 'Authorised agent' };
+export const relationshipRoleNames: Readonly<Record<string, string>> = { owner: 'Owner', landlord: 'Landlord', occupier: 'Occupier', tenant: 'Tenant', seller: 'Seller', purchaser: 'Purchaser', applicant: 'Applicant', guarantor: 'Guarantor', representative: 'Representative', director: 'Director', solicitor: 'Solicitor', executor: 'Executor', authorised_agent: 'Authorised agent' };
+const roleNames = relationshipRoleNames;
 const partyRoles = ['representative', 'director', 'solicitor', 'executor', 'authorised_agent'] as const;
 const propertyRoles = ['owner', 'landlord', 'occupier', 'tenant', 'applicant'] as const;
 const allRoles = Object.keys(roleNames);
@@ -25,11 +26,12 @@ function auditValue(value: AuditValue | undefined): string {
   return JSON.stringify(value);
 }
 
-function HistoryEvent({ event }: { readonly event: AuditEvent }) {
+function HistoryEvent({ event, staff }: { readonly event: AuditEvent; readonly staff: ReadonlyMap<string, StaffMember> }) {
   const revisions = event.details && typeof event.details['fromRevision'] === 'number' && typeof event.details['toRevision'] === 'number'
     ? `Revision ${String(event.details['fromRevision'])} → ${String(event.details['toRevision'])}` : undefined;
+  const actor = staff.get(event.actor);
   return <li><div><strong>{auditAction(event.action)}</strong><time dateTime={event.at}>{new Date(event.at).toLocaleString('en-IE')}</time></div>
-    <small>Recorded by {event.actor}</small>
+    <small>Recorded by {actor?.name ?? event.actor}</small>
     {event.changes.length > 0 ? <dl>{event.changes.map(item => <div key={item.field}><dt>{auditAction(item.field)}</dt><dd>{item.redacted ? 'Changed — value hidden for privacy' : <>{auditValue(item.before)} <span aria-hidden="true">→</span> {auditValue(item.after)}</>}</dd></div>)}</dl> : revisions ? <p>{revisions}</p> : null}
   </li>;
 }
@@ -147,6 +149,7 @@ export function HistoryPanel({ client, record }: { readonly client: PeopleClient
   const [next, setNext] = useState<AuditCursor | null>(null);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<string>();
+  const [staff, setStaff] = useState<ReadonlyMap<string, StaffMember>>(() => new Map());
   const pending = useRef<AbortController | undefined>(undefined);
   const load = async (before?: AuditCursor) => {
     pending.current?.abort();
@@ -171,9 +174,16 @@ export function HistoryPanel({ client, record }: { readonly client: PeopleClient
     });
     return () => { pending.current?.abort(); pending.current = undefined; };
   }, [client, record]);
+  useEffect(() => {
+    const controller = new AbortController();
+    client.staff(controller.signal).then(members => {
+      if (!controller.signal.aborted) setStaff(new Map(members.map(member => [member.id, member])));
+    }).catch(() => undefined);
+    return () => { controller.abort(); };
+  }, [client]);
   return <section className="people-section"><h2>Record history</h2><p>Changes to this shared CRM record, including who made them and when.</p>
     {failure ? <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" disabled={loading} onClick={() => { load(next ?? undefined).catch(() => undefined); }}>Try again</button></> : null}
-    {events.length > 0 ? <ol className="people-timeline people-history">{events.map(event => <HistoryEvent key={`${event.source}:${event.id}`} event={event} />)}</ol>
+    {events.length > 0 ? <ol className="people-timeline people-history">{events.map(event => <HistoryEvent key={`${event.source}:${event.id}`} event={event} staff={staff} />)}</ol>
       : loading ? <p role="status">Loading record history…</p> : !failure ? <p>No history has been recorded for this record.</p> : null}
     {next && !failure ? <button type="button" className="people-secondary" disabled={loading} onClick={() => { load(next).catch(() => undefined); }}>Load earlier history</button> : null}
   </section>;

@@ -14,6 +14,7 @@ const require = createRequire(import.meta.url);
 const gatewayPath = require.resolve('@deepseek-ai/dsh-api-gateway');
 const connectionPath = require.resolve('@deepseek-ai/dsh-client-connection');
 const policyEnabled = process.argv.includes('--browser-policy');
+const agencyShellEnabled = process.env.DSH_VERIFY_AGENCY_SHELL === '1';
 const dataParent = resolve('.data');
 await mkdir(dataParent, { recursive: true });
 const dataRoot = await mkdtemp(resolve(dataParent, 'frontend-workspace-'));
@@ -224,6 +225,19 @@ async function verifyMobilePageHeader(page, heading) {
   await page.setViewportSize({ width: 1440, height: 960 });
 }
 
+/** @param {import('playwright').Page} page @param {import('playwright').Locator} heading */
+async function verifyAgencyMobileShellHeader(page, heading) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await heading.waitFor({ state: 'visible' });
+  const header = await page.locator('.dsh-mobile-topbar').boundingBox();
+  const panel = await page.locator('[data-center-col] [data-global-panel]').boundingBox();
+  const title = await heading.boundingBox();
+  assert(header && panel && title && Math.abs(panel.y - (header.y + header.height)) < 1
+    && title.y >= header.y && title.y + title.height <= header.y + header.height,
+  `Agency mobile shell header geometry differs: ${JSON.stringify({ header, panel, title })}`);
+  await page.setViewportSize({ width: 1440, height: 960 });
+}
+
 try {
   await run(process.execPath, ['scripts/build-packages.mjs'], 240_000);
   if (policyEnabled) {
@@ -303,7 +317,7 @@ try {
       workspaceId: 'frontend-proof-workspace',
       userId: 'frontend-proof-user',
       organisationId: 'frontend-proof-org',
-      agencyExperience: false,
+      agencyExperience: agencyShellEnabled,
       crmPeopleEnabled: true,
       capabilities: { webSearch: false, webFetch: false },
       theme: { appearance: 'light' },
@@ -327,6 +341,11 @@ try {
     status: 200,
     contentType: 'text/html',
     body: '<!doctype html><html><body><main><h1>Account destination</h1><output id="destination"></output></main><script>document.querySelector("#destination").textContent=location.hash;addEventListener("message",e=>{if(e.source!==parent||e.origin!==location.origin)return;if(e.data?.type==="dsh-office:signout-ping")parent.postMessage({type:"dsh-office:signout-ready"},location.origin);if(e.data?.type==="dsh-office:request-signout")parent.postMessage({type:"test:signout-request"},location.origin)});parent.postMessage({type:"dsh-office:signout-ready"},location.origin);</script></body></html>',
+  }));
+  await context.route('**/api/agency-email-addresses', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ organisationId: 'frontend-proof-org', addresses: [] }),
   }));
 
   await page.goto(runtimeBase, { waitUntil: 'domcontentloaded' });
@@ -548,28 +567,59 @@ try {
   await page.waitForTimeout(400);
   assert.equal(await page.locator('[data-center-col] [data-global-panel]').evaluate(element => globalThis.getComputedStyle(element).paddingTop), '0px',
     'Embedded pages reserve an empty row above their own mobile header');
-  if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-mobile-before.png') });
-  const mobileAvatar = await accountSettings.count() ? await accountSettings.boundingBox() : null;
-  if (!mobileAvatar || mobileAvatar.x + mobileAvatar.width <= 0 || mobileAvatar.x >= 390) {
-    await page.locator('[data-sidebar-opener]').first().click();
-    await accountSettings.waitFor({ state: 'visible' });
+  if (agencyShellEnabled) {
+    const topbar = page.locator('.dsh-mobile-topbar');
+    const nav = page.getByRole('navigation', { name: 'Primary', exact: true });
+    await topbar.waitFor({ state: 'visible' });
+    await nav.waitFor({ state: 'visible' });
+    const [topbarBounds, panelBounds, navBounds, newChatBounds] = await Promise.all([
+      topbar.boundingBox(), page.locator('[data-center-col] [data-global-panel]').boundingBox(), nav.boundingBox(),
+      topbar.getByRole('button', { name: 'New chat', exact: true }).boundingBox(),
+    ]);
+    assert(topbarBounds && panelBounds && navBounds && newChatBounds
+      && Math.abs(topbarBounds.y + topbarBounds.height - panelBounds.y) <= 1
+      && Math.abs(panelBounds.y + panelBounds.height - navBounds.y) <= 1
+      && newChatBounds.height >= 44,
+    `Mobile shell geometry differs: ${JSON.stringify({ topbarBounds, panelBounds, navBounds, newChatBounds })}`);
+    assert.deepEqual(await nav.getByRole('button').allTextContents(), ['Today', 'Properties', 'People', 'More']);
+    await nav.getByRole('button', { name: 'More', exact: true }).click();
+    const more = page.getByRole('menu', { name: 'More', exact: true });
+    await more.waitFor({ state: 'visible' });
+    assert.deepEqual(await more.getByRole('menuitem').allTextContents(), ['Calendar', 'Email', 'Scheduled tasks', 'Frontend verifier']);
+    if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'mobile-shell.png') });
+    await page.keyboard.press('Escape');
+    await more.waitFor({ state: 'hidden' });
+  } else {
+    if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-mobile-before.png') });
+    const mobileAvatar = await accountSettings.count() ? await accountSettings.boundingBox() : null;
+    if (!mobileAvatar || mobileAvatar.x + mobileAvatar.width <= 0 || mobileAvatar.x >= 390) {
+      await page.locator('[data-sidebar-opener]').first().click();
+      await accountSettings.waitFor({ state: 'visible' });
+    }
+    await waitFor('closed account menu before mobile test', async () => await accountSettings.getAttribute('aria-expanded') === 'false', 5_000);
+    await accountSettings.click();
+    await accountMenu.waitFor({ state: 'visible' });
+    const mobileMenuBounds = await accountMenu.boundingBox();
+    assert(mobileMenuBounds && mobileMenuBounds.x >= 0 && mobileMenuBounds.x + mobileMenuBounds.width <= 390 && mobileMenuBounds.y >= 0,
+      'The account menu overflows the mobile viewport');
+    if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-mobile.png') });
+    await page.keyboard.press('Escape');
+    await accountMenu.waitFor({ state: 'hidden' });
   }
-  await waitFor('closed account menu before mobile test', async () => await accountSettings.getAttribute('aria-expanded') === 'false', 5_000);
-  await accountSettings.click();
-  await accountMenu.waitFor({ state: 'visible' });
-  const mobileMenuBounds = await accountMenu.boundingBox();
-  assert(mobileMenuBounds && mobileMenuBounds.x >= 0 && mobileMenuBounds.x + mobileMenuBounds.width <= 390 && mobileMenuBounds.y >= 0,
-    'The account menu overflows the mobile viewport');
-  if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-mobile.png') });
-  await page.keyboard.press('Escape');
-  await accountMenu.waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
 
   await page.getByRole('button', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Email', exact: true }).click();
   await page.getByRole('heading', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
-  await verifyMobilePageHeader(page, page.getByRole('heading', { name: 'Email', exact: true }));
+  if (agencyShellEnabled) {
+    await verifyAgencyMobileShellHeader(
+      page,
+      page.locator('.dsh-mobile-topbar').getByRole('heading', { name: 'Email', exact: true }),
+    );
+  } else {
+    await verifyMobilePageHeader(page, page.getByRole('heading', { name: 'Email', exact: true }));
+  }
 
   // Email shares the native workspace's selected appearance, even when it
   // differs from the operating system preference.
@@ -774,7 +824,14 @@ try {
   const scheduleButton = page.getByRole('button', { name: 'Scheduled tasks', exact: true });
   const scheduleMarkup = await scheduleButton.evaluate(element => element.outerHTML);
   assert.equal(await scheduleHeading.count(), 1, `Scheduled tasks view did not mount:\n${(await page.locator('body').innerText()).slice(0, 4_000)}\nButton: ${scheduleMarkup}\nPage errors: ${pageErrors.join(' | ')}\nConsole: ${consoleMessages.join(' | ')}`);
-  await verifyMobilePageHeader(page, scheduleHeading);
+  if (agencyShellEnabled) {
+    await verifyAgencyMobileShellHeader(
+      page,
+      page.locator('.dsh-mobile-topbar').getByRole('heading', { name: 'Scheduled tasks', exact: true }),
+    );
+  } else {
+    await verifyMobilePageHeader(page, scheduleHeading);
+  }
 
   await waitFor('native schedule screen in workspace URL', () => new URL(page.url()).searchParams.get('screen') === 'scheduled');
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -815,7 +872,7 @@ try {
     sessionTexts = await sessionItems.allTextContents();
   }
   if (!sessionTexts.some(text => !text.includes('My workspace'))) {
-    await page.getByRole('button', { name: 'New task', exact: true }).last().click();
+    await page.getByRole('button', { name: agencyShellEnabled ? 'New chat' : 'New task', exact: true }).last().click();
     await page.waitForTimeout(1_000);
     sessionTexts = await sessionItems.allTextContents();
   }
@@ -1151,7 +1208,14 @@ try {
   assert.deepEqual(moduleErrors, [], `React/module errors: ${moduleErrors.join('\n')}`);
   const policyDenials = consoleMessages.filter(message => /(?:remote-access\/denied|browser product policy denied)/iu.test(message));
   assert.deepEqual(policyDenials, [], `Unexpected browser policy denials: ${policyDenials.join('\n')}`);
-  const unexpectedFailedResponses = failedResponses.filter(response => !/\/sessions\/[^/]+\/property-binding$/u.test(response));
+  const unexpectedFailedResponses = failedResponses.filter(response => {
+    if (/\/sessions\/[^/]+\/property-binding$/u.test(response)) return false;
+    // The assembled workspace smoke server does not own the gateway's private
+    // draft endpoint. Opening a new agency-shell chat therefore exercises the
+    // client's offline fallback and cleanup paths against 404/405 responses.
+    if (agencyShellEnabled && /^(?:404|405) .*\/office-drafts\/chat%3A/u.test(response)) return false;
+    return true;
+  });
   assert.deepEqual(unexpectedFailedResponses, [], `Unexpected failed browser responses: ${unexpectedFailedResponses.join('\n')}`);
 
   const [verifierSHA256, policySHA256, clientBundleSHA256] = await Promise.all([

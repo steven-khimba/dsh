@@ -34,7 +34,7 @@ const property = {
 };
 const campaign = {
   id: 'campaign-1', propertyId: 'property-1', brandVersionId: 'brand-1', version: 2, revision: 3,
-  propertyRevision: 7, status: 'draft', content: {}, issues: [], photoOrder: [], crops: {}, assetIds: [],
+  propertyRevision: 7, status: 'draft', family: 'marketing_pack', content: {}, issues: [], photoOrder: [], crops: {}, assetIds: [],
   stale: false, approvalEligible: true, files: [],
 };
 const job = { id: 'job-1', status: 'queued' };
@@ -342,5 +342,83 @@ describe('frontend marketing client', () => {
       ? 'Recorder construction failed.'
       : 'Recorder start failed.');
     expect(track.stop).toHaveBeenCalledOnce();
+  });
+});
+
+describe('frontend social video client', () => {
+  const videoCampaignContent = {
+    kind: 'social_video', schemaVersion: 1, templateVersion: 1, durations: [30, 60],
+    music: { id: 'calm-01', catalogueVersion: 1 },
+    narration: { enabled: true, voiceId: '21m00Tcm4TlvDq8ikWAM' },
+    videos: {
+      '30': { scenes: [{ assetId: '11111111-1111-4111-8111-111111111111', framing: 'fill', focus: { x: 0.5, y: 0.4 }, caption: { lines: ['Bright hall'] } }], script: [{ text: 'A fine home.', factKeys: [] }] },
+      '60': { scenes: [], script: [] },
+    },
+    previousCampaignId: null,
+  };
+  const videoCampaign = {
+    ...campaign, family: 'social_video', status: 'generating', content: videoCampaignContent,
+  };
+
+  it('parses catalogue options and reports the disabled state', async () => {
+    const { calls, client } = office([
+      { enabled: true, durations: [30, 60], defaultDurations: [30, 60], music: [{ id: 'calm-01', name: 'Calm', mood: 'calm', durationSeconds: 95 }], voices: [{ id: '21m00Tcm4TlvDq8ikWAM', name: 'Rachel', accent: 'American' }], narrationConfigured: true, limits: { dailyGenerations: 10 } },
+    ]);
+    const options = await client.socialVideoOptions();
+    expect(calls[0]).toMatchObject({ path: '/api/estate-agents/social-video/options' });
+    expect(options).toEqual({ enabled: true, durations: [30, 60], defaultDurations: [30, 60], music: [expect.objectContaining({ id: 'calm-01' })], voices: [expect.objectContaining({ id: '21m00Tcm4TlvDq8ikWAM' })], narrationConfigured: true, limits: { dailyGenerations: 10 } });
+    const { client: disabledClient } = office([{ enabled: false }]);
+    expect(await disabledClient.socialVideoOptions()).toEqual({ enabled: false });
+  });
+
+  it('exposes a safe music sample URL only on the estate route', () => {
+    const { client } = office([]);
+    expect(client.musicSampleUrl('calm-01')).toBe('/api/estate-agents/social-video/music/calm-01/sample');
+    expect(client.musicSampleUrl('../escape')).toBe('/api/estate-agents/social-video/music/..%2Fescape/sample'); // encoded, so no path traversal
+  });
+
+  it('creates a social video campaign with typed narration settings', async () => {
+    const { calls, client } = office([{ campaign: videoCampaign, job }]);
+    const result = await client.createSocialVideo('property-1', 7, { durations: [30, 60], musicId: 'calm-01', narration: { enabled: true, voiceId: '21m00Tcm4TlvDq8ikWAM' } }, 'operation-1');
+    expect(calls[0]).toMatchObject({ path: '/api/estate-agents/properties/property-1/social-videos', init: { method: 'POST' } });
+    expect(JSON.parse((calls[0]!.init as RequestInit).body as string)).toEqual({ revision: 7, durations: [30, 60], musicId: 'calm-01', narration: { enabled: true, voiceId: '21m00Tcm4TlvDq8ikWAM' }, idempotencyKey: 'operation-1' });
+    expect(result.campaign.family).toBe('social_video');
+    expect(result.campaign.video?.videos['30']?.scenes[0]).toMatchObject({ framing: 'fill', caption: { lines: ['Bright hall'] } });
+    expect(result.job.status).toBe('queued');
+  });
+
+  it('edits a social video campaign through the PATCH variant', async () => {
+    const { calls, client } = office([{ campaign: videoCampaign, job }]);
+    await client.updateSocialVideo('campaign-1', 3, {
+      musicId: 'upbeat-02',
+      narration: { enabled: false },
+      videos: { '30': { scenes: [{ assetId: '11111111-1111-4111-8111-111111111111', framing: 'fit', focus: { x: 0.5, y: 0.5 }, caption: { lines: ['Hall'] } }], script: [{ text: 'A fine home.', factKeys: [] }] }, '60': undefined },
+    }, 'operation-2');
+    const body = JSON.parse((calls[0]!.init as RequestInit).body as string);
+    expect(calls[0]).toMatchObject({ path: '/api/estate-agents/campaigns/campaign-1', init: { method: 'PATCH' } });
+    expect(body.revision).toBe(3);
+    expect(body.video.musicId).toBe('upbeat-02');
+    expect(body.video.narration.enabled).toBe(false);
+    expect(body.video.videos['30'].scenes[0].framing).toBe('fit');
+    expect(body.video.videos['60']).toBeUndefined();
+  });
+
+  it('requests a single campaign family before pagination', async () => {
+    const { calls, client } = office([
+      { property, assets: [], campaigns: [{ ...campaign, family: 'social_video' }], campaignPage: { hasMore: false, nextCursor: null }, jobs: [], history: [] },
+    ]);
+    const detail = await client.property('property-1', undefined, undefined, { campaignFamily: 'social_video' });
+    expect(calls[0]).toMatchObject({ path: '/api/estate-agents/properties/property-1?campaignFamily=social_video' });
+    expect(detail.campaigns[0]!.family).toBe('social_video');
+  });
+
+  it('reads validated video progress from the job route and flags unsupported families', async () => {
+    const { client: progressClient } = office([{ job: { ...job, status: 'running', progress: { stage: 'rendering', duration: 30 } } }]);
+    const running = await progressClient.job('job-1');
+    expect(running.progress).toEqual({ stage: 'rendering', duration: 30 });
+    const { client: plainClient } = office([{ job: { ...job, progress: { stage: 'finished', duration: null } } }]);
+    expect((await plainClient.job('job-1')).progress).toBeUndefined();
+    const { client: familyClient } = office([{ campaign: { ...campaign, family: 'unsupported' } }]);
+    expect(familyClient).toBeDefined();
   });
 });

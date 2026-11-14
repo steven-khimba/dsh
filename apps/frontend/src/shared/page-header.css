@@ -35,3 +35,7 @@
   .office-page-header .office-page-header__description { margin-top: 18px; }
   .office-page-header__actions { justify-content: flex-start; }
 }
+/* The embedded mobile frame sits below the shell's persistent header. */
+@media (max-width: 767px) {
+  .embedded-account .office-page-header .office-page-header__heading > h1 { margin-inline-start: 0; }
+}

@@ -3,12 +3,17 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { OfficeClient } from '../apps/frontend/src/adapters/office-client.js';
 import type { AuthenticatedOfficeProfile } from '../apps/frontend/src/contracts/account.js';
-import { SettingsPage } from '../apps/frontend/src/features/settings/SettingsPage.js';
+import { SettingsPage, settingsSectionFromHash } from '../apps/frontend/src/features/settings/SettingsPage.js';
 import { canRemoveMember, connectionCapabilities } from '../apps/frontend/src/features/settings/model.js';
 
 const member = { id: 'member-1', email: 'member@example.com', role: 'member' as const, status: 'active' as const };
 
 describe('frontend settings gates', () => {
+  it('maps focused and legacy settings destinations', () => {
+    expect(settingsSectionFromHash('#settings')).toBe('account');
+    expect(settingsSectionFromHash('#settings/connections')).toBe('connections');
+    expect(settingsSectionFromHash('#settings/unknown')).toBe('account');
+  });
   it('offers Microsoft shared-calendar access and limits SharePoint to elevated roles', () => {
     expect(connectionCapabilities('google', true).map(item => item.id)).toEqual(['mail', 'calendar', 'calendar-write', 'files']);
     expect(connectionCapabilities('microsoft', false).map(item => item.id)).toEqual(['mail', 'calendar', 'calendar-write', 'files', 'calendar-shared-write']);
@@ -31,15 +36,18 @@ describe('frontend settings gates', () => {
       theme: { appearance: 'system' },
     };
     const props = { client, hash: '#settings', onNavigate: vi.fn(), onLaunch: vi.fn(async () => undefined), onProfileChange: vi.fn(async () => undefined), onLinkChat: vi.fn(async () => undefined) };
-    const owner = renderToStaticMarkup(createElement(SettingsPage, { ...props, profile: base }));
-    expect(owner.match(/<dialog/g)).toHaveLength(2);
+    const focusedHashes = ['#settings/account', '#settings/agency', '#settings/connections', '#settings/team', '#settings/history', '#settings/advanced'];
+    const ownerPages = focusedHashes.map(hash => renderToStaticMarkup(createElement(SettingsPage, { ...props, hash, profile: base })));
+    const owner = ownerPages.join('');
+    expect(ownerPages.every(page => page.match(/<dialog/g)?.length === 2)).toBe(true);
     expect(owner).not.toContain('settings-dialog-backdrop');
     expect(owner).toContain('Brochure style');
     expect(owner).toContain('Voice notes');
     expect(owner).toContain('Email addresses');
     expect(owner).toContain('Your team');
     expect(owner).toContain('Office logo');
-    const ordinary = renderToStaticMarkup(createElement(SettingsPage, { ...props, profile: { ...base, crmScope: null, agencyExperience: false, officeLogoURL: null, organisations: [{ id: 'org-1', name: 'Estate Office', role: 'member' }] } }));
+    const ordinaryProfile = { ...base, crmScope: null, agencyExperience: false, officeLogoURL: null, organisations: [{ id: 'org-1', name: 'Estate Office', role: 'member' as const }] };
+    const ordinary = focusedHashes.map(hash => renderToStaticMarkup(createElement(SettingsPage, { ...props, hash, profile: ordinaryProfile }))).join('');
     expect(ordinary).not.toContain('Brochure style');
     expect(ordinary).not.toContain('Voice notes');
     expect(ordinary).not.toContain('Email addresses');

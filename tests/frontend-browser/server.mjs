@@ -55,7 +55,7 @@ const dealActionsStyle = dealActionsBuild.outputFiles.find(file => file.path.end
 if (!dealActionsScript || !dealActionsStyle) throw new Error('Deal actions browser proof output is incomplete.');
 
 const harness = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Frame bridge proof</title></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Frame bridge proof</title></head>
 <body><main><h1>Frame bridge proof</h1><div id="frames"></div></main>
 <script type="module" src="/bridge-harness.js"></script></body></html>`;
 

@@ -31,26 +31,29 @@ export function booleanFactInputValue(value: unknown): '' | 'true' | 'false' {
   return '';
 }
 
-const propertyRoute = /^#properties\/([^/]+)\/([^/]+)(?:(?:\/(overview|work|documents|marketing|activity))|(?:\/instructions\/([^/]+)(?:\/(overview|work|documents|marketing|activity))?))?$/u;
+const propertyRoute = /^#properties\/([^/]+)\/([^/]+)(?:(?:\/(overview|work|documents|marketing|activity)(?:\/(sources|facts|campaign|video))?)|(?:\/instructions\/([^/]+)(?:\/(overview|work|documents|marketing|activity))?))?$/u;
 
-function marketingRoute(hash: string): { readonly propertyId: string; readonly stage?: string } | undefined {
+function marketingRoute(hash: string): { readonly propertyId: string; readonly stage?: string; readonly tab?: MarketingTab } | undefined {
   const match = propertyRoute.exec(hash);
   if (!match) return undefined;
   const organisationId = decodeEntityRouteSegment(match[1] ?? '');
   const propertyId = decodeEntityRouteSegment(match[2] ?? '');
-  const instructionId = match[4] === undefined ? undefined : decodeEntityRouteSegment(match[4]);
-  if (!organisationId || !propertyId || match[4] !== undefined && !instructionId) return undefined;
-  const stage = match[3] ?? match[5];
-  return { propertyId, ...(stage ? { stage } : {}) };
+  const instructionId = match[5] === undefined ? undefined : decodeEntityRouteSegment(match[5]);
+  if (!organisationId || !propertyId || match[5] !== undefined && !instructionId) return undefined;
+  const stage = match[3] ?? match[6];
+  const tab = match[4] as MarketingTab | undefined;
+  return { propertyId, ...(stage ? { stage } : {}), ...(tab ? { tab } : {}) };
 }
 
 export function marketingPropertyId(hash: string): string | undefined {
   return marketingRoute(hash)?.propertyId;
 }
 
-export type MarketingTab = 'sources' | 'facts' | 'campaign';
+export type MarketingTab = 'sources' | 'facts' | 'campaign' | 'video';
 export function marketingPropertyTab(hash: string): MarketingTab {
-  const stage = marketingRoute(hash)?.stage;
+  const route = marketingRoute(hash);
+  if (route?.tab) return route.tab;
+  const stage = route?.stage;
   if (stage === 'overview') return 'facts';
   if (stage === 'marketing' || stage === 'activity') return 'campaign';
   return 'sources';

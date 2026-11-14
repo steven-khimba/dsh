@@ -38,6 +38,7 @@ import {
 } from './property-work-sidebar.js';
 import { parseWorkspaceScreen, workspacePanelDestination, workspaceScreenHref } from './workspace-route.js';
 import { frameCoalescer } from './frame-coalescer.js';
+import { mobileShellModel } from './mobile-shell.js';
 
 type ModuleRequire = (id: string) => Record<string, unknown>;
 
@@ -134,6 +135,29 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-office-startup-status::before{content:"";box-sizing:border-box;width:10px;height:10px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;animation:dsh-office-startup-spin .8s linear infinite}
 @keyframes dsh-office-startup-spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.dsh-office-startup-status::before{animation:none;border-right-color:currentColor;opacity:.65}}
+.dsh-mobile-shell{display:none}
+.dsh-mobile-topbar,.dsh-mobile-nav,.dsh-mobile-more{box-sizing:border-box;font-family:var(--dsh-font-family-text,system-ui)}
+@media(max-width:767px){
+  :root{--dsh-frame-header-inset:calc(52px + env(safe-area-inset-top,0px));--dsh-frame-footer-inset:calc(64px + env(safe-area-inset-bottom,0px));--dsh-frame-leading-clearance:0px}
+  html:has(.dsh-mobile-shell) [data-sidebar-drawer] button[aria-label="Toggle left sidebar"]{display:none!important}
+  html:has(.dsh-mobile-shell) [data-center-col],html:has(.dsh-mobile-shell) [data-rightbar-col]{padding-top:var(--dsh-frame-header-inset);min-height:0}
+  .dsh-mobile-shell{display:block;position:relative;z-index:40;min-height:calc(64px + env(safe-area-inset-bottom,0px));background:var(--dsw-alias-bg-layer-1)}
+  .dsh-mobile-topbar{position:fixed;z-index:42;inset:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:12px;height:var(--dsh-frame-header-inset);padding:calc(4px + env(safe-area-inset-top,0px)) max(14px,env(safe-area-inset-right,0px)) 4px max(14px,env(safe-area-inset-left,0px));border-bottom:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 94%,transparent);backdrop-filter:blur(18px)}
+  .dsh-mobile-topbar h1{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:16px;line-height:22px;letter-spacing:-.01em}
+  .dsh-mobile-topbar button{flex:none;min-width:44px;min-height:44px;padding:9px 12px;border:0;border-radius:9px;background:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--accent-label,#fff);font:600 13px/18px inherit;cursor:pointer}
+  .dsh-mobile-nav{position:fixed;z-index:42;inset:auto 0 0;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;align-items:start;min-height:calc(64px + env(safe-area-inset-bottom,0px));padding:5px max(6px,env(safe-area-inset-right,0px)) env(safe-area-inset-bottom,0px) max(6px,env(safe-area-inset-left,0px));border-top:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 96%,transparent);backdrop-filter:blur(18px)}
+  .dsh-mobile-nav__item{display:grid;place-items:center;align-content:center;gap:2px;min-width:0;min-height:54px;padding:3px 2px;border:0;border-radius:10px;background:transparent;color:var(--dsw-alias-label-secondary);font:500 10px/14px inherit;cursor:pointer}
+  .dsh-mobile-nav__item svg{width:21px;height:21px}.dsh-mobile-nav__item[aria-current="page"],.dsh-mobile-nav__item[aria-expanded="true"]{color:var(--office-accent,var(--dsw-alias-state-business-primary));background:color-mix(in srgb,var(--office-accent,var(--dsw-alias-state-business-primary)) 10%,transparent)}
+  .dsh-mobile-nav__item:focus-visible,.dsh-mobile-topbar button:focus-visible,.dsh-mobile-more button:focus-visible{outline:2px solid var(--dsw-focus-ring-color);outline-offset:-2px}
+  .dsh-mobile-more{position:fixed;z-index:43;right:10px;bottom:calc(72px + env(safe-area-inset-bottom,0px));left:10px;max-height:calc(100dvh - 140px - env(safe-area-inset-top,0px));padding:8px;overflow:auto;border:1px solid var(--dsw-alias-border-l3);border-radius:16px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 16px 48px rgb(0 0 0/.28)}
+  .dsh-mobile-more__section{padding:5px}.dsh-mobile-more__section+.dsh-mobile-more__section{border-top:1px solid var(--dsw-alias-border-l3)}
+  .dsh-mobile-more__label{display:block;padding:6px 8px;color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase}
+  .dsh-mobile-more button{display:flex;align-items:center;gap:12px;width:100%;min-height:46px;padding:9px 10px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary);font:500 14px/20px inherit;text-align:left;cursor:pointer}
+  .dsh-mobile-more button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dsh-mobile-more button svg{flex:none}.dsh-mobile-more button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  [data-sidebar-right-guide-entry="terminal"]{display:none!important}
+  [data-sidebar-right-guide-entry] kbd{display:none!important}
+  [data-sidebar-right-guide]{padding-inline:16px!important}
+}
 /* Toolbar classes from the pinned Harness workspace browser. */
 .bhn1Oq_sectionHeader,.bhn1Oq_rail > .bhn1Oq_search{display:none!important}
 .dsh-office-panel-message{box-sizing:border-box;display:grid;place-items:center;width:100%;height:100%;padding:32px;color:var(--dsw-alias-label-secondary);font:14px/20px var(--dsh-font-family-text,system-ui)}
@@ -502,6 +526,9 @@ moduleWindow.__ModuleLoader__.load({
     const SignOutIcon = createIcon('M10 4H5v16h5 M14 8l4 4-4 4 M8 12h10');
     const TodayIcon = createIcon('M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M12 2v2 M12 20v2 M4.93 4.93l1.41 1.41 M17.66 17.66l1.41 1.41 M2 12h2 M20 12h2 M6.34 17.66l-1.41 1.41 M19.07 4.93l-1.41 1.41');
     const ChevronIcon = createIcon('m9 6 6 6-6 6');
+    const PropertiesIcon = createIcon('M3 11.5 12 4l9 7.5 M5 10v10h14V10 M9 20v-6h6v6');
+    const EmailIcon = createIcon('M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M2 7l10 7L22 7');
+    const MoreIcon = createIcon('M5 12h.01 M12 12h.01 M19 12h.01');
 
     function AccountFooter(ctx: ClientContext): (props: Record<string, unknown>) => unknown {
       return function OfficeAccountFooter({ wide }: Record<string, unknown>): unknown {
@@ -605,6 +632,65 @@ moduleWindow.__ModuleLoader__.load({
     }
 
     const PeopleIcon = createIcon('M18 21a8 8 0 0 0-16 0 M15 8a5 5 0 1 1-10 0 5 5 0 0 1 10 0z M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3');
+
+    function MobileShell(ctx: ClientContext): () => unknown {
+      return function OfficeMobileShell(): unknown {
+        const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
+        const panel = React.useSyncExternalStore(ctx.layout.panelInfo.subscribe, ctx.layout.panelInfo.getSnapshot, ctx.layout.panelInfo.getSnapshot);
+        const sessions = React.useSyncExternalStore(ctx.sessions.list.subscribe, ctx.sessions.list.getSnapshot, ctx.sessions.list.getSnapshot);
+        const generation = React.useSyncExternalStore(ctx.connection.generation.subscribe, ctx.connection.generation.getSnapshot, ctx.connection.generation.getSnapshot);
+        const [moreOpen, setMoreOpen] = React.useState(false);
+        const moreId = React.useId();
+        const moreButton = React.useRef<HTMLButtonElement | null>(null);
+        const moreMenu = React.useRef<HTMLDivElement | null>(null);
+        React.useEffect(() => {
+          if (!moreOpen) return;
+          moreMenu.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+          const close = (event: KeyboardEvent) => { if (event.key === 'Escape') { setMoreOpen(false); moreButton.current?.focus(); } };
+          window.addEventListener('keydown', close);
+          return () => { window.removeEventListener('keydown', close); };
+        }, [moreOpen]);
+        if (context?.agencyExperience !== true) {
+          return generation === undefined ? h('div', { className: 'dsh-office-startup-status', role: 'status', 'aria-live': 'polite' }, 'Connecting to your workspace…') : null;
+        }
+        const active = panel.activePanelId;
+        const model = mobileShellModel(active, canAccessPeople(context), sessions.byId);
+        const select = (id: string) => { setMoreOpen(false); ctx.layout.selectPanel(id); };
+        const tab = (id: string, label: string, Icon: (props: Record<string, unknown>) => unknown) => h('button', {
+          key: id, type: 'button', className: 'dsh-mobile-nav__item', 'aria-current': active === id ? 'page' : undefined,
+          onClick: () => { select(id); },
+        }, h(Icon, { size: 21 }), h('span', null, label));
+        return h('div', { className: 'dsh-mobile-shell' },
+          generation === undefined && h('div', { className: 'dsh-office-startup-status', role: 'status', 'aria-live': 'polite' }, 'Connecting to your workspace…'),
+          h('header', { className: 'dsh-mobile-topbar' }, h('h1', null, model.title), h('button', {
+            type: 'button', onClick: () => { setMoreOpen(false); ctx.uiWorkspace.startSession(); },
+          }, 'New chat')),
+          moreOpen && h('div', { id: moreId, ref: moreMenu, className: 'dsh-mobile-more', role: 'menu', 'aria-label': 'More', onKeyDown: (event: KeyboardEvent) => {
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+            const items = Array.from(moreMenu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+            if (!items.length) return;
+            event.preventDefault();
+            const current = items.indexOf(document.activeElement as HTMLButtonElement);
+            const index = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+              : event.key === 'ArrowDown' ? (current + 1) % items.length : (current + items.length - 1) % items.length;
+            items[index]?.focus();
+          } },
+            h('div', { className: 'dsh-mobile-more__section' },
+              h('button', { type: 'button', role: 'menuitem', onClick: () => { select('office-calendar'); } }, h(CalendarIcon, { size: 19 }), h('span', null, 'Calendar')),
+              h('button', { type: 'button', role: 'menuitem', onClick: () => { select('dsh-email.workbench'); } }, h(EmailIcon, { size: 19 }), h('span', null, 'Email')),
+              h('button', { type: 'button', role: 'menuitem', onClick: () => { select('schedules'); } }, h(ScheduleIcon, { size: 19 }), h('span', null, 'Scheduled tasks')),
+            ),
+            model.recent.length > 0 && h('div', { className: 'dsh-mobile-more__section' }, h('span', { className: 'dsh-mobile-more__label' }, 'Recent chats'),
+              ...model.recent.map(([id, session]) => h('button', { key: id, type: 'button', role: 'menuitem', onClick: () => { setMoreOpen(false); ctx.uiWorkspace.openSession(id); } }, h('span', null, session.displayTitle?.trim() || 'Untitled chat')))),
+            h('div', { className: 'dsh-mobile-more__section' }, h('button', { type: 'button', role: 'menuitem', onClick: () => { select('office-settings'); } }, h(SettingsIcon, { size: 19 }), h('span', null, context.accountName?.trim() || 'Account settings'))),
+          ),
+          h('nav', { className: 'dsh-mobile-nav', 'aria-label': 'Primary' },
+            tab('office-today', 'Today', TodayIcon), tab('estate-properties', 'Properties', PropertiesIcon),
+            model.primaryIds.includes('estate-people') ? tab('estate-people', 'People', PeopleIcon) : null,
+            h('button', { ref: moreButton, type: 'button', className: 'dsh-mobile-nav__item', 'aria-current': model.moreActive ? 'page' : undefined, 'aria-expanded': moreOpen, 'aria-haspopup': 'menu', 'aria-controls': moreOpen ? moreId : undefined, onClick: () => { setMoreOpen(value => !value); } }, h(MoreIcon, { size: 21 }), h('span', null, 'More')),
+          ));
+      };
+    }
 
     function AccountPanel(ctx: ClientContext, panelId: string, section: string, label: string): () => unknown {
       return function OfficeAccountPanel(): unknown {
@@ -1614,24 +1700,6 @@ moduleWindow.__ModuleLoader__.load({
       };
     }
 
-    function WorkspaceStartupStatus(ctx: ClientContext): () => unknown {
-      return function OfficeWorkspaceStartupStatus(): unknown {
-        const generation = React.useSyncExternalStore(
-          ctx.connection.generation.subscribe,
-          ctx.connection.generation.getSnapshot,
-          ctx.connection.generation.getSnapshot,
-        );
-        // Connection recovery remains automatic and authoritative. This slot
-        // only makes the real native readiness boundary visible to the user.
-        if (generation !== undefined) return null;
-        return h('div', {
-          className: 'dsh-office-startup-status',
-          role: 'status',
-          'aria-live': 'polite',
-        }, 'Connecting to your workspace…');
-      };
-    }
-
     function installStyles(): () => void {
       const previous = document.getElementById(STYLE_ID);
       if (previous !== null) return () => undefined;
@@ -1718,7 +1786,7 @@ moduleWindow.__ModuleLoader__.load({
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
         ctx.slots.inject('shell.bottom', () => ctx.slots.register(
           { name: 'shell.bottom' },
-          WorkspaceStartupStatus(ctx),
+          MobileShell(ctx),
         ));
         ctx.effect(() => installNativeDraftRecovery(ctx, () => draftIdentity(officeContext), contextStore.subscribe), 'hosted-office: private drafts');
         ctx.effect(() => installNativeAppearanceBridge({

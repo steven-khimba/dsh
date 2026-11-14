@@ -64,7 +64,7 @@ async function expectCompactHeader(page: Page, title: string, width: number): Pr
     };
   });
   expect.soft(geometry.y, `${title} top edge`).toBeCloseTo(10, 0);
-  expect.soft(geometry.x, `${title} leading edge`).toBeCloseTo(52, 0);
+  expect.soft(geometry.x, `${title} leading edge`).toBeCloseTo(20, 0);
   expect.soft(geometry.fontSize, `${title} font size`).toBe('22px');
   expect.soft(geometry.lineHeight, `${title} line height`).toBe('28px');
   expect.soft(geometry.right, `${title} right edge`).toBeLessThanOrEqual(width);

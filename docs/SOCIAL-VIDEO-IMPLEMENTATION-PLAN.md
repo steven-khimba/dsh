@@ -1,7 +1,37 @@
 # Property social video generator — implementation handoff
 
 **Date:** 14 November 2026  
-**Status:** Proposed implementation handoff incorporating the adversarial review. This document does not indicate that the feature has been implemented or released.
+**Status:** Implemented in this repository (milestones 1–5) with automated gateway, runtime and browser qualification. Production enablement remains incomplete by design: licensed music tracks, the auditioned voice allowlist, live ElevenLabs qualification, the three-property production benchmark and platform compatibility checks are outstanding (see §10). The organisation allowlist is empty, so the feature is disabled everywhere until those items are completed.
+
+## 0. Implementation record (14 November 2026)
+
+### Delivered
+
+| Milestone | Delivered | Gate evidence |
+| --- | --- | --- |
+| 1 — Contracts and compatibility | `social_video` content/config schemas in `packages/estate-agents/src/contracts.ts`; family-aware latest-version, approval, history and pagination in `apps/gateway/src/estate-agents.ts` (`campaignFamily` filter applied before pagination; org-scoped family predicate in the approve subquery); video export manifest and media-signature validation in `apps/gateway/src/estate-exports.ts` | Legacy pack suite unchanged and green; synthetic video campaign reaches approval with no brochure files; newer video never blocks pack approval and vice versa; unknown kinds fail with a controlled 422 (`tests/social-video.test.ts`) |
+| 2 — Renderer and fixtures | Deterministic FFmpeg renderer in `runtime/estate/social-video-render.mjs` (1080×1920@30, exact 900/1,800 frames incl. transition overlap, CRF 20 with bitrate ceiling, yuv420p limited range, −16 LUFS / −1 dBTP mix, covers, caption overlays rasterised via sharp so no user text reaches an ffmpeg expression) | Runtime qualification renders the plan's three fixtures (typical house, small apartment with 3 photos and music-only, large property with 30 photos across two vision batches), validates codecs/dimensions/frame counts and stays inside the 12-minute deadline |
+| 3 — Broker transport and recovery | `/estate/*` broker on `EstateContainer` (source streaming with digest checks, curated music, streamed provisional uploads with intent-then-bytes and identity-conflict rejection, progress, checkpoints, artefact reuse); organisation coordinator on the existing `ESTATE_JOBS` DO under `social-video-org:<orgId>` (one lease, rolling daily counters, narration-character reservation, reservations/cleanup records) with role separation enforced both ways; alarm video path with a 720 s cap; one-batch publication with receipt re-verification against R2; cleanup on permanent failure, cancellation, disable and the recovery sweep | Gateway tests cover publication, retryable-failure checkpoint retention, exhausted-attempt cleanup, missing-object permanent failure with reclamation, cancellation, stale-epoch/identity fencing, upload idempotency and quota reservation (26/26 in `tests/social-video.test.ts`) |
+| 4 — Model planning and narration | Vision analysis in 24-image batches on bounded thumbnails; copy planning grounded in confirmed CRM facts with numeric grounding checks; ElevenLabs `eleven_multilingual_v2` speech-with-timing through a gateway-only credential; character-level alignment mapped to sentence boundaries; one shortening pass for generated overruns, explicit overrun errors for edited scripts; narration audio/timing retained immediately and reused by identity across infrastructure retries | Runtime qualification rejects oversized decodes (>40 MP), ungrounded numbers, overlong captions and both overrun paths permanently; narration quota is reserved before provider dispatch and uncertain outcomes are never refunded |
+| 5 — Property interface | Fourth "Social video" tab inside Properties → Marketing (`SocialVideoSection.tsx`, lazy-loaded), with duration/music/narration/voice controls, music samples, native inline video playback with covers, real progress stages polled from the job route (refresh-safe), expandable editor (captions, framing, script, music, voice), regenerate, family-scoped version history, approval dialog and downloads; adapter methods in `adapters/marketing-client.ts` | Browser test drives generate → progress → refresh/remount → preview → approve → download and validates the submitted body; 15/15 browser marketing tests and 46/46 marketing client/model tests pass |
+
+### Review findings addressed
+
+- Shared caps are now family-aware: video outputs validate against 40 MiB/MP4, 1 MiB/cover and the 96 MiB retained-output allowance, while ordinary-pack limits are untouched (`verifiedCampaignFileBytes`, upload caps, publication checks).
+- Storage saturation is bounded by the coordinator's output reservation plus the existing 1 GiB database trigger at commit; uncommitted objects are reclaimed through the deletion queue. Retention of superseded versions remains a product decision recorded here.
+- Internal artefacts are rejected by an explicit allowlist on public routes (the download predicate now excludes `video-narration`, `video-narration-timing`, `video-render-manifest`), not hidden by the UI; file views emit no URLs for them.
+- The "property-wide" wording was corrected in implementation: the family predicate keeps the organisation scope (`organisation_id, property_id, version`).
+
+### Verification status
+
+- `npm test`: 1,144 tests green (115 files), including the new suites.
+- `npm run lint`, root/backend/frontend/runtime (strict) typechecks: clean.
+- `npm run test:estate-runtime`: the social-video qualification passes end to end (`ESTATE_SOCIAL_VIDEO_ONLY=1` prints the contract list). **Environment note:** this machine's local Python cannot load WeasyPrint's native libraries (`libgobject`), which breaks the pre-existing brochure suite on HEAD as well; `ESTATE_SKIP_PYTHON=1` documents that skip explicitly in the summary. CI/containers are unaffected and must leave both toggles unset.
+- `npm run check` end-to-end and the four remaining named scripts (`test:frontend:browser`, `test:browser-policy`, `test:frontend:workspace`, full `test:estate-runtime`) still need a final clean-machine run.
+
+### Not done (production enablement per §10)
+
+Licensed music tracks (the checked-in catalogue is empty by design), the product owner's auditioned voice allowlist (a placeholder premade set ships in `runtime/estate/social-video/voices.json`), live ElevenLabs qualification, the three-property production benchmark with measured timings/costs, real-device media review, private Instagram/TikTok compatibility checks and `ESTATE_SOCIAL_VIDEO_ORGS` configuration. The feature stays disabled everywhere until these are completed; mock tests do not substitute for that qualification.
 
 ## 1. Outcome and agreed scope
 

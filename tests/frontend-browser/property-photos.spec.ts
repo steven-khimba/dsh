@@ -230,7 +230,7 @@ test("failed photo saves retain edits and the exact retry identity", async ({
   ).toBeVisible();
 });
 
-test("photo gallery remains two columns on phones and three on desktop without overflow", async ({
+test("photo gallery uses two columns at its available width and the overview reflows without overflow", async ({
   page,
 }) => {
   const { gallery } = await installGallery(page);
@@ -246,7 +246,14 @@ test("photo gallery remains two columns on phones and three on desktop without o
         (element) =>
           getComputedStyle(element).gridTemplateColumns.split(" ").length,
       );
-    expect(columns).toBe(width > 980 ? 3 : 2);
+    expect(columns).toBe(2);
+    const facts = await page.locator(".property-overview-facts").boundingBox();
+    const galleryBox = await gallery.boundingBox();
+    if (width > 980) {
+      expect(facts && galleryBox && galleryBox.x > facts.x && Math.abs(galleryBox.y - facts.y) < 2).toBe(true);
+    } else {
+      expect(facts && galleryBox && galleryBox.y >= facts.y + facts.height).toBe(true);
+    }
     expect(
       await gallery.evaluate(
         (element) => element.scrollWidth <= element.clientWidth,

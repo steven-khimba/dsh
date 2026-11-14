@@ -88,6 +88,7 @@ export interface EstateJob {
   readonly error?: string | null;
   readonly result?: unknown;
   readonly retryOf?: string;
+  readonly progress?: { readonly stage: VideoJobStage; readonly duration: number | null };
 }
 
 export interface CampaignContent {
@@ -110,7 +111,9 @@ export interface EstateCampaign {
   readonly revision: number;
   readonly propertyRevision: number;
   readonly status: string;
+  readonly family: CampaignFamily;
   readonly content: CampaignContent;
+  readonly video?: SocialVideoContent;
   readonly issues: readonly { readonly message: string; readonly blocking: boolean }[];
   readonly photoOrder: readonly string[];
   readonly crops: Readonly<Record<string, 'centre' | 'top' | 'bottom' | 'left' | 'right'>>;
@@ -186,6 +189,44 @@ export interface CampaignPatch {
   readonly useActiveBrand?: boolean;
 }
 
+export type SocialVideoDuration = 30 | 60;
+export interface SocialVideoMusicOption { readonly id: string; readonly name: string; readonly mood: string; readonly durationSeconds: number }
+export interface SocialVideoVoiceOption { readonly id: string; readonly name: string; readonly accent: string }
+export interface SocialVideoOptions {
+  readonly enabled: boolean;
+  readonly durations?: readonly SocialVideoDuration[];
+  readonly defaultDurations?: readonly SocialVideoDuration[];
+  readonly music?: readonly SocialVideoMusicOption[];
+  readonly voices?: readonly SocialVideoVoiceOption[];
+  readonly narrationConfigured?: boolean;
+  readonly limits?: { readonly dailyGenerations: number };
+}
+export type SocialVideoFraming = 'fill' | 'fit';
+export interface SocialVideoScene { readonly assetId: string; readonly framing: SocialVideoFraming; readonly focus: { readonly x: number; readonly y: number }; readonly caption: { readonly lines: readonly string[] } }
+export interface SocialVideoSentence { readonly text: string; readonly factKeys: readonly string[] }
+export interface SocialVideoPlan { readonly scenes: readonly SocialVideoScene[]; readonly script: readonly SocialVideoSentence[] }
+export interface SocialVideoContent {
+  readonly kind: 'social_video'; readonly schemaVersion: number; readonly templateVersion: number;
+  readonly durations: readonly SocialVideoDuration[];
+  readonly music: { readonly id: string; readonly catalogueVersion: number };
+  readonly narration: { readonly enabled: boolean; readonly voiceId: string | null };
+  readonly videos: Readonly<Record<'30' | '60', SocialVideoPlan | undefined>>;
+  readonly previousCampaignId: string | null;
+}
+export interface SocialVideoCreateInput {
+  readonly durations: readonly SocialVideoDuration[];
+  readonly assetIds?: readonly string[];
+  readonly musicId: string;
+  readonly narration: { readonly enabled: boolean; readonly voiceId?: string };
+}
+export interface SocialVideoEdit {
+  readonly musicId?: string;
+  readonly narration?: { readonly enabled: boolean; readonly voiceId?: string };
+  readonly videos?: Readonly<Record<'30' | '60', SocialVideoPlan | undefined>>;
+}
+export type CampaignFamily = 'marketing_pack' | 'social_video' | 'unsupported';
+export type VideoJobStage = 'queued' | 'preparing' | 'planning' | 'narration' | 'rendering' | 'uploading' | 'validating' | 'ready';
+
 export interface CreateMarketingPropertyInput {
   readonly address: string;
   readonly category: string | null;
@@ -202,12 +243,16 @@ export interface MarketingClient {
   uploadDraftMaterial(file: File, kind: AssetKind, operationId: string, signal?: AbortSignal): Promise<MarketingAsset>;
   deleteDraftMaterial(assetId: string, signal?: AbortSignal): Promise<void>;
   attachDraftMaterials(propertyId: string, assetIds: readonly string[], signal?: AbortSignal): Promise<readonly MarketingAsset[]>;
-  property(id: string, beforeVersion?: number, signal?: AbortSignal): Promise<PropertyMarketingDetail>;
+  property(id: string, beforeVersion?: number, signal?: AbortSignal, options?: { readonly campaignFamily?: 'marketing_pack' | 'social_video' }): Promise<PropertyMarketingDetail>;
   uploadPropertyAsset(propertyId: string, file: File, kind: AssetKind, operationId: string, signal?: AbortSignal): Promise<MarketingAsset>;
   deletePropertyAsset(propertyId: string, assetId: string, signal?: AbortSignal): Promise<void>;
   extract(propertyId: string, revision: number, assetIds: readonly string[], operationId: string, signal?: AbortSignal): Promise<EstateJob>;
   confirmFacts(propertyId: string, revision: number, facts: Readonly<Record<string, unknown>>, operationId: string, signal?: AbortSignal): Promise<MarketingProperty>;
   createCampaign(propertyId: string, revision: number, assetIds: readonly string[], operationId: string, signal?: AbortSignal): Promise<{ readonly campaign: EstateCampaign; readonly job: EstateJob }>;
+  socialVideoOptions(signal?: AbortSignal): Promise<SocialVideoOptions>;
+  musicSampleUrl(trackId: string): string | undefined;
+  createSocialVideo(propertyId: string, revision: number, input: SocialVideoCreateInput, operationId: string, signal?: AbortSignal): Promise<{ readonly campaign: EstateCampaign; readonly job: EstateJob }>;
+  updateSocialVideo(campaignId: string, revision: number, edit: SocialVideoEdit, operationId: string, signal?: AbortSignal): Promise<{ readonly campaign: EstateCampaign; readonly job: EstateJob }>;
   updateCampaign(campaignId: string, revision: number, patch: CampaignPatch, operationId: string, signal?: AbortSignal): Promise<{ readonly campaign: EstateCampaign; readonly job: EstateJob }>;
   approveCampaign(campaignId: string, revision: number, signal?: AbortSignal): Promise<EstateCampaign>;
   job(id: string, signal?: AbortSignal): Promise<EstateJob>;
@@ -254,6 +299,13 @@ function job(value: unknown): EstateJob {
     ...(row['error'] === null || typeof row['error'] === 'string' ? { error: row['error'] } : {}),
     ...(row['result'] !== undefined ? { result: row['result'] } : {}),
     ...(optionalText(row['retryOf']) ? { retryOf: text(row['retryOf']) } : {}),
+    ...((() => {
+      const progress = typeof row['progress'] === 'object' && row['progress'] !== null ? object(row['progress']) : undefined;
+      const stage = progress ? text(progress['stage']) : '';
+      return progress && ['queued', 'preparing', 'planning', 'narration', 'rendering', 'uploading', 'validating', 'ready'].includes(stage)
+        ? { progress: { stage: stage as VideoJobStage, duration: progress['duration'] === 30 || progress['duration'] === 60 ? progress['duration'] : null } }
+        : {};
+    })()),
   };
 }
 
@@ -323,14 +375,46 @@ function content(value: unknown): CampaignContent {
   return { headline: text(row['headline']), description: text(row['description']), features: list(row['features']).filter((item): item is string => typeof item === 'string'), socialCaptions: list(row['socialCaptions']).filter((item): item is string => typeof item === 'string'), approvalEmail: text(row['approvalEmail']) };
 }
 
+function videoContent(value: unknown): SocialVideoContent | undefined {
+  const row = typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  if (!row || row['kind'] !== 'social_video') return undefined;
+  const videos: Record<'30' | '60', SocialVideoPlan | undefined> = { '30': undefined, '60': undefined };
+  const rawVideos = typeof row['videos'] === 'object' && row['videos'] !== null && !Array.isArray(row['videos']) ? row['videos'] as Record<string, unknown> : {};
+  for (const key of ['30', '60'] as const) {
+    const plan = typeof rawVideos[key] === 'object' && rawVideos[key] !== null ? object(rawVideos[key]) : undefined;
+    if (!plan) continue;
+    videos[key] = {
+      scenes: list(plan['scenes']).map(value => {
+        const scene = object(value), focus = object(scene['focus']), caption = object(scene['caption']);
+        const framing = scene['framing'] === 'fit' ? 'fit' : 'fill';
+        return { assetId: text(scene['assetId']), framing, focus: { x: number(focus['x'], 0.5), y: number(focus['y'], 0.5) }, caption: { lines: list(caption['lines']).filter((line): line is string => typeof line === 'string') } };
+      }),
+      script: list(plan['script']).map(value => {
+        const sentence = object(value);
+        return { text: text(sentence['text']), factKeys: list(sentence['factKeys']).filter((key): key is string => typeof key === 'string') };
+      }),
+    };
+  }
+  const narration = object(row['narration']), music = object(row['music']);
+  const durations = list(row['durations']).filter((duration): duration is SocialVideoDuration => duration === 30 || duration === 60);
+  return {
+    kind: 'social_video', schemaVersion: number(row['schemaVersion'], 1), templateVersion: number(row['templateVersion'], 1),
+    durations, music: { id: text(music['id']), catalogueVersion: number(music['catalogueVersion']) },
+    narration: { enabled: boolean(narration['enabled']), voiceId: narration['voiceId'] === null || narration['voiceId'] === undefined ? null : text(narration['voiceId']) },
+    videos, previousCampaignId: row['previousCampaignId'] === null || row['previousCampaignId'] === undefined ? null : text(row['previousCampaignId']),
+  };
+}
+
 function campaign(value: unknown): EstateCampaign {
   const row = object(value);
   if (typeof row['id'] !== 'string' || typeof row['revision'] !== 'number') throw new MarketingClientError('The campaign response was invalid.');
+  const family: CampaignFamily = row['family'] === 'social_video' ? 'social_video' : row['family'] === 'unsupported' ? 'unsupported' : 'marketing_pack';
+  const video = family === 'social_video' ? videoContent(row['content']) : undefined;
   const cropValues = typeof row['crops'] === 'object' && row['crops'] !== null && !Array.isArray(row['crops']) ? row['crops'] as Record<string, unknown> : {};
   const crops: Record<string, 'centre' | 'top' | 'bottom' | 'left' | 'right'> = {};
   for (const [id, value] of Object.entries(cropValues)) if (value === 'centre' || value === 'top' || value === 'bottom' || value === 'left' || value === 'right') crops[id] = value;
   return {
-    id: row['id'], propertyId: text(row['propertyId']), brandVersionId: text(row['brandVersionId']), version: number(row['version']), revision: row['revision'], propertyRevision: number(row['propertyRevision']), status: text(row['status']), content: content(row['content']),
+    id: row['id'], propertyId: text(row['propertyId']), brandVersionId: text(row['brandVersionId']), version: number(row['version']), revision: row['revision'], propertyRevision: number(row['propertyRevision']), status: text(row['status']), family, content: content(row['content']), ...(video ? { video } : {}),
     issues: list(row['issues']).map(value => { const issue = typeof value === 'object' && value !== null ? object(value) : {}; return { message: text(issue['message'], String(value)), blocking: boolean(issue['blocking']) }; }),
     photoOrder: list(row['photoOrder']).filter((id): id is string => typeof id === 'string'), crops, assetIds: list(row['assetIds']).filter((id): id is string => typeof id === 'string'), stale: boolean(row['stale']), approvalEligible: boolean(row['approvalEligible']), files: list(row['files']).map(asset),
     ...(typeof row['createdAt'] === 'number' ? { createdAt: row['createdAt'] } : {}),
@@ -408,8 +492,11 @@ export function createMarketingClient(client: OfficeClient): MarketingClient {
     async uploadDraftMaterial(file, kind, operationId, signal) { const result = object(await request('/draft-material/assets', withSignal({ method: 'POST', headers: { 'content-type': file.type || 'application/octet-stream', 'x-filename': encode(file.name), 'x-asset-kind': kind, 'x-idempotency-key': operationId }, body: file }, signal))); return asset(result['asset']); },
     async deleteDraftMaterial(assetId, signal) { await request(`/draft-material/assets/${encode(assetId)}`, withSignal({ method: 'DELETE' }, signal)); },
     async attachDraftMaterials(propertyId, assetIds, signal) { const result = object(await request(`/properties/${encode(propertyId)}/draft-material`, withSignal(json('POST', { assetIds }), signal))); return list(result['assets']).map(asset); },
-    async property(id, beforeVersion, signal) {
-      const result = object(await request(`/properties/${encode(id)}${beforeVersion ? `?campaignBeforeVersion=${String(beforeVersion)}` : ''}`, withSignal({}, signal)));
+    async property(id, beforeVersion, signal, options) {
+      const query = new URLSearchParams();
+      if (beforeVersion) query.set('campaignBeforeVersion', String(beforeVersion));
+      if (options?.campaignFamily) query.set('campaignFamily', options.campaignFamily);
+      const result = object(await request(`/properties/${encode(id)}${query.size ? `?${query.toString()}` : ''}`, withSignal({}, signal)));
       const page = object(result['campaignPage']);
       return { property: property(result['property']), assets: list(result['assets']).map(asset), campaigns: list(result['campaigns']).map(campaign), campaignPage: { hasMore: boolean(page['hasMore']), nextCursor: typeof page['nextCursor'] === 'number' ? page['nextCursor'] : null }, jobs: list(result['jobs']).map(job), history: list(result['history']).map(value => { const row = object(value); return { action: text(row['action']), createdAt: number(row['createdAt']), ...(optionalText(row['targetId']) ? { targetId: text(row['targetId']) } : {}), ...(optionalText(row['actorUserId']) ? { actorUserId: text(row['actorUserId']) } : {}) }; }) };
     },
@@ -421,6 +508,30 @@ export function createMarketingClient(client: OfficeClient): MarketingClient {
     async extract(propertyId, revision, assetIds, operationId, signal) { return job(object(await request(`/properties/${encode(propertyId)}/extract`, withSignal(json('POST', { revision, assetIds, idempotencyKey: operationId }), signal)))['job']); },
     async confirmFacts(propertyId, revision, facts, operationId, signal) { return property(object(await request(`/properties/${encode(propertyId)}/facts/confirm`, withSignal(json('POST', { revision, facts }, operationId), signal)))['property']); },
     async createCampaign(propertyId, revision, assetIds, operationId, signal) { const result = object(await request(`/properties/${encode(propertyId)}/campaigns`, withSignal(json('POST', { revision, assetIds, idempotencyKey: operationId }), signal))); return { campaign: campaign(result['campaign']), job: job(result['job']) }; },
+    async socialVideoOptions(signal) {
+      const result = object(await request('/social-video/options', withSignal({}, signal)));
+      if (!boolean(result['enabled'])) return { enabled: false };
+      const stage = (value: unknown): SocialVideoDuration | undefined => value === 30 || value === 60 ? value : undefined;
+      return {
+        enabled: true,
+        durations: list(result['durations']).map(stage).filter((duration): duration is SocialVideoDuration => duration !== undefined),
+        defaultDurations: list(result['defaultDurations']).map(stage).filter((duration): duration is SocialVideoDuration => duration !== undefined),
+        music: list(result['music']).map(value => { const track = object(value); return { id: text(track['id']), name: text(track['name']), mood: text(track['mood']), durationSeconds: number(track['durationSeconds']) }; }),
+        voices: list(result['voices']).map(value => { const voice = object(value); return { id: text(voice['id']), name: text(voice['name']), accent: text(voice['accent']) }; }),
+        narrationConfigured: boolean(result['narrationConfigured']),
+        limits: { dailyGenerations: number(object(result['limits'])['dailyGenerations'], 10) },
+      };
+    },
+    musicSampleUrl(trackId) { return safeMarketingUrl(`/api/estate-agents/social-video/music/${encode(trackId)}/sample`); },
+    async createSocialVideo(propertyId, revision, input, operationId, signal) {
+      const result = object(await request(`/properties/${encode(propertyId)}/social-videos`, withSignal(json('POST', { revision, durations: [...input.durations], ...(input.assetIds ? { assetIds: [...input.assetIds] } : {}), musicId: input.musicId, narration: { enabled: input.narration.enabled, ...(input.narration.voiceId ? { voiceId: input.narration.voiceId } : {}) }, idempotencyKey: operationId }), signal)));
+      return { campaign: campaign(result['campaign']), job: job(result['job']) };
+    },
+    async updateSocialVideo(campaignId, revision, edit, operationId, signal) {
+      const videos = edit.videos ? Object.fromEntries(Object.entries(edit.videos).map(([key, plan]) => [key, plan ? { scenes: plan.scenes.map(scene => ({ assetId: scene.assetId, framing: scene.framing, focus: { ...scene.focus }, caption: { lines: [...scene.caption.lines] } })), script: plan.script.map(sentence => ({ text: sentence.text, factKeys: [...sentence.factKeys] })) } : undefined])) : undefined;
+      const result = object(await request(`/campaigns/${encode(campaignId)}`, withSignal(json('PATCH', { revision, ...(edit.musicId !== undefined ? { video: { musicId: edit.musicId, ...(edit.narration ? { narration: edit.narration } : {}), ...(videos !== undefined ? { videos } : {}) } } : { video: { ...(edit.narration ? { narration: edit.narration } : {}), ...(videos !== undefined ? { videos } : {}) } }), idempotencyKey: operationId }), signal)));
+      return { campaign: campaign(result['campaign']), job: job(result['job']) };
+    },
     async updateCampaign(campaignId, revision, patch, operationId, signal) { const result = object(await request(`/campaigns/${encode(campaignId)}`, withSignal(json('PATCH', { revision, ...patch, idempotencyKey: operationId }), signal))); return { campaign: campaign(result['campaign']), job: job(result['job']) }; },
     async approveCampaign(campaignId, revision, signal) { return campaign(object(await request(`/campaigns/${encode(campaignId)}/approve`, withSignal(json('POST', { revision }), signal)))['campaign']); },
     async job(id, signal) { return job(object(await request(`/jobs/${encode(id)}`, withSignal({}, signal)))['job']); },

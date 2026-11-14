@@ -12,7 +12,7 @@ import {
 } from "../../contracts/entity-route.js";
 
 const detailRoute = new RegExp(
-  "^#properties/([^/]+)/([^/]+)(?:/(overview|work|documents|marketing|activity))?$",
+  "^#properties/([^/]+)/([^/]+)(?:/(overview|work|documents|marketing|activity)(?:/(sources|facts|campaign|video))?)?$",
   "u",
 );
 const instructionRoute = new RegExp(
@@ -25,6 +25,7 @@ export interface PropertyRoute {
   readonly propertyId: string;
   readonly instructionId: string | null;
   readonly section: PropertySection;
+  readonly marketingTab?: "sources" | "facts" | "campaign" | "video";
 }
 
 /** Stable component identity for state that must never cross CRM resources. */
@@ -60,6 +61,7 @@ export function parsePropertyRoute(hash: string): PropertyRoute | null {
     propertyId,
     instructionId: null,
     section: (detail[3] ?? "overview") as PropertySection,
+    ...(detail[4] ? { marketingTab: detail[4] as "sources" | "facts" | "campaign" | "video" } : {}),
   };
 }
 

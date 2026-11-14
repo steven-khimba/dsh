@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { destinationOrganisation, resolveAccountLocation } from "../apps/frontend/src/navigation.js";
 
-const access = { agencyExperience: true, peopleEnabled: true, crmScope: "full" as const };
+const access = { agencyExperience: true, peopleEnabled: true, crmScope: "full" as const, settingsElevated: true };
 describe("frontend account navigation", () => {
   it("opens the authorised private calendar for agency and general workspaces", () => {
     for (const value of [access, { agencyExperience: false, peopleEnabled: false }]) {
@@ -26,6 +26,14 @@ describe("frontend account navigation", () => {
       resolveAccountLocation("#people/org-a/person-a", access).section,
     ).toBe("people");
   });
+
+  it("keeps an explicit property marketing workflow tab", () => {
+    expect(resolveAccountLocation("#properties/org-a/property-a/marketing/sources", access)).toEqual({
+      section: "properties",
+      hash: "#properties/org-a/property-a/marketing/sources",
+      redirected: false,
+    });
+  });
   it("canonicalises encoded entity links and decodes organisation checks", () => {
     expect(resolveAccountLocation("#properties/org:one/property:one/instructions/instruction:one/work", access)).toEqual({
       section: "properties",
@@ -48,7 +56,7 @@ describe("frontend account navigation", () => {
   it("maps old links onto canonical subordinate destinations", () => {
     const redirects = new Map([
       ["#chats", "#today"],
-      ["#connections", "#settings"],
+      ["#connections", "#settings/connections"],
       ["#files", "#work/files"],
       ["#catalogue/org-a/property-a", "#properties/org-a/property-a"],
       ["#legacy-properties", "#properties"],
@@ -64,6 +72,24 @@ describe("frontend account navigation", () => {
       });
     }
     expect(resolveAccountLocation("#work/files", access)).toEqual({ section: "work", hash: "#work/files", redirected: false });
+  });
+
+  it("keeps focused settings destinations", () => {
+    for (const section of ["account", "agency", "connections", "team", "history", "advanced"]) {
+      expect(resolveAccountLocation(`#settings/${section}`, access)).toEqual({
+        section: "settings", hash: `#settings/${section}`, redirected: false,
+      });
+    }
+    expect(resolveAccountLocation("#settings/unknown", access).hash).toBe("#today");
+  });
+
+  it("canonicalises settings destinations the current member cannot use", () => {
+    expect(resolveAccountLocation("#settings/team", { ...access, settingsElevated: false })).toEqual({
+      section: "settings", hash: "#settings/account", redirected: true,
+    });
+    expect(resolveAccountLocation("#settings/agency", {
+      agencyExperience: false, peopleEnabled: false, crmScope: null, settingsElevated: false,
+    })).toEqual({ section: "settings", hash: "#settings/account", redirected: true });
   });
 
   it("keeps Work as the clean non-agency home", () => {

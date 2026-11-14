@@ -15,7 +15,7 @@ const property = (overrides: Partial<MarketingProperty> = {}): MarketingProperty
   ...overrides,
 });
 const campaign: EstateCampaign = {
-  id: 'campaign-1', propertyId: 'property-1', brandVersionId: 'brand-1', version: 2, revision: 4, propertyRevision: 4, status: 'ready',
+  id: 'campaign-1', propertyId: 'property-1', brandVersionId: 'brand-1', version: 2, revision: 4, propertyRevision: 4, status: 'ready', family: 'marketing_pack',
   content: { headline: 'A fine home', description: 'Original copy', features: ['Garden'], socialCaptions: ['For sale'], approvalEmail: 'Please review.' },
   issues: [], photoOrder: ['photo-1', 'photo-2'], crops: { 'photo-1': 'top' }, assetIds: ['photo-1', 'photo-2'], stale: false, approvalEligible: true, files: [],
 };
@@ -35,6 +35,8 @@ describe('frontend marketing model', () => {
     expect(marketingPropertyTab('#properties/agency-1/property-1')).toBe('sources');
     expect(marketingPropertyTab('#properties/agency-1/property-1/documents')).toBe('sources');
     expect(marketingPropertyTab('#properties/agency-1/property-1/overview')).toBe('facts');
+    expect(marketingPropertyTab('#properties/agency-1/property-1/marketing/sources')).toBe('sources');
+    expect(marketingPropertyTab('#properties/agency-1/property-1/marketing/campaign')).toBe('campaign');
     for (const stage of ['marketing', 'activity']) expect(marketingPropertyTab(`#properties/agency-1/property-1/${stage}`)).toBe('campaign');
     expect(marketingPropertyTab('#properties/agency-1/property-1/instructions/instruction-1/documents')).toBe('sources');
     expect(marketingPropertyTab('#properties/agency-1/property-1/instructions/instruction-1/overview')).toBe('facts');

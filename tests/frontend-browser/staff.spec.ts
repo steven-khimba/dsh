@@ -2,7 +2,7 @@ import { expect } from '@playwright/test';
 import { test } from './embedded-office.js';
 
 test('Staff under People shows agency contact details and roles on mobile and supports search', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 320, height: 720 });
   await page.route('**/api/me', route => route.fulfill({ json: {
     authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
     organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }], crmScope: 'full', crmPeopleEnabled: true, agencyExperience: true,
@@ -13,6 +13,22 @@ test('Staff under People shows agency contact details and roles on mobile and su
     { id: 'staff-2', name: 'Grace Hopper', email: 'grace@example.test', phone: null, roles: ['member'] },
   ] } }));
   await page.goto('/account-proof#people');
+  for (const name of ['People', 'Organisations', 'Groups', 'Staff']) {
+    const button = page.getByRole('navigation', { name: 'People record types' }).getByRole('button', { name, exact: true });
+    await expect(button).toBeVisible();
+    expect(await button.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.right <= window.innerWidth && bounds.height >= 44;
+    })).toBe(true);
+  }
+  for (const name of ['Add person', 'Show archived people']) {
+    const action = page.getByRole('button', { name, exact: true });
+    await expect(action.locator('.ghost-icon-button__tooltip')).toBeVisible();
+    expect(await action.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.right <= window.innerWidth && bounds.height >= 44;
+    })).toBe(true);
+  }
   await page.getByRole('button', { name: 'Staff', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Staff', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
@@ -25,7 +41,7 @@ test('Staff under People shows agency contact details and roles on mobile and su
   await page.getByLabel('Search staff').fill('nobody');
   await expect(page.getByRole('status').filter({ hasText: 'No staff match' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.getByRole('button', { name: '← People', exact: true }).click();
+  await page.getByRole('button', { name: 'People', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Staff', exact: true })).toBeVisible();
 });
 

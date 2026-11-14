@@ -58,6 +58,7 @@
 }
 .today-dashboard .today-section .work-list > li > a strong,
 .today-dashboard .today-section .work-list > li > .row-button strong { overflow-wrap: anywhere; font-weight: 600; }
+.today-dashboard .today-property-address { display:-webkit-box; overflow:hidden; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
 .today-dashboard .today-section .work-list > li > a span,
 .today-dashboard .today-section .work-list > li > .row-button span { color: var(--muted); font-size: 0.8125rem; }
 .today-dashboard .today-section .work-list > li > a:hover strong,

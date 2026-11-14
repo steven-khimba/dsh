@@ -107,6 +107,22 @@ Canonical mutations use CRM revision compare-and-swap and CRM idempotency receip
 Catalogue edits immediately affect marketing reads. A changed canonical revision
 invalidates the earlier fact confirmation and makes derived campaigns stale.
 
+Social video campaigns are a strict content variant of the existing
+`estate_campaigns` and `estate_campaign_files` records: the `social_video`
+discriminator in `content_json` separates them from ordinary marketing packs for
+version history, approval eligibility and pagination, and rows without the
+discriminator remain ordinary packs. Video MP4s and cover JPEGs are ordinary
+campaign artefacts; internal narration audio, alignment timing and the render
+manifest are committed artefacts that public file routes reject explicitly
+rather than hide. Provisional renders live under attempt-scoped R2 keys until
+the job's publication batch commits them; uncommitted objects are deleted
+through the existing deletion queue. Organisation coordination state (one
+active generation lease, rolling daily generation and narration-character
+counters, output reservations and narration checkpoints) is coordination-only
+state in the existing `ESTATE_JOBS` Durable Object under
+`social-video-org:<organisationId>` identities. No table, second property
+master or provider credential in the browser or container is introduced.
+
 Local artefact approval records a review of a specific property revision. It does
 not approve or update the canonical property. Rendering, approval, preview and
 download check CRM's current revision and confirmation; a concurrent later edit

@@ -11,8 +11,8 @@ import { encodeEntityRouteSegment } from '../../contracts/entity-route.js';
 import './today.css';
 
 const labels = {
-  attention: ['Agency work', 'Shared with your agency', 'You’re up to date.'],
-  work: ['Private to you', 'Recent chats and drafts', 'Your recent chats and private drafts will appear here.'],
+  attention: ['Needs attention', 'Shared with your agency', 'You’re up to date.'],
+  work: ['Continue working', 'Recent chats and drafts', 'Your recent chats and private drafts will appear here.'],
   schedule: ['Scheduled work', 'Private to you', 'No tasks due in the next seven days.'],
 } as const;
 
@@ -68,7 +68,7 @@ interface ContinuedWork {
 }
 
 export function attentionDestination(organisationId: string, propertyId: string, stage: TodayAttentionItem['stage']): string {
-  const tab = { details: 'overview', assets: 'documents', campaign: 'marketing' }[stage];
+  const tab = { details: 'overview', assets: 'marketing/sources', campaign: 'marketing/campaign' }[stage];
   return `#properties/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(propertyId)}/${tab}`;
 }
 
@@ -159,7 +159,7 @@ function Section({ id, refreshToken = 0, ...props }: FeatureProps & { readonly i
         : <button type="button" className="text-button row-button" disabled={!profile.modelConfigured || launching} onClick={() => { launch({ sessionId: item.id }); }}><strong>{item.title}</strong><span>{item.hasDraft ? 'Private draft · ' : ''}{displayTime(item.updatedAt)}</span></button>}
       {item.files?.length ? <div className="file-links">{item.files.map(file => <a key={file.id} href={`/api/files/${encodeURIComponent(file.id)}`} download>{file.filename}</a>)}</div> : null}
     </li>) : snapshot?.items.map(item => <li key={'propertyId' in item ? item.propertyId : item.id}>
-      {'propertyId' in item ? <a href={attentionDestination(profile.organisationId ?? '', item.propertyId, item.stage)} onClick={event => { event.preventDefault(); onNavigate(attentionDestination(profile.organisationId ?? '', item.propertyId, item.stage)); }}><strong>{item.address}</strong><span>{item.action}</span></a>
+      {'propertyId' in item ? <a href={attentionDestination(profile.organisationId ?? '', item.propertyId, item.stage)} onClick={event => { event.preventDefault(); onNavigate(attentionDestination(profile.organisationId ?? '', item.propertyId, item.stage)); }}><strong className="today-property-address" title={item.address}>{item.address.split(',').slice(0, 2).join(',')}</strong><span>{item.action}</span></a>
         : 'timezone' in item ? <><strong>{item.title}</strong><span>{item.running ? 'Delivery in progress' : item.scheduledAt && Date.parse(item.scheduledAt) < Date.parse(snapshot.updatedAt) ? 'Waiting to deliver' : item.scheduledAt ? `Next: ${displayTime(item.scheduledAt, item.timezone)} (${item.timezone})` : 'Delivered to chat'}</span>
           {item.lastDelivery && item.scheduledAt ? <span>Last delivered {displayTime(item.lastDelivery.deliveredAt, item.timezone)}</span> : null}
           {item.lastDelivery?.targetSessionId ? <button type="button" className="text-button" disabled={!profile.modelConfigured || launching} onClick={() => { if (item.lastDelivery?.targetSessionId) launch({ sessionId: item.lastDelivery.targetSessionId }); }}>Open chat</button> : null}</> : null}

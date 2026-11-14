@@ -422,6 +422,18 @@ test('Calendar renders distinct month, week and day views on phones and tablets'
       await expect(timeline).toBeVisible();
       await expect(month).toHaveCount(0);
       await expect(timeline.locator('.calendar-time-day')).toHaveCount(view === 'Week' ? 7 : 1);
+      if (view === 'Week' && width < 768) {
+        await expect(timeline.locator('.calendar-timeline__body')).toBeHidden();
+        const pickerDays = timeline.locator('.calendar-timeline__header>button');
+        await expect(pickerDays).toHaveCount(7);
+        const selectedPickerDay = pickerDays.filter({ has: page.locator('strong.today') });
+        await expect(selectedPickerDay).toHaveClass(/selected/u);
+        await expect(selectedPickerDay).toHaveAttribute('aria-pressed', 'true');
+        await expect(page.locator('.calendar-agenda')).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        if (width === 390 && testInfo.project.name === 'chromium') await page.screenshot({ path: '.data/calendar-mobile-week.png', fullPage: true });
+        continue;
+      }
       const geometry = await timeline.evaluate(element => {
         const header = element.querySelector('.calendar-timeline__header>button')?.getBoundingClientRect();
         const column = element.querySelector('.calendar-time-day')?.getBoundingClientRect();
@@ -446,6 +458,17 @@ test('Calendar renders distinct month, week and day views on phones and tablets'
         await page.screenshot({ path: `.data/calendar-mobile-${view.toLowerCase()}.png`, fullPage: true });
     }
   }
+});
+
+test('Calendar adapts retained desktop panel defaults when resized to a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto('/calendar-proof');
+  await expect(page.getByRole('button', { name: 'Day details' })).toHaveAttribute('aria-expanded', 'false');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('group', { name: 'Calendar view' }).getByRole('button', { name: 'Week', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Day details' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('.calendar-agenda')).toBeVisible();
+  await expect(page.getByLabel('Week view').locator('.calendar-timeline__body')).toBeHidden();
 });
 
 test('Calendar month keeps its selected-day agenda accessible on a phone', async ({ page }, testInfo) => {

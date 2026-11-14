@@ -271,7 +271,7 @@ browserTest("a live CRM scope downgrade discards full property state and prefetc
   await expect(
     office.getByRole("heading", { name: "Full scope property" }),
   ).toBeVisible();
-  await office.locator(".property-tabs button").filter({ hasText: "Work" }).click();
+  await office.getByLabel("Property section").selectOption("work");
   await expect(office.locator("summary").filter({ hasText: /^Create task$/u })).toBeVisible();
 
   const settledProfileReads = profileReads;
@@ -719,6 +719,11 @@ test("catalogue-only property controls use the authorised projection without gen
   await expect(page.locator("iframe[title^='Brochure preview']")).toHaveCount(0);
   await page.getByRole("button", { name: "Edit property" }).click();
   await expect(page.getByLabel("Listing title")).toHaveValue("Catalogue property");
+  await page.locator("html").evaluate(() => {
+    location.hash = "#properties/proof-org/property-catalogue/work";
+  });
+  await expect(page.getByRole("heading", { name: "Work is unavailable" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open overview" })).toBeVisible();
   expect(operations).toContain("property.catalogue.get");
   expect(operations).toContain("brochure.list");
   expect(operations.every((operation) => permitted.has(operation))).toBe(true);
@@ -1907,7 +1912,12 @@ test("property-wide work and relationship pages remain reachable", async ({
   await page.getByRole("button", { name: "Create instruction" }).click();
   await expect(page.getByLabel(/Bob Owner/)).toBeVisible();
 
-  await page.locator(".property-tabs button").filter({ hasText: "Work" }).click();
+  const workSectionSelect = page.getByLabel("Property section");
+  if (await workSectionSelect.isVisible()) {
+    await workSectionSelect.selectOption("work");
+  } else {
+    await page.locator(".property-tabs button").filter({ hasText: "Work" }).click();
+  }
   await expect(page.getByText("First page task", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Load more tasks" }).click();
   await expect(page.getByText("First page task", { exact: true })).toBeVisible();
@@ -2034,7 +2044,12 @@ test("party searches discard stale selections and relationship retries retain th
   expect(relationshipAttempts[1]).toEqual(relationshipAttempts[0]);
   expect(relationshipAttempts[0]?.key).toMatch(/^relationship:/u);
 
-  await page.locator(".property-tabs button").filter({ hasText: "Work" }).click();
+  const workSectionSelect = page.getByLabel("Property section");
+  if (await workSectionSelect.isVisible()) {
+    await workSectionSelect.selectOption("work");
+  } else {
+    await page.locator(".property-tabs button").filter({ hasText: "Work" }).click();
+  }
   const offer = page
     .locator("details.property-composer")
     .filter({ hasText: "Record offer" });

@@ -68,7 +68,7 @@ function ContactEditor({ title, values, onChange, staff }: {
         <label>Label<input placeholder="Home, work or mobile" value={contact.label ?? ''} onChange={event => { update(index, { label: nullable(event.currentTarget.value) }); }} /></label>
       </div>
       <label className="people-check"><input type="checkbox" checked={contact.preferred} onChange={event => { onChange(values.map((entry, position) => ({ ...entry, preferred: position === index ? event.currentTarget.checked : false }))); }} />Preferred</label>
-      <details open={contact.provenance !== null}><summary>Source and verification</summary>
+      <details><summary>Source and verification{contact.provenance !== null ? ' recorded' : ''}</summary>
         <div className="people-grid">
           <label>Source<input maxLength={100} value={contact.provenance?.source ?? ''} onChange={event => { update(index, { provenance: event.currentTarget.value ? { source: event.currentTarget.value, sourceReference: contact.provenance?.sourceReference ?? null, verificationStatus: contact.provenance?.verificationStatus ?? 'unverified', verifiedBy: contact.provenance?.verifiedBy ?? null, verifiedAt: contact.provenance?.verifiedAt ?? null } : null }); }} /></label>
           <label>Source reference<input value={contact.provenance?.sourceReference ?? ''} onChange={event => { update(index, { provenance: { source: contact.provenance?.source ?? '', sourceReference: nullable(event.currentTarget.value), verificationStatus: contact.provenance?.verificationStatus ?? 'unverified', verifiedBy: contact.provenance?.verifiedBy ?? null, verifiedAt: contact.provenance?.verifiedAt ?? null } }); }} /></label>

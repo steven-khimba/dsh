@@ -4,7 +4,23 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import Ajv2020 from 'ajv/dist/2020.js';
 import brandSpecSchema from '../../../runtime/estate/brand-spec.schema.json' with { type: 'json' };
-import { estateAssistantMessageSchema, estateCampaignContentSchema, estatePropertyCategory } from '../../../packages/estate-agents/src/contracts.js';
+import { estateAssistantMessageSchema, estateCampaignContentSchema, estatePropertyCategory, estateSocialVideoConfigSchema, estateSocialVideoContentSchema } from '../../../packages/estate-agents/src/contracts.js';
+import {
+  socialVideoCreateInput,
+  socialVideoDailyGenerationLimit,
+  socialVideoEditInput,
+  socialVideoEnabled,
+  socialVideoFamilyOf,
+  socialVideoFamilySql,
+  socialVideoInternalKinds,
+  socialVideoLimits,
+  socialVideoMaxFileBytes,
+  socialVideoMusic,
+  socialVideoVideoKinds,
+  socialVideoVoices,
+  socialVideoCoordinatorName,
+  type SocialVideoMusicTrack,
+} from './social-video.js';
 import { audit, membership } from './db.js';
 import {
   crmPropertyConfirm,
@@ -17,6 +33,7 @@ import {
   type CrmPropertyRow,
 } from './crm-property-store.js';
 import { brandExportsMatchSpecification, campaignExportsMatchContent, exportManifestComplete, validGeneratedExport } from './estate-exports.js';
+import { deleteEstateStorageObject } from './estate-storage-cleanup.js';
 import { estateReceipt, replayEstateReceipt, writeEstateReceipt } from './estate-receipts.js';
 import { estateContentType } from './estate-content-type.js';
 import { crmBrochureAlarmWorkMilliseconds, runCrmBrochureJob } from './crm-integration.js';
@@ -64,7 +81,8 @@ interface BrandAnalysisSnapshot { assetIds?:string[]; sourceBrandId?:string; edi
 interface ExtractionSnapshot { property?:{revision?:number} }
 interface CampaignSnapshot { property?:{id?:unknown;revision?:unknown}; brand?:{id?:unknown;revision?:unknown} }
 interface EstateRuntimeInput { type:'brand-analysis'|'property-extraction'|'property-assistant'|'campaign-render'; organisationId:string; payload:unknown; assets:Array<{id:string;filename:string;kind:string;contentType:string;dataBase64:string}> }
-interface EstateRuntimeOutput { result:unknown; files?:Array<{filename:string;kind:string;contentType:string;dataBase64:string}> }
+interface BrokerUploadReceipt { id:string;key:string;filename:string;kind:string;contentType:string;bytes:number;digest:string }
+interface EstateRuntimeOutput { result:unknown; files?:Array<{filename:string;kind:string;contentType:string;dataBase64:string}>; uploads?:BrokerUploadReceipt[] }
 
 const allowedContentTypes = new Set([
   'application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','image/png','image/jpeg','image/svg+xml',
@@ -117,6 +135,7 @@ function validateListingType(type:z.infer<typeof marketingType>,isAuction:boolea
 const campaignContent = estateCampaignContentSchema;
 const brandResult = z.object({ humanSpecification:z.string().min(1).max(100000), specification:z.record(z.string(),z.unknown()), observations:z.array(z.unknown()).max(500).default([]), conflicts:z.array(z.unknown()).max(500).default([]), missingAssets:z.array(z.unknown()).max(500).default([]) }).strict();
 const campaignResult = z.object({ content:campaignContent, issues:z.array(z.object({ code:z.string().max(100), message:z.string().max(1000), blocking:z.boolean() }).strict()).max(200).default([]) }).strict();
+const socialVideoIssues = z.array(z.object({ code:z.string().max(100), message:z.string().max(1000), blocking:z.boolean() }).strict()).max(200).default([]);
 const extractionResult=z.object({suggestions:z.array(z.object({field:z.string().min(1).max(100),value:z.unknown(),sourceAssetId:z.string().min(1).max(100),page:z.number().int().positive().nullable().optional(),sourceText:z.string().min(1).max(1000),confidence:z.number().min(0).max(1),voiceSource:z.object({sourceAssetId:z.string(),transcriptRevision:z.number().int().positive(),start:z.number().nonnegative(),end:z.number().nonnegative()}).strict().optional()}).strict()).max(500),conflicts:z.array(z.object({field:z.string().max(100),message:z.string().max(1000),sourceAssetIds:z.array(z.string()).max(20)}).strict()).max(200).default([])}).strict();
 const assistantResult=z.object({answer:z.string().min(1).max(50000)}).strict();
 const validateBrandSpecification = new Ajv2020({ allErrors:true }).compile(brandSpecSchema);
@@ -139,8 +158,8 @@ function propertyView(row:PropertyRow,factConflicts:unknown[]=[]){return{id:row.
 function assetView(row:AssetRow) { return { id:row.id,propertyId:row.property_id,brandVersionId:row.brand_version_id,kind:row.kind,filename:row.filename,contentType:row.content_type,bytes:row.bytes,digest:row.digest,createdAt:row.created_at,...(row.property_id?{downloadUrl:`/api/estate-agents/properties/${row.property_id}/assets/${row.id}`}:{}) }; }
 function jobView(row:JobRow){return{id:row.id,type:row.type,targetId:row.target_id,status:row.status,attempts:row.attempts,error:row.error,result:json<unknown>(row.result_json,null),createdAt:row.created_at,startedAt:row.started_at,finishedAt:row.finished_at};}
 function brandView(row:BrandVersionRow) { const specification=json<unknown>(row.specification_json,null);return { id:row.id,version:row.version,revision:row.revision,status:row.status,sourceAssetIds:json<string[]>(row.source_asset_ids,[]),humanSpecification:isBrandSpecification(specification)?readableBrandSpecification(specification):row.human_specification,specification,observations:json<unknown[]>(row.observations_json,[]),conflicts:json<unknown[]>(row.conflicts_json,[]),missingAssets:json<unknown[]>(row.missing_assets_json,[]),createdAt:row.created_at,activatedAt:row.activated_at }; }
-function campaignView(row:CampaignRow) { const state=row as Partial<CampaignJoinedRow>,stale=state.current_property_revision!==undefined&&(state.current_property_revision!==row.property_revision||state.current_property_status==='archived'||state.facts_status!=='confirmed'||state.brand_status!=='active');return { id:row.id,propertyId:row.property_id,brandVersionId:row.brand_version_id,version:row.version,revision:row.revision,propertyRevision:row.property_revision,status:row.status,content:json<JsonObject>(row.content_json,{}),issues:json<unknown[]>(row.issues_json,[]),photoOrder:json<string[]>(row.photo_order_json,[]),crops:json<JsonObject>(row.crops_json,{}),assetIds:json<string[]>(row.asset_ids,[]),stale,approvalEligible:row.status==='ready'&&!stale&&state.current_property_revision!==undefined,createdAt:row.created_at,updatedAt:row.updated_at,approvedBy:row.approved_by,approvedAt:row.approved_at }; }
-function campaignFileView(campaign:CampaignRow,file:CampaignFileRow){const previewUrl=`/api/estate-agents/campaigns/${campaign.id}/preview/${file.id}`,downloadUrl=`/api/estate-agents/campaigns/${campaign.id}/download/${file.id}`,socialPreview=file.kind==='social'&&['image/png','image/jpeg'].includes(file.content_type);return{id:file.id,kind:file.kind,filename:file.filename,contentType:file.content_type,bytes:file.bytes,digest:file.digest,...(file.kind==='preview'?{previewUrl}:socialPreview?{previewUrl,downloadUrl}:{downloadUrl})};}
+function campaignView(row:CampaignRow) { const state=row as Partial<CampaignJoinedRow>,stale=state.current_property_revision!==undefined&&(state.current_property_revision!==row.property_revision||state.current_property_status==='archived'||state.facts_status!=='confirmed'||state.brand_status!=='active');return { id:row.id,propertyId:row.property_id,brandVersionId:row.brand_version_id,version:row.version,revision:row.revision,propertyRevision:row.property_revision,status:row.status,family:socialVideoFamilyOf(row.content_json),content:json<JsonObject>(row.content_json,{}),issues:json<unknown[]>(row.issues_json,[]),photoOrder:json<string[]>(row.photo_order_json,[]),crops:json<JsonObject>(row.crops_json,{}),assetIds:json<string[]>(row.asset_ids,[]),stale,approvalEligible:row.status==='ready'&&!stale&&state.current_property_revision!==undefined,createdAt:row.created_at,updatedAt:row.updated_at,approvedBy:row.approved_by,approvedAt:row.approved_at }; }
+function campaignFileView(campaign:CampaignRow,file:CampaignFileRow){const previewUrl=`/api/estate-agents/campaigns/${campaign.id}/preview/${file.id}`,downloadUrl=`/api/estate-agents/campaigns/${campaign.id}/download/${file.id}`,publicVideo=socialVideoVideoKinds.has(file.kind)&&['video/mp4','image/jpeg'].includes(file.content_type),socialPreview=file.kind==='social'&&['image/png','image/jpeg'].includes(file.content_type),internalVideo=socialVideoInternalKinds.has(file.kind);return{id:file.id,kind:file.kind,filename:file.filename,contentType:file.content_type,bytes:file.bytes,digest:file.digest,...(internalVideo?{}:file.kind==='preview'?{previewUrl}:socialPreview||publicVideo?{previewUrl,downloadUrl}:{downloadUrl})};}
 async function assertCampaignPropertyCurrent(env:Env,actor:CrmPropertyActor,campaign:Pick<CampaignRow,'property_id'|'property_revision'>){
   // CRM and D1 cannot commit atomically. Pin local artefacts to a CRM revision here and recheck again whenever they are served.
   return currentProperty(env,actor,campaign.property_id,campaign.property_revision,true);
@@ -150,7 +169,8 @@ function campaignSnapshotMatches(snapshot:CampaignSnapshot,campaign:{property_id
     &&snapshot.brand?.id===campaign.brand_version_id&&snapshot.brand.revision===campaign.brand_revision&&campaign.brand_status==='active';
 }
 async function verifiedCampaignFileBytes(env:Env,row:CampaignFileRow,message:string):Promise<Uint8Array>{
-  if(!Number.isSafeInteger(row.bytes)||row.bytes<1||row.bytes>estateCampaignMaxBytes)throw new HTTPException(503,{message});
+  const byteCap=socialVideoVideoKinds.has(row.kind)?socialVideoMaxFileBytes(row.kind):estateCampaignMaxBytes;
+  if(!Number.isSafeInteger(row.bytes)||row.bytes<1||row.bytes>byteCap)throw new HTTPException(503,{message});
   const object=await env.FILES.get(row.storage_key);if(!object)throw new HTTPException(503,{message});
   if(typeof object.size==='number'&&object.size!==row.bytes){await object.body.cancel();throw new HTTPException(503,{message});}
   const bytes=new Uint8Array(await object.arrayBuffer());
@@ -191,6 +211,39 @@ async function campaignAssetIds(env:Env,organisationId:string,propertyId:string,
   const bytes=propertyAssetIds.reduce((total,id)=>total+available.get(id)!.bytes,0)+brandAssets.reduce((total,asset)=>total+asset.bytes,0);
   if(bytes>estateCampaignMaxBytes)throw new HTTPException(413,{message:'Selected property and required brand assets exceed the 20 MB processing limit; optimise or select fewer property files'});
   return{assetIds,propertyAssetIds,photoAssetIds:propertyAssetIds.filter(id=>available.get(id)?.kind==='photo')};
+}
+/** Candidate photographs for a social video, with video-specific bounds and the active brand assets alongside. */
+interface SocialVideoSourceMeta { id:string;filename:string;kind:string;contentType:string;bytes:number;digest:string }
+async function socialVideoAssetSelection(env:Env,organisationId:string,propertyId:string,brand:BrandVersionRow,requested?:string[]){
+  const photos=(await env.DB.prepare("SELECT id,bytes,filename,content_type,digest FROM estate_assets WHERE organisation_id=? AND property_id=? AND kind='photo' AND content_type IN ('image/jpeg','image/png') AND is_generated=0 AND deleted_at IS NULL AND delete_requested_at IS NULL ORDER BY created_at,id").bind(organisationId,propertyId).all<{id:string;bytes:number;filename:string;content_type:string;digest:string}>()).results;
+  const eligible=photos.filter(photo=>photo.bytes>=1&&photo.bytes<=socialVideoLimits.perImageBytes);
+  const selection=requested===undefined?eligible.map(photo=>photo.id):[...new Set(requested)];
+  if(requested&&selection.length!==requested.length)throw new HTTPException(400,{message:'Choose each available property photograph only once'});
+  const available=new Set(eligible.map(photo=>photo.id));
+  if(selection.some(id=>!available.has(id)))throw new HTTPException(400,{message:'Choose only usable JPEG or PNG property photographs that are not pending deletion'});
+  if(selection.length<socialVideoLimits.minimumPhotographs)throw new HTTPException(400,{message:`A social video needs at least ${String(socialVideoLimits.minimumPhotographs)} usable photographs`});
+  if(selection.length>socialVideoLimits.candidatePhotographs)throw new HTTPException(413,{message:`Choose at most ${String(socialVideoLimits.candidatePhotographs)} candidate photographs`});
+  if(requested===undefined&&photos.length>eligible.length)throw new HTTPException(413,{message:'Some photographs exceed the 20 MB per-image limit. Select the usable photographs explicitly.'});
+  const sourceIds=[...new Set(json<string[]>(brand.source_asset_ids,[]))];
+  const brandAssets=await assetRowsByIds<{id:string;bytes:number;digest:string;filename:string;content_type:string}>(env,organisationId,sourceIds,'*','brand_version_id IS NOT NULL AND deleted_at IS NULL AND delete_requested_at IS NULL AND is_generated=0');
+  if(brandAssets.length!==sourceIds.length)throw new HTTPException(409,{message:'An approved primary logo, font or other brand asset is unavailable. Restore the brand assets or activate a new brand version.'});
+  const photoRows=selection.map(id=>eligible.find(photo=>photo.id===id)!);
+  const photoBytes=photoRows.reduce((total,photo)=>total+photo.bytes,0),brandBytes=brandAssets.reduce((total,asset)=>total+asset.bytes,0);
+  if(photoBytes+brandBytes>socialVideoLimits.totalSourceBytes)throw new HTTPException(413,{message:'Candidate photographs and brand assets exceed the 250 MB social video processing limit; select fewer photographs'});
+  const sources:SocialVideoSourceMeta[]=[...photoRows.map(photo=>({id:photo.id,filename:photo.filename,kind:'photo',contentType:photo.content_type,bytes:photo.bytes,digest:photo.digest})),...brandAssets.map(asset=>({id:asset.id,filename:asset.filename,kind:'brand',contentType:asset.content_type,bytes:asset.bytes,digest:asset.digest}))];
+  return{assetIds:sources.map(source=>source.id),photoAssetIds:selection,sources,totalBytes:photoBytes+brandBytes};
+}
+function assertSocialVideoNarration(env:Env,narration:{enabled:boolean;voiceId?:string}):{enabled:boolean;voiceId:string|null}{
+  if(!narration.enabled)return{enabled:false,voiceId:null};
+  if(!env.ELEVENLABS_API_KEY)throw new HTTPException(409,{message:'Narration is not configured for this deployment. Generate a music-only video or contact the agency administrator.'});
+  const voiceId=narration.voiceId??undefined;
+  if(!voiceId||!socialVideoVoices().voices.some(voice=>voice.id===voiceId))throw new HTTPException(400,{message:'Choose an approved narration voice'});
+  return{enabled:true,voiceId};
+}
+function socialVideoMusicTrack(env:Env,musicId:string):SocialVideoMusicTrack{
+  const track=socialVideoMusic(env).tracks.find(entry=>entry.id===musicId);
+  if(!track)throw new HTTPException(400,{message:'Choose a track from the approved music catalogue'});
+  return track;
 }
 async function assistantAssetSelection(env:Env,organisationId:string,propertyId:string,requested?:string[]){
   if(requested){
@@ -425,6 +478,10 @@ estateAgents.get('/properties/:id',async c=>{
     LIMIT 100
   `).bind(org,id,org,id).all<JobRow>();
   const campaignConditions=['campaign.organisation_id=?','campaign.property_id=?'],campaignBindings:Array<string|number>=[org,id];
+  // Family filtering happens before pagination so one campaign family can never
+  // crowd the other out of a page.
+  const campaignFamilyFilter=z.enum(['marketing_pack','social_video']).optional().parse(c.req.query('campaignFamily')||undefined);
+  if(campaignFamilyFilter)campaignConditions.push(socialVideoFamilySql('campaign',campaignFamilyFilter));
   if(campaignBeforeVersion!==undefined){campaignConditions.push('campaign.version<?');campaignBindings.push(campaignBeforeVersion);}
   const campaignRows=await c.env.DB.prepare(`SELECT campaign.*,brand.status AS brand_status FROM estate_campaigns campaign JOIN estate_brand_versions brand ON brand.id=campaign.brand_version_id AND brand.organisation_id=campaign.organisation_id WHERE ${campaignConditions.join(' AND ')} ORDER BY campaign.version DESC LIMIT ?`).bind(...campaignBindings,campaignLimit+1).all<CampaignJoinedRow>();
   const campaignHasMore=campaignRows.results.length>campaignLimit,campaigns=campaignRows.results.slice(0,campaignLimit),campaignIds=campaigns.map(campaign=>campaign.id);
@@ -779,8 +836,18 @@ estateAgents.post('/properties/:id/campaigns',async c=>{
   return c.json({campaign:campaignView(result.target),job:jobResult(result.job)},jobResultStatus(result.job));
 });
 estateAgents.get('/campaigns/:id',async c=>{const p=c.get('principal'),org=await enabled(c.env,p),id=c.req.param('id'),campaign=await c.env.DB.prepare('SELECT campaign.*,brand.status AS brand_status FROM estate_campaigns campaign JOIN estate_brand_versions brand ON brand.id=campaign.brand_version_id AND brand.organisation_id=campaign.organisation_id WHERE campaign.id=? AND campaign.organisation_id=?').bind(id,org).first<CampaignJoinedRow>();if(!campaign)throw new HTTPException(404,{message:'Campaign not found'});const property=await crmPropertyGet(c.env,propertyActor(p,org),campaign.property_id);const current={...campaign,current_property_revision:property.revision,current_property_status:property.status,facts_status:property.facts_status};const files=await c.env.DB.prepare('SELECT id,campaign_id,kind,filename,content_type,bytes,digest FROM estate_campaign_files WHERE campaign_id=? AND organisation_id=? ORDER BY created_at').bind(id,org).all<CampaignFileRow>();return c.json({campaign:{...campaignView(current),files:files.results.map(file=>campaignFileView(campaign,file))}});});
-estateAgents.get('/jobs/:id',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare('SELECT id,type,target_id,status,attempts,error,result_json,created_at,started_at,finished_at FROM estate_jobs WHERE id=? AND organisation_id=?').bind(c.req.param('id'),org).first<JobRow>();if(!row)throw new HTTPException(404,{message:'Job not found'});return c.json({job:jobView(row)});});
-estateAgents.post('/jobs/:id/cancel',async c=>{const p=c.get('principal'),org=await enabled(c.env,p),id=c.req.param('id'),ts=now(),row=await c.env.DB.prepare("SELECT id,type,target_id FROM estate_jobs WHERE id=? AND organisation_id=? AND status IN ('queued','retry','running')").bind(id,org).first<JobTargetRow>();if(!row)return c.json({cancelled:false});await c.env.DB.batch([...(row.type==='brand_analysis'?[c.env.DB.prepare("UPDATE estate_brand_versions SET status='failed' WHERE id=? AND organisation_id=? AND status='analysing' AND analysis_job_id=? AND EXISTS(SELECT 1 FROM estate_jobs WHERE id=? AND organisation_id=? AND status IN ('queued','retry','running'))").bind(row.target_id,org,id,id,org)]:[]),...(row.type==='campaign_render'?[c.env.DB.prepare("UPDATE estate_campaigns SET status='failed' WHERE id=? AND organisation_id=? AND status='generating' AND EXISTS(SELECT 1 FROM estate_jobs WHERE id=? AND organisation_id=? AND target_id=estate_campaigns.id AND status IN ('queued','retry','running'))").bind(row.target_id,org,id,org)]:[]),c.env.DB.prepare("UPDATE estate_jobs SET status='cancelled',error='Cancelled by user.',finished_at=?,updated_at=? WHERE id=? AND organisation_id=? AND status IN ('queued','retry','running')").bind(ts,ts,id,org)]);const cancelled=await c.env.DB.prepare("SELECT id FROM estate_jobs WHERE id=? AND organisation_id=? AND status='cancelled' AND updated_at=?").bind(id,org,ts).first();if(cancelled)await Promise.allSettled([c.env.ESTATE_CONTAINERS.getByName(id).cancel()]);return c.json({cancelled:Boolean(cancelled)});});
+estateAgents.get('/jobs/:id',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare('SELECT id,type,target_id,status,attempts,error,result_json,created_at,started_at,finished_at FROM estate_jobs WHERE id=? AND organisation_id=?').bind(c.req.param('id'),org).first<JobRow>();if(!row)throw new HTTPException(404,{message:'Job not found'});const job=jobView(row) as ReturnType<typeof jobView>&{progress?:{stage:string;duration:number|null}};if(row.type==='campaign_render'){const video=await c.env.DB.prepare("SELECT json_extract(content_json,'$.kind') AS kind FROM estate_campaigns WHERE id=? AND organisation_id=?").bind(row.target_id,org).first<{kind:string|null}>();if(video?.kind==='social_video'){const coordinator=c.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(org)) as unknown as {svJobProgress?:(input:{jobId:string})=>Promise<{stage:string;duration:number|null;attempt:number;updatedAt:number}|null>};const progress=coordinator.svJobProgress?await coordinator.svJobProgress({jobId:row.id}).catch(()=>null):null;const active=['queued','retry','running'].includes(row.status);if(row.status==='succeeded')job.progress={stage:'ready',duration:null};else if(active&&progress&&progress.attempt===row.attempts)job.progress={stage:progress.stage,duration:progress.duration};else if(active)job.progress={stage:'queued',duration:null};}}return c.json({job});});
+estateAgents.post('/jobs/:id/cancel',async c=>{const p=c.get('principal'),org=await enabled(c.env,p),id=c.req.param('id'),ts=now(),row=await c.env.DB.prepare("SELECT id,type,target_id FROM estate_jobs WHERE id=? AND organisation_id=? AND status IN ('queued','retry','running')").bind(id,org).first<JobTargetRow>();if(!row)return c.json({cancelled:false});await c.env.DB.batch([...(row.type==='brand_analysis'?[c.env.DB.prepare("UPDATE estate_brand_versions SET status='failed' WHERE id=? AND organisation_id=? AND status='analysing' AND analysis_job_id=? AND EXISTS(SELECT 1 FROM estate_jobs WHERE id=? AND organisation_id=? AND status IN ('queued','retry','running'))").bind(row.target_id,org,id,id,org)]:[]),...(row.type==='campaign_render'?[c.env.DB.prepare("UPDATE estate_campaigns SET status='failed' WHERE id=? AND organisation_id=? AND status='generating' AND EXISTS(SELECT 1 FROM estate_jobs WHERE id=? AND organisation_id=? AND target_id=estate_campaigns.id AND status IN ('queued','retry','running'))").bind(row.target_id,org,id,org)]:[]),c.env.DB.prepare("UPDATE estate_jobs SET status='cancelled',error='Cancelled by user.',finished_at=?,updated_at=? WHERE id=? AND organisation_id=? AND status IN ('queued','retry','running')").bind(ts,ts,id,org)]);const cancelled=await c.env.DB.prepare("SELECT id FROM estate_jobs WHERE id=? AND organisation_id=? AND status='cancelled' AND updated_at=?").bind(id,org,ts).first();
+  if(cancelled){
+    await Promise.allSettled([c.env.ESTATE_CONTAINERS.getByName(id).cancel()]);
+    // Cancellation revokes the lease and reclaims provisional video uploads.
+    const video=await c.env.DB.prepare("SELECT json_extract(campaign.content_json,'$.kind') AS kind FROM estate_campaigns campaign WHERE campaign.id=? AND campaign.organisation_id=?").bind(row.target_id,org).first<{kind:string|null}>();
+    if(row.type==='campaign_render'&&video?.kind==='social_video'){
+      await c.env.ESTATE_CONTAINERS.getByName(id).svCleanupReceipts().catch(()=>undefined);
+      await c.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(org)).svConfirmCleanup({jobId:id}).catch(()=>undefined);
+    }
+  }
+  return c.json({cancelled:Boolean(cancelled)});});
 estateAgents.post('/jobs/:id/retry',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p),id=c.req.param('id');
   const existing=await c.env.DB.prepare('SELECT * FROM estate_jobs WHERE organisation_id=? AND retry_of=?').bind(org,id).first<JobRow>();
@@ -828,7 +895,7 @@ estateAgents.post('/jobs/:id/retry',async c=>{
   return c.json({job:{...queued,retryOf:id}},queued.status==='succeeded'?200:202);
 });
 estateAgents.patch('/campaigns/:id',async c=>{
-  const p=c.get('principal'),org=await enabled(c.env,p),input=z.object({revision:z.number().int().positive(),content:campaignContent.optional(),photoOrder:estatePhotoOrder.optional(),crops:estateCrops.optional(),assetIds:estateCampaignAssetIds,useActiveBrand:z.boolean().optional(),idempotencyKey:z.string().min(8).max(200).optional()}).strict().parse(await c.req.json()),sourceId=c.req.param('id');
+  const p=c.get('principal'),org=await enabled(c.env,p),input=z.object({revision:z.number().int().positive(),content:campaignContent.optional(),photoOrder:estatePhotoOrder.optional(),crops:estateCrops.optional(),assetIds:estateCampaignAssetIds,useActiveBrand:z.boolean().optional(),idempotencyKey:z.string().min(8).max(200).optional(),video:socialVideoEditInput.optional()}).strict().parse(await c.req.json()),sourceId=c.req.param('id');
   const fingerprint=await hash(JSON.stringify(['campaign.update',sourceId,input]));
   const matches=(job:JobRow)=>job.actor_user_id===p.userId&&json<{fingerprint?:string}>(job.snapshot_json,{}).fingerprint===fingerprint;
   const loadCampaign=(id:string)=>c.env.DB.prepare('SELECT * FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(id,org).first<CampaignRow>();
@@ -837,7 +904,47 @@ estateAgents.patch('/campaigns/:id',async c=>{
   const existing=await existingJobTarget(targetOptions);
   if(existing)return c.json({campaign:campaignView(existing.target),job:jobResult(existing.job)},jobResultStatus(existing.job));
   const source=await c.env.DB.prepare("SELECT c.*,b.status AS brand_status FROM estate_campaigns c JOIN estate_brand_versions b ON b.id=c.brand_version_id WHERE c.id=? AND c.organisation_id=?").bind(sourceId,org).first<CampaignJoinedRow>();if(!source)throw new HTTPException(404,{message:'Campaign not found'});if(source.revision!==input.revision||(!input.useActiveBrand&&source.brand_status!=='active'))throw new HTTPException(409,{message:'This campaign or its brand changed. Refresh and try again.'});
+  const sourceFamily=socialVideoFamilyOf(source.content_json);
+  if(sourceFamily==='unsupported')throw new HTTPException(422,{message:'This campaign uses an unsupported content type. Regenerate it.'});
+  if(sourceFamily==='social_video'&&(input.content||input.photoOrder||input.crops))throw new HTTPException(400,{message:'Use the social video editor fields for social video campaigns'});
+  if(sourceFamily==='marketing_pack'&&input.video)throw new HTTPException(400,{message:'Social video editor fields do not apply to ordinary marketing packs'});
   const [property,brand]=await Promise.all([currentProperty(c.env,propertyActor(p,org),source.property_id,undefined,true),input.useActiveBrand?c.env.DB.prepare("SELECT * FROM estate_brand_versions WHERE organisation_id=? AND status='active'").bind(org).first<BrandVersionRow>():c.env.DB.prepare("SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=? AND status='active'").bind(source.brand_version_id,org).first<BrandVersionRow>()]);if(!brand)throw new HTTPException(409,{message:'The current property facts or active brand changed. Refresh and try again.'});
+  if(sourceFamily==='social_video'){
+    if(!input.video&&!input.assetIds)throw new HTTPException(400,{message:'Provide social video edits or a photograph selection'});
+    if(!socialVideoEnabled(c.env,org))throw new HTTPException(404,{message:'Social video is not available for this agency'});
+    const previous=estateSocialVideoContentSchema.safeParse(json<unknown>(source.content_json,{}));
+    if(!previous.success)throw new HTTPException(409,{message:'Wait for this social video to finish generating before editing it'});
+    const edit=input.video;
+    const music=edit?.musicId!==undefined?{id:socialVideoMusicTrack(c.env,edit.musicId).id,catalogueVersion:socialVideoMusic(c.env).schemaVersion}:previous.data.music;
+    const narration=edit?.narration!==undefined?assertSocialVideoNarration(c.env,edit.narration):previous.data.narration;
+    const videos={...previous.data.videos};
+    if(edit?.videos)for(const[key,plan]of Object.entries(edit.videos)){
+      const duration=Number(key)as 30|60;
+      if(!previous.data.durations.includes(duration))throw new HTTPException(400,{message:'Video plans may be edited only for requested durations'});
+      videos[key as '30'|'60']={scenes:plan.scenes,script:plan.script};
+    }
+    const content=estateSocialVideoContentSchema.parse({...previous.data,music,narration,videos,previousCampaignId:sourceId});
+    const selection=await socialVideoAssetSelection(c.env,org,source.property_id,brand,input.assetIds??json<string[]>(source.asset_ids,[]));
+    const selectedPhotos=new Set(selection.photoAssetIds);
+    for(const plan of Object.values(content.videos))if(plan.scenes.some(scene=>!selectedPhotos.has(scene.assetId)))throw new HTTPException(400,{message:'Scene photographs may reference only selected property photos'});
+    const editTrack=socialVideoMusicTrack(c.env,content.music.id);
+    const campaignId=crypto.randomUUID(),jobId=crypto.randomUUID(),ts=now(),snapshot={mode:'social_video',fingerprint,property:propertyView(property),brand:brandView(brand),assetIds:selection.assetIds,socialVideo:{config:content,music:{...content.music,excerptOffsetSeconds:{'30':editTrack.excerpts['30'].offsetSeconds,'60':editTrack.excerpts['60'].offsetSeconds},sha256:editTrack.sha256,bytes:editTrack.bytes},sources:selection.sources},sourceCampaignId:sourceId};
+    const admitted=await c.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(org)).svAdmit({organisationId:org,jobId,dailyGenerationLimit:socialVideoDailyGenerationLimit(c.env)});
+    if(!admitted.ok)throw new HTTPException(409,{message:admitted.reason==='daily-limit'?'The daily social video generation limit was reached for this agency. Try again tomorrow.':'A social video generation is already in progress for this agency.'});
+    let videoResult;
+    try{
+      videoResult=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:campaignId,write:()=>c.env.DB.batch([
+        c.env.DB.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,asset_ids,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_campaigns WHERE organisation_id=? AND property_id=?),?,'generating',?,?,?,?,?,?)").bind(campaignId,org,source.property_id,brand.id,org,source.property_id,property.revision,JSON.stringify(content),JSON.stringify(selection.photoAssetIds),p.userId,ts,p.userId,ts),
+        c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'campaign_render',campaignId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts),
+        c.env.DB.prepare('INSERT INTO estate_history VALUES(?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),org,source.property_id,p.userId,'social_video.revision_created',campaignId,JSON.stringify({sourceCampaignId:sourceId,brandVersionId:brand.id,useActiveBrand:Boolean(input.useActiveBrand)}),ts),
+      ]),missingWriteMessage:'This campaign changed. Refresh and try again.'});
+    }catch(error){
+      await c.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(org)).svRelease({jobId}).catch(()=>undefined);
+      throw error;
+    }
+    if(videoResult.reused)await c.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(org)).svRelease({jobId}).catch(()=>undefined);
+    return c.json({campaign:campaignView(videoResult.target),job:jobResult(videoResult.job)},jobResultStatus(videoResult.job));
+  }
   const selection=await campaignAssetIds(c.env,org,source.property_id,brand,input.assetIds??json<string[]>(source.asset_ids,[]));
   const previousCopy=json<unknown>(source.content_json,null);
   const emptyCopy=previousCopy===null||(typeof previousCopy==='object'&&!Array.isArray(previousCopy)&&Object.keys(previousCopy).length===0);
@@ -856,19 +963,27 @@ estateAgents.post('/campaigns/:id/approve',async c=>{
   const p=c.get('principal'),org=await enabled(c.env,p),{revision}=z.object({revision:z.number().int().positive()}).strict().parse(await c.req.json()),id=c.req.param('id'),ts=now();
   const current=await c.env.DB.prepare("SELECT c.*,b.status AS brand_status FROM estate_campaigns c JOIN estate_brand_versions b ON b.id=c.brand_version_id WHERE c.id=? AND c.organisation_id=?").bind(id,org).first<CampaignJoinedRow>();
   if(!current)throw new HTTPException(404,{message:'Campaign not found'});
+  const campaignFamily=socialVideoFamilyOf(current.content_json);
+  if(campaignFamily==='unsupported')throw new HTTPException(422,{message:'This campaign uses an unsupported content type. Regenerate it.'});
   const property=await currentProperty(c.env,propertyActor(p,org),current.property_id,current.property_revision,true);
   const currentView={...current,current_property_revision:property.revision,current_property_status:property.status,facts_status:property.facts_status};
   if(current.status==='approved'&&current.revision===revision+1&&current.approved_by===p.userId)return c.json({campaign:campaignView(currentView)});
   if(current.revision!==revision||current.status!=='ready'||current.brand_status!=='active')throw new HTTPException(409,{message:'Regenerate or refresh this campaign before approval'});
   const issues=json<Array<{blocking?:boolean}>>(current.issues_json,[]);if(issues.some(i=>i.blocking))throw new HTTPException(409,{message:'Resolve the blocking campaign issues before approval'});
+  let videoDurations:readonly (30|60)[]|undefined;
+  if(campaignFamily==='social_video'){
+    const videoContent=estateSocialVideoContentSchema.safeParse(json<unknown>(current.content_json,{}));
+    if(!videoContent.success)throw new HTTPException(409,{message:'Regenerate this social video before approval'});
+    videoDurations=videoContent.data.durations;
+  }
   const files=await c.env.DB.prepare('SELECT filename,kind,content_type AS contentType FROM estate_campaign_files WHERE campaign_id=? AND organisation_id=?').bind(id,org).all<{filename:string;kind:string;contentType:string}>();
-  if(!exportManifestComplete(files.results,'campaign'))throw new HTTPException(409,{message:'The complete campaign pack must finish rendering before approval'});
+  if(!exportManifestComplete(files.results,campaignFamily==='social_video'?'social_video':'campaign',videoDurations))throw new HTTPException(409,{message:campaignFamily==='social_video'?'The complete social video set must finish rendering before approval':'The complete campaign pack must finish rendering before approval'});
   const approvalId=crypto.randomUUID();
   await c.env.DB.batch([
     c.env.DB.prepare(`INSERT INTO estate_campaign_approvals(id,organisation_id,campaign_id,campaign_revision,property_revision,brand_version_id,approved_by,approved_at)
       SELECT ?,?,?,?,?,?,?,? FROM estate_campaigns c
       WHERE c.id=? AND c.organisation_id=? AND c.revision=? AND c.status='ready'
-      AND NOT EXISTS(SELECT 1 FROM estate_campaigns newer WHERE newer.property_id=c.property_id AND newer.organisation_id=c.organisation_id AND newer.version>c.version)
+      AND NOT EXISTS(SELECT 1 FROM estate_campaigns newer WHERE newer.property_id=c.property_id AND newer.organisation_id=c.organisation_id AND newer.version>c.version AND COALESCE(json_extract(newer.content_json,'$.kind'),'marketing_pack')=COALESCE(json_extract(c.content_json,'$.kind'),'marketing_pack'))
       AND EXISTS(SELECT 1 FROM estate_brand_versions brand WHERE brand.id=c.brand_version_id AND brand.organisation_id=? AND brand.status='active')`)
       .bind(approvalId,org,id,revision,current.property_revision,current.brand_version_id,p.userId,ts,id,org,revision,org),
     c.env.DB.prepare(`UPDATE estate_campaigns SET status='approved',revision=revision+1,approved_by=?,approved_at=?,updated_by=?,updated_at=?
@@ -883,8 +998,99 @@ estateAgents.post('/campaigns/:id/approve',async c=>{
   await currentProperty(c.env,propertyActor(p,org),current.property_id,current.property_revision,true);
   return c.json({campaign:campaignView(approved)});
 });
-estateAgents.get('/campaigns/:id/preview/:fileId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare("SELECT f.*,c.property_id,c.property_revision FROM estate_campaign_files f JOIN estate_campaigns c ON c.id=f.campaign_id JOIN estate_brand_versions b ON b.id=c.brand_version_id AND b.organisation_id=c.organisation_id AND b.status='active' WHERE f.id=? AND f.campaign_id=? AND f.organisation_id=? AND ((f.kind='preview' AND f.content_type IN ('image/png','image/jpeg','application/pdf')) OR (f.kind='social' AND f.content_type IN ('image/png','image/jpeg')))").bind(c.req.param('fileId'),c.req.param('id'),org).first<CampaignFileRow&Pick<CampaignRow,'property_id'|'property_revision'>>();if(!row)throw new HTTPException(404,{message:'Campaign preview not found'});const actor=propertyActor(p,org);await assertCampaignPropertyCurrent(c.env,actor,row);const bytes=await verifiedCampaignFileBytes(c.env,row,'Campaign preview failed integrity validation');await assertCampaignPropertyCurrent(c.env,actor,row);return privateFileResponse(new Response(bytes).body!,row,'inline');});
-estateAgents.get('/campaigns/:id/download/:fileId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare("SELECT f.*,c.property_id,c.property_revision FROM estate_campaign_files f JOIN estate_campaigns c ON c.id=f.campaign_id JOIN estate_brand_versions b ON b.id=c.brand_version_id AND b.organisation_id=c.organisation_id AND b.status='active' WHERE f.id=? AND f.campaign_id=? AND f.organisation_id=? AND c.status='approved' AND f.kind<>'preview'").bind(c.req.param('fileId'),c.req.param('id'),org).first<CampaignFileRow&Pick<CampaignRow,'property_id'|'property_revision'>>();if(!row)throw new HTTPException(404,{message:'Approved campaign file not found'});const actor=propertyActor(p,org);await assertCampaignPropertyCurrent(c.env,actor,row);const bytes=await verifiedCampaignFileBytes(c.env,row,'Campaign file failed integrity validation');await assertCampaignPropertyCurrent(c.env,actor,row);return privateFileResponse(new Response(bytes).body!,row,'attachment');});
+// Social video: catalogue options, curated track samples and generation requests.
+// The feature is gated by a server-controlled organisation allowlist and stays disabled by default.
+estateAgents.get('/social-video/options',async c=>{
+  const p=c.get('principal'),org=await enabled(c.env,p);
+  if(!socialVideoEnabled(c.env,org))return c.json({enabled:false});
+  return c.json({enabled:true,durations:[30,60],defaultDurations:[30,60],music:socialVideoMusic(c.env).tracks.map(track=>({id:track.id,name:track.name,mood:track.mood,durationSeconds:track.durationSeconds})),voices:socialVideoVoices().voices,narrationConfigured:Boolean(c.env.ELEVENLABS_API_KEY),limits:{dailyGenerations:socialVideoDailyGenerationLimit(c.env)}});
+});
+estateAgents.get('/social-video/music/:id/sample',async c=>{
+  const p=c.get('principal'),org=await enabled(c.env,p);
+  if(!socialVideoEnabled(c.env,org))throw new HTTPException(404,{message:'Social video is not available for this agency'});
+  const track=socialVideoMusicTrack(c.env,c.req.param('id'));
+  const object=await c.env.FILES.get(track.storageKey);
+  if(!object)throw new HTTPException(503,{message:'The music track could not be restored'});
+  if(typeof object.size==='number'&&object.size!==track.bytes){await object.body.cancel();throw new HTTPException(503,{message:'The music track failed integrity validation'});}
+  const bytes=await boundedBody(new Response(object.body),track.bytes);
+  if(bytes.length!==track.bytes||await sha256Hex(bytes)!==track.sha256)throw new HTTPException(503,{message:'The music track failed integrity validation'});
+  return privateFileResponse(new Response(bytes).body!,{filename:`${track.id}.mp3`,content_type:'audio/mpeg',bytes:track.bytes} as Pick<AssetRow,'filename'|'content_type'|'bytes'>,'inline');
+});
+estateAgents.post('/properties/:id/social-videos',async c=>{
+  const p=c.get('principal'),org=await enabled(c.env,p),propertyId=c.req.param('id'),input=socialVideoCreateInput.parse(await c.req.json());
+  if(!socialVideoEnabled(c.env,org))throw new HTTPException(404,{message:'Social video is not available for this agency'});
+  const fingerprint=await hash(JSON.stringify(['social-video.create',propertyId,input]));
+  const matches=(job:JobRow)=>job.actor_user_id===p.userId&&json<{fingerprint?:string}>(job.snapshot_json,{}).fingerprint===fingerprint;
+  const prop=await currentProperty(c.env,propertyActor(p,org),propertyId,input.revision,true);
+  const loadCampaign=(id:string)=>c.env.DB.prepare('SELECT * FROM estate_campaigns WHERE id=? AND organisation_id=?').bind(id,org).first<CampaignRow>();
+  const targetOptions={env:c.env,organisationId:org,type:'campaign_render' as const,key:input.idempotencyKey,loadTarget:loadCampaign,accept:(job:JobRow,campaign:CampaignRow)=>matches(job)&&campaign.property_id===propertyId,conflictMessage:'This idempotency key belongs to another property'};
+  const existing=await existingJobTarget(targetOptions);
+  if(existing)return c.json({campaign:campaignView(existing.target),job:jobResult(existing.job)},jobResultStatus(existing.job));
+  const brand=await c.env.DB.prepare("SELECT * FROM estate_brand_versions WHERE organisation_id=? AND status='active'").bind(org).first<BrandVersionRow>();
+  if(!brand)throw new HTTPException(409,{message:'An agency administrator must activate the brand specification first'});
+  const track=socialVideoMusicTrack(c.env,input.musicId),narration=assertSocialVideoNarration(c.env,input.narration);
+  const selection=await socialVideoAssetSelection(c.env,org,propertyId,brand,input.assetIds);
+  const catalogueVersion=socialVideoMusic(c.env).schemaVersion;
+  const config=estateSocialVideoConfigSchema.parse({kind:'social_video',schemaVersion:1,templateVersion:1,durations:input.durations,music:{id:track.id,catalogueVersion},narration});
+  const campaignId=crypto.randomUUID(),jobId=crypto.randomUUID(),ts=now(),snapshot={mode:'social_video',fingerprint,property:propertyView(prop),brand:brandView(brand),assetIds:selection.assetIds,socialVideo:{durations:config.durations,music:{...config.music,excerptOffsetSeconds:{'30':track.excerpts['30'].offsetSeconds,'60':track.excerpts['60'].offsetSeconds},sha256:track.sha256,bytes:track.bytes},narration:config.narration,templateVersion:1,sources:selection.sources}};
+  // Admission is coordinated per organisation: one active generation lease and a bounded daily request count.
+  const admitted=await c.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(org)).svAdmit({organisationId:org,jobId,dailyGenerationLimit:socialVideoDailyGenerationLimit(c.env)});
+  if(!admitted.ok){
+    throw new HTTPException(409,{message:admitted.reason==='daily-limit'?'The daily social video generation limit was reached for this agency. Try again tomorrow.':'A social video generation is already in progress for this agency.'});
+  }
+  let result;
+  try{
+    result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:campaignId,write:()=>c.env.DB.batch([
+      c.env.DB.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,asset_ids,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_campaigns WHERE organisation_id=? AND property_id=?),?,'generating',?,?,?,?,?,?)").bind(campaignId,org,propertyId,brand.id,org,propertyId,prop.revision,JSON.stringify(config),JSON.stringify(selection.photoAssetIds),p.userId,ts,p.userId,ts),
+      c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'campaign_render',campaignId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts),
+      c.env.DB.prepare('INSERT INTO estate_history VALUES(?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),org,propertyId,p.userId,'social_video.created',campaignId,JSON.stringify({durations:config.durations,musicId:config.music.id,narration:config.narration.enabled}),ts),
+    ]),missingWriteMessage:'The social video inputs changed. Refresh and try again.'});
+  }catch(error){
+    await c.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(org)).svRelease({jobId}).catch(()=>undefined);
+    throw error;
+  }
+  if(result.reused)await c.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(org)).svRelease({jobId}).catch(()=>undefined);
+  return c.json({campaign:campaignView(result.target),job:jobResult(result.job)},jobResultStatus(result.job));
+});
+type ByteRange={offset:number;length:number};
+function parseSingleRange(header:string|undefined,size:number):ByteRange|'unsatisfiable'|undefined{
+  if(!header)return undefined;
+  const match=/^bytes=(\d*)-(\d*)\s*$/.exec(header);
+  if(!match)return undefined; // unsupported range forms are served complete
+  const[,startText,endText]=match;
+  if(!startText&&!endText)return undefined;
+  const start=startText?Number(startText):undefined,end=endText?Number(endText):undefined;
+  if(start!==undefined&&(!Number.isSafeInteger(start)||start<0)||end!==undefined&&(!Number.isSafeInteger(end)||end<0))return undefined;
+  if(start===undefined){ // suffix form: the final N bytes
+    if(!end)return undefined;
+    const length=Math.min(end,size);
+    return length===0?'unsatisfiable':{offset:size-length,length};
+  }
+  if(start>=size)return 'unsatisfiable';
+  const last=Math.min(end??size-1,size-1);
+  return{offset:start,length:last-start+1};
+}
+/** Video files stream straight from the verified immutable object; seeks never buffer a whole MP4 in the gateway. */
+async function streamCampaignVideo(c:Context<AppBindings>,env:Env,row:CampaignFileRow,disposition:'inline'|'attachment'):Promise<Response>{
+  const range=parseSingleRange(c.req.header('range'),row.bytes);
+  if(range==='unsatisfiable')return new Response(null,{status:416,headers:{'content-range':`bytes */${String(row.bytes)}`,'accept-ranges':'bytes','cache-control':'private, no-store'}});
+  const object=range?await env.FILES.get(row.storage_key,{range:{offset:range.offset,length:range.length}}):await env.FILES.get(row.storage_key);
+  if(!object||typeof object.size==='number'&&object.size!==row.bytes)throw new HTTPException(503,{message:'Campaign video failed integrity validation'});
+  const bytes=range?range.length:row.bytes;
+  return new Response(object.body,{status:range?206:200,headers:{
+    'content-type':row.content_type,'content-length':String(bytes),
+    'content-disposition':`${disposition}; filename*=UTF-8''${encodeURIComponent(row.filename)}`,
+    'x-content-type-options':'nosniff','cache-control':'private, no-store','accept-ranges':'bytes',
+    ...(range?{'content-range':`bytes ${String(range.offset)}-${String(range.offset+bytes-1)}/${String(row.bytes)}`}:{})}});
+}
+estateAgents.get('/campaigns/:id/preview/:fileId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);const row=await c.env.DB.prepare("SELECT f.*,c.property_id,c.property_revision FROM estate_campaign_files f JOIN estate_campaigns c ON c.id=f.campaign_id JOIN estate_brand_versions b ON b.id=c.brand_version_id AND b.organisation_id=c.organisation_id AND b.status='active' WHERE f.id=? AND f.campaign_id=? AND f.organisation_id=? AND ((f.kind='preview' AND f.content_type IN ('image/png','image/jpeg','application/pdf')) OR (f.kind='social' AND f.content_type IN ('image/png','image/jpeg')) OR (f.kind='video' AND f.content_type='video/mp4') OR (f.kind='video-cover' AND f.content_type='image/jpeg'))").bind(c.req.param('fileId'),c.req.param('id'),org).first<CampaignFileRow&Pick<CampaignRow,'property_id'|'property_revision'>>();if(!row)throw new HTTPException(404,{message:'Campaign preview not found'});const actor=propertyActor(p,org);await assertCampaignPropertyCurrent(c.env,actor,row);if(row.kind==='video')return streamCampaignVideo(c,c.env,row,'inline');const bytes=await verifiedCampaignFileBytes(c.env,row,'Campaign preview failed integrity validation');await assertCampaignPropertyCurrent(c.env,actor,row);return privateFileResponse(new Response(bytes).body!,row,'inline');});
+estateAgents.get('/campaigns/:id/download/:fileId',async c=>{const p=c.get('principal'),org=await enabled(c.env,p);
+  // Public downloads are an explicit allowlist: internal narration, timing and manifest artefacts are rejected here, not hidden.
+  const row=await c.env.DB.prepare("SELECT f.*,c.property_id,c.property_revision FROM estate_campaign_files f JOIN estate_campaigns c ON c.id=f.campaign_id JOIN estate_brand_versions b ON b.id=c.brand_version_id AND b.organisation_id=c.organisation_id AND b.status='active' WHERE f.id=? AND f.campaign_id=? AND f.organisation_id=? AND c.status='approved' AND f.kind<>'preview' AND f.kind NOT IN ('video-narration','video-narration-timing','video-render-manifest')").bind(c.req.param('fileId'),c.req.param('id'),org).first<CampaignFileRow&Pick<CampaignRow,'property_id'|'property_revision'>>();
+  if(!row)throw new HTTPException(404,{message:'Approved campaign file not found'});
+  const actor=propertyActor(p,org);await assertCampaignPropertyCurrent(c.env,actor,row);
+  if(row.kind==='video')return streamCampaignVideo(c,c.env,row,'attachment');
+  const bytes=await verifiedCampaignFileBytes(c.env,row,'Campaign file failed integrity validation');await assertCampaignPropertyCurrent(c.env,actor,row);return privateFileResponse(new Response(bytes).body!,row,'attachment');});
 
 registerEstateDraftMaterial(estateAgents, enabled);
 registerEstateVoice(estateAgents, {
@@ -902,9 +1108,22 @@ registerEstateVoice(estateAgents, {
 });
 
 export class EstateJob extends DurableObject<EstateEnv> {
-  async enqueue(jobId:string):Promise<void>{const task=await this.ctx.storage.get<{kind:string;jobId:string}>('task'),current=await this.ctx.storage.get<string>('jobId');if((task&&(task.kind!=='estate'||task.jobId!==jobId))||(current&&current!==jobId))throw new Error('Job identity mismatch');await this.ctx.storage.put('jobId',jobId);await this.ctx.storage.put('task',{kind:'estate',jobId});await this.ctx.storage.setAlarm(Date.now()+1);}
-  async enqueueCrm(agencyId:string,jobId:string):Promise<void>{const task=await this.ctx.storage.get<{kind:string;agencyId?:string;jobId:string}>('task'),current=await this.ctx.storage.get<string>('jobId');if((task&&(task.kind!=='crm_brochure'||task.agencyId!==agencyId||task.jobId!==jobId))||(current&&current!==jobId))throw new Error('Job identity mismatch');await this.ctx.storage.put('jobId',jobId);await this.ctx.storage.put('task',{kind:'crm_brochure',agencyId,jobId});await this.ctx.storage.setAlarm(Date.now()+1);}
+  // Job objects and social-video organisation coordinators share this class but
+  // never a role: namespaced identities keep their storage keys separate, and
+  // each role rejects the other's operations outright.
+  private durableName():string|undefined{return (this as unknown as {id?:{name?:string}}).id?.name;}
+  private assertJobObject(operation:string):void{
+    if(this.durableName()?.startsWith('social-video-org:'))throw new Error(`Coordinator objects never execute job work (${operation})`);
+  }
+  private async assertCoordinatorObject(operation:string):Promise<void>{
+    const name=this.durableName();
+    if(name!==undefined&&!name.startsWith('social-video-org:'))throw new Error(`Job objects never accept coordinator operations (${operation})`);
+    if(await this.ctx.storage.get('task'))throw new Error(`Coordinator storage must stay separate from job tasks (${operation})`);
+  }
+  async enqueue(jobId:string):Promise<void>{this.assertJobObject('enqueue');const task=await this.ctx.storage.get<{kind:string;jobId:string}>('task'),current=await this.ctx.storage.get<string>('jobId');if((task&&(task.kind!=='estate'||task.jobId!==jobId))||(current&&current!==jobId))throw new Error('Job identity mismatch');await this.ctx.storage.put('jobId',jobId);await this.ctx.storage.put('task',{kind:'estate',jobId});await this.ctx.storage.setAlarm(Date.now()+1);}
+  async enqueueCrm(agencyId:string,jobId:string):Promise<void>{this.assertJobObject('enqueueCrm');const task=await this.ctx.storage.get<{kind:string;agencyId?:string;jobId:string}>('task'),current=await this.ctx.storage.get<string>('jobId');if((task&&(task.kind!=='crm_brochure'||task.agencyId!==agencyId||task.jobId!==jobId))||(current&&current!==jobId))throw new Error('Job identity mismatch');await this.ctx.storage.put('jobId',jobId);await this.ctx.storage.put('task',{kind:'crm_brochure',agencyId,jobId});await this.ctx.storage.setAlarm(Date.now()+1);}
   async alarm(): Promise<void> {
+    this.assertJobObject('alarm');
     const alarmStartedAt=Date.now();
     const task = await this.ctx.storage.get<{kind:string;agencyId?:string;jobId:string}>('task');
     if(task?.kind==='crm_brochure'){
@@ -949,6 +1168,21 @@ export class EstateJob extends DurableObject<EstateEnv> {
         await backgroundCanonical(()=>assertCampaignPropertyCurrent(this.env,{organisationId:job.organisation_id,userId:job.actor_user_id},campaign));
       }
       const assets = await this.assets(job, snapshot);
+      if (job.type === 'campaign_render' && snapshot.mode === 'social_video') {
+        // Video jobs stream sources and uploads through the broker: no base64
+        // asset payload, a 12-minute attempt budget, and narration checkpoints
+        // from prior attempts of the same job.
+        const family = await this.env.DB.prepare("SELECT json_extract(content_json,'$.kind') AS kind, status FROM estate_campaigns WHERE id=? AND organisation_id=?").bind(job.target_id, job.organisation_id).first<{ kind: string | null; status: string }>();
+        if (!family || family.kind !== 'social_video' || family.status !== 'generating') throw new Error('Permanent job failure: The social video campaign is no longer generating.');
+        const checkpoints = await this.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(job.organisation_id)).svCheckpoints({ organisationId: job.organisation_id, jobId: job.id }).catch(() => []);
+        const output = await Promise.resolve(this.env.ESTATE_CONTAINERS.getByName(id).run(id, {
+          type: 'campaign-render' as EstateRuntimeInput['type'], organisationId: job.organisation_id,
+          payload: { ...snapshot, socialVideo: { ...(snapshot.socialVideo as Record<string, unknown>), checkpoints } },
+          assets: [],
+        }, socialVideoLimits.deadlineSeconds)) as EstateRuntimeOutput;
+        await this.complete(job, output);
+        return;
+      }
       if(assets.some(asset=>!Number.isSafeInteger(asset.bytes)||asset.bytes<1))throw new Error('Permanent job failure: A snapshotted asset has invalid size metadata.');
       const total = assets.reduce((sum, asset) => sum + asset.bytes, 0);
       if (total > 20 * 1024 * 1024) throw new Error('Permanent job failure: Selected assets exceed the 20 MB processing limit; optimise or select fewer files.');
@@ -1055,6 +1289,57 @@ export class EstateJob extends DurableObject<EstateEnv> {
           this.env.DB.prepare(`INSERT INTO estate_property_messages SELECT ?,?,?,?,?,?,?,? WHERE ${guard}`).bind(crypto.randomUUID(),job.organisation_id,job.target_id,job.actor_user_id,'assistant',result.answer,job.id,ts,job.id),
           this.env.DB.prepare(`UPDATE estate_jobs SET status='succeeded',result_json=?,error=NULL,finished_at=?,updated_at=? WHERE id=? AND status='running' AND ${guard} AND EXISTS(SELECT 1 FROM estate_property_messages WHERE job_id=? AND role='assistant')`).bind(JSON.stringify(output.result),ts,ts,job.id,job.id,job.id),
         ]);
+      }else if(job.type==='campaign_render'&&json<Record<string,unknown>>(job.snapshot_json,{}).mode==='social_video'){
+        // Publication: verify every broker receipt against R2, recheck the campaign
+        // and CRM, then commit files, campaign and job in one database batch.
+        const videoResult=z.object({content:estateSocialVideoContentSchema,issues:socialVideoIssues}).strict().parse(output.result);
+        const uploads=z.array(z.object({id:z.uuid(),key:z.string().min(10).max(500),filename:z.string().min(1).max(180),kind:z.string().min(1).max(50),contentType:z.string().min(1).max(100),bytes:z.number().int().positive(),digest:z.string().length(64)}).strict()).max(20).parse(output.uploads??[]);
+        const snapshotVideo=json<{socialVideo?:{durations?:unknown}}>(job.snapshot_json,{}).socialVideo;
+        const snapshotDurations=z.array(z.union([z.literal(30),z.literal(60)])).min(1).max(2).parse(snapshotVideo?.durations);
+        if(JSON.stringify([...videoResult.content.durations].sort())!==JSON.stringify([...snapshotDurations].sort()))throw new Error('Permanent job failure: The rendered variants do not match the requested durations.');
+        const names=new Set(uploads.map(upload=>upload.filename));
+        if(names.size!==uploads.length||!exportManifestComplete(uploads.map(upload=>({filename:upload.filename,kind:upload.kind,contentType:upload.contentType})),'social_video',videoResult.content.durations))throw new Error('Permanent job failure: The rendered video manifest is incomplete.');
+        const campaign=await this.env.DB.prepare('SELECT campaign.property_id,campaign.property_revision,campaign.brand_version_id,campaign.revision,brand.revision AS brand_revision,brand.status AS brand_status FROM estate_campaigns campaign JOIN estate_brand_versions brand ON brand.id=campaign.brand_version_id AND brand.organisation_id=campaign.organisation_id WHERE campaign.id=? AND campaign.organisation_id=?').bind(job.target_id,job.organisation_id).first<{property_id:string;property_revision:number;brand_version_id:string;revision:number;brand_revision:number;brand_status:string}>();
+        if(!campaign)throw new Error('Permanent job failure: Campaign was removed.');
+        if(!campaignSnapshotMatches(json<CampaignSnapshot>(job.snapshot_json,{}),campaign))throw new Error('Permanent job failure: Campaign target no longer matches its immutable input snapshot.');
+        const published:Array<{id:string;key:string;filename:string;kind:string;contentType:string;bytes:number;digest:string}>=[];
+        let publishedBytes=0;
+        try{
+          for(const upload of uploads){
+            if(publishedBytes+upload.bytes>socialVideoLimits.maxRetainedOutputBytes)throw new Error('Permanent job failure: Generated video outputs exceed the retained output allowance.');
+            const object=await this.env.FILES.get(upload.key);
+            if(!object)throw new Error(`Permanent job failure: A rendered output is missing from storage: ${upload.filename}`);
+            if(typeof object.size==='number'&&object.size!==upload.bytes){await object.body.cancel();throw new Error(`Permanent job failure: A rendered output failed integrity validation: ${upload.filename}`);}
+            const bytes=new Uint8Array(await object.arrayBuffer());
+            if(bytes.length!==upload.bytes||await sha256Hex(bytes)!==upload.digest||!await validGeneratedExport(upload,bytes,'social_video'))throw new Error(`Permanent job failure: A rendered output failed integrity validation: ${upload.filename}`);
+            publishedBytes+=upload.bytes;
+            published.push({id:upload.id,key:upload.key,filename:upload.filename,kind:upload.kind,contentType:upload.contentType,bytes:upload.bytes,digest:upload.digest});
+          }
+          await backgroundCanonical(()=>assertCampaignPropertyCurrent(this.env,{organisationId:job.organisation_id,userId:job.actor_user_id},campaign));
+          const issues=videoResult.issues;
+          const complete=exportManifestComplete(published,'social_video',videoResult.content.durations);
+          if(!complete&&!issues.some(issue=>issue.code==='incomplete_exports'))issues.push({code:'incomplete_exports',message:'The complete video set could not be rendered. Edit the affected plan and regenerate.',blocking:true});
+          const ready=complete&&!issues.some(issue=>issue.blocking),status=ready?'ready':'draft';
+          const currentCampaign="EXISTS(SELECT 1 FROM estate_campaigns target JOIN estate_brand_versions brand ON brand.id=target.brand_version_id AND brand.organisation_id=target.organisation_id WHERE target.id=? AND target.organisation_id=? AND target.status='generating' AND target.revision=? AND target.property_id=? AND target.property_revision=? AND target.brand_version_id=? AND brand.revision=? AND brand.status='active')";
+          await this.env.DB.batch([
+            ...published.map(file=>this.env.DB.prepare(`INSERT INTO estate_campaign_files(id,organisation_id,campaign_id,kind,filename,content_type,storage_key,bytes,digest,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${guard} AND ${currentCampaign}`).bind(file.id,job.organisation_id,job.target_id,file.kind,file.filename,file.contentType,file.key,file.bytes,file.digest,ts,job.id,job.target_id,job.organisation_id,campaign.revision,campaign.property_id,campaign.property_revision,campaign.brand_version_id,campaign.brand_revision)),
+            this.env.DB.prepare(`UPDATE estate_campaigns SET status=?,content_json=?,issues_json=?,revision=revision+1,updated_at=? WHERE id=? AND organisation_id=? AND status='generating' AND revision=? AND ${guard} AND ${currentCampaign}`).bind(status,JSON.stringify(videoResult.content),JSON.stringify(issues),ts,job.target_id,job.organisation_id,campaign.revision,job.id,job.target_id,job.organisation_id,campaign.revision,campaign.property_id,campaign.property_revision,campaign.brand_version_id,campaign.brand_revision),
+            this.env.DB.prepare(`UPDATE estate_jobs SET status='succeeded',result_json=?,error=NULL,finished_at=?,updated_at=? WHERE id=? AND status='running' AND ${guard} AND EXISTS(SELECT 1 FROM estate_campaigns target WHERE target.id=? AND target.organisation_id=? AND target.status=? AND target.revision=?)`).bind(JSON.stringify({...videoResult,uploads:published.map(file=>({id:file.id,filename:file.filename,kind:file.kind,contentType:file.contentType,bytes:file.bytes,digest:file.digest}))}),ts,ts,job.id,job.id,job.target_id,job.organisation_id,status,campaign.revision+1),
+          ]);
+          const saved=await this.env.DB.prepare("SELECT id FROM estate_jobs WHERE id=? AND status='succeeded'").bind(job.id).first();
+          if(!saved)throw new Error('Permanent job failure: Job target or access changed before results were published.');
+          await this.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(job.organisation_id)).svCommit({jobId:job.id,artefactBytes:publishedBytes}).catch(()=>undefined);
+        }catch(error){
+          const saved=await this.env.DB.prepare("SELECT id FROM estate_jobs WHERE id=? AND status='succeeded'").bind(job.id).first();
+          if(!saved){
+            // Uncommitted objects are deleted; the existing deletion queue catches R2 failures.
+            for(const upload of uploads)await deleteEstateStorageObject(this.env,job.organisation_id,upload.key,upload.bytes);
+            await this.env.ESTATE_CONTAINERS.getByName(job.id).svCleanupReceipts().catch(()=>undefined);
+            await this.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(job.organisation_id)).svConfirmCleanup({jobId:job.id}).catch(()=>undefined);
+          }
+          throw error;
+        }
+        staged=[];
       }else{
         const snapshot=json<CampaignSnapshot>(job.snapshot_json,{}),result=campaignResult.parse(output.result),campaign=await this.env.DB.prepare('SELECT campaign.property_id,campaign.property_revision,campaign.brand_version_id,campaign.revision,brand.revision AS brand_revision,brand.status AS brand_status FROM estate_campaigns campaign JOIN estate_brand_versions brand ON brand.id=campaign.brand_version_id AND brand.organisation_id=campaign.organisation_id WHERE campaign.id=? AND campaign.organisation_id=?').bind(job.target_id,job.organisation_id).first<{property_id:string;property_revision:number;brand_version_id:string;revision:number;brand_revision:number;brand_status:string}>();if(!campaign)throw new Error('Permanent job failure: Campaign was removed.');if(!campaignSnapshotMatches(snapshot,campaign))throw new Error('Permanent job failure: Campaign target no longer matches its immutable input snapshot.');staged=await this.stageFiles(job,output.files??[],'campaign',result.content);
         await backgroundCanonical(()=>assertCampaignPropertyCurrent(this.env,{organisationId:job.organisation_id,userId:job.actor_user_id},campaign));
@@ -1109,6 +1394,90 @@ export class EstateJob extends DurableObject<EstateEnv> {
       "UPDATE estate_jobs SET status='failed',error=?,finished_at=?,updated_at=? WHERE id=? AND status='running' AND attempts=?"
     ).bind(message, ts, ts, job.id, job.attempts));
     await this.env.DB.batch(statements);
+    // A permanently failed video attempt never gets another try, so its
+    // provisional uploads are reclaimed. Retryable attempts keep them for reuse.
+    if (job.type === 'campaign_render' && json<Record<string, unknown>>(job.snapshot_json, {}).mode === 'social_video') {
+      await this.env.ESTATE_CONTAINERS.getByName(job.id).svCleanupReceipts().catch(() => undefined);
+      await this.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(job.organisation_id)).svConfirmCleanup({ jobId: job.id }).catch(() => undefined);
+    }
+  }
+
+  // ---- Social video organisation coordination (social-video-org:<organisationId>) ----
+  private static readonly coordinationWindowMilliseconds=24*60*60*1000;
+  /** Admit one generation: acquire the organisation's single lease and enforce the bounded daily request count. */
+  async svAdmit(input:{organisationId:string;jobId:string;dailyGenerationLimit:number}):Promise<{ok:true}|{ok:false;reason:'lease-busy'|'daily-limit'}>{
+    await this.assertCoordinatorObject('svAdmit');
+    const ts=now(),lease=await this.ctx.storage.get<{jobId:string;organisationId:string;acquiredAt:number}>('sv:lease');
+    if(lease){
+      if(lease.jobId===input.jobId)return{ok:true};
+      // Only a lease whose job provably finished is stale; a missing job row stays busy.
+      const held=await this.env.DB.prepare("SELECT status FROM estate_jobs WHERE id=? AND organisation_id=?").bind(lease.jobId,lease.organisationId).first<{status:string}>();
+      if(!held||['queued','retry','running'].includes(held.status))return{ok:false,reason:'lease-busy'};
+    }
+    const history=(await this.ctx.storage.get<Array<{jobId:string;at:number}>>('sv:generations'))??[];
+    const recent=history.filter(entry=>entry.at>ts-EstateJob.coordinationWindowMilliseconds);
+    if(recent.length>=input.dailyGenerationLimit)return{ok:false,reason:'daily-limit'};
+    await this.ctx.storage.put('sv:lease',{jobId:input.jobId,organisationId:input.organisationId,acquiredAt:ts});
+    await this.ctx.storage.put('sv:generations',[...recent.filter(entry=>entry.jobId!==input.jobId),{jobId:input.jobId,at:ts}].slice(-1000));
+    // The output allowance stays reserved until the artefacts are committed or their deletion is confirmed.
+    await this.ctx.storage.put(`sv:reservation:${input.jobId}`,{bytes:socialVideoLimits.maxRetainedOutputBytes,committed:false});
+    return{ok:true};
+  }
+  /** Release the organisation lease. An uncommitted reservation remains as a cleanup record. */
+  async svRelease(input:{jobId:string}):Promise<void>{
+    await this.assertCoordinatorObject('svRelease');
+    const lease=await this.ctx.storage.get<{jobId:string}>('sv:lease');
+    if(lease?.jobId===input.jobId)await this.ctx.storage.delete('sv:lease');
+    console.log(JSON.stringify({event:'social_video_lease_released',jobId:input.jobId}));
+  }
+  /** Mark the reservation committed with the artefacts that were actually published. */
+  async svCommit(input:{jobId:string;artefactBytes:number}):Promise<void>{
+    await this.assertCoordinatorObject('svCommit');
+    const reservation=await this.ctx.storage.get<{bytes:number;committed:boolean}>(`sv:reservation:${input.jobId}`);
+    if(reservation&&!reservation.committed)await this.ctx.storage.put(`sv:reservation:${input.jobId}`,{bytes:input.artefactBytes,committed:true});
+    await this.svRelease(input);
+  }
+  /** Confirm that a job's uncommitted provisional objects were deleted; only then is the reservation released. */
+  async svConfirmCleanup(input:{jobId:string}):Promise<void>{
+    await this.assertCoordinatorObject('svConfirmCleanup');
+    const reservation=await this.ctx.storage.get<{bytes:number;committed:boolean}>(`sv:reservation:${input.jobId}`);
+    if(reservation&&!reservation.committed)await this.ctx.storage.delete(`sv:reservation:${input.jobId}`);
+    await this.svRelease(input);
+  }
+  /** Reserve narration characters before provider requests; uncertain outcomes are never refunded automatically. */
+  async svReserveNarration(input:{organisationId:string;characters:number;limit:number}):Promise<{ok:true;used:number}|{ok:false;used:number}>{
+    await this.assertCoordinatorObject('svReserveNarration');
+    if(!Number.isSafeInteger(input.characters)||input.characters<1)throw new Error('Narration reservation requires a positive character count');
+    const ts=now(),usage=(await this.ctx.storage.get<Array<{chars:number;at:number}>>('sv:narration'))??[];
+    const recent=usage.filter(entry=>entry.at>ts-EstateJob.coordinationWindowMilliseconds);
+    const used=recent.reduce((total,entry)=>total+entry.chars,0);
+    if(used+input.characters>input.limit)return{ok:false,used};
+    await this.ctx.storage.put('sv:narration',[...recent,{chars:input.characters,at:ts}].slice(-2000));
+    return{ok:true,used:used+input.characters};
+  }
+  /** Persist validated progress for an actively running attempt; stale updates are rejected. */
+  async svProgress(input:{organisationId:string;jobId:string;attempt:number;stage:string;duration?:number|null}):Promise<void>{
+    await this.assertCoordinatorObject('svProgress');
+    const stage=new Set(['preparing','planning','narration','rendering','uploading','validating']).has(input.stage);
+    if(!stage)throw new Error('Unsupported progress stage');
+    const job=await this.env.DB.prepare(`SELECT j.status,j.attempts,json_extract(campaign.content_json,'$.kind') AS family FROM estate_jobs j JOIN estate_campaigns campaign ON campaign.id=j.target_id AND campaign.organisation_id=j.organisation_id WHERE j.id=? AND j.organisation_id=? AND j.type='campaign_render'`).bind(input.jobId,input.organisationId).first<{status:string;attempts:number;family:string|null}>();
+    if(!job||job.status!=='running'||job.attempts!==input.attempt||job.family!=='social_video')return;
+    await this.ctx.storage.put(`sv:progress:${input.jobId}`,{stage:input.stage,duration:input.duration??null,attempt:input.attempt,updatedAt:now()});
+  }
+  async svJobProgress(input:{jobId:string}):Promise<{stage:string;duration:number|null;attempt:number;updatedAt:number}|null>{
+    await this.assertCoordinatorObject('svJobProgress');
+    return (await this.ctx.storage.get<{stage:string;duration:number|null;attempt:number;updatedAt:number}>(`sv:progress:${input.jobId}`))??null;
+  }
+  /** Narration checkpoints let an infrastructure retry reuse completed synthesis when its identity matches. */
+  async svRecordCheckpoint(input:{organisationId:string;jobId:string;key:string;audioReceiptId:string;timing:string}):Promise<void>{
+    await this.assertCoordinatorObject('svRecordCheckpoint');
+    const existing=(await this.ctx.storage.get<Array<{key:string;audioReceiptId:string;timing:string}>>(`sv:checkpoints:${input.jobId}`))??[];
+    if(existing.some(entry=>entry.key===input.key))return;
+    await this.ctx.storage.put(`sv:checkpoints:${input.jobId}`,[...existing,{key:input.key,audioReceiptId:input.audioReceiptId,timing:input.timing}].slice(-50));
+  }
+  async svCheckpoints(input:{organisationId:string;jobId:string}):Promise<Array<{key:string;audioReceiptId:string;timing:string}>>{
+    await this.assertCoordinatorObject('svCheckpoints');
+    return (await this.ctx.storage.get<Array<{key:string;audioReceiptId:string;timing:string}>>(`sv:checkpoints:${input.jobId}`))??[];
   }
 }
 
@@ -1121,12 +1490,18 @@ export async function processEstateJobs(env:Env):Promise<void>{
   await Promise.all(pendingAssets.results.map(async asset=>{try{await env.FILES.delete(asset.storage_key);await env.DB.prepare('UPDATE estate_assets SET deleted_at=? WHERE id=? AND organisation_id=? AND delete_requested_at=? AND deleted_at IS NULL').bind(ts,asset.id,asset.organisation_id,asset.delete_requested_at).run();}catch{/* Retry on the next scheduled reconciliation. */}}));
   const orphaned=await env.DB.prepare('SELECT storage_key FROM estate_storage_deletions ORDER BY created_at LIMIT 100').all<{storage_key:string}>();
   await Promise.all(orphaned.results.map(async file=>{try{await env.FILES.delete(file.storage_key);await env.DB.prepare('DELETE FROM estate_storage_deletions WHERE storage_key=?').bind(file.storage_key).run();}catch{/* Retry on the next scheduled reconciliation. */}}));
+  // Video jobs about to be failed by the sweep have provisional uploads to reclaim.
+  const staleVideoJobs=await env.DB.prepare(`SELECT job.id,job.organisation_id FROM estate_jobs job JOIN estate_campaigns campaign ON campaign.id=job.target_id AND campaign.organisation_id=job.organisation_id WHERE job.type='campaign_render' AND job.status='running' AND job.updated_at<? AND job.attempts>=3 AND json_extract(campaign.content_json,'$.kind')='social_video'`).bind(cutoff).all<{id:string;organisation_id:string}>();
   await env.DB.batch([
     env.DB.prepare("UPDATE estate_jobs SET status='retry',error='The worker was interrupted and will resume.',updated_at=? WHERE status='running' AND updated_at<? AND attempts<3").bind(ts,cutoff),
     env.DB.prepare("UPDATE estate_campaigns SET status='failed' WHERE status='generating' AND EXISTS(SELECT 1 FROM estate_jobs job WHERE job.target_id=estate_campaigns.id AND job.organisation_id=estate_campaigns.organisation_id AND job.type='campaign_render' AND job.status='running' AND job.updated_at<? AND job.attempts>=3)").bind(cutoff),
     env.DB.prepare("UPDATE estate_brand_versions SET status='failed' WHERE status='analysing' AND EXISTS(SELECT 1 FROM estate_jobs job WHERE job.id=estate_brand_versions.analysis_job_id AND job.target_id=estate_brand_versions.id AND job.organisation_id=estate_brand_versions.organisation_id AND job.type='brand_analysis' AND job.status='running' AND job.updated_at<? AND job.attempts>=3)").bind(cutoff),
     env.DB.prepare("UPDATE estate_jobs SET status='failed',error='The job could not be recovered.',finished_at=?,updated_at=? WHERE status='running' AND updated_at<? AND attempts>=3").bind(ts,ts,cutoff),
   ]);
+  await Promise.allSettled(staleVideoJobs.results.map(async job=>{
+    await env.ESTATE_CONTAINERS.getByName(job.id).svCleanupReceipts().catch(()=>undefined);
+    await env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(job.organisation_id)).svConfirmCleanup({jobId:job.id}).catch(()=>undefined);
+  }));
   const jobs=await env.DB.prepare("SELECT id FROM estate_jobs WHERE status IN ('queued','retry') ORDER BY created_at LIMIT 50").all<{id:string}>();
   const failures: unknown[]=[];
   await Promise.all(jobs.results.map(async job=>{

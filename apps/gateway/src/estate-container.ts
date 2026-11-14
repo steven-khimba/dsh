@@ -1,10 +1,18 @@
 import { Container } from '@cloudflare/containers';
 import { z } from 'zod';
 import type { Env } from './types.js';
-import { boundedBody, integerLimit, randomToken } from './security.js';
+import { boundedBody, integerLimit, randomToken, sha256Hex } from './security.js';
 import { consumeModelRequest } from './db.js';
 import { modelConnection } from './model.js';
 import { estateVoiceBroker } from './estate-voice.js';
+import { videoOutputFormat } from './estate-exports.js';
+import {
+  socialVideoDailyNarrationCharacterLimit,
+  socialVideoLimits,
+  socialVideoMusic,
+  socialVideoCoordinatorName,
+  socialVideoVoices,
+} from './social-video.js';
 
 // Durable Object alarms stop after 15 minutes. CRM brochure alarms retain a
 // three-minute margin for source verification, container startup, output
@@ -39,6 +47,34 @@ async function boundedProviderJson(response: Response): Promise<unknown> {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes));
 }
 
+interface UploadReceipt { id: string; key: string; filename: string; kind: string; contentType: string; bytes: number; digest: string; epoch: string }
+const brokerSnapshotSchema = z.object({
+  mode: z.literal('social_video'),
+  socialVideo: z.object({
+    durations: z.array(z.union([z.literal(30), z.literal(60)])).min(1).max(2),
+    music: z.looseObject({ id: z.string().min(1).max(100), sha256: z.string().length(64), bytes: z.number().int().positive() }),
+    narration: z.object({ enabled: z.boolean(), voiceId: z.string().min(8).max(200).nullable() }).strict(),
+    sources: z.array(z.object({
+      id: z.string().min(1).max(100), filename: z.string().min(1).max(180), kind: z.string().min(1).max(30),
+      contentType: z.string().min(1).max(100), bytes: z.number().int().positive(), digest: z.string().length(64),
+    })).min(1).max(100),
+  }).loose(),
+});
+const narrationRequestSchema = z.object({
+  text: z.string().min(1).max(20000),
+  voiceId: z.string().min(8).max(64),
+  modelId: z.literal('eleven_multilingual_v2'),
+}).strict();
+const progressRequestSchema = z.object({
+  stage: z.enum(['preparing', 'planning', 'narration', 'rendering', 'uploading', 'validating']),
+  duration: z.union([z.literal(30), z.literal(60)]).nullable().optional(),
+}).strict();
+const checkpointRequestSchema = z.object({
+  key: z.string().length(64),
+  audioReceiptId: z.string().min(8),
+  timing: z.string().max(20000),
+}).strict();
+
 /** Dedicated job container: no private workspace, browser route or provider secrets. */
 export class EstateContainer extends Container<Env> {
   defaultPort = 8080;
@@ -47,8 +83,8 @@ export class EstateContainer extends Container<Env> {
   allowedHosts = ['office.internal'];
   private readonly providerRequests = new Set<AbortController>();
 
-  async run(jobId: string, input: unknown): Promise<unknown> {
-    return this.runJob(jobId, input, 'estate_runtime_status', 'Property analysis or rendering failed');
+  async run(jobId: string, input: unknown, timeoutCapSeconds?: number): Promise<unknown> {
+    return this.runJob(jobId, input, 'estate_runtime_status', 'Property analysis or rendering failed', timeoutCapSeconds);
   }
   async runCrm(jobId: string, input: unknown, deadlineAt?: number): Promise<unknown> {
     return this.runJob(jobId, input, 'crm_estate_runtime_status', 'CRM property rendering failed',
@@ -101,6 +137,15 @@ export class EstateContainer extends Container<Env> {
       try {
         return await estateVoiceBroker(request, this.env, jobId, controller.signal, async () =>
           !controller.signal.aborted && epoch === await this.ctx.storage.get('epoch'));
+      } finally {
+        this.providerRequests.delete(controller);
+      }
+    }
+    if (new URL(request.url).pathname.startsWith('/estate/')) {
+      const controller = new AbortController();
+      this.providerRequests.add(controller);
+      try {
+        return await this.estateBroker(request, jobId, epoch);
       } finally {
         this.providerRequests.delete(controller);
       }
@@ -158,6 +203,194 @@ export class EstateContainer extends Container<Env> {
       if (providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
       throw error;
     } finally { this.providerRequests.delete(providerRequest); }
+  }
+
+  /**
+   * Social video broker: source downloads, curated music, narration synthesis,
+   * provisional uploads, checkpoints and progress. Every operation is fenced by
+   * job identity, the run epoch and the database's running state, and provider
+   * credentials never leave the gateway.
+   */
+  async estateBroker(request: Request, jobId: string, epoch: string): Promise<Response> {
+    if (epoch !== await this.ctx.storage.get('epoch') || jobId !== await this.ctx.storage.get('jobId')) return new Response('Stale job', { status: 403 });
+    const job = await this.activeJob(jobId);
+    const url = new URL(request.url), path = url.pathname;
+    const row = await this.env.DB.prepare("SELECT status,attempts,target_id,snapshot_json FROM estate_jobs WHERE id=? AND organisation_id=? AND type='campaign_render'").bind(jobId, job.organisation_id).first<{ status: string; attempts: number; target_id: string; snapshot_json: string }>();
+    if (!row || row.status !== 'running') return new Response('Job is not running', { status: 403 });
+    const snapshot = brokerSnapshotSchema.safeParse(JSON.parse(row.snapshot_json));
+    if (!snapshot.success) return Response.json({ error: 'This job is not a social video generation.' }, { status: 403 });
+    const social = snapshot.data.socialVideo;
+    const coordinator = this.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(job.organisation_id)) as unknown as {
+      svReserveNarration(input: { organisationId: string; characters: number; limit: number }): Promise<{ ok: boolean; used: number }>;
+      svProgress(input: { organisationId: string; jobId: string; attempt: number; stage: string; duration?: number | null }): Promise<void>;
+      svRecordCheckpoint(input: { organisationId: string; jobId: string; key: string; audioReceiptId: string; timing: string }): Promise<void>;
+      svCheckpoints(input: { organisationId: string; jobId: string }): Promise<Array<{ key: string; audioReceiptId: string; timing: string }>>;
+    };
+
+    const sourceMatch = /^\/estate\/source\/([A-Za-z0-9-]{1,100})$/.exec(path);
+    if (request.method === 'GET' && sourceMatch) {
+      const source = social.sources.find(entry => entry.id === sourceMatch[1]);
+      if (!source) return new Response('Source not part of this job snapshot', { status: 403 });
+      const asset = await this.env.DB.prepare('SELECT storage_key FROM estate_assets WHERE id=? AND organisation_id=? AND deleted_at IS NULL AND delete_requested_at IS NULL').bind(source.id, job.organisation_id).first<{ storage_key: string }>();
+      if (!asset) return new Response('Source asset unavailable', { status: 409 });
+      const object = await this.env.FILES.get(asset.storage_key);
+      if (!object) return new Response('Source asset could not be restored', { status: 503 });
+      if (typeof object.size === 'number' && object.size !== source.bytes) { await object.body.cancel(); return new Response('Source failed integrity validation', { status: 503 }); }
+      const bytes = await boundedBody(new Response(object.body), socialVideoLimits.perImageBytes);
+      if (bytes.length !== source.bytes || await sha256Hex(bytes) !== source.digest) return new Response('Source failed integrity validation', { status: 503 });
+      return new Response(bytes, { headers: { 'content-type': source.contentType, 'x-asset-filename': source.filename, 'cache-control': 'no-store' } });
+    }
+
+    const musicMatch = /^\/estate\/music\/([A-Za-z0-9._-]{1,100})$/.exec(path);
+    if (request.method === 'GET' && musicMatch) {
+      if (musicMatch[1] !== social.music.id) return new Response('Track not part of this job snapshot', { status: 403 });
+      const track = socialVideoMusic(this.env).tracks.find(entry => entry.id === social.music.id);
+      if (!track) return new Response('Track not in the catalogue', { status: 404 });
+      const object = await this.env.FILES.get(track.storageKey);
+      if (!object) return new Response('Track could not be restored', { status: 503 });
+      if (typeof object.size === 'number' && object.size !== track.bytes) { await object.body.cancel(); return new Response('Track failed integrity validation', { status: 503 }); }
+      const bytes = await boundedBody(new Response(object.body), track.bytes);
+      if (bytes.length !== track.bytes || await sha256Hex(bytes) !== track.sha256) return new Response('Track failed integrity validation', { status: 503 });
+      return new Response(bytes, { headers: { 'content-type': 'audio/mpeg', 'cache-control': 'no-store' } });
+    }
+
+    if (request.method === 'GET' && path === '/estate/checkpoints') {
+      const checkpoints = await coordinator.svCheckpoints({ organisationId: job.organisation_id, jobId }).catch(() => []);
+      return Response.json(checkpoints, { headers: { 'cache-control': 'no-store' } });
+    }
+
+    const artifactMatch = /^\/estate\/artifact\/([A-Za-z0-9-]{8,100})$/.exec(path);
+    if (request.method === 'GET' && artifactMatch) {
+      // Retry attempts of the same job may reuse retained internal artefacts.
+      const receipt = await this.ctx.storage.get<{ key: string; filename: string; contentType: string }>(`sv:receipt:${artifactMatch[1]}`);
+      if (!receipt) return new Response('Artefact not found', { status: 404 });
+      const object = await this.env.FILES.get(receipt.key);
+      if (!object) return new Response('Artefact could not be restored', { status: 503 });
+      return new Response(object.body, { headers: { 'content-type': receipt.contentType, 'cache-control': 'no-store' } });
+    }
+
+    if (request.method === 'POST' && path === '/estate/narration') {
+      if (!this.env.ELEVENLABS_API_KEY) return new Response('Narration is not configured', { status: 503 });
+      const input = narrationRequestSchema.safeParse(await request.json().catch(() => null));
+      if (!input.success) return Response.json({ error: 'Invalid narration request' }, { status: 422 });
+      if (!social.narration.enabled || input.data.voiceId !== social.narration.voiceId) return new Response('Voice not part of this job snapshot', { status: 403 });
+      if (!socialVideoVoices().voices.some(voice => voice.id === input.data.voiceId)) return new Response('Voice not approved', { status: 403 });
+      const reservation = await coordinator.svReserveNarration({ organisationId: job.organisation_id, characters: input.data.text.length, limit: socialVideoDailyNarrationCharacterLimit(this.env) });
+      if (!reservation.ok) return Response.json({ error: 'The daily narration limit was reached for this agency. Try again tomorrow.' }, { status: 429 });
+      const providerRequest = new AbortController();
+      this.providerRequests.add(providerRequest);
+      try {
+        if (epoch !== await this.ctx.storage.get('epoch') || providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
+        const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${input.data.voiceId}/with-timestamps?output_format=mp3_44100_128`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'xi-api-key': this.env.ELEVENLABS_API_KEY },
+          body: JSON.stringify({ text: input.data.text, model_id: input.data.modelId }),
+          signal: AbortSignal.any([providerRequest.signal, AbortSignal.timeout(120000)]),
+        });
+        if (!response.ok) {
+          const permanent = [400, 401, 403, 404, 422].includes(response.status);
+          return Response.json({ error: response.status === 401 ? 'The narration provider rejected the configured credentials' : 'Narration synthesis could not be completed' }, { status: permanent ? 422 : 502 });
+        }
+        const value = await boundedBody(response, 16 * 1024 * 1024);
+        const parsed = z.object({
+          audio_base64: z.string().min(10).max(16 * 1024 * 1024),
+          alignment: z.object({
+            characters: z.array(z.string()).max(20000),
+            character_start_times_seconds: z.array(z.number().nonnegative()).max(20000),
+            character_end_times_seconds: z.array(z.number().nonnegative()).max(20000),
+          }),
+        }).loose().safeParse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(value)));
+        if (!parsed.success || parsed.data.alignment.characters.length !== parsed.data.alignment.character_start_times_seconds.length
+          || parsed.data.alignment.characters.length !== parsed.data.alignment.character_end_times_seconds.length) {
+          return Response.json({ error: 'Narration synthesis returned unusable timing' }, { status: 502 });
+        }
+        await this.activeJob(jobId);
+        if (epoch !== await this.ctx.storage.get('epoch') || providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
+        return Response.json({
+          audioBase64: parsed.data.audio_base64,
+          alignment: { characters: parsed.data.alignment.characters, starts: parsed.data.alignment.character_start_times_seconds, ends: parsed.data.alignment.character_end_times_seconds },
+        }, { headers: { 'cache-control': 'no-store' } });
+      } catch (error) {
+        if (providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
+        // A timeout after the request was sent may still have been accepted and
+        // billed; the reserved characters are deliberately not refunded.
+        throw error;
+      } finally { this.providerRequests.delete(providerRequest); }
+    }
+
+    if (request.method === 'POST' && path === '/estate/progress') {
+      const input = progressRequestSchema.safeParse(await request.json().catch(() => null));
+      if (!input.success) return Response.json({ error: 'Invalid progress update' }, { status: 422 });
+      await coordinator.svProgress({ organisationId: job.organisation_id, jobId, attempt: row.attempts, stage: input.data.stage, duration: input.data.duration ?? null }).catch(() => undefined);
+      return Response.json({ ok: true });
+    }
+
+    if (request.method === 'POST' && path === '/estate/checkpoint') {
+      const input = checkpointRequestSchema.safeParse(await request.json().catch(() => null));
+      if (!input.success) return Response.json({ error: 'Invalid checkpoint' }, { status: 422 });
+      await coordinator.svRecordCheckpoint({ organisationId: job.organisation_id, jobId, ...input.data }).catch(() => undefined);
+      return Response.json({ ok: true });
+    }
+
+    if (request.method === 'POST' && path === '/estate/upload') {
+      const filename = request.headers.get('x-filename') ?? '', kind = request.headers.get('x-kind') ?? '', contentType = (request.headers.get('x-content-type') ?? '').toLowerCase();
+      const declaredBytes = Number(request.headers.get('x-bytes') ?? ''), digest = request.headers.get('x-digest') ?? '';
+      const format = videoOutputFormat(filename);
+      if (!format || format[0] !== kind || format[1] !== contentType) return Response.json({ error: 'Unexpected output identity' }, { status: 422 });
+      const durationMatch = /^social-video-(30|60)(?:-cover)?\.(?:mp4|jpg)$/.exec(filename);
+      if (durationMatch && !social.durations.includes(Number(durationMatch[1]) as 30 | 60)) return Response.json({ error: 'Output for an unrequested duration' }, { status: 422 });
+      const cap = kind === 'video' ? socialVideoLimits.maxMp4Bytes : kind === 'video-cover' ? socialVideoLimits.maxCoverBytes : kind === 'video-render-manifest' ? 64 * 1024 : 2 * 1024 * 1024;
+      if (!Number.isSafeInteger(declaredBytes) || declaredBytes < 1 || declaredBytes > cap) return Response.json({ error: 'Output exceeds its size bound' }, { status: 413 });
+      if (!/^[0-9a-f]{64}$/.test(digest)) return Response.json({ error: 'Output digest is invalid' }, { status: 422 });
+      const identity = `${digest}:${filename}`;
+      const existingId = await this.ctx.storage.get<string>(`sv:identity:${identity}`);
+      if (existingId) {
+        const existing = await this.ctx.storage.get<UploadReceipt>(`sv:receipt:${existingId}`);
+        // A repeated identical upload returns the existing verified receipt; a
+        // conflicting attempt to reuse an output identity is rejected.
+        if (!existing || existing.bytes !== declaredBytes) return Response.json({ error: 'This output identity is already claimed' }, { status: 409 });
+        const bytes = await boundedBody(request, cap);
+        if (bytes.length !== declaredBytes || await sha256Hex(bytes) !== digest) return Response.json({ error: 'Repeated upload did not match its receipt' }, { status: 409 });
+        return Response.json(this.receiptView(existing));
+      }
+      // Persist the upload intent before accepting bytes.
+      const id = crypto.randomUUID();
+      const key = `estate/${job.organisation_id}/campaign/${row.target_id}/${jobId}/${epoch}/${digest}-${encodeURIComponent(filename)}`;
+      const receipt: UploadReceipt = { id, key, filename, kind, contentType, bytes: declaredBytes, digest, epoch };
+      await this.ctx.storage.put(`sv:receipt:${id}`, receipt);
+      await this.ctx.storage.put(`sv:identity:${identity}`, id);
+      const bytes = await boundedBody(request, cap);
+      if (bytes.length !== declaredBytes || await sha256Hex(bytes) !== digest) {
+        await this.ctx.storage.delete(`sv:receipt:${id}`);
+        await this.ctx.storage.delete(`sv:identity:${identity}`);
+        return Response.json({ error: 'Output failed integrity validation' }, { status: 422 });
+      }
+      await this.env.FILES.put(key, bytes, { httpMetadata: { contentType } });
+      console.log(JSON.stringify({ event: 'social_video_upload', jobId, kind, bytes: declaredBytes }));
+      return Response.json(this.receiptView(receipt));
+    }
+
+    return new Response('Not permitted', { status: 403 });
+  }
+
+  private receiptView(receipt: UploadReceipt) {
+    return { id: receipt.id, key: receipt.key, filename: receipt.filename, kind: receipt.kind, contentType: receipt.contentType, bytes: receipt.bytes, digest: receipt.digest };
+  }
+
+  /** Delete this job's provisional upload objects; the deletion queue catches R2 failures. */
+  async svCleanupReceipts(): Promise<void> {
+    const jobId = await this.ctx.storage.get<string>('jobId');
+    let organisationId = 'unknown';
+    if (jobId) organisationId = (await this.env.DB.prepare('SELECT organisation_id FROM estate_jobs WHERE id=?').bind(jobId).first<{ organisation_id: string }>())?.organisation_id ?? 'unknown';
+    const receipts = await this.ctx.storage.list<UploadReceipt>({ prefix: 'sv:receipt:' });
+    for (const receipt of receipts.values()) {
+      try {
+        await this.env.FILES.delete(receipt.key);
+      } catch {
+        await this.env.DB.prepare('INSERT OR IGNORE INTO estate_storage_deletions(storage_key,organisation_id,bytes,created_at) VALUES(?,?,?,?)').bind(receipt.key, organisationId, receipt.bytes, Date.now()).run().catch(() => undefined);
+      }
+    }
+    await this.ctx.storage.deleteAll();
   }
   static { this.outboundHandlers = { estate: async (request: Request, env: Env, context: { containerId: string; params?: unknown }) => {
     const { jobId, epoch } = z.object({ jobId: z.string(), epoch: z.string() }).parse(context.params);

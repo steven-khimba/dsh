@@ -88,3 +88,274 @@
 
 .people-tabs { overflow-x:auto; }
 .people-tabs button { flex:none; white-space:nowrap; }
+
+/* People is a working directory, so records read as one scannable list rather
+   than a gallery of cards. Staff uses the same rhythm and row treatment. */
+.people-directory-list {
+  display:block;
+  border-top:1px solid var(--line);
+}
+.people-directory-list li {
+  border-bottom:1px solid var(--line);
+}
+.people-directory-list li>button {
+  min-height:68px;
+  padding:12px 4px;
+  border:0;
+  border-radius:0;
+  background:transparent;
+}
+.people-directory-list li>button>span:first-child {
+  min-width:0;
+}
+.people-directory-list strong,
+.people-directory-list small {
+  overflow-wrap:anywhere;
+}
+.people-directory-list li>button:hover {
+  background:color-mix(in srgb,var(--ink) 4%,transparent);
+}
+.people-directory-list li>button:active {
+  background:color-mix(in srgb,var(--ink) 7%,transparent);
+}
+.people-directory-list li>button:focus-visible {
+  position:relative;
+  z-index:1;
+  outline:2px solid var(--blue);
+  outline-offset:2px;
+}
+
+.people-directory-action.ghost-icon-button {
+  width:auto;
+  min-width:44px;
+  padding:0 12px;
+  gap:7px;
+  color:var(--blue);
+  font:inherit;
+  font-weight:650;
+  line-height:1.2;
+}
+.people-directory-action.ghost-icon-button .ghost-icon-button__tooltip {
+  position:static;
+  display:inline;
+  width:auto;
+  max-width:none;
+  padding:0;
+  border:0;
+  background:transparent;
+  color:inherit;
+  font:inherit;
+  font-weight:inherit;
+  line-height:inherit;
+  white-space:nowrap;
+  opacity:1;
+  translate:none;
+  visibility:visible;
+  transition:none;
+}
+
+.people-contact-actions,
+.people-record-link-actions {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:8px 16px;
+}
+.people-contact-actions {
+  margin:0 0 18px;
+}
+.people-contact-values {
+  display:grid;
+  gap:4px;
+}
+.people-contact-values a {
+  color:var(--blue);
+}
+.people-contact-actions a,
+.people-record-link-actions a,
+.people-record-link-actions button {
+  min-height:44px;
+  display:inline-flex;
+  align-items:center;
+  padding:0;
+  border:0;
+  background:transparent;
+  color:var(--blue);
+  font:inherit;
+  font-weight:650;
+  text-decoration:underline;
+  text-underline-offset:3px;
+  cursor:pointer;
+}
+.people-record-link-actions {
+  margin-top:18px;
+}
+.people-record-link-actions .people-direct-link {
+  margin-top:0;
+}
+.people-record-link-actions [role=status] {
+  width:100%;
+  margin:0;
+  color:var(--muted);
+  font-size:.875rem;
+}
+.people-copy-status {
+  margin:6px 0 0;
+  color:var(--muted);
+  font-size:.875rem;
+}
+.people-copy-status:empty {
+  display:none;
+}
+.people-form>.people-fieldset,
+.people-form>.people-advanced {
+  padding:20px 0;
+  border:0;
+  border-top:1px solid var(--line);
+  border-radius:0;
+}
+.people-form>.people-fieldset:first-child {
+  padding-top:0;
+  border-top:0;
+}
+.people-form .people-card {
+  padding:14px 0;
+  border:0;
+  border-bottom:1px solid var(--line);
+  border-radius:0;
+}
+.people-form .people-card:last-of-type {
+  border-bottom:0;
+}
+.people-form .people-card>.people-fieldset {
+  margin:12px 0;
+  padding:12px 0 0;
+  border:0;
+  border-top:1px solid var(--line);
+  border-radius:0;
+}
+.people-form details>summary {
+  min-height:44px;
+  display:flex;
+  align-items:center;
+  color:var(--muted);
+  cursor:pointer;
+  font-size:.875rem;
+  font-weight:650;
+}
+.people-action-group {
+  padding:0 0 22px;
+}
+.people-action-group+.people-action-group {
+  padding-top:22px;
+  border-top:1px solid var(--line);
+}
+.people-action-group--sensitive {
+  color:var(--ink);
+}
+.people-action-group--sensitive .people-danger {
+  border-color:light-dark(#a52c24,#ff877d);
+}
+.people-action-group__intro {
+  margin:0 0 16px;
+  color:var(--muted);
+  font-size:.875rem;
+  line-height:1.5;
+}
+
+.staff-search {
+  max-width:none;
+}
+.staff-directory {
+  display:block;
+  margin:0;
+  padding:0;
+  border-top:1px solid var(--line);
+}
+.staff-directory>li {
+  display:grid;
+  grid-template-columns:minmax(180px,.8fr) minmax(0,2fr);
+  gap:24px;
+  padding:16px 4px;
+  border:0;
+  border-bottom:1px solid var(--line);
+  border-radius:0;
+  background:transparent;
+}
+.staff-directory h2 {
+  margin:0;
+  font-size:1rem;
+}
+.staff-directory dl {
+  grid-template-columns:minmax(0,1fr) minmax(0,.75fr) minmax(0,.8fr);
+  gap:18px;
+}
+.staff-directory dt {
+  margin-bottom:3px;
+}
+
+@media(max-width:720px) {
+  .people-directory-toolbar {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);
+    gap:8px;
+  }
+  .people-directory-search {
+    grid-column:1/-1;
+    width:100%;
+  }
+  .people-directory-toolbar>.people-directory-action.ghost-icon-button {
+    width:100%;
+    height:auto;
+    min-height:48px;
+    padding-block:7px;
+    padding-inline:0;
+    gap:4px;
+    font-size:.875rem;
+  }
+  .people-directory-action.ghost-icon-button .ghost-icon-button__tooltip {
+    white-space:normal;
+  }
+  .people-directory-list li>button {
+    min-height:64px;
+    padding-inline:0;
+  }
+  .staff-directory>li {
+    grid-template-columns:1fr;
+    gap:10px;
+    padding-block:14px;
+  }
+  .staff-directory dl {
+    grid-template-columns:1fr 1fr;
+    gap:10px 16px;
+  }
+  .staff-directory dl>div:last-child {
+    grid-column:1/-1;
+  }
+}
+
+/* On narrow phones, every destination stays visible. Two calm rows are clearer
+   than an unmarked horizontal scroller whose last options sit off-screen. */
+@media(max-width:420px) {
+  .people-tabs,
+  .people-record-tabs {
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:0;
+    overflow:visible;
+  }
+  .people-tabs button,
+  .people-record-tabs button {
+    width:100%;
+    min-height:44px;
+    padding-inline:8px;
+    text-align:center;
+  }
+  .people-tabs button {
+    border-bottom:2px solid transparent;
+  }
+  .people-record-tabs button::after {
+    right:8px;
+    left:8px;
+  }
+}

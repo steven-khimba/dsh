@@ -300,7 +300,7 @@ function TimelineView({ view, selected, eventsByDay, sourceById, canWrite, onSel
   return <div className={`calendar-timeline calendar-timeline--${view}`} aria-label={`${view === 'week' ? 'Week' : 'Day'} view`} style={{ '--calendar-days': String(days.length) } as CSSProperties}>
     <div className="calendar-timeline__header">
       <span aria-hidden="true" />
-      {days.map(day => <button type="button" key={dateKey(day)} className={sameDay(day, selected) ? 'selected' : ''} aria-label={`Select ${dayTitle(day)}`} onClick={() => { onSelect(day); }} onDoubleClick={mouseEvent => { if (canWrite) onOpen({ date: day }, mouseEvent.currentTarget); }}><span>{new Intl.DateTimeFormat('en-IE', { weekday: 'short' }).format(day)}</span><strong className={sameDay(day, new Date()) ? 'today' : ''}>{day.getDate()}</strong></button>)}
+      {days.map(day => <button type="button" key={dateKey(day)} className={sameDay(day, selected) ? 'selected' : ''} aria-label={`Select ${dayTitle(day)}`} aria-pressed={sameDay(day, selected)} onClick={() => { onSelect(day); }} onDoubleClick={mouseEvent => { if (canWrite) onOpen({ date: day }, mouseEvent.currentTarget); }}><span>{new Intl.DateTimeFormat('en-IE', { weekday: 'short' }).format(day)}</span><strong className={sameDay(day, new Date()) ? 'today' : ''}>{day.getDate()}</strong></button>)}
       <span className="calendar-all-day-label">All day</span>
       {days.map(day => <div className="calendar-all-day" key={`all-${dateKey(day)}`}>{(eventsByDay.get(dateKey(day)) ?? []).filter(event => event.allDay).map(event => {
         const source = sourceById.get(event.calendarId), continuation = calendarAllDayContinuation(event, day);
@@ -346,9 +346,21 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [editor, setEditor] = useState<EditorState>();
   const [editorReturnFocus, setEditorReturnFocus] = useState<HTMLElement>();
+  const sourcesChoiceMade = useRef(false);
+  const agendaChoiceMade = useRef(false);
+  const [sourcesOpen, setSourcesOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1_200);
+  const [agendaOpen, setAgendaOpen] = useState(() => typeof window === 'undefined' || window.innerWidth < 768 || window.innerWidth >= 1_200);
   const eventsAbort = useRef<AbortController | undefined>(undefined);
   const sourcesInitialised = useRef(false);
   const sourcesRevoked = useRef(false);
+  useEffect(() => {
+    const applyResponsivePanels = () => {
+      if (!sourcesChoiceMade.current) setSourcesOpen(window.innerWidth >= 1_200);
+      if (!agendaChoiceMade.current) setAgendaOpen(window.innerWidth < 768 || window.innerWidth >= 1_200);
+    };
+    window.addEventListener('resize', applyResponsivePanels);
+    return () => { window.removeEventListener('resize', applyResponsivePanels); };
+  }, []);
   const clearRevokedAccess = useCallback((reason: unknown) => {
     if (!(reason instanceof OfficeRequestError)
       || !([401, 403].includes(reason.status) || reason.code === 'organisation_changed')) return;
@@ -500,11 +512,11 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
     />
     <div className="calendar-toolbar">
       <div className="calendar-toolbar__period"><GhostIconButton icon="left" label={`Previous ${periodName}`} onClick={() => { move(-1); }} /><button type="button" className="calendar-button ghost" onClick={today}>Today</button><GhostIconButton icon="right" label={`Next ${periodName}`} onClick={() => { move(1); }} /><h2>{periodTitle}</h2></div>
-      <div className="calendar-toolbar__actions"><div className="calendar-view-switcher" role="group" aria-label="Calendar view">{(['month', 'week', 'day'] as const).map(option => <button type="button" key={option} aria-pressed={view === option} onClick={() => { changeView(option); }}>{option[0]?.toUpperCase()}{option.slice(1)}</button>)}</div><GhostIconButton icon="refresh" label="Refresh events" onClick={() => { refresh().catch(() => undefined); }} disabled={loading || !client} /></div>
+      <div className="calendar-toolbar__actions"><button type="button" className="calendar-button ghost calendar-panel-toggle" aria-expanded={sourcesOpen} aria-controls="calendar-sources" onClick={() => { sourcesChoiceMade.current = true; setSourcesOpen(value => !value); }}>Calendars</button><div className="calendar-view-switcher" role="group" aria-label="Calendar view">{(['month', 'week', 'day'] as const).map(option => <button type="button" key={option} aria-pressed={view === option} onClick={() => { changeView(option); }}>{option[0]?.toUpperCase()}{option.slice(1)}</button>)}</div><button type="button" className="calendar-button ghost calendar-panel-toggle" aria-expanded={agendaOpen} aria-controls="calendar-agenda" onClick={() => { agendaChoiceMade.current = true; setAgendaOpen(value => !value); }}>Day details</button><GhostIconButton icon="refresh" label="Refresh events" onClick={() => { refresh().catch(() => undefined); }} disabled={loading || !client} /></div>
     </div>
     {!owner || error ? <p className="calendar-alert" role="alert">{owner ? error : 'Choose an organisation to open the calendar.'}</p> : null}
-    <div className={`calendar-layout calendar-layout--${view}`}>
-      <aside className="calendar-sources" aria-label="Calendars"><h2>Calendars</h2>{sources.map(source => <label key={source.id}><input type="checkbox" checked={visible.has(source.id)} onChange={() => { toggleSource(source.id); }} /><span className="calendar-source-dot" style={{ '--calendar-color': source.color } as CSSProperties} /><span><strong><span>{source.name}</span>{source.readOnly ? <em>Read only</em> : null}</strong><small>{source.provider === 'google' ? 'Google' : 'Outlook'} · {source.account}</small></span></label>)}<p>Connections are mocked for now.</p></aside>
+    <div className={`calendar-layout calendar-layout--${view}${sourcesOpen ? ' sources-open' : ''}${agendaOpen ? ' agenda-open' : ''}`}>
+      <aside id="calendar-sources" className="calendar-sources" aria-label="Calendars" hidden={!sourcesOpen}><h2>Calendars</h2>{sources.map(source => <label key={source.id}><input type="checkbox" checked={visible.has(source.id)} onChange={() => { toggleSource(source.id); }} /><span className="calendar-source-dot" style={{ '--calendar-color': source.color } as CSSProperties} /><span><strong><span>{source.name}</span>{source.readOnly ? <em>Read only</em> : null}</strong><small>{source.provider === 'google' ? 'Google' : 'Outlook'} · {source.account}</small></span></label>)}<p>Connections are mocked for now.</p></aside>
       {view === 'month' ? <div className="calendar-month" aria-label="Month view">
         <div className="calendar-weekdays" aria-hidden="true">{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => <span key={day}>{day}</span>)}</div>
         <div className="calendar-grid">{days.map(day => {
@@ -512,7 +524,7 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
           return <button type="button" key={dateKey(day)} className={['calendar-day', day.getMonth() !== month.getMonth() && 'outside', sameDay(day, new Date()) && 'today', sameDay(day, selected) && 'selected'].filter(Boolean).join(' ')} aria-label={`${dayTitle(day)}, ${String(dayEvents.length)} events`} aria-pressed={sameDay(day, selected)} onClick={() => { setDate(day); }} onDoubleClick={mouseEvent => { if (canWrite) { setDate(day); openEditor({ date: day }, mouseEvent.currentTarget); } }}><time dateTime={dateKey(day)}>{day.getDate()}</time><span className="calendar-day__events">{dayEvents.slice(0, 2).map(item => <span key={item.id} style={{ '--calendar-color': sourceById.get(item.calendarId)?.color ?? 'var(--accent)' } as CSSProperties}>{eventTime(item)} {item.title}</span>)}{dayEvents.length > 2 ? <small>+{String(dayEvents.length - 2)} more</small> : null}</span></button>;
         })}</div>
       </div> : <TimelineView view={view} selected={selected} eventsByDay={eventsByDay} sourceById={sourceById} canWrite={canWrite} onSelect={setDate} onOpen={openEditor} />}
-      <aside className="calendar-agenda" aria-labelledby="calendar-agenda-title"><div><p>Selected day</p><h2 id="calendar-agenda-title">{dayTitle(selected)}</h2></div>{loading && selectedEvents.length === 0 ? <p role="status">Loading events…</p> : selectedEvents.length === 0 ? <div className="calendar-agenda__empty"><p>No events</p><button type="button" className="calendar-button ghost" disabled={!canWrite} onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }}>Add an event</button></div> : <ol>{selectedEvents.map(item => { const source = sourceById.get(item.calendarId); return <li key={item.id}><button type="button" onClick={clickEvent => { openEditor({ event: item, date: new Date(item.start) }, clickEvent.currentTarget); }}><span className="calendar-agenda__time">{eventTime(item)}</span><strong>{item.title}</strong>{item.location ? <small>{item.location}</small> : null}<span className="calendar-agenda__source" style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties}>{source?.name}{source?.readOnly ? ' · Read only' : ''}</span></button></li>; })}</ol>}</aside>
+      <aside id="calendar-agenda" className="calendar-agenda" aria-labelledby="calendar-agenda-title" hidden={!agendaOpen}><div><p>Selected day</p><h2 id="calendar-agenda-title">{dayTitle(selected)}</h2></div>{loading && selectedEvents.length === 0 ? <p role="status">Loading events…</p> : selectedEvents.length === 0 ? <div className="calendar-agenda__empty"><p>No events</p><button type="button" className="calendar-button ghost" disabled={!canWrite} onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }}>Add an event</button></div> : <ol>{selectedEvents.map(item => { const source = sourceById.get(item.calendarId); return <li key={item.id}><button type="button" onClick={clickEvent => { openEditor({ event: item, date: new Date(item.start) }, clickEvent.currentTarget); }}><span className="calendar-agenda__time">{eventTime(item)}</span><strong>{item.title}</strong>{item.location ? <small>{item.location}</small> : null}<span className="calendar-agenda__source" style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties}>{source?.name}{source?.readOnly ? ' · Read only' : ''}</span></button></li>; })}</ol>}</aside>
     </div>
     {editor ? <EventEditor state={editor} sources={editorReadOnly ? sources.filter(source => source.id === editor.event?.calendarId) : writableSources} timeZone={timeZone} busy={busy} readOnly={editorReadOnly} requestError={error} onClose={() => { if (!busy) closeEditor(); }} onSave={save} onDelete={editor.event && !editorReadOnly ? remove : undefined} /> : null}
   </section>;

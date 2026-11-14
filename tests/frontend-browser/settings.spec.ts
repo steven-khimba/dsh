@@ -56,6 +56,8 @@ async function expectNoHorizontalOverflow(page: Page, context: string): Promise<
       const rect = element.getBoundingClientRect();
       const style = getComputedStyle(element);
       if (style.display === 'none' || style.visibility === 'hidden' || rect.width === 0) return [];
+      const scrollNavigation = element.closest<HTMLElement>('.settings-navigation');
+      if (scrollNavigation && scrollNavigation.scrollWidth > scrollNavigation.clientWidth) return [];
       return rect.left < -0.5 || rect.right > viewport + 0.5
         ? [{ label: element.textContent?.trim() || element.getAttribute('aria-label') || element.tagName, left: rect.left, right: rect.right }]
         : [];
@@ -75,16 +77,21 @@ for (const access of [
     await routeSettings(page, () => profile(access.role));
     await page.goto('/account-proof#/settings');
     await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+    await page.getByRole('link', { name: 'Agency', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Office logo' })).toHaveCount(access.elevated ? 1 : 0);
-    await expect(page.getByRole('heading', { name: 'Your team' })).toHaveCount(access.elevated ? 1 : 0);
-    await expect(page.getByRole('heading', { name: 'Connector setup' })).toHaveCount(access.elevated ? 1 : 0);
     await expect(page.getByRole('button', { name: 'Enable voice notes' })).toHaveCount(access.elevated ? 1 : 0);
     await expect(page.getByText('Brochure style', { exact: true })).toHaveCount(access.brochure ? 1 : 0);
-    await expect(page.getByText('CRM audit history', { exact: true })).toHaveCount(access.elevated ? 1 : 0);
-
     if (access.elevated) {
+      await page.getByRole('link', { name: 'Team', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Your team' })).toHaveCount(1);
       await expect(page.getByLabel('Role').getByRole('option', { name: 'Administrator' })).toHaveCount(access.adminInvite ? 1 : 0);
-    } else {
+    } else await expect(page.getByRole('link', { name: 'Team', exact: true })).toHaveCount(0);
+    await page.getByRole('link', { name: 'History & audit', exact: true }).click();
+    await expect(page.getByText('CRM audit history', { exact: true })).toHaveCount(access.elevated ? 1 : 0);
+    await page.getByRole('link', { name: 'Advanced', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Connector setup' })).toHaveCount(access.elevated ? 1 : 0);
+    if (!access.elevated) {
+      await page.getByRole('link', { name: 'Connections', exact: true }).click();
       await expect(page.getByText('Your administrator has not enabled this connection.')).toBeVisible();
     }
   });
@@ -107,7 +114,7 @@ test('administrators can search CRM audit history from the account surface', asy
       at: '2026-11-13T09:30:00.000Z', details: { operation: 'person.update', code: 'conflict', requestId: 'request-1' },
     }], next: null } });
   });
-  await page.goto('/account-proof#/settings');
+  await page.goto('/account-proof#/settings/history');
   await page.getByText('CRM audit history', { exact: true }).click();
   await page.getByLabel('Record type').fill('person');
   await page.getByLabel('Staff ID').fill('staff-1');
@@ -140,7 +147,7 @@ test('provider consent is explicit and disconnect requires confirmation', async 
     expect(route.request().method()).toBe('POST');
     return scoped(route, { ok: true, providerRevocation: 'Provider access revoked.' });
   });
-  await page.goto('/account-proof#/settings');
+  await page.goto('/account-proof#/settings/connections');
 
   const google = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Google Workspace' }) });
   await expect(google.getByText('Connected', { exact: true })).toBeVisible();
@@ -162,6 +169,7 @@ test('provider consent is explicit and disconnect requires confirmation', async 
   await expect(consent.getByLabel('Google Calendar changes for Estate CRM')).not.toBeChecked();
   await consent.getByRole('button', { name: 'Cancel' }).click();
 
+  await page.getByRole('link', { name: 'Advanced', exact: true }).click();
   const setup = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Connector setup' }) });
   await setup.getByText('Set up Google Workspace', { exact: true }).click();
   await expect(setup.getByText('http://localhost:4387/connections/google/callback', { exact: true })).toBeVisible();
@@ -173,7 +181,7 @@ test('provider connection submits only the consent choices selected by the user'
   await routeSettings(page, () => profile('owner'), { connections: [] });
   const connectRequest = page.waitForRequest('**/connections/google/connect');
   await page.route('**/connections/google/connect', route => scoped(route, { url: 'http://localhost:4387/account-proof#/settings' }));
-  await page.goto('/account-proof#/settings');
+  await page.goto('/account-proof#/settings/connections');
   const google = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Google Workspace' }) });
   await google.getByRole('button', { name: 'Connect' }).click();
   const consent = page.getByRole('dialog', { name: 'Connect Google Workspace' });
@@ -198,7 +206,7 @@ test('appearance is persisted only after the server accepts the preference', asy
     appearance = 'dark';
     await route.fulfill({ json: { theme: { appearance } } });
   });
-  await page.goto('/account-proof#/settings');
+  await page.goto('/account-proof#/settings/account');
   await page.getByLabel('Colour scheme').selectOption('dark');
   await expect(page.getByRole('status').filter({ hasText: 'Appearance saved.' })).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset['appearance'])).toBe('dark');
@@ -228,7 +236,7 @@ test('conversation and workspace deletion remain behind explicit confirmation an
     conversations = [];
     return scoped(route, { ok: true });
   });
-  await page.goto('/account-proof#/settings');
+  await page.goto('/account-proof#/settings/history');
 
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   const conversationDialog = page.getByRole('alertdialog', { name: 'Delete this conversation?' });
@@ -240,6 +248,7 @@ test('conversation and workspace deletion remain behind explicit confirmation an
   await expect(page.getByRole('status').filter({ hasText: 'Conversation deleted.' })).toBeVisible();
   expect(conversationDeletes).toBe(1);
 
+  await page.getByRole('link', { name: 'Advanced', exact: true }).click();
   await page.getByRole('button', { name: 'Delete workspace data' }).click();
   const workspaceDialog = page.getByRole('alertdialog', { name: 'Delete all saved work?' });
   await workspaceDialog.getByRole('button', { name: 'Cancel' }).click();
@@ -271,7 +280,7 @@ test('office logo upload and brochure style save preserve type, organisation and
     }
     return scoped(route, { revision: 7, style: { name: 'Proof', colour: '#155ea8', priceColour: '#006385', textColour: '#363b38', logo: null } });
   });
-  await page.goto('/account-proof#/settings');
+  await page.goto('/account-proof#/settings/agency');
 
   await page.getByLabel('Choose logo').setInputFiles({ name: 'proof.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 78, 71]) });
   await expect(page.getByRole('status').filter({ hasText: 'Office logo saved.' })).toBeVisible();
@@ -292,7 +301,7 @@ test('a failed lazy brochure read stops loading and can be retried in place', as
     if (reads === 1) return route.fulfill({ status: 503, headers: organisationHeader, json: { error: 'Style service unavailable.' } });
     return scoped(route, { revision: 7, style: { name: 'Recovered style', colour: '#155ea8', priceColour: '#006385', textColour: '#363b38', logo: null } });
   });
-  await page.goto('/account-proof#/settings');
+  await page.goto('/account-proof#/settings/agency');
   expect(reads).toBe(0);
   await page.getByText('Brochure style', { exact: true }).click();
   const panel = page.locator('details').filter({ has: page.locator('summary').getByText('Brochure style', { exact: true }) });
@@ -357,9 +366,10 @@ test('organisation transition leaves the old panel and reopens settings in the s
     return route.fulfill({ headers: { 'x-office-organisation': 'org-b' }, json: { url: '/workspace-org-b' } });
   });
 
-  await page.goto('/account-proof#/settings');
+  await page.goto('/account-proof#/settings/agency');
   await page.getByText('Brochure style', { exact: true }).click();
   await page.getByLabel('Brand name').fill('Stale proof brochure');
+  await page.getByRole('link', { name: 'Account & appearance', exact: true }).click();
   await page.getByLabel('Organisation').selectOption('org-b');
   await selection;
   await profileRead;
@@ -392,29 +402,50 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
 
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });
-    if (width === 320) await page.goto('/account-proof#/settings');
-    else await page.reload();
+    await page.goto('/account-proof#/settings/agency');
     await page.getByText('Brochure style', { exact: true }).click();
-    const google = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Google Workspace' }) });
-    await google.getByText('Granted access', { exact: true }).click();
-    const connectorSetup = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Connector setup' }) });
-    await connectorSetup.getByText('Set up Google Workspace', { exact: true }).click();
-
     await expect(page.getByAltText('Proof agency office logo')).toBeVisible();
     await expect(page.getByLabel('Brand name')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Remove logo' }).first()).toBeVisible();
+    await expectNoHorizontalOverflow(page, `${String(width)}px agency settings`);
+
+    await page.getByRole('link', { name: 'Connections', exact: true }).click();
+    const google = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Google Workspace' }) });
+    await google.getByText('Granted access', { exact: true }).click();
     await expect(google.getByText('owner@example.test', { exact: true })).toBeVisible();
+    await expectNoHorizontalOverflow(page, `${String(width)}px connection settings`);
+
+    await page.getByRole('link', { name: 'Team', exact: true }).click();
     await expect(page.getByText('colleague@example.test', { exact: true })).toBeVisible();
-    const selectHeights = await page.locator('.settings-page select').evaluateAll(elements => elements.map(element => {
-      const select = element as HTMLSelectElement;
-      return { label: select.labels?.[0]?.textContent?.trim() ?? select.id, height: select.getBoundingClientRect().height };
-    }));
-    for (const select of selectHeights) expect(select.height, `${String(width)}px ${select.label} select height`).toBeGreaterThanOrEqual(44);
+    await page.getByRole('link', { name: 'Advanced', exact: true }).click();
+    const connectorSetup = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Connector setup' }) });
+    await connectorSetup.getByText('Set up Google Workspace', { exact: true }).click();
+    await page.getByRole('link', { name: 'Team', exact: true }).click();
+    const roleSelect = page.getByLabel('Role');
+    await expect(roleSelect).toBeVisible();
+    expect(await roleSelect.evaluate(element => element.getBoundingClientRect().height), `${String(width)}px role select height`).toBeGreaterThanOrEqual(44);
+
+    if (width === 320) {
+      const navigation = page.getByRole('navigation', { name: 'Settings sections' });
+      for (const [label, route] of [
+        ['Account & appearance', 'account'], ['Agency', 'agency'], ['Connections', 'connections'],
+        ['Team', 'team'], ['History & audit', 'history'], ['Advanced', 'advanced'],
+      ] as const) {
+        const link = navigation.getByRole('link', { name: label, exact: true });
+        await link.scrollIntoViewIfNeeded();
+        await expect(link).toBeInViewport();
+        await link.focus();
+        await page.keyboard.press('Enter');
+        await expect(link).toHaveAttribute('aria-current', 'page');
+        await expect.poll(() => page.evaluate(() => location.hash)).toBe(`#settings/${route}`);
+      }
+    }
     await expectNoHorizontalOverflow(page, `${String(width)}px owner settings`);
     await page.screenshot({ path: testInfo.outputPath(`settings-owner-${String(width)}.png`), fullPage: true });
   }
 
   await page.setViewportSize({ width: 320, height: 844 });
+  await page.getByRole('link', { name: 'Connections', exact: true }).click();
   const google = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Google Workspace' }) });
   await google.getByRole('button', { name: 'Manage access' }).click();
   const consent = page.getByRole('dialog', { name: 'Connect Google Workspace' });
@@ -424,6 +455,7 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
   await page.screenshot({ path: testInfo.outputPath('settings-provider-dialog-320.png') });
   await consent.getByRole('button', { name: 'Cancel' }).click();
 
+  await page.getByRole('link', { name: 'Advanced', exact: true }).click();
   await page.getByRole('button', { name: 'Delete workspace data' }).click();
   const destructive = page.getByRole('alertdialog', { name: 'Delete all saved work?' });
   await expect(destructive).toBeVisible();

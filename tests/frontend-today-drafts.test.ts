@@ -5,8 +5,8 @@ import { propertyDetailsDraftId, propertyDraftInstruction } from '../apps/fronte
 describe('Today private draft destinations', () => {
   it('uses canonical property tabs for shared agency work', () => {
     expect(attentionDestination('agency-1', 'property-1', 'details')).toBe('#properties/agency-1/property-1/overview');
-    expect(attentionDestination('agency-1', 'property-1', 'assets')).toBe('#properties/agency-1/property-1/documents');
-    expect(attentionDestination('agency-1', 'property-1', 'campaign')).toBe('#properties/agency-1/property-1/marketing');
+    expect(attentionDestination('agency-1', 'property-1', 'assets')).toBe('#properties/agency-1/property-1/marketing/sources');
+    expect(attentionDestination('agency-1', 'property-1', 'campaign')).toBe('#properties/agency-1/property-1/marketing/campaign');
     expect(attentionDestination('agency:1', 'property:1', 'details')).toBe('#properties/agency%3A1/property%3A1/overview');
   });
 
