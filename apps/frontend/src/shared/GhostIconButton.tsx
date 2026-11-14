@@ -13,7 +13,9 @@ export type GhostIcon =
   | 'right'
   | 'refresh'
   | 'copy'
-  | 'edit';
+  | 'edit'
+  | 'folder'
+  | 'unread';
 
 export interface GhostIconButtonProps
   extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label' | 'children'> {
@@ -65,6 +67,10 @@ function Icon({ name }: { readonly name: GhostIcon }): ReactElement {
       return <svg {...common}><rect x="8" y="8" width="11" height="11" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></svg>;
     case 'edit':
       return <svg {...common}><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4Z" /><path d="m13.5 6.5 4 4" /></svg>;
+    case 'folder':
+      return <svg {...common}><path d="M3 6.5h6l2 2h10v9.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6.5Z" /></svg>;
+    case 'unread':
+      return <svg {...common}><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></svg>;
   }
 }
 

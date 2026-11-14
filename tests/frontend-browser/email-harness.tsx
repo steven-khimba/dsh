@@ -17,13 +17,14 @@ const list = (): EmailDraftList => ({
   drafts, accounts: [], attachmentLimits: {}, writable: true, schedulerActive: false,
 });
 const parameters = new URLSearchParams(location.search);
+const mailboxMode = parameters.has('mailbox');
 const accountsDelay = parameters.get('slow') === '1' ? 2_000 : 0;
 const draftsMode = parameters.get('drafts');
 const controller = {
   async accounts() {
     if (accountsDelay > 0) await new Promise(resolve => { setTimeout(resolve, accountsDelay); });
     if (parameters.has('accounts-fail') && document.documentElement.dataset.accountsRecovered !== '1') throw new Error('Mailbox service unavailable.');
-    return { accounts: [], defaultAccount: '' };
+    return mailboxMode ? { accounts: [{ name: 'proof', user: 'proof@example.test', incoming: 'imap', trashSupported: false }], defaultAccount: 'proof' } : { accounts: [], defaultAccount: '' };
   },
   async bootstrap() {
     if (accountsDelay > 0) await new Promise(resolve => { setTimeout(resolve, accountsDelay); });
@@ -34,6 +35,16 @@ const controller = {
     if (draftsMode === 'slow') await new Promise(resolve => { setTimeout(resolve, 2_000); });
     if (draftsMode === 'fail') throw new Error('Draft store unavailable.');
     return list();
+  },
+  async folders() {
+    return [{ path: 'INBOX', name: 'Inbox', specialUse: '\\Inbox' }, { path: 'Archive', name: 'Archive' }];
+  },
+  async mailbox(_account: string, folder: string, options: { readonly query?: string; readonly unreadOnly?: boolean }) {
+    document.documentElement.dataset.mailboxRequest = JSON.stringify({ folder, query: options.query ?? '', unreadOnly: options.unreadOnly === true });
+    return {
+      account: 'proof', folder, uidValidity: 1, count: 1, hasMore: false,
+      messages: [{ uid: 1, subject: options.query ? `Result for ${options.query}` : 'Viewing request', from: [{ name: 'Aoife', address: 'aoife@example.test' }], to: [], date: timestamp, seen: !options.unreadOnly, flagged: false, flagsSupported: true }],
+    };
   },
   async getDraft(id: string) {
     const draft = drafts.find(value => value.id === id);

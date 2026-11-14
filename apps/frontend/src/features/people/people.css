@@ -6,3 +6,47 @@
 
 .people-card > .ghost-icon-button .ghost-icon-button__tooltip { left:0; right:auto }
 @media(max-width:720px) { .people-repeat .ghost-icon-button__tooltip { left:0; right:auto } }
+
+/* Record details are one flat document: tabs defer secondary CRM reads without
+   turning each section into another card. */
+.people-record-header{margin-bottom:14px}
+.people-record-header .people-back{margin:8px 0 0}
+.people-record-header .office-page-header__actions>button{min-height:42px;padding:0 16px;border:1px solid var(--blue);border-radius:6px;background:var(--blue);color:var(--accent-label);font:inherit;font-weight:650;cursor:pointer}
+.people-record-header .office-page-header__actions>.people-secondary{border-color:var(--line);background:transparent;color:var(--ink)}
+.people-record-tabs{display:flex;gap:22px;max-width:100%;min-width:0;margin:0;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+.people-record-tabs::-webkit-scrollbar{display:none}
+.people-record-tabs button{position:relative;min-height:48px;padding:0 1px;border:0;background:none;color:var(--muted);font:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
+.people-record-tabs button::after{content:"";position:absolute;right:0;bottom:-1px;left:0;height:2px;border-radius:2px 2px 0 0;background:transparent}
+.people-record-tabs button[aria-selected=true]{color:var(--ink)}
+.people-record-tabs button[aria-selected=true]::after{background:var(--blue)}
+.people-record-tabs button:focus-visible{outline:2px solid var(--blue);outline-offset:-4px}
+.people-record-content{min-width:0}
+.people-record-content>[role=tabpanel]{padding-top:28px}
+.people-record-overview{display:grid;grid-template-columns:minmax(0,2fr) minmax(220px,1fr);gap:clamp(28px,5vw,64px)}
+.people-record-overview .people-summary{margin:0}
+.people-record-overview .people-summary dl{margin:0}
+.people-record-overview .people-summary dl>div{padding:13px 0}
+.people-record-overview .people-summary dl>div:first-child{border-top:0}
+.people-record-overview .people-summary dt{font-size:.875rem}
+.people-record-aside{min-width:0;padding-left:clamp(24px,4vw,48px);border-left:1px solid var(--line)}
+.people-record-aside h2{margin:0 0 16px;font-size:1rem}
+.people-record-aside>p{margin:0;color:var(--muted);line-height:1.5}
+.people-record-overview .people-badges span{padding:5px 10px;font-weight:650}
+.people-record-overview .people-direct-link{margin-top:20px;font-size:.875rem}
+.people-record-content [role=tabpanel]>.people-section{margin-top:0;padding-top:0;border-top:0}
+.people-more-dialog>.people-section,.people-dialog-section{margin:0;padding:22px 0;border:0;border-top:1px solid var(--line)}
+.people-more-dialog>:first-child{padding-top:0;border-top:0}
+.people-more-dialog>:last-child{padding-bottom:0}
+.people-more-dialog .people-section h2,.people-dialog-section h3{margin:0 0 8px;font-size:1rem}
+.people-more-dialog .people-archive{margin:0}
+
+@media(max-width:720px){
+  .people-record-header{gap:14px}
+  .people-record-header .office-page-header__actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .people-record-header .office-page-header__actions>button{width:100%;min-height:44px;padding-inline:12px}
+  .people-record-tabs{gap:20px}
+  .people-record-content>[role=tabpanel]{padding-top:22px}
+  .people-record-overview{grid-template-columns:1fr;gap:28px}
+  .people-record-aside{padding:24px 0 0;border-top:1px solid var(--line);border-left:0}
+  .people-record-overview .people-summary dl>div{gap:4px;padding:12px 0}
+}

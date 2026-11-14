@@ -122,16 +122,16 @@ export function ActivityPanel({ client, record }: { readonly client: PeopleClien
 }
 
 export function MergePanel({ client, survivor, onMerged }: { readonly client: PeopleClient; readonly survivor: PartyRecord; readonly onMerged: (record: PartyRecord) => Promise<void> }) {
-  const [open, setOpen] = useState(false); const [query, setQuery] = useState(''); const [results, setResults] = useState<readonly PartyRecord[]>([]); const [duplicate, setDuplicate] = useState<PartyRecord>(); const [proposal, setProposal] = useState<MergeProposal>(); const [approved, setApproved] = useState(false); const [busy, setBusy] = useState(false); const [failure, setFailure] = useState<string>();
+  const [query, setQuery] = useState(''); const [results, setResults] = useState<readonly PartyRecord[]>([]); const [duplicate, setDuplicate] = useState<PartyRecord>(); const [proposal, setProposal] = useState<MergeProposal>(); const [approved, setApproved] = useState(false); const [busy, setBusy] = useState(false); const [failure, setFailure] = useState<string>();
   const proposeKey = useRef<string | undefined>(undefined); const confirmKey = useRef<string | undefined>(undefined);
   const search = async () => { const term = query.trim(); if (!term) return; setBusy(true); setFailure(undefined); try { setResults((await client.searchPeople(term, 20)).filter(item => item.id !== survivor.id && !item.archivedAt)); } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };
   const propose = async (record: PartyRecord) => { setDuplicate(record); setBusy(true); setFailure(undefined); proposeKey.current = crypto.randomUUID(); try { setProposal(await client.proposeMerge(survivor, record, proposeKey.current)); } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };
   const confirm = async () => { if (!proposal || !approved) return; setBusy(true); setFailure(undefined); confirmKey.current ??= crypto.randomUUID(); try { const result = await client.confirmMerge(proposal.proposalId, confirmKey.current); await onMerged(result.survivor); setProposal(undefined); setDuplicate(undefined); setApproved(false); setResults([]); setQuery(''); confirmKey.current = undefined; } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };
-  return <details className="people-section" open={open} onToggle={event => { setOpen(event.currentTarget.open); }}><summary>Merge a duplicate person</summary>{open && <div><p>Keep {peopleRecordName(survivor)} and find the duplicate record to archive. Names alone are not evidence of a duplicate.</p>
+  return <section className="people-section"><h2>Merge a duplicate person</h2><div><p>Keep {peopleRecordName(survivor)} and find the duplicate record to archive. Names alone are not evidence of a duplicate.</p>
     {!proposal && <><div className="people-search-row"><label>Search for the duplicate person<input type="search" maxLength={320} value={query} onChange={event => { setQuery(event.currentTarget.value); }} /></label><button type="button" className="people-secondary" disabled={busy} onClick={() => { search().catch(() => undefined); }}>Search</button></div><ul className="people-candidates">{results.map(record => <li key={record.id}><button type="button" onClick={() => { propose(record).catch(() => undefined); }}><strong>{peopleRecordName(record)}</strong></button></li>)}</ul></>}
     {proposal && duplicate && <div><h3>Review the merge</h3><p>{proposal.preview.survivor.displayName} will remain. {proposal.preview.merged.displayName} will be archived.</p><dl><dt>Resulting name</dt><dd>{proposal.preview.result?.displayName}</dd><dt>Linked items moved</dt><dd>{proposal.preview.affectedCount}</dd></dl><p>Contact details and communication records are combined. Linked records and documents move to the survivor. This cannot be undone here.</p>{proposal.expiresAt && <p>Preview expires {new Date(proposal.expiresAt).toLocaleString('en-IE')}.</p>}<label className="people-check"><input type="checkbox" checked={approved} onChange={event => { setApproved(event.currentTarget.checked); }} />I have checked both records and approve archiving {proposal.preview.merged.displayName}.</label><div className="people-actions"><button type="button" className="people-danger" disabled={!approved || busy} onClick={() => { confirm().catch(() => undefined); }}>Merge people</button><button type="button" className="people-secondary" disabled={busy} onClick={() => { setProposal(undefined); setDuplicate(undefined); setApproved(false); }}>Cancel</button></div></div>}
     {failure && <p role="alert" className="people-error">{failure}</p>}
-  </div>}</details>;
+  </div></section>;
 }
 
 const privacyNames: Readonly<Record<string, string>> = { export: 'Export personal data', anonymise: 'Anonymise record', delete: 'Delete record' };
@@ -155,7 +155,7 @@ export function PrivacyOutcomePanel({ client, outcome, onUpdated }: {
     catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(false); }
   };
-  return <section className="panel people-section people-review" aria-live="polite">
+  return <section className="people-section people-review" aria-live="polite">
     <h2>{privacyNames[outcome.operation] ?? 'Privacy operation'}</h2>
     <p>Privacy operation {outcome.receipt.status.replaceAll('_', ' ')}.</p>
     {outcome.receipt.restrictions.map((item, index) => <p key={String(index)}>{item.reason}</p>)}
@@ -195,8 +195,8 @@ export function PrivacyPanel({ client, record, onReceipt }: {
     catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(false); setConfirming(false); }
   };
-  return <details className="people-section"><summary>Privacy operations</summary><form onSubmit={event => { event.preventDefault(); propose().catch(() => undefined); }}><div className="people-grid"><label>Operation<select disabled={confirming} value={operation} onChange={event => { setOperation(event.currentTarget.value); clearReview(); }}><option value="export">Export personal data</option><option value="anonymise">Anonymise record</option><option value="delete">Delete record</option></select></label><label>Reason for the audit record<input disabled={confirming} required maxLength={500} value={reason} onChange={event => { setReason(event.currentTarget.value); clearReview(); }} /></label></div><button type="submit" className="people-secondary" disabled={busy}>Review privacy operation</button></form>
+  return <section className="people-section"><h2>Privacy operations</h2><form onSubmit={event => { event.preventDefault(); propose().catch(() => undefined); }}><div className="people-grid"><label>Operation<select disabled={confirming} value={operation} onChange={event => { setOperation(event.currentTarget.value); clearReview(); }}><option value="export">Export personal data</option><option value="anonymise">Anonymise record</option><option value="delete">Delete record</option></select></label><label>Reason for the audit record<input disabled={confirming} required maxLength={500} value={reason} onChange={event => { setReason(event.currentTarget.value); clearReview(); }} /></label></div><button type="submit" className="people-secondary" disabled={busy}>Review privacy operation</button></form>
     {review ? <div className="people-review"><h3>{privacyNames[review.input.operation]}</h3><p>{review.input.reason}</p><div className="people-actions"><button type="button" className="people-danger" disabled={busy} onClick={() => { confirm().catch(() => undefined); }}>Confirm {privacyNames[review.input.operation]?.toLowerCase()}</button><button type="button" className="people-secondary" disabled={confirming} onClick={clearReview}>Cancel</button></div></div> : null}
     {failure && <p role="alert" className="people-error">{failure}</p>}
-  </details>;
+  </section>;
 }

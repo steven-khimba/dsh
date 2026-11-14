@@ -222,7 +222,7 @@ describe('Office schedule page', () => {
   });
 
   it('keeps manual creation on the injected mutation observed by other schedule surfaces', async () => {
-    const snapshot = catalog();
+    const snapshot = catalog([]);
     const facade = nativeFacade(snapshot);
     let sharedRevision = 0;
     const onCreateTask = vi.fn(async () => {
@@ -233,7 +233,12 @@ describe('Office schedule page', () => {
     const hooks = new HookHarness();
     const Page = createOfficeSchedulePage(hooks.React, facade);
 
-    click(button(hooks.render(Page, props), 'host.manualCreate'));
+    const initial = hooks.render(Page, props);
+    const rendered = elements(initial);
+    expect(rendered.some(element => element.children.includes('host.intro'))).toBe(false);
+    expect(rendered.some(element => element.children.includes('host.chatCreate'))).toBe(false);
+    expect(rendered.some(element => element.children.includes('host.manualCreate'))).toBe(false);
+    click(button(initial, 'empty.action'));
     const creating = hooks.render(Page, props);
     const detail = elements(creating).find(element => element.type === facade.TaskDetail);
     const create = detail?.props?.onCreateTask as (() => Promise<unknown>) | undefined;
@@ -243,18 +248,14 @@ describe('Office schedule page', () => {
     expect(sharedRevision).toBe(1);
   });
 
-  it('retains chat creation, ended-task confirmation and authoritative clear callbacks', async () => {
+  it('retains ended-task confirmation and authoritative clear callbacks', async () => {
     const snapshot = catalog();
-    const onNewTask = vi.fn();
     const onClearEnded = vi.fn(async () => undefined);
-    const props = scheduleProps(snapshot, { onNewTask, onClearEnded });
+    const props = scheduleProps(snapshot, { onClearEnded });
     const hooks = new HookHarness();
     const Page = createOfficeSchedulePage(hooks.React, nativeFacade(snapshot));
 
     let page = hooks.render(Page, props);
-    click(button(page, 'host.chatCreate'));
-    expect(onNewTask).toHaveBeenCalledOnce();
-
     click(button(page, 'status.ended'));
     page = hooks.render(Page, props);
     click(button(page, 'clear.action'));

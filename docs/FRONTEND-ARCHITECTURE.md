@@ -135,11 +135,10 @@ bounded, short-lived, single-use read prefetch through the organisation-bound
 adapter. Writes invalidate those reads. List summaries are read-only previews;
 failed CRM reads cannot turn them into an editable fallback. Selected instruction
 details retain their property, identity and revision validation before dependent
-work controls become available. People contact roles, relationships and shared
-notes/activity are loaded when their section is opened; advanced record actions
-remain available through More actions. Once opened, these sections retain their
-workflow state when collapsed so an in-flight mutation cannot lose its result or
-idempotency key. Privacy receipts remain record-scoped outside the detail view
+work controls become available. People contact roles load with the record overview; relationships and shared
+notes/activity load when their tab is first opened. Advanced record actions
+remain available through More actions. Visited tabs retain their workflow state
+while hidden so an in-flight mutation cannot lose its result or idempotency key. Privacy receipts remain record-scoped outside the detail view
 so clearing redacted personal data does not discard the operation outcome.
 
 Independent screen data must settle independently. Inbox startup does not await

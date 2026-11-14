@@ -90,8 +90,6 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 .office-schedule__header, .office-schedule__toolbar, .office-schedule__list-inner { width: min(100%, var(--schedule-content)); margin-inline: auto; }
 .office-schedule__header { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 28px 40px 24px; margin-bottom: 0; }
 .office-schedule__heading { min-width: 0; }
-.office-schedule__intro { margin: 9px 0 0; color: var(--dsw-alias-label-secondary); font-size: 14px; line-height: 1.5; }
-.office-schedule__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 .office-schedule button, .office-schedule input { font-family: inherit; }
 .office-schedule__button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 9px 15px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font-size: 13px; font-weight: 600; cursor: pointer; transition: background .16s, border-color .16s, transform .16s; }
 .office-schedule__button:hover { background: var(--dsw-alias-interactive-bg-hover); transform: translateY(-1px); }
@@ -150,8 +148,6 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 }
 @media (max-width: 767px) {
   .office-schedule__header { align-items: flex-start; flex-direction: column; gap: 18px; padding: 10px 20px 20px; }
-  .office-schedule__intro { margin-top: 18px; }
-  .office-schedule__actions { justify-content: flex-start; }
   .office-schedule__toolbar { gap: 10px; padding: 0 20px 14px; }
   .office-schedule__filters { width: 100%; gap: 16px; }
   .office-schedule__search { width: 100%; }
@@ -164,14 +160,13 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 @media (prefers-reduced-motion: reduce) { .office-schedule *, .office-schedule *::before, .office-schedule *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }
 `;
 
-function scheduleIcon(React: ReactPageApi, name: 'calendar' | 'search' | 'plus' | 'chat' | 'refresh' | 'trash'): unknown {
+function scheduleIcon(React: ReactPageApi, name: 'calendar' | 'search' | 'plus' | 'refresh' | 'trash'): unknown {
   const paths = {
     calendar: ['M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v13a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V6A1.5 1.5 0 0 1 5 4.5Z', 'M7.5 2.5v4M16.5 2.5v4M3.5 9h17', 'M8 13h3M8 16.5h6'],
     refresh: ['M20 7v5h-5M4 17v-5h5', 'M6.1 6.1A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.9 5.9'],
     trash: ['M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7'],
     search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14ZM16 16l4 4'],
     plus: ['M12 5v14M5 12h14'],
-    chat: ['M5 4.5h14A1.5 1.5 0 0 1 20.5 6v10a1.5 1.5 0 0 1-1.5 1.5h-8L6 21v-3.5H5A1.5 1.5 0 0 1 3.5 16V6A1.5 1.5 0 0 1 5 4.5Z', 'M8 9h8M8 13h5'],
   };
   return React.createElement('svg', { className: 'office-schedule__icon', viewBox: '0 0 24 24', 'aria-hidden': 'true' },
     ...paths[name].map((d, index) => React.createElement('path', { key: index, d })));
@@ -280,19 +275,6 @@ export function createOfficeSchedulePage(
     React.createElement('header', { className: 'office-schedule__header office-page-header' },
       React.createElement('div', { className: 'office-schedule__heading office-page-header__heading' },
         React.createElement('h1', { ref: heading, tabIndex: -1 }, t('title')),
-        React.createElement('p', { className: 'office-schedule__intro office-page-header__description' }, t('host.intro')),
-      ),
-      React.createElement('div', { className: 'office-schedule__actions office-page-header__actions' },
-        React.createElement('button', {
-          className: 'office-schedule__button office-schedule__button--ghost',
-          type: 'button',
-          onClick: props.onNewTask,
-        }, scheduleIcon(React, 'chat'), t('host.chatCreate')),
-        React.createElement('button', {
-          className: 'office-schedule__button office-schedule__button--primary',
-          type: 'button',
-          onClick: (event: ButtonEvent) => openManual(event.currentTarget),
-        }, scheduleIcon(React, 'plus'), t('host.manualCreate')),
       ),
     ),
     React.createElement('div', { className: 'office-schedule__toolbar' },

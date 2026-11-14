@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { EmailAccount, EmailDraftList } from '../../adapters/email-client.js';
 import { PageHeader } from '../../shared/PageHeader.js';
+import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { createEmailController, type EmailController } from './controller.js';
 import { DraftsView } from './DraftsView.js';
 import { MailboxView } from './MailboxView.js';
@@ -31,9 +32,7 @@ export function EmailPage({ organisationId, createController = createEmailContro
   const [tab, setTab] = useState<'mailbox' | 'drafts'>('mailbox');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [draftsLoading, setDraftsLoading] = useState(false);
   const [draftsError, setDraftsError] = useState('');
-  const [composing, setComposing] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
   const [draftBusy, setDraftBusy] = useState(false);
   const [startupAttempt, setStartupAttempt] = useState(0);
@@ -77,7 +76,6 @@ export function EmailPage({ organisationId, createController = createEmailContro
     const generation = runtimeGeneration.current;
     const abort = new AbortController();
     draftsAbort.current = abort;
-    setDraftsLoading(true);
     setDraftsError('');
     const request = controller.listDrafts(abort.signal).then(value => {
       if (runtimeGeneration.current === generation && !abort.signal.aborted) setDrafts(value);
@@ -89,7 +87,6 @@ export function EmailPage({ organisationId, createController = createEmailContro
       if (draftsRequest.current === request) {
         draftsRequest.current = undefined;
         draftsAbort.current = undefined;
-        if (runtimeGeneration.current === generation) setDraftsLoading(false);
       }
     });
     draftsRequest.current = request;
@@ -99,17 +96,6 @@ export function EmailPage({ organisationId, createController = createEmailContro
     setTab('drafts');
     loadDrafts().catch(() => undefined);
   };
-  const compose = async () => {
-    if (!controller || !confirmDraftDiscard(draftDirty, 'compose')) return;
-    setError(''); setComposing(true);
-    try {
-      const draft = await controller.createDraft({ account: defaultAccount, to: '', cc: '', subject: '', text: '' });
-      setRequestedDraft(draft.id);
-      setTab('drafts');
-      loadDrafts().catch(() => undefined);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'A draft could not be created.'); }
-    finally { setComposing(false); }
-  };
   const openDraft = (id: string) => { setRequestedDraft(id); setTab('drafts'); loadDrafts().catch(() => undefined); };
   const openInbox = () => {
     if (!confirmDraftDiscard(draftDirty, 'inbox')) return;
@@ -117,7 +103,6 @@ export function EmailPage({ organisationId, createController = createEmailContro
     draftsAbort.current = undefined;
     draftsRequest.current = undefined;
     setDrafts(undefined);
-    setDraftsLoading(false);
     setDraftsError('');
     setRequestedDraft(undefined);
     setDraftDirty(false);
@@ -126,12 +111,11 @@ export function EmailPage({ organisationId, createController = createEmailContro
   const reportDraftDirty = useCallback((value: boolean) => { setDraftDirty(value); }, []);
   const reportDraftBusy = useCallback((value: boolean) => { setDraftBusy(value); }, []);
 
-  const actionsDisabled = loading || !controller || composing || draftBusy;
   return <section className="email-page" aria-labelledby="email-title" aria-busy={loading}>
     <PageHeader
       id="email-title"
       title="Email"
-      actions={<div className="email-actions"><button type="button" disabled={actionsDisabled} onClick={openInbox}>Inbox</button><button type="button" disabled={actionsDisabled || draftsLoading} onClick={showDrafts}>Drafts</button><button type="button" className="primary" disabled={actionsDisabled} onClick={() => { compose().catch(() => undefined); }}>{composing ? 'Creating…' : 'Compose'}</button></div>}
+      {...(tab === 'drafts' ? { actions: <GhostIconButton icon="left" label="Back to mailbox" disabled={draftBusy} onClick={openInbox} /> } : {})}
     />
     {error ? <p className="email-alert error" role="alert">{error}</p> : null}
     {loading ? <div className="email-empty"><p role="status">Loading your email…</p></div>
@@ -139,7 +123,7 @@ export function EmailPage({ organisationId, createController = createEmailContro
       : tab === 'mailbox' ? accounts.length === 0
       ? <div className="email-empty"><h3>No mailbox connected</h3><p>Add and test an email account in the existing plugin configuration. Local drafts remain available.</p><button type="button" onClick={showDrafts}>Open local drafts</button></div>
       : <MailboxView controller={controller} accounts={accounts} defaultAccount={defaultAccount} onDraft={openDraft} />
-      : drafts ? <DraftsView controller={controller} initial={drafts} transitioning={composing} onDirtyChange={reportDraftDirty} onBusyChange={reportDraftBusy} {...(requestedDraft === undefined ? {} : { requestedDraft })} />
+      : drafts ? <DraftsView controller={controller} initial={drafts} onDirtyChange={reportDraftDirty} onBusyChange={reportDraftBusy} {...(requestedDraft === undefined ? {} : { requestedDraft })} />
       : <div className="email-empty">{draftsError ? <><h3>Drafts unavailable</h3><p className="email-alert error" role="alert">{draftsError}</p><button type="button" onClick={showDrafts}>Try again</button></> : <p role="status">Loading drafts…</p>}</div>}
   </section>;
 }

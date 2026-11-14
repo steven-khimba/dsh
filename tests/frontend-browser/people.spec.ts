@@ -1,6 +1,23 @@
 import { expect } from '@playwright/test';
 import { test } from './embedded-office.js';
 
+const editablePersonData = (displayName: string) => ({
+  displayName,
+  givenName: null,
+  familyName: null,
+  assignedStaffId: null,
+  preferredChannel: null,
+  emails: [],
+  telephones: [],
+  addresses: [],
+  source: null,
+  aliases: [],
+  externalSourceIds: {},
+  objections: [],
+  processingPurposes: [],
+  consentEvidenceDocumentIds: [],
+});
+
 test('record loading keeps navigation and the record structure available', async ({ page }) => {
   let releaseDetail: (() => void) | undefined;
   const detailResponse = new Promise<void>(resolve => { releaseDetail = resolve; });
@@ -17,7 +34,7 @@ test('record loading keeps navigation and the record structure available', async
     if (operation === 'party.detail.get') {
       await detailResponse;
       result = {
-        record: { id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } },
+        record: { id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') },
         linkedParties: [], archiveBlockedReason: null,
       };
     } else if (operation === 'relationship.listFor') result = { records: [] };
@@ -34,14 +51,15 @@ test('record loading keeps navigation and the record structure available', async
   await expect(page.getByText('Retrieving the latest details…')).toBeVisible();
   releaseDetail?.();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
-  expect(operations.length).toBeGreaterThan(0);
-  expect(operations.every(operation => operation === 'party.detail.get')).toBe(true);
-  await page.getByText('Contact roles', { exact: true }).click();
   await expect.poll(() => operations.includes('role.badges')).toBe(true);
-  await page.getByText('Relationships', { exact: true }).click();
+  expect(operations.every(operation => operation === 'party.detail.get' || operation === 'role.badges')).toBe(true);
+  await page.getByRole('tab', { name: 'Relationships', exact: true }).click();
   await expect.poll(() => operations.includes('relationship.listFor')).toBe(true);
-  await page.getByText('Shared notes and activity', { exact: true }).click();
+  await page.getByRole('tab', { name: 'Activity', exact: true }).click();
   await expect.poll(() => operations.includes('party.activity.list')).toBe(true);
+  await expect(page.getByRole('tabpanel', { name: 'Activity' })).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: 'Overview' })).toBeHidden();
+  await expect(page.getByRole('tabpanel', { name: 'Relationships' })).toBeHidden();
 });
 test('a record retry clears its scoped error after loading succeeds', async ({ page }) => {
   let allowDetail = false;
@@ -55,7 +73,7 @@ test('a record retry clears its scoped error after loading succeeds', async ({ p
     if (operation === 'party.detail.get') {
       if (!allowDetail) { await route.fulfill({ status: 503, json: { error: 'CRM unavailable' } }).catch(() => undefined); return; }
       result = {
-        record: { id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } },
+        record: { id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') },
         linkedParties: [], archiveBlockedReason: null,
       };
     } else if (operation === 'relationship.listFor') result = { records: [] };
@@ -82,15 +100,19 @@ test('a mutation response for another People record is never adopted under the o
     const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
     if (operation === 'party.detail.get') {
       await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: {
-        record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } },
+        record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') },
         linkedParties: [], archiveBlockedReason: null,
       } } });
+      return;
+    }
+    if (operation === 'role.badges') {
+      await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: [] } });
       return;
     }
     if (operation === 'person.archive') {
       await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: {
         id: 'person-2', kind: 'person', revision: 5, name: 'Grace Hopper', archivedAt: '2026-11-13T12:00:00.000Z',
-        data: { displayName: 'Grace Hopper', emails: [], telephones: [], addresses: [] },
+        data: editablePersonData('Grace Hopper'),
       } } });
       return;
     }
@@ -99,7 +121,7 @@ test('a mutation response for another People record is never adopted under the o
   page.on('dialog', dialog => { dialog.accept().catch(() => undefined); });
 
   await page.goto('/account-proof#people/proof-org/person-1');
-  await page.getByText('More actions', { exact: true }).click();
+  await page.getByRole('button', { name: 'More actions', exact: true }).click();
   await page.getByRole('button', { name: 'Archive person' }).click();
   await expect(page.getByRole('alert')).toContainText('different or older People record');
   await expect(page.getByRole('heading', { name: 'Grace Hopper' })).toHaveCount(0);
@@ -117,16 +139,17 @@ test('a committed edit followed by a failed detail refresh offers a record retry
     if (operation === 'party.detail.get') {
       if (saved) { await route.fulfill({ status: 503, json: { error: 'CRM refresh unavailable' } }); return; }
       await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: {
-        record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } },
+        record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') },
         linkedParties: [], archiveBlockedReason: null,
       } } });
       return;
     }
+    if (operation === 'role.badges') { await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: [] } }); return; }
     if (operation === 'person.consentEvidence.list') { await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: { documents: [] } } }); return; }
     if (operation === 'person.update') {
       saved = true;
       await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: {
-        id: 'person-1', kind: 'person', revision: 5, name: 'Ada Byron', data: { displayName: 'Ada Byron', emails: [], telephones: [], addresses: [] },
+        id: 'person-1', kind: 'person', revision: 5, name: 'Ada Byron', data: editablePersonData('Ada Byron'),
       } } });
       return;
     }
@@ -227,9 +250,13 @@ test('returning to a retained directory resumes an interrupted pagination read',
     }
     if (operation === 'party.detail.get') {
       await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: {
-        record: { id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } },
+        record: { id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') },
         linkedParties: [], archiveBlockedReason: null,
       } } });
+      return;
+    }
+    if (operation === 'role.badges') {
+      await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: [] } });
       return;
     }
     throw new Error(`Unexpected CRM operation ${operation}`);
@@ -316,9 +343,13 @@ test('returning from a record preserves the People directory state without refet
     }
     if (operation === 'party.detail.get') {
       await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: {
-        record: { id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } },
+        record: { id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') },
         linkedParties: [], archiveBlockedReason: null,
       } } });
+      return;
+    }
+    if (operation === 'role.badges') {
+      await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: [] } });
       return;
     }
     throw new Error(`Unexpected CRM operation ${operation}`);
@@ -363,7 +394,7 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
       result = { records: redacted ? [] : [{ id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } }] };
     } else if (operation === 'party.detail.get') {
       if (redacted) { await route.fulfill({ status: 404, json: { error: 'People record no longer exists.' } }); return; }
-      result = { record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } }, linkedParties: [], archiveBlockedReason: null };
+      result = { record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') }, linkedParties: [], archiveBlockedReason: null };
     }
     else if (operation === 'relationship.listFor') result = { records: [] };
     else if (operation === 'party.activity.list') result = { activities: [] };
@@ -385,8 +416,9 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   const initialDirectoryReads = directoryReads;
   await page.getByRole('button', { name: /Ada Lovelace/u }).click();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
-  await page.getByText('More actions', { exact: true }).click();
-  await page.getByText('Privacy operations', { exact: true }).click();
+  await page.getByRole('button', { name: 'More actions', exact: true }).click();
+  const moreActions = page.getByRole('dialog', { name: 'More actions' });
+  await expect(moreActions.getByRole('heading', { name: 'Privacy operations' })).toBeVisible();
   const operation = page.getByLabel('Operation');
   const reason = page.getByLabel('Reason for the audit record');
   await operation.selectOption('delete');
@@ -405,8 +437,8 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   await confirmExport.click();
   await expect(operation).toBeDisabled();
   await expect(reason).toBeDisabled();
-  await page.getByText('More actions', { exact: true }).click();
-  await page.getByText('More actions', { exact: true }).click();
+  await moreActions.getByRole('button', { name: 'Close More actions' }).click();
+  await page.getByRole('button', { name: 'More actions', exact: true }).click();
   await expect(operation).toBeDisabled();
   releaseFirstConfirm?.();
   await expect(page.getByText('Privacy operation completed.')).toBeVisible();
@@ -435,7 +467,7 @@ test('relationship edit uses a named icon while the end action remains visible',
   await page.route('**/api/crm/operations/*', async route => {
     const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
     let result: unknown;
-    if (operation === 'party.detail.get') result = { record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } }, linkedParties: [], archiveBlockedReason: null };
+    if (operation === 'party.detail.get') result = { record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') }, linkedParties: [], archiveBlockedReason: null };
     else if (operation === 'relationship.listFor') result = { records: [{
       relationship: { id: 'relationship-1', revision: 2, data: { fromPartyId: 'person-1', targetKind: 'property', targetId: 'property-1', role: 'owner', effectiveFrom: '2026-01-01', effectiveTo: null, capacity: null, authorityEvidenceDocumentIds: [], ownershipShareBasisPoints: 5000 } },
       party: { id: 'person-1', kind: 'person', name: 'Ada Lovelace' },
@@ -448,16 +480,15 @@ test('relationship edit uses a named icon while the end action remains visible',
   });
 
   await page.goto('/account-proof#people/proof-org/person-1');
-  await page.getByText('Relationships', { exact: true }).click();
+  await page.getByRole('tab', { name: 'Relationships', exact: true }).click();
   const edit = page.getByRole('button', { name: 'Edit relationship with 12 Main Street' });
   await expect(edit).toBeVisible();
   await expect(page.getByRole('button', { name: 'End', exact: true })).toBeVisible();
   await edit.click();
   await expect(page.getByRole('button', { name: 'Save relationship' })).toBeVisible();
   await page.getByLabel('Capacity or context').fill('Power of attorney');
-  const relationshipsSummary = page.locator('summary').filter({ hasText: /^Relationships$/u });
-  await relationshipsSummary.click();
-  await relationshipsSummary.click();
+  await page.getByRole('tab', { name: 'Overview', exact: true }).click();
+  await page.getByRole('tab', { name: 'Relationships', exact: true }).click();
   await expect(page.getByLabel('Capacity or context')).toHaveValue('Power of attorney');
 });
 
@@ -471,7 +502,7 @@ test('retained People sections retry failed reads without losing mutation drafts
   await page.route('**/api/crm/operations/*', async route => {
     const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
     let result: unknown;
-    if (operation === 'party.detail.get') result = { record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } }, linkedParties: [], archiveBlockedReason: null };
+    if (operation === 'party.detail.get') result = { record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') }, linkedParties: [], archiveBlockedReason: null };
     else if (operation === 'role.badges') {
       roleReads += 1;
       if (!rolesAvailable) { await route.fulfill({ status: 503, json: { error: 'Contact roles unavailable' } }); return; }
@@ -492,20 +523,17 @@ test('retained People sections retry failed reads without losing mutation drafts
   await page.goto('/account-proof#people/proof-org/person-1');
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
 
-  const contactRoles = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^Contact roles$/u }) });
-  await contactRoles.locator('summary').click();
+  const contactRoles = page.getByRole('tabpanel', { name: 'Overview' });
   await expect(contactRoles.getByRole('alert')).toContainText('Contact roles unavailable');
   await expect(contactRoles.getByText('No current property roles.')).toHaveCount(0);
-  await contactRoles.locator('summary').click();
-  await contactRoles.locator('summary').click();
   const failedRoleReads = roleReads;
   rolesAvailable = true;
   await contactRoles.getByRole('button', { name: 'Try again' }).click();
   await expect(contactRoles.getByLabel('Current roles')).toContainText('Landlord');
   expect(roleReads).toBeGreaterThan(failedRoleReads);
 
-  const relationships = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^Relationships$/u }) });
-  await relationships.locator('summary').click();
+  await page.getByRole('tab', { name: 'Relationships', exact: true }).click();
+  const relationships = page.getByRole('tabpanel', { name: 'Relationships' });
   await expect(relationships.getByRole('alert')).toContainText('Relationships unavailable');
   await expect(relationships.getByText('No relationships are recorded yet.')).toHaveCount(0);
   await relationships.getByRole('button', { name: 'Add relationship' }).click();
@@ -513,8 +541,10 @@ test('retained People sections retry failed reads without losing mutation drafts
   await relationships.getByRole('button', { name: 'Search', exact: true }).click();
   await relationships.getByRole('button', { name: '24 Oak Street' }).click();
   await relationships.getByLabel('Capacity or context').fill('Draft authority');
-  await relationships.locator('summary').click();
-  await relationships.locator('summary').click();
+  await page.getByRole('tab', { name: 'Overview', exact: true }).click();
+  await expect(relationships).toBeHidden();
+  await page.getByRole('tab', { name: 'Relationships', exact: true }).click();
+  await expect(relationships).toBeVisible();
   await expect(relationships.getByLabel('Capacity or context')).toHaveValue('Draft authority');
   const failedRelationshipReads = relationshipReads;
   relationshipsAvailable = true;
@@ -523,13 +553,15 @@ test('retained People sections retry failed reads without losing mutation drafts
   await expect(relationships.getByLabel('Capacity or context')).toHaveValue('Draft authority');
   expect(relationshipReads).toBeGreaterThan(failedRelationshipReads);
 
-  const activity = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^Shared notes and activity$/u }) });
-  await activity.locator('summary').click();
+  await page.getByRole('tab', { name: 'Activity', exact: true }).click();
+  const activity = page.getByRole('tabpanel', { name: 'Activity' });
   await expect(activity.getByRole('alert')).toContainText('Shared activity unavailable');
   await expect(activity.getByText('No shared notes or activity yet.')).toHaveCount(0);
   await activity.getByLabel('Add a note to the shared record').fill('Unsaved note draft');
-  await activity.locator('summary').click();
-  await activity.locator('summary').click();
+  await page.getByRole('tab', { name: 'Relationships', exact: true }).click();
+  await expect(activity).toBeHidden();
+  await page.getByRole('tab', { name: 'Activity', exact: true }).click();
+  await expect(activity).toBeVisible();
   await expect(activity.getByLabel('Add a note to the shared record')).toHaveValue('Unsaved note draft');
   const failedActivityReads = activityReads;
   activityAvailable = true;
@@ -549,7 +581,8 @@ test('an activity refresh after saving a note retries page one and replaces stal
     const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
     const body = route.request().postDataJSON() as { input: { after?: string } };
     let result: unknown;
-    if (operation === 'party.detail.get') result = { record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } }, linkedParties: [], archiveBlockedReason: null };
+    if (operation === 'party.detail.get') result = { record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') }, linkedParties: [], archiveBlockedReason: null };
+    else if (operation === 'role.badges') result = [];
     else if (operation === 'party.note.create') { noteSaved = true; result = {}; }
     else if (operation === 'party.activity.list') {
       activityAfters.push(body.input.after);
@@ -562,8 +595,8 @@ test('an activity refresh after saving a note retries page one and replaces stal
   });
 
   await page.goto('/account-proof#people/proof-org/person-1');
-  const activity = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^Shared notes and activity$/u }) });
-  await activity.locator('summary').click();
+  await page.getByRole('tab', { name: 'Activity', exact: true }).click();
+  const activity = page.getByRole('tabpanel', { name: 'Activity' });
   await expect(activity.getByText('Old first-page note')).toBeVisible();
   await activity.getByLabel('Add a note to the shared record').fill('Newly saved note');
   await activity.getByRole('button', { name: 'Save to shared record' }).click();
@@ -585,7 +618,8 @@ test('relationship and activity pagination retries reuse the failed page cursor'
     const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
     const body = route.request().postDataJSON() as { input: { after?: string } };
     let result: unknown;
-    if (operation === 'party.detail.get') result = { record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } }, linkedParties: [], archiveBlockedReason: null };
+    if (operation === 'party.detail.get') result = { record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') }, linkedParties: [], archiveBlockedReason: null };
+    else if (operation === 'role.badges') result = [];
     else if (operation === 'relationship.listFor') {
       relationshipAfters.push(body.input.after);
       if (!body.input.after) result = { records: [{
@@ -607,8 +641,8 @@ test('relationship and activity pagination retries reuse the failed page cursor'
   });
 
   await page.goto('/account-proof#people/proof-org/person-1');
-  const relationships = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^Relationships$/u }) });
-  await relationships.locator('summary').click();
+  await page.getByRole('tab', { name: 'Relationships', exact: true }).click();
+  const relationships = page.getByRole('tabpanel', { name: 'Relationships' });
   await expect(relationships.getByRole('button', { name: 'First property', exact: true })).toBeVisible();
   await relationships.getByRole('button', { name: 'Load more relationships' }).click();
   await expect(relationships.getByRole('alert')).toContainText('Relationship page unavailable');
@@ -616,8 +650,8 @@ test('relationship and activity pagination retries reuse the failed page cursor'
   await expect(relationships.getByRole('button', { name: 'Second property', exact: true })).toBeVisible();
   expect(relationshipAfters.filter(after => after !== undefined)).toEqual(['relationship-next', 'relationship-next']);
 
-  const activity = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^Shared notes and activity$/u }) });
-  await activity.locator('summary').click();
+  await page.getByRole('tab', { name: 'Activity', exact: true }).click();
+  const activity = page.getByRole('tabpanel', { name: 'Activity' });
   await expect(activity.getByText('Newest activity')).toBeVisible();
   await activity.getByRole('button', { name: 'Load earlier activity' }).click();
   await expect(activity.getByRole('alert')).toContainText('Activity page unavailable');
@@ -627,8 +661,8 @@ test('relationship and activity pagination retries reuse the failed page cursor'
 });
 
 test('a successful merge leaves the survivor ready for another search', async ({ page }) => {
-  const survivor = { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: { displayName: 'Ada Lovelace', emails: [], telephones: [], addresses: [] } };
-  const duplicate = { id: 'person-2', kind: 'person', revision: 1, name: 'Ada Byron', data: { displayName: 'Ada Byron', emails: [], telephones: [], addresses: [] } };
+  const survivor = { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') };
+  const duplicate = { id: 'person-2', kind: 'person', revision: 1, name: 'Ada Byron', data: editablePersonData('Ada Byron') };
   await page.route('**/api/me', route => route.fulfill({ json: {
     authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
     organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }], crmScope: 'full', crmPeopleEnabled: true, agencyExperience: true,
@@ -648,8 +682,8 @@ test('a successful merge leaves the survivor ready for another search', async ({
   });
 
   await page.goto('/account-proof#people/proof-org/person-1');
-  await page.getByText('More actions', { exact: true }).click();
-  await page.getByText('Merge a duplicate person', { exact: true }).click();
+  await page.getByRole('button', { name: 'More actions', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'More actions' }).getByRole('heading', { name: 'Merge a duplicate person' })).toBeVisible();
   await page.getByLabel('Search for the duplicate person').fill('Ada');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('button', { name: 'Ada Byron' }).click();
@@ -657,4 +691,50 @@ test('a successful merge leaves the survivor ready for another search', async ({
   await page.getByRole('button', { name: 'Merge people' }).click();
   await expect(page.getByLabel('Search for the duplicate person')).toHaveValue('');
   await expect(page.getByRole('button', { name: 'Search', exact: true })).toBeEnabled();
+});
+
+test('the flat People record stays usable without horizontal overflow at phone and desktop widths', async ({ page }) => {
+  await page.route('**/api/me', route => route.fulfill({ json: {
+    authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
+    organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }], crmScope: 'full', crmPeopleEnabled: true, agencyExperience: true,
+  } }));
+  await page.route('**/api/crm/operations/*', async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
+    if (operation === 'party.detail.get') {
+      await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: {
+        record: { id: 'person-1', kind: 'person', revision: 4, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') },
+        linkedParties: [], archiveBlockedReason: null,
+      } } });
+      return;
+    }
+    if (operation === 'role.badges') {
+      await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result: ['vendor', 'landlord'] } });
+      return;
+    }
+    throw new Error(`Unexpected CRM operation ${operation}`);
+  });
+
+  for (const viewport of [{ width: 320, height: 720 }, { width: 390, height: 844 }, { width: 1280, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/account-proof#people/proof-org/person-1');
+    await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+    await expect(page.getByRole('tablist', { name: 'People record sections' })).toBeVisible();
+    const overview = page.getByRole('tabpanel', { name: 'Overview' });
+    await expect(overview.getByRole('heading', { name: 'Contact details' })).toBeVisible();
+    await expect(overview.getByRole('heading', { name: 'Contact roles' })).toBeVisible();
+    await expect(page.locator('details, summary')).toHaveCount(0);
+    await expect(page.locator('[role="tabpanel"] .panel .panel')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+
+    await page.getByRole('button', { name: 'More actions', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'More actions' });
+    await expect(dialog).toBeVisible();
+    const bounds = await dialog.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.x).toBeGreaterThanOrEqual(0);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
+    await dialog.getByRole('button', { name: 'Close More actions' }).click();
+
+    if (viewport.width === 390) await page.screenshot({ path: '/tmp/people-redesign-mobile.png', fullPage: true });
+  }
 });

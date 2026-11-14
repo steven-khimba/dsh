@@ -557,18 +557,10 @@ try {
     const colours = await page.locator('.email-page').evaluate(element => {
       const body = globalThis.getComputedStyle(globalThis.document.body);
       const section = globalThis.getComputedStyle(element);
-      const button = element.querySelector('button.primary');
-      if (!button) throw new Error('The email compose button is missing');
-      const probe = globalThis.document.createElement('span');
-      probe.style.backgroundColor = 'var(--accent)';
-      element.append(probe);
-      const accent = globalThis.getComputedStyle(probe).backgroundColor;
-      probe.remove();
-      return { background: section.backgroundColor, workspace: body.backgroundColor, text: section.color, workspaceText: body.color, button: globalThis.getComputedStyle(button).backgroundColor, accent };
+      return { background: section.backgroundColor, workspace: body.backgroundColor, text: section.color, workspaceText: body.color };
     });
     assert.equal(colours.background, colours.workspace, `${appearance} Email background does not match the workspace`);
     assert.equal(colours.text, colours.workspaceText, `${appearance} Email text does not match the workspace`);
-    assert.equal(colours.button, colours.accent, `${appearance} Email compose button does not use the workspace accent`);
     if (emailScreenshots) await page.screenshot({ path: resolve(emailScreenshots, `email-${appearance}.png`) });
   }
   if (emailScreenshots) {
@@ -598,6 +590,7 @@ try {
 
   let draft;
   let copiedDraft;
+  let replyDraft;
   try {
     draft = await emailAction(page, 'drafts', {
       action: 'create',
@@ -608,7 +601,9 @@ try {
       text: 'This local draft is reviewed and deleted without sending.',
     });
     assert.equal(draft.state, 'draft');
-    await page.getByRole('button', { name: 'Drafts', exact: true }).click();
+    const priorDraftIds = new Set((await emailAction(page, 'drafts', { action: 'list' })).drafts.map(item => item.id));
+    await page.getByRole('button', { name: 'Reply', exact: true }).click();
+    replyDraft = await waitFor('reply draft', async () => (await emailAction(page, 'drafts', { action: 'list' })).drafts.find(item => !priorDraftIds.has(item.id)));
     await page.getByRole('button', { name: 'Refresh drafts', exact: true }).click();
     const draftRow = page.getByRole('button', { name: draft.subject, exact: false });
     await draftRow.waitFor({ state: 'visible' });
@@ -727,7 +722,7 @@ try {
     await draftEditor.getByText('Outcome uncertain — check mailbox', { exact: true }).waitFor({ state: 'visible' });
   } finally {
     const currentDrafts = draft ? await emailAction(page, 'drafts', { action: 'list' }).catch(() => ({ drafts: [] })) : { drafts: [] };
-    for (const candidate of currentDrafts.drafts.filter(item => item.id === draft?.id || item.id === copiedDraft?.id)) {
+    for (const candidate of currentDrafts.drafts.filter(item => item.id === draft?.id || item.id === copiedDraft?.id || item.id === replyDraft?.id)) {
       await emailAction(page, 'drafts', {
         action: 'delete', id: candidate.id, revision: candidate.revision, confirmed: true,
       }).catch(() => undefined);
@@ -753,7 +748,7 @@ try {
   assert.equal(new URL(page.url()).searchParams.get('screen'), 'scheduled', 'Refreshing lost the native scheduled-task screen');
   await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
   await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
-  await page.getByRole('button', { name: 'Set up manually', exact: true }).click();
+  await page.getByRole('button', { name: 'New scheduled task', exact: true }).click();
   const createTaskPanel = page.locator('aside[aria-label="Set up manually"]');
   await createTaskPanel.getByRole('textbox', { name: 'Task name', exact: true }).fill('Frontend schedule proof');
   await createTaskPanel.getByRole('textbox', { name: 'What should happen?', exact: true }).fill('Return one brief local fixture response for the assembled schedule proof.');
@@ -1022,13 +1017,13 @@ try {
     };
     else if (body.action === 'folders') value = { account: body.account, folders: [{ name: 'Inbox', path: 'INBOX', specialUse: '\\Inbox', subscribed: true }, { name: 'Tenders', path: 'Tenders', specialUse: '', subscribed: true }] };
     else if (body.action === 'list') {
-      const subject = body.account === 'old-account' ? 'Old account message' : 'New account message';
+      const subject = body.folder === 'Tenders' ? 'Tenders message' : 'Old account message';
       value = { account: body.account, folder: body.folder, count: 1, uidValidity: 77, messages: [{ uid: 42, date: '2026-11-12T10:00:00.000Z', from: [{ address: `${body.account}@example.test` }], subject, seen: false, flagged: false, size: 100, hasAttachments: false }], hasMore: false };
     } else if (body.action === 'trashPreview') {
       trashPreviewRequests.push(body);
-      value = { id: 'new-account-preview', expires: Date.now() + 60_000, account: body.account, folder: body.folder, target: 'Trash', uidValidity: body.uidValidity, messages: [{ uid: 42, subject: body.account === 'old-account' ? 'Old account message' : 'New account message' }] };
+      value = { id: 'new-account-preview', expires: Date.now() + 60_000, account: body.account, folder: body.folder, target: 'Trash', uidValidity: body.uidValidity, messages: [{ uid: 42, subject: body.folder === 'Tenders' ? 'Tenders message' : 'Old account message' }] };
     } else if (body.action === 'read') {
-      const subject = body.account === 'old-account' ? 'Old account message' : 'New account message';
+      const subject = body.folder === 'Tenders' ? 'Tenders message' : 'Old account message';
       value = { uid: 42, date: '2026-11-12T10:00:00.000Z', from: [{ address: `${body.account}@example.test` }], subject, account: body.account, folder: body.folder, to: [{ address: 'agent@example.test' }], cc: [], text: 'Plain mailbox alternative', truncated: false, uidValidity: 77, attachments: [], rich: { nodes: [{ tag: 'p', children: ['Formatted mailbox body'] }, { tag: 'img', image: 0 }, { tag: 'img', image: 1 }], images: [{ id: 'inline-ticket', kind: 'inline', alt: 'Inline signature' }, { id: 'remote-ticket', kind: 'remote', alt: 'Remote newsletter' }], limited: false } };
     } else if (body.action === 'image') {
       imageRequests.push(body);
@@ -1047,8 +1042,9 @@ try {
   await scopePage.goto(runtimeBase, { waitUntil: 'domcontentloaded' });
   await scopePage.getByRole('button', { name: 'Email', exact: true }).click();
   await scopePage.getByRole('heading', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
-  const accountSelect = scopePage.getByRole('combobox', { name: 'Account', exact: true });
-  await accountSelect.waitFor({ state: 'visible' });
+  const folderSelect = scopePage.getByRole('combobox', { name: 'Folder', exact: true });
+  await folderSelect.waitFor({ state: 'attached' });
+  assert.equal(await scopePage.getByRole('combobox', { name: 'Account', exact: true }).count(), 0);
   await scopePage.waitForTimeout(1_000);
   assert.equal(await scopePage.getByLabel('Select Old account message').count(), 1, `Old mailbox did not render:\n${(await scopePage.locator('body').innerText()).slice(0, 4_000)}\nActions: ${JSON.stringify(scopedMailboxActions)}`);
   await scopePage.getByRole('button', { name: 'Old account message', exact: false }).click();
@@ -1093,19 +1089,19 @@ try {
   await scopePage.getByLabel('Select Old account message').check();
   const moveSelected = scopePage.getByRole('button', { name: 'Move selected to Trash', exact: true });
   assert.equal(await moveSelected.isEnabled(), true);
-  await accountSelect.selectOption('new-account');
-  const newAccountCheckbox = scopePage.getByLabel('Select New account message');
+  await folderSelect.selectOption('Tenders');
+  const newAccountCheckbox = scopePage.getByLabel('Select Tenders message');
   await newAccountCheckbox.waitFor({ state: 'visible' });
   assert.equal(await newAccountCheckbox.isChecked(), false);
-  assert.equal(await moveSelected.isDisabled(), true, 'The old account UID remained selected after the account changed');
+  assert.equal(await moveSelected.isDisabled(), true, 'The old account UID remained selected after the folder changed');
   await moveSelected.evaluate(element => { element.click(); });
   assert.equal(trashPreviewRequests.length, 0, 'A disabled stale selection reached trash preview');
   await newAccountCheckbox.check();
   await moveSelected.click();
   const trashDialog = scopePage.getByRole('alertdialog');
-  await trashDialog.getByText('Account: new-account · Folder: INBOX', { exact: true }).waitFor({ state: 'visible' });
-  await trashDialog.getByText('New account message · UID 42', { exact: true }).waitFor({ state: 'visible' });
-  assert.deepEqual(trashPreviewRequests, [{ action: 'trashPreview', account: 'new-account', folder: 'INBOX', uids: [42], uidValidity: 77 }]);
+  await trashDialog.getByText('Account: old-account · Folder: Tenders', { exact: true }).waitFor({ state: 'visible' });
+  await trashDialog.getByText('Tenders message · UID 42', { exact: true }).waitFor({ state: 'visible' });
+  assert.deepEqual(trashPreviewRequests, [{ action: 'trashPreview', account: 'old-account', folder: 'Tenders', uids: [42], uidValidity: 77 }]);
   await trashDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await scopePage.close();
 

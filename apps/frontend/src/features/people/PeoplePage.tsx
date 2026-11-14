@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
 import { createPeopleClient, peopleRecordName, type GroupData, type OrganisationData, type PartyData, type PartyDetail, type PartyKind, type PartyRecord, type PersonData, type PostalAddress } from '../../adapters/people-client.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
+import { Dialog } from '../../shared/Dialog.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { PartyEditor } from './editors.js';
 import { ActivityPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, type PrivacyOutcome } from './panels.js';
@@ -106,7 +107,7 @@ function Summary({ detail, organisationId }: { readonly detail: PartyDetail; rea
   const facts: readonly [string, string | null | undefined][] = record.kind === 'person' ? (() => { const person = data as PersonData; return [['Name', [person.givenName, person.familyName].filter(Boolean).join(' ') || person.displayName], ['Email', person.emails.map(item => item.value + (item.preferred ? ' (preferred)' : '')).join(', ')], ['Telephone', person.telephones.map(item => item.value + (item.preferred ? ' (preferred)' : '')).join(', ')], ['Postal address', person.addresses.map(addressText).join('\n')], ['Preferred channel', person.preferredChannel ? channelNames[person.preferredChannel] : null], ['Source', person.source]]; })()
     : record.kind === 'organisation' ? (() => { const organisation = data as OrganisationData; return [['Legal name', organisation.legalName], ['Trading name', organisation.tradingName], ['Entity type', entityNames[organisation.entityType]], ['Registration', [organisation.registrationJurisdiction, organisation.registrationNumber].filter(Boolean).join(' · ')], ['Email', organisation.emails.map(item => item.value).join(', ')], ['Telephone', organisation.telephones.map(item => item.value).join(', ')], ['Postal address', organisation.addresses.map(addressText).join('\n')]]; })()
       : [['Purpose', purposeNames[(data as GroupData).purpose]]];
-  return <section className="panel people-summary"><h2>{record.kind === 'person' ? 'Contact details' : record.kind === 'organisation' ? 'Organisation details' : 'Group details'}</h2><dl>{facts.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+  return <section className="people-summary"><h2>{record.kind === 'person' ? 'Contact details' : record.kind === 'organisation' ? 'Organisation details' : 'Group details'}</h2><dl>{facts.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     {detail.linkedParties.length > 0 && <><h3>{record.kind === 'organisation' ? 'Associated people' : 'Members'}</h3><ul className="people-linked">{detail.linkedParties.map(party => { const href = linkedRecordHash(organisationId, party); return <li key={party.id}>{href === undefined ? <span>{party.name}</span> : <a href={href}>{party.name}</a>}<small>{party.kind.replaceAll('_', ' ')}</small></li>; })}</ul></>}
     <a className="people-direct-link" target="_blank" rel="noopener" href={`/account${peopleRecordHash(organisationId, record.id)}`}>Open or copy this {typeName(record.kind)} link ↗</a>
   </section>;
@@ -130,38 +131,54 @@ function ContactRoles({ client, record }: { readonly client: ReturnType<typeof c
     : <p>No current property roles.</p>;
 }
 
-function DeferredSection({ label, children }: { readonly label: string; readonly children: ReactNode }) {
-  const [open, setOpen] = useState(false); const [mounted, setMounted] = useState(false);
-  return <details className="panel people-section people-deferred" open={open} onToggle={event => { const next = event.currentTarget.open; setOpen(next); if (next) setMounted(true); }}>
-    <summary>{label}</summary>
-    {mounted ? children : null}
-  </details>;
-}
-
 function RecordView({ props, client, detail, onBack, onEdit, onReload, onPrivacyReceipt }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly onBack: () => void; readonly onEdit: () => void; readonly onReload: (committed?: PartyRecord) => Promise<void>; readonly onPrivacyReceipt: (outcome: PrivacyOutcome) => void }) {
-  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [moreOpen, setMoreOpen] = useState(false); const [moreMounted, setMoreMounted] = useState(false); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile);
+  type RecordSection = 'overview' | 'relationships' | 'activity';
+  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [activeSection, setActiveSection] = useState<RecordSection>('overview'); const [visitedSections, setVisitedSections] = useState<ReadonlySet<RecordSection>>(() => new Set<RecordSection>(['overview'])); const [moreOpen, setMoreOpen] = useState(false); const [moreMounted, setMoreMounted] = useState(false); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile); const sectionId = useId();
+  const showMore = management || (record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined);
+  const selectSection = (section: RecordSection) => {
+    setActiveSection(section);
+    setVisitedSections(current => current.has(section) ? current : new Set([...current, section]));
+  };
+  const navigateSections = (event: ReactKeyboardEvent<HTMLButtonElement>, section: RecordSection) => {
+    const sections: readonly RecordSection[] = ['overview', 'relationships', 'activity'];
+    const current = sections.indexOf(section);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? sections.length - 1 : event.key === 'ArrowRight' ? (current + 1) % sections.length : event.key === 'ArrowLeft' ? (current - 1 + sections.length) % sections.length : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    const target = sections[next];
+    if (!target) return;
+    selectSection(target);
+    requestAnimationFrame(() => { document.getElementById(`${sectionId}-${target}-tab`)?.focus(); });
+  };
   const archive = async () => {
     if (record.kind !== 'person' || detail.archiveBlockedReason !== null || !window.confirm('Archive this person? The record moves to the archive and its history stays in CRM.')) return;
     setArchiving(true); setFailure(undefined); archiveKey.current ??= crypto.randomUUID();
-    try { const saved = await client.archivePerson(record.id, record.revision, archiveKey.current); await onReload(saved); } catch (error) { setFailure(errorMessage(error)); setArchiving(false); }
+    try { const saved = await client.archivePerson(record.id, record.revision, archiveKey.current); await onReload(saved); setMoreOpen(false); } catch (error) { setFailure(errorMessage(error)); setArchiving(false); }
   };
   return <>
-    <PageHeader title={peopleRecordName(record)} actions={!record.archivedAt ? <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button> : undefined}>
+    <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={!record.archivedAt || showMore ? <>{!record.archivedAt ? <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button> : null}{showMore ? <button type="button" className="people-secondary" onClick={() => { setMoreMounted(true); setMoreOpen(true); }}>More actions</button> : null}</> : undefined}>
       <button type="button" className="people-back" onClick={onBack}>← All {directory[record.kind].plural}</button>
     </PageHeader>
     {record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
-    <Summary detail={detail} organisationId={organisationId} />
-    {record.kind === 'person' ? <DeferredSection label="Contact roles"><ContactRoles client={client} record={record} /></DeferredSection> : null}
-    <DeferredSection label="Relationships"><RelationshipsPanel client={client} record={record} organisationId={organisationId} onNavigate={props.onNavigate} onChanged={onReload} canEditRestricted={props.profile.crmScope === 'full'} /></DeferredSection>
-    <DeferredSection label="Shared notes and activity"><ActivityPanel client={client} record={record} /></DeferredSection>
-    {(management || (record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined)) ? <details className="panel people-section people-more-actions" open={moreOpen} onToggle={event => { const next = event.currentTarget.open; setMoreOpen(next); if (next) setMoreMounted(true); }}>
-      <summary>More actions</summary>
-      {moreMounted ? <>
-        {record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined ? <div key="archive" className="people-archive"><button type="button" className="people-secondary" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive person</button>{detail.archiveBlockedReason ? <p>{detail.archiveBlockedReason}</p> : null}</div> : null}
+    <nav className="people-record-tabs" role="tablist" aria-label="People record sections">{([
+      ['overview', 'Overview'], ['relationships', 'Relationships'], ['activity', 'Activity'],
+    ] as const).map(([value, label]) => <button id={`${sectionId}-${value}-tab`} type="button" role="tab" aria-selected={activeSection === value} aria-controls={`${sectionId}-${value}-panel`} tabIndex={activeSection === value ? 0 : -1} key={value} onClick={() => { selectSection(value); }} onKeyDown={event => { navigateSections(event, value); }}>{label}</button>)}</nav>
+    <div className="people-record-content">
+      <div id={`${sectionId}-overview-panel`} role="tabpanel" aria-labelledby={`${sectionId}-overview-tab`} hidden={activeSection !== 'overview'}>
+        <div className="people-record-overview"><Summary detail={detail} organisationId={organisationId} />
+          {record.kind === 'person' ? <section className="people-record-aside"><h2>Contact roles</h2><ContactRoles client={client} record={record} /></section> : null}
+        </div>
+      </div>
+      {visitedSections.has('relationships') ? <div id={`${sectionId}-relationships-panel`} role="tabpanel" aria-labelledby={`${sectionId}-relationships-tab`} hidden={activeSection !== 'relationships'}><RelationshipsPanel client={client} record={record} organisationId={organisationId} onNavigate={props.onNavigate} onChanged={onReload} canEditRestricted={props.profile.crmScope === 'full'} /></div> : null}
+      {visitedSections.has('activity') ? <div id={`${sectionId}-activity-panel`} role="tabpanel" aria-labelledby={`${sectionId}-activity-tab`} hidden={activeSection !== 'activity'}><ActivityPanel client={client} record={record} /></div> : null}
+    </div>
+    {moreMounted ? <Dialog open={moreOpen} title="More actions" onClose={() => { setMoreOpen(false); }}>
+      <div className="people-more-dialog">
+        {record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined ? <section key="archive" className="people-dialog-section people-archive"><h3>Archive person</h3><p>Move this record out of the current People directory while keeping its CRM history.</p><button type="button" className="people-secondary" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive person</button>{detail.archiveBlockedReason ? <p>{detail.archiveBlockedReason}</p> : null}</section> : null}
         {management && record.kind === 'person' && !record.archivedAt ? <MergePanel key="merge" client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /> : null}
         {management ? <PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} /> : null}
-      </> : null}
-    </details> : null}
+      </div>
+    </Dialog> : null}
   </>;
 }
 
@@ -259,7 +276,7 @@ export function PeoplePage(props: FeatureProps) {
         <PageHeader title={previewDetail ? peopleRecordName(previewDetail.record) : 'People record'}><button type="button" className="people-back" onClick={() => { props.onNavigate('#people'); }}>← All people</button></PageHeader>
         {recordFailure
           ? <><p role="alert" className="people-error">{recordFailure}</p><button type="button" className="people-secondary" onClick={() => { setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button></>
-          : <>{previewDetail ? <Summary detail={previewDetail} organisationId={organisationId} /> : <section className="panel people-summary" aria-busy="true"><h2>Contact details</h2></section>}<p role="status" className="people-status">Retrieving the latest details…</p></>}
+          : <>{previewDetail ? <Summary detail={previewDetail} organisationId={organisationId} /> : <section className="people-summary" aria-busy="true"><h2>Contact details</h2></section>}<p role="status" className="people-status">Retrieving the latest details…</p></>}
       </>;
     } else {
       const reload = async (committed?: PartyRecord) => {

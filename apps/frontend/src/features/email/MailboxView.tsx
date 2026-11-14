@@ -11,12 +11,13 @@ const addresses = (values: readonly { readonly name?: string; readonly address?:
 const date = (value: string) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('en-IE') : '';
 
 export function MailboxView(props: { readonly controller: EmailController; readonly accounts: readonly EmailAccount[]; readonly defaultAccount: string; readonly onDraft: (id: string) => void }) {
-  const [account, setAccount] = useState(props.defaultAccount || props.accounts[0]?.name || '');
+  const [account] = useState(props.defaultAccount || props.accounts[0]?.name || '');
   const [folders, setFolders] = useState<readonly EmailFolder[]>([]);
   const [folder, setFolder] = useState('');
   const [queryInput, setQueryInput] = useState('');
   const [query, setQuery] = useState('');
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [offset, setOffset] = useState(0);
   const [reload, setReload] = useState(0);
   const [page, setPage] = useState<EmailMailboxPage>();
@@ -130,8 +131,24 @@ export function MailboxView(props: { readonly controller: EmailController; reado
   };
 
   return <div className="email-workbench">
-    <aside className="email-folders"><label>Account<select value={account} onChange={event => { invalidateSelection(true); setManageFolders(false); setLoading(true); setError(''); setFolders([]); setFolder(''); setPage(undefined); setSelected(undefined); setDetail(undefined); setAccount(event.target.value); setOffset(0); setQuery(''); }} disabled={loading}>{props.accounts.map(item => <option key={item.name} value={item.name}>{item.name} · {item.user}</option>)}</select></label><label>Folder<select value={folder} onChange={event => { invalidateSelection(true); setLoading(true); setError(''); setPage(undefined); setSelected(undefined); setDetail(undefined); setFolder(event.target.value); setOffset(0); }} disabled={loading}>{folders.map(item => <option key={item.path} value={item.path}>{item.name}</option>)}</select></label>{currentAccount?.incoming === 'imap' ? <button type="button" onClick={() => { setManageFolders(true); }}>Manage folders</button> : null}<p>{currentAccount?.incoming === 'pop3' ? 'POP3 does not support server read or star flags.' : currentAccount?.trashSupported ? 'Mailbox changes are applied to your provider.' : 'Delete messages in your mail provider’s app.'}</p></aside>
-    <section className="email-list" aria-label="Messages"><form className="email-search" role="search" onSubmit={search}><input aria-label="Search current folder" value={queryInput} maxLength={500} onChange={event => { setQueryInput(event.target.value); }} /><button type="submit" disabled={loading}>Search</button><GhostIconButton type="button" icon="refresh" label="Refresh messages" onClick={() => { invalidateSelection(); setLoading(true); setReload(value => value + 1); }} disabled={loading} />{query ? <GhostIconButton type="button" icon="close" label="Clear mailbox search" onClick={() => { invalidateSelection(); setLoading(true); setQuery(''); setQueryInput(''); setOffset(0); }} /> : null}</form>{currentAccount?.incoming !== 'pop3' ? <label className="email-check"><input type="checkbox" checked={unreadOnly} disabled={Boolean(query)} onChange={event => { invalidateSelection(); setLoading(true); setUnreadOnly(event.target.checked); setOffset(0); }} />Unread only</label> : null}
+    <div className="email-mailbox-toolbar" aria-label="Mailbox controls">
+      <label className="email-toolbar-select">
+        <span className="visually-hidden">Folder</span>
+        <svg className="ghost-icon-button__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6.5h6l2 2h10v9.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6.5Z" /></svg>
+        <select aria-label="Folder" value={folder} onChange={event => { invalidateSelection(true); setLoading(true); setError(''); setPage(undefined); setSelected(undefined); setDetail(undefined); setFolder(event.target.value); setOffset(0); }} disabled={loading}>{folders.map(item => <option key={item.path} value={item.path}>{item.name}</option>)}</select>
+      </label>
+      {currentAccount?.incoming === 'imap' ? <GhostIconButton icon="edit" label="Manage folders" onClick={() => { setManageFolders(true); }} /> : null}
+      <form className={searchOpen || query ? 'email-search is-open' : 'email-search'} role="search" onSubmit={search}>
+        {searchOpen || query ? <input autoFocus aria-label="Search current folder" placeholder="Search messages" value={queryInput} maxLength={500} onChange={event => { setQueryInput(event.target.value); }} /> : null}
+        {searchOpen || query
+          ? <GhostIconButton key="submit-search" type="submit" icon="search" label="Search" disabled={loading} />
+          : <GhostIconButton key="open-search" type="button" icon="search" label="Search" disabled={loading} onClick={() => { setSearchOpen(true); }} />}
+        {searchOpen || query ? <GhostIconButton type="button" icon="close" label="Close mailbox search" onClick={() => { if (query) { invalidateSelection(); setLoading(true); setQuery(''); setQueryInput(''); setOffset(0); } setSearchOpen(false); }} /> : null}
+      </form>
+      {currentAccount?.incoming !== 'pop3' ? <GhostIconButton icon="unread" label={unreadOnly ? 'Show all messages' : 'Show unread messages'} aria-pressed={unreadOnly} disabled={Boolean(query)} onClick={() => { invalidateSelection(); setLoading(true); setUnreadOnly(value => !value); setOffset(0); }} /> : null}
+      <GhostIconButton icon="refresh" label="Refresh messages" onClick={() => { invalidateSelection(); setLoading(true); setReload(value => value + 1); }} disabled={loading} />
+    </div>
+    <section className="email-list" aria-label="Messages">
       {error ? <p className="email-alert error" role="alert">{error}</p> : null}{loading ? <p role="status">Loading messages…</p> : null}
       {currentAccount?.trashSupported && page?.messages.length ? <div className="email-batch"><button type="button" disabled={!checked.length} onClick={() => { run(requestTrash).catch(() => undefined); }}>Move selected to Trash</button></div> : null}
       <ul className="email-rows">{page?.messages.map(message => <li key={String(message.uid)} className={selected === message.uid ? 'selected' : ''}>{currentAccount?.trashSupported ? <input type="checkbox" aria-label={`Select ${message.subject || String(message.uid)}`} checked={checked.includes(message.uid)} onChange={event => { selectionGeneration.current += 1; setTrash(undefined); setSelection(value => toggleMailboxSelection(value, { account, folder, uidValidity }, { uid: message.uid, subject: message.subject }, event.target.checked)); }} /> : null}<button type="button" onClick={() => { setError(''); setDetail(undefined); setSelected(message.uid); }}><strong>{!message.seen ? <span className="email-unread" aria-label="Unread">●</span> : null}{message.flagged ? '★ ' : ''}{message.subject || '(No subject)'}</strong><span>{addresses(message.from)}</span><time>{date(message.date)}</time></button></li>)}</ul>
