@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import httpProxy from 'http-proxy';
 import { prepareProfile } from './profile.mjs';
 import { promptResponse } from './prompt-response.js';
+import { handleDocumentPreviewBridgeRequest } from './document-preview-bridge.js';
 
 /** @typedef {import('node:http').IncomingMessage} IncomingMessage */
 /** @typedef {import('node:http').ServerResponse<IncomingMessage>} ServerResponse */
@@ -117,6 +118,7 @@ async function handleRequest(req, res) {
     const result = await quiesceNative();
     res.writeHead(result.status); res.end(result.body); return;
   }
+  if (handleDocumentPreviewBridgeRequest(req, res, { target, cookie, failure, quiescing, prepare, proxy })) return;
   if (req.url?.startsWith('/__office/') || req.url?.startsWith('/__bridge/')) { res.writeHead(404); res.end(); return; }
   if (!cookie) { res.writeHead(503, { 'retry-after': '2' }); res.end(failure ?? 'Starting your saved workspace…'); return; }
   if (quiescing) { res.writeHead(409); res.end('Workspace is stopping'); return; }
