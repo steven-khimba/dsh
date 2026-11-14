@@ -14,6 +14,7 @@ import { PageHeader } from '../shared/PageHeader.js';
 import { TodayPage } from '../features/today/TodayPage.js';
 import { WorkPage } from '../features/work/WorkPage.js';
 import { errorMessage } from '../shared/Status.js';
+import { DocumentPreviewProvider } from '../shared/DocumentPreviewPanel.js';
 
 const CalendarPage = lazy(async () => ({ default: (await import('../features/calendar/index.js')).CalendarPage }));
 const SettingsPage = lazy(async () => ({ default: (await import('../features/settings/index.js')).SettingsPage }));
@@ -135,10 +136,10 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
       case 'scheduled': return <NativeDestination key="schedule" {...props} intent="schedule" />;
     }
   };
-  return <div className="embedded-account">
+  return <DocumentPreviewProvider key={`${profile.user.id}:${profile.organisationId ?? ''}`} client={client} scopeKey={`${profile.user.id}:${profile.organisationId ?? ''}`}><div className="embedded-account">
     <a className="skip-link" href="#main" onClick={event => { event.preventDefault(); document.querySelector<HTMLElement>('#main')?.focus(); }}>Skip to content</a>
     <main id="main" className={route.section === 'calendar' ? 'calendar-main' : undefined} tabIndex={-1} aria-busy={signingOut}>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}<Suspense fallback={<PageLoading section={route.section} />}>{page()}</Suspense></main>
-  </div>;
+  </div></DocumentPreviewProvider>;
 }
 
 function WorkspaceEntry({ profile, host, reloadProfile }: {

@@ -56,7 +56,8 @@ export async function readPrincipal(env: Env, token: string | undefined, checkCr
 }
 export const authenticated: MiddlewareHandler<AppBindings> = async (c, next) => {
   const path = c.req.path;
-  const checkCrmMembership = path === '/api/crm/openapi.json' || path.startsWith('/api/crm/operations/') || path.startsWith('/api/crm/properties/');
+  const checkCrmMembership = path === '/api/crm/openapi.json' || path.startsWith('/api/crm/operations/')
+    || path.startsWith('/api/crm/properties/') || path.startsWith('/api/document-previews');
   const readSession = () => readPrincipal(c.env, getCookie(c, sessionCookie(c.env)), checkCrmMembership);
   const principal = path.startsWith('/api/crm/') ? await readDirectory(readSession).catch((error: unknown) => {
     if (transientDirectoryFailure(error)) throw new HTTPException(503, { message: 'The account directory is temporarily unavailable.' });

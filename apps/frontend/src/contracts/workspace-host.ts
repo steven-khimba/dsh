@@ -1,4 +1,9 @@
-export interface WorkspaceProfile { readonly organisationId?: string }
+export interface WorkspaceProfile {
+  readonly organisationId?: string;
+  readonly userId?: string;
+  readonly workspaceId?: string;
+  readonly accountURL?: string;
+}
 export interface WorkspaceProfileSource {
   readonly getSnapshot: () => WorkspaceProfile | null;
   readonly subscribe: (listener: () => void) => () => void;

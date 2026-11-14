@@ -25,6 +25,7 @@ import {
   Status,
   stringValue,
 } from "./internal.js";
+import { isPreviewableDocument, openDocumentPreview } from "../../shared/document-preview.js";
 
 function TaskEditor({
   client,
@@ -225,10 +226,12 @@ export function WorkCollectionPanel({
               record.kind,
               currentStatus,
             );
+            const documentFilename = typeof record.data["filename"] === "string" ? record.data["filename"] : recordTitle(record);
+            const documentContentType = typeof record.data["contentType"] === "string" ? record.data["contentType"] : "";
             return (
               <li key={record.id}>
                 <span>
-                  <strong>{recordTitle(record)}</strong>
+                  {record.kind === "document" && isPreviewableDocument(documentContentType, documentFilename) ? <button type="button" className="text-button" onClick={() => { openDocumentPreview({ source: { owner: "crm", documentId: record.id }, filename: documentFilename, contentType: documentContentType }); }}>{recordTitle(record)}</button> : <strong>{recordTitle(record)}</strong>}
                   <small>{recordMeta(record)}</small>
                 </span>
                 {canMutate && nextStatuses.length ? (

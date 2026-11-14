@@ -137,8 +137,13 @@ type CopySection = BrochureCopy['sections'][number];
 
 export async function renderDraftPdf(
   property: z.infer<typeof draftProperty>, style: BrochureStyle, signal: AbortSignal, artwork?: BrochureArtwork, fonts?: BrochureFonts,
-) {
+): Promise<Uint8Array> {
   const pdf = await PDFDocument.create();
+  // Preview access checks regenerate drafts. Stable document metadata keeps
+  // identical source revisions byte-identical across those renders.
+  const stableDate = new Date(0);
+  pdf.setCreationDate(stableDate);
+  pdf.setModificationDate(stableDate);
   pdf.setTitle(property.title);
   if (style.name) pdf.setAuthor(style.name);
   async function typefaces() {

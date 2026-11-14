@@ -1,5 +1,19 @@
 # Data ownership
 
+## Disposable document previews
+
+Document previews are read-only derivatives of existing private workspace,
+CRM and Marketing files. Each preview retains its source owner, identity,
+version and digest; it is never an editable document master or a shared CRM
+document. The gateway checks current source access on every status and page
+request, including cache hits. Rendering does not grant access or approval.
+
+Page images and temporary conversion state belong to the requesting user's
+organisation-scoped runtime. They live outside workspace file synchronisation
+and checkpointing, expire after one hour and may be evicted earlier to bound
+disk use. Runtime loss simply requires regeneration. No new database table,
+retained business document or persistent preview index is introduced.
+
 ## Authority
 
 CRM is the sole mutable store for property and People records. Property identity,

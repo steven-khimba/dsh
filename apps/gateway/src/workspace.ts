@@ -1095,6 +1095,39 @@ export class Workspace extends Container<Env> {
     if (!object) return new Response('File could not be restored', { status: 503 });
     return privateFileResponse(object.body, row, 'attachment');
   }
+  async documentArtifact(id: string, version: number, expectedDigest?: string, expectedBytes?: number): Promise<Response> {
+    await this.record();
+    const artifactId = z.uuid().parse(id);
+    const artifactVersion = z.number().int().positive().parse(version);
+    const row = this.ctx.storage.sql.exec<ArtifactHead>(
+      `SELECT *,rowid AS version FROM office_artifacts WHERE id=? AND rowid=? AND status='ready'
+        AND kind IN ('source','generated')`, artifactId, artifactVersion,
+    ).toArray()[0];
+    if (!row || expectedDigest !== undefined && row.digest !== expectedDigest
+      || expectedBytes !== undefined && row.bytes !== expectedBytes) return new Response('File version not found', { status: 404 });
+    const object = await this.env.FILES.get(row.key);
+    if (!object) return new Response('File could not be restored', { status: 503 });
+    return new Response(object.body, { headers: {
+      'content-type': row.content_type, 'content-length': String(row.bytes),
+      'x-office-private-file-id': row.id, 'x-office-private-file-filename': encodeURIComponent(row.filename),
+      'x-office-private-file-digest': row.digest, 'x-office-private-file-version': String(row.version),
+      'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff',
+    } });
+  }
+  async documentPreviewRequest(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const allowedPath = url.pathname === '/__office/document-previews'
+      || /^\/__office\/document-previews\/[A-Za-z0-9_-]{43}(?:\/pages\/(?:[1-9]|[1-9]\d|100))?$/u.test(url.pathname);
+    if (url.origin !== 'https://office.internal' || url.search || !allowedPath
+      || !['GET', 'POST'].includes(request.method)
+      || request.method === 'POST' && url.pathname !== '/__office/document-previews') {
+      return new Response('Document preview route not found', { status: 404 });
+    }
+    await this.record();
+    if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
+    await this.launch();
+    return this.containerFetch(request, 8080);
+  }
   async calendarRequest(request: Request): Promise<Response> {
     await this.record();
     // Source visibility and write access are selected here, on the trusted server side.

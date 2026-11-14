@@ -24,6 +24,7 @@ import {
   jsonRecord,
   Status,
 } from "./internal.js";
+import { openDocumentPreview } from "../../shared/document-preview.js";
 
 const brochureRecord = (value: unknown): JsonRecord => jsonRecord(value);
 const brochureString = (value: JsonRecord, key: string): string =>
@@ -170,7 +171,6 @@ export function BrochurePanel({
   const [refresh, setRefresh] = useState(0);
   const [resolvedListKey, setResolvedListKey] = useState("");
   const [resolvedArtifactKey, setResolvedArtifactKey] = useState("");
-  const [draftRefresh, setDraftRefresh] = useState(0);
   const [preferDraft, setPreferDraft] = useState(false);
   const [publishedPdf, setPublishedPdf] = useState<{
     readonly url: string;
@@ -347,7 +347,6 @@ export function BrochurePanel({
       );
       pendingCreate.current = undefined;
       setFeedback("");
-      setDraftRefresh((value) => value + 1);
       setRefresh((value) => value + 1);
     } catch (error) {
       setFeedback(errorMessage(error));
@@ -426,9 +425,6 @@ export function BrochurePanel({
   const query = new URLSearchParams({ workspace: organisationId });
   if (instruction) query.set("instructionId", instruction.id);
   const draftPdfUrl = `/api/crm/properties/${encodeURIComponent(property.id)}/draft-pdf?${query.toString()}`;
-  const previewQuery = new URLSearchParams(query);
-  previewQuery.set("preview", String(draftRefresh));
-  const previewUrl = `/api/crm/properties/${encodeURIComponent(property.id)}/draft-pdf?${previewQuery.toString()}#toolbar=0&navpanes=0&view=FitH`;
   const generating = ["queued", "rendering"].includes(latestStatus);
   const listPending = resolvedListKey !== listKey;
   const artifactPending =
@@ -462,16 +458,11 @@ export function BrochurePanel({
               onClick={() => undefined}
             />
           ) : (
-            <a
-              className="brochure-action"
-              href={activePdf?.url ?? previewUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Open brochure"
-              title="Open brochure"
-            >
-              <BrochureActionGlyph icon="open" />
-            </a>
+            <BrochureActionButton icon="open" label="Open brochure" onClick={() => { openDocumentPreview({
+              source: activePdf ? { owner: "crm-brochure", brochureId: activePdf.brochureId, artifactId: activePdf.artifactId }
+                : { owner: "crm-draft-brochure", propertyId: property.id, ...(instruction ? { instructionId: instruction.id } : {}) },
+              filename: activePdf?.filename ?? "property-brochure.pdf", contentType: "application/pdf",
+            }); }} />
           )}
           {pdfPending ? (
             <BrochureActionButton
@@ -498,7 +489,6 @@ export function BrochurePanel({
             onClick={() => {
               if (catalogueOnly) {
                 setPreferDraft(true);
-                setDraftRefresh((value) => value + 1);
                 return;
               }
               generate().catch((error: unknown) => {

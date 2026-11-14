@@ -712,7 +712,7 @@ test("catalogue-only property controls use the authorised projection without gen
     page.getByRole("heading", { name: "Catalogue property" }),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Edit property" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Open brochure" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open brochure" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Download brochure" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Regenerate brochure" })).toBeVisible();
   await expect(page.getByText("Brochure history")).toHaveCount(0);

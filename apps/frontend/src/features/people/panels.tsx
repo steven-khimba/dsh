@@ -4,6 +4,7 @@ import type { AuditCursor, AuditEvent, AuditValue } from '../../adapters/audit-c
 import { peopleRecordName } from '../../adapters/people-client.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { errorMessage, idempotencyFor, linkedRecordHash, localDateToday } from './model.js';
+import { isPreviewableDocument, openDocumentPreview } from '../../shared/document-preview.js';
 
 export const relationshipRoleNames: Readonly<Record<string, string>> = { owner: 'Owner', landlord: 'Landlord', occupier: 'Occupier', tenant: 'Tenant', seller: 'Seller', purchaser: 'Purchaser', applicant: 'Applicant', guarantor: 'Guarantor', representative: 'Representative', director: 'Director', solicitor: 'Solicitor', executor: 'Executor', authorised_agent: 'Authorised agent' };
 const roleNames = relationshipRoleNames;
@@ -232,7 +233,9 @@ export function PrivacyOutcomePanel({ client, outcome, onUpdated }: {
     <h2>{privacyNames[outcome.operation] ?? 'Privacy operation'}</h2>
     <p>Privacy operation {outcome.receipt.status.replaceAll('_', ' ')}.</p>
     {outcome.receipt.restrictions.map((item, index) => <p key={String(index)}>{item.reason}</p>)}
-    {outcome.receipt.result?.exportDocuments?.map(file => <button type="button" className="people-secondary" key={file.id} onClick={() => { client.documentContent(file.id).then(download).catch((error: unknown) => { setFailure(errorMessage(error)); }); }}>Download {file.filename}</button>)}
+    {outcome.receipt.result?.exportDocuments?.map(file => isPreviewableDocument('', file.filename)
+      ? <span className="people-actions" key={file.id}><button type="button" className="people-secondary" onClick={() => { openDocumentPreview({ source: { owner: 'crm', documentId: file.id }, filename: file.filename }); }}>Preview {file.filename}</button><button type="button" className="people-secondary" onClick={() => { client.documentContent(file.id).then(download).catch((error: unknown) => { setFailure(errorMessage(error)); }); }}>Download</button></span>
+      : <button type="button" className="people-secondary" key={file.id} onClick={() => { client.documentContent(file.id).then(download).catch((error: unknown) => { setFailure(errorMessage(error)); }); }}>Download {file.filename}</button>)}
     {outcome.receipt.status.startsWith('pending_') ? <GhostIconButton type="button" icon="refresh" label="Check privacy operation status" disabled={busy} onClick={() => { refresh().catch(() => undefined); }} /> : null}
     {failure ? <p role="alert" className="people-error">{failure}</p> : null}
   </section>;

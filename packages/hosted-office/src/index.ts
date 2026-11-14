@@ -20,6 +20,7 @@ import { installExactPresent } from './present.js';
 import { TraceCorrelation } from './trace-correlation.js';
 import { installMockCalendar } from './mock-calendar.js';
 import { apply as applyVisualize } from '@nagi-ovo/dsh-visualize';
+import { installDocumentPreviewRuntime } from './document-preview-runtime.js';
 export const name = 'hosted-office';
 export const inject = ['storage'];
 const SHUTDOWN_TIMEOUT_MS = 50_000;
@@ -68,6 +69,7 @@ export async function apply(ctx: Context) {
     };
     installExactPresent(ctx, flushPersistence);
     installMockCalendar(ctx);
+    ctx.effect(() => installDocumentPreviewRuntime(ctx));
     const queueRunOperation = (sessionId: string, operation: (signal: AbortSignal) => Promise<void>) => {
       const signal = runtimeOperations.signal;
       const current = (runOperations.get(sessionId) ?? Promise.resolve()).catch(() => {}).then(() => operation(signal));

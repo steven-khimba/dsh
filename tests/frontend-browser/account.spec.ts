@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import sharp from 'sharp';
 
 const profile = (overrides: Record<string, unknown> = {}) => ({
   authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' },
@@ -41,6 +42,53 @@ test('cross-tab links ask the shell to navigate while preserving the source scre
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.tabDestination)).toBe('#properties/proof-org/property-proof/overview');
   await expect(office.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
   expect(await office.locator('main').evaluate(() => location.hash)).toBe('#today');
+});
+
+test('document files open in an accessible slide-in preview and keep the original download', async ({ page }) => {
+  await page.route('**/api/me', route => route.fulfill({ json: profile() }));
+  await page.route('**/api/workspace', route => route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: {
+    runtime: 'ready', run: null, conversations: [], artifacts: [{ id: 'artifact-proof', filename: 'inspection.docx', bytes: 2048, kind: 'generated', version: 3, created_at: 1_700_000_000 }],
+  } }));
+  let previewAttempts = 0;
+  await page.route('**/api/document-previews', async route => {
+    previewAttempts += 1;
+    expect(route.request().postDataJSON()).toEqual({ ...(previewAttempts > 1 ? { retry: true } : {}), source: { owner: 'workspace-file', artifactId: 'artifact-proof', artifactVersion: 3, bytes: 2048 } });
+    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: {
+      previewId: 'preview-proof', status: previewAttempts === 1 ? 'failed' : 'ready', error: previewAttempts === 1 ? 'The renderer was temporarily unavailable.' : undefined, filename: 'inspection.docx', contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      converted: true, spreadsheetLayout: false, downloadUrl: '/api/files/artifact-proof', pageCount: 2,
+      pages: [{ page: 1, width: 600, height: 800, url: '/preview-page-1.png' }, { page: 2, width: 600, height: 800, url: '/preview-page-2.png' }],
+    } });
+  });
+  const renderedPage = await sharp({ create: { width: 600, height: 800, channels: 4, background: '#ffffff' } }).composite([{ input: Buffer.from('<svg width="600" height="800" xmlns="http://www.w3.org/2000/svg"><text x="48" y="72" font-family="Arial" font-size="28" font-weight="700" fill="#17202a">Property inspection</text><text x="48" y="114" font-family="Arial" font-size="17" fill="#46515c">Prepared for review · 14 November 2026</text><line x1="48" y1="142" x2="552" y2="142" stroke="#d5d9dd"/><text x="48" y="190" font-family="Arial" font-size="19" font-weight="700" fill="#17202a">Summary</text><text x="48" y="226" font-family="Arial" font-size="16" fill="#29333d">The document is ready for visual review.</text><rect x="48" y="270" width="504" height="150" rx="4" fill="#f2f4f5"/><text x="72" y="315" font-family="Arial" font-size="15" fill="#46515c">Rendered page image</text><text x="72" y="350" font-family="Arial" font-size="22" font-weight="700" fill="#17202a">Exact source version 3</text></svg>') }]).png().toBuffer();
+  await page.route('**/preview-page-*.png', route => route.fulfill({ contentType: 'image/png', body: renderedPage }));
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.addEventListener('load', () => { frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    addEventListener('message', event => { if (event.source === frame.contentWindow && event.origin === location.origin && (event.data as { type?: string } | null)?.type === 'dsh-office:panel-ready') frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+    frame.id = 'office-panel-proof'; frame.src = '/office-panel#work/files'; frame.style.width = '1100px'; frame.style.height = '760px'; frame.style.border = '0'; document.body.replaceChildren(frame);
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  await office.getByRole('button', { name: 'inspection.docx' }).click();
+  const preview = office.getByRole('dialog', { name: 'inspection.docx' });
+  await expect(preview).toBeVisible();
+  await expect(preview.getByRole('alert')).toHaveText('The renderer was temporarily unavailable.');
+  await preview.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(preview.getByRole('alert')).toHaveCount(0);
+  await expect(preview.getByText('Converted preview')).toBeVisible();
+  await expect(preview.getByRole('link', { name: 'Download original' })).toHaveAttribute('href', '/api/files/artifact-proof');
+  await expect(preview.getByRole('img', { name: 'Page 1' })).toBeVisible();
+  await expect(preview.getByText('Page 1 of 2')).toBeVisible();
+  const width = await preview.locator('.document-preview-shell').evaluate(element => element.getBoundingClientRect().width);
+  expect(width).toBeCloseTo(715, 0);
+  await preview.screenshot({ path: '.data/document-preview-qa/desktop-panel.png' });
+  await page.locator('#office-panel-proof').evaluate((frame: HTMLIFrameElement) => { frame.style.width = '390px'; });
+  await expect.poll(() => preview.locator('.document-preview-shell').evaluate(element => element.getBoundingClientRect().width)).toBe(390);
+  await expect.poll(() => preview.locator('.document-preview-shell').evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  await preview.screenshot({ path: '.data/document-preview-qa/mobile-panel.png' });
+  await preview.getByRole('button', { name: 'Close preview' }).click();
+  await expect(preview).toBeHidden();
+  await expect(office.getByRole('heading', { name: 'All files' })).toBeVisible();
 });
 
 test('standalone entry canonicalises a saved link and launches the workspace once under StrictMode', async ({ page }) => {

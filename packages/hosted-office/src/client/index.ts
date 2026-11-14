@@ -1268,6 +1268,7 @@ moduleWindow.__ModuleLoader__.load({
       const [privateShareStatus, setPrivateShareStatus] = React.useState('');
       const [privateShareError, setPrivateShareError] = React.useState(false);
       const [privateSharing, setPrivateSharing] = React.useState(false);
+      const privatePreviewIdentityRef = React.useRef('');
       const selectedResultRef = React.useRef(selectedResult);
       selectedResultRef.current = selectedResult;
 
@@ -1442,6 +1443,7 @@ moduleWindow.__ModuleLoader__.load({
         }
       };
       const chosenPrivateFile = privateFiles.find(file => file.artifactId === selectedPrivateFile);
+      privatePreviewIdentityRef.current = chosenPrivateFile ? `${chosenPrivateFile.artifactId}:${chosenPrivateFile.artifactVersion}:${chosenPrivateFile.digest}` : '';
       const openFileReview = () => {
         setFileReviewOpen(true);
         setPrivateFiles([]);
@@ -1540,7 +1542,16 @@ moduleWindow.__ModuleLoader__.load({
                     className: 'dsh-property-file-review__preview',
                     href: propertyResultPreviewPath(props.sessionId, chosen.referenceId),
                     target: '_blank', rel: 'noopener noreferrer',
-                    onClick: () => { setAttributedPreviewOpened(true); setAttributedConfirmed(false); setShareStatus(''); },
+                    onClick: (event: MouseEvent) => {
+                      if (!/\.(docx|xlsx|pptx|pdf)$/iu.test(chosen.filename)) { setAttributedPreviewOpened(true); setAttributedConfirmed(false); return; }
+                      event.preventDefault(); setAttributedPreviewOpened(false); setAttributedConfirmed(false); setShareStatus('');
+                      window.dispatchEvent(new CustomEvent('dsh-office:document-preview', { detail: {
+                        source: { owner: 'workspace-result', sessionId: props.sessionId, referenceId: chosen.referenceId },
+                        filename: chosen.filename, contentType: chosen.contentType,
+                        downloadUrl: propertyResultPreviewPath(props.sessionId, chosen.referenceId),
+                        onPageDisplayed: () => { if (selectedResultRef.current === chosen.referenceId) setAttributedPreviewOpened(true); },
+                      } }));
+                    },
                   }, `Open exact pinned file · ${size}`),
                   h('label', null, 'Shared destination',
                     h('select', {
@@ -1587,8 +1598,8 @@ moduleWindow.__ModuleLoader__.load({
                       onChange: (event: Event) => setAttributedConfirmed((event.currentTarget as HTMLInputElement).checked),
                     }),
                     h('span', null, chosenVerifiedPresentation
-                      ? 'These exact bytes were presented in this chat. I’ve previewed the file and chosen the correct shared destination.'
-                      : 'Unverified origin/presentation: Office can verify these exact pinned bytes, but cannot prove this exact file was presented by the assistant for this property. I’ve previewed the file and chosen the correct shared destination.'),
+                      ? 'These exact bytes were presented in this chat. I’ve reviewed the file preview and chosen the correct shared destination.'
+                      : 'Unverified origin/presentation: Office can verify these exact pinned bytes, but cannot prove this exact file was presented by the assistant for this property. I’ve reviewed the file preview and chosen the correct shared destination.'),
                   ),
                   h('div', { className: 'dsh-property-results__status', role: 'status' }, shareStatus),
                   h('button', { type: 'button', disabled: !chosen || !attributedPreviewOpened || !attributedConfirmed || sharing, onClick: () => share().catch(() => undefined) }, sharing ? 'Saving…' : chosenVerifiedPresentation ? 'Save shared copy' : 'Save unverified shared copy'),
@@ -1628,7 +1639,16 @@ moduleWindow.__ModuleLoader__.load({
             className: 'dsh-property-file-review__preview',
             href: privatePropertyFilePreviewPath(chosenPrivateFile),
             target: '_blank', rel: 'noopener noreferrer',
-            onClick: () => { setPrivatePreviewOpened(true); setUnverifiedConfirmed(false); setPrivateShareStatus(''); setPrivateShareError(false); },
+            onClick: (event: MouseEvent) => {
+              if (!/\.(docx|xlsx|pptx|pdf)$/iu.test(chosenPrivateFile.filename)) { setPrivatePreviewOpened(true); setUnverifiedConfirmed(false); return; }
+              event.preventDefault(); setPrivatePreviewOpened(false); setUnverifiedConfirmed(false); setPrivateShareStatus(''); setPrivateShareError(false);
+              window.dispatchEvent(new CustomEvent('dsh-office:document-preview', { detail: {
+                source: { owner: 'workspace-file', artifactId: chosenPrivateFile.artifactId, artifactVersion: chosenPrivateFile.artifactVersion, digest: chosenPrivateFile.digest, bytes: chosenPrivateFile.bytes },
+                filename: chosenPrivateFile.filename, contentType: chosenPrivateFile.contentType,
+                downloadUrl: privatePropertyFilePreviewPath(chosenPrivateFile),
+                onPageDisplayed: () => { if (privatePreviewIdentityRef.current === `${chosenPrivateFile.artifactId}:${chosenPrivateFile.artifactVersion}:${chosenPrivateFile.digest}`) setPrivatePreviewOpened(true); },
+              } }));
+            },
           }, 'Open exact private file'),
           h('label', null, 'Shared destination',
             h('select', {
@@ -1674,7 +1694,7 @@ moduleWindow.__ModuleLoader__.load({
               type: 'checkbox', checked: unverifiedConfirmed, disabled: !chosenPrivateFile || !privatePreviewOpened || privateSharing,
               onChange: (event: Event) => setUnverifiedConfirmed((event.currentTarget as HTMLInputElement).checked),
             }),
-            h('span', null, 'Unverified origin/presentation: Office can verify these exact file bytes, but not which property produced or presented them. I’ve previewed this file and chosen the correct shared destination.'),
+            h('span', null, 'Unverified origin/presentation: Office can verify these exact file bytes, but not which property produced or presented them. I’ve reviewed the file preview and chosen the correct shared destination.'),
           ),
           h('p', {
             className: 'dsh-property-file-review__status', role: privateShareError ? 'alert' : 'status',

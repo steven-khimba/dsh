@@ -24,7 +24,7 @@ export async function patchPresentedResults(
   const compactPreviewAfter = `onPreview:()=>{if(file.exact===true){window.open(\`/property-results/event/\${encodeURIComponent(sessionId)}/\${file.seq}/\${file.index}/preview\`,\`_blank\`,\`noopener,noreferrer\`);return}openFile(file.path)},contextMenuProps:file.exact===true?void 0:getTriggerProps({`;
   if (client.includes(previewBefore)) client = client.replace(previewBefore, previewAfter);
   else if (client.includes(compactPreviewBefore)) client = client.replace(compactPreviewBefore, compactPreviewAfter);
-  else if (!client.includes(previewAfter) && !client.includes(compactPreviewAfter)) throw new Error('Deliverables client changed. Review the immutable presentation preview patch.');
+  else if (!client.includes('/* dsh-document-preview */') && !client.includes(previewAfter) && !client.includes(compactPreviewAfter)) throw new Error('Deliverables client changed. Review the immutable presentation preview patch.');
 
   const availableBefore = 'available: host !== null && host !== "error" && host.available,';
   const availableAfter = 'available: file.exact !== true && host !== null && host !== "error" && host.available,';
@@ -59,6 +59,14 @@ export async function patchPresentedResults(
   else if (client.includes(compactUnavailableAfter)) { /* already patched */ }
   else if (client.includes(compactUnavailableBefore)) client = client.replace(compactUnavailableBefore, compactUnavailableAfter);
   else throw new Error('Deliverables client changed. Review the exact-preview availability status patch.');
+  // Preserve immutable coordinates while routing supported document cards into the shared panel.
+  const documentPreview = `/* dsh-document-preview */if (/\\.(docx|xlsx|pptx|pdf)$/i.test(file.filename || file.path || "")) {window.dispatchEvent(new CustomEvent("dsh-office:document-preview", {detail:{source:{owner:"workspace-event",sessionId,eventSeq:file.seq,index:file.index},filename:file.filename || file.path,downloadUrl:\`/property-results/event/\${encodeURIComponent(sessionId)}/\${file.seq}/\${file.index}/preview\`}}));return;}`;
+  if (!client.includes('/* dsh-document-preview */')) {
+    const open = /window\.open\(`\/property-results\/event\//u;
+    const match = open.exec(client);
+    if (!match) throw new Error('Deliverables client changed. Review the document preview patch.');
+    client = client.slice(0, match.index) + documentPreview + client.slice(match.index);
+  }
   new Script(client, { filename: String(clientPath) });
   if (client !== originalClient) await writeFile(clientPath, client);
 

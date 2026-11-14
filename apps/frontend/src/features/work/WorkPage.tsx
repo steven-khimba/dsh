@@ -6,6 +6,7 @@ import { PageHeader } from '../../shared/PageHeader.js';
 import { errorMessage } from '../../shared/Status.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
 import { usePanelActive } from '../../adapters/panel-activity.js';
+import { isPreviewableDocument, openDocumentPreview } from '../../shared/document-preview.js';
 
 const starters = [
   ['Create a document', 'Draft a polished document. Ask me what it is for and who will read it before writing.'],
@@ -64,7 +65,7 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
   };
   const files = workspace?.files ?? [];
   const renderFiles = (items: readonly WorkspaceFile[], allowDelete = false) => items.length ? <ul className="work-list file-list">{items.map(file => <li key={file.id}>
-    <strong>{file.filename}</strong><span>{Math.max(1, Math.round(file.bytes / 1024))} KB · {new Date(file.createdAt).toLocaleDateString('en-IE')}</span>
+    {isPreviewableDocument('', file.filename) ? <button type="button" className="text-button row-button" onClick={() => { openDocumentPreview({ source: { owner: 'workspace-file', artifactId: file.id, artifactVersion: file.version, bytes: file.bytes }, filename: file.filename, downloadUrl: `/api/files/${encodeURIComponent(file.id)}` }); }}><strong>{file.filename}</strong></button> : <strong>{file.filename}</strong>}<span>{Math.max(1, Math.round(file.bytes / 1024))} KB · {new Date(file.createdAt).toLocaleDateString('en-IE')}</span>
     <div className="actions"><a href={`/api/files/${encodeURIComponent(file.id)}`} download aria-label={`Download ${file.filename}`}>Download</a>{allowDelete ? <details className="file-actions"><summary aria-label={`Actions for ${file.filename}`}>Actions</summary><button type="button" className="text-button danger-text" aria-label={`Delete ${file.filename}`} disabled={busy} onClick={() => { setRemove(file); }}>Delete</button></details> : null}</div>
   </li>)}</ul> : <p className="muted">Nothing here yet.</p>;
   return <>

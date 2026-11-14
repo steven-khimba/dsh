@@ -23,6 +23,7 @@ import { modelConfigured, modelConnection } from './model.js';
 import { officeLogo } from './office-logo.js';
 import { agencyEmailAddresses } from './agency-email-addresses.js';
 import { handlePropertyResultRequest, propertyFiles, propertyResults } from './property-result-publication.js';
+import { documentPreviews, handleDocumentPreviewRequest } from './document-previews.js';
 import { userTheme, themeWorkspace } from './theme.js';
 import { accountProfile, agencyExperienceEnabled } from './account-profile.js';
 import { WORKSPACE_SAVE_INCOMPLETE } from './workspace.js';
@@ -233,6 +234,7 @@ app.route('/api/calendar-mock', mockCalendar);
 app.route('/api/crm', crmAccountRoutes);
 app.route('/api/property-results', propertyResults);
 app.route('/api/property-files', propertyFiles);
+app.route('/api/document-previews', documentPreviews);
 app.route('/api/office-logo', officeLogo);
 app.route('/api/agency-email-addresses', agencyEmailAddresses);
 app.post('/api/preferences/theme', async c => {
@@ -469,7 +471,7 @@ const sharedAccountPaths = [
   '/api/crm',
   estateWelcomeImage, '/office-assets',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents',
-  '/api/today', '/api/drafts', '/api/calendar-mock', '/api/email', '/api/files', '/api/property-results', '/api/property-files',
+  '/api/today', '/api/drafts', '/api/calendar-mock', '/api/email', '/api/files', '/api/property-results', '/api/property-files', '/api/document-previews',
   '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo', '/api/agency-email-addresses',
 ];
 
@@ -600,15 +602,16 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     }
     return new Response('Sign in to open this workspace.', { status: 401 });
   }
-  const query = `SELECT w.*,s.token_hash AS session_hash,ws.token_hash AS workspace_grant_hash FROM workspace_sessions ws JOIN sessions s ON s.token_hash=ws.session_hash
+  const query = `SELECT w.*,s.token_hash AS session_hash,ws.token_hash AS workspace_grant_hash,
+    u.email AS user_email,u.name AS user_name FROM workspace_sessions ws JOIN sessions s ON s.token_hash=ws.session_hash
     JOIN workspaces w ON w.id=ws.workspace_id JOIN memberships m ON m.organisation_id=w.organisation_id AND m.user_id=w.user_id
-    JOIN organisations o ON o.id=w.organisation_id
+    JOIN organisations o ON o.id=w.organisation_id JOIN users u ON u.id=w.user_id
     WHERE ws.token_hash=? ${workspaceId ? 'AND ws.workspace_id=?' : 'AND s.token_hash=?'} AND ws.expires_at>? AND s.expires_at>? AND w.deleted_at IS NULL
     AND s.user_id=w.user_id AND s.organisation_id=w.organisation_id AND m.status='active' AND o.deleted_at IS NULL`;
   const statement = env.DB.prepare(query);
   const allowed = workspaceId
-    ? await statement.bind(await hash(cookie), workspaceId, now(), now()).first<WorkspaceRecord & { session_hash: string; workspace_grant_hash: string }>()
-    : await statement.bind(await hash(cookie), await hash(sharedAccountToken!), now(), now()).first<WorkspaceRecord & { session_hash: string; workspace_grant_hash: string }>();
+    ? await statement.bind(await hash(cookie), workspaceId, now(), now()).first<WorkspaceRecord & { session_hash: string; workspace_grant_hash: string; user_email: string; user_name: string }>()
+    : await statement.bind(await hash(cookie), await hash(sharedAccountToken!), now(), now()).first<WorkspaceRecord & { session_hash: string; workspace_grant_hash: string; user_email: string; user_name: string }>();
   if (!allowed) {
     if (!workspaceId && request.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) {
       return url.searchParams.has('screen') ? sharedAccountEntry(url, env) : openSharedWorkspace(request, env);
@@ -618,6 +621,15 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   workspaceId = allowed.id;
   if (!['GET','HEAD'].includes(request.method) || request.headers.get('upgrade') === 'websocket') requireSameOrigin(request, local ? env.APP_ORIGIN : url.origin);
   if (request.headers.get('sec-fetch-site') === 'cross-site') return new Response('Cross-site request refused', { status: 403 });
+  if (url.pathname === '/api/document-previews' || url.pathname.startsWith('/api/document-previews/')) {
+    if (!['GET', 'HEAD'].includes(request.method) && request.headers.get('x-office-organisation') !== allowed.organisation_id) {
+      return Response.json({ error: 'This request belongs to a different organisation.' }, { status: 409 });
+    }
+    return handleDocumentPreviewRequest(request, env, {
+      userId: allowed.user_id, organisationId: allowed.organisation_id, sessionHash: allowed.session_hash,
+      email: allowed.user_email, name: allowed.user_name, activeCrmMembership: 1,
+    }, allowed, local ? env.APP_ORIGIN : url.origin);
+  }
   const propertyResultResponse = await handlePropertyResultRequest(request, env, allowed);
   if (propertyResultResponse) return propertyResultResponse;
   if (url.pathname === '/office-drafts' || url.pathname.startsWith('/office-drafts/')) {
