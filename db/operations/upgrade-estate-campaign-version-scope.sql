@@ -134,4 +134,4 @@ WHEN (SELECT COALESCE(SUM(bytes),0) FROM estate_assets WHERE organisation_id=NEW
 BEGIN SELECT RAISE(ABORT,'Agency property storage limit reached'); END;
 
 PRAGMA foreign_key_check;
-PRAGMA integrity_check;
+PRAGMA quick_check;

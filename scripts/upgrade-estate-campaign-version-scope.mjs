@@ -24,7 +24,7 @@ const verificationSql = `SELECT
   (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'estate_campaign%_migration_pause_%') AS pause_triggers,
   (SELECT sql FROM sqlite_master WHERE type='table' AND name='estate_campaigns') AS campaign_definition;
 PRAGMA foreign_key_check;
-PRAGMA integrity_check`;
+PRAGMA quick_check`;
 
 function wrangler(args) {
   const node = resolve('node_modules/node/bin/node');
@@ -88,8 +88,8 @@ export function assertCampaignSchemaUpgradeVerified(results, before) {
   if (!definition.includes('unique(organisation_id,property_id,version)')) throw new Error('The organisation-scoped campaign version constraint is absent.');
   const foreignKeys = results?.[1];
   if (!foreignKeys?.success || !Array.isArray(foreignKeys.results) || foreignKeys.results.length) throw new Error('Foreign-key verification failed after the campaign upgrade.');
-  const integrity = results?.[2]?.results?.[0]?.integrity_check;
-  if (!results?.[2]?.success || integrity !== 'ok') throw new Error(`D1 integrity verification failed: ${String(integrity)}`);
+  const integrity = results?.[2]?.results?.[0]?.quick_check;
+  if (!results?.[2]?.success || integrity !== 'ok') throw new Error(`D1 quick integrity verification failed: ${String(integrity)}`);
 }
 
 export async function campaignSchemaUpgrade(argv = process.argv.slice(2)) {

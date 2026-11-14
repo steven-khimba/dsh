@@ -76,6 +76,12 @@ function migrate(database: DatabaseSync) {
 }
 
 describe('production campaign version-scope operation', () => {
+  it('uses D1-supported consistency pragmas', () => {
+    expect(operation).toContain('PRAGMA foreign_key_check;');
+    expect(operation).toContain('PRAGMA quick_check;');
+    expect(operation).not.toContain('PRAGMA integrity_check;');
+  });
+
   it('preserves campaign relationships and installs organisation-scoped versions', () => {
     const database = fixture();
     migrate(database);
@@ -137,7 +143,7 @@ describe('production campaign version-scope operation', () => {
       { success: true, results: [{ campaigns: 8, files: 44, approvals: 3, helper_tables: 0, quota_triggers: 2, pause_triggers: 9,
         campaign_definition: 'CREATE TABLE estate_campaigns (UNIQUE (organisation_id, property_id, version))' }] },
       { success: true, results: [] },
-      { success: true, results: [{ integrity_check: 'ok' }] },
+      { success: true, results: [{ quick_check: 'ok' }] },
     ];
     expect(() => assertCampaignSchemaUpgradeVerified(verified, before)).not.toThrow();
     expect(() => assertCampaignSchemaUpgradeVerified(
