@@ -26,7 +26,13 @@ const verificationSql = `SELECT
 PRAGMA foreign_key_check;
 PRAGMA quick_check`;
 
-function wrangler(args) {
+export function decodeWranglerOutput(output, parseJson = true) {
+  if (!parseJson) return output;
+  try { return JSON.parse(output); }
+  catch { throw new Error('Wrangler returned an unreadable JSON response.'); }
+}
+
+function wrangler(args, { parseJson = true } = {}) {
   const node = resolve('node_modules/node/bin/node');
   const result = spawnSync(node, ['node_modules/wrangler/bin/wrangler.js', ...args], {
     encoding: 'utf8',
@@ -35,8 +41,7 @@ function wrangler(args) {
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error((result.stderr || result.stdout || 'Wrangler command failed').trim());
-  try { return JSON.parse(result.stdout); }
-  catch { throw new Error('Wrangler returned an unreadable JSON response.'); }
+  return decodeWranglerOutput(result.stdout, parseJson);
 }
 
 function oneRow(results, label) {
@@ -101,7 +106,10 @@ export async function campaignSchemaUpgrade(argv = process.argv.slice(2)) {
 
   const { settings, path } = await configuration(environment);
   const execute = sql => wrangler(['d1', 'execute', settings.databaseName, '--remote', '--command', sql, '--config', path, '--json']);
-  const executeOperation = () => wrangler(['d1', 'execute', settings.databaseName, '--remote', '--file', operationPath, '--config', path, '--json']);
+  const executeOperation = () => wrangler(
+    ['d1', 'execute', settings.databaseName, '--remote', '--file', operationPath, '--config', path, '--yes'],
+    { parseJson: false },
+  );
   const beforeRow = oneRow(execute(preflightSql), 'Campaign upgrade preflight');
   const before = assertReadyForCampaignSchemaUpgrade(beforeRow);
   if (!apply) {

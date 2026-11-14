@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assertCampaignSchemaUpgradeVerified,
   assertReadyForCampaignSchemaUpgrade,
+  decodeWranglerOutput,
 } from '../scripts/upgrade-estate-campaign-version-scope.mjs';
 import { assertDatabaseSchema, schemaMetadataQuery } from '../scripts/database-schema.mjs';
 
@@ -76,6 +77,13 @@ function migrate(database: DatabaseSync) {
 }
 
 describe('production campaign version-scope operation', () => {
+  it('accepts Wrangler file-import progress without treating it as query JSON', () => {
+    const progress = 'Importing SQL file...\nExecuted 1 command successfully.';
+    expect(decodeWranglerOutput(progress, false)).toBe(progress);
+    expect(() => decodeWranglerOutput(progress)).toThrow(/unreadable JSON/u);
+    expect(decodeWranglerOutput('[{"success":true}]')).toEqual([{ success: true }]);
+  });
+
   it('uses D1-supported consistency pragmas', () => {
     expect(operation).toContain('PRAGMA foreign_key_check;');
     expect(operation).toContain('PRAGMA quick_check;');
