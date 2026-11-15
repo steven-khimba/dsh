@@ -19,6 +19,22 @@ describe('frontend email client', () => {
     expect('send' in client).toBe(false);
   });
 
+  it('requests a bounded same-origin AI proposal without creating or sending a draft', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
+      expect(path).toBe('/api/email/ai-reply');
+      expect(JSON.parse(String(init?.body))).toMatchObject({ subject: 'Viewing request', text: 'Could we arrange a viewing?', truncated: false });
+      return Response.json({ text: 'Hi Aoife,\n\nI will confirm the available times shortly.' }, { headers: { 'cache-control': 'no-store' } });
+    });
+    const client = createEmailClient({ organisationId: 'org-a', fetchImpl });
+    await expect(client.proposeReply({
+      subject: 'Viewing request', from: [{ address: 'aoife@example.test' }], to: [{ address: 'agent@example.test' }],
+      date: '2026-11-15T09:00:00.000Z', text: 'Could we arrange a viewing?', truncated: false,
+    })).resolves.toContain('confirm the available times');
+    expect(fetchImpl).toHaveBeenCalledWith('/api/email/ai-reply', expect.objectContaining({ method: 'POST', credentials: 'same-origin' }));
+    const headers = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('x-office-organisation')).toBe('org-a');
+  });
+
   it('exposes draft creation and preview without exposing send or rules', async () => {
     const draft = { id: 'draft-1', revision: 1, account: 'default', to: 'buyer@example.test', cc: '', subject: 'Viewing', text: 'Thursday works.', attachments: [], state: 'draft', createdAt: '2026-11-12T10:00:00.000Z', updatedAt: '2026-11-12T10:00:00.000Z' };
     const actions: string[] = [];

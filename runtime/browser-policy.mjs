@@ -63,6 +63,7 @@ const DRAFT_ACTIONS = Object.freeze([
 
 export const BROWSER_FETCH_ROUTES = Object.freeze({
   '/api/agency-email-addresses': Object.freeze({ methods: Object.freeze(['GET']) }),
+  '/api/email/ai-reply': Object.freeze({ methods: Object.freeze(['POST']) }),
   '/api/file': Object.freeze({ methods: Object.freeze(['GET', 'HEAD']) }),
   '/api/session/uploadFileBinary': Object.freeze({ methods: Object.freeze(['POST']) }),
   '/api/session.export': Object.freeze({ methods: Object.freeze(['GET', 'HEAD']) }),

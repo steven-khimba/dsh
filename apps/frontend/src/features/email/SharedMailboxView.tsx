@@ -78,9 +78,15 @@ export function SharedMailboxView({ organisationId, mailbox, createClient = crea
         <footer className="email-pager"><GhostIconButton type="button" icon="left" label="Previous mailbox page" disabled={previous.length === 0 || loading} onClick={openPrevious} /><span>Page {previous.length + 1}</span><GhostIconButton type="button" icon="right" label="Next mailbox page" disabled={!page?.nextCursor || loading} onClick={openNext} /></footer>
       </section>
       <section className="email-reader" aria-label="Message detail">
-        <button type="button" className="email-reader-back" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>
+        {detail && selected ? <div className="email-reader-toolbar email-reader-toolbar--readonly">
+          <button type="button" className="email-reader-back" aria-label="Back to messages" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg>
+            <span>Email</span>
+          </button>
+          <span>Read only</span>
+        </div> : <button type="button" className="email-reader-back" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>}
         {error && selected ? <p className="email-alert error" role="alert">{error}</p> : null}
-        {detail && selected ? <article><header><h3>{detail.subject || '(No subject)'}</h3><p>From {detail.from}</p>{detail.to ? <p>To {detail.to}</p> : null}<time>{displayDate(detail.date)}</time></header><pre className="email-body">{detail.text || detail.snippet || '(Empty message)'}</pre></article>
+        {detail && selected ? <article><header><h3>{detail.subject || '(No subject)'}</h3><p><strong>From</strong> {detail.from}</p>{detail.to ? <p><strong>To</strong> {detail.to}</p> : null}<time>{displayDate(detail.date)}</time></header><pre className="email-body">{detail.text || detail.snippet || '(Empty message)'}</pre></article>
           : selected && !error ? <p role="status">Loading message…</p>
             : <div className="email-empty"><h3>Select a message</h3><p>Open a message to read it.</p></div>}
       </section>

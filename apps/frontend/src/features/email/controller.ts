@@ -1,5 +1,18 @@
 import { createEmailClient, type EmailClient, type EmailDraft, type EmailDraftEdit, type EmailDraftFields, type EmailDraftList, type EmailDraftPreview, type EmailFolder, type EmailFolderOperation, type EmailFolderPreview, type EmailFolderResult, type EmailMailboxPage, type EmailMessage, type EmailMoveResult, type EmailTrashPreview, type EmailUid } from '../../adapters/email-client.js';
 
+const AI_REPLY_SOURCE_BYTES = 48_000;
+function boundedReplySource(value: string): { text: string; truncated: boolean } {
+  const encoder = new TextEncoder();
+  if (encoder.encode(value).length <= AI_REPLY_SOURCE_BYTES) return { text: value, truncated: false };
+  let low = 0, high = value.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (encoder.encode(value.slice(0, middle)).length <= AI_REPLY_SOURCE_BYTES) low = middle;
+    else high = middle - 1;
+  }
+  return { text: value.slice(0, low), truncated: true };
+}
+
 export interface EmailBootstrap {
   readonly accounts: Awaited<ReturnType<EmailClient['accounts']>>;
   readonly drafts: EmailDraftList;
@@ -17,6 +30,7 @@ export interface EmailController {
   read(account: string, folder: string, uid: EmailUid, signal?: AbortSignal): Promise<EmailMessage>;
   loadImage(account: string, folder: string, uid: EmailUid, image: string, allowRemote: boolean, signal?: AbortSignal): Promise<Blob>;
   mark(account: string, folder: string, uid: EmailUid, mark: 'read' | 'unread' | 'star' | 'unstar', signal?: AbortSignal): Promise<void>;
+  aiReplyDraft(account: string, folder: string, uid: EmailUid, signal?: AbortSignal): Promise<EmailDraft>;
   replyDraft(account: string, folder: string, uid: EmailUid, replyAll: boolean, signal?: AbortSignal): Promise<EmailDraft>;
   downloadAttachment(account: string, folder: string, uid: EmailUid, index: number, signal?: AbortSignal): Promise<Blob>;
   previewTrash(account: string, folder: string, uids: readonly EmailUid[], uidValidity: number, signal?: AbortSignal): Promise<EmailTrashPreview>;
@@ -120,6 +134,40 @@ export function createEmailController(options: {
     mark(account, folder, uid, mark, signal) {
       available();
       return client.mark({ account, folder, uid, mark }, signalFor(signal));
+    },
+    async aiReplyDraft(account, folder, uid, signal) {
+      available();
+      const operationSignal = signalFor(signal);
+      const message = await client.read({ account, folder, uid }, operationSignal);
+      if (!message.text.trim()) throw new Error('AI reply drafting needs a plain-text message body.');
+      const source = boundedReplySource(message.text);
+      const text = await client.proposeReply({
+        subject: message.subject,
+        from: message.from,
+        to: message.to,
+        date: message.date,
+        text: source.text,
+        truncated: message.truncated || source.truncated,
+      }, operationSignal);
+      // Generate first so a provider failure never leaves an empty reply draft.
+      const reply = await client.replyDraft({ account, folder, uid, replyAll: false }, operationSignal);
+      try {
+        return await client.updateDraft(reply.id, reply.revision, {
+          account: reply.account,
+          to: reply.to,
+          cc: reply.cc,
+          subject: reply.subject,
+          text,
+          attachments: reply.attachments.map(attachment => attachment.id),
+        }, operationSignal);
+      } catch (error) {
+        try {
+          await client.deleteDraft(reply.id, reply.revision, operationSignal);
+        } catch {
+          throw new Error('The AI reply was generated but could not be saved. A blank reply draft may remain; no email was sent.', { cause: error });
+        }
+        throw new Error('The AI reply was generated but could not be saved. No email was sent.', { cause: error });
+      }
     },
     replyDraft(account, folder, uid, replyAll, signal) {
       available();

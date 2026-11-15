@@ -18,6 +18,7 @@ function clientHarness() {
     read: vi.fn(),
     loadImage: vi.fn(async () => new Blob()),
     mark: vi.fn(async () => undefined),
+    proposeReply: vi.fn(async (_input: Parameters<EmailClient['proposeReply']>[0]) => 'Hi,\n\nI will confirm the available viewing times shortly.\n\nKind regards'),
     replyDraft: vi.fn(async () => draft),
     downloadAttachment: vi.fn(async () => new Blob()),
     previewTrash: vi.fn(),
@@ -26,7 +27,7 @@ function clientHarness() {
     listDrafts: vi.fn(async () => ({ drafts: [draft], accounts: ['default'], attachmentLimits: { default: 1024 }, writable: true, schedulerActive: true })),
     createDraft: vi.fn(async () => draft),
     getDraft: vi.fn(async () => draft),
-    updateDraft: vi.fn(async () => draft),
+    updateDraft: vi.fn(async (_id: string, _revision: number, _fields: Parameters<EmailClient['updateDraft']>[2]) => draft),
     uploadAttachment: vi.fn(async () => draft),
     previewDraft: vi.fn(async () => ({ id: 'preview-1', draft, body: { text: draft.text }, from: { address: 'agent@example.test' }, matching: { blocked: false, rows: [] }, attachments: [], expiresAt: Date.now() + 60_000 })),
     cancelPreview: vi.fn(async () => undefined),
@@ -48,6 +49,66 @@ describe('frontend email controller', () => {
     await expect(controller.bootstrap()).resolves.toMatchObject({ drafts: { writable: true } });
     expect(client.accounts).toHaveBeenCalledOnce();
     expect(client.listDrafts).toHaveBeenCalledOnce();
+  });
+
+  it('generates before creating an editable reply draft and never sends it', async () => {
+    const client = clientHarness();
+    client.read.mockResolvedValueOnce({
+      uid: 7, date: '2026-11-15T09:00:00.000Z', from: [{ name: 'Aoife', address: 'aoife@example.test' }],
+      to: [{ address: 'agent@example.test' }], cc: [], subject: 'Viewing request', account: 'default', folder: 'INBOX',
+      text: 'Could we arrange a viewing?', truncated: false, attachments: [],
+    });
+    client.updateDraft.mockImplementationOnce(async (_id, _revision, fields) => ({ ...draft, ...fields, attachments: draft.attachments, revision: 2 }));
+    const controller = createEmailController({ organisationId: 'org-a', createClient: () => client });
+
+    await expect(controller.aiReplyDraft('default', 'INBOX', 7)).resolves.toMatchObject({
+      id: 'draft-1', revision: 2, text: expect.stringContaining('confirm the available viewing times'), state: 'draft',
+    });
+    expect(client.proposeReply).toHaveBeenCalledBefore(client.replyDraft);
+    expect(client.updateDraft).toHaveBeenCalledWith('draft-1', 1, expect.objectContaining({
+      account: 'default', subject: 'Viewing', attachments: [],
+    }), expect.any(AbortSignal));
+    expect(client.sendDraft).not.toHaveBeenCalled();
+  });
+
+  it('does not create a draft when generation fails and removes a blank draft when saving fails', async () => {
+    const client = clientHarness();
+    client.read.mockResolvedValue({
+      uid: 7, date: '', from: [{ address: 'aoife@example.test' }], to: [], cc: [], subject: 'Viewing',
+      account: 'default', folder: 'INBOX', text: 'Viewing?', truncated: false, attachments: [],
+    });
+    client.proposeReply.mockRejectedValueOnce(new Error('model unavailable'));
+    const controller = createEmailController({ organisationId: 'org-a', createClient: () => client });
+    await expect(controller.aiReplyDraft('default', 'INBOX', 7)).rejects.toThrow('model unavailable');
+    expect(client.replyDraft).not.toHaveBeenCalled();
+
+    client.proposeReply.mockResolvedValueOnce('Draft body');
+    client.updateDraft.mockRejectedValueOnce(new Error('save failed'));
+    await expect(controller.aiReplyDraft('default', 'INBOX', 7)).rejects.toThrow('could not be saved');
+    expect(client.deleteDraft).toHaveBeenCalledWith('draft-1', 1, expect.any(AbortSignal));
+    expect(client.sendDraft).not.toHaveBeenCalled();
+  });
+
+  it('bounds long message text and rejects an HTML-only message before generation', async () => {
+    const client = clientHarness();
+    client.read.mockResolvedValueOnce({
+      uid: 7, date: '', from: [{ address: 'aoife@example.test' }], to: [], cc: [], subject: 'Viewing',
+      account: 'default', folder: 'INBOX', text: '💬'.repeat(60_000), truncated: false, attachments: [],
+    });
+    const controller = createEmailController({ organisationId: 'org-a', createClient: () => client });
+    await controller.aiReplyDraft('default', 'INBOX', 7);
+    const source = client.proposeReply.mock.calls[0]?.[0];
+    expect(source?.truncated).toBe(true);
+    expect(new TextEncoder().encode(source?.text ?? '').length).toBeLessThanOrEqual(48_000);
+
+    client.read.mockResolvedValueOnce({
+      uid: 8, date: '', from: [{ address: 'aoife@example.test' }], to: [], cc: [], subject: 'HTML message',
+      account: 'default', folder: 'INBOX', text: '', truncated: false,
+      rich: { nodes: [{ tag: 'p', children: ['HTML only'] }], images: [], limited: false }, attachments: [],
+    });
+    client.proposeReply.mockClear();
+    await expect(controller.aiReplyDraft('default', 'INBOX', 8)).rejects.toThrow('plain-text message body');
+    expect(client.proposeReply).not.toHaveBeenCalled();
   });
 
   it('retires the old identity even when preview cleanup fails', async () => {

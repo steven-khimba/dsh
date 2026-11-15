@@ -86,6 +86,16 @@ describe('browser product policy', () => {
     expect(await browserFetchAllowed(new Request('https://workspace.example/api/email/microsoft/shared/naas/inbox', { method: 'POST' }))).toBe(false);
   });
 
+  it('allows only POST access to the authenticated AI reply proposal route', async () => {
+    expect(await browserFetchAllowed(new Request('https://workspace.example/api/email/ai-reply', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    }))).toBe(true);
+    expect(await browserFetchAllowed(new Request('https://workspace.example/api/email/ai-reply'))).toBe(false);
+    expect(await browserFetchAllowed(new Request('https://workspace.example/api/email/ai-reply/other', {
+      method: 'POST', body: '{}',
+    }))).toBe(false);
+  });
+
   it('allows both native session export phases but no mutating method', async () => {
     for (const method of ['GET', 'HEAD']) {
       expect(await browserFetchAllowed(new Request('https://workspace.example/api/session.export', { method }))).toBe(true);

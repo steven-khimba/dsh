@@ -38,6 +38,14 @@ export interface EmailMessage {
   readonly rich?: EmailMailboxRichBody;
   readonly attachments: readonly { readonly filename: string; readonly contentType: string; readonly size: number; readonly part: string }[];
 }
+export interface EmailReplySource {
+  readonly subject: string;
+  readonly from: readonly EmailAddress[];
+  readonly to: readonly EmailAddress[];
+  readonly date: string;
+  readonly text: string;
+  readonly truncated: boolean;
+}
 export type EmailDraftState = 'draft' | 'scheduled' | 'sending' | 'sent' | 'uncertain';
 export interface EmailDraft {
   readonly id: string;
@@ -102,6 +110,7 @@ export interface EmailClient {
   read(input: { readonly account: string; readonly folder: string; readonly uid: EmailUid }, signal?: AbortSignal): Promise<EmailMessage>;
   loadImage(input: { readonly account: string; readonly folder: string; readonly uid: EmailUid; readonly image: string; readonly allowRemote: boolean }, signal?: AbortSignal): Promise<Blob>;
   mark(input: { readonly account: string; readonly folder: string; readonly uid: EmailUid; readonly mark: 'read' | 'unread' | 'star' | 'unstar' }, signal?: AbortSignal): Promise<void>;
+  proposeReply(input: EmailReplySource, signal?: AbortSignal): Promise<string>;
   replyDraft(input: { readonly account: string; readonly folder: string; readonly uid: EmailUid; readonly replyAll: boolean }, signal?: AbortSignal): Promise<EmailDraft>;
   downloadAttachment(input: { readonly account: string; readonly folder: string; readonly uid: EmailUid; readonly index: number }, signal?: AbortSignal): Promise<Blob>;
   previewTrash(input: { readonly account: string; readonly folder: string; readonly uids: readonly EmailUid[]; readonly uidValidity: number }, signal?: AbortSignal): Promise<EmailTrashPreview>;
@@ -367,6 +376,33 @@ export function createEmailClient(options: { readonly organisationId: string; re
     if (!guard(value)) throw new EmailClientError('The email service returned an invalid response.', 502, 'invalid_response');
     return value;
   };
+  const proposeReply = async (input: EmailReplySource, signal?: AbortSignal): Promise<string> => {
+    if (disposed) throw new EmailClientError('The email client has been closed.', 0, 'client_closed');
+    const requestGeneration = generation;
+    const controller = new AbortController();
+    const relay = () => { controller.abort(signal?.reason); };
+    if (signal?.aborted) relay(); else signal?.addEventListener('abort', relay, { once: true });
+    active.add(controller);
+    try {
+      const response = await fetchImpl('/api/email/ai-reply', {
+        method: 'POST', credentials: 'same-origin', signal: controller.signal,
+        headers: { 'content-type': 'application/json', 'x-office-organisation': organisationId },
+        body: JSON.stringify(input),
+      });
+      const result = record(await response.json().catch(() => ({})));
+      if (!response.ok) {
+        throw new EmailClientError(string(result?.['error']) ? result['error'] : 'AI reply drafting failed.', response.status, 'ai_reply_failed');
+      }
+      if (generation !== requestGeneration) throw new EmailClientError('The organisation changed while email was loading.', 409, 'organisation_changed');
+      if (!string(result?.['text']) || !result['text'].trim()) {
+        throw new EmailClientError('The email service returned an invalid AI draft.', 502, 'invalid_response');
+      }
+      return result['text'];
+    } finally {
+      active.delete(controller);
+      signal?.removeEventListener('abort', relay);
+    }
+  };
   return {
     accounts: signal => checked(action('mailbox', { action: 'accounts' }, signal), isAccounts),
     folders: (account, signal) => checked(action('mailbox', { action: 'folders', account }, signal), isFolders),
@@ -381,6 +417,7 @@ export function createEmailClient(options: { readonly organisationId: string; re
       return response.blob();
     },
     async mark(input, signal) { await action('mailbox', { action: 'mark', ...input }, signal); },
+    proposeReply,
     replyDraft: (input, signal) => checked(action('mailbox', { action: 'replyDraft', ...input }, signal), draft),
     async downloadAttachment(input, signal) {
       const response = await binary('/api/dsh-email/mailbox', { 'content-type': 'application/json', 'x-dsh-email-mailbox': '1' }, JSON.stringify({ action: 'download', ...input }), signal);

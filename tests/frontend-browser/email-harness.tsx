@@ -76,6 +76,17 @@ const controller = {
     drafts = [...drafts, draft];
     return draft;
   },
+  async aiReplyDraft(account: string, folder: string, uid: number) {
+    createCalls += 1;
+    const draft: EmailDraft = {
+      id: `ai-reply-draft-${String(createCalls)}`, revision: 1, account, to: 'aoife@example.test', cc: '', subject: 'Re: Viewing request',
+      text: 'Hi Aoife,\n\nThank you for your message. We would be happy to arrange a viewing. I will confirm the available times shortly.\n\nKind regards,\nEmma',
+      attachments: [], state: 'draft', createdAt: timestamp, updatedAt: timestamp, reply: { folder, uid, mode: 'reply' },
+    };
+    drafts = [...drafts, draft];
+    document.documentElement.dataset.aiDraftCalls = String(Number(document.documentElement.dataset.aiDraftCalls ?? '0') + 1);
+    return draft;
+  },
   async deleteDraft(id: string, revision: number) {
     const draft = drafts.find(value => value.id === id);
     if (!draft || draft.revision !== revision) throw new Error('Draft changed.');

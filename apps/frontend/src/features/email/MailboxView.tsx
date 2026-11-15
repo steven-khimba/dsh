@@ -29,6 +29,7 @@ export function MailboxView(props: { readonly controller: EmailController; reado
   const [manageFolders, setManageFolders] = useState(false);
   const [loading, setLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [aiDraftBusy, setAiDraftBusy] = useState(false);
   const [error, setError] = useState('');
   const actionRef = useRef(false);
   const readerRef = useRef<HTMLElement>(null);
@@ -88,6 +89,12 @@ export function MailboxView(props: { readonly controller: EmailController; reado
   const reply = async (replyAll: boolean) => {
     if (selected === undefined) return;
     props.onDraft((await props.controller.replyDraft(account, folder, selected, replyAll)).id);
+  };
+  const aiDraft = async () => {
+    if (selected === undefined) return;
+    setAiDraftBusy(true);
+    try { props.onDraft((await props.controller.aiReplyDraft(account, folder, selected)).id); }
+    finally { setAiDraftBusy(false); }
   };
   const download = async (index: number, filename: string) => {
     if (selected === undefined) return;
@@ -158,7 +165,36 @@ export function MailboxView(props: { readonly controller: EmailController; reado
       {page && page.messages.length === 0 && !loading ? <p className="email-list-empty" role="status">{query ? 'No messages match this search.' : unreadOnly ? 'No unread messages here.' : 'No messages in this folder yet.'}</p> : null}
       <footer className="email-pager"><GhostIconButton type="button" icon="left" label="Previous mailbox page" disabled={offset === 0 || loading} onClick={() => { invalidateSelection(); setLoading(true); setOffset(value => Math.max(0, value - 20)); }} /><span>Page {Math.floor(offset / 20) + 1}</span><GhostIconButton type="button" icon="right" label="Next mailbox page" disabled={!hasMore || loading} onClick={() => { invalidateSelection(); setLoading(true); setOffset(value => value + 20); }} /></footer>
     </section>
-    <section ref={readerRef} className="email-reader" aria-label="Message detail"><button type="button" className="email-reader-back" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>{error && selected !== undefined ? <p className="email-alert error" role="alert">{error}</p> : null}{detail && selected !== undefined ? <article><header><h3>{detail.subject || '(No subject)'}</h3><p>From {addresses(detail.from)}</p>{detail.to.length ? <p>To {addresses(detail.to)}</p> : null}<time>{date(detail.date)}</time></header><div className="email-actions"><button type="button" className="primary" disabled={actionBusy} onClick={() => { run(() => reply(false)).catch(() => undefined); }}>Reply</button><details className="email-more"><summary>More actions</summary><div>{selectedRow?.flagsSupported !== false ? <><button type="button" onClick={() => { run(() => mark(selectedRow?.seen ? 'unread' : 'read')).catch(() => undefined); }}>{selectedRow?.seen ? 'Mark unread' : 'Mark read'}</button><button type="button" onClick={() => { run(() => mark(selectedRow?.flagged ? 'unstar' : 'star')).catch(() => undefined); }}>{selectedRow?.flagged ? 'Unstar' : 'Star'}</button></> : null}<button type="button" onClick={() => { run(() => reply(true)).catch(() => undefined); }}>Reply all</button></div></details></div><EmailMessageBody key={`${account}:${folder}:${String(selected)}`} detail={detail} account={account} folder={folder} uid={selected} loadImage={loadMessageImage} />{detail.attachments.length ? <ul className="email-files">{detail.attachments.map((file, index) => <li key={`${file.part}-${file.filename}`}><span>{file.filename} · {Math.ceil(file.size / 1024)} KiB</span><button type="button" onClick={() => { run(() => download(index, file.filename)).catch(() => undefined); }}>Download</button></li>)}</ul> : null}</article> : selected !== undefined ? !error && <p role="status">Loading message…</p> : <div className="email-empty"><h3>Select a message</h3><p>Open a message to read, mark, reply or download attachments.</p></div>}</section>
+    <section ref={readerRef} className="email-reader" aria-label="Message detail">
+      {detail && selected !== undefined ? <div className="email-reader-toolbar">
+        <button type="button" className="email-reader-back" aria-label="Back to messages" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg>
+          <span>Email</span>
+        </button>
+        <div className="email-reader-tools">
+          {selectedRow?.flagsSupported !== false ? <button type="button" className="email-icon-action" aria-label={selectedRow?.flagged ? 'Unstar' : 'Star'} disabled={actionBusy} onClick={() => { run(() => mark(selectedRow?.flagged ? 'unstar' : 'star')).catch(() => undefined); }}>
+            <svg viewBox="0 0 24 24" fill={selectedRow?.flagged ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z" /></svg>
+          </button> : null}
+          <details className="email-more">
+            <summary aria-label="More actions">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
+              <span className="email-more-label">More actions</span>
+            </summary>
+            <div>{selectedRow?.flagsSupported !== false ? <button type="button" onClick={() => { run(() => mark(selectedRow?.seen ? 'unread' : 'read')).catch(() => undefined); }}>{selectedRow?.seen ? 'Mark unread' : 'Mark read'}</button> : null}<button type="button" onClick={() => { run(() => reply(true)).catch(() => undefined); }}>Reply all</button></div>
+          </details>
+        </div>
+      </div> : <button type="button" className="email-reader-back" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>}
+      {error && selected !== undefined ? <p className="email-alert error" role="alert">{error}</p> : null}
+      {detail && selected !== undefined ? <article>
+        <header><h3>{detail.subject || '(No subject)'}</h3><p><strong>From</strong> {addresses(detail.from)}</p>{detail.to.length ? <p><strong>To</strong> {addresses(detail.to)}</p> : null}<time>{date(detail.date)}</time></header>
+        <EmailMessageBody key={`${account}:${folder}:${String(selected)}`} detail={detail} account={account} folder={folder} uid={selected} loadImage={loadMessageImage} />
+        {detail.attachments.length ? <ul className="email-files">{detail.attachments.map((file, index) => <li key={`${file.part}-${file.filename}`}><span>{file.filename} · {Math.ceil(file.size / 1024)} KiB</span><button type="button" onClick={() => { run(() => download(index, file.filename)).catch(() => undefined); }}>Download</button></li>)}</ul> : null}
+        <div className="email-actions">
+          <button type="button" className="email-reply-action" disabled={actionBusy} onClick={() => { run(() => reply(false)).catch(() => undefined); }}><span aria-hidden="true">↩</span> Reply</button>
+          <button type="button" className="email-ai-draft-action" aria-busy={aiDraftBusy} disabled={actionBusy} onClick={() => { run(aiDraft).catch(() => undefined); }}><span aria-hidden="true">{aiDraftBusy ? '◌' : '✧'}</span><span aria-live="polite">{aiDraftBusy ? 'Drafting reply…' : 'AI draft reply'}</span></button>
+        </div>
+      </article> : selected !== undefined ? !error && <p role="status">Loading message…</p> : <div className="email-empty"><h3>Select a message</h3><p>Open a message to read, mark, reply or download attachments.</p></div>}
+    </section>
     {manageFolders ? <MailFoldersDialog account={account} folders={folders} controller={props.controller} onClose={() => { setManageFolders(false); }} onChanged={refreshFolders} /> : null}
     <ConfirmDialog open={activeTrash !== undefined} title={`Move selected messages to ${activeTrash?.preview.target ?? 'Trash'}?`} confirmLabel="Confirm move" cancelLabel="Cancel" destructive busy={actionBusy} {...error ? { error } : {}}
       onClose={() => { setTrash(undefined); }} onConfirm={() => { run(confirmTrash).catch(() => undefined); }}>

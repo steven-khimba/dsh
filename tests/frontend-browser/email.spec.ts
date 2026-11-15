@@ -74,6 +74,34 @@ test('a connected mailbox keeps drafts and compose reachable, including a reply 
   await expect(page.getByLabel('Message')).toHaveValue('Keep this reply.');
 });
 
+test('mobile reader keeps Reply and AI draft reply together and opens an editable unsent AI draft', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/email-proof?mailbox=1');
+  await page.getByRole('button', { name: /Viewing request/u }).click();
+
+  const reply = page.getByRole('button', { name: 'Reply', exact: true });
+  const aiDraft = page.getByRole('button', { name: 'AI draft reply', exact: true });
+  await expect(reply).toBeVisible();
+  await expect(aiDraft).toBeVisible();
+  const [replyBox, aiBox] = await Promise.all([reply.boundingBox(), aiDraft.boundingBox()]);
+  expect(replyBox).not.toBeNull();
+  expect(aiBox).not.toBeNull();
+  expect(Math.abs(replyBox!.y - aiBox!.y)).toBeLessThan(2);
+  expect(replyBox!.height).toBeGreaterThanOrEqual(44);
+  expect(aiBox!.height).toBeGreaterThanOrEqual(44);
+  expect(replyBox!.x + replyBox!.width).toBeLessThanOrEqual(aiBox!.x);
+
+  await aiDraft.click();
+  await expect(page.getByRole('heading', { name: 'Re: Viewing request', exact: true })).toBeVisible();
+  await expect(page.getByText('Not sent', { exact: true })).toBeVisible();
+  const message = page.getByLabel('Message');
+  await expect(message).toHaveValue(/We would be happy to arrange a viewing\./u);
+  await expect(message).toBeEditable();
+  await message.fill('A revised reply that still needs review.');
+  await expect(message).toHaveValue('A revised reply that still needs review.');
+  expect(await page.evaluate(() => document.documentElement.dataset.aiDraftCalls)).toBe('1');
+});
+
 test('returning to Drafts does not restore a deleted draft from the initial list', async ({ page }) => {
   await page.goto('/email-proof');
   await page.getByRole('button', { name: 'Open local drafts' }).click();
