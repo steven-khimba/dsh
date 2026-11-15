@@ -443,6 +443,13 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
     await page.screenshot({ path: testInfo.outputPath(`settings-owner-${String(width)}.png`), fullPage: true });
   }
 
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/account-proof#/settings/agency');
+  await page.getByText('Brochure style', { exact: true }).click();
+  await expect(page.getByRole('navigation', { name: 'Settings sections' })).toBeVisible();
+  await expectNoHorizontalOverflow(page, '1440px agency settings');
+  await page.screenshot({ path: testInfo.outputPath('settings-owner-1440.png'), fullPage: true });
+
   await page.setViewportSize({ width: 320, height: 667 });
   await page.getByLabel('Settings section', { exact: true }).selectOption('connections');
   const google = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Google Workspace' }) });

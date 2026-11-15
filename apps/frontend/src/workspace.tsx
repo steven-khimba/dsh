@@ -1,10 +1,13 @@
 // Navigation glyphs adapted from Lucide (ISC): /office-assets/lucide-license.txt
-import { useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { createRoot } from 'react-dom/client';
 import { loadAgencyEmailAddresses, type AgencyEmailAddress } from './adapters/agency-email-client.js';
 import { EmailPage } from './features/email/EmailPage.js';
 import { installWorkspaceStyle } from './adapters/workspace-style.js';
 import type { OfficeWorkspaceContext, WorkspaceProfileSource } from './contracts/workspace-host.js';
 import { DialogActivityProvider } from './shared/Dialog.js';
+import { DocumentPreviewProvider } from './shared/DocumentPreviewPanel.js';
+import { createOfficeClient } from './adapters/office-client.js';
 
 const EMAIL_PANEL_ID = 'dsh-email.workbench';
 const SHARED_EMAIL_PANEL_PREFIX = 'dsh-email.shared.';
@@ -76,6 +79,14 @@ export function mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceP
         {...(selectedMailboxId ? { selectedMailboxId } : {})} /> : <p role="status">Opening email…</p>}
     </DialogActivityProvider>;
   };
+  function WorkspaceDocumentPreview() {
+    const profile = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
+    const organisationId = profile?.organisationId;
+    const scopeKey = `workspace:${profile?.userId ?? ''}:${organisationId ?? ''}:${profile?.workspaceId ?? ''}`;
+    const client = useMemo(() => createOfficeClient({ ...(organisationId ? { organisationId } : {}), validateOrganisationResponse: true }), [organisationId]);
+    useEffect(() => () => { client.dispose(); }, [client]);
+    return organisationId ? <DocumentPreviewProvider key={scopeKey} client={client} scopeKey={scopeKey}>{null}</DocumentPreviewProvider> : null;
+  }
   function EmailIcon(props: Record<string, unknown>) {
     const size = typeof props['size'] === 'number' ? props['size'] : 20;
     return <svg aria-hidden="true" focusable="false" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}><path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7" /><rect width="20" height="16" x="2" y="4" rx="2" /></svg>;
@@ -86,6 +97,14 @@ export function mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceP
   }
   ctx.effect(() => directory.start(), 'office: agency email address directory');
   ctx.effect(() => installWorkspaceStyle(css), 'office: owned view styles');
+  ctx.effect(() => {
+    const element = document.createElement('div');
+    element.dataset['dshDocumentPreview'] = 'true';
+    document.body.append(element);
+    const root = createRoot(element);
+    root.render(<WorkspaceDocumentPreview />);
+    return () => { root.unmount(); element.remove(); };
+  }, 'office: document preview overlay');
   ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: EMAIL_PANEL_ID }, createEmailPanel())), 'office: email workbench');
   ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: EMAIL_PANEL_ID, order: 35, label: () => 'Email' }, EmailIcon)), 'office: email navigation');
   ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => {

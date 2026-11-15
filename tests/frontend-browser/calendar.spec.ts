@@ -188,7 +188,7 @@ test('Calendar canonicalises a legacy all-day end without extending its inclusiv
   await page.getByRole('button', { name: /Personal leave/u }).click();
   const editor = page.getByRole('dialog', { name: 'Edit event' });
   const inclusiveEnd = await editor.getByLabel('Ends').inputValue();
-  expect(inclusiveEnd).toMatch(/T00:00$/u);
+  expect(inclusiveEnd).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
   await editor.getByRole('button', { name: 'Save event' }).click();
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.calendarLastMutation)).toContain('T00:00:00.000Z');
   await page.locator('.calendar-day').filter({ hasText: 'Personal leave' }).click();
@@ -197,6 +197,7 @@ test('Calendar canonicalises a legacy all-day end without extending its inclusiv
 });
 
 test('Calendar creates a one-day all-day event from the default same-date inputs', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-11-14T12:00:00Z') });
   await page.goto('/calendar-proof');
   await page.getByRole('button', { name: 'Add event', exact: true }).first().click();
   const editor = page.getByRole('dialog', { name: 'Add event' });
@@ -206,6 +207,21 @@ test('Calendar creates a one-day all-day event from the default same-date inputs
   await editor.getByRole('button', { name: 'Save event' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByText('Office closed', { exact: true })).toBeVisible();
+});
+
+test('Calendar uses date-only controls for all-day events on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/calendar-proof');
+  await page.getByRole('button', { name: 'Add event', exact: true }).first().click();
+  const editor = page.getByRole('dialog', { name: 'Add event' });
+  await editor.getByLabel('Title').fill('Office closed');
+  await editor.getByLabel('All-day event').check();
+  await expect(editor.getByLabel('Starts')).toHaveAttribute('type', 'date');
+  await editor.getByLabel('Starts').fill('2026-12-03');
+  await editor.getByLabel('Ends').fill('2026-12-04');
+  await editor.getByRole('button', { name: 'Save event' }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.calendarLastMutation)).toContain('2026-12-05T00:00:00.000Z');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
 test('Calendar shows a UTC-midnight summer all-day event on one inclusive date', async ({ page }) => {
@@ -267,7 +283,7 @@ test('Calendar handles empty source filters and events spanning midnight', async
   await page.getByLabel(/Work/u).uncheck();
   await page.getByLabel(/Viewings/u).uncheck();
   await expect(page.getByText('Overnight handover', { exact: true })).toHaveCount(0);
-  await expect(page.getByText('No events', { exact: true })).toBeVisible();
+  await expect(page.getByText('Nothing planned for this day.', { exact: true })).toBeVisible();
 });
 
 test('Calendar closes its editor with Escape and restores trigger focus', async ({ page }) => {

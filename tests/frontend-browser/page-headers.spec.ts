@@ -71,19 +71,29 @@ async function expectCompactHeader(page: Page, title: string, width: number): Pr
   expect.soft(geometry.scrollWidth, `${title} document width`).toBeLessThanOrEqual(width);
 }
 
-test('account pages share the compact mobile heading row without overflow', async ({ page }, testInfo) => {
+test('mobile directories avoid repeating the persistent shell title', async ({ page }, testInfo) => {
   await installPageFixtures(page);
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
     for (const destination of [
-      { hash: 'today', title: 'Today', settled: 'You’re up to date.' },
+      { hash: 'today', title: 'Today', settled: 'You’re all caught up.' },
       { hash: 'properties', title: 'Properties', settled: 'Coach House Yard' },
       { hash: 'people', title: 'People', settled: 'There are no people in this agency yet.' },
       { hash: 'settings', title: 'Settings', settled: 'Appearance' },
     ]) {
       await page.goto(`/account-proof#/${destination.hash}`);
       await expect(page.getByText(destination.settled, { exact: true }).first()).toBeVisible();
-      await expectCompactHeader(page, destination.title, width);
+      if (destination.hash === 'today') {
+        await expect(page.locator('.today-greeting')).toBeVisible();
+        expect(await page.locator('html').evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(width);
+      } else if (destination.hash === 'people' || destination.hash === 'properties') {
+        const header = page.locator('.office-page-header--mobile-shell-title');
+        await expect(header).toHaveCSS('position', 'absolute');
+        await expect(header).toHaveCSS('clip-path', 'inset(50%)');
+        expect(await header.evaluate(element => element.getBoundingClientRect().height)).toBe(1);
+        await expect(page.getByRole('heading', { name: destination.title, exact: true, level: 1 })).toHaveCount(1);
+        expect(await page.locator('html').evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(width);
+      } else await expectCompactHeader(page, destination.title, width);
       if (width === 390 && destination.hash === 'properties') {
         await page.screenshot({ path: testInfo.outputPath('properties-header-390.png'), fullPage: true });
       }

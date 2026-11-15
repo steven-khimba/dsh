@@ -52,6 +52,7 @@ button:disabled { cursor:default; opacity:.55 }
 /* Shared editor and decision surfaces. Native dialog keeps focus and Escape. */
 .office-dialog { box-sizing:border-box; padding:0; overscroll-behavior:contain; }
 .office-dialog .dialog-heading { position:sticky; top:0; z-index:2; margin:0; padding:20px 24px; border-bottom:1px solid var(--line); background:var(--surface); }
+.office-dialog .dialog-heading > h2:focus { outline:none; }
 .dialog-body { padding:24px; min-width:0; }
 .dialog-body > .actions:last-child { position:sticky; bottom:-24px; padding:16px 0 0; background:var(--surface); }
 .office-dialog--editor { width:min(880px,calc(100% - 32px)); }

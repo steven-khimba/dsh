@@ -6,7 +6,7 @@ import { createServer } from 'node:net';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import { assertBrowserPolicyUnpatched, patchBrowserPolicy } from '../runtime/patch-browser-policy.mjs';
 
 const projectRoot = resolve('.');
@@ -14,6 +14,8 @@ const require = createRequire(import.meta.url);
 const gatewayPath = require.resolve('@deepseek-ai/dsh-api-gateway');
 const connectionPath = require.resolve('@deepseek-ai/dsh-client-connection');
 const policyEnabled = process.argv.includes('--browser-policy');
+const mobileOnly = process.env.DSH_VERIFY_MOBILE_ONLY === '1';
+const webkitBrowser = process.env.DSH_VERIFY_BROWSER === 'webkit';
 const agencyShellEnabled = process.env.DSH_VERIFY_AGENCY_SHELL === '1';
 const dataParent = resolve('.data');
 await mkdir(dataParent, { recursive: true });
@@ -239,6 +241,7 @@ async function verifyAgencyMobileShellHeader(page, heading) {
 }
 
 try {
+  await (async () => {
   await run(process.execPath, ['scripts/build-packages.mjs'], 240_000);
   if (policyEnabled) {
     await assertBrowserPolicyUnpatched({ gatewayPath, connectionPath });
@@ -268,12 +271,12 @@ try {
   const runtimeBase = `http://127.0.0.1:${runtimePort}`;
   await waitFor('assembled Harness runtime readiness', async () => (await fetch(`${runtimeBase}/__bridge/ready`)).ok);
 
-  browser = await chromium.launch({ headless: true });
+  browser = await (webkitBrowser ? webkit : chromium).launch({ headless: true });
   const context = await browser.newContext({
     acceptDownloads: true,
     viewport: { width: 1440, height: 960 },
   });
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: runtimeBase });
+  if (!webkitBrowser) await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: runtimeBase });
   const page = await context.newPage();
   /** @type {string[]} */
   const consoleMessages = [];
@@ -606,6 +609,33 @@ try {
     await page.keyboard.press('Escape');
     await accountMenu.waitFor({ state: 'hidden' });
   }
+  if (mobileOnly) {
+    assert(agencyShellEnabled, 'Mobile qualification requires the agency shell');
+    for (const width of [390, 430]) {
+      for (const height of [667, 844, 740]) {
+        await page.setViewportSize({ width, height });
+        const header = await page.locator('.dsh-mobile-topbar').boundingBox();
+        const nav = await page.locator('.dsh-mobile-nav').boundingBox();
+        assert(header && nav && Math.abs(header.y) <= 1 && Math.abs(nav.y + nav.height - height) <= 1,
+          `Fixed mobile chrome outside viewport: ${JSON.stringify({ width, height, header, nav })}`);
+        const headerHit = await page.locator('.dsh-mobile-topbar button').evaluate(element => {
+          const bounds = element.getBoundingClientRect();
+          return element.contains(element.ownerDocument.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+        });
+        assert(headerHit, 'Mobile header is geometrically present but clipped or covered');
+        const people = page.locator('.dsh-mobile-nav').getByRole('button', { name: 'People', exact: true });
+        await people.click();
+        assert.equal(await page.locator('.dsh-mobile-nav [aria-current="page"]').count(), 1);
+        assert.equal(await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).getAttribute('aria-current'), null);
+        assert.equal(await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).evaluate(element => globalThis.getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)');
+
+        if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, `mobile-${width}-${height}.png`) });
+      }
+    }
+    assert.deepEqual(pageErrors, []);
+    console.log(JSON.stringify({ passed: true, browser: webkitBrowser ? 'webkit' : 'chromium', mobileOnly: true, pageErrors }));
+    return;
+  }
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
 
@@ -840,15 +870,17 @@ try {
   assert.equal(new URL(page.url()).searchParams.get('screen'), 'scheduled', 'Refreshing lost the native scheduled-task screen');
   await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
   await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
-  await page.getByRole('button', { name: 'New scheduled task', exact: true }).click();
-  const createTaskPanel = page.locator('aside[aria-label="Set up manually"]');
-  await createTaskPanel.getByRole('textbox', { name: 'Task name', exact: true }).fill('Frontend schedule proof');
-  await createTaskPanel.getByRole('textbox', { name: 'What should happen?', exact: true }).fill('Return one brief local fixture response for the assembled schedule proof.');
-  await createTaskPanel.getByRole('button', { name: 'Create scheduled task', exact: true }).click();
+  await page.getByRole('button', { name: 'New task', exact: true }).click();
+  const createTaskPanel = page.locator('aside[aria-label="New scheduled task"]');
+  await createTaskPanel.getByText('Send results to', { exact: true }).waitFor({ state: 'visible' });
+  await createTaskPanel.getByRole('heading', { name: 'Schedule', exact: true }).waitFor({ state: 'visible' });
+  await createTaskPanel.getByRole('textbox', { name: 'Name', exact: true }).fill('Frontend schedule proof');
+  await createTaskPanel.getByRole('textbox', { name: 'Instructions', exact: true }).fill('Return one brief local fixture response for the assembled schedule proof.');
+  await createTaskPanel.getByRole('button', { name: 'Create a task', exact: true }).click();
   const taskDetail = page.locator('aside[aria-label="Task details"]');
   await taskDetail.getByRole('heading', { name: 'Frontend schedule proof', exact: true }).waitFor({ state: 'visible' });
-  await taskDetail.getByRole('textbox', { name: 'Task name', exact: true }).fill('Frontend schedule proof edited');
-  await taskDetail.getByRole('textbox', { name: 'What should happen?', exact: true }).fill('Return the edited brief local fixture response for the assembled schedule proof.');
+  await taskDetail.getByRole('textbox', { name: 'Name', exact: true }).fill('Frontend schedule proof edited');
+  await taskDetail.getByRole('textbox', { name: 'Instructions', exact: true }).fill('Return the edited brief local fixture response for the assembled schedule proof.');
   const saveSchedule = taskDetail.getByRole('button', { name: 'Save changes', exact: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await waitFor('phone schedule editor to fill the workspace', async () => {
@@ -1318,6 +1350,7 @@ try {
   };
   await writeFile(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
   console.log(JSON.stringify(receipt));
+  })();
 } finally {
   await cleanup();
 }

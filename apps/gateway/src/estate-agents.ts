@@ -56,7 +56,7 @@ const thumbnailSourceMaxBytes = 20_000_000;
 const thumbnailMaxBytes = 512 * 1024;
 const thumbnailSources = "asset.kind='photo' AND asset.content_type IN ('image/jpeg','image/png') AND asset.bytes BETWEEN 1 AND ?";
 const thumbnailCacheName = 'estate-photo-thumbnails-v1';
-const thumbnailHeaders = { 'content-type': 'image/webp', 'cache-control': 'private, no-store' };
+const thumbnailHeaders = { 'content-type': 'image/webp', 'cache-control': 'private, max-age=604800', 'vary': 'Cookie' };
 interface BrandVersionRow { id:string; organisation_id:string; version:number; revision:number; status:string; source_asset_ids:string; human_specification:string|null; specification_json:string|null; observations_json:string; conflicts_json:string; missing_assets_json:string; created_at:number; activated_at:number|null; analysis_job_id:string|null }
 interface CampaignRow { id:string; organisation_id:string; property_id:string; brand_version_id:string; version:number; revision:number; property_revision:number; status:string; content_json:string; issues_json:string; photo_order_json:string; crops_json:string; asset_ids:string; created_at:number; updated_at:number; approved_by:string|null; approved_at:number|null }
 interface CampaignJoinedRow extends CampaignRow { current_property_revision:number; current_property_status:string; brand_status:string; facts_status:string }
@@ -610,7 +610,7 @@ estateAgents.get('/properties/:id/assets/:assetId/thumbnail', async c => {
     const bytes = await boundedBody(response, thumbnailMaxBytes);
     if (!bytes.length) throw new Error('Empty property thumbnail');
     await cache?.put(cacheKey, new Response(bytes, {
-      headers: { 'content-type': 'image/webp', 'cache-control': 'max-age=3600' },
+      headers: { 'content-type': 'image/webp', 'cache-control': 'max-age=604800' },
     })).catch(() => undefined);
     return new Response(bytes, { headers: thumbnailHeaders });
   } catch {

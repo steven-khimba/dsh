@@ -230,7 +230,7 @@ export function Directory({
   const page = visible.page;
   return (
     <section className="property-directory" aria-labelledby="properties-title">
-      <PageHeader id="properties-title" title="Properties" />
+      <PageHeader id="properties-title" title="Properties" mobileShellTitle />
       <form className="property-directory__toolbar" role="search" onSubmit={submit}>
         <label className="visually-hidden" htmlFor="property-query">Search properties</label>
         <div className="property-directory__search">

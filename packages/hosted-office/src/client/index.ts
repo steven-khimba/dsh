@@ -138,20 +138,25 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-mobile-shell{display:none}
 .dsh-mobile-topbar,.dsh-mobile-nav,.dsh-mobile-more{box-sizing:border-box;font-family:var(--dsh-font-family-text,system-ui)}
 @media(max-width:767px){
-  :root{--dsh-frame-header-inset:calc(52px + env(safe-area-inset-top,0px));--dsh-frame-footer-inset:calc(64px + env(safe-area-inset-bottom,0px));--dsh-frame-leading-clearance:0px}
+  :root{--dsh-mobile-safe-top:env(safe-area-inset-top,0px);--dsh-mobile-safe-bottom:env(safe-area-inset-bottom,0px);--dsh-frame-header-inset:calc(52px + var(--dsh-mobile-safe-top));--dsh-frame-footer-inset:calc(64px + var(--dsh-mobile-safe-bottom));--dsh-frame-leading-clearance:0px}
   html:has(.dsh-mobile-shell) [data-shell-leading]{display:none!important}
   html:has(.dsh-mobile-shell) [data-sidebar-mask],
   html:has(.dsh-mobile-shell) [data-sidebar-mask]+div{display:none!important}
+  /* Harness renders this slot in an overflow:auto grid row. Anchor the mobile
+     chrome to that row and let it paint across the frame; fixed descendants of
+     the scrolling row are clipped or offset by iOS Safari. */
+  html:has(.dsh-mobile-shell) [data-shell-bottom]{overflow:visible!important}
   html:has(.dsh-mobile-shell) [data-center-col],html:has(.dsh-mobile-shell) [data-rightbar-col]{padding-top:var(--dsh-frame-header-inset);min-height:0}
-  .dsh-mobile-shell{display:block;position:relative;z-index:40;min-height:calc(64px + env(safe-area-inset-bottom,0px));background:var(--dsw-alias-bg-layer-1)}
-  .dsh-mobile-topbar{position:fixed;z-index:42;inset:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:12px;height:var(--dsh-frame-header-inset);padding:calc(4px + env(safe-area-inset-top,0px)) max(14px,env(safe-area-inset-right,0px)) 4px max(14px,env(safe-area-inset-left,0px));border-bottom:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 94%,transparent);backdrop-filter:blur(18px)}
+  .dsh-mobile-shell{display:block;position:relative;z-index:40;min-height:var(--dsh-frame-footer-inset);background:var(--dsw-alias-bg-layer-1)}
+  .dsh-mobile-topbar{position:absolute;z-index:42;right:0;bottom:calc(100vh - var(--dsh-frame-header-inset));bottom:calc(100dvh - var(--dsh-frame-header-inset));left:0;display:flex;align-items:center;justify-content:space-between;gap:12px;height:var(--dsh-frame-header-inset);padding:calc(4px + var(--dsh-mobile-safe-top)) max(14px,env(safe-area-inset-right,0px)) 4px max(14px,env(safe-area-inset-left,0px));border-bottom:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 94%,transparent);backdrop-filter:blur(18px)}
   .dsh-mobile-topbar h1{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:16px;line-height:22px;letter-spacing:-.01em}
-  .dsh-mobile-topbar button{flex:none;min-width:44px;min-height:44px;padding:9px 12px;border:0;border-radius:9px;background:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--accent-label,#fff);font:600 13px/18px inherit;cursor:pointer}
-  .dsh-mobile-nav{position:fixed;z-index:42;inset:auto 0 0;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;align-items:start;min-height:calc(64px + env(safe-area-inset-bottom,0px));padding:5px max(6px,env(safe-area-inset-right,0px)) env(safe-area-inset-bottom,0px) max(6px,env(safe-area-inset-left,0px));border-top:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 96%,transparent);backdrop-filter:blur(18px)}
+  .dsh-mobile-topbar button{flex:none;min-width:44px;min-height:44px;padding:9px 10px;border:0;border-radius:9px;background:transparent;color:var(--office-accent,var(--dsw-alias-state-business-primary));font:600 13px/18px inherit;cursor:pointer}
+  @media(hover:hover){.dsh-mobile-topbar button:hover{background:var(--dsw-alias-interactive-bg-hover)}}
+  .dsh-mobile-nav{position:absolute;z-index:42;right:0;bottom:0;left:0;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;align-items:start;min-height:var(--dsh-frame-footer-inset);padding:5px max(6px,env(safe-area-inset-right,0px)) var(--dsh-mobile-safe-bottom) max(6px,env(safe-area-inset-left,0px));border-top:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 96%,transparent);backdrop-filter:blur(18px)}
   .dsh-mobile-nav__item{display:grid;place-items:center;align-content:center;gap:2px;min-width:0;min-height:54px;padding:3px 2px;border:0;border-radius:10px;background:transparent;color:var(--dsw-alias-label-secondary);font:500 10px/14px inherit;cursor:pointer}
-  .dsh-mobile-nav__item svg{width:21px;height:21px}.dsh-mobile-nav__item[aria-current="page"],.dsh-mobile-nav__item[aria-expanded="true"]{color:var(--office-accent,var(--dsw-alias-state-business-primary));background:color-mix(in srgb,var(--office-accent,var(--dsw-alias-state-business-primary)) 10%,transparent)}
+  .dsh-mobile-nav__item svg{width:21px;height:21px}.dsh-mobile-nav__item:not([aria-current="page"]),.dsh-mobile-nav__item:not([aria-current="page"]):hover{color:var(--dsw-alias-label-secondary)!important;background:transparent!important}.dsh-mobile-nav__item[aria-current="page"]{color:var(--office-accent,var(--dsw-alias-state-business-primary));background:color-mix(in srgb,var(--office-accent,var(--dsw-alias-state-business-primary)) 10%,transparent)}
   .dsh-mobile-nav__item:focus-visible,.dsh-mobile-topbar button:focus-visible,.dsh-mobile-more button:focus-visible{outline:2px solid var(--dsw-focus-ring-color);outline-offset:-2px}
-  .dsh-mobile-more{position:fixed;z-index:43;right:10px;bottom:calc(72px + env(safe-area-inset-bottom,0px));left:10px;max-height:calc(100dvh - 140px - env(safe-area-inset-top,0px));padding:8px;overflow:auto;border:1px solid var(--dsw-alias-border-l3);border-radius:16px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 16px 48px rgb(0 0 0/.28)}
+  .dsh-mobile-more{position:absolute;z-index:43;right:10px;bottom:calc(var(--dsh-frame-footer-inset) + 8px);left:10px;max-height:calc(100vh - var(--dsh-frame-header-inset) - var(--dsh-frame-footer-inset) - 16px);max-height:calc(100dvh - var(--dsh-frame-header-inset) - var(--dsh-frame-footer-inset) - 16px);padding:8px;overflow:auto;border:1px solid var(--dsw-alias-border-l3);border-radius:16px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 16px 48px rgb(0 0 0/.28)}
   .dsh-mobile-more__section{padding:5px}.dsh-mobile-more__section+.dsh-mobile-more__section{border-top:1px solid var(--dsw-alias-border-l3)}
   .dsh-mobile-more__label{display:block;padding:6px 8px;color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase}
   .dsh-mobile-more button{display:flex;align-items:center;gap:12px;width:100%;min-height:46px;padding:9px 10px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary);font:500 14px/20px inherit;text-align:left;cursor:pointer}
@@ -1268,6 +1273,7 @@ moduleWindow.__ModuleLoader__.load({
       const [privateShareStatus, setPrivateShareStatus] = React.useState('');
       const [privateShareError, setPrivateShareError] = React.useState(false);
       const [privateSharing, setPrivateSharing] = React.useState(false);
+      const privatePreviewIdentityRef = React.useRef('');
       const selectedResultRef = React.useRef(selectedResult);
       selectedResultRef.current = selectedResult;
 
@@ -1442,6 +1448,7 @@ moduleWindow.__ModuleLoader__.load({
         }
       };
       const chosenPrivateFile = privateFiles.find(file => file.artifactId === selectedPrivateFile);
+      privatePreviewIdentityRef.current = chosenPrivateFile ? `${chosenPrivateFile.artifactId}:${chosenPrivateFile.artifactVersion}:${chosenPrivateFile.digest}` : '';
       const openFileReview = () => {
         setFileReviewOpen(true);
         setPrivateFiles([]);
@@ -1540,7 +1547,16 @@ moduleWindow.__ModuleLoader__.load({
                     className: 'dsh-property-file-review__preview',
                     href: propertyResultPreviewPath(props.sessionId, chosen.referenceId),
                     target: '_blank', rel: 'noopener noreferrer',
-                    onClick: () => { setAttributedPreviewOpened(true); setAttributedConfirmed(false); setShareStatus(''); },
+                    onClick: (event: MouseEvent) => {
+                      if (!/\.(docx|xlsx|pptx|pdf)$/iu.test(chosen.filename)) { setAttributedPreviewOpened(true); setAttributedConfirmed(false); return; }
+                      event.preventDefault(); setAttributedPreviewOpened(false); setAttributedConfirmed(false); setShareStatus('');
+                      window.dispatchEvent(new CustomEvent('dsh-office:document-preview', { detail: {
+                        source: { owner: 'workspace-result', sessionId: props.sessionId, referenceId: chosen.referenceId },
+                        filename: chosen.filename, contentType: chosen.contentType,
+                        downloadUrl: propertyResultPreviewPath(props.sessionId, chosen.referenceId),
+                        onPageDisplayed: () => { if (selectedResultRef.current === chosen.referenceId) setAttributedPreviewOpened(true); },
+                      } }));
+                    },
                   }, `Open exact pinned file · ${size}`),
                   h('label', null, 'Shared destination',
                     h('select', {
@@ -1587,8 +1603,8 @@ moduleWindow.__ModuleLoader__.load({
                       onChange: (event: Event) => setAttributedConfirmed((event.currentTarget as HTMLInputElement).checked),
                     }),
                     h('span', null, chosenVerifiedPresentation
-                      ? 'These exact bytes were presented in this chat. I’ve previewed the file and chosen the correct shared destination.'
-                      : 'Unverified origin/presentation: Office can verify these exact pinned bytes, but cannot prove this exact file was presented by the assistant for this property. I’ve previewed the file and chosen the correct shared destination.'),
+                      ? 'These exact bytes were presented in this chat. I’ve reviewed the file preview and chosen the correct shared destination.'
+                      : 'Unverified origin/presentation: Office can verify these exact pinned bytes, but cannot prove this exact file was presented by the assistant for this property. I’ve reviewed the file preview and chosen the correct shared destination.'),
                   ),
                   h('div', { className: 'dsh-property-results__status', role: 'status' }, shareStatus),
                   h('button', { type: 'button', disabled: !chosen || !attributedPreviewOpened || !attributedConfirmed || sharing, onClick: () => share().catch(() => undefined) }, sharing ? 'Saving…' : chosenVerifiedPresentation ? 'Save shared copy' : 'Save unverified shared copy'),
@@ -1628,7 +1644,16 @@ moduleWindow.__ModuleLoader__.load({
             className: 'dsh-property-file-review__preview',
             href: privatePropertyFilePreviewPath(chosenPrivateFile),
             target: '_blank', rel: 'noopener noreferrer',
-            onClick: () => { setPrivatePreviewOpened(true); setUnverifiedConfirmed(false); setPrivateShareStatus(''); setPrivateShareError(false); },
+            onClick: (event: MouseEvent) => {
+              if (!/\.(docx|xlsx|pptx|pdf)$/iu.test(chosenPrivateFile.filename)) { setPrivatePreviewOpened(true); setUnverifiedConfirmed(false); return; }
+              event.preventDefault(); setPrivatePreviewOpened(false); setUnverifiedConfirmed(false); setPrivateShareStatus(''); setPrivateShareError(false);
+              window.dispatchEvent(new CustomEvent('dsh-office:document-preview', { detail: {
+                source: { owner: 'workspace-file', artifactId: chosenPrivateFile.artifactId, artifactVersion: chosenPrivateFile.artifactVersion, digest: chosenPrivateFile.digest, bytes: chosenPrivateFile.bytes },
+                filename: chosenPrivateFile.filename, contentType: chosenPrivateFile.contentType,
+                downloadUrl: privatePropertyFilePreviewPath(chosenPrivateFile),
+                onPageDisplayed: () => { if (privatePreviewIdentityRef.current === `${chosenPrivateFile.artifactId}:${chosenPrivateFile.artifactVersion}:${chosenPrivateFile.digest}`) setPrivatePreviewOpened(true); },
+              } }));
+            },
           }, 'Open exact private file'),
           h('label', null, 'Shared destination',
             h('select', {
@@ -1674,7 +1699,7 @@ moduleWindow.__ModuleLoader__.load({
               type: 'checkbox', checked: unverifiedConfirmed, disabled: !chosenPrivateFile || !privatePreviewOpened || privateSharing,
               onChange: (event: Event) => setUnverifiedConfirmed((event.currentTarget as HTMLInputElement).checked),
             }),
-            h('span', null, 'Unverified origin/presentation: Office can verify these exact file bytes, but not which property produced or presented them. I’ve previewed this file and chosen the correct shared destination.'),
+            h('span', null, 'Unverified origin/presentation: Office can verify these exact file bytes, but not which property produced or presented them. I’ve reviewed the file preview and chosen the correct shared destination.'),
           ),
           h('p', {
             className: 'dsh-property-file-review__status', role: privateShareError ? 'alert' : 'status',

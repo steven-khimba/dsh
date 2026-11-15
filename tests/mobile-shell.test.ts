@@ -16,6 +16,27 @@ describe('mobile shell navigation model', () => {
     });
   });
 
+  it('never marks More active for a primary People destination', () => {
+    const destinations = [
+      'office-today',
+      'estate-properties',
+      'estate-people',
+      'office-calendar',
+      'dsh-email.workbench',
+      'schedules',
+      'office-settings',
+    ] as const;
+
+    for (const active of destinations) {
+      const model = mobileShellModel(active, true, {});
+      const selected = [
+        ...model.primaryIds.filter(id => id === active),
+        ...(model.moreActive ? ['more'] : []),
+      ];
+      expect(selected, active).toHaveLength(1);
+    }
+  });
+
   it('shows only the three newest user conversations', () => {
     const model = mobileShellModel(null, true, {
       old: { updatedAt: 1, displayTitle: 'Old' },

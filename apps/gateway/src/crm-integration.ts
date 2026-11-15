@@ -324,6 +324,48 @@ const propertyInstructionApprovalEnvelope = z.object({
   idempotencyKey: propertyWorkflowKey,
 }).strict();
 
+export async function crmDraftBrochure(
+  env: Env,
+  principal: Principal,
+  propertyId: string,
+  instructionId: string | undefined,
+  signal: AbortSignal,
+  requireRevision = true,
+): Promise<{ bytes: Uint8Array; filename: string; revision: number }> {
+  const current = actor(principal, true);
+  const checkedPropertyId = identifier.parse(propertyId);
+  const checkedInstructionId = instructionId === undefined ? undefined : identifier.parse(instructionId);
+  const request = new Request('https://office.invalid/document-preview', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal,
+    body: JSON.stringify({ input: { id: checkedPropertyId, includeEditor: true,
+      ...(checkedInstructionId ? { instructionId: checkedInstructionId } : {}) } }),
+  });
+  const response = await crmFetch(env, crmRequest(request, current, false, '/crm/v1/operations/property.catalogue.get'));
+  if (!response.ok) {
+    const message = await response.text().catch(() => '');
+    throw new HTTPException(response.status as 400, { message: message || 'The property draft is unavailable.' });
+  }
+  const body = await response.json<{ result?: { property?: unknown } }>();
+  const property = draftProperty.extend({ revision: z.number().int().positive().optional() }).safeParse(body.result?.property);
+  const selected = z.object({ editor: z.object({ instruction: z.object({ id: identifier }) }) }).safeParse(body.result?.property);
+  if (!property.success || property.data.id !== checkedPropertyId || requireRevision && property.data.revision === undefined
+    || checkedInstructionId && (!selected.success || selected.data.editor.instruction.id !== checkedInstructionId)) {
+    throw new HTTPException(502, { message: 'The property data could not be used to generate this draft.' });
+  }
+  const [{ style }, artwork, fonts] = await Promise.all([
+    workspaceBrochureStyle(env, current.agencyId),
+    loadBrochureArtwork(env.FILES, current.agencyId, checkedPropertyId).catch((error: unknown) => {
+      console.warn('CRM brochure artwork unavailable', error instanceof Error ? error.name : 'UnknownError');
+      return undefined;
+    }),
+    loadBrochureFonts(env, current.agencyId).catch(() => undefined),
+  ]);
+  const pdf = await renderDraftPdf(property.data, style, signal, artwork, fonts);
+  if (!await getCrmScope(env, principal)) throw new HTTPException(403, { message: 'Workspace access is no longer available.' });
+  const title = property.data.title.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^a-zA-Z0-9]+/gu, '-').slice(0, 80).replace(/^-|-$/gu, '');
+  return { bytes: Uint8Array.from(pdf), filename: `${title || 'property'}-draft.pdf`, revision: property.data.revision ?? 1 };
+}
+
 crmAccountRoutes.get('/brochure-style', async c => {
   const principal = c.get('principal');
   const { agencyId } = actor(principal);
@@ -373,34 +415,11 @@ crmAccountRoutes.get('/properties/:propertyId/draft-pdf', async c => {
     return c.json({ error: 'Invalid instruction for this draft.' }, 400);
   }
 
-  const request = new Request(c.req.url, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
-    body: JSON.stringify({ input: { id: propertyId.data, includeEditor: true, ...(instructionId ? { instructionId } : {}) } }),
-  });
-  const response = await crmFetch(c.env, crmRequest(request, current, false, '/crm/v1/operations/property.catalogue.get'));
-  if (!response.ok) return accountResponse(response, current.agencyId);
-  const body = await response.json<{ result?: { property?: unknown } }>();
-  const property = draftProperty.safeParse(body.result?.property);
-  const selected = z.object({ editor: z.object({ instruction: z.object({ id: identifier }) }) }).safeParse(body.result?.property);
-  if (!property.success || property.data.id !== propertyId.data || (instructionId && (!selected.success || selected.data.editor.instruction.id !== instructionId))) {
-    return c.json({ error: 'The property data could not be used to generate this draft.' }, 502);
-  }
-
-  const [{ style }, artwork, fonts] = await Promise.all([
-    workspaceBrochureStyle(c.env, current.agencyId),
-    loadBrochureArtwork(c.env.FILES, current.agencyId, propertyId.data).catch((error: unknown) => {
-      console.warn('CRM brochure artwork unavailable', error instanceof Error ? error.name : 'UnknownError');
-      return undefined;
-    }),
-    loadBrochureFonts(c.env, current.agencyId).catch(() => undefined),
-  ]);
-  const pdf = await renderDraftPdf(property.data, style, c.req.raw.signal, artwork, fonts);
-  if (!await getCrmScope(c.env, principal)) return c.json({ error: 'Workspace access is no longer available.' }, 403);
-  const title = property.data.title.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^a-zA-Z0-9]+/gu, '-').slice(0, 80).replace(/^-|-$/gu, '');
-  return accountResponse(new Response(Uint8Array.from(pdf).buffer, {
+  const draft = await crmDraftBrochure(c.env, principal, propertyId.data, instructionId, c.req.raw.signal, false);
+  return accountResponse(new Response(draft.bytes.buffer as ArrayBuffer, {
     headers: {
       'content-type': 'application/pdf',
-      'content-disposition': `inline; filename="${title || 'property'}-draft.pdf"`,
+      'content-disposition': `inline; filename="${draft.filename}"`,
       'cache-control': 'private, no-store',
     },
   }), current.agencyId);
@@ -512,6 +531,74 @@ async function crmFetch(env: Env, request: Request): Promise<Response> {
     return await env.CRM.fetch(request);
   }
   catch { return json({ error: 'The CRM is not available in this Office environment.' }, 503); }
+}
+
+const documentContentEnvelope = z.object({
+  result: z.object({
+    document: z.object({
+      id: identifier,
+      revision: z.number().int().positive(),
+      digest: z.string().min(32).max(128),
+      bytes: z.number().int().positive().max(20 * 1024 * 1024),
+      filename: z.string().min(1).max(512),
+      contentType: z.string().min(1).max(256),
+    }).loose(),
+    contentBase64: z.string(),
+  }).strict(),
+}).strict();
+
+const brochureArtifactEnvelope = z.object({
+  result: z.object({
+    id: identifier, kind: z.string().min(1).max(100), filename: z.string().min(1).max(512),
+    contentType: z.string().min(1).max(256), bytes: z.number().int().positive().max(20 * 1024 * 1024),
+    digest: z.string().min(32).max(128), contentBase64: z.string(),
+  }).strict(),
+}).strict();
+
+/** Read a CRM document through the same direct-human authority used by People. */
+export async function crmDocumentContent(
+  env: Env,
+  principal: Principal,
+  documentId: string,
+  signal?: AbortSignal,
+) {
+  const current = actor(principal, true);
+  const request = new Request('https://office.invalid/document-preview', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ input: { documentId: identifier.parse(documentId) } }),
+    ...(signal ? { signal } : {}),
+  });
+  const response = await crmFetch(env, crmRequest(request, current, true, '/crm/v1/operations/document.content'));
+  if (!response.ok) {
+    const message = await response.text().catch(() => '');
+    throw new HTTPException(response.status as 400, { message: message || 'The CRM document is unavailable.' });
+  }
+  try { return documentContentEnvelope.parse(await response.json()).result; }
+  catch { throw new HTTPException(502, { message: 'The CRM returned an invalid document.' }); }
+}
+
+/** Read an authorised, current brochure artifact without accepting a storage location from the caller. */
+export async function crmBrochureArtifact(
+  env: Env,
+  principal: Principal,
+  brochureId: string,
+  artifactId: string,
+  signal?: AbortSignal,
+) {
+  const current = actor(principal, true);
+  const request = new Request('https://office.invalid/document-preview', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ input: { brochureId: identifier.parse(brochureId), artifactId: identifier.parse(artifactId) } }),
+    ...(signal ? { signal } : {}),
+  });
+  const response = await crmFetch(env, crmRequest(request, current, false, '/crm/v1/operations/brochure.artifact'));
+  if (!response.ok) {
+    const message = await response.text().catch(() => '');
+    throw new HTTPException(response.status as 400, { message: message || 'The CRM brochure is unavailable.' });
+  }
+  try { return brochureArtifactEnvelope.parse(await response.json()).result; }
+  catch { throw new HTTPException(502, { message: 'The CRM returned an invalid brochure artifact.' }); }
 }
 
 const providerIdentity = {

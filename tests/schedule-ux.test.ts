@@ -22,6 +22,10 @@ describe('native schedule registration bridge', () => {
     expect(OFFICE_SCHEDULE_COPY['delete.confirm']).toBe('Delete scheduled task');
     expect(OFFICE_SCHEDULE_COPY['delete.description']).toContain('delivered to chats stay available');
     expect(OFFICE_SCHEDULE_COPY['toast.deleted']).toBe('Scheduled task deleted.');
+    expect(OFFICE_SCHEDULE_COPY['host.target']).toBe('Send results to');
+    expect(OFFICE_SCHEDULE_COPY['host.targetNewOnce']).toBe('One chat');
+    expect(OFFICE_SCHEDULE_COPY['host.targetNew']).toBe('A new chat each time');
+    expect(OFFICE_SCHEDULE_COPY['rule.title']).toBe('Schedule');
   });
 
   it('wraps only main:schedules and preserves service receivers and callback props', () => {
@@ -68,7 +72,13 @@ describe('native schedule registration bridge', () => {
     expect(locale.dictionaries).toEqual([
       {
         namespace: 'schedule.manager',
-        dictionaries: { en: expect.objectContaining({ panel: 'Scheduled tasks', retained: 'keep' }) },
+        dictionaries: { en: expect.objectContaining({
+          panel: 'Scheduled tasks',
+          retained: 'keep',
+          'host.manualCreate': 'New scheduled task',
+          'detail.name': 'Name',
+          'detail.instruction': 'Instructions',
+        }) },
       },
       {
         namespace: 'schedule.catalog',

@@ -98,7 +98,7 @@ function Facts({ property }: { readonly property: CatalogueProperty }) {
         value === null || value === undefined || value === ""
           ? []
           : [
-              <div key={term}>
+              <div key={term} className={term === "Internal reference" ? "property-fact property-fact--internal" : "property-fact"}>
                 <dt>{term}</dt>
                 <dd>{value}</dd>
               </div>,
@@ -342,7 +342,6 @@ export function PropertyDetail({
       propertyHash(route.organisationId, property.id, instructionId, section),
     );
   };
-  const source = safeHttpsUrl(property.sourceUrl);
   const summary = propertySummary(property);
   const availableSections = availablePropertySections(props.profile);
   const sectionAvailable = availableSections.includes(route.section);
@@ -604,18 +603,6 @@ export function PropertyDetail({
                   ) : null}
                 </div>
                 <Facts property={property} />
-                <div className="property-actions">
-                  {source ? (
-                    <a
-                      className="button secondary"
-                      href={source}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Open source listing
-                    </a>
-                  ) : null}
-                </div>
               </section>
               <PhotosPanel
                 key={`${property.id}-${String(property.revision)}`}

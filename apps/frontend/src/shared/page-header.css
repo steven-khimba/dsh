@@ -38,4 +38,15 @@
 /* The embedded mobile frame sits below the shell's persistent header. */
 @media (max-width: 767px) {
   .embedded-account .office-page-header .office-page-header__heading > h1 { margin-inline-start: 0; }
+  /* Keep the semantic heading without repeating the shell title or its space. */
+  .embedded-account .office-page-header--mobile-shell-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }

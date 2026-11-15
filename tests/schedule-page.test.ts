@@ -200,6 +200,7 @@ describe('Office schedule page', () => {
     expect(page.type).toBe('section');
     expect(page.props?.['data-testid']).toBe('office-schedule-page');
     expect(elements(page).some(element => element.props?.className === 'office-schedule__rows')).toBe(true);
+    expect(button(page, 'new.action').props?.className).toContain('office-schedule__button--primary');
     expect(elements(page).some(element => element.props?.['data-testid'] === 'task-manager-page')).toBe(false);
     expect(facade.useTaskDetail).toHaveBeenCalledWith(props, snapshot, undefined);
   });
@@ -225,7 +226,13 @@ describe('Office schedule page', () => {
   it('keeps the phone editor full-height with persistent 44px actions', () => {
     expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('.office-schedule--detail > .office-schedule__toolbar { display: none; }');
     expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('.office-schedule__detail-pane :where(button) { min-height: 44px; }');
-    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('.office-schedule__detail-pane { display: flex; height: 100%; overflow: hidden; padding-bottom: 0; }');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('.office-schedule__detail-pane { display: flex; height: 100%; overflow: hidden; padding-bottom: 0; border-left: 0; }');
+  });
+
+  it('uses simple divided rows instead of a stack of cards', () => {
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('border-bottom: 1px solid var(--dsw-alias-border-l2); border-radius: 0;');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('background: transparent; cursor: pointer;');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).not.toContain('transform: translateY(-2px)');
   });
 
   it('keeps manual creation on the injected mutation observed by other schedule surfaces', async () => {

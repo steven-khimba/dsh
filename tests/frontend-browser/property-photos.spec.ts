@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { mkdir } from "node:fs/promises";
 import { test } from "./embedded-office.js";
 
 const labels = [
@@ -9,6 +10,15 @@ const labels = [
   "Bedroom",
   "Bathroom",
 ];
+async function captureProperty(page: Page, width: number) {
+  if (process.env["DSH_CAPTURE_PROPERTIES"] !== "1" || ![390, 1440].includes(width))
+    return;
+  await mkdir("/tmp/dsh-property-redesign", { recursive: true });
+  await page.screenshot({
+    path: `/tmp/dsh-property-redesign/property-${String(width)}.png`,
+    fullPage: true,
+  });
+}
 async function installGallery(
   page: Page,
   {
@@ -42,7 +52,7 @@ async function installGallery(
     priceDisplay: "€500,000",
     marketingType: "sale",
     status: "for_sale",
-    primaryImageUrl: null,
+    primaryImageUrl: photoLabels.length ? "https://photos.example.test/0.svg" : null,
     sourceUrl: null,
     archivedAt: archivedProperty ? "2026-11-14T09:00:00Z" : null,
     archivedPhotos: [],
@@ -55,7 +65,7 @@ async function installGallery(
   await page.route("https://photos.example.test/**", (route) =>
     route.fulfill({
       contentType: "image/svg+xml",
-      body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#819b83"/></svg>',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#dbe5e1"/><rect y="300" width="600" height="100" fill="#829987"/><path d="M110 305V170l190-105 190 105v135Z" fill="#f7f1e6"/><path d="m75 185 225-125 225 125-22 37L300 108 97 222Z" fill="#516b62"/><rect x="265" y="220" width="70" height="85" fill="#9c765c"/><rect x="155" y="205" width="65" height="55" fill="#8db1bd"/><rect x="380" y="205" width="65" height="55" fill="#8db1bd"/></svg>',
     }),
   );
   await page.route("**/api/me", (route) =>
@@ -228,9 +238,13 @@ test("photo filters, options and cover selection preserve one explicit revisione
     gallery.getByRole("button", { name: "Brochure preview" }),
   ).toBeEnabled();
   await gallery.getByRole("button", { name: "Brochure preview" }).click();
-  await expect(
-    page.getByRole("button", { name: /^Marketing/ }),
-  ).toHaveAttribute("aria-current", "page");
+  const sectionSelect = page.getByLabel("Property section");
+  if (await sectionSelect.isVisible())
+    await expect(sectionSelect).toHaveValue("marketing");
+  else
+    await expect(
+      page.getByRole("button", { name: /^Marketing/ }),
+    ).toHaveAttribute("aria-current", "page");
 });
 
 test("failed photo saves retain edits and the exact retry identity", async ({
@@ -291,6 +305,7 @@ test("photo gallery uses compact rows on phones and a two-column gallery when sp
         (element) => element.scrollWidth <= element.clientWidth,
       ),
     ).toBe(true);
+    await captureProperty(page, width);
   }
 });
 

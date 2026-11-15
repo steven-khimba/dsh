@@ -82,6 +82,7 @@ test('returning to Drafts does not restore a deleted draft from the initial list
   await page.getByRole('button', { name: 'Delete local draft', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm delete', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Local drafts · 0' })).toBeVisible();
+  await expect(page.getByText('No local drafts yet. Choose Compose to start one.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Back to mailbox', exact: true }).click();
   await page.getByRole('button', { name: 'Open local drafts' }).click();
   await expect(page.getByRole('heading', { name: 'Local drafts · 0' })).toBeVisible();

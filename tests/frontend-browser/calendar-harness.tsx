@@ -75,6 +75,7 @@ const officeClient: OfficeClient = {
       if (sources.find(source => source.id === fields.calendarId)?.readOnly !== false) throw new Error('This calendar is read-only.');
       const event = nextEvent(`event-${String(++eventSequence)}`, fields, 1);
       events = [...events, event];
+      document.documentElement.dataset.calendarLastMutation = JSON.stringify(event);
       document.documentElement.dataset.calendarMutations = String(Number(document.documentElement.dataset.calendarMutations ?? '0') + 1);
       return { event } as T;
     }

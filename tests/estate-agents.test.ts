@@ -277,7 +277,8 @@ describe('estate agency workspace',()=>{
     const response = await app.fetch(accountRequest(path), env);
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('image/webp');
-    expect(response.headers.get('cache-control')).toContain('no-store');
+    expect(response.headers.get('cache-control')).toBe('private, max-age=604800');
+    expect(response.headers.get('vary')).toContain('Cookie');
     expect(await response.text()).toBe('small WebP');
     expect(get).toHaveBeenCalledWith('original-key');
     expect(input).toHaveBeenCalledWith(source);
@@ -285,7 +286,8 @@ describe('estate agency workspace',()=>{
     expect(output).toHaveBeenCalledWith({ format: 'image/webp', quality: 75, anim: false });
 
     const cached = await app.fetch(accountRequest(path), env);
-    expect(cached.headers.get('cache-control')).toContain('no-store');
+    expect(cached.headers.get('cache-control')).toBe('private, max-age=604800');
+    expect(put.mock.calls[0]![1].headers.get('cache-control')).toBe('max-age=604800');
     expect(await cached.text()).toBe('small WebP');
     expect(get).toHaveBeenCalledTimes(1);
     expect(input).toHaveBeenCalledTimes(1);

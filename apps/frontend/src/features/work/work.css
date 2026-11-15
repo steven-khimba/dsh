@@ -1,0 +1,78 @@
+.panel.files-section {
+  margin-top: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.panel.files-section + .panel.files-section {
+  margin-top: 32px;
+  padding-top: 28px;
+  border-top: 1px solid var(--line);
+}
+
+.files-section > h2,
+.files-section > .section-heading {
+  margin-bottom: 12px;
+}
+
+.file-list {
+  border-top: 1px solid var(--line);
+}
+
+.file-list li {
+  min-height: 72px;
+  padding: 14px 0;
+}
+
+.file-list li > strong,
+.file-list .row-button strong {
+  color: var(--ink);
+  font-size: .95rem;
+  line-height: 1.4;
+}
+
+.file-list .row-button {
+  min-height: 0;
+  padding: 0;
+}
+
+.file-list li > .actions {
+  margin-top: 0;
+}
+
+.file-list li > .actions > a,
+.file-actions summary {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  color: var(--blue);
+  text-decoration: none;
+}
+
+.file-list li > .actions > a:hover,
+.file-actions summary:hover {
+  text-decoration: underline;
+}
+
+.files-empty {
+  margin: 0;
+  padding: 24px 0;
+}
+
+@media (max-width: 767px) {
+  .panel.files-section {
+    margin-top: 24px;
+  }
+
+  .panel.files-section + .panel.files-section {
+    margin-top: 28px;
+    padding-top: 24px;
+  }
+
+  .file-list li {
+    min-height: 0;
+    padding: 16px 0;
+  }
+}

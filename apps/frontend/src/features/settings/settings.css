@@ -1,13 +1,15 @@
 .settings-page { display:grid }
 .settings-layout { display:grid; grid-template-columns:minmax(170px,210px) minmax(0,780px); align-items:start; gap:clamp(28px,4vw,56px) }
-.settings-navigation { position:sticky; top:20px; display:grid; gap:4px; padding:8px; border:1px solid var(--line); border-radius:10px; background:var(--surface) }
-.settings-navigation a { display:flex; align-items:center; min-height:42px; padding:8px 12px; border-radius:7px; color:var(--muted); font-size:.875rem; font-weight:620; text-decoration:none }
-.settings-navigation a:hover { color:var(--ink); background:var(--paper) }
-.settings-navigation a[aria-current="page"] { color:var(--ink); background:var(--paper); box-shadow:inset 2px 0 var(--blue) }
+.settings-navigation { position:sticky; top:20px; display:grid; gap:1px; padding:0 18px 0 0; border-right:1px solid var(--line) }
+.settings-navigation a { position:relative; display:flex; align-items:center; min-height:42px; padding:8px 14px 8px 0; color:var(--muted); font-size:.875rem; font-weight:620; text-decoration:none }
+.settings-navigation a:hover { color:var(--ink) }
+.settings-navigation a[aria-current="page"] { color:var(--ink); font-weight:720 }
+.settings-navigation a[aria-current="page"]::after { content:""; position:absolute; top:9px; right:-19px; bottom:9px; width:2px; border-radius:2px; background:var(--blue) }
 .settings-mobile-section { display:none }
 .settings-content,.settings-section { min-width:0 }
 .settings-section[hidden] { display:none }
 .settings-card { min-width:0; padding:24px 0; border:0; border-top:1px solid var(--line); background:transparent }
+.settings-section>.settings-card:first-child { padding-top:0; border-top:0 }
 .settings-page>.office-page-header { padding-bottom:24px }
 .settings-card>header { margin-bottom:18px }
 .settings-card h2,.settings-card h3 { margin:0 }
@@ -72,11 +74,13 @@
 .settings-logo-preview>div { display:grid; gap:3px; min-width:0 }
 .settings-logo-preview>div p { max-width:360px; margin:0; font-size:.78rem }
 .settings-logo-control p { margin:0 }
-.settings-agency-group+.settings-agency-group { margin-top:28px }
-.settings-group-heading { padding-bottom:12px; border-bottom:1px solid var(--line) }
+.settings-agency-group+.settings-agency-group { margin-top:42px }
+.settings-group-heading { padding-bottom:10px }
 .settings-group-heading p { margin:0; color:var(--ink); font-weight:750 }
 .settings-group-heading span { display:block; margin-top:5px; color:var(--muted); font-size:.875rem; line-height:1.45 }
-.settings-empty { padding:16px; border:1px dashed var(--line); border-radius:8px; background:color-mix(in srgb,var(--surface) 70%,var(--paper)) }
+.settings-agency-group>.settings-card { padding:18px 0 0; border:0 }
+.settings-agency-group>.settings-card+.settings-card { margin-top:22px; padding-top:22px; border-top:1px solid var(--line) }
+.settings-empty { padding:4px 0 }
 .settings-empty p { margin:5px 0 0 }
 .settings-error { color:light-dark(#982626,#ff8585)!important }
 .settings-invite { display:grid; grid-template-columns:minmax(0,1fr) 180px auto; align-items:end; gap:12px }

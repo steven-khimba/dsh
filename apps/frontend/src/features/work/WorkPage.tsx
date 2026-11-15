@@ -6,6 +6,8 @@ import { PageHeader } from '../../shared/PageHeader.js';
 import { errorMessage } from '../../shared/Status.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
 import { usePanelActive } from '../../adapters/panel-activity.js';
+import { isPreviewableDocument, openDocumentPreview } from '../../shared/document-preview.js';
+import './work.css';
 
 const starters = [
   ['Create a document', 'Draft a polished document. Ask me what it is for and who will read it before writing.'],
@@ -63,10 +65,10 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
       .catch((error: unknown) => { setActionFailure(errorMessage(error)); }).finally(() => { setBusy(false); });
   };
   const files = workspace?.files ?? [];
-  const renderFiles = (items: readonly WorkspaceFile[], allowDelete = false) => items.length ? <ul className="work-list file-list">{items.map(file => <li key={file.id}>
-    <strong>{file.filename}</strong><span>{Math.max(1, Math.round(file.bytes / 1024))} KB · {new Date(file.createdAt).toLocaleDateString('en-IE')}</span>
+  const renderFiles = (items: readonly WorkspaceFile[], allowDelete = false, emptyMessage = 'Files you create will appear here.') => items.length ? <ul className="work-list file-list">{items.map(file => <li key={file.id}>
+    {isPreviewableDocument('', file.filename) ? <button type="button" className="text-button row-button" onClick={() => { openDocumentPreview({ source: { owner: 'workspace-file', artifactId: file.id, artifactVersion: file.version, bytes: file.bytes }, filename: file.filename, downloadUrl: `/api/files/${encodeURIComponent(file.id)}` }); }}><strong>{file.filename}</strong></button> : <strong>{file.filename}</strong>}<span>{Math.max(1, Math.round(file.bytes / 1024))} KB · {new Date(file.createdAt).toLocaleDateString('en-IE')}</span>
     <div className="actions"><a href={`/api/files/${encodeURIComponent(file.id)}`} download aria-label={`Download ${file.filename}`}>Download</a>{allowDelete ? <details className="file-actions"><summary aria-label={`Actions for ${file.filename}`}>Actions</summary><button type="button" className="text-button danger-text" aria-label={`Delete ${file.filename}`} disabled={busy} onClick={() => { setRemove(file); }}>Delete</button></details> : null}</div>
-  </li>)}</ul> : <p className="muted">Nothing here yet.</p>;
+  </li>)}</ul> : <p className="muted files-empty">{emptyMessage}</p>;
   return <>
     <PageHeader
       title={props.filesOnly ? 'All files' : 'What would you like to get done?'}
@@ -81,8 +83,8 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
       <section className="panel"><h2>Start with a task</h2><div className="starter-grid">{starters.map(([label, prompt]) => <button key={label} type="button" className="secondary" disabled={!props.profile.modelConfigured || busy} onClick={() => { action(() => props.onLaunch({ intent: 'new', prompt })); }}>{label}</button>)}</div></section>
       <section className="panel"><h2>Recent conversations</h2>{workspace?.conversations.length ? <ul className="work-list">{[...workspace.conversations].sort((a, b) => b.createdAt - a.createdAt).slice(0, 5).map(chat => <li key={chat.id}><button type="button" className="text-button row-button" disabled={!props.profile.modelConfigured || busy} onClick={() => { action(() => props.onLaunch({ sessionId: chat.id })); }}><strong>{chat.title}</strong><span>{new Date(chat.createdAt).toLocaleDateString('en-IE')}</span></button></li>)}</ul> : <p className="muted">Your recent conversations will appear here.</p>}</section>
     </> : null}
-    <section className="panel"><div className="section-heading"><h2>Finished work</h2>{!props.filesOnly ? <button type="button" className="text-button" onClick={() => { props.onNavigate('#work/files'); }}>View all files</button> : null}</div>{renderFiles(files.filter(isDeliverable).slice(0, props.filesOnly ? undefined : 4), props.filesOnly)}</section>
-    {props.filesOnly ? <section className="panel"><h2>Source and supporting files</h2>{renderFiles(files.filter(file => !isDeliverable(file)), true)}</section> : null}
+    <section className="panel files-section"><div className="section-heading"><h2>Finished work</h2>{!props.filesOnly ? <button type="button" className="text-button" onClick={() => { props.onNavigate('#work/files'); }}>View all files</button> : null}</div>{renderFiles(files.filter(isDeliverable).slice(0, props.filesOnly ? undefined : 4), props.filesOnly)}</section>
+    {props.filesOnly ? <section className="panel files-section"><h2>Source and supporting files</h2>{renderFiles(files.filter(file => !isDeliverable(file)), true, 'Uploaded source and supporting files will appear here.')}</section> : null}
     <ConfirmDialog open={remove !== undefined} title={`Delete ${remove?.filename ?? 'file'}?`} confirmLabel="Delete file" destructive busy={busy} onClose={() => { setRemove(undefined); }} onConfirm={() => { if (remove) action(() => service.removeFile(remove)); }}>
       <p>This permanently removes the saved file and its earlier versions. Any active task will stop.</p>
     </ConfirmDialog>

@@ -660,11 +660,12 @@ test("detail access loss invalidates retained directory results and speculative 
   await expect(page.getByRole("alert").filter({ hasText: "Property access was removed." }).first()).toBeVisible();
 });
 
-test("catalogue-only property controls use the authorised projection without generic CRM reads", async ({ page }) => {
+test("catalogue-only property controls use the authorised projection without generic CRM reads", async ({ page }, testInfo) => {
   const selected = instruction("instruction-catalogue", "sale");
   const base = property("property-catalogue", "Catalogue property", 7);
   const detail = {
     ...base,
+    sourceUrl: "https://listings.example.test/catalogue-property",
     editor: {
       ...base.editor,
       instruction: instructionEditorProjection(selected),
@@ -712,9 +713,23 @@ test("catalogue-only property controls use the authorised projection without gen
     page.getByRole("heading", { name: "Catalogue property" }),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Edit property" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Open brochure" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open brochure" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Download brochure" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Regenerate brochure" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open source listing" })).toHaveCount(0);
+  await expect(page.getByText("Property PDF", { exact: true })).toHaveCount(0);
+  for (const width of [1440, 1024, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const facts = page.locator('.property-overview-facts');
+    await expect(facts).toHaveCSS('border-top-width', '0px');
+    const title = await facts.getByRole('heading', { name: 'Property facts' }).boundingBox();
+    const edit = await facts.getByRole('button', { name: 'Edit property' }).boundingBox();
+    expect(title).not.toBeNull();
+    expect(edit).not.toBeNull();
+    expect(Math.abs((title?.y ?? 0) + (title?.height ?? 0) / 2 - (edit?.y ?? 0) - (edit?.height ?? 0) / 2)).toBeLessThan(2);
+    expect(await page.locator('html').evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(width);
+    if (width === 390 || width === 1440) await page.screenshot({ path: testInfo.outputPath(`property-overview-${String(width)}.png`), fullPage: true });
+  }
   await expect(page.getByText("Brochure history")).toHaveCount(0);
   await expect(page.locator("iframe[title^='Brochure preview']")).toHaveCount(0);
   await page.getByRole("button", { name: "Edit property" }).click();

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
-import { createPeopleClient, peopleRecordName, type GroupData, type OrganisationData, type PartyData, type PartyDetail, type PartyKind, type PartyRecord, type PersonData, type PostalAddress, type RelationshipItem } from '../../adapters/people-client.js';
+import { createPeopleClient, peopleRecordName, type ActivityItem, type GroupData, type OrganisationData, type PartyData, type PartyDetail, type PartyKind, type PartyRecord, type PersonData, type PostalAddress, type RelationshipItem } from '../../adapters/people-client.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
 import { Dialog } from '../../shared/Dialog.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
@@ -14,8 +14,9 @@ import './people.css';
 
 const entityNames: Readonly<Record<string, string>> = { company: 'Company', partnership: 'Partnership', trust: 'Trust', public_body: 'Public body', charity: 'Charity', other: 'Other' };
 const purposeNames: Readonly<Record<string, string>> = { purchasers: 'Purchasers', owners: 'Owners', applicants: 'Applicants', tenants: 'Tenants', other: 'Other' };
-const channelNames: Readonly<Record<string, string>> = { email: 'Email', telephone: 'Telephone', post: 'Post', none: 'None' };
+const channelNames: Readonly<Record<string, string>> = { email: 'Email', telephone: 'Telephone', post: 'Post' };
 const roleNames: Readonly<Record<string, string>> = { buyer: 'Buyer', landlord: 'Landlord', renter: 'Renter', seller: 'Seller' };
+const humanise = (value: string): string => value.replaceAll('_', ' ').replace(/^./u, character => character.toUpperCase());
 const typeName = (kind: PartyKind): string => directory[kind].singular;
 const directoryScopeKey = (userId: string, organisationId: string): string => JSON.stringify([userId, organisationId, 'directory']);
 const recordScopeKey = (userId: string, organisationId: string, recordId: string): string => JSON.stringify([userId, organisationId, 'record', recordId]);
@@ -101,7 +102,7 @@ function Directory({ kind, setKind, client, organisationId, scopeIdentity, archi
     const data = record.data as PersonData; return [preferred(data.emails), preferred(data.telephones), data.addresses[0]?.townOrCity].filter(Boolean).join(' · ');
   };
   return <>
-    <PageHeader title={directory[kind].tab} />
+    <PageHeader title={directory[kind].tab} mobileShellTitle={kind === 'person'} />
     <PeopleTabs current={kind} onSelect={value => { if (value === 'staff') onStaff(); else { setKind(value); if (value !== 'person') setArchivedOnly(false); } }} />
     <form className="people-directory-toolbar" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); }}>
       <label className="visually-hidden" htmlFor="people-directory-query">Search {directory[kind].plural}</label>
@@ -126,13 +127,23 @@ function Summary({ detail, organisationId }: { readonly detail: PartyDetail; rea
     return <span key={`${item.value}:${String(index)}`}>{target ? <a href={target}>{item.value}</a> : item.value}{item.preferred ? ' (preferred)' : ''}</span>;
   })}</span>;
   const heading = peopleRecordName(record);
-  const facts: readonly [string, ReactNode][] = record.kind === 'person' ? (() => { const person = data as PersonData; const fullName = [person.givenName, person.familyName].filter(Boolean).join(' '); return [['Full name', fullName && fullName !== heading ? fullName : null], ['Email', person.emails.length > 0 ? contactValues(person.emails, emailHref) : null], ['Telephone', person.telephones.length > 0 ? contactValues(person.telephones, telephoneHref) : null], ['Postal address', person.addresses.map(addressText).join('\n')], ['Preferred channel', person.preferredChannel ? channelNames[person.preferredChannel] : null], ['Source', person.source]]; })()
+  const facts: readonly [string, ReactNode][] = record.kind === 'person' ? (() => { const person = data as PersonData; const fullName = [person.givenName, person.familyName].filter(Boolean).join(' '); return [['Full name', fullName && fullName !== heading ? fullName : null], ['Email', person.emails.length > 0 ? contactValues(person.emails, emailHref) : null], ['Telephone', person.telephones.length > 0 ? contactValues(person.telephones, telephoneHref) : null], ['Postal address', person.addresses.map(addressText).join('\n')], ['Preferred contact', person.preferredChannel && person.preferredChannel !== 'none' ? channelNames[person.preferredChannel] ?? person.preferredChannel.replaceAll('_', ' ') : null]]; })()
     : record.kind === 'organisation' ? (() => { const organisation = data as OrganisationData; return [['Legal name', organisation.legalName !== heading ? organisation.legalName : null], ['Trading name', organisation.tradingName && organisation.tradingName !== heading ? organisation.tradingName : null], ['Entity type', entityNames[organisation.entityType]], ['Registration', [organisation.registrationJurisdiction, organisation.registrationNumber].filter(Boolean).join(' · ')], ['Email', organisation.emails.length > 0 ? contactValues(organisation.emails, emailHref) : null], ['Telephone', organisation.telephones.length > 0 ? contactValues(organisation.telephones, telephoneHref) : null], ['Postal address', organisation.addresses.map(addressText).join('\n')]]; })()
       : [['Purpose', purposeNames[(data as GroupData).purpose]]];
   const emails = record.kind === 'party_group' ? [] : (data as PersonData | OrganisationData).emails;
   const telephones = record.kind === 'party_group' ? [] : (data as PersonData | OrganisationData).telephones;
   const email = preferredContactHref(emails, emailHref);
   const telephone = preferredContactHref(telephones, telephoneHref);
+  const visibleFacts = facts.filter(([, value]) => value !== null && value !== undefined && value !== '');
+  return <section className="people-summary"><h2>{record.kind === 'person' ? 'Contact details' : record.kind === 'organisation' ? 'Organisation details' : 'Group details'}</h2>
+    {email || telephone ? <div className="people-contact-actions" aria-label="Contact actions">{email ? <a href={email}>Email</a> : null}{telephone ? <a href={telephone}>Call</a> : null}</div> : null}
+    {visibleFacts.length > 0 ? <dl>{visibleFacts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> : <p className="people-summary-empty">No details have been added yet.</p>}
+    {detail.linkedParties.length > 0 && <><h3>{record.kind === 'organisation' ? 'Associated people' : 'Members'}</h3><ul className="people-linked">{detail.linkedParties.map(party => { const href = linkedRecordHash(organisationId, party); return <li key={party.id}>{href === undefined ? <span>{party.name}</span> : <a href={href}>{party.name}</a>}<small>{party.kind.replaceAll('_', ' ')}</small></li>; })}</ul></>}
+  </section>;
+}
+
+function RecordUtilities({ record, organisationId }: { readonly record: PartyRecord; readonly organisationId: string }) {
+  const source = record.kind === 'person' ? (record.data as PersonData).source : null;
   const recordHref = `/account${peopleRecordHash(organisationId, record.id)}`;
   const [copyStatus, setCopyStatus] = useState<string>();
   const copyLink = async () => {
@@ -141,13 +152,11 @@ function Summary({ detail, organisationId }: { readonly detail: PartyDetail; rea
       setCopyStatus('Link copied.');
     } catch { setCopyStatus('Could not copy the link.'); }
   };
-  return <section className="people-summary"><h2>{record.kind === 'person' ? 'Contact details' : record.kind === 'organisation' ? 'Organisation details' : 'Group details'}</h2>
-    {email || telephone ? <div className="people-contact-actions" aria-label="Contact actions">{email ? <a href={email}>Email</a> : null}{telephone ? <a href={telephone}>Call</a> : null}</div> : null}
-    <dl>{facts.filter(([, value]) => value !== null && value !== undefined && value !== '').map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-    {detail.linkedParties.length > 0 && <><h3>{record.kind === 'organisation' ? 'Associated people' : 'Members'}</h3><ul className="people-linked">{detail.linkedParties.map(party => { const href = linkedRecordHash(organisationId, party); return <li key={party.id}>{href === undefined ? <span>{party.name}</span> : <a href={href}>{party.name}</a>}<small>{party.kind.replaceAll('_', ' ')}</small></li>; })}</ul></>}
-    <div className="people-record-link-actions"><a className="people-direct-link" target="_blank" rel="noopener" href={recordHref}>Open {typeName(record.kind)} in new tab ↗</a><button type="button" className="people-text-button" onClick={() => { copyLink().catch(() => undefined); }}>Copy {typeName(record.kind)} link</button></div>
+  return <details className="people-record-utilities"><summary>Record details</summary>
+    {source ? <dl className="people-provenance"><div><dt>Source</dt><dd>{source}</dd></div></dl> : null}
+    <div className="people-record-link-actions"><a className="people-direct-link" target="_blank" rel="noopener" href={recordHref}>Open in new tab ↗</a><button type="button" className="people-text-button" onClick={() => { copyLink().catch(() => undefined); }}>Copy link</button></div>
     <p className="people-copy-status" role="status">{copyStatus}</p>
-  </section>;
+  </details>;
 }
 
 function ContactRoles({ client, record }: { readonly client: ReturnType<typeof createPeopleClient>; readonly record: PartyRecord }) {
@@ -164,7 +173,7 @@ function ContactRoles({ client, record }: { readonly client: ReturnType<typeof c
   if (failure) return <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" onClick={() => { setBadges(undefined); setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button></>;
   if (!badges) return <p role="status" className="people-status">Loading contact roles…</p>;
   return badges.length > 0
-    ? <div className="people-badges" aria-label="Current roles">{badges.map(role => <span key={role}>{roleNames[role] ?? role}</span>)}</div>
+    ? <div className="people-badges" aria-label="Current roles">{badges.map(role => <span key={role}>{roleNames[role] ?? humanise(role)}</span>)}</div>
     : <p>No current property roles.</p>;
 }
 
@@ -185,11 +194,32 @@ function RelationshipSummary({ client, record, organisationId, active, onOpen, o
   const current = result.scope === scope ? result : { scope };
   const { items, failure } = current;
   const counterpart = (item: RelationshipItem) => item.relationship.data.fromPartyId === record.id ? item.target : item.party;
-  return <section className="people-relationship-summary"><h2>Relationships</h2>
+  return <section className="people-relationship-summary"><h2>Connected records</h2>
     {failure ? <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" onClick={() => { setAttempt(value => value + 1); }}>Try again</button></>
       : items === undefined ? <p role="status" className="people-status">Loading relationships…</p>
-        : items.length === 0 ? <><p>No relationships recorded.</p><button type="button" className="people-text-button" onClick={onOpen}>View relationships</button></>
-          : <><ul>{items.slice(0, 3).map(item => { const other = counterpart(item); const href = linkedRecordHash(organisationId, other); const role = relationshipRoleNames[item.relationship.data.role] ?? item.relationship.data.role.replaceAll('_', ' '); return <li key={item.relationship.id}>{href ? <a href={href} onClick={event => { event.preventDefault(); onNavigate(href); }}>{other.name || 'Untitled record'}</a> : <span>{other.name || 'Untitled record'}</span>}<small>{role}</small></li>; })}</ul><button type="button" className="people-text-button" onClick={onOpen}>View all relationships</button></>}
+        : items.length === 0 ? <><p>No connected properties or people yet.</p><button type="button" className="people-text-button" onClick={onOpen}>Add a connection</button></>
+          : <><ul>{items.slice(0, 3).map(item => { const other = counterpart(item); const href = linkedRecordHash(organisationId, other); const role = relationshipRoleNames[item.relationship.data.role] ?? humanise(item.relationship.data.role); return <li key={item.relationship.id}>{href ? <a href={href} onClick={event => { event.preventDefault(); onNavigate(href); }}>{other.name || 'Untitled record'}</a> : <span>{other.name || 'Untitled record'}</span>}<small>{role}</small></li>; })}</ul><button type="button" className="people-text-button" onClick={onOpen}>See all connections</button></>}
+  </section>;
+}
+
+function RecentContext({ client, record, active, onOpen }: { readonly client: ReturnType<typeof createPeopleClient>; readonly record: PartyRecord; readonly active: boolean; readonly onOpen: () => void }) {
+  const [result, setResult] = useState<{ readonly items?: readonly ActivityItem[]; readonly failure?: string }>({});
+  useEffect(() => {
+    if (!active || record.archivedAt) return;
+    const controller = new AbortController();
+    client.listActivity(record, undefined, controller.signal).then(page => {
+      if (!controller.signal.aborted) setResult({ items: page.activities });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setResult({ failure: errorMessage(error) });
+    });
+    return () => { controller.abort(); };
+  }, [active, client, record]);
+  return <section className="people-recent-context"><h2>Recent context</h2>
+    {record.archivedAt ? <p>This record is archived.</p>
+      : result.failure ? <p className="people-muted">Recent activity is unavailable.</p>
+        : result.items === undefined ? <p role="status" className="people-status">Loading recent context…</p>
+          : result.items.length === 0 ? <><p>No notes or activity yet.</p><button type="button" className="people-text-button" onClick={onOpen}>Add a note</button></>
+            : <><ol>{result.items.slice(0, 2).map(item => <li key={item.id}><p>{item.summary}</p><time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleDateString('en-IE', { day: 'numeric', month: 'short', year: 'numeric' })}</time></li>)}</ol><button type="button" className="people-text-button" onClick={onOpen}>See all activity</button></>}
   </section>;
 }
 
@@ -221,7 +251,7 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
     try { const saved = await client.archivePerson(record.id, record.revision, archiveKey.current); await onReload(saved); setMoreOpen(false); } catch (error) { setFailure(errorMessage(error)); setArchiving(false); }
   };
   return <>
-    <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={!record.archivedAt || showMore ? <>{!record.archivedAt ? <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button> : null}{showMore ? <button type="button" className="people-secondary" onClick={() => { setMoreMounted(true); setMoreOpen(true); }}>Manage record</button> : null}</> : undefined}>
+    <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={!record.archivedAt || showMore ? <>{!record.archivedAt ? <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button> : null}{showMore ? <button type="button" className="people-manage-button" aria-label="Manage record" onClick={() => { setMoreMounted(true); setMoreOpen(true); }}>Manage</button> : null}</> : undefined}>
       <button type="button" className="people-back" onClick={onBack}>← All {directory[record.kind].plural}</button>
     </PageHeader>
     {record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
@@ -231,7 +261,8 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
     <div className="people-record-content">
       <div id={`${sectionId}-overview-panel`} role="tabpanel" aria-labelledby={`${sectionId}-overview-tab`} hidden={activeSection !== 'overview'}>
         <div className="people-record-overview"><Summary detail={detail} organisationId={organisationId} />
-          <aside className="people-record-aside">{record.kind === 'person' ? <section><h2>Contact roles</h2><ContactRoles client={client} record={record} /></section> : null}{activeSection === 'overview' ? <RelationshipSummary client={client} record={record} organisationId={organisationId} active onNavigate={props.onNavigate} onOpen={() => { selectSection('relationships'); }} /> : null}</aside>
+          <aside className="people-record-aside">{record.kind === 'person' ? <section><h2>Property roles</h2><ContactRoles client={client} record={record} /></section> : null}{activeSection === 'overview' ? <><RelationshipSummary client={client} record={record} organisationId={organisationId} active onNavigate={props.onNavigate} onOpen={() => { selectSection('relationships'); }} /><RecentContext client={client} record={record} active onOpen={() => { selectSection('activity'); }} /></> : null}</aside>
+          <RecordUtilities record={record} organisationId={organisationId} />
         </div>
       </div>
       <div id={`${sectionId}-relationships-panel`} role="tabpanel" aria-labelledby={`${sectionId}-relationships-tab`} hidden={activeSection !== 'relationships'}>{visitedSections.has('relationships') ? <RelationshipsPanel client={client} record={record} organisationId={organisationId} onNavigate={props.onNavigate} onChanged={onReload} canEditRestricted={props.profile.crmScope === 'full'} /> : null}</div>

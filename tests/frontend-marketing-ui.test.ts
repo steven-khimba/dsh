@@ -9,6 +9,7 @@ let browser: Browser;
 let origin = '';
 let closeServer: (() => Promise<void>) | undefined;
 let source = '';
+let styles = '';
 
 type HarnessMode = 'marketing' | 'marketing-booleans' | 'create' | 'create-conflict' | 'create-recovery' | 'create-recovery-conflict' | 'create-uncertain' | 'marketing-job' | 'marketing-pending' | 'marketing-conflict' | 'marketing-conflict-same' | 'marketing-adoption-race' | 'marketing-video' | 'guided-campaign' | 'brand-job' | 'brand-review';
 const capture = async (page: Page, name: string): Promise<void> => {
@@ -38,13 +39,14 @@ beforeAll(async () => {
         import React from 'react';
         import { createRoot } from 'react-dom/client';
         import { AgencyBrandPage, GuidedPropertiesPage, MarketingPage, CreatePropertyPage } from './apps/frontend/src/features/marketing/index.ts';
+        import './apps/frontend/src/features/marketing/marketing.css';
         const property = { id:'property-1', address:'1 Main Street', marketingType:'sale', status:'draft', factsStatus:'confirmed', facts:{}, factSuggestions:[], factConflicts:[], revision:4 };
         const content = { headline:'A fine home', description:'Original copy', features:['Garden'], socialCaptions:['For sale'], approvalEmail:'Please review.' };
         const assets = [
           { id:'photo-1', kind:'photo', filename:'front.jpg', contentType:'image/jpeg', bytes:100 },
           { id:'photo-2', kind:'photo', filename:'garden.jpg', contentType:'image/jpeg', bytes:100 },
         ];
-        const campaign = { id:'campaign-1', propertyId:'property-1', brandVersionId:'brand-1', version:2, revision:4, propertyRevision:4, status:'ready', content, issues:[], photoOrder:['photo-1','photo-2'], crops:{'photo-1':'top'}, assetIds:['photo-1','photo-2'], stale:false, approvalEligible:true, files:[] };
+        const campaign = { id:'campaign-1', propertyId:'property-1', brandVersionId:'brand-1', version:2, revision:4, propertyRevision:4, status:'ready', content, issues:[], photoOrder:['photo-1','photo-2'], crops:{'photo-1':'top'}, assetIds:['photo-1','photo-2'], stale:false, approvalEligible:true, files:[{ id:'campaign-preview-1', kind:'preview', filename:'window-card-preview.png', contentType:'image/png', bytes:2048, previewUrl:'/api/estate-agents/campaigns/campaign-1/preview/campaign-preview-1' }] };
         const detail = { property, assets, campaigns:[campaign], campaignPage:{hasMore:false,nextCursor:null}, jobs:[], history:[] };
         const profile = { authenticated:true, user:{id:'user-1',email:'user@example.test'}, organisationId:'org-1', organisations:[{id:'org-1',name:'Agency',role:'owner'}], agencyExperience:true, estateAgents:{enabled:true,voiceEnabled:false}, crmScope:'full' };
         const createKeys = [], createBodies = [], draftWrites = [], retryPaths = [], campaignUpdateRequests = [], factConfirmations = [], attachmentTargets = [], voiceTargets = [], navigations = [], brandActivationRequests = [];
@@ -255,10 +257,16 @@ beforeAll(async () => {
     define: { 'process.env.NODE_ENV': '"development"' },
   });
   source = bundle.outputFiles.find(file => file.path.endsWith('.js'))?.text ?? '';
+  styles = bundle.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '';
   if (!source) throw new Error('The marketing browser harness did not produce JavaScript.');
-  const server = createServer((_request, response) => {
+  const server = createServer((request, response) => {
+    if (request.url?.includes('/preview/') || request.url?.startsWith('/fixtures/')) {
+      response.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
+      response.end('<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1120" viewBox="0 0 900 1120"><rect width="900" height="1120" fill="#f6f1e8"/><rect x="55" y="55" width="790" height="515" rx="8" fill="#d8e2df"/><path d="M55 475 280 260l145 135 120-105 300 250v30H55Z" fill="#789184"/><text x="70" y="680" fill="#172027" font-family="system-ui,sans-serif" font-size="32" font-weight="700">1 Main Street</text><text x="70" y="730" fill="#65706b" font-family="system-ui,sans-serif" font-size="20">A considered home in the heart of Dublin</text><line x1="70" y1="795" x2="830" y2="795" stroke="#b6b2a8"/><text x="70" y="865" fill="#172027" font-family="system-ui,sans-serif" font-size="44" font-weight="700">For sale · €500,000</text><text x="70" y="1010" fill="#176fc1" font-family="system-ui,sans-serif" font-size="24" font-weight="700">PROOF AGENCY</text></svg>');
+      return;
+    }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    response.end('<!doctype html><html><body><div id="root"></div></body></html>');
+    response.end(`<!doctype html><html><head><style>:root{--ink:#172027;--muted:#667079;--blue:#176fc1;--line:#d9dee2;--surface:#fff;--paper:#f6f7f7;--accent-label:#fff}*{box-sizing:border-box}body{margin:0;padding:32px;color:var(--ink);background:var(--paper);font:16px/1.4 system-ui,sans-serif}#root{max-width:1280px;margin:auto}${styles}</style></head><body><div id="root"></div></body></html>`);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -285,6 +293,7 @@ describe('frontend marketing browser interactions', () => {
       const campaignTab = page.getByRole('button', { name: '3. Campaign' });
       await expect.poll(() => campaignTab.getAttribute('aria-current')).toBe('page');
       await expect.poll(() => page.getByLabel('Headline').inputValue()).toBe('A fine home');
+      await expect.poll(() => page.locator('.mk-campaign-preview img').count()).toBe(1);
       await capture(page, 'campaign-1440');
 
       await page.evaluate(() => { (window as unknown as { MarketingHarness: { navigate(hash: string): void } }).MarketingHarness.navigate('#properties/org-1/property-1/documents'); });
@@ -318,6 +327,8 @@ describe('frontend marketing browser interactions', () => {
       await expect.poll(() => selector.inputValue()).toBe('video');
       await selector.selectOption('campaign');
       await expect.poll(() => page.getByLabel('Headline').isVisible()).toBe(true);
+      await expect.poll(() => page.locator('.mk-campaign-preview img').count()).toBe(1);
+      expect(await page.locator('.mk-campaign-editor-panel, .mk-campaign-sidebar').evaluateAll(elements => elements.map(element => element.classList.contains('mk-campaign-editor-panel') ? 'editor' : 'sidebar'))).toEqual(['editor', 'sidebar']);
       await capture(page, 'campaign-390');
     } finally { await page.context().close(); }
   });
@@ -610,6 +621,7 @@ describe('frontend marketing browser interactions', () => {
       await page.setViewportSize({ width: 390, height: 844 });
       await capture(page, 'agency-brand-390');
       const specification = page.getByRole('heading', { name: 'Brand specification v1' });
+      expect(await page.locator('.mk-brand-version, .mk-brand-review > aside').evaluateAll(elements => elements.map(element => element.classList.contains('mk-brand-version') ? 'preview' : 'history'))).toEqual(['preview', 'history']);
       const sources = page.getByRole('heading', { name: 'Brand sources' });
       const positions = await Promise.all([specification.boundingBox(), sources.boundingBox()]);
       expect(positions[0]?.y ?? Number.POSITIVE_INFINITY).toBeLessThan(positions[1]?.y ?? 0);

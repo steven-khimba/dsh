@@ -220,6 +220,9 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
     : state.date;
   const initialStart = event ? calendarEditorStartValue(event) : localDateTimeInputValue(suggestedStart.toISOString());
   const initialEnd = event ? calendarEditorEndValue(event) : localDateTimeInputValue(new Date(suggestedStart.getTime() + 30 * 60_000).toISOString());
+  const [allDay, setAllDay] = useState(event?.allDay ?? false);
+  const [startValue, setStartValue] = useState(initialStart);
+  const [endValue, setEndValue] = useState(initialEnd);
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
   useEffect(() => { if (readOnly) dialogRef.current?.querySelector<HTMLButtonElement>('button')?.focus(); }, [readOnly]);
   useEffect(() => {
@@ -257,11 +260,12 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
     if (readOnly) return;
     const values = new FormData(formEvent.currentTarget);
     const allDay = values.get('allDay') === 'on';
-    const startInput = formText(values, 'start');
-    const endInput = formText(values, 'end');
+    const startInput = allDay ? `${formText(values, 'start')}T00:00` : formText(values, 'start');
+    const endInput = allDay ? `${formText(values, 'end')}T00:00` : formText(values, 'end');
     let instants: { readonly start: string; readonly end: string };
-    try { instants = calendarEditorInstants({ start: startInput, end: endInput, allDay, ...(event ? { original: event } : {}) }); }
+    try { instants = calendarEditorInstants({ start: startInput, end: endInput, allDay, ...(event && event.allDay === allDay ? { original: event } : {}) }); }
     catch (error) { setValidation(error instanceof Error ? error.message : 'Enter a valid start and end time.'); return; }
+    if (!formText(values, 'title').trim()) { setValidation('Enter a title for this event.'); return; }
     setValidation('');
     const fields: CalendarEventFields = {
       calendarId: formText(values, 'calendarId'), title: formText(values, 'title').trim(), allDay,
@@ -276,15 +280,15 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
       <form onSubmit={submit}>
         <label>Title<input name="title" required autoFocus={!readOnly} disabled={readOnly} defaultValue={event?.title ?? ''} /></label>
         <label>Calendar<select name="calendarId" required disabled={readOnly} defaultValue={event?.calendarId ?? sources[0]?.id}>{sources.map(source => <option key={source.id} value={source.id}>{source.name} · {source.account}</option>)}</select></label>
-        <div className="calendar-dialog__dates"><label>Starts<input name="start" type="datetime-local" required disabled={readOnly} defaultValue={initialStart} /></label><label>Ends<input name="end" type="datetime-local" required disabled={readOnly} defaultValue={initialEnd} /></label></div>
-        <label className="calendar-check"><input name="allDay" type="checkbox" disabled={readOnly} defaultChecked={event?.allDay} onChange={change => {
-          if (change.currentTarget.checked) return;
-          const form = change.currentTarget.form;
-          const start = form?.elements.namedItem('start'), end = form?.elements.namedItem('end');
-          if (!(start instanceof HTMLInputElement) || !(end instanceof HTMLInputElement) || !start.value || start.value !== end.value) return;
-          const instant = new Date(start.value);
-          if (Number.isFinite(instant.getTime())) end.value = localDateTimeInputValue(new Date(instant.getTime() + 30 * 60_000).toISOString());
+        <label className="calendar-check"><input name="allDay" type="checkbox" disabled={readOnly} checked={allDay} onChange={change => {
+          const next = change.currentTarget.checked;
+          if (!next && startValue.slice(0, 10) === endValue.slice(0, 10) && startValue === endValue) {
+            const instant = new Date(startValue);
+            if (Number.isFinite(instant.getTime())) setEndValue(localDateTimeInputValue(new Date(instant.getTime() + 30 * 60_000).toISOString()));
+          }
+          setAllDay(next);
         }} /><span>All-day event</span></label>
+        <div className="calendar-dialog__dates"><label>Starts<input name="start" type={allDay ? 'date' : 'datetime-local'} required disabled={readOnly} value={allDay ? startValue.slice(0, 10) : startValue} onChange={change => { const value = change.currentTarget.value; setStartValue(allDay && value ? `${value}T00:00` : value); }} /></label><label>Ends<input name="end" type={allDay ? 'date' : 'datetime-local'} required disabled={readOnly} value={allDay ? endValue.slice(0, 10) : endValue} onChange={change => { const value = change.currentTarget.value; setEndValue(allDay && value ? `${value}T00:00` : value); }} /></label></div>
         <p className="calendar-time-zone">Timed events use {timeZone}. All-day dates stay fixed across time zones.{readOnly ? ' This calendar can be viewed but not changed.' : ''}</p>
         <label>Location<input name="location" disabled={readOnly} defaultValue={event?.location ?? ''} /></label>
         <label>Notes<textarea name="notes" rows={3} disabled={readOnly} defaultValue={event?.notes ?? ''} /></label>
@@ -561,7 +565,7 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
           return <button type="button" key={dateKey(day)} className={['calendar-day', day.getMonth() !== month.getMonth() && 'outside', sameDay(day, new Date()) && 'today', sameDay(day, selected) && 'selected'].filter(Boolean).join(' ')} aria-label={`${dayTitle(day)}, ${String(dayEvents.length)} events`} aria-pressed={sameDay(day, selected)} onClick={() => { setDate(day); }} onDoubleClick={mouseEvent => { if (canWrite) { setDate(day); openEditor({ date: day }, mouseEvent.currentTarget); } }}><time dateTime={dateKey(day)}>{day.getDate()}</time><span className="calendar-day__events">{dayEvents.slice(0, 2).map(item => <span key={item.id} style={{ '--calendar-color': sourceById.get(item.calendarId)?.color ?? 'var(--accent)' } as CSSProperties}>{eventTime(item)} {item.title}</span>)}{dayEvents.length > 2 ? <small>+{String(dayEvents.length - 2)} more</small> : null}</span></button>;
         })}</div>
       </div> : <TimelineView view={view} selected={selected} eventsByDay={eventsByDay} sourceById={sourceById} canWrite={canWrite} onSelect={setDate} onOpen={openEditor} />}
-      <aside id="calendar-agenda" className="calendar-agenda" aria-labelledby="calendar-agenda-title" hidden={!agendaOpen}><div><p>Selected day</p><h2 id="calendar-agenda-title">{dayTitle(selected)}</h2></div>{loading && selectedEvents.length === 0 ? <p role="status">Loading events…</p> : selectedEvents.length === 0 ? <div className="calendar-agenda__empty"><p>No events</p><button type="button" className="calendar-button ghost" disabled={!canWrite} onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }}>Add an event</button></div> : <ol>{selectedEvents.map(item => { const source = sourceById.get(item.calendarId); return <li key={item.id}><button type="button" onClick={clickEvent => { openEditor({ event: item, date: new Date(item.start) }, clickEvent.currentTarget); }}><span className="calendar-agenda__time">{eventTime(item)}</span><strong>{item.title}</strong>{item.location ? <small>{item.location}</small> : null}<span className="calendar-agenda__source" style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties}>{source?.name}{source?.readOnly ? ' · Read only' : ''}</span></button></li>; })}</ol>}</aside>
+      <aside id="calendar-agenda" className="calendar-agenda" aria-labelledby="calendar-agenda-title" hidden={!agendaOpen}><div><p>Selected day</p><h2 id="calendar-agenda-title">{dayTitle(selected)}</h2></div>{loading && selectedEvents.length === 0 ? <p role="status">Loading events…</p> : selectedEvents.length === 0 ? <div className="calendar-agenda__empty"><p>Nothing planned for this day.</p><button type="button" className="calendar-button ghost" disabled={!canWrite} onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }}>Add an event</button></div> : <ol>{selectedEvents.map(item => { const source = sourceById.get(item.calendarId); return <li key={item.id}><button type="button" onClick={clickEvent => { openEditor({ event: item, date: new Date(item.start) }, clickEvent.currentTarget); }}><span className="calendar-agenda__time">{eventTime(item)}</span><strong>{item.title}</strong>{item.location ? <small>{item.location}</small> : null}<span className="calendar-agenda__source" style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties}>{source?.name}{source?.readOnly ? ' · Read only' : ''}</span></button></li>; })}</ol>}</aside>
     </div>
     {editor ? <EventEditor state={editor} sources={editorReadOnly ? sources.filter(source => source.id === editor.event?.calendarId) : writableSources} timeZone={timeZone} busy={busy} readOnly={editorReadOnly} requestError={error} onClose={() => { if (!busy) closeEditor(); }} onSave={save} onDelete={editor.event && !editorReadOnly ? remove : undefined} /> : null}
   </section>;

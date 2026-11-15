@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attentionDestination, continuedWork, displayTime } from '../apps/frontend/src/features/today/TodayPage.js';
+import { attentionDestination, continuedWork, displayTime, displayRecentTime } from '../apps/frontend/src/features/today/TodayPage.js';
 import { propertyDetailsDraftId, propertyDraftInstruction } from '../apps/frontend/src/contracts/property-drafts.js';
 
 describe('Today private draft destinations', () => {
@@ -44,5 +44,14 @@ describe('Today private draft destinations', () => {
     expect(displayTime('not-a-date')).toBe('');
     expect(displayTime('2026-11-14T12:30:00Z', 'UTC')).toContain('12:30');
     expect(displayTime('2026-11-14T12:30:00Z', 'invalid-zone')).toBe('');
+  });
+});
+
+describe('friendly recent-work dates', () => {
+  it('uses local calendar days across a month boundary', () => {
+    const now = new Date(2026, 10, 1, 12);
+    expect(displayRecentTime(new Date(2026, 10, 1, 9).getTime(), now)).toContain('Today');
+    expect(displayRecentTime(new Date(2026, 9, 31, 9).getTime(), now)).toContain('Yesterday');
+    expect(displayRecentTime(Number.NaN, now)).toBe('');
   });
 });

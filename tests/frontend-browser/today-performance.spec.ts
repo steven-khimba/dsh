@@ -10,7 +10,8 @@ const profile = {
   modelConfigured: true,
 };
 
-test('Today refreshes unfocused sections while focus is retained and stops polling when inactive', async ({ page }) => {
+test('Today refreshes all sections while focus is retained and stops polling when inactive', async ({ page }) => {
+  let attentionItems = 6;
   const reads = { attention: 0, work: 0, schedule: 0 };
   await page.clock.install();
   await page.route('**/api/me', route => route.fulfill({ json: profile }));
@@ -20,7 +21,7 @@ test('Today refreshes unfocused sections while focus is retained and stops polli
     reads[section] += 1;
     return route.fulfill({
       headers: { 'x-office-organisation': 'proof-org' },
-      json: { section, updatedAt: '2026-11-13T12:00:00.000Z', items: [] },
+      json: { section, updatedAt: '2026-11-13T12:00:00.000Z', items: section === 'attention' ? Array.from({ length: attentionItems }, (_, index) => ({ propertyId: `property-${String(index)}`, address: `Property ${String(index)} update ${String(reads.attention)}`, action: 'Review details', stage: 'details' })) : [] },
     });
   });
 
@@ -37,10 +38,24 @@ test('Today refreshes unfocused sections while focus is retained and stops polli
   await expect(attentionAction).toBeFocused();
   await page.clock.fastForward(30_000);
   await expect.poll(() => ({ ...reads })).toEqual({
-    attention: initialReads.attention,
+    attention: initialReads.attention + 1,
     work: initialReads.work + 1,
     schedule: initialReads.schedule + 1,
   });
+  await expect(attentionAction).toBeFocused();
+  const expand = page.getByRole('button', { name: 'Show all 6' });
+  await expand.focus();
+  await expand.press('Enter');
+  const collapse = page.getByRole('button', { name: 'Show less' });
+  await expect(collapse).toBeFocused();
+  await page.clock.fastForward(30_000);
+  await expect.poll(() => reads.attention).toBe(initialReads.attention + 2);
+  await expect(page.getByText(`Property 0 update ${String(initialReads.attention + 2)}`, { exact: true })).toBeVisible();
+  await expect(collapse).toBeFocused();
+
+  attentionItems = 3;
+  await page.clock.fastForward(30_000);
+  await expect(page.locator('.today-section--attention .work-list > li')).toHaveCount(3);
   await expect(attentionAction).toBeFocused();
 
   const shell = page.context().pages()[0];
