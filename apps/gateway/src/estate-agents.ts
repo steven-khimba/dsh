@@ -383,7 +383,39 @@ export async function estateAgentRequestForPrincipal(request:Request,env:Env,pri
   internal.route('/',estateAgents);
   return internal.fetch(request,env);
 }
-estateAgents.use('*',async(c,next)=>{if(!['GET','HEAD'].includes(c.req.method)&&(c.req.header('content-type')??'').startsWith('application/json'))await boundedBody(c.req.raw.clone(),256*1024);await next();});
+function estateBinaryUpload(method:string,path:string,contentType:string|undefined):boolean{
+  if(method==='POST'&&path.endsWith('/assets'))return true;
+  if(method==='PUT'&&/\/voice-drafts\/[^/]+\/chunks\/[^/]+$/u.test(path))return true;
+  const mediaType=contentType?.split(';')[0]?.trim().toLowerCase();
+  return method==='POST'&&/\/properties\/[^/]+\/voice-notes$/u.test(path)&&mediaType!=='application/json';
+}
+async function assertEstateCommandBodySize(request:Request,maximum:number):Promise<void>{
+  if(Number(request.headers.get('content-length')??0)>maximum)throw new HTTPException(413,{message:'File or response is too large'});
+  const reader=(request.clone().body as ReadableStream<Uint8Array>|null)?.getReader();
+  if(!reader)return;
+  let size=0;
+  try{
+    while(true){
+      const{value,done}=await reader.read();
+      if(done)return;
+      size+=value.length;
+      if(size>maximum){
+        // Awaiting cancellation of one tee branch can wait forever for the
+        // untouched request branch, which is deliberately abandoned on 413.
+        reader.cancel().catch(()=>undefined);
+        throw new HTTPException(413,{message:'File or response is too large'});
+      }
+    }
+  }finally{reader.releaseLock();}
+}
+estateAgents.use('*',async(c,next)=>{
+  if(!['GET','HEAD'].includes(c.req.method)&&!estateBinaryUpload(c.req.method,c.req.path,c.req.header('content-type'))){
+    // Request.json() parses bytes independently of their declared media type, so
+    // apply the JSON command limit by route rather than trusting Content-Type.
+    await assertEstateCommandBodySize(c.req.raw,256*1024);
+  }
+  await next();
+});
 async function uploadSignature(request: Request): Promise<Uint8Array> {
   // Request bodies are byte streams; Workers' merged body type loses the chunk type.
   const reader = (request.clone().body as ReadableStream<Uint8Array> | null)?.getReader();
@@ -1072,6 +1104,7 @@ function parseSingleRange(header:string|undefined,size:number):ByteRange|'unsati
     return length===0?'unsatisfiable':{offset:size-length,length};
   }
   if(start>=size)return 'unsatisfiable';
+  if(end!==undefined&&end<start)return 'unsatisfiable';
   const last=Math.min(end??size-1,size-1);
   return{offset:start,length:last-start+1};
 }
@@ -1535,10 +1568,17 @@ function base64ToBytes(value:string):Uint8Array{if(!/^[A-Za-z0-9+/]*={0,2}$/.tes
 /** Re-arm durable jobs after deploys or interrupted alarms. */
 export async function processEstateJobs(env:Env):Promise<void>{
   const ts=now(),cutoff=ts-Math.max(120,integerLimit(env.MAX_RUN_SECONDS,900,86400)+60);
-  const pendingAssets=await env.DB.prepare('SELECT id,organisation_id,storage_key,delete_requested_at FROM estate_assets WHERE delete_requested_at IS NOT NULL AND deleted_at IS NULL ORDER BY delete_requested_at LIMIT 100').all<{id:string;organisation_id:string;storage_key:string;delete_requested_at:number}>();
-  await Promise.all(pendingAssets.results.map(async asset=>{try{await env.FILES.delete(asset.storage_key);await env.DB.prepare('UPDATE estate_assets SET deleted_at=? WHERE id=? AND organisation_id=? AND delete_requested_at=? AND deleted_at IS NULL').bind(ts,asset.id,asset.organisation_id,asset.delete_requested_at).run();}catch{/* Retry on the next scheduled reconciliation. */}}));
-  const orphaned=await env.DB.prepare('SELECT storage_key FROM estate_storage_deletions ORDER BY created_at LIMIT 100').all<{storage_key:string}>();
-  await Promise.all(orphaned.results.map(async file=>{try{await env.FILES.delete(file.storage_key);await env.DB.prepare('DELETE FROM estate_storage_deletions WHERE storage_key=?').bind(file.storage_key).run();}catch{/* Retry on the next scheduled reconciliation. */}}));
+  const cleanupBatchSize=100,hour=Math.floor(Date.now()/3_600_000);
+  const pendingTotal=await env.DB.prepare('SELECT COUNT(*) AS total FROM estate_assets WHERE delete_requested_at IS NOT NULL AND deleted_at IS NULL').first<number>('total')??0;
+  const pendingCount=Math.min(pendingTotal,cleanupBatchSize),pendingOffset=pendingTotal>cleanupBatchSize?(hour*cleanupBatchSize)%pendingTotal:0;
+  const loadPending=(limit:number,offset:number)=>env.DB.prepare('SELECT id,organisation_id,storage_key,delete_requested_at FROM estate_assets WHERE delete_requested_at IS NOT NULL AND deleted_at IS NULL ORDER BY delete_requested_at,id LIMIT ? OFFSET ?').bind(limit,offset).all<{id:string;organisation_id:string;storage_key:string;delete_requested_at:number}>();
+  const firstPending=await loadPending(pendingCount,pendingOffset),wrappedPending=firstPending.results.length<pendingCount?await loadPending(pendingCount-firstPending.results.length,0):{results:[]};
+  await Promise.all([...firstPending.results,...wrappedPending.results].map(async asset=>{try{await env.FILES.delete(asset.storage_key);await env.DB.prepare('UPDATE estate_assets SET deleted_at=? WHERE id=? AND organisation_id=? AND delete_requested_at=? AND deleted_at IS NULL').bind(ts,asset.id,asset.organisation_id,asset.delete_requested_at).run();}catch{/* Retry in a rotating batch during later maintenance. */}}));
+  const orphanedTotal=await env.DB.prepare('SELECT COUNT(*) AS total FROM estate_storage_deletions').first<number>('total')??0;
+  const orphanedCount=Math.min(orphanedTotal,cleanupBatchSize),orphanedOffset=orphanedTotal>cleanupBatchSize?(hour*cleanupBatchSize)%orphanedTotal:0;
+  const loadOrphaned=(limit:number,offset:number)=>env.DB.prepare('SELECT storage_key FROM estate_storage_deletions ORDER BY created_at,storage_key LIMIT ? OFFSET ?').bind(limit,offset).all<{storage_key:string}>();
+  const firstOrphaned=await loadOrphaned(orphanedCount,orphanedOffset),wrappedOrphaned=firstOrphaned.results.length<orphanedCount?await loadOrphaned(orphanedCount-firstOrphaned.results.length,0):{results:[]};
+  await Promise.all([...firstOrphaned.results,...wrappedOrphaned.results].map(async file=>{try{await env.FILES.delete(file.storage_key);await env.DB.prepare('DELETE FROM estate_storage_deletions WHERE storage_key=?').bind(file.storage_key).run();}catch{/* Retry in a rotating batch during later maintenance. */}}));
   // Video jobs about to be failed by the sweep have provisional uploads to reclaim.
   const staleVideoJobs=await env.DB.prepare(`SELECT job.id,job.organisation_id FROM estate_jobs job JOIN estate_campaigns campaign ON campaign.id=job.target_id AND campaign.organisation_id=job.organisation_id WHERE job.type='campaign_render' AND job.status='running' AND job.updated_at<? AND job.attempts>=3 AND json_extract(campaign.content_json,'$.kind')='social_video'`).bind(cutoff).all<{id:string;organisation_id:string}>();
   await env.DB.batch([

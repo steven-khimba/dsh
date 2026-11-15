@@ -329,6 +329,29 @@ describe('estate agency workspace',()=>{
     expect((await app.fetch(accountRequest(base),env)).status).toBe(503);expect(get).not.toHaveBeenCalled();
   });
 
+  it('bounds JSON commands even when the client declares text/plain',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now();
+    seedProperty(env,{id:'p1',address:'Bounded request home',created_at:ts,updated_at:ts});
+    const template=accountRequest('/api/estate-agents/properties/p1/assistant','POST',{message:'placeholder',idempotencyKey:'bounded-command'});
+    const headers=new Headers(template.headers);headers.set('content-type','text/plain');
+    const body=JSON.stringify({message:'x'.repeat(256*1024),idempotencyKey:'bounded-command'});
+    const response=await app.fetch(new Request(template.url,{method:'POST',headers,body}),env);
+    expect(response.status).toBe(413);
+    expect(db.raw.prepare('SELECT COUNT(*) count FROM estate_property_messages').get()).toEqual({count:0});
+    expect(db.raw.prepare('SELECT COUNT(*) count FROM estate_jobs').get()).toEqual({count:0});
+  });
+
+  it('keeps property file uploads on their separate file-size limit',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),put=vi.fn();
+    seedProperty(env,{id:'p1',address:'Large upload home',created_at:ts,updated_at:ts});
+    (env as unknown as {FILES:{put:typeof put;delete:ReturnType<typeof vi.fn>}}).FILES={put,delete:vi.fn()};
+    const bytes=new Uint8Array(256*1024+1);bytes.set(new TextEncoder().encode('%PDF-1.7\n'));
+    const template=baseAccountRequest('/api/estate-agents/properties/p1/assets','POST'),headers=new Headers(template.headers);
+    headers.set('content-type','application/pdf');headers.set('x-filename','details.pdf');headers.set('x-asset-kind','particulars');headers.set('x-idempotency-key',crypto.randomUUID());
+    const response=await app.fetch(new Request(template.url,{method:'POST',headers,body:bytes}),env);
+    expect(response.status).toBe(201);expect(put).toHaveBeenCalledOnce();expect((put.mock.calls[0]![1] as Uint8Array).length).toBe(bytes.length);
+  });
+
   it('records confirmed facts with their source provenance',async()=>{
     const {env,db}=await environment();await enableDirect(db);
     const created=await app.fetch(accountRequest('/api/estate-agents/properties','POST',{address:'2 Main Street, Cork',marketingType:'sale',facts:{}},'alice'),env);
@@ -422,6 +445,35 @@ describe('estate agency workspace',()=>{
     expect(deleteObject.mock.calls).toEqual([['source-key'],['source-key']]);
     expect(db.raw.prepare("SELECT deleted_at FROM estate_assets WHERE id='a1'").get()).toEqual({deleted_at:expect.any(Number)});
     expect(()=>insert.run('a2','second-key',1073741822,ts)).not.toThrow();
+  });
+
+  it('rotates failed cleanup records so later deletions are not starved',async()=>{
+    const clock=vi.spyOn(Date,'now').mockReturnValue(0);
+    const {env,db}=await environment();const ts=now();
+    seedProperty(env,{id:'p1',address:'Cleanup queue home',created_at:ts,updated_at:ts});
+    const insertAsset=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at,delete_requested_at) VALUES(?,'org-a','p1','particulars',?,'application/pdf',?,1,'digest','alice',?,?)");
+    const insertOrphan=db.raw.prepare("INSERT INTO estate_storage_deletions(storage_key,organisation_id,bytes,created_at) VALUES(?,'org-a',1,?)");
+    for(let index=0;index<=100;index+=1){
+      const suffix=String(index).padStart(3,'0'),priority=index===100?2:1;
+      insertAsset.run(`pending-${suffix}`,`pending-${suffix}.pdf`,`pending-key-${suffix}`,ts,priority);
+      insertOrphan.run(`orphan-key-${suffix}`,priority);
+    }
+    const deleteObject=vi.fn(async(key:string)=>{if(!key.endsWith('-100'))throw new Error('Permanent R2 failure');});
+    (env as unknown as {FILES:{delete:typeof deleteObject}}).FILES={delete:deleteObject};
+
+    await processEstateJobs(env);
+    expect(db.raw.prepare("SELECT deleted_at FROM estate_assets WHERE id='pending-100'").get()).toEqual({deleted_at:null});
+    expect(db.raw.prepare("SELECT storage_key FROM estate_storage_deletions WHERE storage_key='orphan-key-100'").get()).toEqual({storage_key:'orphan-key-100'});
+
+    clock.mockReturnValue(3_600_000);
+    await processEstateJobs(env);
+    expect(db.raw.prepare("SELECT deleted_at FROM estate_assets WHERE id='pending-100'").get()).toEqual({deleted_at:expect.any(Number)});
+    expect(db.raw.prepare("SELECT storage_key FROM estate_storage_deletions WHERE storage_key='orphan-key-100'").get()).toBeUndefined();
+    expect(deleteObject.mock.calls.filter(([key])=>key==='pending-key-100')).toHaveLength(1);
+    expect(deleteObject.mock.calls.filter(([key])=>key==='orphan-key-100')).toHaveLength(1);
+    expect(db.raw.prepare("SELECT delete_requested_at FROM estate_assets WHERE id='pending-000'").get()).toEqual({delete_requested_at:1});
+    expect(db.raw.prepare("SELECT created_at FROM estate_storage_deletions WHERE storage_key='orphan-key-000'").get()).toEqual({created_at:1});
+    clock.mockRestore();
   });
 
   it('does not tombstone an asset that a concurrently submitted job snapshots',async()=>{

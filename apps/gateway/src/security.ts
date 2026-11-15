@@ -90,3 +90,13 @@ export async function boundedBody(response: Response | Request, maximum: number)
   for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; }
   return result;
 }
+
+/** Read a JSON request only after enforcing its actual streamed byte length. */
+export async function boundedJson(response: Response | Request, maximum: number): Promise<unknown> {
+  const bytes = await boundedBody(response, maximum);
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)) as unknown;
+  } catch {
+    throw new HTTPException(400, { message: 'Request body must be valid JSON' });
+  }
+}

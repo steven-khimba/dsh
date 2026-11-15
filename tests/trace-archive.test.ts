@@ -164,6 +164,8 @@ describe('TraceArchive', () => {
   it('exports a gzip stream containing the manifest, events and request outcome', async () => {
     const { archive } = setup(); const events = [event(0)]; await archive.prepare('session', 0, header);
     await archive.noteCommitted('session', events); await archive.drain('session', 1, (offset, limit) => events.slice(offset, offset + limit));
+    await expect(archive.exportSession('session')).rejects.toThrow('attachments are pending');
+    await archive.completeAttachmentScan('session', 1);
     await archive.captureRequest('session', { id: 'r', provider: 'p', model: 'm', body: {} });
     await archive.retryPending('session');
     await archive.completeRequest('session', 'r', { status: 'completed' });

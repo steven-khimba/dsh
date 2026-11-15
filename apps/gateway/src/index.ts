@@ -18,7 +18,7 @@ import { email } from './email.js';
 import { mockCalendar } from './calendar-mock.js';
 import { connections } from './connections.js';
 import { membership, privateWorkspace, audit } from './db.js';
-import { boundedBody, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
+import { boundedBody, boundedJson, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
 import { modelConfigured, modelConnection } from './model.js';
 import { officeLogo } from './office-logo.js';
 import { agencyEmailAddresses } from './agency-email-addresses.js';
@@ -35,6 +35,7 @@ export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
 
 const app = new Hono<AppBindings>();
+const accountJsonMaximumBytes = 64 * 1024;
 const estateWelcomeImage = '/images/estate-welcome.webp';
 const propertyContextId = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const accountLaunchSection = z.enum(['today', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand', 'calendar']);
@@ -241,7 +242,8 @@ app.route('/api/document-previews', documentPreviews);
 app.route('/api/office-logo', officeLogo);
 app.route('/api/agency-email-addresses', agencyEmailAddresses);
 app.post('/api/preferences/theme', async c => {
-  const preference = z.object({ appearance: z.enum(['system', 'light', 'dark']) }).strict().parse(await c.req.json());
+  const preference = z.object({ appearance: z.enum(['system', 'light', 'dark']) }).strict()
+    .parse(await boundedJson(c.req.raw, accountJsonMaximumBytes));
   const p = c.get('principal');
   await c.env.DB.prepare(`INSERT INTO user_preferences(user_id,appearance,updated_at) VALUES(?,?,?)
     ON CONFLICT(user_id) DO UPDATE SET
@@ -251,7 +253,8 @@ app.post('/api/preferences/theme', async c => {
   return c.json({ theme: await userTheme(c.env, p.userId) });
 });
 app.post('/api/organisation', async c => {
-  const { organisationId } = z.object({ organisationId: z.string().max(100) }).strict().parse(await c.req.json());
+  const { organisationId } = z.object({ organisationId: z.string().max(100) }).strict()
+    .parse(await boundedJson(c.req.raw, accountJsonMaximumBytes));
   const p = c.get('principal'); await membership(c.env, { ...p, organisationId });
   const [switched] = await c.env.DB.batch<{ token_hash: string }>([
     c.env.DB.prepare(`UPDATE sessions SET organisation_id=? WHERE token_hash=? AND user_id=? AND EXISTS(
@@ -310,7 +313,7 @@ app.post('/api/workspace/launch', async c => {
     .refine(value => value.intent === 'property' ? Boolean(value.propertyId) : !value.propertyId && !value.instructionId,
       'Property context requires a property launch')
     .refine(value => !value.instructionId || Boolean(value.propertyId), 'Choose a property before an instruction')
-    .parse(await c.req.json());
+    .parse(await boundedJson(c.req.raw, accountJsonMaximumBytes));
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
   if (input.intent !== 'account' && !modelConfigured(c.env)) throw new HTTPException(503, { message: 'The model connection is not configured yet' });
   if (input.intent === 'account') {
@@ -402,7 +405,8 @@ app.get('/api/members', async c => {
 });
 app.post('/api/invitations', async c => {
   const p = c.get('principal'); const role = await membership(c.env, p, ['owner', 'admin']);
-  const input = z.object({ email: z.email(), role: z.enum(['admin', 'member']).default('member') }).strict().parse(await c.req.json());
+  const input = z.object({ email: z.email(), role: z.enum(['admin', 'member']).default('member') }).strict()
+    .parse(await boundedJson(c.req.raw, accountJsonMaximumBytes));
   if (role === 'admin' && input.role !== 'member') throw new HTTPException(403, { message: 'Only owners can invite administrators' });
   const email = input.email.toLowerCase();
   const existing = await c.env.DB.prepare(`SELECT m.role,m.status FROM users u JOIN memberships m ON m.user_id=u.id

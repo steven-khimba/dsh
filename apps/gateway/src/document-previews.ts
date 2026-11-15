@@ -5,11 +5,12 @@ import { crmBrochureArtifact, crmDocumentContent, crmDraftBrochure } from './crm
 import { crmPropertyGet } from './crm-property-store.js';
 import { membership, privateWorkspace } from './db.js';
 import {
-  base64url, boundedBody, bytesToBase64, hash, requireSameOrigin, seal, sha256Hex, unseal,
+  base64url, boundedBody, boundedJson, bytesToBase64, hash, requireSameOrigin, seal, sha256Hex, unseal,
 } from './security.js';
 import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 
 const maximumBytes = 20 * 1024 * 1024;
+const previewJsonMaximumBytes = 64 * 1024;
 const tokenLifetimeSeconds = 60 * 60;
 const rendererVersion = 'document-preview-v1';
 const identifier = z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/u);
@@ -322,7 +323,7 @@ export const documentPreviews = new Hono<AppBindings>();
 
 async function createPreview(request: Request, env: Env, principal: Principal, workspace: PreviewWorkspace, expectedOrigin: string): Promise<Response> {
   requireSameOrigin(request, expectedOrigin);
-  const input = await diagnoseTypeError('create.input', async () => createInput.parse(await request.json()));
+  const input = await diagnoseTypeError('create.input', async () => createInput.parse(await boundedJson(request, previewJsonMaximumBytes)));
   const exact = await diagnoseTypeError('create.resolve', () => resolveSource(env, principal, workspace, input.source));
   const runtimeId = await diagnoseTypeError('create.identity', () => hash(JSON.stringify([
     rendererVersion, workspace.id, principal.userId, principal.organisationId, input.source,

@@ -289,6 +289,9 @@ describe('social video campaign compatibility', () => {
     const unsatisfiable = await app.fetch(new Request(`https://office.example.com${previewPath}`, { headers: { ...sessionHeaders, range: `bytes=${String(mp4Bytes().length + 10)}-` } }), env);
     expect(unsatisfiable.status).toBe(416);
     expect(unsatisfiable.headers.get('content-range')).toBe(`bytes */${String(mp4Bytes().length)}`);
+    const reversed = await app.fetch(new Request(`https://office.example.com${previewPath}`, { headers: { ...sessionHeaders, range: 'bytes=7-3' } }), env);
+    expect(reversed.status).toBe(416);
+    expect(reversed.headers.get('content-range')).toBe(`bytes */${String(mp4Bytes().length)}`);
     const multi = await app.fetch(new Request(`https://office.example.com${previewPath}`, { headers: { ...sessionHeaders, range: 'bytes=0-1,4-5' } }), env);
     expect(multi.status).toBe(200);
     expect((await multi.arrayBuffer()).byteLength).toBe(mp4Bytes().length);

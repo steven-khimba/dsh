@@ -5,6 +5,8 @@ import { boundedBody, now, seal, unseal } from './security.js';
 import { providerConfig } from './providers.js';
 
 const tokenResponse = z.object({ access_token: z.string().min(1), refresh_token: z.string().optional(), expires_in: z.number().positive(), scope: z.string().optional() });
+interface StagedGrant { connectionId: string; generation: number; encrypted: string; stagedAt: number; markerHash: string; markerPurpose: string; sessionHash: string; }
+const stagedGrantRecoveryDelay = 600;
 export class GrantVault extends DurableObject<Env> {
   private refreshing = new Map<number, Promise<Grant>>();
   async save(grant: Grant): Promise<void> {
@@ -16,34 +18,103 @@ export class GrantVault extends DurableObject<Env> {
       await tx.put({ connectionId: grant.connectionId, generation: grant.generation, encrypted });
     });
   }
-  async disconnect(connectionId: string, generation: number): Promise<void> {
-    const current = await this.ctx.storage.transaction(async tx => {
+  /** Keep a reconnect token inaccessible until its D1 generation is committed. */
+  async stage(grant: Grant, markerHash: string, markerPurpose: string, sessionHash: string): Promise<void> {
+    const previousStage = await this.ctx.storage.get<StagedGrant>('staged');
+    if (previousStage) await this.reconcileStage(previousStage);
+    const encrypted = await seal(grant, grant.connectionId, this.env.TOKEN_ENCRYPTION_KEYS);
+    await this.ctx.storage.transaction(async tx => {
+      const generation = await tx.get<number>('generation') ?? 0;
+      const revoked = await tx.get<number>('revoked') ?? 0;
+      const staged = await tx.get<StagedGrant>('staged');
+      if (grant.generation <= generation || grant.generation <= revoked) throw new Error('Connection has changed');
+      if (staged) throw new Error('Connection sign-in is already pending');
+      const stagedAt = now();
+      await tx.put('staged', { connectionId: grant.connectionId, generation: grant.generation, encrypted, stagedAt, markerHash, markerPurpose, sessionHash });
+      await tx.setAlarm((stagedAt + stagedGrantRecoveryDelay) * 1000);
+    });
+  }
+  async alarm(): Promise<void> {
+    const staged = await this.ctx.storage.get<StagedGrant>('staged');
+    if (!staged) return;
+    await this.reconcileStage(staged);
+  }
+  async promote(connectionId: string, generation: number): Promise<void> {
+    if (await this.promotePending(connectionId, generation)) return;
+    const active = await this.ctx.storage.get(['connectionId', 'generation', 'encrypted']);
+    if (active.get('connectionId') !== connectionId || active.get('generation') !== generation
+      || typeof active.get('encrypted') !== 'string') throw new Error('Connection grant is not ready');
+  }
+  /** Discard only after proving D1 did not commit this generation. */
+  async discard(connectionId: string, generation: number): Promise<void> {
+    const staged = await this.ctx.storage.get<StagedGrant>('staged');
+    if (staged?.connectionId === connectionId && staged.generation === generation) await this.reconcileStage(staged);
+  }
+  async disconnectLocal(connectionId: string, generation: number): Promise<void> {
+    await this.removeLocal(connectionId, generation);
+  }
+  private async removeLocal(_connectionId: string, generation: number): Promise<string | undefined> {
+    return this.ctx.storage.transaction(async tx => {
       const current = await tx.get<string>('encrypted');
       const savedGeneration = await tx.get<number>('generation') ?? 0;
       if (savedGeneration > generation) return undefined;
+      const staged = await tx.get<StagedGrant>('staged');
       await tx.put({ generation, revoked: generation }); await tx.delete('encrypted');
+      if (!staged || staged.generation <= generation) await tx.delete('staged');
       return current;
     });
-    if (current) {
-      const grant = await unseal<Grant>(current, connectionId, this.env.TOKEN_ENCRYPTION_KEYS);
-      const config = providerConfig(this.env, grant.provider);
-      if (config.revoke) {
-        const result = await fetch(config.revoke, { method: 'POST', body: new URLSearchParams({ token: grant.refreshToken }), signal: AbortSignal.timeout(10000), redirect: 'manual' });
-        if (!result.ok && result.status !== 400) throw new Error('Local access removed; provider revocation requires retry');
-      }
-    }
   }
   async access(connectionId: string, generation: number): Promise<string> {
+    await this.promotePending(connectionId, generation);
     const grant = await this.read(connectionId, generation);
+    const live = await this.env.DB.prepare("SELECT id FROM connections WHERE id=? AND generation=? AND status='connected'").bind(connectionId, generation).first();
+    if (!live) throw new Error('Connection has been disconnected');
     let resolved = grant;
     if (grant.expiresAt <= now() + 60) {
       let refreshing = this.refreshing.get(generation);
       if (!refreshing) { refreshing = this.refresh(grant).finally(() => this.refreshing.delete(generation)); this.refreshing.set(generation, refreshing); }
       resolved = await refreshing;
     }
-    const live = await this.env.DB.prepare("SELECT id FROM connections WHERE id=? AND generation=? AND status='connected'").bind(connectionId, generation).first();
-    if (!live) throw new Error('Connection has been disconnected');
+    const stillLive = await this.env.DB.prepare("SELECT id FROM connections WHERE id=? AND generation=? AND status='connected'").bind(connectionId, generation).first();
+    if (!stillLive) throw new Error('Connection has been disconnected');
     return resolved.accessToken;
+  }
+  private async promotePending(connectionId: string, generation: number): Promise<boolean> {
+    const staged = await this.ctx.storage.get<StagedGrant>('staged');
+    if (staged?.connectionId !== connectionId || staged.generation !== generation) return false;
+    const live = await this.env.DB.prepare("SELECT id FROM connections WHERE id=? AND generation=? AND status='connected'")
+      .bind(connectionId, generation).first();
+    if (!live) return false;
+    return this.ctx.storage.transaction(async tx => {
+      const pending = await tx.get<StagedGrant>('staged');
+      if (pending?.connectionId !== connectionId || pending.generation !== generation) {
+        return (await tx.get<number>('generation')) === generation;
+      }
+      const revoked = await tx.get<number>('revoked') ?? 0;
+      if (generation <= revoked) { await tx.delete('staged'); return false; }
+      const activeGeneration = await tx.get<number>('generation') ?? 0;
+      if (activeGeneration > generation) { await tx.delete('staged'); return false; }
+      await tx.put({ connectionId, generation, encrypted: pending.encrypted });
+      await tx.delete('staged');
+      return true;
+    });
+  }
+  private async reconcileStage(staged: StagedGrant): Promise<void> {
+    const [, live] = await this.env.DB.batch([
+      this.env.DB.prepare('DELETE FROM oauth_states WHERE state_hash=? AND purpose=? AND session_hash=?')
+        .bind(staged.markerHash, staged.markerPurpose, staged.sessionHash),
+      this.env.DB.prepare("SELECT id FROM connections WHERE id=? AND generation=? AND status='connected'")
+        .bind(staged.connectionId, staged.generation),
+    ]);
+    if (live?.results.length) {
+      await this.promotePending(staged.connectionId, staged.generation);
+      return;
+    }
+    await this.ctx.storage.transaction(async tx => {
+      const pending = await tx.get<StagedGrant>('staged');
+      if (pending?.connectionId === staged.connectionId && pending.generation === staged.generation
+        && pending.markerHash === staged.markerHash) await tx.delete('staged');
+    });
   }
   private async read(connectionId: string, generation: number): Promise<Grant> {
     const record = await this.ctx.storage.get(['connectionId', 'generation', 'encrypted']);

@@ -172,6 +172,114 @@ describe('workspace trace archive', () => {
     ]);
   });
 
+  it('waits for a pending attachment publication before completing the export', async () => {
+    const fixture = await createWorkspaceFixture();
+    enableTraceStorage(fixture);
+    const bytes = new TextEncoder().encode('publishing bytes');
+    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
+      .map(value => value.toString(16).padStart(2, '0')).join('');
+    let uploadStarted!: () => void;
+    let finishUpload!: () => void;
+    const started = new Promise<void>(resolve => { uploadStarted = resolve; });
+    const paused = new Promise<void>(resolve => { finishUpload = resolve; });
+    fixture.files.put.mockImplementationOnce(async () => { uploadStarted(); await paused; });
+    (fixture.files as any).get = vi.fn(async () => ({ body: new Blob([bytes]).stream() }));
+    const saving = fixture.workspace.putArtifact('__attachments__/publishing.txt', bytes, 'text/plain', 'attachment');
+    await started;
+
+    const sessionId = 'pending-attachment-chat';
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: sessionId, createdAt: 1000 } });
+    await runtimeRequest(fixture.workspace, `/sessions/${sessionId}/append`, [{
+      seq: 0, time: 2000, type: 'user/message', data: { content: [{
+        type: 'file', attachment: {
+          attachmentId: `sha256:${digest}`, name: 'publishing.txt', mediaType: 'text/plain', bytes: bytes.byteLength,
+        },
+      }] },
+    }]);
+
+    expect((await fixture.workspace.traceDownload(sessionId)).status).toBe(409);
+    expect((fixture.values.get(`trace:v1:state:${sessionId}`) as { attachmentsThrough?: number }).attachmentsThrough).toBeUndefined();
+
+    finishUpload();
+    const saved = await saving;
+    const lines = await exportedLines(await fixture.workspace.traceDownload(sessionId));
+    expect(lines[0].manifest.attachments).toEqual([
+      expect.objectContaining({ digest, available: true, source: { artifactId: saved.id, filename: '__attachments__/publishing.txt' } }),
+    ]);
+    expect((fixture.values.get(`trace:v1:state:${sessionId}`) as { attachmentsThrough?: number }).attachmentsThrough).toBe(1);
+  });
+
+  it('records an unknown declared attachment as unavailable without blocking valid history', async () => {
+    const fixture = await createWorkspaceFixture();
+    enableTraceStorage(fixture);
+    const digest = 'd'.repeat(64), sessionId = 'unknown-attachment-chat';
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: sessionId, createdAt: 1000 } });
+    await runtimeRequest(fixture.workspace, `/sessions/${sessionId}/append`, [{
+      seq: 0, time: 2000, type: 'user/message', data: { content: [{
+        type: 'file', attachment: {
+          attachmentId: `sha256:${digest}`, name: 'missing.txt', mediaType: 'text/plain', bytes: 12,
+        },
+      }] },
+    }]);
+
+    const lines = await exportedLines(await fixture.workspace.traceDownload(sessionId));
+    expect(lines[0].manifest.attachments).toEqual([{
+      digest, contentType: 'application/octet-stream', available: false, unavailableReason: 'source_missing',
+    }]);
+    expect((fixture.values.get(`trace:v1:state:${sessionId}`) as { attachmentsThrough?: number }).attachmentsThrough).toBe(1);
+  });
+
+  it('abandons an interrupted stale upload instead of blocking its trace indefinitely', async () => {
+    const fixture = await createWorkspaceFixture();
+    enableTraceStorage(fixture);
+    const digest = 'e'.repeat(64), sessionId = 'stale-pending-attachment-chat';
+    (fixture.workspace as any).ctx.storage.sql.exec(`INSERT INTO office_artifacts
+      (id,filename,key,bytes,content_type,digest,status,kind,created_at,created_at_ms)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`, crypto.randomUUID(), '__attachments__/interrupted.txt',
+    `${fixture.row.id}/artifacts/interrupted`, 12, 'text/plain', digest, 'pending', 'attachment', 1, 1000);
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: sessionId, createdAt: 1000 } });
+    await runtimeRequest(fixture.workspace, `/sessions/${sessionId}/append`, [{
+      seq: 0, time: 2000, type: 'message', data: { attachment: `sha256:${digest}` },
+    }]);
+
+    const lines = await exportedLines(await fixture.workspace.traceDownload(sessionId));
+    expect(lines[0].manifest.attachments).toEqual([expect.objectContaining({
+      digest, available: false, unavailableReason: 'source_missing',
+    })]);
+    expect(fixture.files.delete).toHaveBeenCalledWith(`${fixture.row.id}/artifacts/interrupted`);
+    expect((fixture.workspace as any).ctx.storage.sql.exec(
+      'SELECT id FROM office_artifacts WHERE digest=?', digest,
+    ).toArray()).toEqual([]);
+  });
+
+  it('waits for a live same-digest upload and preserves both source identities', async () => {
+    const fixture = await createWorkspaceFixture();
+    enableTraceStorage(fixture);
+    const bytes = new TextEncoder().encode('shared live bytes');
+    const first = await fixture.workspace.putArtifact('__attachments__/first-live.txt', bytes, 'text/plain', 'attachment');
+    let uploadStarted!: () => void;
+    let finishUpload!: () => void;
+    const started = new Promise<void>(resolve => { uploadStarted = resolve; });
+    const paused = new Promise<void>(resolve => { finishUpload = resolve; });
+    fixture.files.put.mockImplementationOnce(async () => { uploadStarted(); await paused; });
+    (fixture.files as any).get = vi.fn(async () => ({ body: new Blob([bytes]).stream() }));
+    const saving = fixture.workspace.putArtifact('__attachments__/second-live.txt', bytes, 'text/plain', 'attachment');
+    await started;
+    const sessionId = 'same-digest-live-chat';
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: sessionId, createdAt: 1000 } });
+    await runtimeRequest(fixture.workspace, `/sessions/${sessionId}/append`, [{
+      seq: 0, time: 2000, type: 'message', data: { attachment: `sha256:${first.digest}` },
+    }]);
+
+    expect((await fixture.workspace.traceDownload(sessionId)).status).toBe(409);
+    finishUpload();
+    const second = await saving;
+    const lines = await exportedLines(await fixture.workspace.traceDownload(sessionId));
+    expect(lines[0].manifest.attachments.map((item: any) => item.source.artifactId).sort()).toEqual(
+      [first.id, second.id].sort(),
+    );
+  });
+
   it('rejects a stale event append that resumes after trace preparation', async () => {
     const fixture = await createWorkspaceFixture();
     enableTraceStorage(fixture);
@@ -371,6 +479,30 @@ describe('workspace trace archive', () => {
     expect([...r2.objects.keys()].some(key => key.includes('/retry-delete-chat/'))).toBe(false);
     expect([...r2.objects.keys()].some(key => key.includes('/healthy-during-delete-retry/'))).toBe(true);
     expect(fixture.values.get('trace:v1:tombstone:retry-delete-chat')).toEqual(expect.objectContaining({ purgedAt: expect.any(Number) }));
+  });
+
+  it('treats missing and repeated conversation deletion as a no-op without stopping the runtime or creating tombstones', async () => {
+    const fixture = await createWorkspaceFixture();
+    enableTraceStorage(fixture);
+    const stop = vi.spyOn(fixture.workspace, 'stopWorkspace');
+
+    await fixture.workspace.deleteHistory('never-created');
+    expect(stop).not.toHaveBeenCalled();
+    expect([...fixture.values.keys()].some(key => key.includes('never-created'))).toBe(false);
+    expect((fixture.workspace as any).ctx.storage.sql.exec(
+      "SELECT id FROM office_tombstones WHERE kind='session' AND id=?", 'never-created',
+    ).toArray()).toEqual([]);
+
+    const sessionId = 'repeat-delete-chat';
+    await runtimeRequest(fixture.workspace, '/sessions', { header: { id: sessionId, createdAt: 1000 } });
+    await fixture.workspace.deleteHistory(sessionId);
+    expect(stop).toHaveBeenCalledTimes(1);
+    const keysAfterDelete = [...fixture.values.keys()].sort();
+
+    stop.mockClear();
+    await fixture.workspace.deleteHistory(sessionId);
+    expect(stop).not.toHaveBeenCalled();
+    expect([...fixture.values.keys()].sort()).toEqual(keysAfterDelete);
   });
 
   it('holds the launch gate after runtime stop until conversation deletion finishes', async () => {

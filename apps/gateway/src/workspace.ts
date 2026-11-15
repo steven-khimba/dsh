@@ -265,8 +265,25 @@ export class Workspace extends Container<Env> {
       // A failed purge is independent of active session exports. Keep retrying
       // it, but do not make every otherwise complete session unavailable.
       try { await archive.retryDeletions(); } catch { retryNeeded = true; }
+      // An interrupted attachment upload otherwise remains pending until the
+      // next runtime startup and can hold every referencing trace indefinitely.
+      // Apply the same one-hour abandonment rule during archive maintenance.
+      this.ctx.storage.sql.exec(
+        "UPDATE office_artifacts SET status='removed' WHERE kind='attachment' AND status='pending' AND created_at<?",
+        now() - 3600,
+      );
+      for (const stale of this.ctx.storage.sql.exec<Artifact>(
+        "SELECT * FROM office_artifacts WHERE kind='attachment' AND status='removed'",
+      ).toArray()) {
+        try { await this.purgeArtifact(stale); } catch { retryNeeded = true; }
+      }
       const attachments = new Map<string, Artifact[]>();
-      for (const file of this.ctx.storage.sql.exec<Artifact>("SELECT * FROM office_artifacts WHERE kind='attachment' AND status='ready'").toArray()) {
+      // Include in-flight reservations in the snapshot. A referenced upload
+      // that publishes after this query still appears as pending here, keeping
+      // the attachment cursor behind the event until a later drain sees it.
+      for (const file of this.ctx.storage.sql.exec<Artifact>(
+        "SELECT * FROM office_artifacts WHERE kind='attachment' AND status IN ('ready','pending')",
+      ).toArray()) {
         const matching = attachments.get(file.digest) ?? [];
         matching.push(file);
         attachments.set(file.digest, matching);
@@ -296,16 +313,30 @@ export class Workspace extends Container<Env> {
             scanOffset = rows[rows.length - 1]!.seq + 1;
           }
           const recorded = digests.size ? await archive.attachmentReferences(session.header.id) : new Set<string>();
-          for (const file of [...digests].flatMap(digest => attachments.get(digest) ?? [])) {
-            const source = { artifactId: file.id, filename: file.filename };
-            if (recorded.has(traceAttachmentIdentity({ digest: file.digest, source }))) continue;
-            const object = await this.env.FILES.get(file.key);
-            if (object) {
-              await archive.captureAttachment(session.header.id, { digest: file.digest, contentType: file.content_type, bytes: object.body, source });
-            } else {
-              await archive.recordUnavailableAttachment(session.header.id, {
-                digest: file.digest, contentType: file.content_type, source, reason: 'source_missing',
-              });
+          for (const digest of digests) {
+            const matches = attachments.get(digest) ?? [];
+            if (matches.some(file => file.status === 'pending')) throw new Error('Trace attachment upload is pending');
+            // Historical or externally restored history can contain a declared
+            // attachment without a local artifact. Record that absence rather
+            // than leaving otherwise valid history permanently unexportable.
+            if (!matches.length) {
+              const reference = { digest, contentType: 'application/octet-stream', reason: 'source_missing' as const };
+              if (!recorded.has(traceAttachmentIdentity(reference))) {
+                await archive.recordUnavailableAttachment(session.header.id, reference);
+              }
+              continue;
+            }
+            for (const file of matches) {
+              const source = { artifactId: file.id, filename: file.filename };
+              if (recorded.has(traceAttachmentIdentity({ digest: file.digest, source }))) continue;
+              const object = await this.env.FILES.get(file.key);
+              if (object) {
+                await archive.captureAttachment(session.header.id, { digest: file.digest, contentType: file.content_type, bytes: object.body, source });
+              } else {
+                await archive.recordUnavailableAttachment(session.header.id, {
+                  digest: file.digest, contentType: file.content_type, source, reason: 'source_missing',
+                });
+              }
             }
           }
           // Advance only after all references were committed. A failed copy
@@ -344,7 +375,8 @@ export class Workspace extends Container<Env> {
       if (failedSessions.has(id)) throw new Error('Archive pending');
       const archive = await this.traces();
       const status = await archive.status(id);
-      if (status.archivedThrough !== this.store.session(id)!.eventCount) throw new Error('Archive pending');
+      if (status.archivedThrough !== this.store.session(id)!.eventCount
+        || status.attachmentsThrough !== this.store.session(id)!.eventCount) throw new Error('Archive pending');
       const stream = await archive.exportSession(id);
       return new Response(stream, { headers: { 'content-type': 'application/gzip', 'content-disposition': 'attachment; filename="session.jsonl.gz"', 'cache-control': 'private, no-store' } });
     } catch { return Response.json({ error: 'Archive is pending or unavailable' }, { status: 409 }); }
@@ -1150,6 +1182,10 @@ export class Workspace extends Container<Env> {
   }
   async deleteHistory(id: string) {
     return this.withMaintenance(async () => {
+      // Repeated or forged deletes must remain a cheap idempotent no-op. A
+      // failed archive deletion keeps the local session, so this fence still
+      // permits the retry path that completes a partial deletion.
+      if (!this.store.session(id)) return;
       await this.record(); await this.stopWorkspace();
       const archive = await this.traces();
       await this.scheduleTraceDrain();

@@ -19,7 +19,7 @@ export interface TraceUnavailableAttachmentInput {
   digest: string; contentType: string; source?: unknown; reason: 'source_missing';
 }
 export interface TraceArchiveStatus {
-  enabled: boolean; sessionId: string; captureStart?: number; archivedThrough?: number;
+  enabled: boolean; sessionId: string; captureStart?: number; archivedThrough?: number; attachmentsThrough?: number;
   eventCount?: number; pendingBytes: number; deleted: boolean; lastError?: string;
 }
 export interface TraceArchiveBoundary { archivedThrough?: number; deleted: boolean; }
@@ -414,6 +414,7 @@ export class TraceArchive {
     let requestBytes = 0;
     for (const [key, value] of pending) if (key.endsWith(':meta')) requestBytes += (value as { bytes?: number }).bytes ?? 0;
     return { enabled: true, sessionId, captureStart: state?.captureStart, archivedThrough: state?.archivedThrough,
+      attachmentsThrough: state ? state.attachmentsThrough ?? state.captureStart : undefined,
       eventCount, pendingBytes: (state?.pendingEventBytes ?? 0) + requestBytes,
       deleted: Boolean(state?.deleted || await this.isDeleted(sessionId)), lastError: state?.lastError };
   }
@@ -422,6 +423,7 @@ export class TraceArchive {
     if (!this.bucket) throw new Error('Trace archive is disabled');
     const state = await this.state(sessionId); if (!state || state.deleted) throw new Error('Trace archive is unavailable');
     if (state.pendingEventBytes || (await this.storage.list({ prefix: pendingPrefix(sessionId), limit: 1 })).size) throw new Error('Trace archive is pending');
+    if ((state.attachmentsThrough ?? state.captureStart) !== state.archivedThrough) throw new Error('Trace archive attachments are pending');
     const manifest = await this.manifest(sessionId, state);
     const keys = [...manifest.chunks.sort((a, b) => a.firstSeq - b.firstSeq).map(item => item.key),
       ...manifest.requests.flatMap(item => [item.requestKey, item.terminalKey].filter((key): key is string => Boolean(key)))];
