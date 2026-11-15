@@ -65,6 +65,49 @@ describe('CRM website catalogue gateway', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
+  it('forwards the strict Stud Farms search contract without weakening the CRM boundary', async () => {
+    const body = {
+      collection: 'available', studFarms: true, sort: 'newest', limit: 24,
+    };
+    const fetch = vi.fn(async (request: Request) => {
+      expect(new URL(request.url).pathname).toBe('/crm/v1/website/catalogue/search');
+      expect(request.method).toBe('POST');
+      expect(request.headers.get('content-type')).toBe('application/json');
+      expect(await request.json()).toEqual(body);
+      return Response.json({ result: { listings: [{
+        listingId: 'property-1', publicRevision: 'batch.1', slug: 'mount-prospect-stud',
+        title: 'Mount Prospect Stud', studFarms: true,
+      }], next: null } });
+    });
+    const response = await forwardWebsiteCatalogue(new Request(
+      'https://office.example.com/crm/v1/website/catalogue/search', {
+        method: 'POST', headers, body: JSON.stringify(body),
+      }), { fetch });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ result: { listings: [{
+      listingId: 'property-1', publicRevision: 'batch.1', slug: 'mount-prospect-stud',
+      title: 'Mount Prospect Stud', studFarms: true,
+    }], next: null } });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('remains compatible with a pre-Stud-Farms CRM response during rollout', async () => {
+    const legacy = { result: { listings: [{
+      listingId: 'property-1', publicRevision: 'batch.1', slug: 'mount-prospect-stud',
+      title: 'Mount Prospect Stud',
+    }], next: null } };
+    const fetch = vi.fn(async () => Response.json(legacy));
+    const response = await forwardWebsiteCatalogue(new Request(
+      'https://office.example.com/crm/v1/website/catalogue/search', {
+        method: 'POST', headers, body: JSON.stringify({ collection: 'available', limit: 24 }),
+      }), { fetch });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(legacy);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('maps the public GET site route to the credential-bound CRM operation and unwraps it', async () => {
     const fetch = vi.fn(async (request: Request) => {
       expect(new URL(request.url).pathname).toBe('/crm/v1/website/catalogue/site');
