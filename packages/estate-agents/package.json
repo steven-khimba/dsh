@@ -20,7 +20,7 @@
     }
   },
   "dependencies": {
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.2",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.3",
     "zod": "4.6.7"
   },
   "peerDependencies": {

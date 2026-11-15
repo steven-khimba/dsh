@@ -870,7 +870,7 @@ try {
   assert.equal(new URL(page.url()).searchParams.get('screen'), 'scheduled', 'Refreshing lost the native scheduled-task screen');
   await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
   await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
-  await page.getByRole('button', { name: 'New task', exact: true }).click();
+  await page.getByTestId('office-schedule-page').getByRole('button', { name: 'New task', exact: true }).click();
   const createTaskPanel = page.locator('aside[aria-label="New scheduled task"]');
   await createTaskPanel.getByText('Send results to', { exact: true }).waitFor({ state: 'visible' });
   await createTaskPanel.getByRole('heading', { name: 'Schedule', exact: true }).waitFor({ state: 'visible' });
@@ -887,8 +887,9 @@ try {
     const bounds = await taskDetail.boundingBox();
     return bounds !== null && bounds.x < 1 && bounds.width >= 389;
   });
-  assert.equal(await page.locator('[data-sidebar-mask] + div').isVisible(), false,
-    'The desktop sidebar still covers the agency phone editor');
+  await waitFor('desktop sidebar to clear the agency phone editor', async () => (
+    !await page.locator('[data-sidebar-mask] + div').isVisible()
+  ));
   assert.equal(await page.locator('.office-schedule__toolbar').isVisible(), false,
     'The phone schedule editor did not replace the list controls');
   const scheduleDetailBounds = await page.locator('.office-schedule__detail-pane').boundingBox();

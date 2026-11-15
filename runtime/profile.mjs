@@ -8,7 +8,7 @@ export async function prepareProfile(home, root, gateway) {
   const profile = resolve(home, 'profiles/hosted-office'); await mkdir(profile, { recursive: true });
   const manifest = { name: 'dsh-office-profile', private: true, version: '0.1.0', type: 'module',
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
-    dependencies: { '@deepseek-ai/dsh-base': '0.2.2-rc.2', '@deepseek-ai/dsh-web-app': '0.2.2-rc.2', '@dsh-office/hosted-office': '0.1.0', '@dsh-office/estate-agents': '0.1.0', '@khimba/dsh-crm-tools': '0.1.0' } };
+    dependencies: { '@deepseek-ai/dsh-base': '0.2.2-rc.3', '@deepseek-ai/dsh-web-app': '0.2.2-rc.3', '@dsh-office/hosted-office': '0.1.0', '@dsh-office/estate-agents': '0.1.0', '@khimba/dsh-crm-tools': '0.1.0' } };
   await writeFile(resolve(profile, 'package.json'), JSON.stringify(manifest, null, 2));
   await writeFile(resolve(profile, 'cordis.yml'), '[]\n');
   try { await symlink(resolve(root, 'node_modules'), resolve(profile, 'node_modules'), 'dir'); } catch (e) { if (!(e instanceof Error) || !('code' in e) || e.code !== 'EEXIST') throw e; }

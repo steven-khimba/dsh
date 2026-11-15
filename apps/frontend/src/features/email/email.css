@@ -328,10 +328,9 @@
   .email-reader article > header { top: -28px; padding-top: 16px; }
 }
 @media (max-width: 760px) {
-  .email-page { padding: 16px 20px 24px; }
+  .email-page { padding: 10px 20px 24px; }
   .email-page:has(.email-workbench.has-open-message) > .office-page-header { display: none; }
   .email-page > .office-page-header { padding: 0; margin-bottom: 20px; }
-  .email-page > .office-page-header h1 { margin-inline-start: 0; }
   .email-rows li > button { padding: 16px 12px; }
   .email-rows li > button strong { font-size: 16px; }
   .email-rows li > button span, .email-rows li > button time { font-size: 14px; }

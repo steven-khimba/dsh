@@ -103,7 +103,7 @@ authorise social-video activation.
 
 ## Email demo inbox
 
-Email opens the native **dsh-email** workbench (`dsh-email@0.25.0`, panel `dsh-email.workbench`). The hosted integration uses the package's stock application assembly and browser client, with its supported fetch adapter supplying a fixed estate-agency demo account. The former custom inbox renderer is no longer used. Google/Microsoft connections remain managed separately; this demo does not authorise or connect a real mailbox.
+Email opens the native **dsh-email** workbench (`dsh-email@0.26.1`, panel `dsh-email.workbench`). The hosted integration uses the package's stock application assembly and browser client, with its supported fetch adapter supplying a fixed estate-agency demo account. The former custom inbox renderer is no longer used. Google/Microsoft connections remain managed separately; this demo does not authorise or connect a real mailbox.
 
 The container's authenticated gateway exposes an AgentMail-compatible read-only fixture under `/email-demo/v0/inboxes/inbox%40estate-demo.example.com`. It supports inbox listing, date/label filters, search and message reading. Other accounts and every mailbox mutation are rejected. The adapter must never forward demo credentials or messages to AgentMail or another external provider. Workspace epoch and membership checks apply before serving the data.
 

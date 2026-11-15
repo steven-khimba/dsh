@@ -6,7 +6,7 @@ import { Script } from 'node:vm';
 // Expose the presentation pieces already used by TaskManagerPage so Office can
 // replace that one page without forking any schedule behaviour.
 const upstreamHash = 'b8dda300c8f835d825c8cbc23e56d66ffb4167d9c072f30468897611a9f34379';
-const marker = '/* DSH Office schedule presentation facade v2 rc.2 */';
+const marker = '/* DSH Office schedule presentation facade v2 rc.3 */';
 const exportAnchor = 'exports.apply=apply;exports.inject=inject;';
 const facade = [
   'exports.__officeScheduleView=Object.freeze({',
@@ -27,7 +27,7 @@ const facade = [
 export function transformScheduleViewClient(source) {
   if (source.startsWith(marker)) return source;
   if (createHash('sha256').update(source).digest('hex') !== upstreamHash) {
-    throw new Error('Harness schedule client changed from pinned 0.2.2-rc.2. Review the Office schedule facade before building.');
+    throw new Error('Harness schedule client changed from pinned 0.2.2-rc.3. Review the Office schedule facade before building.');
   }
   if (source.split(exportAnchor).length !== 2) {
     throw new Error('Harness schedule export anchor must occur exactly once.');

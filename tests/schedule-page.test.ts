@@ -327,6 +327,6 @@ describe('Pinned schedule presentation facade patch', () => {
   it('fails closed when the pinned native bundle drifts', async () => {
     const source = await readFile('node_modules/@deepseek-ai/dsh-client-ui-schedule/lib/client.js', 'utf8');
     expect(() => transformScheduleViewClient(source.replace('exports.inject=inject;', 'exports.inject=changed;')))
-      .toThrow('Harness schedule client changed from pinned 0.2.2-rc.2');
+      .toThrow('Harness schedule client changed from pinned 0.2.2-rc.3');
   });
 });
