@@ -54,6 +54,8 @@ function property(id: string, title: string, revision = 1) {
       saleMethodOverridden: false,
       sourceVirtualTours: [],
       agencyVirtualTours: [],
+      sourceMapLocation: null,
+      publicMapLocation: null,
       instruction: null,
     },
   };
@@ -1566,6 +1568,146 @@ test("property editor keeps imported tour evidence separate from explicit public
   });
 });
 
+test("property editor requires an explicit reviewed public map selection", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const sourceMapLocation = {
+    latitude: 53.349_59,
+    longitude: -6.260_51,
+  };
+  const original = property("property-map", "Mapped property", 3);
+  let current = {
+    ...original,
+    editor: {
+      ...original.editor,
+      sourceMapLocation,
+      publicMapLocation: null as {
+        latitude: number;
+        longitude: number;
+        precision: "exact" | "approximate";
+      } | null,
+    },
+  };
+  let savedChanges: Record<string, unknown> | undefined;
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    const body = route.request().postDataJSON() as {
+      input?: Record<string, unknown>;
+    };
+    if (operation === "property.work.get") {
+      await fulfilOperation(route, {
+        property: current,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      });
+      return;
+    }
+    if (operation === "relationship.listFor") {
+      await fulfilOperation(route, { records: [], nextCursor: null });
+      return;
+    }
+    if (operation === "property.catalogue.edit") {
+      savedChanges = body.input?.["changes"] as Record<string, unknown>;
+      const submittedMapLocation = savedChanges["publicMapLocation"] as
+        | {
+            latitude: number;
+            longitude: number;
+            precision: "exact" | "approximate";
+          }
+        | null;
+      current = {
+        ...current,
+        revision: current.revision + 1,
+        editor: {
+          ...current.editor,
+          publicMapLocation: submittedMapLocation,
+        },
+      };
+      await fulfilOperation(route, { property: current });
+      return;
+    }
+    if (operation === "property.catalogue.get") {
+      await fulfilOperation(route, { property: current });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+  await page.route("**/api/drafts/*", (route) =>
+    route.fulfill({
+      status: 404,
+      headers: { "x-office-organisation": "proof-org" },
+      json: { error: "not_found" },
+    }),
+  );
+
+  await page.goto("/account-proof#properties/proof-org/property-map/overview");
+  await expect(page.getByRole("heading", { name: original.title })).toBeVisible();
+  await page.getByRole("button", { name: "Edit property" }).click();
+  await expect(page.getByText("53.34959, -6.26051")).toBeVisible();
+  await expect(page.getByText("53.35, -6.26")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Inspect exact pin/u }))
+    .toHaveAttribute(
+      "href",
+      "https://www.openstreetmap.org/?mlat=53.34959&mlon=-6.26051#map=18/53.34959/-6.26051",
+    );
+  const publicMap = page.getByLabel("Public map location");
+  await expect(publicMap).toHaveValue("none");
+
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("button", { name: "Edit property" })).toBeVisible();
+  expect(savedChanges).toBeUndefined();
+
+  await page.getByRole("button", { name: "Edit property" }).click();
+  await page.getByLabel("Public map location").selectOption("approximate");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <=
+          document.documentElement.clientWidth,
+      ),
+    )
+    .toBe(true);
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(() => savedChanges).toEqual({
+    publicMapLocation: {
+      latitude: 53.349_59,
+      longitude: -6.260_51,
+      precision: "approximate",
+    },
+  });
+
+  await expect(page.getByRole("button", { name: "Edit property" })).toBeVisible();
+  await page.getByRole("button", { name: "Edit property" }).click();
+  await expect(page.getByLabel("Public map location")).toHaveValue(
+    "approximate",
+  );
+  await page.getByLabel("Public map location").selectOption("exact");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(() => savedChanges).toEqual({
+    publicMapLocation: {
+      latitude: 53.349_59,
+      longitude: -6.260_51,
+      precision: "exact",
+    },
+  });
+
+  await expect(page.getByRole("button", { name: "Edit property" })).toBeVisible();
+  await page.getByRole("button", { name: "Edit property" }).click();
+  await expect(page.getByLabel("Public map location")).toHaveValue("exact");
+  await page.getByLabel("Public map location").selectOption("none");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(() => savedChanges).toEqual({
+    publicMapLocation: null,
+  });
+});
+
 test("property editor recovers and migrates legacy local and remote drafts", async ({
   page,
 }: {
@@ -1597,7 +1739,20 @@ test("property editor recovers and migrates legacy local and remote drafts", asy
       const selected = properties.get(String(body.input?.["propertyId"]));
       if (!selected) throw new Error("Unexpected property draft test request.");
       await fulfilOperation(route, {
-        property: selected,
+        property: selected.id === remoteProperty.id
+          ? {
+              ...selected,
+              editor: {
+                ...selected.editor,
+                sourceMapLocation: { latitude: 53.35, longitude: -6.26 },
+                publicMapLocation: {
+                  latitude: 53.35,
+                  longitude: -6.26,
+                  precision: "exact",
+                },
+              },
+            }
+          : selected,
         instructions: [],
         selectedInstruction: null,
         counts: {},
@@ -1673,6 +1828,7 @@ test("property editor recovers and migrates legacy local and remote drafts", asy
   await expect(page.getByLabel("Listing title")).toHaveValue(
     "Recovered remote title",
   );
+  await expect(page.getByLabel("Public map location")).toHaveValue("exact");
   await expect.poll(() => migrated.get(remoteDraftId)?.baseRevision).toBe("p:7");
 
   await page.evaluate((hash) => {

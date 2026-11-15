@@ -34,6 +34,8 @@ const property = {
     saleMethod: "private_treaty",
     priceOverridden: false,
     saleMethodOverridden: false,
+    sourceMapLocation: null,
+    publicMapLocation: null,
     instruction: null,
   },
 };
@@ -129,6 +131,12 @@ describe("frontend property client", () => {
         ...property.editor,
         sourceVirtualTours: ["https://www.youtube.com/embed/source123"],
         agencyVirtualTours: ["https://www.youtube.com/embed/public456"],
+        sourceMapLocation: { latitude: 53.3498, longitude: -6.2603 },
+        publicMapLocation: {
+          latitude: 53.3498,
+          longitude: -6.2603,
+          precision: "approximate",
+        },
         instruction: {
           id: "instruction-1",
           revision: 2,
@@ -147,6 +155,12 @@ describe("frontend property client", () => {
       editor: {
         sourceVirtualTours: ["https://www.youtube.com/embed/source123"],
         agencyVirtualTours: ["https://www.youtube.com/embed/public456"],
+        sourceMapLocation: { latitude: 53.3498, longitude: -6.2603 },
+        publicMapLocation: {
+          latitude: 53.3498,
+          longitude: -6.2603,
+          precision: "approximate",
+        },
         instruction: {
           id: "instruction-1",
           amountCents: 50_000_000,
@@ -202,6 +216,63 @@ describe("frontend property client", () => {
     await expect(
       createPropertyClient(officeClient).get("property-1"),
     ).rejects.toThrow("invalid public virtual tours");
+  });
+
+  it.each([
+    {
+      sourceMapLocation: { latitude: 91, longitude: -6.2 },
+      publicMapLocation: null,
+      error: "invalid source map latitude",
+    },
+    {
+      sourceMapLocation: { latitude: 53.3, longitude: -181 },
+      publicMapLocation: null,
+      error: "invalid source map longitude",
+    },
+    {
+      sourceMapLocation: { latitude: 53.3, longitude: -6.2 },
+      publicMapLocation: {
+        latitude: 53.3,
+        longitude: -6.2,
+        precision: "neighbourhood",
+      },
+      error: "invalid public map precision",
+    },
+  ])("fails closed on malformed map evidence", async (example) => {
+    const { error, ...mapEvidence } = example;
+    const { officeClient } = office({
+      result: {
+        property: {
+          ...property,
+          editor: { ...property.editor, ...mapEvidence },
+        },
+      },
+    });
+    await expect(
+      createPropertyClient(officeClient).get("property-1"),
+    ).rejects.toThrow(error);
+  });
+
+  it("rejects a public pin that no longer matches the canonical source", async () => {
+    const { officeClient } = office({
+      result: {
+        property: {
+          ...property,
+          editor: {
+            ...property.editor,
+            sourceMapLocation: { latitude: 53.3, longitude: -6.2 },
+            publicMapLocation: {
+              latitude: 53.301,
+              longitude: -6.2,
+              precision: "exact",
+            },
+          },
+        },
+      },
+    });
+    await expect(
+      createPropertyClient(officeClient).get("property-1"),
+    ).rejects.toThrow("does not match its canonical source");
   });
 
   it("fails closed on a malformed catalogue instead of showing empty data", async () => {

@@ -3,6 +3,8 @@ import type {
   CatalogueProperty,
   JsonRecord,
   PropertyClient,
+  PropertyMapLocation,
+  PublicPropertyMapLocation,
 } from "../../adapters/property-client.js";
 import type {
   DraftController,
@@ -14,6 +16,8 @@ import {
   propertyEditVersion,
 } from "./model.js";
 import { errorMessage, idempotencyKey, Status } from "./internal.js";
+
+type PublicMapSelection = "none" | "approximate" | "exact";
 
 interface EditorValues {
   title: string;
@@ -38,6 +42,7 @@ interface EditorValues {
   description: string;
   websiteEnabled: string;
   agencyVirtualTours: string;
+  publicMapSelection: PublicMapSelection;
 }
 const editorKeys: readonly (keyof EditorValues)[] = [
   "title",
@@ -62,8 +67,12 @@ const editorKeys: readonly (keyof EditorValues)[] = [
   "description",
   "websiteEnabled",
   "agencyVirtualTours",
+  "publicMapSelection",
 ];
-function draftEditorValues(value: unknown): EditorValues | undefined {
+function draftEditorValues(
+  value: unknown,
+  fallbackPublicMapSelection: PublicMapSelection,
+): EditorValues | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return undefined;
   const record = value as Record<string, unknown>;
@@ -72,7 +81,10 @@ function draftEditorValues(value: unknown): EditorValues | undefined {
     return undefined;
   const fields = values as Record<string, unknown>;
   const requiredKeys = editorKeys.filter(
-    (key) => key !== "websiteEnabled" && key !== "agencyVirtualTours",
+    (key) =>
+      key !== "websiteEnabled" &&
+      key !== "agencyVirtualTours" &&
+      key !== "publicMapSelection",
   );
   if (!requiredKeys.every((key) => typeof fields[key] === "string"))
     return undefined;
@@ -87,10 +99,19 @@ function draftEditorValues(value: unknown): EditorValues | undefined {
       ? ""
       : fields["agencyVirtualTours"];
   if (typeof agencyVirtualTours !== "string") return undefined;
+  const publicMapSelection =
+    fields["publicMapSelection"] ?? fallbackPublicMapSelection;
+  if (
+    publicMapSelection !== "none" &&
+    publicMapSelection !== "approximate" &&
+    publicMapSelection !== "exact"
+  )
+    return undefined;
   return {
     ...Object.fromEntries(requiredKeys.map((key) => [key, fields[key]])),
     websiteEnabled,
     agencyVirtualTours,
+    publicMapSelection,
   } as EditorValues;
 }
 function editorValues(property: CatalogueProperty): EditorValues {
@@ -125,6 +146,7 @@ function editorValues(property: CatalogueProperty): EditorValues {
     description: editor?.description ?? "",
     websiteEnabled: editor?.instruction?.websiteEnabled ? "enabled" : "disabled",
     agencyVirtualTours: editor?.agencyVirtualTours.join("\n") ?? "",
+    publicMapSelection: editor?.publicMapLocation?.precision ?? "none",
   };
 }
 const optionalNumber = (value: string): number | null =>
@@ -158,6 +180,25 @@ export function normalisePublicVirtualTours(
   return result;
 }
 
+const roundPublicMapCoordinate = (value: number): number => {
+  const rounded = Math.round(value * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+};
+
+export function approximatePublicMapLocation(
+  source: PropertyMapLocation,
+): PropertyMapLocation {
+  return {
+    latitude: roundPublicMapCoordinate(source.latitude),
+    longitude: roundPublicMapCoordinate(source.longitude),
+  };
+}
+
+function openStreetMapUrl(location: PropertyMapLocation, zoom: number): string {
+  const { latitude, longitude } = location;
+  return `https://www.openstreetmap.org/?mlat=${String(latitude)}&mlon=${String(longitude)}#map=${String(zoom)}/${String(latitude)}/${String(longitude)}`;
+}
+
 export function PropertyEditor({
   property,
   client,
@@ -174,6 +215,10 @@ export function PropertyEditor({
   readonly onCancel: () => void;
 }) {
   const initial = useMemo(() => editorValues(property), [property]);
+  const sourceMapLocation = property.editor?.sourceMapLocation ?? null;
+  const approximateMapLocation = sourceMapLocation
+    ? approximatePublicMapLocation(sourceMapLocation)
+    : null;
   const draftScope = propertyEditorDraftScope(property);
   const baseRevision = draftScope.baseRevision;
   const legacyBaseRevision = draftScope.legacyBaseRevision;
@@ -224,7 +269,7 @@ export function PropertyEditor({
           snapshot?.baseRevision === legacyBaseRevision;
         const restored =
           currentRevision || compatibleLegacyRevision
-            ? draftEditorValues(snapshot.data)
+            ? draftEditorValues(snapshot.data, initial.publicMapSelection)
             : undefined;
         if (restored) {
           if (compatibleLegacyRevision)
@@ -246,6 +291,7 @@ export function PropertyEditor({
     baseRevision,
     client,
     draftScope.instructionId,
+    initial.publicMapSelection,
     legacyBaseRevision,
     organisationId,
     property.id,
@@ -405,6 +451,24 @@ export function PropertyEditor({
       agencyVirtualTours,
       editor.agencyVirtualTours,
     );
+    let publicMapLocation: PublicPropertyMapLocation | null = null;
+    if (values.publicMapSelection !== "none") {
+      if (!sourceMapLocation) {
+        setFeedback(
+          "CRM has no canonical coordinates for this property. Choose not to publish a map location.",
+        );
+        return;
+      }
+      publicMapLocation = {
+        ...sourceMapLocation,
+        precision: values.publicMapSelection,
+      };
+    }
+    changed(
+      "publicMapLocation",
+      publicMapLocation,
+      editor.publicMapLocation,
+    );
     if (!editor.instruction) {
       changed(
         "priceDisplay",
@@ -502,7 +566,10 @@ export function PropertyEditor({
               type="button"
               className="secondary"
               onClick={() => {
-                const remote = draftEditorValues(conflict?.data);
+                const remote = draftEditorValues(
+                  conflict?.data,
+                  initial.publicMapSelection,
+                );
                 if (remote) {
                   setValues(remote);
                   controllerRef.current?.resolveConflict(
@@ -560,6 +627,85 @@ export function PropertyEditor({
           {input("postalCode", "Eircode or postcode")}
           {input("countryCode", "Country code", { required: true })}
           </div>
+          <p className="property-editor__help">
+            Canonical coordinates are private source evidence and are never
+            published automatically. Inspect both positions, then explicitly
+            choose whether the consumer website may use no location, an
+            approximate area or the exact pin.
+          </p>
+          {sourceMapLocation && approximateMapLocation ? (
+            <div className="property-map-evidence">
+              <strong>Canonical coordinate evidence</strong>
+              <dl>
+                <div>
+                  <dt>Exact source pin</dt>
+                  <dd>
+                    <span>
+                      {sourceMapLocation.latitude},{" "}
+                      {sourceMapLocation.longitude}
+                    </span>{" "}
+                    <a
+                      href={openStreetMapUrl(sourceMapLocation, 18)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Inspect exact pin
+                      <span className="sr-only"> (opens in a new tab)</span>
+                    </a>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Approximate public area</dt>
+                  <dd>
+                    <span>
+                      {approximateMapLocation.latitude.toFixed(2)},{" "}
+                      {approximateMapLocation.longitude.toFixed(2)}
+                    </span>{" "}
+                    <a
+                      href={openStreetMapUrl(approximateMapLocation, 14)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Inspect approximate area
+                      <span className="sr-only"> (opens in a new tab)</span>
+                    </a>
+                  </dd>
+                </div>
+              </dl>
+              <label>
+                Public map location
+                <select
+                  value={values.publicMapSelection}
+                  onChange={(event) => {
+                    const selection = event.target.value;
+                    if (
+                      selection === "none" ||
+                      selection === "approximate" ||
+                      selection === "exact"
+                    )
+                      set("publicMapSelection", selection);
+                  }}
+                >
+                  <option value="none">Do not publish a map location</option>
+                  <option value="approximate">
+                    Publish an approximate public area
+                  </option>
+                  <option value="exact">Publish the exact pin</option>
+                </select>
+              </label>
+              <p className="property-editor__help">
+                Approximate publication rounds the canonical coordinates to two
+                decimals. It is a less precise area marker, not a privacy
+                guarantee. Changing this selection invalidates any earlier
+                marketing review for the property.
+              </p>
+            </div>
+          ) : (
+            <p>
+              CRM has no canonical coordinates for this property, so no public
+              map location can be selected.
+            </p>
+          )}
         </section>
         <section className="property-editor__group" aria-labelledby="property-editor-listing">
           <h2 id="property-editor-listing">Listing and pricing</h2>

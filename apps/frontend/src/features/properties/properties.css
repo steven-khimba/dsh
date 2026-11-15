@@ -424,6 +424,39 @@ label {
   padding-left: 20px;
   overflow-wrap: anywhere;
 }
+.property-map-evidence {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid var(--line);
+}
+.property-map-evidence dl {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+.property-map-evidence dl > div {
+  display: grid;
+  grid-template-columns: minmax(150px, .5fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.property-map-evidence dt {
+  font-weight: 650;
+}
+.property-map-evidence dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.property-map-evidence .property-editor__help {
+  margin: 0;
+}
+@media (max-width: 520px) {
+  .property-map-evidence dl > div {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+}
 .relationship-list,
 .work-records {
   display: grid;
