@@ -6,6 +6,7 @@ import {
   canReviewPropertyMarketing,
   draftInstructionData,
   isExactMarketingReviewRecord,
+  isRemovedFromSourceCatalogue,
   latestInstructionPrice,
   needsInstructionMarketingApproval,
   needsPropertyMarketingReview,
@@ -13,7 +14,9 @@ import {
   propertyEditorDraftScope,
   propertyEditVersion,
   propertyHash,
+  propertyPriceLabel,
   propertyResourceKey,
+  propertyStatusLabel,
   propertyWorkEmptyMessage,
   safeHttpsUrl,
   splitIds,
@@ -88,6 +91,19 @@ describe("frontend property model", () => {
     expect(safeHttpsUrl("http://example.test/listing")).toBeNull();
     expect(safeHttpsUrl("https://user:secret@example.test/listing")).toBeNull();
     expect(safeHttpsUrl("not a url")).toBeNull();
+  });
+
+  it("presents source-removed properties as off market", () => {
+    const removed = {
+      status: "removed_from_source_catalogue",
+      marketingType: "sale",
+      priceDisplay: "€500,000",
+    };
+    expect(isRemovedFromSourceCatalogue(removed)).toBe(true);
+    expect(propertyStatusLabel(removed)).toBe("Removed from source catalogue");
+    expect(propertyPriceLabel(removed)).toBe("Off market");
+    expect(propertyStatusLabel({ ...removed, status: "for_sale" })).toBe("For sale");
+    expect(propertyPriceLabel({ ...removed, status: "for_sale" })).toBe("€500,000");
   });
 
   it("binds edits to both current revisions when an instruction is selected", () => {

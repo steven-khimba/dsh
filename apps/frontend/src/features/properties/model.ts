@@ -83,6 +83,29 @@ export function humanise(value: string): string {
     .replace(/^./u, (character) => character.toUpperCase());
 }
 
+export function isRemovedFromSourceCatalogue(
+  property: Pick<CatalogueProperty, "status">,
+): boolean {
+  return property.status?.trim().replaceAll("_", " ").toLowerCase()
+    === "removed from source catalogue";
+}
+
+export function propertyStatusLabel(
+  property: Pick<CatalogueProperty, "status" | "marketingType">,
+): string {
+  return isRemovedFromSourceCatalogue(property)
+    ? "Removed from source catalogue"
+    : humanise(property.status ?? property.marketingType ?? "Property");
+}
+
+export function propertyPriceLabel(
+  property: Pick<CatalogueProperty, "status" | "priceDisplay">,
+): string {
+  return isRemovedFromSourceCatalogue(property)
+    ? "Off market"
+    : (property.priceDisplay ?? "Price on enquiry");
+}
+
 /** Compact presentation only; never used to identify or match CRM records. */
 export function propertySummary(property: CatalogueProperty): {
   title: string; location: string; postalCode: string | null;

@@ -146,6 +146,50 @@ function propertyDraftData(
   };
 }
 
+test("source-removed properties are labelled off market in the directory and detail", async ({ page }) => {
+  const removed = {
+    ...property("property-source-removed", "Source removed home"),
+    status: "Removed from source catalogue",
+  };
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    if (operation === "property.catalogue.list") {
+      await fulfilOperation(route, { properties: [removed], next: null });
+      return;
+    }
+    if (operation === "property.work.get") {
+      await fulfilOperation(route, {
+        property: removed,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      });
+      return;
+    }
+    if (operation === "relationship.listFor") {
+      await fulfilOperation(route, { records: [], nextCursor: null });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+
+  await page.goto("/account-proof#properties");
+  const card = page.getByRole("link", { name: /Source removed home/ });
+  await expect(card.getByText("Removed from source catalogue", { exact: true })).toBeVisible();
+  await expect(card.getByText("Off market", { exact: true })).toBeVisible();
+  await expect(card.getByText("€500,000", { exact: true })).toHaveCount(0);
+
+  await card.click();
+  const pricing = page.locator(".property-hero__pricing");
+  await expect(pricing.getByText("Removed from source catalogue", { exact: true })).toBeVisible();
+  await expect(pricing.getByText("Off market", { exact: true })).toBeVisible();
+  await expect(pricing.getByText("€500,000", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".property-facts").getByText("Removed from source catalogue", { exact: true })).toBeVisible();
+});
+
 browserTest("a live CRM scope downgrade discards full property state and prefetched work", async ({ page }) => {
   const firstInstruction = instruction("instruction-scope-first", "sale");
   const secondInstruction = instruction("instruction-scope-second", "sale");

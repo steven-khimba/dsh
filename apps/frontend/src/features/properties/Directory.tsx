@@ -8,7 +8,13 @@ import { OfficeRequestError } from "../../adapters/office-client.js";
 import { PageHeader } from "../../shared/PageHeader.js";
 import type { FeatureProps } from "../../contracts/application.js";
 import { GhostIconButton, GhostIconLink } from "../../shared/GhostIconButton.js";
-import { humanise, propertyHash, safeHttpsUrl } from "./model.js";
+import {
+  humanise,
+  propertyHash,
+  propertyPriceLabel,
+  propertyStatusLabel,
+  safeHttpsUrl,
+} from "./model.js";
 import { errorMessage, Status } from "./internal.js";
 import { CatalogueAdminPanel } from "./CatalogueAdminPanel.js";
 import { WebsiteConfigurationPanel } from "./WebsiteConfigurationPanel.js";
@@ -73,9 +79,7 @@ function PropertyCard({
     >
       <span className="property-card__image">
         {image ? <img src={image} alt="" /> : <span aria-hidden="true">⌂</span>}
-        <small>
-          {humanise(property.status ?? property.marketingType ?? "Property")}
-        </small>
+        <small>{propertyStatusLabel(property)}</small>
       </span>
       <span className="property-card__body">
         <span className="property-card__type">
@@ -96,7 +100,7 @@ function PropertyCard({
           </span> : null}
         </span>
         <span className="property-card__footer">
-          <span>{property.priceDisplay ?? "Price on enquiry"}</span>
+          <span>{propertyPriceLabel(property)}</span>
           <span>View property →</span>
         </span>
       </span>

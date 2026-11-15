@@ -14,6 +14,8 @@ import {
   canLoadPropertySourceMaterials,
   canReviewPropertyMarketing,
   humanise,
+  propertyPriceLabel,
+  propertyStatusLabel,
   propertyHash,
   propertyResourceKey,
   propertySummary,
@@ -74,7 +76,7 @@ function isAccessLoss(error: unknown): boolean {
 
 function Facts({ property }: { readonly property: CatalogueProperty }) {
   const facts: readonly [string, ReactNode][] = [
-    ["Status", humanise(property.status ?? "Unspecified")],
+    ["Status", propertyStatusLabel(property)],
     ["Marketing", humanise(property.marketingType ?? "Unspecified")],
     ["Type", humanise(property.subtype ?? property.category ?? "Property")],
     ["Bedrooms", property.bedrooms],
@@ -327,8 +329,8 @@ export function PropertyDetail({
             ) : null}
           </div>
           <div>
-            <span>{property.priceDisplay ?? "Price on enquiry"}</span>
-            <strong>{humanise(property.status ?? "Property")}</strong>
+            <span>{propertyPriceLabel(property)}</span>
+            <strong>{propertyStatusLabel(property)}</strong>
           </div>
         </header>
         <Status message="Retrieving the latest property details…" />
@@ -406,8 +408,8 @@ export function PropertyDetail({
           {summary.location ? <p className="property-hero__location">{summary.location}</p> : null}
           <p className="property-hero__metadata">{[summary.postalCode, humanise(property.subtype ?? property.category ?? "Property")].filter(Boolean).join(" · ")}</p>
           <div className="property-hero__pricing">
-            <span>{property.priceDisplay ?? "Price on enquiry"}</span>
-            <strong>{humanise(property.status ?? "Property")}</strong>
+            <span>{propertyPriceLabel(property)}</span>
+            <strong>{propertyStatusLabel(property)}</strong>
           </div>
         </div>
       </header>
