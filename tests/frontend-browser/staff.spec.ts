@@ -23,13 +23,16 @@ test('Staff under People shows agency contact details and roles on mobile and su
   }
   for (const name of ['Add person', 'Show archived people']) {
     const action = page.getByRole('button', { name, exact: true });
-    await expect(action.locator('.ghost-icon-button__tooltip')).toBeVisible();
+    await expect(action.locator('.ghost-icon-button__tooltip')).toBeHidden();
     expect(await action.evaluate(element => {
       const bounds = element.getBoundingClientRect();
       return bounds.left >= 0 && bounds.right <= window.innerWidth && bounds.height >= 44;
     })).toBe(true);
   }
+  const toolbarPositions = await page.locator('.people-directory-toolbar').evaluate(element => Array.from(element.children).filter(child => child instanceof HTMLElement && (child.classList.contains('people-directory-search') || child.classList.contains('people-directory-action'))).map(child => child.getBoundingClientRect().top));
+  expect(Math.max(...toolbarPositions) - Math.min(...toolbarPositions)).toBeLessThan(2);
   await page.getByRole('button', { name: 'Organisations', exact: true }).click();
+  await expect(page.getByRole('navigation', { name: 'People record types' }).getByRole('button', { name: 'Organisations' })).toHaveAttribute('aria-current', 'page');
   await expect.poll(() => page.evaluate(() => location.hash)).toBe('#people/organisations');
   await page.getByRole('button', { name: 'Groups', exact: true }).click();
   await expect.poll(() => page.evaluate(() => location.hash)).toBe('#people/groups');

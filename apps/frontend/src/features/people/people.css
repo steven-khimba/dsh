@@ -137,34 +137,7 @@
   outline-offset:2px;
 }
 
-.people-directory-action.ghost-icon-button {
-  width:auto;
-  min-width:44px;
-  padding:0 12px;
-  gap:7px;
-  color:var(--blue);
-  font:inherit;
-  font-weight:650;
-  line-height:1.2;
-}
-.people-directory-action.ghost-icon-button .ghost-icon-button__tooltip {
-  position:static;
-  display:inline;
-  width:auto;
-  max-width:none;
-  padding:0;
-  border:0;
-  background:transparent;
-  color:inherit;
-  font:inherit;
-  font-weight:inherit;
-  line-height:inherit;
-  white-space:nowrap;
-  opacity:1;
-  translate:none;
-  visibility:visible;
-  transition:none;
-}
+.people-directory-action.ghost-icon-button { color:var(--blue); }
 
 .people-contact-actions,
 .people-record-link-actions {
@@ -344,27 +317,6 @@
 }
 
 @media(max-width:720px) {
-  .people-directory-toolbar {
-    display:grid;
-    grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);
-    gap:8px;
-  }
-  .people-directory-search {
-    grid-column:1/-1;
-    width:100%;
-  }
-  .people-directory-toolbar>.people-directory-action.ghost-icon-button {
-    width:100%;
-    height:auto;
-    min-height:48px;
-    padding-block:7px;
-    padding-inline:0;
-    gap:4px;
-    font-size:.875rem;
-  }
-  .people-directory-action.ghost-icon-button .ghost-icon-button__tooltip {
-    white-space:normal;
-  }
   .people-directory-list li>a {
     min-height:64px;
     padding-inline:0;
@@ -383,30 +335,32 @@
   }
 }
 
-/* On narrow phones, every destination stays visible. Two calm rows are clearer
-   than an unmarked horizontal scroller whose last options sit off-screen. */
+/* Keep directory tabs on one line; record tabs have longer labels. */
 @media(max-width:420px) {
-  .people-tabs,
   .people-record-tabs {
     display:grid;
     grid-template-columns:repeat(2,minmax(0,1fr));
     gap:0;
     overflow:visible;
   }
-  .people-tabs button,
   .people-record-tabs button {
     width:100%;
     min-height:44px;
     padding-inline:8px;
     text-align:center;
   }
-  .people-tabs button {
-    border-bottom:2px solid transparent;
-  }
   .people-record-tabs button::after {
     right:8px;
     left:8px;
   }
+}
+
+.people-tabs button[aria-current=page] { color:var(--blue); }
+.people-directory-search input { flex:1; }
+.people-directory-search>.ghost-icon-button { order:-1; }
+@media(max-width:420px) {
+  .people-tabs { gap:0; }
+  .people-tabs button { flex:1 0 auto; min-height:44px; padding-inline:8px; font-size:.875rem; }
 }
 
 .people-relationship-summary ul{display:grid;gap:12px;margin:0 0 14px;padding:0;list-style:none}
