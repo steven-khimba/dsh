@@ -53,10 +53,20 @@ If the R2 bucket was created with `--jurisdiction eu`, set `bucketJurisdiction: 
 Initialise the empty D1 database with [the current schema](../db/schema.sql) before the first deployment:
 
 ```sh
-npm run db:remote -- staging
+npm run db:init -- staging
 ```
 
-Use `production` for a fresh production database. The command targets the database ID in the selected deployment settings. Run it once per database.
+Use `production` for a fresh production database. The command targets the database ID in the selected deployment settings and performs a read-only metadata preflight first. It refuses to apply `db/schema.sql` when any non-system database object already exists, then verifies the imported schema before reporting success. Run it once per newly created database. The former `db:remote` command was removed because its name did not distinguish destructive initialisation from read-only verification.
+
+The emptiness preflight and import are separate D1 operations: the check is not atomic. Do not run another schema writer against the database while `db:init` is in progress. Post-import verification detects an incompatible raced DSH object, but cannot prove that no compatible or separately owned object was created concurrently. If post-import verification fails, inspect the target and the reported error; do not rerun `db:init` blindly because the import may already have completed.
+
+Verify an existing target without changing it:
+
+```sh
+npm run db:verify -- staging
+```
+
+Use `production` to verify the production target. This read-only command checks DSH-owned tables and their attached objects against `db/schema.sql`; it permits CRM-owned objects in the shared database under the rules described below.
 
 `scripts/deploy.mjs` generates the selected environment's Wrangler configuration and checks DSH-owned D1 tables and their attached objects against `db/schema.sql` before uploading the Worker and Linux/amd64 images. The schema check reads metadata only. CRM's separately migrated directory/coordination objects share this database and remain under their own schema owner; see [Data ownership](DATA-OWNERSHIP.md). An unexpected column, index or trigger on a DSH-owned table still blocks deployment, as does the retired property master. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
 
@@ -227,7 +237,7 @@ python3 -m pip install --requirement requirements-lint.txt
 npm run check
 docker build --platform linux/amd64 -f runtime/Dockerfile -t dsh-office:beta .
 docker run --rm --platform linux/amd64 dsh-office:beta python3 runtime/verify-office.py
-npm run db:remote -- staging
+npm run db:verify -- staging
 npm run preflight -- staging
 npm run deploy:staging
 ```

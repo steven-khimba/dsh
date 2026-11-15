@@ -73,10 +73,13 @@ The second command creates synthetic DOCX/XLSX/PPTX files, reopens them, convert
 Follow [the operations guide](docs/OPERATIONS.md). Start with `deployment.example.json`, create the required secrets locally, provision D1/R2 and initialise the empty D1 database before deploying.
 
 ```sh
-npm run db:remote -- staging
+npm run db:init -- staging # once, for a newly created empty database only
+npm run db:verify -- staging
 npm run preflight -- staging
 npm run deploy:staging
 ```
+
+The former `db:remote` command was removed because its name did not distinguish destructive initialisation from read-only verification. Use `db:init` only for a newly created database and `db:verify` for existing targets.
 
 Deployment checks configuration and credentials, runs the build and tests, uploads the Worker and container images, and verifies the public health endpoint.
 

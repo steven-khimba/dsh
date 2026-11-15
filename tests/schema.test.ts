@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { assertDatabaseSchema, schemaMetadataQuery } from '../scripts/database-schema.mjs';
+import { assertDatabaseIsEmpty, assertDatabaseSchema, schemaMetadataQuery } from '../scripts/database-schema.mjs';
 import { database } from './helpers.js';
 
 const schema = readFileSync('db/schema.sql', 'utf8');
@@ -82,6 +82,24 @@ function columns(raw: ReturnType<typeof freshDatabase>, table: string) {
 }
 
 describe('greenfield database schema', () => {
+  it('permits initialisation only when no application database objects exist', () => {
+    const reserved = database();
+    expect(() => assertDatabaseIsEmpty(reserved.raw.prepare(schemaMetadataQuery).all())).not.toThrow();
+
+    reserved.raw.exec('CREATE TABLE _cf_KV (key TEXT PRIMARY KEY, value BLOB)');
+    expect(() => assertDatabaseIsEmpty(reserved.raw.prepare(schemaMetadataQuery).all())).not.toThrow();
+
+    const futurePlatformObject = database();
+    futurePlatformObject.raw.exec('CREATE TABLE _cf_application_data (id TEXT PRIMARY KEY)');
+    expect(() => assertDatabaseIsEmpty(futurePlatformObject.raw.prepare(schemaMetadataQuery).all()))
+      .toThrow('Existing objects: table _cf_application_data');
+
+    const disguisedApplicationObject = database();
+    disguisedApplicationObject.raw.exec('CREATE TABLE application_data (id TEXT); CREATE INDEX _cf_application_index ON application_data(id)');
+    expect(() => assertDatabaseIsEmpty(disguisedApplicationObject.raw.prepare(schemaMetadataQuery).all()))
+      .toThrow('index _cf_application_index');
+  });
+
   it('creates the complete current schema without migration or data-rewrite statements', () => {
     expect(schema.replace(/^CREATE TRIGGER\b[\s\S]*?^END;/gim, '')).not.toMatch(/^\s*(?:ALTER|DROP|INSERT|UPDATE|DELETE)\b/im);
     const raw = freshDatabase();
@@ -263,7 +281,9 @@ describe('greenfield database configuration', () => {
     });
     const scripts = JSON.parse(readFileSync('package.json', 'utf8')).scripts;
     expect(scripts['db:local']).toContain('--file db/schema.sql');
-    expect(scripts['db:remote']).toBe('node scripts/bootstrap.mjs --init-database');
+    expect(scripts['db:init']).toBe('node scripts/bootstrap.mjs --init-database');
+    expect(scripts).not.toHaveProperty('db:remote');
+    expect(scripts['db:verify']).toBe('node scripts/verify-database.mjs');
     expect(readFileSync('scripts/deploy.mjs', 'utf8')).not.toMatch(/d1['"],['"]migrations|d1\s+migrations/);
   });
 });

@@ -8,11 +8,11 @@ SELECT type AS kind, tbl_name AS table_name, name, NULL AS declared_type,
   NULL AS required, NULL AS primary_key, NULL AS default_value, sql AS definition
 FROM sqlite_master
 WHERE type IN ('table', 'index', 'trigger', 'view') AND substr(name, 1, 7) <> 'sqlite_'
-  AND tbl_name NOT GLOB '_cf_*'
+  AND tbl_name <> '_cf_KV'
 UNION ALL
 SELECT 'column', tbl.name, col.name, upper(col.type), col."notnull", col.pk, col.dflt_value, NULL
 FROM sqlite_master AS tbl JOIN pragma_table_info(tbl.name) AS col
-WHERE tbl.type = 'table' AND substr(tbl.name, 1, 7) <> 'sqlite_' AND tbl.name NOT GLOB '_cf_*'
+WHERE tbl.type = 'table' AND substr(tbl.name, 1, 7) <> 'sqlite_' AND tbl.name <> '_cf_KV'
 `.trim();
 
 const metadata = z.array(z.object({
@@ -115,7 +115,7 @@ export function assertDatabaseSchema(schema, actual) {
   }
 
   const key = ({ kind, table_name, name }) => `${kind}:${table_name}:${name}`;
-  const supplied = metadata.parse(actual).filter(row => !row.table_name.startsWith('_cf_'));
+  const supplied = metadata.parse(actual).filter(row => row.table_name !== '_cf_KV');
   const present = new Map(supplied.map(row => [key(row), row]));
   const requiredKeys = new Set(required.map(key));
   const ownedTables = new Set(required.filter(row => row.kind === 'table').map(row => row.name));
@@ -146,15 +146,33 @@ export function assertDatabaseSchema(schema, actual) {
   if (problems.length) throw new Error(`Target D1 schema is incompatible with db/schema.sql: ${problems.join(', ')}.`);
 }
 
-export async function verifyDatabaseSchema(configPath) {
-  const schema = await readFile(new URL('../db/schema.sql', import.meta.url), 'utf8');
-  let actual;
+/** @param {unknown} actual */
+export function assertDatabaseIsEmpty(actual) {
+  const objects = metadata.parse(actual)
+    .filter(row => row.kind !== 'column' && row.table_name !== '_cf_KV');
+  if (!objects.length) return;
+  const labels = objects.slice(0, 8).map(row => `${row.kind} ${row.name}`);
+  if (objects.length > labels.length) labels.push(`${objects.length - labels.length} more`);
+  throw new Error(`Target D1 database is not empty; refusing to initialise it from db/schema.sql. Existing objects: ${labels.join(', ')}. Run npm run db:verify -- <environment> for a read-only compatibility check.`);
+}
+
+/** @param {string} configPath */
+async function readDatabaseMetadata(configPath, run = command) {
   try {
-    const result = command(['node_modules/wrangler/bin/wrangler.js', 'd1', 'execute', 'DB', '--remote', '--config', configPath, '--json', '--command', schemaMetadataQuery], { encoding: 'utf8', stdio: 'pipe' });
+    const result = run(['node_modules/wrangler/bin/wrangler.js', 'd1', 'execute', 'DB', '--remote', '--config', configPath, '--json', '--command', schemaMetadataQuery], { encoding: 'utf8', stdio: 'pipe' });
     const commandResult = /** @type {{ stdout: string | Buffer }} */ (result);
-    actual = queryResult.parse(JSON.parse(String(commandResult.stdout)))[0].results;
+    return queryResult.parse(JSON.parse(String(commandResult.stdout)))[0].results;
   } catch (error) {
     throw new Error('Could not verify the target D1 schema. Confirm Wrangler access and the configured database binding.', { cause: error });
   }
+}
+
+export async function verifyDatabaseIsEmpty(configPath, run = command) {
+  assertDatabaseIsEmpty(await readDatabaseMetadata(configPath, run));
+}
+
+export async function verifyDatabaseSchema(configPath, run = command) {
+  const schema = await readFile(new URL('../db/schema.sql', import.meta.url), 'utf8');
+  const actual = await readDatabaseMetadata(configPath, run);
   assertDatabaseSchema(schema, actual);
 }

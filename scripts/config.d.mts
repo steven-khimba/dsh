@@ -15,6 +15,7 @@ export interface DeploymentSettings {
   googleLoginClientId: string;
   microsoftClientId: string;
   appOrigin: string;
+  databaseName: string;
   estateSocialVideoOrganisations: string[];
   estateSocialVideoMusic: { schemaVersion: 1; tracks: Array<Record<string, unknown>> };
   estateSocialVideoDailyGenerations: number;
@@ -22,7 +23,7 @@ export interface DeploymentSettings {
   [key: string]: unknown;
 }
 
-export function configuration(environment?: string): Promise<{
+export function configuration(environment?: string, outputPath?: string): Promise<{
   settings: DeploymentSettings;
   config: Record<string, unknown>;
   path: string;

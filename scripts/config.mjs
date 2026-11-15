@@ -54,8 +54,8 @@ export function workerRoutes(originHostname, settings) {
   );
   return routes;
 }
-/** @param {string} [environment] @returns {Promise<{ settings: DeploymentSettings, config: WranglerConfig, path: string }>} */
-export async function configuration(environment = 'staging') {
+/** @param {string} [environment] @param {string} [outputPath] @returns {Promise<{ settings: DeploymentSettings, config: WranglerConfig, path: string }>} */
+export async function configuration(environment = 'staging', outputPath) {
   if (!['staging','production'].includes(environment)) throw new Error('Choose staging or production');
   /** @type {DeploymentSettings} */
   const settings = settingsSchema.parse(JSON.parse(await readFile(`deployment.${environment}.json`, 'utf8')));
@@ -100,7 +100,8 @@ export async function configuration(environment = 'staging') {
   if(estateContainer)estateContainer.max_instances=settings.estateMaxInstances;
   config.secrets={required:requiredSecretNames(settings)};
   config.routes=workerRoutes(origin.hostname,settings);
-  const path=resolve(`.wrangler.${environment}.json`);await writeFile(path,JSON.stringify(config,null,2)+'\n');return{settings,config,path};
+  const path=outputPath ? resolve(outputPath) : resolve(`.wrangler.${environment}.json`);
+  await writeFile(path,JSON.stringify(config,null,2)+'\n',outputPath?{flag:'wx',mode:0o600}:undefined);return{settings,config,path};
 }
 /** @param {string[]} args @param {import('node:child_process').SpawnSyncOptions} [options] */
 export function command(args, options={}) {
