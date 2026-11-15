@@ -55,6 +55,7 @@ const instruction: PropertyInstruction = {
   saleMethod: "private_treaty",
   branchLabel: null,
   startDate: null,
+  websiteEnabled: false,
   data: { clientPartyIds: ["seller-1"] },
 };
 

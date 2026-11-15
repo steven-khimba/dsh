@@ -4,7 +4,9 @@ import { estateVoiceEnabled, purgeEstateVoiceDrafts } from './estate-voice.js';
 import { estateTodayAttention } from './estate-workflow.js';
 import { estateAgents, processEstateJobs } from './estate-agents.js';
 import { crmAccountRoutes, getCrmAccess, processCrmBrochureJobs } from './crm-integration.js';
-import { forwardWebsiteIntake, websiteIntakePath } from './crm-website-intake.js';
+import {
+  forwardWebsiteCatalogue, forwardWebsiteIntake, websiteCataloguePaths, websiteIntakePath,
+} from './crm-website-intake.js';
 export { CrmEstateBridge, CrmOfficeBridge } from './crm-integration.js';
 export { EstateJob } from './estate-agents.js';
 export { EstateContainer } from './estate-container.js';
@@ -192,6 +194,9 @@ app.use('*', async (c, next) => {
   return next();
 });
 app.all(websiteIntakePath, c => forwardWebsiteIntake(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
+for (const path of websiteCataloguePaths) {
+  app.all(path, c => forwardWebsiteCatalogue(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
+}
 app.route('/auth', auth);
 app.route('/connections', connections);
 app.get('/api/me', async c => {
@@ -471,7 +476,7 @@ function workspaceOrigin(env: Env, id: string): string {
 }
 
 const sharedAccountPaths = [
-  '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath,
+  '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath, ...websiteCataloguePaths,
   // The build owns hashed modules under one reserved namespace.
   '/office-assets', '/appearance.js', '/paper-tokens.css', '/office-theme.css',
   '/images', '/crm-brochure-fonts',

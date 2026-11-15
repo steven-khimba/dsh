@@ -133,6 +133,7 @@ describe("frontend property client", () => {
           amountCents: 50_000_000,
           qualifier: "Guide",
           rentFrequency: null,
+          websiteEnabled: false,
         },
       },
     };

@@ -8,6 +8,7 @@ import type { AuthenticatedOfficeProfile } from "../apps/frontend/src/contracts/
 import { CreatePropertyPage } from "../apps/frontend/src/features/marketing/CreatePropertyPage.js";
 import { Directory } from "../apps/frontend/src/features/properties/Directory.js";
 import { PropertiesPage } from "../apps/frontend/src/features/properties/PropertiesPage.js";
+import { ViewingPublicationActions, viewingPublicationInput } from "../apps/frontend/src/features/properties/WorkCollectionPanel.js";
 
 const profile = (
   overrides: Partial<AuthenticatedOfficeProfile> = {},
@@ -105,6 +106,33 @@ describe("property creation capability", () => {
     expect(authorised).toContain('href="#properties/new"');
     expect(authorised).toContain("Add property");
     expect(denied).not.toContain("Add property");
+  });
+
+  it("shows source catalogue administration only to the selected owner or administrator", () => {
+    const render = (role: "owner" | "admin" | "member") => renderToStaticMarkup(createElement(PropertiesPage, {
+      ...featureProps(profile({ organisations: [{ id: "org-1", name: "Agency", role }] })), hash: "#properties",
+    }));
+    expect(render("owner")).toContain("Manage source catalogue");
+    expect(render("admin")).toContain("Manage source catalogue");
+    expect(render("member")).not.toContain("Manage source catalogue");
+  });
+
+  it("requires explicit confirmation for publication and permits removal", () => {
+    const record = { id: "viewing-1", revision: 4, kind: "viewing", updatedAt: "2026-11-15T14:00:00Z", data: {} };
+    expect(viewingPublicationInput(record, true)).toEqual({ id: "viewing-1", expectedRevision: 4,
+      published: true, confirmedOpenToPublic: true });
+    expect(viewingPublicationInput(record, false)).toEqual({ id: "viewing-1", expectedRevision: 4, published: false });
+    const render = (data: Record<string, unknown>) => renderToStaticMarkup(createElement(ViewingPublicationActions, {
+      client: {} as PropertyClient, record: { ...record, data }, onSaved: vi.fn(),
+    }));
+    const publish = render({ groupOrOpenViewing: true, status: "scheduled", publicOpenViewing: { published: false } });
+    expect(publish).toContain("Publish open viewing");
+    expect(publish).toContain('name="confirmedOpenToPublic"');
+    expect(publish).toContain("Anyone may attend this viewing without a private invitation.");
+    const remove = render({ groupOrOpenViewing: true, status: "completed", publicOpenViewing: { published: true } });
+    expect(remove).toContain("Remove from website");
+    expect(remove).not.toContain('name="confirmedOpenToPublic"');
+    expect(render({ groupOrOpenViewing: false, status: "scheduled" })).toBe("");
   });
 
   it("fails closed before mounting either create surface on a deep link", () => {

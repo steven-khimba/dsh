@@ -10,6 +10,8 @@ import type { FeatureProps } from "../../contracts/application.js";
 import { GhostIconButton, GhostIconLink } from "../../shared/GhostIconButton.js";
 import { humanise, propertyHash, safeHttpsUrl } from "./model.js";
 import { errorMessage, Status } from "./internal.js";
+import { CatalogueAdminPanel } from "./CatalogueAdminPanel.js";
+import type { OfficeClient } from "../../adapters/office-client.js";
 
 const PAGE_SIZE = 24;
 
@@ -111,6 +113,8 @@ export function Directory({
   onOpen,
   onPrefetch,
   onAccessLost,
+  catalogueAdmin,
+  onCatalogueChanged,
 }: {
   readonly client: PropertyClient;
   readonly organisationId: string;
@@ -121,6 +125,8 @@ export function Directory({
   readonly onOpen?: (property: CatalogueProperty, href: string) => void;
   readonly onPrefetch?: (property: CatalogueProperty) => void;
   readonly onAccessLost?: () => void;
+  readonly catalogueAdmin?: { readonly client: OfficeClient; readonly scope: "full" | "catalogue_demo" };
+  readonly onCatalogueChanged?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
@@ -257,6 +263,8 @@ export function Directory({
           }}
         />
       </form>
+      {catalogueAdmin ? <CatalogueAdminPanel client={catalogueAdmin.client} scope={catalogueAdmin.scope}
+        onApplied={() => { markRefreshing(); setRefresh(value => value + 1); onCatalogueChanged?.(); }} /> : null}
       <div className="property-directory__view" role="group" aria-label="Property view">
         <button type="button" className="text-button" aria-pressed={view === "list"} onClick={() => { setView("list"); }}>List</button>
         <button type="button" className="text-button" aria-pressed={view === "gallery"} onClick={() => { setView("gallery"); }}>Gallery</button>

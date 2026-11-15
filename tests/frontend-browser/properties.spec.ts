@@ -83,6 +83,7 @@ function instructionEditorProjection(
     amountCents: 50_000_000,
     qualifier: "Guide",
     rentFrequency: value.rentFrequency,
+    websiteEnabled: false,
   };
 }
 
@@ -106,6 +107,7 @@ function instructionRecord(
       priceHistory: [{ amountCents: 50_000_000, qualifier: "Guide" }],
       clientPartyIds: ["client-1"],
       authorisedRepresentativePartyIds: ["representative-1"],
+      assignedAgentId: value.assignedAgentId,
     },
   };
 }
@@ -307,6 +309,102 @@ browserTest("a live CRM scope downgrade discards full property state and prefetc
   ).toHaveCount(0);
   await expect(office.getByRole("button", { name: "Edit property" })).toHaveCount(0);
   expect(workReads.get(second.id)).toBe(1);
+});
+
+test("creates, schedules, publishes and removes an open viewing through reviewed workflows", async ({ page }: { page: Page }) => {
+  const selected = instruction("instruction-viewing");
+  const selectedProperty = property("property-viewing", "Viewing property", 5);
+  const detail = { ...selectedProperty, editor: { ...selectedProperty.editor,
+    instruction: instructionEditorProjection(selected) } };
+  let viewing: Record<string, unknown> | undefined;
+  let createInput: Record<string, unknown> | undefined;
+  let proposalInput: Record<string, unknown> | undefined;
+  const confirmationKeys: string[] = [], publicationBodies: Array<Record<string, unknown>> = [];
+  await page.route("**/api/me", route => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/viewings/viewing-1/publication", async route => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    publicationBodies.push(body);
+    const input = body["input"] as Record<string, unknown>;
+    if (viewing) viewing = { ...viewing, revision: Number(input["expectedRevision"]) + 1,
+      data: { ...(viewing["data"] as Record<string, unknown>), publicOpenViewing: { published: input["published"] } } };
+    await route.fulfill({
+      headers: { "x-office-organisation": "proof-org" },
+      json: { result: { record: viewing } },
+    });
+  });
+  await page.route("**/api/crm/operations/*", async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
+    const body = route.request().postDataJSON() as { input?: Record<string, unknown>; idempotencyKey?: string };
+    if (operation === "property.work.get") return fulfilOperation(route, { property: detail, instructions: [selected],
+      selectedInstruction: selected, counts: { viewings: viewing ? 1 : 0 } });
+    if (operation === "instruction.get") return fulfilOperation(route, instructionRecord(selected, selectedProperty.id));
+    if (operation === "property.work.list") return fulfilOperation(route, {
+      items: body.input?.["collection"] === "viewings" && viewing ? [viewing] : [], next: null,
+    });
+    if (operation === "record.create") {
+      createInput = body.input;
+      viewing = { id: "viewing-1", revision: 1, kind: "viewing", updatedAt: "2026-11-15T15:00:00.000Z",
+        data: { ...(body.input?.["data"] as Record<string, unknown>), publicOpenViewing: { published: false } } };
+      return fulfilOperation(route, viewing);
+    }
+    if (operation === "integration.connection.status") return fulfilOperation(route, { connections: [{
+      id: "google-connection", provider: "google", status: "connected", capabilities: ["calendar.write"], calendarIds: ["primary"],
+    }] });
+    if (operation === "calendar.propose") {
+      proposalInput = body.input;
+      return fulfilOperation(route, { proposalId: "calendar-proposal-1", expiresAt: "2026-11-15T15:10:00.000Z",
+        preview: { action: "create", organiser: { provider: "google", connectionId: "google-connection", calendarId: "primary" },
+          title: "Provider-confirmed open viewing", location: "Provider-confirmed location",
+          start: "2026-11-20T11:00:00.000Z", end: "2026-11-20T11:30:00.000Z", timezone: "Europe/Dublin",
+          attendees: [], notificationRecipients: [], externalNotifications: false,
+          notificationBehaviour: "No external invitations will be sent." } });
+    }
+    if (operation === "calendar.confirm") {
+      confirmationKeys.push(body.idempotencyKey ?? "");
+      if (viewing) viewing = { ...viewing, revision: 2,
+        data: { ...(viewing["data"] as Record<string, unknown>), status: "scheduled" } };
+      return fulfilOperation(route, { providerEventId: "provider-event-1" });
+    }
+    return fulfilOperation(route, {});
+  });
+
+  await page.goto("/account-proof#properties/proof-org/property-viewing/instructions/instruction-viewing/work");
+  const composer = page.locator("details.property-composer").filter({ has: page.getByText("Create open viewing", { exact: true }) });
+  await composer.locator("summary").click();
+  await composer.getByLabel("Starts (Dublin)").fill("2026-11-20T10:00");
+  await composer.getByLabel("Ends (Dublin)").fill("2026-11-20T10:30");
+  await composer.getByRole("button", { name: "Create proposed viewing" }).click();
+  await expect.poll(() => createInput).toMatchObject({ kind: "viewing", data: { propertyId: "property-viewing",
+    instructionId: "instruction-viewing", assignedAgentId: "proof-user", groupOrOpenViewing: true, attendees: [], status: "proposed" } });
+
+  const viewingItem = page.locator("section.property-panel").filter({ has: page.getByRole("heading", { name: "Viewings" }) })
+    .locator("li").filter({ hasText: "Viewing" });
+  await viewingItem.getByText("Schedule in connected calendar", { exact: true }).click();
+  await viewingItem.getByRole("button", { name: "Review calendar booking" }).click();
+  await expect.poll(() => proposalInput).toMatchObject({ action: "create", appointmentId: "viewing-1",
+    organiser: { provider: "google", connectionId: "google-connection", calendarId: "primary" }, appointmentRevision: 1, attendees: [] });
+  const confirmation = viewingItem.locator(".calendar-confirmation");
+  await expect(confirmation.getByText("Provider-confirmed open viewing", { exact: true })).toBeVisible();
+  await expect(confirmation.getByText("0 · None", { exact: true })).toBeVisible();
+  await expect(confirmation.getByText("No external invitations will be sent.")).toBeVisible();
+  await viewingItem.getByRole("button", { name: "Confirm calendar booking" }).click();
+  await expect(viewingItem.getByText(/Booked through the CRM calendar workflow/u)).toBeVisible();
+  expect(confirmationKeys).toEqual(["viewing-calendar-confirm:calendar-proposal-1"]);
+
+  await viewingItem.getByText("Website publication", { exact: true }).click();
+  await viewingItem.getByRole("checkbox").check();
+  await viewingItem.getByRole("button", { name: "Publish open viewing" }).click();
+  await expect.poll(() => publicationBodies).toHaveLength(1);
+  expect(publicationBodies[0]).toMatchObject({ input: { id: "viewing-1", expectedRevision: 2, published: true,
+    confirmedOpenToPublic: true } });
+  const publicationActions = viewingItem.locator("details.record-actions").filter({ hasText: "Website publication" });
+  await expect(publicationActions.locator("button", { hasText: "Remove from website" })).toHaveCount(1);
+  await publicationActions.locator("summary").click();
+  await expect(viewingItem.getByRole("button", { name: "Remove from website" })).toBeVisible();
+  await viewingItem.getByRole("checkbox").check();
+  await viewingItem.getByRole("button", { name: "Remove from website" }).click();
+  await expect.poll(() => publicationBodies).toHaveLength(2);
+  expect(publicationBodies[1]).toMatchObject({ input: { id: "viewing-1", expectedRevision: 3, published: false } });
 });
 
 async function fulfilOperation(route: Route, result: unknown): Promise<void> {

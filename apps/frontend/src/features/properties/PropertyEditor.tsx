@@ -36,6 +36,7 @@ interface EditorValues {
   amount: string;
   qualifier: string;
   description: string;
+  websiteEnabled: string;
 }
 const editorKeys: readonly (keyof EditorValues)[] = [
   "title",
@@ -58,6 +59,7 @@ const editorKeys: readonly (keyof EditorValues)[] = [
   "amount",
   "qualifier",
   "description",
+  "websiteEnabled",
 ];
 function draftEditorValues(value: unknown): EditorValues | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value))
@@ -67,11 +69,12 @@ function draftEditorValues(value: unknown): EditorValues | undefined {
   if (typeof values !== "object" || values === null || Array.isArray(values))
     return undefined;
   const fields = values as Record<string, unknown>;
-  if (!editorKeys.every((key) => typeof fields[key] === "string"))
+  if (!editorKeys.filter((key) => key !== "websiteEnabled").every((key) => typeof fields[key] === "string"))
     return undefined;
-  return Object.fromEntries(
-    editorKeys.map((key) => [key, fields[key]]),
-  ) as unknown as EditorValues;
+  const websiteEnabled = fields["websiteEnabled"] === undefined ? "disabled" : fields["websiteEnabled"];
+  if (websiteEnabled !== "enabled" && websiteEnabled !== "disabled") return undefined;
+  return { ...Object.fromEntries(editorKeys.filter((key) => key !== "websiteEnabled").map((key) => [key, fields[key]])),
+    websiteEnabled } as EditorValues;
 }
 function editorValues(property: CatalogueProperty): EditorValues {
   const editor = property.editor;
@@ -103,6 +106,7 @@ function editorValues(property: CatalogueProperty): EditorValues {
     amount: price.amountCents === null ? "" : String(price.amountCents / 100),
     qualifier: price.qualifier ?? "",
     description: editor?.description ?? "",
+    websiteEnabled: editor?.instruction?.websiteEnabled ? "enabled" : "disabled",
   };
 }
 const optionalNumber = (value: string): number | null =>
@@ -178,7 +182,7 @@ export function PropertyEditor({
             : undefined;
         if (restored) {
           if (compatibleLegacyRevision)
-            controller.change(snapshot.data, baseRevision);
+            controller.change({ values: restored }, baseRevision);
           setValues(restored);
         }
         setDraftReady(true);
@@ -368,6 +372,7 @@ export function PropertyEditor({
         instructionPrice,
         latestInstructionPrice(editor.instruction),
       );
+      changed("websiteEnabled", values.websiteEnabled === "enabled", editor.instruction.websiteEnabled);
     }
     if (!Object.keys(changes).length) {
       await controller.discard();
@@ -534,6 +539,13 @@ export function PropertyEditor({
                 { type: "number", min: "0", step: "0.01", required: true },
               )}
               {input("qualifier", "Price qualifier")}
+              <label>
+                Consumer website
+                <select value={values.websiteEnabled} onChange={(event) => { set("websiteEnabled", event.target.value); }}>
+                  <option value="disabled">Not published</option>
+                  <option value="enabled">Publish when marketing is approved</option>
+                </select>
+              </label>
             </>
           ) : (
             <>

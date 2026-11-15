@@ -152,6 +152,7 @@ describe("frontend property model", () => {
       saleMethod: null,
       branchLabel: null,
       startDate: null,
+      websiteEnabled: false,
       data: {},
     };
     expect(latestInstructionPrice(instruction)).toEqual({

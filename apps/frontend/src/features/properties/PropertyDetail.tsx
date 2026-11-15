@@ -28,6 +28,7 @@ import { HistoryPanel } from "./HistoryPanel.js";
 import { InstructionComposer } from "./InstructionComposer.js";
 import { WorkCollectionPanel } from "./WorkCollectionPanel.js";
 import { Composer, LettingComposer, OfferComposer } from "./WorkComposers.js";
+import { ViewingComposer } from "./ViewingWorkflow.js";
 import { errorMessage, idempotencyKey, Status } from "./internal.js";
 import type { PropertiesPageProps } from "./types.js";
 
@@ -123,6 +124,9 @@ export function PropertyDetail({
   readonly onDataChanged: () => void;
   readonly onAccessLost: () => void;
 }) {
+  const organisationRole = props.profile.organisations.find(item => item.id === route.organisationId)?.role;
+  const canPublishWebsite = props.profile.crmScope === "full"
+    && (organisationRole === "owner" || organisationRole === "admin");
   const [loaded, setLoaded] = useState<{
     readonly client: PropertyClient;
     readonly property: CatalogueProperty;
@@ -659,6 +663,9 @@ export function PropertyDetail({
             />
           ) : null}
           {validatedInstruction ? (
+            <ViewingComposer client={client} property={property} instruction={validatedInstruction} onSaved={refreshData} />
+          ) : null}
+          {validatedInstruction ? (
             <OfferComposer
               client={client}
               instruction={validatedInstruction}
@@ -691,11 +698,13 @@ export function PropertyDetail({
           key={`${property.id}-${selected?.id ?? "all"}-${collection}-${String(refresh)}`}
           client={client}
           propertyId={property.id}
+          propertyTitle={property.title}
           instructionId={selected?.id ?? null}
           instruction={validatedInstruction}
           collection={collection}
           heading={heading}
           onSaved={refreshData}
+          canPublishWebsite={canPublishWebsite}
         />
       ))}
       {sectionAvailable && route.section === "marketing" ? (

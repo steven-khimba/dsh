@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import type {
+  JsonRecord,
   PropertyClient,
   PropertyInstruction,
   WorkCollection,
@@ -22,10 +23,48 @@ import {
   errorMessage,
   formText,
   idempotencyKey,
+  jsonRecord,
   Status,
   stringValue,
 } from "./internal.js";
 import { isPreviewableDocument, openDocumentPreview } from "../../shared/document-preview.js";
+import { ViewingCalendarActions } from "./ViewingWorkflow.js";
+
+export function viewingPublicationInput(record: WorkRecord, published: boolean): JsonRecord {
+  return { id: record.id, expectedRevision: record.revision, published,
+    ...(published ? { confirmedOpenToPublic: true } : {}) };
+}
+
+export function ViewingPublicationActions({ client, record, onSaved }: {
+  readonly client: PropertyClient; readonly record: WorkRecord; readonly onSaved: () => void;
+}) {
+  const [feedback, setFeedback] = useState(""), [busy, setBusy] = useState(false);
+  const publication = jsonRecord(record.data["publicOpenViewing"]), published = publication["published"] === true;
+  const publishableShape = record.data["groupOrOpenViewing"] === true && stringValue(record.data, "status") === "scheduled";
+  if (!published && !publishableShape) return null;
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const publishedValue = !published, values = new FormData(event.currentTarget);
+    if (publishedValue && values.get("confirmedOpenToPublic") !== "yes") {
+      setFeedback("Confirm that anyone may attend without a private invitation."); return;
+    }
+    setBusy(true); setFeedback("");
+    try { await client.setViewingPublication(record.id, viewingPublicationInput(record, publishedValue), idempotencyKey("viewing-publication"));
+      setFeedback(publishedValue ? "Open viewing published." : "Open viewing removed from the website."); onSaved(); }
+    catch (error) { setFeedback(errorMessage(error)); } finally { setBusy(false); }
+  };
+  return <details className="record-actions"><summary>Website publication</summary>
+    <form onSubmit={event => { submit(event).catch((error: unknown) => { setFeedback(errorMessage(error)); }); }}>
+      <p>{published ? "This open viewing is published on the consumer website. Removing it takes effect through the CRM catalogue."
+        : "Publish the scheduled open viewing on the consumer website. CRM will verify the future time and current public listing before enabling it."}</p>
+      <label className="confirm-field"><input type="checkbox" name={published ? undefined : "confirmedOpenToPublic"}
+        value={published ? undefined : "yes"} required disabled={busy} />
+        {published ? "I confirm this open viewing should no longer appear on the website."
+          : "Anyone may attend this viewing without a private invitation."}</label>
+      {feedback ? <Status message={feedback} error={!feedback.endsWith("published.") && !feedback.endsWith("website.")} /> : null}
+      <button type="submit" disabled={busy}>{busy ? "Applying…" : published ? "Remove from website" : "Publish open viewing"}</button>
+    </form></details>;
+}
 
 function TaskEditor({
   client,
@@ -117,19 +156,23 @@ function TaskEditor({
 export function WorkCollectionPanel({
   client,
   propertyId,
+  propertyTitle,
   instructionId,
   instruction,
   collection,
   heading,
   onSaved,
+  canPublishWebsite = false,
 }: {
   readonly client: PropertyClient;
   readonly propertyId: string;
+  readonly propertyTitle: string;
   readonly instructionId: string | null;
   readonly instruction: PropertyInstruction | null;
   readonly collection: WorkCollection;
   readonly heading: string;
   readonly onSaved: () => void;
+  readonly canPublishWebsite?: boolean;
 }) {
   const [page, setPage] = useState<WorkPage>();
   const [failure, setFailure] = useState("");
@@ -256,9 +299,16 @@ export function WorkCollectionPanel({
                     ))}
                   </select>
                 ) : null}
-                {record.kind === "viewing" &&
-                ["proposed", "scheduled"].includes(currentStatus) ? (
-                  <small>Calendar booking changes are unavailable here.</small>
+                {record.kind === "viewing" && currentStatus === "proposed"
+                && record.data["groupOrOpenViewing"] === true && canMutate ? (
+                  <ViewingCalendarActions client={client} record={record} propertyTitle={propertyTitle}
+                    onSaved={() => { load(); onSaved(); }} />
+                ) : null}
+                {record.kind === "viewing" && currentStatus === "scheduled" ? (
+                  <small>Booked through the CRM calendar workflow. Rescheduling and cancellation are not yet exposed here.</small>
+                ) : null}
+                {record.kind === "viewing" && canPublishWebsite ? (
+                  <ViewingPublicationActions client={client} record={record} onSaved={() => { load(); onSaved(); }} />
                 ) : null}
                 {record.kind === "offer" && canMutate ? (
                   <OfferActions

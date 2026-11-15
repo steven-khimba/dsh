@@ -323,6 +323,57 @@ const propertyInstructionApprovalEnvelope = z.object({
   }).strict(),
   idempotencyKey: propertyWorkflowKey,
 }).strict();
+const viewingPublicationEnvelope = z.object({
+  input: z.discriminatedUnion('published', [
+    z.object({
+      id: identifier,
+      expectedRevision: z.number().int().positive(),
+      published: z.literal(true),
+      confirmedOpenToPublic: z.literal(true),
+    }).strict(),
+    z.object({
+      id: identifier,
+      expectedRevision: z.number().int().positive(),
+      published: z.literal(false),
+    }).strict(),
+  ]),
+  idempotencyKey: propertyWorkflowKey,
+}).strict();
+
+const catalogueManifestSourceUrl = z.string().max(500)
+  .regex(/^https:\/\/coonan\.com\/property\/[a-zA-Z0-9%._-]+\/$/u);
+const catalogueManifestEntry = z.object({
+  sourceId: z.string().regex(/^[1-9][0-9]{0,31}$/u),
+  sourceUrl: catalogueManifestSourceUrl,
+  property: z.record(z.string(), z.unknown()),
+  ber: z.record(z.string(), z.unknown()).nullable(),
+}).strict();
+const catalogueManifestBase = {
+  version: z.literal(1),
+  snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  capturedAt: z.iso.datetime(),
+} as const;
+const recentCatalogueBase = { ...catalogueManifestBase,
+  source: z.literal('https://coonan.com/recent-transactions/'),
+  entries: z.array(catalogueManifestEntry.extend({ ber: z.null() }).strict()).min(1).max(500) } as const;
+const recentCatalogueManifest = z.union([
+  z.object({ ...recentCatalogueBase, profile: z.literal('recent_transactions_card_v1') }).strict(),
+  z.object({ ...recentCatalogueBase, profile: z.literal('recent_transactions_detail_v1'),
+    detailEvidenceGaps: z.array(z.object({ sourceId: z.string().regex(/^[1-9][0-9]{0,31}$/u),
+      sourceHtmlSha256: z.string().regex(/^[a-f0-9]{64}$/u), reason: z.string().min(1).max(500) }).strict()).max(500) }).strict(),
+]);
+const availableCatalogueManifest = z.object({
+  ...catalogueManifestBase,
+  source: z.enum([
+    'https://coonan.com/property-listings/residential/residential-for-sale/',
+    'https://coonan.com/property-listings/',
+  ]),
+  entries: z.array(catalogueManifestEntry).min(1).max(200),
+  expectedPreviousSnapshotSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  expectedPreviousProperties: z.number().int().min(1).max(200),
+  maximumRemovedProperties: z.number().int().min(0).max(10),
+}).strict();
+const maximumCatalogueManifestBytes = 8 * 1024 * 1024;
 
 export async function crmDraftBrochure(
   env: Env,
@@ -497,6 +548,59 @@ crmAccountRoutes.post('/properties/:propertyId/instructions/:instructionId/marke
     body: JSON.stringify(parsed.data),
   });
   return accountResponse(await crmFetch(c.env, crmRequest(request, current, true, '/crm/v1/operations/property.catalogue.instruction.marketing.approve')), current.agencyId);
+});
+crmAccountRoutes.post('/catalogue-manifests/:action', async c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const principal = c.get('principal');
+  const current = actor(principal, true);
+  await membership(c.env, principal, ['owner', 'admin']);
+  const action = c.req.param('action');
+  const scope = await getCrmScope(c.env, principal);
+  if (action !== 'sync' && action !== 'replace') return c.notFound();
+  if (!scope || action === 'replace' && scope !== 'catalogue_demo') {
+    return accountResponse(json({ error: action === 'replace'
+      ? 'Catalogue replacement is available only in the catalogue demo workspace.'
+      : 'Catalogue synchronisation is unavailable for this workspace.' }, 403), current.agencyId);
+  }
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, maximumCatalogueManifestBytes))); }
+  catch { return accountResponse(json({ error: 'Select a valid catalogue manifest up to 8 MB.' }, 400), current.agencyId); }
+  const envelope = z.object({ input: action === 'sync' ? recentCatalogueManifest : availableCatalogueManifest }).strict().safeParse(body);
+  if (!envelope.success) {
+    return accountResponse(json({ error: action === 'sync'
+      ? 'This is not a valid recent-transactions manifest.'
+      : 'This is not a valid guarded replacement manifest.' }, 400), current.agencyId);
+  }
+  const operation = action === 'sync' ? 'demo.catalogue.sync' : 'demo.catalogue.replace';
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify({ input: envelope.data.input,
+      idempotencyKey: `dsh.catalogue.${action}.${envelope.data.input.snapshotSha256}` }),
+  });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, true, `/crm/v1/operations/${operation}`)), current.agencyId);
+});
+crmAccountRoutes.post('/viewings/:viewingId/publication', async c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const principal = c.get('principal');
+  const current = actor(principal, true);
+  await membership(c.env, principal, ['owner', 'admin']);
+  if (await getCrmScope(c.env, principal) !== 'full') {
+    return accountResponse(json({ error: 'Open-viewing publication is unavailable for this workspace.' }, 403), current.agencyId);
+  }
+  const viewingId = identifier.safeParse(c.req.param('viewingId'));
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 16 * 1024))); }
+  catch { return accountResponse(json({ error: 'Invalid open-viewing publication request.' }, 400), current.agencyId); }
+  const envelope = viewingPublicationEnvelope.safeParse(body);
+  if (!viewingId.success || !envelope.success || envelope.data.input.id !== viewingId.data) {
+    return accountResponse(json({ error: 'The publication request must match the selected viewing.' }, 400), current.agencyId);
+  }
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify(envelope.data),
+  });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, true,
+    '/crm/v1/operations/viewing.publication.set')), current.agencyId);
 });
 crmAccountRoutes.post('/operations/:operation', async c => {
   requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);

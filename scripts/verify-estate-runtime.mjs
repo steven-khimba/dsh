@@ -349,6 +349,7 @@ try {
   if (process.env.ESTATE_VOICE_CHECK_ONLY === '1') {
     console.log(JSON.stringify({ passed: true, contracts: ['voice-normalisation', 'malformed-recording-rejection'] }));
   } else {
+  let fullQualificationOutput = '';
   if (process.env.ESTATE_SOCIAL_VIDEO_ONLY !== '1') {
   let pythonTests = 0;
   // ESTATE_SKIP_PYTHON=1 documents a machine whose local Python cannot run the
@@ -447,7 +448,7 @@ try {
   const legacyRun=await fetch(`http://127.0.0.1:${runtimePort}/v1/jobs/run`,{method:'POST',headers:{connection:'close'}});
   assert(legacyRun.status===404,'Legacy /v1/jobs/run route was still available');
 
-  console.log(JSON.stringify({passed:true,pythonTests,brandFiles:brand.value.files.length,campaignFiles:campaign.value.files.length,editorialManyPhotoBytes:manyPhotoOutputBytes,contracts:['brand-analysis','brand-overlay-validation','campaign-render','editorial-a4','editorial-a4-output-budget','layout-overflow-copy-preservation','layout-contrast-copy-preservation','strict-model-output-validation','property-extraction','property-page-provenance','property-no-text-disclosure','property-assistant-history','cancel','provider-failure','voice-normalisation','malformed-recording-rejection','voice-fact-extraction','social-video-house','social-video-apartment-music-only','social-video-large-property','social-video-oversize-rejection','social-video-grounding-rejection','social-video-caption-overflow','social-video-narration-overrun','social-video-upload-idempotency']}));
+  fullQualificationOutput=JSON.stringify({passed:true,pythonTests,brandFiles:brand.value.files.length,campaignFiles:campaign.value.files.length,editorialManyPhotoBytes:manyPhotoOutputBytes,contracts:['brand-analysis','brand-overlay-validation','campaign-render','editorial-a4','editorial-a4-output-budget','layout-overflow-copy-preservation','layout-contrast-copy-preservation','strict-model-output-validation','property-extraction','property-page-provenance','property-no-text-disclosure','property-assistant-history','cancel','provider-failure','voice-normalisation','malformed-recording-rejection','voice-fact-extraction','social-video-house','social-video-apartment-music-only','social-video-large-property','social-video-oversize-rejection','social-video-grounding-rejection','social-video-caption-overflow','social-video-narration-overrun','social-video-upload-idempotency']});
   }
   // ---- Social video qualification: fixtures, media inspection, grounding and recovery ----
   const videoModule = await import('../runtime/estate/social-video-render.mjs');
@@ -588,6 +589,10 @@ try {
     await rm(videoWork, { recursive: true, force: true }).catch(() => undefined);
   }
   if (process.env.ESTATE_SOCIAL_VIDEO_ONLY === '1') console.log(JSON.stringify({passed:true,contracts:['social-video-house','social-video-apartment-music-only','social-video-large-property','social-video-oversize-rejection','social-video-grounding-rejection','social-video-caption-overflow','social-video-narration-overrun','social-video-upload-idempotency','voice-normalisation','malformed-recording-rejection']}));
+  else {
+    assert(fullQualificationOutput, 'Full qualification summary was not prepared');
+    console.log(fullQualificationOutput);
+  }
 
   }
 } finally {

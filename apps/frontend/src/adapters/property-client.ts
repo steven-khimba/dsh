@@ -45,6 +45,7 @@ export interface PropertyInstruction {
   readonly saleMethod: string | null;
   readonly branchLabel: string | null;
   readonly startDate: string | null;
+  readonly websiteEnabled: boolean;
   readonly data: JsonRecord;
 }
 
@@ -179,6 +180,7 @@ function parseInstruction(value: unknown): PropertyInstruction {
     saleMethod: text(item["saleMethod"]) ?? text(data["saleMethod"]),
     branchLabel: text(item["branchLabel"]) ?? text(data["branchLabel"]),
     startDate: text(item["startDate"]) ?? text(data["startDate"]),
+    websiteEnabled: item["websiteEnabled"] === true || data["websiteEnabled"] === true,
     data,
   };
 }
@@ -202,7 +204,7 @@ function parseEditorInstruction(value: unknown): PropertyInstruction {
       rentFrequency === null ||
       (typeof rentFrequency === "string" &&
         ["week", "month", "quarter", "year"].includes(rentFrequency))
-    )
+    ) || typeof item["websiteEnabled"] !== "boolean"
   )
     throw new Error("The CRM returned an invalid instruction editor.");
   return {
@@ -217,6 +219,7 @@ function parseEditorInstruction(value: unknown): PropertyInstruction {
     saleMethod: null,
     branchLabel: null,
     startDate: null,
+    websiteEnabled: item["websiteEnabled"],
     data: {},
   };
 }
@@ -390,6 +393,7 @@ export interface PropertyClient {
     input: JsonRecord,
     idempotencyKey: string,
   ): Promise<unknown>;
+  setViewingPublication(viewingId: string, input: JsonRecord, idempotencyKey: string): Promise<unknown>;
 }
 
 export function createPropertyClient(client: OfficeClient): PropertyClient {
@@ -779,6 +783,11 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
         `/api/crm/properties/${encodeURIComponent(propertyId)}/instructions/${encodeURIComponent(instructionId)}/marketing-approval`,
         input,
         idempotencyKey,
+      );
+    },
+    async setViewingPublication(viewingId, input, idempotencyKey) {
+      return await propertyWorkflow(
+        `/api/crm/viewings/${encodeURIComponent(viewingId)}/publication`, input, idempotencyKey,
       );
     },
   };

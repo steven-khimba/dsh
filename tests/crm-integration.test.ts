@@ -341,6 +341,62 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(await response.json()).toEqual({ error: 'The CRM is not available in this Office environment.' });
   });
 
+  it('binds catalogue manifests to an authorised administrator and explicit human action', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
+    const fetch = vi.fn(async (request: Request) => Response.json({ result: {
+      properties: 1, ber: 0, snapshotSha256: 'a'.repeat(64), reused: false,
+    }, forwarded: { path: new URL(request.url).pathname, human: request.headers.get('x-crm-human-confirmation'),
+      agency: request.headers.get('x-crm-agency-id'), body: await request.json() } }));
+    (env as any).CRM = { fetch };
+    const input = { version: 1, profile: 'recent_transactions_card_v1', source: 'https://coonan.com/recent-transactions/',
+      snapshotSha256: 'a'.repeat(64), capturedAt: '2026-11-15T14:11:57Z', entries: [{ sourceId: '700001',
+        sourceUrl: 'https://coonan.com/property/recent-card-1/', property: {}, ber: null }] };
+    const response = await app.fetch(accountRequest('/api/crm/catalogue-manifests/sync', 'POST', { input }), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ forwarded: {
+      path: '/crm/v1/operations/demo.catalogue.sync', human: '1', agency: 'org-a',
+      body: { input, idempotencyKey: `dsh.catalogue.sync.${'a'.repeat(64)}` },
+    } });
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await app.fetch(accountRequest('/api/crm/catalogue-manifests/sync', 'POST', { input }), env)).status).toBe(403);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('allows guarded catalogue replacement only for catalogue-demo scope', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
+    db.raw.prepare("INSERT INTO crm_agencies VALUES('org-a',1,'full',?,?)").run(approvedAt, approvedBy);
+    recordFullApproval(db, approvedAt, approvedBy);
+    const fetch = vi.fn(async () => Response.json({})); (env as any).CRM = { fetch };
+    const input = { version: 1, source: 'https://coonan.com/property-listings/', snapshotSha256: 'a'.repeat(64),
+      capturedAt: '2026-11-15T14:11:57Z', entries: [{ sourceId: '700001',
+        sourceUrl: 'https://coonan.com/property/active-card-1/', property: {}, ber: null }],
+      expectedPreviousSnapshotSha256: 'b'.repeat(64), expectedPreviousProperties: 1, maximumRemovedProperties: 0 };
+    const response = await app.fetch(accountRequest('/api/crm/catalogue-manifests/replace', 'POST', { input }), env);
+    expect(response.status).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('publishes an exact viewing only through an owner or administrator human action', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
+    db.raw.prepare("INSERT INTO crm_agencies VALUES('org-a',1,'full',?,?)").run(approvedAt, approvedBy);
+    recordFullApproval(db, approvedAt, approvedBy);
+    const fetch = vi.fn(async (request: Request) => Response.json({ path: new URL(request.url).pathname,
+      human: request.headers.get('x-crm-human-confirmation'), body: await request.json() }));
+    (env as any).CRM = { fetch };
+    const envelope = { input: { id: 'viewing-1', expectedRevision: 4, published: true, confirmedOpenToPublic: true },
+      idempotencyKey: 'viewing-publication-1' };
+    const response = await app.fetch(accountRequest('/api/crm/viewings/viewing-1/publication', 'POST', envelope), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ path: '/crm/v1/operations/viewing.publication.set', human: '1', body: envelope });
+    expect((await app.fetch(accountRequest('/api/crm/viewings/viewing-1/publication', 'POST', {
+      input: { id: 'viewing-1', expectedRevision: 4, published: true }, idempotencyKey: 'viewing-publication-2',
+    }), env)).status).toBe(400);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('maps authenticated account routes to the private CRM contract and marks direct human actions', async () => {
     const { env } = await environment();
     const fetch = vi.fn(async (request: Request) => Response.json({ path: new URL(request.url).pathname, human: request.headers.get('x-crm-human-confirmation'), agency: request.headers.get('x-crm-agency-id'), user: request.headers.get('x-crm-user-id') }));
