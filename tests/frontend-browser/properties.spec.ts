@@ -52,6 +52,8 @@ function property(id: string, title: string, revision = 1) {
       saleMethod: "private_treaty",
       priceOverridden: false,
       saleMethodOverridden: false,
+      sourceVirtualTours: [],
+      agencyVirtualTours: [],
       instruction: null,
     },
   };
@@ -1468,6 +1470,100 @@ test("property navigation cannot carry A editor state into B", async ({
     page.getByRole("heading", { name: "Property B saved" }),
   ).toBeVisible();
   expect(bDraftBodies.join("\n")).not.toContain("A unsaved secret");
+});
+
+test("property editor keeps imported tour evidence separate from explicit public tours", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const sourceTour = "https://legacy-tour.example/property-tour";
+  const selectedTour =
+    "https://www.youtube.com/embed/selected_123?rel=0";
+  const canonicalTour = "https://www.youtube.com/embed/selected_123";
+  const original = property("property-tours", "Tour property", 3);
+  let current = {
+    ...original,
+    editor: {
+      ...original.editor,
+      sourceVirtualTours: [sourceTour],
+      agencyVirtualTours: [] as string[],
+    },
+  };
+  let savedChanges: Record<string, unknown> | undefined;
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    const body = route.request().postDataJSON() as {
+      input?: Record<string, unknown>;
+    };
+    if (operation === "property.work.get") {
+      await fulfilOperation(route, {
+        property: current,
+        instructions: [],
+        selectedInstruction: null,
+        counts: {},
+      });
+      return;
+    }
+    if (operation === "relationship.listFor") {
+      await fulfilOperation(route, { records: [], nextCursor: null });
+      return;
+    }
+    if (operation === "property.catalogue.edit") {
+      savedChanges = body.input?.["changes"] as Record<string, unknown>;
+      current = {
+        ...current,
+        revision: 4,
+        editor: {
+          ...current.editor,
+          agencyVirtualTours: [canonicalTour],
+        },
+      };
+      await fulfilOperation(route, { property: current });
+      return;
+    }
+    if (operation === "property.catalogue.get") {
+      await fulfilOperation(route, { property: current });
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+  await page.route("**/api/drafts/*", (route) =>
+    route.fulfill({
+      status: 404,
+      headers: { "x-office-organisation": "proof-org" },
+      json: { error: "not_found" },
+    }),
+  );
+
+  await page.goto(
+    "/account-proof#properties/proof-org/property-tours/overview",
+  );
+  await expect(page.getByRole("heading", { name: original.title })).toBeVisible();
+  await page.getByRole("button", { name: "Edit property" }).click();
+  await expect(page.getByRole("link", { name: new RegExp(sourceTour, "u") }))
+    .toHaveAttribute("href", sourceTour);
+  const publicTours = page.getByLabel(
+    "Public virtual tours (one YouTube embed URL per line)",
+  );
+  await expect(publicTours).toHaveValue("");
+  await publicTours.fill(selectedTour);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <=
+          document.documentElement.clientWidth,
+      ),
+    )
+    .toBe(true);
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(() => savedChanges).toEqual({
+    agencyVirtualTours: [canonicalTour],
+  });
 });
 
 test("property editor recovers and migrates legacy local and remote drafts", async ({

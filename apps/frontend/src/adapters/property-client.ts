@@ -56,6 +56,9 @@ export interface PropertyEditorData {
   readonly saleMethod: string | null;
   readonly priceOverridden: boolean;
   readonly saleMethodOverridden: boolean;
+  /** Imported tour links are evidence only. Staff must explicitly select public tours. */
+  readonly sourceVirtualTours: readonly string[];
+  readonly agencyVirtualTours: readonly string[];
   readonly instruction: PropertyInstruction | null;
 }
 
@@ -156,6 +159,40 @@ const strings = (value: unknown): readonly string[] =>
   Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : [];
+const boundedSourceUrls = (value: unknown): readonly string[] => {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 10)
+    throw new Error("The CRM returned invalid source virtual tours.");
+  const parsed = value.map((item) => {
+    if (typeof item !== "string" || item.length < 1 || item.length > 2_000)
+      throw new Error("The CRM returned invalid source virtual tours.");
+    try {
+      const url = new URL(item);
+      if (url.protocol !== "https:" || url.username || url.password)
+        throw new Error("The CRM returned invalid source virtual tours.");
+    } catch {
+      throw new Error("The CRM returned invalid source virtual tours.");
+    }
+    return item;
+  });
+  return [...new Set(parsed)];
+};
+const boundedPublicTourUrls = (value: unknown): readonly string[] => {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    value.length > 10 ||
+    value.some(
+      (item) =>
+        typeof item !== "string" ||
+        !/^https:\/\/www\.youtube\.com\/embed\/[A-Za-z0-9_-]{6,64}$/u.test(
+          item,
+        ),
+    )
+  )
+    throw new Error("The CRM returned invalid public virtual tours.");
+  return [...new Set(value as string[])];
+};
 
 function parseInstruction(value: unknown): PropertyInstruction {
   const item = object(value);
@@ -295,6 +332,10 @@ export function parseCatalogueProperty(value: unknown): CatalogueProperty {
           saleMethod: text(editor["saleMethod"]),
           priceOverridden: editor["priceOverridden"] === true,
           saleMethodOverridden: editor["saleMethodOverridden"] === true,
+          sourceVirtualTours: boundedSourceUrls(editor["sourceVirtualTours"]),
+          agencyVirtualTours: boundedPublicTourUrls(
+            editor["agencyVirtualTours"],
+          ),
           instruction,
         }
       : null,

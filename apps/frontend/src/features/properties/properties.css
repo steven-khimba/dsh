@@ -408,6 +408,22 @@ label {
   letter-spacing: .02em;
   text-transform: uppercase;
 }
+.property-editor__help {
+  max-width: 72ch;
+  color: var(--muted);
+}
+.property-tour-evidence {
+  margin: 14px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+}
+.property-tour-evidence ul {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
 .relationship-list,
 .work-records {
   display: grid;

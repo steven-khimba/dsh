@@ -127,6 +127,8 @@ describe("frontend property client", () => {
       ...property,
       editor: {
         ...property.editor,
+        sourceVirtualTours: ["https://www.youtube.com/embed/source123"],
+        agencyVirtualTours: ["https://www.youtube.com/embed/public456"],
         instruction: {
           id: "instruction-1",
           revision: 2,
@@ -143,6 +145,8 @@ describe("frontend property client", () => {
       id: "property-1",
       revision: 3,
       editor: {
+        sourceVirtualTours: ["https://www.youtube.com/embed/source123"],
+        agencyVirtualTours: ["https://www.youtube.com/embed/public456"],
         instruction: {
           id: "instruction-1",
           amountCents: 50_000_000,
@@ -162,6 +166,42 @@ describe("frontend property client", () => {
         }),
       }),
     );
+  });
+
+  it("fails closed on malformed virtual-tour evidence", async () => {
+    const { officeClient } = office({
+      result: {
+        property: {
+          ...property,
+          editor: {
+            ...property.editor,
+            sourceVirtualTours: ["http://example.com/tour"],
+          },
+        },
+      },
+    });
+    await expect(
+      createPropertyClient(officeClient).get("property-1"),
+    ).rejects.toThrow("invalid source virtual tours");
+  });
+
+  it("fails closed when the CRM returns a non-canonical public tour", async () => {
+    const { officeClient } = office({
+      result: {
+        property: {
+          ...property,
+          editor: {
+            ...property.editor,
+            agencyVirtualTours: [
+              "https://www.youtube.com/embed/public456?rel=0",
+            ],
+          },
+        },
+      },
+    });
+    await expect(
+      createPropertyClient(officeClient).get("property-1"),
+    ).rejects.toThrow("invalid public virtual tours");
   });
 
   it("fails closed on a malformed catalogue instead of showing empty data", async () => {

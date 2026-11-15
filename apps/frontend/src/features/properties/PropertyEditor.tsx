@@ -37,6 +37,7 @@ interface EditorValues {
   qualifier: string;
   description: string;
   websiteEnabled: string;
+  agencyVirtualTours: string;
 }
 const editorKeys: readonly (keyof EditorValues)[] = [
   "title",
@@ -60,6 +61,7 @@ const editorKeys: readonly (keyof EditorValues)[] = [
   "qualifier",
   "description",
   "websiteEnabled",
+  "agencyVirtualTours",
 ];
 function draftEditorValues(value: unknown): EditorValues | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value))
@@ -69,12 +71,27 @@ function draftEditorValues(value: unknown): EditorValues | undefined {
   if (typeof values !== "object" || values === null || Array.isArray(values))
     return undefined;
   const fields = values as Record<string, unknown>;
-  if (!editorKeys.filter((key) => key !== "websiteEnabled").every((key) => typeof fields[key] === "string"))
+  const requiredKeys = editorKeys.filter(
+    (key) => key !== "websiteEnabled" && key !== "agencyVirtualTours",
+  );
+  if (!requiredKeys.every((key) => typeof fields[key] === "string"))
     return undefined;
-  const websiteEnabled = fields["websiteEnabled"] === undefined ? "disabled" : fields["websiteEnabled"];
-  if (websiteEnabled !== "enabled" && websiteEnabled !== "disabled") return undefined;
-  return { ...Object.fromEntries(editorKeys.filter((key) => key !== "websiteEnabled").map((key) => [key, fields[key]])),
-    websiteEnabled } as EditorValues;
+  const websiteEnabled =
+    fields["websiteEnabled"] === undefined
+      ? "disabled"
+      : fields["websiteEnabled"];
+  if (websiteEnabled !== "enabled" && websiteEnabled !== "disabled")
+    return undefined;
+  const agencyVirtualTours =
+    fields["agencyVirtualTours"] === undefined
+      ? ""
+      : fields["agencyVirtualTours"];
+  if (typeof agencyVirtualTours !== "string") return undefined;
+  return {
+    ...Object.fromEntries(requiredKeys.map((key) => [key, fields[key]])),
+    websiteEnabled,
+    agencyVirtualTours,
+  } as EditorValues;
 }
 function editorValues(property: CatalogueProperty): EditorValues {
   const editor = property.editor;
@@ -107,10 +124,39 @@ function editorValues(property: CatalogueProperty): EditorValues {
     qualifier: price.qualifier ?? "",
     description: editor?.description ?? "",
     websiteEnabled: editor?.instruction?.websiteEnabled ? "enabled" : "disabled",
+    agencyVirtualTours: editor?.agencyVirtualTours.join("\n") ?? "",
   };
 }
 const optionalNumber = (value: string): number | null =>
   value.trim() ? Number(value) : null;
+
+export function normalisePublicVirtualTours(
+  value: string,
+): readonly string[] | null {
+  const lines = value
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length > 10) return null;
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    if (line.length > 2_000) return null;
+    const match =
+      /^https:\/\/www\.youtube\.com\/embed\/([A-Za-z0-9_-]{6,64})(?:\?rel=0)?$/u.exec(
+        line,
+      );
+    if (!match) return null;
+    const videoId = match[1];
+    if (videoId === undefined) return null;
+    const canonical = `https://www.youtube.com/embed/${videoId}`;
+    if (!seen.has(canonical)) {
+      seen.add(canonical);
+      result.push(canonical);
+    }
+  }
+  return result;
+}
 
 export function PropertyEditor({
   property,
@@ -344,6 +390,20 @@ export function PropertyEditor({
       "description",
       values.description.trim() || null,
       editor.description,
+    );
+    const agencyVirtualTours = normalisePublicVirtualTours(
+      values.agencyVirtualTours,
+    );
+    if (agencyVirtualTours === null) {
+      setFeedback(
+        "Enter up to 10 YouTube embed URLs, one per line. Other hosts and URL options are not supported.",
+      );
+      return;
+    }
+    changed(
+      "agencyVirtualTours",
+      agencyVirtualTours,
+      editor.agencyVirtualTours,
     );
     if (!editor.instruction) {
       changed(
@@ -627,6 +687,55 @@ export function PropertyEditor({
             </div>
           ) : null}
           </div>
+        </section>
+        <section
+          className="property-editor__group"
+          aria-labelledby="property-editor-tours"
+        >
+          <h2 id="property-editor-tours">Virtual tours</h2>
+          <p className="property-editor__help">
+            Source links are evidence only and are never published
+            automatically. Review each destination, then add the exact tours
+            that may appear on the consumer website.
+          </p>
+          {property.editor?.sourceVirtualTours.length ? (
+            <div className="property-tour-evidence">
+              <strong>Source tour evidence</strong>
+              <ul>
+                {property.editor.sourceVirtualTours.map((url) => (
+                  <li key={url}>
+                    <a
+                      href={url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {url}{" "}
+                      <span className="sr-only">(opens in a new tab)</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p>No source tour links were imported for this property.</p>
+          )}
+          <label className="wide">
+            Public virtual tours (one YouTube embed URL per line)
+            <textarea
+              rows={Math.max(
+                3,
+                Math.min(
+                  10,
+                  values.agencyVirtualTours.split(/\r?\n/u).length + 1,
+                ),
+              )}
+              value={values.agencyVirtualTours}
+              placeholder="https://www.youtube.com/embed/video-id"
+              onChange={(event) => {
+                set("agencyVirtualTours", event.target.value);
+              }}
+            />
+          </label>
         </section>
         <Status message={feedback} error={Boolean(feedback && !saving)} />
         <div className="property-actions">
