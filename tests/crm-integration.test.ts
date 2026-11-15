@@ -433,6 +433,31 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('inspects replacement agency use only for catalogue-demo owners and administrators without human confirmation', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
+    const result = { snapshotSha256: 'a'.repeat(64), activeProperties: 1, retainedProperties: 1,
+      removedProperties: 0, adoptedRecentProperties: 0,
+      conflicts: [{ propertyId: 'd9428888-122b-4b0d-9d17-631c3c8e086b', sourceId: '700001',
+        disposition: 'retained', reasons: ['brochure'] }] };
+    const fetch = vi.fn(async (request: Request) => Response.json({ result,
+      forwarded: { path: new URL(request.url).pathname, human: request.headers.get('x-crm-human-confirmation'),
+        agency: request.headers.get('x-crm-agency-id'), body: await request.json() } }));
+    (env as any).CRM = { fetch };
+    const input = { version: 1, source: 'https://coonan.com/property-listings/', snapshotSha256: 'a'.repeat(64),
+      capturedAt: '2026-11-15T14:11:57Z', entries: [{ sourceId: '700001',
+        sourceUrl: 'https://coonan.com/property/active-card-1/', property: {}, ber: null }],
+      expectedPreviousSnapshotSha256: 'b'.repeat(64), expectedPreviousProperties: 1, maximumRemovedProperties: 0 };
+    const response = await app.fetch(accountRequest('/api/crm/catalogue-manifests/replace/usage', 'POST', { input }), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ result, forwarded: {
+      path: '/crm/v1/operations/demo.catalogue.replace.usage', human: null, agency: 'org-a', body: { input },
+    } });
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await app.fetch(accountRequest('/api/crm/catalogue-manifests/replace/usage', 'POST', { input }), env)).status).toBe(403);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('binds public website configuration to an owner or administrator and explicit confirmation', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
     db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();

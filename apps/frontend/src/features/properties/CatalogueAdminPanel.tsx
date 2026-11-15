@@ -1,7 +1,35 @@
 import { useRef, useState, type ChangeEvent, type SubmitEvent } from 'react';
 import type { OfficeClient } from '../../adapters/office-client.js';
-import { applyCatalogueManifest, reviewCatalogueManifest, type CatalogueManifestReceipt, type CatalogueManifestReview } from '../../adapters/catalogue-admin-client.js';
+import { applyCatalogueManifest, inspectCatalogueReplacementUsage, reviewCatalogueManifest,
+  type CatalogueManifestReceipt, type CatalogueManifestReview, type CatalogueReplacementUsageInspection,
+  type CatalogueReplacementUsageReason } from '../../adapters/catalogue-admin-client.js';
 import { errorMessage } from './internal.js';
+
+const usageReasonLabels: Record<CatalogueReplacementUsageReason, string> = {
+  linked_record: 'linked CRM record',
+  photo_preferences: 'photo preferences',
+  brochure: 'generated brochure',
+  document: 'property document',
+};
+const usageDispositionLabels: Record<CatalogueReplacementUsageInspection['conflicts'][number]['disposition'], string> = {
+  retained: 'retained property',
+  removed: 'property being removed',
+  adopted_recent: 'recent source property being adopted',
+};
+
+export function CatalogueUsageInspection({ inspection }: {
+  readonly inspection: CatalogueReplacementUsageInspection;
+}) {
+  return <section aria-labelledby="catalogue-usage-title">
+    <h4 id="catalogue-usage-title">Agency-use inspection</h4>
+    {inspection.conflicts.length ? <>
+      <p role="alert">The CRM found agency records linked to {inspection.conflicts.length} {inspection.conflicts.length === 1 ? 'property' : 'properties'}. The existing safety guard will reject this replacement; nothing was changed.</p>
+      <ul>{inspection.conflicts.map(conflict => <li key={`${conflict.disposition}:${conflict.propertyId}`}>
+        Source <code>{conflict.sourceId}</code> · {usageDispositionLabels[conflict.disposition]} <code>{conflict.propertyId}</code> · {conflict.reasons.map(reason => usageReasonLabels[reason]).join(', ')}
+      </li>)}</ul>
+    </> : <p>No agency-use conflict was found. The CRM will still run all catalogue integrity checks when the manifest is applied.</p>}
+  </section>;
+}
 
 export function CatalogueAdminPanel({ client, scope, onApplied }: {
   readonly client: OfficeClient;
@@ -9,6 +37,7 @@ export function CatalogueAdminPanel({ client, scope, onApplied }: {
   readonly onApplied: () => void;
 }) {
   const [review, setReview] = useState<CatalogueManifestReview>();
+  const [usageInspection, setUsageInspection] = useState<CatalogueReplacementUsageInspection>();
   const [receipt, setReceipt] = useState<CatalogueManifestReceipt>();
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -17,11 +46,18 @@ export function CatalogueAdminPanel({ client, scope, onApplied }: {
   const choose = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
     const version = ++reviewVersion.current;
-    setReview(undefined); setReceipt(undefined); setConfirmed(false); setFailure(undefined);
+    setReview(undefined); setUsageInspection(undefined); setReceipt(undefined); setConfirmed(false); setFailure(undefined);
     if (!file) { setBusy(false); return; }
     setBusy(true);
     reviewCatalogueManifest(file)
-      .then(value => { if (reviewVersion.current === version) setReview(value); })
+      .then(async value => {
+        if (reviewVersion.current !== version) return;
+        setReview(value);
+        if (value.action === 'replace' && scope === 'catalogue_demo') {
+          const inspection = await inspectCatalogueReplacementUsage(client, value);
+          if (reviewVersion.current === version) setUsageInspection(inspection);
+        }
+      })
       .catch((error: unknown) => { if (reviewVersion.current === version) setFailure(errorMessage(error)); })
       .finally(() => { if (reviewVersion.current === version) setBusy(false); });
   };
@@ -36,6 +72,9 @@ export function CatalogueAdminPanel({ client, scope, onApplied }: {
       .finally(() => { setBusy(false); });
   };
   const replacementUnavailable = review?.action === 'replace' && scope !== 'catalogue_demo';
+  const replacementInspectionFailed = review?.action === 'replace' && scope === 'catalogue_demo' && !usageInspection;
+  const replacementConflicts = usageInspection?.conflicts ?? [];
+  const replacementBlocked = replacementConflicts.length > 0;
   return <details className="property-catalogue-admin">
     <summary>Manage source catalogue</summary>
     <form onSubmit={submit}>
@@ -61,16 +100,19 @@ export function CatalogueAdminPanel({ client, scope, onApplied }: {
             <div><dt>Maximum removals</dt><dd>{review.maximumRemovedProperties}</dd></div>
           </> : null}
         </dl>
+        {usageInspection ? <CatalogueUsageInspection inspection={usageInspection} /> : null}
         <p>{review.action === 'sync'
           ? 'This exact-matches source IDs and URLs, preserves CRM property IDs and may retire recent cards missing from the source. CRM rejects conflicting reviewed or linked records.'
           : 'This atomically replaces the untouched active demo catalogue. The CRM checks the expected snapshot, record count and removal limit before changing anything.'}</p>
         {replacementUnavailable ? <p className="property-error" role="alert">Active catalogue replacement is limited to catalogue demo workspaces.</p> : null}
         <label className="property-catalogue-admin__confirmation">
-          <input type="checkbox" checked={confirmed} disabled={busy || replacementUnavailable}
+          <input type="checkbox" checked={confirmed}
+            disabled={busy || replacementUnavailable || replacementInspectionFailed || replacementBlocked}
             onChange={event => { setConfirmed(event.currentTarget.checked); }} />
           I checked the action, snapshot and property count and want to apply this manifest to this organisation
         </label>
-        <button type="submit" disabled={busy || !confirmed || replacementUnavailable}>
+        <button type="submit"
+          disabled={busy || !confirmed || replacementUnavailable || replacementInspectionFailed || replacementBlocked}>
           {busy ? 'Applying…' : review.action === 'sync' ? 'Confirm synchronisation' : 'Confirm replacement'}
         </button>
       </section> : null}

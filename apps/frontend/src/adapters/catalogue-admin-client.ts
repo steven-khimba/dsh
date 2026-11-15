@@ -3,6 +3,7 @@ import type { OfficeClient } from './office-client.js';
 const maximumManifestBytes = 8 * 1024 * 1024;
 const maximumEntryBytes = 128 * 1024;
 const sha256 = /^[a-f0-9]{64}$/u;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const sourceId = /^[1-9][0-9]{0,31}$/u;
 const sourceUrl = /^https:\/\/coonan\.com\/property\/[a-zA-Z0-9%._-]+\/$/u;
 const isoDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
@@ -35,6 +36,22 @@ export interface CatalogueManifestReceipt {
   readonly ber: number;
   readonly snapshotSha256: string;
   readonly reused: boolean;
+}
+
+export type CatalogueReplacementUsageReason = 'linked_record' | 'photo_preferences' | 'brochure' | 'document';
+
+export interface CatalogueReplacementUsageInspection {
+  readonly snapshotSha256: string;
+  readonly activeProperties: number;
+  readonly retainedProperties: number;
+  readonly removedProperties: number;
+  readonly adoptedRecentProperties: number;
+  readonly conflicts: readonly {
+    readonly propertyId: string;
+    readonly sourceId: string;
+    readonly disposition: 'retained' | 'removed' | 'adopted_recent';
+    readonly reasons: readonly CatalogueReplacementUsageReason[];
+  }[];
 }
 
 const object = (value: unknown): JsonRecord | undefined =>
@@ -167,4 +184,39 @@ export async function applyCatalogueManifest(client: OfficeClient, review: Catal
   }
   return { properties: result['properties'], ber: result['ber'],
     snapshotSha256: result['snapshotSha256'], reused: result['reused'] };
+}
+
+export async function inspectCatalogueReplacementUsage(client: OfficeClient, review: CatalogueManifestReview): Promise<CatalogueReplacementUsageInspection> {
+  if (review.action !== 'replace') invalid('Only a guarded replacement manifest can be inspected for agency use.');
+  const response = object(await client.request<unknown>('/api/crm/catalogue-manifests/replace/usage', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input: review.input }),
+  }));
+  const result = object(response?.['result']);
+  const conflicts = Array.isArray(result?.['conflicts']) ? result['conflicts'] : undefined;
+  const conflictPropertyIds = conflicts?.map(value => object(value)?.['propertyId']);
+  const conflictSourceIds = conflicts?.map(value => object(value)?.['sourceId']);
+  const reasons = new Set<CatalogueReplacementUsageReason>(['linked_record', 'photo_preferences', 'brochure', 'document']);
+  const validConflicts = conflicts?.every(value => {
+    const conflict = object(value);
+    const conflictReasons = conflict && Array.isArray(conflict['reasons']) ? conflict['reasons'] : undefined;
+    return conflict && hasOnlyKeys(conflict, ['propertyId', 'sourceId', 'disposition', 'reasons'])
+      && typeof conflict['propertyId'] === 'string' && uuid.test(conflict['propertyId'])
+      && typeof conflict['sourceId'] === 'string' && sourceId.test(conflict['sourceId'])
+      && (conflict['disposition'] === 'retained' || conflict['disposition'] === 'removed'
+        || conflict['disposition'] === 'adopted_recent')
+      && conflictReasons && conflictReasons.length >= 1 && conflictReasons.length <= reasons.size
+      && new Set(conflictReasons).size === conflictReasons.length
+      && conflictReasons.every(reason => reasons.has(reason as CatalogueReplacementUsageReason));
+  });
+  if (!result || !hasOnlyKeys(result, ['snapshotSha256', 'activeProperties', 'retainedProperties', 'removedProperties',
+    'adoptedRecentProperties', 'conflicts'])
+    || result['snapshotSha256'] !== review.snapshotSha256
+    || !integer(result['activeProperties'], 1, 200) || !integer(result['retainedProperties'], 0, 200)
+    || !integer(result['removedProperties'], 0, 200) || !integer(result['adoptedRecentProperties'], 0, 200)
+    || result['activeProperties'] !== result['retainedProperties'] + result['removedProperties']
+    || !conflicts || conflicts.length > result['activeProperties'] + result['adoptedRecentProperties'] || !validConflicts
+    || new Set(conflictPropertyIds).size !== conflicts.length || new Set(conflictSourceIds).size !== conflicts.length) {
+    throw new Error('The CRM returned an invalid catalogue agency-use inspection.');
+  }
+  return result as unknown as CatalogueReplacementUsageInspection;
 }

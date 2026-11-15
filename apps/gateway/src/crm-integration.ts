@@ -599,6 +599,28 @@ crmAccountRoutes.post('/properties/:propertyId/instructions/:instructionId/marke
   });
   return accountResponse(await crmFetch(c.env, crmRequest(request, current, true, '/crm/v1/operations/property.catalogue.instruction.marketing.approve')), current.agencyId);
 });
+crmAccountRoutes.post('/catalogue-manifests/replace/usage', async c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const principal = c.get('principal');
+  const current = actor(principal, true);
+  await membership(c.env, principal, ['owner', 'admin']);
+  if (await getCrmScope(c.env, principal) !== 'catalogue_demo') {
+    return accountResponse(json({ error: 'Catalogue replacement inspection is available only in the catalogue demo workspace.' }, 403), current.agencyId);
+  }
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, maximumCatalogueManifestBytes))); }
+  catch { return accountResponse(json({ error: 'Select a valid catalogue manifest up to 8 MB.' }, 400), current.agencyId); }
+  const envelope = z.object({ input: availableCatalogueManifest }).strict().safeParse(body);
+  if (!envelope.success) {
+    return accountResponse(json({ error: 'This is not a valid guarded replacement manifest.' }, 400), current.agencyId);
+  }
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify({ input: envelope.data.input }),
+  });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, false,
+    '/crm/v1/operations/demo.catalogue.replace.usage')), current.agencyId);
+});
 crmAccountRoutes.post('/catalogue-manifests/:action', async c => {
   requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
   const principal = c.get('principal');
