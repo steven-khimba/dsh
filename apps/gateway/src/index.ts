@@ -494,6 +494,7 @@ const sharedAccountWorkspacePaths = new Set([
 ]);
 
 function isSharedWorkspacePath(pathname: string): boolean {
+  if (pathname === websitePublicSitePath) return false;
   if (sharedAccountWorkspacePaths.has(pathname)) return false;
   return !sharedAccountPaths.some(path => pathname === path || pathname.startsWith(`${path}/`));
 }

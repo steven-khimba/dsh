@@ -1,9 +1,50 @@
 import { describe, expect, it, vi } from 'vitest';
+import worker from '../apps/gateway/src/index.js';
 import { forwardWebsiteCatalogue, forwardWebsiteSite, websiteCataloguePaths } from '../apps/gateway/src/crm-website-intake.js';
+import { environment } from './helpers.js';
 
 const headers = { authorization: `Bearer ${'a'.repeat(32)}`, 'content-type': 'application/json', 'x-crm-site-id': 'coonan-public' };
 
 describe('CRM website catalogue gateway', () => {
+  it('routes the public site through the exported production worker and fails closed without credentials', async () => {
+    const { env, stub } = await environment();
+    env.ENVIRONMENT = 'production';
+    env.APP_ORIGIN = 'https://reagent.khimba.ai';
+    env.WORKSPACE_ROUTING = 'shared';
+    const fetch = vi.fn(async (request: Request) => {
+      expect(new URL(request.url).pathname).toBe('/crm/v1/website/catalogue/site');
+      expect(request.headers.get('authorization')).toBe(headers.authorization);
+      expect(request.headers.get('x-crm-site-id')).toBe(headers['x-crm-site-id']);
+      return Response.json({ result: {
+        siteId: 'coonan-public', name: 'Coonan Property',
+        offices: [{ id: 'maynooth', name: 'Maynooth', address: 'Main Street, Maynooth' }],
+      } });
+    });
+    env.CRM = { fetch } as unknown as Fetcher;
+    const assets = vi.fn(async () => new Response('unexpected asset'));
+    env.ASSETS = { fetch: assets } as unknown as Fetcher;
+    const requestHeaders = { authorization: headers.authorization, 'x-crm-site-id': headers['x-crm-site-id'] };
+
+    const response = await worker.fetch(new Request(`${env.APP_ORIGIN}/website/v1/public/site`, {
+      headers: requestHeaders,
+    }), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ siteId: 'coonan-public', name: 'Coonan Property' });
+    expect(stub.fetch).not.toHaveBeenCalled();
+
+    const denied = await worker.fetch(new Request(`${env.APP_ORIGIN}/website/v1/public/site`), env);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'Website catalogue credentials are required.' });
+
+    const child = await worker.fetch(new Request(`${env.APP_ORIGIN}/website/v1/public/site/extra`, {
+      headers: requestHeaders,
+    }), env);
+    expect(child.status).toBe(401);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(assets).not.toHaveBeenCalled();
+    expect(stub.fetch).not.toHaveBeenCalled();
+  });
+
   it('registers the exact public routes and strips private response headers', async () => {
     expect([...websiteCataloguePaths]).toEqual([
       '/crm/v1/website/catalogue/search', '/crm/v1/website/catalogue/detail',
