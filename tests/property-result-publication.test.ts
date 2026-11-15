@@ -95,19 +95,15 @@ describe('property result publication', () => {
     const approvedAt = '2026-11-10T10:00:00.000Z';
     db.raw.exec(`CREATE TABLE crm_agencies (
       agency_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, release_scope TEXT NOT NULL,
-      release_approved_at TEXT, release_approved_by TEXT
-    );
-    CREATE TABLE crm_full_release_approvals (
-      agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL, qualification_ref TEXT NOT NULL,
-      provider_evidence_ref TEXT NOT NULL, model_evidence_ref TEXT NOT NULL, accountant_name TEXT NOT NULL,
-      accountant_reviewed_at TEXT NOT NULL, accountant_review_ref TEXT NOT NULL
+      release_approved_at TEXT, release_approved_by TEXT, full_release_policy_version TEXT,
+      full_release_qualification_ref TEXT, full_release_provider_evidence_ref TEXT,
+      full_release_model_evidence_ref TEXT, full_release_v2_approved_at TEXT, full_release_v2_approved_by TEXT
     );
     CREATE TABLE crm_people_release_approvals (
       agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL, qualification_ref TEXT NOT NULL
     );`);
-    db.raw.prepare('INSERT INTO crm_agencies VALUES(?,?,?,?,?)').run('org-a', 1, 'full', approvedAt, 'operator');
-    db.raw.prepare('INSERT INTO crm_full_release_approvals VALUES(?,?,?,?,?,?,?,?,?)').run(
-      'org-a', approvedAt, 'operator', 'qualification', 'providers', 'model', 'Accountant', approvedAt, 'review',
+    db.raw.prepare('INSERT INTO crm_agencies VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(
+      'org-a', 1, 'full', approvedAt, 'operator', 'provider_model_v2', 'qualification', 'providers', 'model', approvedAt, 'operator',
     );
     const bytes = new TextEncoder().encode('exact private result');
     const exactDigest = await sha256Hex(bytes);
@@ -199,19 +195,15 @@ describe('property result publication', () => {
     const approvedAt = '2026-11-10T10:00:00.000Z';
     db.raw.exec(`CREATE TABLE crm_agencies (
       agency_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, release_scope TEXT NOT NULL,
-      release_approved_at TEXT, release_approved_by TEXT
-    );
-    CREATE TABLE crm_full_release_approvals (
-      agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL, qualification_ref TEXT NOT NULL,
-      provider_evidence_ref TEXT NOT NULL, model_evidence_ref TEXT NOT NULL, accountant_name TEXT NOT NULL,
-      accountant_reviewed_at TEXT NOT NULL, accountant_review_ref TEXT NOT NULL
+      release_approved_at TEXT, release_approved_by TEXT, full_release_policy_version TEXT,
+      full_release_qualification_ref TEXT, full_release_provider_evidence_ref TEXT,
+      full_release_model_evidence_ref TEXT, full_release_v2_approved_at TEXT, full_release_v2_approved_by TEXT
     );
     CREATE TABLE crm_people_release_approvals (
       agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL, qualification_ref TEXT NOT NULL
     );`);
-    db.raw.prepare('INSERT INTO crm_agencies VALUES(?,?,?,?,?)').run('org-a', 1, 'full', approvedAt, 'operator');
-    db.raw.prepare('INSERT INTO crm_full_release_approvals VALUES(?,?,?,?,?,?,?,?,?)').run(
-      'org-a', approvedAt, 'operator', 'qualification', 'providers', 'model', 'Accountant', approvedAt, 'review',
+    db.raw.prepare('INSERT INTO crm_agencies VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(
+      'org-a', 1, 'full', approvedAt, 'operator', 'provider_model_v2', 'qualification', 'providers', 'model', approvedAt, 'operator',
     );
     const artifactId = '22222222-2222-4222-8222-222222222222';
     const bytes = new TextEncoder().encode('<script>x</script>');

@@ -292,7 +292,7 @@ in favour of the canonical fresh-install schema.
 Evidence limits are deliberate: the model was deterministic and synthetic;
 the final hosted native/account visual split was not browser-verified; the
 shared result was explicitly treated as unverified-origin material; no real
-model provider, Google/Microsoft account or accountant workflow was qualified;
+model provider or Google/Microsoft account was qualified;
 and no production Worker, database, route or feature activation was changed.
 
 ### Later native property-work staging run
@@ -312,7 +312,7 @@ Manual private files required both preview and unverified-origin confirmations.
 The credential-free receipt SHA-256 is
 `b084d5da27df55e9856fca8b60535f835028bec5005732d3f4ebfc007e7a4c8f`.
 This run does not establish that a person viewed the result or authored it,
-and does not qualify a real provider, accountant workflow or production release.
+and does not qualify a real provider or production release.
 
 ### Final navigation and browser staging qualification
 
@@ -357,7 +357,7 @@ D1 schema already matched the candidate, so no DSH D1 migration was needed.
 
 The production agency remains `catalogue_demo`; there are zero full approvals.
 Property-work operations remain gated by full release scope. This deployment
-does not claim full activation or Google/Microsoft/accountant qualification.
+does not claim full activation or Google/Microsoft provider qualification.
 Authenticated production UI verification is pending a user sign-in. Private
 deployment and image evidence is under `.data/property-work-production-release/`.
 

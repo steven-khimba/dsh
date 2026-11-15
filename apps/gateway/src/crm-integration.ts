@@ -19,7 +19,7 @@ import { loadBrochureArtwork } from './crm-brochure-artwork.js';
 import { brochureStyleUpdate, loadBrochureFonts, maxBrochureStyleBytes, validateBrochureLogo, workspaceBrochureStyle } from './crm-brochure-style.js';
 import { modelConnection } from './model.js';
 import { estateContentType } from './estate-content-type.js';
-import { peopleReleaseApproval, releaseQualificationClause } from './crm-release-policy.js';
+import { peopleReleaseApproval, releaseQualificationClause, type FullReleaseQualificationAvailability } from './crm-release-policy.js';
 import { forwardedCrmHeaders } from './crm-forwarding.js';
 import { scopeCrmRuntimeOperation, type PropertyWorkBinding, type PropertyWorkAuthorisation } from './crm-runtime-scope.js';
 import { boundedBody, integerLimit, requireSameOrigin, sha256Hex, bytesToBase64 } from './security.js';
@@ -74,6 +74,31 @@ async function tableExists(db: Pick<D1Database, 'prepare'>, tableName: string): 
     .bind(tableName).first('name') === tableName;
 }
 
+const providerModelV2Columns = new Set([
+  'full_release_policy_version',
+  'full_release_qualification_ref',
+  'full_release_provider_evidence_ref',
+  'full_release_model_evidence_ref',
+  'full_release_v2_approved_at',
+  'full_release_v2_approved_by',
+]);
+
+async function fullReleaseQualificationAvailability(
+  db: Pick<D1Database, 'prepare'>,
+  environment: string | undefined,
+): Promise<FullReleaseQualificationAvailability> {
+  if (environment === 'local' || environment === 'staging') {
+    return { legacyApproval: false, providerModelV2: false };
+  }
+  const legacyApproval = await tableExists(db, fullApprovalTable);
+  const agencyColumns = await db.prepare("SELECT name FROM pragma_table_info('crm_agencies')").all<{ name: string }>();
+  const availableColumns = new Set(agencyColumns.results.map(column => column.name));
+  return {
+    legacyApproval,
+    providerModelV2: [...providerModelV2Columns].every(column => availableColumns.has(column)),
+  };
+}
+
 async function peopleReleaseApproved(db: Pick<D1Database, 'prepare'>, agencyId: string): Promise<boolean> {
   if (!await tableExists(db, peopleApprovalTable)) return false;
   try {
@@ -95,14 +120,11 @@ export async function getCrmAccess(env: Env, principal: Pick<Principal, 'userId'
   if (!env.CRM || !principal.organisationId) return disabled;
   const db = env.DB.withSession('first-primary');
   if (!await tableExists(db, agencyDirectoryTable)) return disabled;
-  const requiresFullApproval = env.ENVIRONMENT !== 'local' && env.ENVIRONMENT !== 'staging';
-  const fullApprovalAvailable = !requiresFullApproval || await tableExists(db, fullApprovalTable);
+  const qualificationAvailability = await fullReleaseQualificationAvailability(db, env.ENVIRONMENT);
   // The legacy full-release approval table is not part of a fresh DSH schema.
-  // Its absence must never grant full access, but catalogue access remains an
-  // independently authorised release scope.
-  const qualification = fullApprovalAvailable
-    ? releaseQualificationClause(env.ENVIRONMENT)
-    : "AND a.release_scope = 'catalogue_demo'";
+  // Full access requires either its exact legacy approval or the complete
+  // provider/model v2 evidence bound to the current release owner and time.
+  const qualification = releaseQualificationClause(env.ENVIRONMENT, qualificationAvailability);
   let agency: { release_scope: string } | null;
   try {
     agency = await db.prepare(`
@@ -116,7 +138,7 @@ export async function getCrmAccess(env: Env, principal: Pick<Principal, 'userId'
     // A compatibility table can disappear between the catalogue check and the
     // gated read during a deployment. Only those exact absences fail closed.
     if (isMissingTable(error, agencyDirectoryTable)
-      || (fullApprovalAvailable && isMissingTable(error, fullApprovalTable))) return disabled;
+      || (qualificationAvailability.legacyApproval && isMissingTable(error, fullApprovalTable))) return disabled;
     throw error;
   }
   if (agency?.release_scope === 'full') return { crmScope: 'full', crmPeopleEnabled: true };
@@ -286,6 +308,10 @@ crmAccountRoutes.get('/staff', async c => {
   const access = await getCrmAccess(c.env, principal);
   if (!access.crmPeopleEnabled) return unavailable();
   const db = c.env.DB.withSession('first-primary');
+  const qualification = releaseQualificationClause(
+    c.env.ENVIRONMENT,
+    await fullReleaseQualificationAvailability(db, c.env.ENVIRONMENT),
+  );
   const peopleScope = access.crmScope === 'full'
     ? "a.release_scope='full'"
     : `(a.release_scope='catalogue_demo' AND ${peopleReleaseApproval})`;
@@ -294,7 +320,7 @@ crmAccountRoutes.get('/staff', async c => {
     JOIN memberships viewer ON viewer.organisation_id=m.organisation_id AND viewer.user_id=? AND viewer.status='active'
     JOIN organisations o ON o.id=m.organisation_id AND o.deleted_at IS NULL
     JOIN crm_agencies a ON a.agency_id=m.organisation_id AND a.enabled=1
-    WHERE m.organisation_id=? AND m.status='active' ${releaseQualificationClause(c.env.ENVIRONMENT)}
+    WHERE m.organisation_id=? AND m.status='active' ${qualification}
       AND ${peopleScope}
     ORDER BY u.name COLLATE NOCASE,u.id`).bind(principal.userId, agencyId).all<{ id: string; name: string; email: string; role: string }>();
   // Account identity and access remain owned by users/memberships. No phone is

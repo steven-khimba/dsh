@@ -90,9 +90,7 @@ function releaseDirectory(db: Awaited<ReturnType<typeof environment>>['db']) {
     release_approved_at TEXT, release_approved_by TEXT
   );
   CREATE TABLE crm_full_release_approvals (
-    agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL, qualification_ref TEXT NOT NULL,
-    provider_evidence_ref TEXT NOT NULL, model_evidence_ref TEXT NOT NULL, accountant_name TEXT NOT NULL,
-    accountant_reviewed_at TEXT NOT NULL, accountant_review_ref TEXT NOT NULL
+    agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL
   );
   CREATE TABLE crm_people_release_approvals (
     agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL, qualification_ref TEXT NOT NULL
@@ -100,10 +98,17 @@ function releaseDirectory(db: Awaited<ReturnType<typeof environment>>['db']) {
 }
 
 function recordFullApproval(db: Awaited<ReturnType<typeof environment>>['db'], approvedAt: string, approvedBy: string) {
-  db.raw.prepare(`INSERT INTO crm_full_release_approvals VALUES(?,?,?,?,?,?,?,?,?)`).run(
-    'org-a', approvedAt, approvedBy, 'staging-workflow-qualification', 'provider-evidence', 'model-evidence',
-    'Synthetic Accountant', '2026-11-09T09:00:00.000Z', 'accountant-review',
-  );
+  db.raw.exec(`ALTER TABLE crm_agencies ADD COLUMN full_release_policy_version TEXT;
+    ALTER TABLE crm_agencies ADD COLUMN full_release_qualification_ref TEXT;
+    ALTER TABLE crm_agencies ADD COLUMN full_release_provider_evidence_ref TEXT;
+    ALTER TABLE crm_agencies ADD COLUMN full_release_model_evidence_ref TEXT;
+    ALTER TABLE crm_agencies ADD COLUMN full_release_v2_approved_at TEXT;
+    ALTER TABLE crm_agencies ADD COLUMN full_release_v2_approved_by TEXT;`);
+  db.raw.prepare(`UPDATE crm_agencies SET full_release_policy_version='provider_model_v2',
+      full_release_qualification_ref='staging-workflow-qualification',
+      full_release_provider_evidence_ref='provider-evidence', full_release_model_evidence_ref='model-evidence',
+      full_release_v2_approved_at=?, full_release_v2_approved_by=? WHERE agency_id='org-a'`)
+    .run(approvedAt, approvedBy);
 }
 
 const principal = { organisationId: 'org-a', userId: 'alice' } as Principal;
@@ -252,6 +257,56 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBe('catalogue_demo');
     db.raw.prepare(`UPDATE crm_agencies SET release_scope='full' WHERE agency_id='org-a'`).run();
     expect(await getCrmScope({ ...env, ENVIRONMENT: 'staging' }, principal)).toBe('full');
+  });
+
+  it('accepts provider/model v2 evidence without an accountant approval and binds it to the current release decision', async () => {
+    const { env, db } = await environment(); releaseDirectory(db); (env as any).CRM = { fetch: vi.fn() };
+    const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
+    db.raw.prepare(`INSERT INTO crm_agencies VALUES(?,?,?,?,?)`).run('org-a', 1, 'full', approvedAt, approvedBy);
+    db.raw.exec('DROP TABLE crm_full_release_approvals');
+    recordFullApproval(db, approvedAt, approvedBy);
+
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBe('full');
+    db.raw.prepare("UPDATE crm_agencies SET full_release_v2_approved_at='not-a-timestamp', release_approved_at='not-a-timestamp'").run();
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBeNull();
+    db.raw.prepare('UPDATE crm_agencies SET full_release_v2_approved_at=?, release_approved_at=?').run(approvedAt, approvedAt);
+    db.raw.prepare("UPDATE crm_agencies SET full_release_model_evidence_ref=''").run();
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBeNull();
+    db.raw.prepare("UPDATE crm_agencies SET full_release_model_evidence_ref='model-evidence', release_approved_by='another-owner'").run();
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBeNull();
+  });
+
+  it('retains exact legacy approval compatibility during the provider/model v2 rollout', async () => {
+    const { env, db } = await environment(); releaseDirectory(db); (env as any).CRM = { fetch: vi.fn() };
+    const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
+    db.raw.prepare(`INSERT INTO crm_agencies VALUES(?,?,?,?,?)`).run('org-a', 1, 'full', approvedAt, approvedBy);
+    db.raw.prepare(`INSERT INTO crm_full_release_approvals VALUES(?,?,?)`).run('org-a', approvedAt, approvedBy);
+
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBe('full');
+    db.raw.prepare("UPDATE crm_agencies SET release_approved_by='another-owner'").run();
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBeNull();
+  });
+
+  it('does not resurrect cleared v2 or legacy evidence when an old release identity is re-enabled', async () => {
+    const { env, db } = await environment(); releaseDirectory(db); (env as any).CRM = { fetch: vi.fn() };
+    const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
+    db.raw.prepare(`INSERT INTO crm_agencies VALUES(?,?,?,?,?)`).run('org-a', 1, 'full', approvedAt, approvedBy);
+    recordFullApproval(db, approvedAt, approvedBy);
+    db.raw.prepare(`INSERT INTO crm_full_release_approvals VALUES(?,?,?)`).run('org-a', approvedAt, approvedBy);
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBe('full');
+
+    db.raw.exec(`BEGIN;
+      DELETE FROM crm_full_release_approvals WHERE agency_id='org-a';
+      UPDATE crm_agencies SET enabled=0, release_scope='catalogue_demo', release_approved_at=NULL, release_approved_by=NULL,
+        full_release_policy_version=NULL, full_release_qualification_ref=NULL,
+        full_release_provider_evidence_ref=NULL, full_release_model_evidence_ref=NULL,
+        full_release_v2_approved_at=NULL, full_release_v2_approved_by=NULL
+      WHERE agency_id='org-a';
+      COMMIT;`);
+    db.raw.prepare(`UPDATE crm_agencies SET enabled=1, release_scope='full', release_approved_at=?, release_approved_by=?
+      WHERE agency_id='org-a'`).run(approvedAt, approvedBy);
+
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBeNull();
   });
 
   it('derives CRM authority from the authenticated workspace and strips caller credentials', async () => {
