@@ -1,0 +1,126 @@
+import { useEffect, useRef, useState, type SubmitEvent } from 'react';
+import type { OfficeClient } from '../../adapters/office-client.js';
+import {
+  loadWebsiteConfiguration,
+  saveWebsiteConfiguration,
+  type PublicWebsiteConfiguration,
+  type PublicWebsiteOffice,
+  type WebsiteConfigurationState,
+} from '../../adapters/website-configuration-client.js';
+import { errorMessage } from './internal.js';
+
+function blankOffice(offices: readonly PublicWebsiteOffice[]): PublicWebsiteOffice {
+  const ids = new Set(offices.map(office => office.id));
+  let suffix = 1;
+  while (ids.has(`office-${String(suffix)}`)) suffix += 1;
+  return { id: `office-${String(suffix)}`, name: '', address: '' };
+}
+
+function editable(configuration: PublicWebsiteConfiguration | null): PublicWebsiteConfiguration {
+  return configuration ?? { name: '', offices: [blankOffice([])] };
+}
+
+export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeClient }) {
+  const nextOfficeKey = useRef(1);
+  const [state, setState] = useState<WebsiteConfigurationState>();
+  const [configuration, setConfiguration] = useState<PublicWebsiteConfiguration>(() => editable(null));
+  const [officeKeys, setOfficeKeys] = useState<readonly string[]>(['public-office-row-0']);
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(true);
+  const [failure, setFailure] = useState<string>();
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    loadWebsiteConfiguration(client)
+      .then(value => { if (!controller.signal.aborted) {
+        const next = editable(value.configuration);
+        setState(value); setConfiguration(next);
+        setOfficeKeys(next.offices.map(() => `public-office-row-${String(nextOfficeKey.current++)}`));
+      } })
+      .catch((error: unknown) => { if (!controller.signal.aborted) setFailure(errorMessage(error)); })
+      .finally(() => { if (!controller.signal.aborted) setBusy(false); });
+    return () => { controller.abort(); };
+  }, [client]);
+  const patchOffice = (index: number, patch: Partial<PublicWebsiteOffice>) => {
+    setConfiguration(current => ({ ...current,
+      offices: current.offices.map((office, position) => position === index ? { ...office, ...patch } : office) }));
+    setConfirmed(false); setSaved(false);
+  };
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!state || !confirmed || busy) return;
+    setBusy(true); setFailure(undefined); setSaved(false);
+    saveWebsiteConfiguration(client, state, configuration)
+      .then(value => { setState(value); setConfiguration(editable(value.configuration)); setConfirmed(false); setSaved(true); })
+      .catch((error: unknown) => { setFailure(errorMessage(error)); })
+      .finally(() => { setBusy(false); });
+  };
+  return <details className="property-catalogue-admin property-website-configuration">
+    <summary>Manage public website details</summary>
+    {busy && !state ? <p role="status">Loading website details…</p> : null}
+    {failure ? <p className="property-error" role="alert">{failure}</p> : null}
+    {state ? <form onSubmit={submit}>
+      <p>These details are published on this organisation’s consumer website. They do not change CRM property records or private mailbox settings.</p>
+      <label>Website name
+        <input required maxLength={120} value={configuration.name}
+          onChange={event => { setConfiguration(current => ({ ...current, name: event.target.value })); setConfirmed(false); setSaved(false); }} />
+      </label>
+      <label>Legal name <span className="muted">(optional)</span>
+        <input maxLength={200} value={configuration.legalName ?? ''}
+          onChange={event => { const value = event.target.value; setConfiguration(current => ({ ...current,
+            ...(value ? { legalName: value } : { legalName: undefined }) })); setConfirmed(false); setSaved(false); }} />
+      </label>
+      <label>Description <span className="muted">(optional)</span>
+        <textarea maxLength={1000} value={configuration.description ?? ''}
+          onChange={event => { const value = event.target.value; setConfiguration(current => ({ ...current,
+            ...(value ? { description: value } : { description: undefined }) })); setConfirmed(false); setSaved(false); }} />
+      </label>
+      <label>Browser theme colour <span className="muted">(optional, hexadecimal)</span>
+        <input maxLength={7} pattern="#[0-9A-Fa-f]{6}" placeholder="#006633" value={configuration.accent ?? ''}
+          onChange={event => { const value = event.target.value; setConfiguration(current => ({ ...current,
+            ...(value ? { accent: value } : { accent: undefined }) })); setConfirmed(false); setSaved(false); }} />
+      </label>
+      <section className="property-website-configuration__offices" aria-labelledby="public-offices-title">
+        <h3 id="public-offices-title">Public offices</h3>
+        {configuration.offices.map((office, index) => <fieldset key={officeKeys[index]}>
+          <legend>Office {String(index + 1)}</legend>
+          <label>Name
+            <input required maxLength={120} value={office.name}
+              onChange={event => { patchOffice(index, { name: event.target.value }); }} />
+          </label>
+          <label>Address
+            <textarea required maxLength={500} value={office.address}
+              onChange={event => { patchOffice(index, { address: event.target.value }); }} />
+          </label>
+          <label>Telephone <span className="muted">(optional)</span>
+            <input maxLength={100} pattern={'\\+?(?:[(). \\-]*[0-9]){7,15}[(). \\-]*'}
+              title="Use 7 to 15 digits with spaces or + ( ) . -"
+              value={office.telephone ?? ''}
+              onChange={event => { patchOffice(index, { telephone: event.target.value || undefined }); }} />
+          </label>
+          <label>Email <span className="muted">(optional)</span>
+            <input type="email" maxLength={320} value={office.email ?? ''}
+              onChange={event => { patchOffice(index, { email: event.target.value || undefined }); }} />
+          </label>
+          {configuration.offices.length > 1 ? <button type="button" className="text-button"
+            onClick={() => { setConfiguration(current => ({ ...current, offices: current.offices.filter((_, position) => position !== index) }));
+              setOfficeKeys(current => current.filter((_, position) => position !== index)); setConfirmed(false); setSaved(false); }}>
+            Remove office
+          </button> : null}
+        </fieldset>)}
+        {configuration.offices.length < 20 ? <button type="button" className="text-button"
+          onClick={() => { setConfiguration(current => ({ ...current, offices: [...current.offices, blankOffice(current.offices)] }));
+            setOfficeKeys(current => [...current, `public-office-row-${String(nextOfficeKey.current++)}`]); setConfirmed(false); setSaved(false); }}>
+          Add office
+        </button> : null}
+      </section>
+      <label className="property-catalogue-admin__confirmation">
+        <input type="checkbox" checked={confirmed} disabled={busy}
+          onChange={event => { setConfirmed(event.currentTarget.checked); }} />
+        I reviewed these public details and want to publish them for this organisation’s website
+      </label>
+      <button type="submit" disabled={busy || !confirmed}>{busy ? 'Saving…' : 'Save public website details'}</button>
+      {saved ? <p className="property-catalogue-admin__receipt" role="status">Public website details saved.</p> : null}
+    </form> : null}
+  </details>;
+}

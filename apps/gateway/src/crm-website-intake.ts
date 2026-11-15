@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { forwardedCrmHeaders } from './crm-forwarding.js';
 import { boundedBody } from './security.js';
 
@@ -17,6 +18,8 @@ function upstreamSignal(request: Request): AbortSignal {
 }
 
 export const websiteIntakePath = '/crm/v1/intake/website';
+export const websitePublicSitePath = '/website/v1/public/site';
+const websiteCatalogueSitePath = '/crm/v1/website/catalogue/site';
 export const websiteCataloguePaths = new Set([
   '/crm/v1/website/catalogue/search',
   '/crm/v1/website/catalogue/detail',
@@ -25,6 +28,28 @@ export const websiteCataloguePaths = new Set([
   '/crm/v1/website/catalogue/open-viewings/index',
 ]);
 const websiteCatalogueMediaPath = '/crm/v1/website/catalogue/media';
+const publicWebsiteTelephone = z.string().min(1).max(100).regex(/^\+?[0-9(). -]+$/u).refine(value => {
+  const digits = value.replace(/\D/gu, '').length;
+  return value === value.trim() && digits >= 7 && digits <= 15;
+}, 'Telephone numbers must be trimmed and contain 7 to 15 digits.');
+const publicWebsiteSite = z.object({
+  siteId: z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u),
+  name: z.string().min(1).max(120),
+  legalName: z.string().min(1).max(200).optional(),
+  description: z.string().min(1).max(1_000).optional(),
+  accent: z.string().regex(/^#[0-9a-fA-F]{6}$/u).optional(),
+  offices: z.array(z.object({
+    id: z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u),
+    name: z.string().min(1).max(120), address: z.string().min(1).max(500),
+    telephone: publicWebsiteTelephone.optional(), email: z.email().max(320).optional(),
+  }).strict()).min(1).max(20).superRefine((offices, context) => {
+    const seen = new Set<string>();
+    for (const [index, office] of offices.entries()) {
+      if (seen.has(office.id)) context.addIssue({ code: 'custom', path: [index, 'id'], message: 'Office IDs must be unique.' });
+      seen.add(office.id);
+    }
+  }),
+}).strict();
 
 type CrmBinding = { fetch(request: Request): Promise<Response> };
 
@@ -129,6 +154,36 @@ export async function forwardWebsiteCatalogue(request: Request, crm?: CrmBinding
       method: 'POST', headers, body: body.buffer as ArrayBuffer, signal: upstreamSignal(request), redirect: 'manual',
     }));
     return await uncached(response, url.pathname === websiteCatalogueMediaPath);
+  } catch {
+    return error('Website catalogue is temporarily unavailable.', 503);
+  }
+}
+
+export async function forwardWebsiteSite(request: Request, crm?: CrmBinding): Promise<Response> {
+  const url = new URL(request.url);
+  if (url.pathname !== websitePublicSitePath || url.search || request.method !== 'GET') {
+    return error('Website site route not found.', 404);
+  }
+  const credentials = websiteCredentials(request);
+  if (!credentials) return error('Website catalogue credentials are required.', 403);
+  if (!crm) return error('Website catalogue is temporarily unavailable.', 503);
+  const headers = websiteHeaders(request, credentials);
+  headers.set('content-type', 'application/json');
+  try {
+    const response = await crm.fetch(new Request(`https://crm.internal${websiteCatalogueSitePath}`, {
+      method: 'POST', headers, body: '{}', signal: upstreamSignal(request), redirect: 'manual',
+    }));
+    if (!response.ok) return await uncached(response);
+    const bytes = await boundedBody(response, maxWebsiteRequestBytes);
+    let decoded: unknown;
+    try { decoded = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)) as unknown; }
+    catch { return error('Website site configuration returned an invalid response.', 502); }
+    const envelope = typeof decoded === 'object' && decoded !== null ? decoded as Record<string, unknown> : {};
+    const parsed = publicWebsiteSite.safeParse(envelope['result']);
+    if (!parsed.success) return error('Website site configuration returned an invalid response.', 502);
+    return new Response(JSON.stringify(parsed.data), {
+      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+    });
   } catch {
     return error('Website catalogue is temporarily unavailable.', 503);
   }

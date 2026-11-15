@@ -26,6 +26,30 @@ import { boundedBody, integerLimit, requireSameOrigin, sha256Hex, bytesToBase64 
 import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 
 const identifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+const websiteIdentifier = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u);
+const websiteTelephone = z.string().trim().min(1).max(100).regex(/^\+?[0-9(). -]+$/u).refine(value => {
+  const digits = value.replace(/\D/gu, '').length;
+  return digits >= 7 && digits <= 15;
+}, 'Telephone numbers must contain 7 to 15 digits.');
+const websiteConfiguration = z.object({
+  name: z.string().trim().min(1).max(120),
+  legalName: z.string().trim().min(1).max(200).optional(),
+  description: z.string().trim().min(1).max(1_000).optional(),
+  accent: z.string().regex(/^#[0-9a-fA-F]{6}$/u).optional(),
+  offices: z.array(z.object({
+    id: websiteIdentifier,
+    name: z.string().trim().min(1).max(120),
+    address: z.string().trim().min(1).max(500),
+    telephone: websiteTelephone.optional(),
+    email: z.email().max(320).optional(),
+  }).strict()).min(1).max(20).superRefine((offices, context) => {
+    const seen = new Set<string>();
+    for (const [index, office] of offices.entries()) {
+      if (seen.has(office.id)) context.addIssue({ code: 'custom', path: [index, 'id'], message: 'Office IDs must be unique.' });
+      seen.add(office.id);
+    }
+  }),
+}).strict();
 const operationPath = /^\/crm\/v1\/operations\/([A-Za-z][A-Za-z0-9._]{1,127})$/u;
 const runtimeOperations = new Set<string>(crmToolManifest.map(entry => entry.operation));
 const agencyDirectoryTable = 'crm_agencies';
@@ -579,6 +603,51 @@ crmAccountRoutes.post('/catalogue-manifests/:action', async c => {
   });
   return accountResponse(await crmFetch(c.env, crmRequest(request, current, true, `/crm/v1/operations/${operation}`)), current.agencyId);
 });
+crmAccountRoutes.get('/website-public-configuration', async c => {
+  const principal = c.get('principal');
+  const current = actor(principal, true);
+  await membership(c.env, principal, ['owner', 'admin']);
+  if (!await getCrmScope(c.env, principal)) {
+    return accountResponse(json({ error: 'Website configuration is unavailable for this workspace.' }, 403), current.agencyId);
+  }
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify({ input: {} }),
+  });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, false,
+    '/crm/v1/operations/website.site.configuration.get')), current.agencyId);
+});
+crmAccountRoutes.put('/website-public-configuration', async c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const principal = c.get('principal');
+  const current = actor(principal, true);
+  await membership(c.env, principal, ['owner', 'admin']);
+  if (!await getCrmScope(c.env, principal)) {
+    return accountResponse(json({ error: 'Website configuration is unavailable for this workspace.' }, 403), current.agencyId);
+  }
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 32 * 1024))); }
+  catch { return accountResponse(json({ error: 'Enter valid public website details.' }, 400), current.agencyId); }
+  const parsed = z.object({
+    confirmed: z.literal(true),
+    input: z.object({
+      siteId: websiteIdentifier,
+      configuration: websiteConfiguration,
+      expectedConfigurationSha256: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
+    }).strict(),
+  }).strict().safeParse(body);
+  if (!parsed.success) {
+    return accountResponse(json({ error: 'Review and explicitly confirm valid public website details.' }, 400), current.agencyId);
+  }
+  const canonical = JSON.stringify(parsed.data.input);
+  const idempotencyKey = `website-site-configuration:${await sha256Hex(new TextEncoder().encode(canonical))}`;
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify({ input: parsed.data.input, idempotencyKey }),
+  });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, true,
+    '/crm/v1/operations/website.site.configuration.set')), current.agencyId);
+});
 crmAccountRoutes.post('/viewings/:viewingId/publication', async c => {
   requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
   const principal = c.get('principal');
@@ -611,6 +680,9 @@ crmAccountRoutes.post('/operations/:operation', async c => {
     || name === 'property.catalogue.ber.review' || name === 'property.catalogue.instruction.marketing.approve'
     || name === 'ber.review' || name === 'instruction.marketing.approve') {
     return accountResponse(json({ error: 'Use the property workflow for this operation.' }, 403), current.agencyId);
+  }
+  if (name === 'website.site.configuration.get' || name === 'website.site.configuration.set') {
+    return accountResponse(json({ error: 'Use the website details workflow for this operation.' }, 403), current.agencyId);
   }
   if (name === 'brochure.create') return accountResponse(json({ error: 'Open the property in Properties to create its brochure.' }, 403), current.agencyId);
   // The CRM checks current membership and release scope against its primary directory.

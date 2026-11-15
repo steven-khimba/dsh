@@ -94,6 +94,14 @@ connected. Active agency members may read the directory for navigation; only the
 agency owner may replace it. Provider connections and mailbox access remain under
 their existing owners and authorisation checks.
 
+Consumer website public configuration belongs to CRM's existing, credential-bound
+website source. It contains only bounded public identity and office fields for that
+site; it does not derive from DSH's operational mailbox directory or CRM client
+organisations. DSH provides the owner/admin review and explicit human-confirmation
+UI, while CRM applies agency isolation, compare-and-swap and audit metadata. Public
+reads use the same site credential as the catalogue and return only the validated
+public projection. DSH stores no copy and declares no CRM-owned schema column.
+
 The private trace archive is a derived, immutable copy of new runtime activity.
 It carries the organisation, workspace and session identities of its source, but
 it does not make the conversation shared or create another editable conversation

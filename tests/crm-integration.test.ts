@@ -378,6 +378,40 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('binds public website configuration to an owner or administrator and explicit confirmation', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
+    const configuration = { name: 'Coonan Property', legalName: 'Coonan Property Limited', accent: '#006633',
+      offices: [{ id: 'maynooth', name: 'Maynooth', address: 'Main Street, Maynooth', telephone: '01 628 6128' }] };
+    const fetch = vi.fn(async (request: Request) => Response.json({ result: {
+      siteId: 'coonan-public', configuration, configurationSha256: 'a'.repeat(64),
+    }, forwarded: { path: new URL(request.url).pathname, human: request.headers.get('x-crm-human-confirmation'),
+      agency: request.headers.get('x-crm-agency-id'), body: await request.json() } }));
+    (env as any).CRM = { fetch };
+    const loaded = await app.fetch(accountRequest('/api/crm/website-public-configuration'), env);
+    expect(loaded.status).toBe(200);
+    expect(await loaded.json()).toMatchObject({ forwarded: {
+      path: '/crm/v1/operations/website.site.configuration.get', human: null, agency: 'org-a', body: { input: {} },
+    } });
+    const input = { siteId: 'coonan-public', configuration, expectedConfigurationSha256: 'a'.repeat(64) };
+    const saved = await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', { confirmed: true, input }), env);
+    expect(saved.status).toBe(200);
+    const payload = await saved.json() as { forwarded: { path: string; human: string; body: { input: unknown; idempotencyKey: string } } };
+    expect(payload.forwarded).toMatchObject({
+      path: '/crm/v1/operations/website.site.configuration.set', human: '1', body: { input },
+    });
+    expect(payload.forwarded.body.idempotencyKey).toMatch(/^website-site-configuration:[a-f0-9]{64}$/u);
+    expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', { confirmed: false, input }), env)).status).toBe(400);
+    const invalidTelephone = { ...input, configuration: { ...configuration,
+      offices: [{ ...configuration.offices[0]!, telephone: 'Call reception' }] } };
+    expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', {
+      confirmed: true, input: invalidTelephone,
+    }), env)).status).toBe(400);
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await app.fetch(accountRequest('/api/crm/website-public-configuration'), env)).status).toBe(403);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('publishes an exact viewing only through an owner or administrator human action', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
     const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
@@ -415,6 +449,11 @@ describe('standalone CRM DSH consumer boundary', () => {
       const blocked = await app.fetch(accountRequest(`/api/crm/operations/${operation}`, 'POST', { input: {} }), env);
       expect(blocked.status).toBe(403);
       expect(await blocked.json()).toEqual({ error: 'Use the property workflow for this operation.' });
+    }
+    for (const operation of ['website.site.configuration.get', 'website.site.configuration.set']) {
+      const blocked = await app.fetch(accountRequest(`/api/crm/operations/${operation}`, 'POST', { input: {} }), env);
+      expect(blocked.status).toBe(403);
+      expect(await blocked.json()).toEqual({ error: 'Use the website details workflow for this operation.' });
     }
     expect(fetch).toHaveBeenCalledTimes(callsBeforePropertyGuard);
     for (const operation of ['property.archive', 'person.archive', 'demo.catalogue.import', 'property.catalogue.edit', 'property.catalogue.assist', 'monitoring.status', 'retention_hold.list', 'ledger.reconciliation.create', 'recovery.integration.status', 'recovery.integration.retry', 'recovery.integration.acknowledge_conflict', 'recovery.pitr.restore.propose', 'recovery.pitr.restore.confirm', 'recovery.pitr.undo.propose', 'recovery.pitr.undo.confirm', 'recovery.pitr.takeover.propose', 'recovery.pitr.takeover.confirm', 'recovery.pitr.status']) {

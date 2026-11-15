@@ -5,7 +5,8 @@ import { estateTodayAttention } from './estate-workflow.js';
 import { estateAgents, processEstateJobs } from './estate-agents.js';
 import { crmAccountRoutes, getCrmAccess, processCrmBrochureJobs } from './crm-integration.js';
 import {
-  forwardWebsiteCatalogue, forwardWebsiteIntake, websiteCataloguePaths, websiteIntakePath,
+  forwardWebsiteCatalogue, forwardWebsiteIntake, forwardWebsiteSite, websiteCataloguePaths,
+  websiteIntakePath, websitePublicSitePath,
 } from './crm-website-intake.js';
 export { CrmEstateBridge, CrmOfficeBridge } from './crm-integration.js';
 export { EstateJob } from './estate-agents.js';
@@ -194,6 +195,7 @@ app.use('*', async (c, next) => {
   return next();
 });
 app.all(websiteIntakePath, c => forwardWebsiteIntake(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
+app.all(websitePublicSitePath, c => forwardWebsiteSite(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 for (const path of websiteCataloguePaths) {
   app.all(path, c => forwardWebsiteCatalogue(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 }
