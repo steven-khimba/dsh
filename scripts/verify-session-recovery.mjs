@@ -14,6 +14,7 @@ let smokeOutput = '';
 /** @typedef {{ type?: string, text?: string }} MessageBlock */
 /** @typedef {{ seq: number, type: string, data: { message?: { content?: MessageBlock[] }, failure?: { code?: string }, retry?: number, maxRetries?: number, name?: string, reason?: { kind?: string, reason?: { kind?: string } } } }} RuntimeEvent */
 /** @typedef {{ sessionId: string }} SessionValue */
+/** @typedef {{ result?: { ok?: boolean, error?: { code?: string, details?: { endpoint?: string } }, value?: SessionValue } }} RpcEnvelope */
 /** @typedef {{ id: string, filename: string }} FixtureFile */
 /** @typedef {{ failedRunEnds: number, [key: string]: unknown }} RecoveryState */
 
@@ -43,18 +44,27 @@ async function waitFor(name, fn, timeoutMs = 45_000) {
   throw new Error(`Timed out waiting for ${name}${lastError instanceof Error ? `: ${lastError.message}` : ''}\n${smokeOutput}`);
 }
 
-/** @param {string} method @param {Record<string, unknown>} request @returns {Promise<SessionValue>} */
-async function rpc(method, request) {
+/** @param {string} method @param {Record<string, unknown>} request @returns {Promise<RpcEnvelope>} */
+async function rawRpc(method, request) {
   const response = await fetch(`${runtimeBase}/api/${method}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: runtimeBase },
     body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method, payload: { args: { request } } }),
     signal: AbortSignal.timeout(30_000),
   });
-  const envelope = /** @type {{ result?: { ok?: boolean, error?: unknown, value?: SessionValue } }} */ (await response.json());
+  return /** @type {Promise<RpcEnvelope>} */ (response.json());
+}
+
+/** @param {RpcEnvelope} envelope @returns {SessionValue} */
+function rpcValue(envelope) {
   assert.equal(envelope.result?.ok, true, JSON.stringify(envelope.result?.error));
   assert.ok(envelope.result?.value);
   return envelope.result.value;
+}
+
+/** @param {string} method @param {Record<string, unknown>} request @returns {Promise<SessionValue>} */
+async function rpc(method, request) {
+  return rpcValue(await rawRpc(method, request));
 }
 
 /** @param {string} sessionId */
@@ -95,7 +105,13 @@ function messageText(event) {
 try {
   await waitFor('hosted runtime readiness', async () => (await fetch(`${runtimeBase}/__bridge/ready`)).ok);
 
-  const automatic = await rpc('session/create', { cwd: resolve(dataRoot, 'workspace') });
+  const initialSession = await waitFor('native session service readiness', async () => {
+    const envelope = await rawRpc('session/create', { cwd: resolve(dataRoot, 'workspace') });
+    const error = envelope.result?.error;
+    if (error?.code === 'gateway/service-unavailable' && error.details?.endpoint === 'session/create') return undefined;
+    return { envelope };
+  });
+  const automatic = rpcValue(initialSession.envelope);
   await rpc('session/prompt', {
     sessionId: automatic.sessionId, requestId: crypto.randomUUID(), mode: 'queue',
     content: [{ type: 'text', text: 'AUTO_RECOVERY: create the marker with bash, then recover automatically if the completion stream closes.' }],
