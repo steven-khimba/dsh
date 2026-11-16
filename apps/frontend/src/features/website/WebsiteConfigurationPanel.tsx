@@ -41,6 +41,7 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
   const [configuration, setConfiguration] = useState<PublicWebsiteConfiguration>(() => editable(null));
   const [officeKeys, setOfficeKeys] = useState<readonly string[]>(['public-office-row-0']);
   const [teamKeys, setTeamKeys] = useState<readonly string[]>([]);
+  const [activeTeamKey, setActiveTeamKey] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(true);
   const [failure, setFailure] = useState<string>();
@@ -101,11 +102,13 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
       <form onSubmit={submit} aria-busy={busy} hidden={section === null} onInvalid={event => {
         const target = event.target as HTMLInputElement;
         const invalidSection = target.closest<HTMLElement>('[data-configuration-section]')?.dataset['configurationSection'] as ConfigurationSection | undefined;
-        if (invalidSection && invalidSection !== section) {
+        const invalidTeamKey = target.closest<HTMLElement>('[data-team-key]')?.dataset['teamKey'];
+        if ((invalidSection && invalidSection !== section) || (invalidTeamKey && invalidTeamKey !== activeTeamKey)) {
           event.preventDefault();
           if (!handlingInvalid.current) {
             handlingInvalid.current = true;
-            setSection(invalidSection);
+            if (invalidSection) setSection(invalidSection);
+            if (invalidTeamKey) setActiveTeamKey(invalidTeamKey);
             requestAnimationFrame(() => { handlingInvalid.current = false; target.focus(); target.reportValidity(); });
           }
         }
@@ -214,49 +217,55 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
       <section className="property-website-configuration__team website-settings-editor" data-configuration-section="team" hidden={section !== 'team'} aria-labelledby="public-team-title">
         <h3 id="public-team-title">Public team</h3>
         <p>Add only people who have been reviewed for publication. Private DSH memberships are never added automatically.</p>
-        {(configuration.team ?? []).map((member, index) => <fieldset key={teamKeys[index]}>
-          <legend>Team member {String(index + 1)}</legend>
+        {activeTeamKey === null ? <div className="website-team-list">
+          {(configuration.team ?? []).length === 0 ? <p>No team members added yet.</p> : null}
+          {(configuration.team ?? []).map((member, index) => <button key={teamKeys[index]} type="button" className="website-team-list__row" onClick={() => { setActiveTeamKey(teamKeys[index] ?? null); }}>
+            <span><strong>{member.name || 'New team member'}</strong><small>{member.title || 'Add a public title'}</small></span><span aria-hidden="true">›</span>
+          </button>)}
+          {(configuration.team?.length ?? 0) < 100 ? <button type="button" className="website-team-list__add" onClick={() => {
+            const key = `public-team-row-${String(nextTeamKey.current++)}`;
+            setConfiguration(current => ({ ...current, team: [...(current.team ?? []), blankTeamMember(current.team ?? [])] }));
+            setTeamKeys(current => [...current, key]); setActiveTeamKey(key); setConfirmed(false); setSaved(false);
+          }}>+ Add team member</button> : null}
+        </div> : null}
+        {(configuration.team ?? []).map((member, index) => <div className="website-team-editor" key={teamKeys[index]} data-team-key={teamKeys[index]} hidden={activeTeamKey !== teamKeys[index]}>
+          <button type="button" className="text-button website-team-editor__back" onClick={() => { setActiveTeamKey(null); }}>‹ All team members</button>
+          <h4>{member.name || 'New team member'}</h4>
           <label>Name
             <input required maxLength={120} value={member.name}
               onChange={event => { patchTeamMember(index, { name: event.target.value }); }} />
           </label>
-          <label>Public title <span className="muted">(optional)</span>
+          <label><span>Public title <span className="muted">(optional)</span></span>
             <input maxLength={160} value={member.title ?? ''}
               onChange={event => { patchTeamMember(index, { title: event.target.value || undefined }); }} />
           </label>
-          <label>Office <span className="muted">(optional)</span>
+          <label><span>Office <span className="muted">(optional)</span></span>
             <select value={member.officeId ?? ''}
               onChange={event => { patchTeamMember(index, { officeId: event.target.value || undefined }); }}>
               <option value="">No office shown</option>
               {configuration.offices.map(office => <option key={office.id} value={office.id}>{office.name}</option>)}
             </select>
           </label>
-          <label>Telephone <span className="muted">(optional)</span>
+          <label><span>Telephone <span className="muted">(optional)</span></span>
             <input maxLength={100} pattern={'\\+?(?:[(). \\-]*[0-9]){7,15}[(). \\-]*'}
               title="Use 7 to 15 digits with spaces or + ( ) . -"
               value={member.telephone ?? ''}
               onChange={event => { patchTeamMember(index, { telephone: event.target.value || undefined }); }} />
           </label>
-          <label>Email <span className="muted">(optional)</span>
+          <label><span>Email <span className="muted">(optional)</span></span>
             <input type="email" maxLength={320} value={member.email ?? ''}
               onChange={event => { patchTeamMember(index, { email: event.target.value || undefined }); }} />
           </label>
-          <button type="button" className="text-button"
+          <button type="button" className="website-team-editor__done" onClick={() => { setActiveTeamKey(null); }}>Done</button>
+          <button type="button" className="text-button website-team-editor__remove"
             onClick={() => { setConfiguration(current => {
               const team = (current.team ?? []).filter((_, position) => position !== index);
               return { ...current, ...(team.length ? { team } : { team: undefined }) };
             }); setTeamKeys(current => current.filter((_, position) => position !== index));
-            setConfirmed(false); setSaved(false); }}>
+            setActiveTeamKey(null); setConfirmed(false); setSaved(false); }}>
             Remove team member
           </button>
-        </fieldset>)}
-        {(configuration.team?.length ?? 0) < 100 ? <button type="button" className="text-button"
-          onClick={() => { setConfiguration(current => ({ ...current,
-            team: [...(current.team ?? []), blankTeamMember(current.team ?? [])] }));
-            setTeamKeys(current => [...current, `public-team-row-${String(nextTeamKey.current++)}`]);
-            setConfirmed(false); setSaved(false); }}>
-          Add team member
-        </button> : null}
+        </div>)}
       </section>
       <label className="property-catalogue-admin__confirmation">
         <input type="checkbox" checked={confirmed} disabled={busy}

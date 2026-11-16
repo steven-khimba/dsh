@@ -78,3 +78,17 @@
 
 /* Public website settings: a concise index and one focused editor at a time. */
 .website-settings-index{max-width:860px}.website-settings-index>p:first-child{color:var(--muted);line-height:1.5}.website-settings-index__site{display:grid;gap:4px;margin:20px 0 24px;padding:16px 18px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}.website-settings-index__site span{color:var(--muted);font-size:.8rem;font-weight:650}.website-settings-index__site strong{font-size:1.05rem;overflow-wrap:anywhere}.website-settings-index__list{border-top:1px solid var(--line)}.website-page .website-settings-index__row{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;min-height:76px;padding:16px 4px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;color:var(--ink);text-align:left;cursor:pointer}.website-settings-index__row>span:first-child{display:grid;gap:4px}.website-settings-index__row small{color:var(--muted);font-size:.85rem}.website-settings-index__arrow{color:var(--muted);font-size:1.7rem;line-height:1}.website-settings-index__row:hover strong,.website-settings-index__row:hover .website-settings-index__arrow{color:var(--blue)}.website-settings-unsaved{color:var(--muted);font-size:.9rem}.website-settings-editor{display:grid;gap:16px;min-width:0}.website-page .website-settings-editor[hidden],.website-page form[hidden]{display:none}.website-settings-editor h3,.website-settings-editor>p{margin:0}.website-settings-editor>p{color:var(--muted);line-height:1.5}.website-settings-back{min-height:44px}.website-settings-editor>fieldset{min-width:0}.website-settings-editor input,.website-settings-editor textarea,.website-settings-editor select{max-width:100%}
+/* Public team: scan the list, then edit one person at a time. */
+.website-team-list{display:grid;gap:0;border-top:1px solid var(--line)}
+.website-team-list>p{color:var(--muted)}
+.website-page .website-team-list__row{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;min-height:72px;padding:14px 4px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;color:var(--ink);text-align:left}
+.website-team-list__row>span:first-child{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
+.website-team-list__row small{color:var(--muted);font-size:.85rem}
+.website-team-list__row>span:last-child{color:var(--muted);font-size:1.6rem}
+.website-page .website-team-list__add{margin-top:16px;min-height:44px}
+.website-team-editor{display:grid;gap:16px;min-width:0}
+.website-team-editor h4{margin:0;font-size:1.05rem;overflow-wrap:anywhere}
+.website-team-editor__back{min-height:44px}
+.website-team-editor label .muted{font-weight:400;font-size:.85em}
+.website-page .website-team-editor__done{min-height:44px}
+.website-page .website-team-editor__remove{min-height:44px}

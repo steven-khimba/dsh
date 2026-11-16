@@ -80,6 +80,11 @@ test('Website keeps unsaved edits across sections and previews only the saved ve
   await index.getByRole('button', { name: /Social links/u }).click();
   await office.getByRole('button', { name: 'Add social link' }).click();
   await office.getByRole('button', { name: /Website settings/u }).click();
+  await index.getByRole('button', { name: /Public team/u }).click();
+  await office.getByRole('button', { name: '+ Add team member' }).click();
+  await office.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(office.getByRole('button', { name: /New team member/u })).toBeVisible();
+  await office.getByRole('button', { name: /Website settings/u }).click();
   await index.getByRole('button', { name: /Offices/u }).click();
   await expect(office.locator('[data-configuration-section=offices] textarea').first()).toHaveValue('Main Street');
   const confirmation = office.getByLabel('I reviewed these public details and want to publish them for this organisation’s website');
@@ -88,6 +93,13 @@ test('Website keeps unsaved edits across sections and previews only the saved ve
   await expect(office.getByRole('heading', { name: 'Social links', exact: true })).toBeVisible();
   await office.getByLabel('Label', { exact: true }).fill('Website');
   await office.getByLabel('HTTPS address').fill('https://example.com');
+  await confirmation.check();
+  await office.getByRole('button', { name: 'Save public website details' }).click();
+  await expect(office.getByRole('heading', { name: 'Public team', exact: true })).toBeVisible();
+  await office.locator('[data-configuration-section=team]').getByLabel('Name', { exact: true }).fill('Alina Duggan');
+  await office.getByLabel('Public title').fill('Negotiator');
+  await office.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(office.getByRole('button', { name: /Alina Duggan.*Negotiator/u })).toBeVisible();
   await confirmation.check();
   await office.getByRole('button', { name: 'Save public website details' }).click();
   await expect(office.getByText('Public website details saved.')).toBeVisible();
