@@ -21,7 +21,10 @@ try{
   const checks = spawnSync('npm', ['run', 'check'], { stdio: 'inherit' });
   if (checks.error) throw checks.error;
   if (checks.status !== 0) throw new Error('Repository checks failed. Resolve the reported failures before deployment.');
-  const deployArgs=['node_modules/wrangler/bin/wrangler.js','deploy','--config',path];
+  // This production candidate changes only Worker code and D1 schema. Keep the
+  // currently deployed Workspace and Estate container images and instances
+  // untouched; Cloudflare documents `none` as its Worker-only rollout mode.
+  const deployArgs=['node_modules/wrangler/bin/wrangler.js','deploy','--containers-rollout','none','--config',path];
   if(Object.keys(secret.values).length){
     await mkdir('.data',{recursive:true});secretUpload=`.data/deploy-${environment}-${process.pid}.secrets.json`;
     await writeFile(secretUpload,JSON.stringify(secret.values),{mode:0o600,flag:'wx'});deployArgs.push('--secrets-file',secretUpload);

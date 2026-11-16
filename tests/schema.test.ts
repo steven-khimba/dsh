@@ -300,7 +300,9 @@ describe('greenfield database configuration', () => {
     expect(scripts['db:init']).toBe('node scripts/bootstrap.mjs --init-database');
     expect(scripts).not.toHaveProperty('db:remote');
     expect(scripts['db:verify']).toBe('node scripts/verify-database.mjs');
-    expect(readFileSync('scripts/deploy.mjs', 'utf8')).not.toMatch(/d1['"],['"]migrations|d1\s+migrations/);
+    const deploymentScript = readFileSync('scripts/deploy.mjs', 'utf8');
+    expect(deploymentScript).not.toMatch(/d1['"],['"]migrations|d1\s+migrations/);
+    expect(deploymentScript).toContain("'--containers-rollout','none'");
   });
 });
 
