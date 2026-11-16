@@ -138,6 +138,50 @@ describe('CRM website catalogue gateway', () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  it('forwards the optional recent category route without changing the catalogue contract', async () => {
+    const body = {
+      collection: 'recent_transactions', recentCategoryRoute: 'recent_stud_farms', sort: 'newest', limit: 24,
+    };
+    const payload = { result: { listings: [{
+      listingId: 'property-1', publicRevision: 'recent.1', slug: 'mount-prospect-stud',
+      title: 'Mount Prospect Stud', cardFacts: { categoryRouteKeys: ['recent_stud_farms'] },
+    }], next: null } };
+    const fetch = vi.fn(async (request: Request) => {
+      expect(new URL(request.url).pathname).toBe('/crm/v1/website/catalogue/search');
+      expect(request.method).toBe('POST');
+      expect(await request.json()).toEqual(body);
+      return Response.json(payload);
+    });
+    const response = await forwardWebsiteCatalogue(new Request(
+      'https://office.example.com/crm/v1/website/catalogue/search', {
+        method: 'POST', headers, body: JSON.stringify(body),
+      }), { fetch });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(payload);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps pre-recent-category search requests and responses compatible during rollout', async () => {
+    const body = { collection: 'recent_transactions', sort: 'newest', limit: 24 };
+    const payload = { result: { listings: [{
+      listingId: 'property-1', publicRevision: 'recent.1', slug: 'mount-prospect-stud',
+      title: 'Mount Prospect Stud',
+    }], next: null } };
+    const fetch = vi.fn(async (request: Request) => {
+      expect(await request.json()).toEqual(body);
+      return Response.json(payload);
+    });
+    const response = await forwardWebsiteCatalogue(new Request(
+      'https://office.example.com/crm/v1/website/catalogue/search', {
+        method: 'POST', headers, body: JSON.stringify(body),
+      }), { fetch });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(payload);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('remains compatible with a pre-Stud-Farms CRM response during rollout', async () => {
     const legacy = { result: { listings: [{
       listingId: 'property-1', publicRevision: 'batch.1', slug: 'mount-prospect-stud',
