@@ -51,6 +51,17 @@ afterEach(() => {
 });
 
 describe('private mock calendar owner', () => {
+  it('reports oversized declared and streamed request bodies as client errors without changing storage', async () => {
+    const storage = memoryStorage();
+    for (const headers of [new Headers({ 'content-length': '16385' }), new Headers()]) {
+      const response = await handleMockCalendarRequest(new Request('http://office.internal/calendar-mock/events', {
+        method: 'POST', headers, body: 'x'.repeat(16385),
+      }), storage);
+      expect(response.status).toBe(413);
+      expect(await response.json()).toMatchObject({ error: { code: 'request_too_large' } });
+      expect(storage.values.size).toBe(0);
+    }
+  });
   it('shares a persistent source and event model across reads and revision-checked writes', async () => {
     const storage = memoryStorage();
     const sourceResponse = await call(storage, '/sources');
@@ -107,6 +118,13 @@ describe('private mock calendar owner', () => {
     expect((await dublin.json() as any).event).toMatchObject({
       start: '2026-07-13T00:00:00.000Z', end: '2026-07-14T00:00:00.000Z', allDay: true,
     });
+
+    const listed = await call(storage, '/events?start=2026-07-13T00:00:00Z&end=2026-07-14T00:00:00Z');
+    const leave = (await listed.json() as any).events.find((event: any) => event.title === 'Dublin leave');
+    const renamed = await call(storage, `/events/${leave.id}`, 'PATCH', { expectedRevision: 1, title: 'Annual leave' });
+    expect((await renamed.json() as any).event).toMatchObject({ title: 'Annual leave', allDay: true, revision: 2 });
+    const empty = await call(storage, `/events/${leave.id}`, 'PATCH', { expectedRevision: 2 });
+    expect(empty.status).toBe(400);
 
     const newYork = await call(storage, '/events', 'POST', {
       calendarId: 'mock-google-primary', title: 'New York leave', allDay: true,

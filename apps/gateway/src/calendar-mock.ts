@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { membership, privateWorkspace } from './db.js';
 import { boundedBody } from './security.js';
@@ -19,7 +20,7 @@ const eventFields = z.object({
   location: optionalText(200),
   notes: optionalText(1_000),
 }).strict();
-const eventChanges = eventFields.partial().extend({ expectedRevision: z.number().int().positive() }).strict()
+const eventChanges = eventFields.partial().extend({ allDay: z.boolean().optional(), expectedRevision: z.number().int().positive() }).strict()
   .refine(value => Object.keys(value).some(key => key !== 'expectedRevision'), 'At least one event field is required.');
 const revision = z.number().int().positive();
 
@@ -221,6 +222,9 @@ function reply(value: unknown, status = 200): Response {
 }
 
 function failure(error: unknown): Response {
+  if (error instanceof HTTPException && error.status === 413) {
+    return reply({ error: { code: 'request_too_large', message: 'The calendar request body is too large.' } }, 413);
+  }
   if (error instanceof CalendarRequestError) {
     return reply({ error: { code: error.code, message: error.message, ...(error.current === undefined ? {} : { current: error.current }) } }, error.status);
   }
