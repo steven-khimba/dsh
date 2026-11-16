@@ -20,7 +20,8 @@ function run(executable, args) {
   if (result.status !== 0) throw new Error(`${executable} failed (${String(result.signal ?? result.status)}).`);
 }
 
-export async function workersBuild() {
+/** @param {boolean} [qualificationOnly] */
+export async function workersBuild(qualificationOnly = false) {
   const settings = productionSettings(process.env.DSH_DEPLOYMENT_SETTINGS_JSON);
   const settingsPath = 'deployment.production.json';
   let created = false;
@@ -32,14 +33,19 @@ export async function workersBuild() {
     run('npm', ['run', 'build:packages']);
     run('docker', ['build', '--platform', 'linux/amd64', '--build-arg', 'DSH_ENABLE_BROWSER_PRODUCT_POLICY=1', '-f', 'runtime/Dockerfile', '-t', 'dsh-office:qualification', '.']);
     run('docker', ['run', '--rm', '--platform', 'linux/amd64', 'dsh-office:qualification', 'python3', 'runtime/verify-office.py']);
-    run('node', ['scripts/deploy.mjs', 'production']);
+    if (qualificationOnly) run('npm', ['run', 'check']);
+    else run('node', ['scripts/deploy.mjs', 'production']);
   } finally {
     if (created) await rm(settingsPath, { force: true });
   }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  try { await workersBuild(); } catch (error) {
+  try {
+    const args = process.argv.slice(2);
+    if (args.length > 1 || (args.length === 1 && args[0] !== '--qualification-only')) throw new Error('Only --qualification-only is supported.');
+    await workersBuild(args.length === 1);
+  } catch (error) {
     console.error(error instanceof Error ? error.message : 'Workers build failed.');
     process.exitCode = 1;
   }
