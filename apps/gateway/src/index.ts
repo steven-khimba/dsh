@@ -489,7 +489,7 @@ const sharedAccountPaths = [
   estateWelcomeImage, '/office-assets',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents',
   '/api/today', '/api/drafts', '/api/calendar-mock', '/api/email', '/api/files', '/api/property-results', '/api/property-files', '/api/document-previews',
-  '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo', '/api/agency-email-addresses',
+  '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo', '/api/agency-email-addresses', '/api/website-pages',
 ];
 
 const sharedAccountWorkspacePaths = new Set([

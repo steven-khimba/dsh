@@ -36,6 +36,18 @@ function attachCrm(env: Env, publicSiteId = 'site-a') {
 }
 
 describe('staff-managed consumer website pages', () => {
+  it('keeps the staff API on the account gateway when workspace routing is shared', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    attachCrm(env);
+
+    const response = await app.fetch(accountRequest('/api/website-pages'), env);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ organisationId: 'org-a', siteId: 'site-a', pages: [] });
+    expect(stub.fetch).not.toHaveBeenCalled();
+  });
+
   it('appends immutable drafts, requires an exact revision and publishes only after confirmation', async () => {
     const { env, db } = await environment();
     attachCrm(env);
