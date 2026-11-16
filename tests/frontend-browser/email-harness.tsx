@@ -40,6 +40,7 @@ const controller = {
     return [{ path: 'INBOX', name: 'Inbox', specialUse: '\\Inbox' }, { path: 'Archive', name: 'Archive' }];
   },
   async mailbox(_account: string, folder: string, options: { readonly query?: string; readonly unreadOnly?: boolean }) {
+    document.documentElement.dataset.mailboxReads = String(Number(document.documentElement.dataset.mailboxReads ?? '0') + 1);
     document.documentElement.dataset.mailboxRequest = JSON.stringify({ folder, query: options.query ?? '', unreadOnly: options.unreadOnly === true });
     return {
       account: 'proof', folder, uidValidity: 1, count: 1, hasMore: false,

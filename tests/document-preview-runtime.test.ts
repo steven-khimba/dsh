@@ -53,6 +53,27 @@ describe('document preview runtime', () => {
     } finally { await runtime.dispose(); }
   });
 
+  it('isolates a replacement render from stale expiry cleanup', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const directories: string[] = [];
+    const render: DocumentPreviewRender = async (input, directory, signal) => {
+      directories.push(directory);
+      return pageRenderer(input, directory, signal);
+    };
+    let now = 1_000;
+    const runtime = new DocumentPreviewRuntime(render, () => now);
+    try {
+      await runtime.submit(request());
+      await vi.waitFor(() => expect(runtime.status('preview-0000000001').status).toBe('ready'));
+      now += 60 * 60 * 1000;
+      expect(() => runtime.status('preview-0000000001')).toThrow(PreviewRuntimeError);
+      await runtime.submit(request());
+      await vi.waitFor(() => expect(runtime.status('preview-0000000001').status).toBe('ready'));
+      expect(directories).toHaveLength(2);
+      expect(directories[1]).not.toBe(directories[0]);
+    } finally { await runtime.dispose(); }
+  });
+
   it('retains a safe failed state until an explicit retry', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -69,6 +90,29 @@ describe('document preview runtime', () => {
       expect((await runtime.submit(request())).status).toBe('failed');
       expect(attempt).toBe(1);
       expect((await runtime.submit(request('preview-0000000001', true))).status).toBe('preparing');
+      await vi.waitFor(() => expect(runtime.status('preview-0000000001').status).toBe('ready'));
+      expect(attempt).toBe(2);
+    } finally { await runtime.dispose(); }
+  });
+
+  it('coalesces simultaneous retries of the same failed preview', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    let attempt = 0;
+    const render: DocumentPreviewRender = async (input, directory, signal) => {
+      attempt++;
+      if (attempt === 1) throw new PreviewRuntimeError(415, 'invalid_document', 'The test document is invalid.');
+      return pageRenderer(input, directory, signal);
+    };
+    const runtime = new DocumentPreviewRuntime(render);
+    try {
+      await runtime.submit(request());
+      await vi.waitFor(() => expect(runtime.status('preview-0000000001').status).toBe('failed'));
+      const retries = await Promise.all([
+        runtime.submit(request('preview-0000000001', true)),
+        runtime.submit(request('preview-0000000001', true)),
+      ]);
+      expect(retries.map(result => result.status)).toEqual(['preparing', 'preparing']);
       await vi.waitFor(() => expect(runtime.status('preview-0000000001').status).toBe('ready'));
       expect(attempt).toBe(2);
     } finally { await runtime.dispose(); }
@@ -188,5 +232,34 @@ describe('document preview runtime', () => {
     await runtime.dispose();
     expect(render).not.toHaveBeenCalled();
     await expect(runtime.submit(request())).rejects.toMatchObject({ status: 503, code: 'unavailable' });
+  });
+
+  it('does not enqueue a submission when disposal begins during eviction', async () => {
+    let disposeDuringEviction = false;
+    let disposal: Promise<void> | undefined;
+    const now = () => {
+      if (disposeDuringEviction) {
+        disposeDuringEviction = false;
+        disposal ??= runtime.dispose();
+      }
+      return Date.now();
+    };
+    const runtime = new DocumentPreviewRuntime(pageRenderer, now);
+    await runtime.submit(request());
+    await vi.waitFor(() => expect(runtime.status('preview-0000000001').status).toBe('ready'));
+    disposeDuringEviction = true;
+    await expect(runtime.submit(request('preview-0000000002'))).rejects.toMatchObject({ status: 503, code: 'unavailable' });
+    await disposal;
+    await expect(runtime.submit(request('preview-0000000003'))).rejects.toMatchObject({ status: 503, code: 'unavailable' });
+  });
+
+  it('cleans up startup when disposed before its temporary directory is ready', async () => {
+    const runtime = new DocumentPreviewRuntime(pageRenderer);
+    const submission = runtime.submit(request());
+    await runtime.dispose();
+    await expect(submission).rejects.toMatchObject({ status: 503, code: 'unavailable' });
+    const state = runtime as unknown as { root?: string; cleanupTimer?: ReturnType<typeof setInterval> };
+    expect(state.root).toBeUndefined();
+    expect(state.cleanupTimer).toBeUndefined();
   });
 });

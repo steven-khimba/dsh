@@ -40,6 +40,7 @@ interface Manifest {
   archivedThrough: number; createdAt: number; updatedAt: number; chunks: ChunkRef[]; requests: RequestRef[];
   attachments: AttachmentRef[];
 }
+interface ActiveExport { sessionId: string; abort(reason: Error): Promise<void>; }
 
 export class TraceArchiveBacklogError extends Error {
   constructor(readonly pendingBytes: number, readonly limitBytes: number) {
@@ -94,6 +95,9 @@ async function deleteStorageKeys(transaction: DurableObjectTransaction, keys: re
 
 export class TraceArchive {
   private chains = new Map<string, Promise<unknown>>();
+  private activeExports = new Set<ActiveExport>();
+  private deletingAll = false;
+  private deleteAllOperation?: Promise<void>;
   private readonly maxPendingBytes: number;
   constructor(
     private readonly storage: DurableObjectStorage,
@@ -105,6 +109,7 @@ export class TraceArchive {
   private prefix(sessionId: string) { return `traces/${component(this.owner.organisationId)}/${component(this.owner.workspaceId)}/${component(sessionId)}/`; }
   private workspacePrefix() { return `traces/${component(this.owner.organisationId)}/${component(this.owner.workspaceId)}/`; }
   private serial<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
+    if (this.deletingAll) return Promise.reject(new Error('Trace archive workspace deletion is in progress'));
     const previous = this.chains.get(sessionId) ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(operation);
     this.chains.set(sessionId, next);
@@ -421,19 +426,48 @@ export class TraceArchive {
 
   async exportSession(sessionId: string): Promise<ReadableStream<Uint8Array>> {
     if (!this.bucket) throw new Error('Trace archive is disabled');
+    if (this.deletingAll) throw new Error('Trace archive workspace deletion is in progress');
     const state = await this.state(sessionId); if (!state || state.deleted) throw new Error('Trace archive is unavailable');
     if (state.pendingEventBytes || (await this.storage.list({ prefix: pendingPrefix(sessionId), limit: 1 })).size) throw new Error('Trace archive is pending');
     if ((state.attachmentsThrough ?? state.captureStart) !== state.archivedThrough) throw new Error('Trace archive attachments are pending');
     const manifest = await this.manifest(sessionId, state);
+    if (this.deletingAll) throw new Error('Trace archive workspace deletion is in progress');
+    if (await this.isDeleted(sessionId)) throw new Error('Trace archive was deleted');
     const keys = [...manifest.chunks.sort((a, b) => a.firstSeq - b.firstSeq).map(item => item.key),
       ...manifest.requests.flatMap(item => [item.requestKey, item.terminalKey].filter((key): key is string => Boolean(key)))];
     const bucket = this.bucket;
     const storage = this.storage; const tombstone = tombstoneKey(sessionId);
     let sentManifest = false; let index = 0; let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let cancellation: Error | undefined;
+    const assertReadable = () => {
+      if (cancellation) throw cancellation;
+      if (this.deletingAll) throw new Error('Trace archive workspace deletion is in progress');
+    };
+    let registered = false;
+    const active: ActiveExport = {
+      sessionId,
+      abort: async reason => {
+        cancellation = reason;
+        try { await reader?.cancel(reason); }
+        catch { /* The cancellation flag still prevents this reader from emitting more bytes. */ }
+        finally { finish(); }
+      },
+    };
+    const finish = () => {
+      if (!registered) return;
+      registered = false;
+      this.activeExports.delete(active);
+    };
     const raw = new ReadableStream<Uint8Array>({
-      async pull(controller) {
+      pull: async controller => {
+        if (!registered) {
+          registered = true;
+          this.activeExports.add(active);
+        }
         try {
+          assertReadable();
           if (await storage.get(tombstone)) throw new Error('Trace archive was deleted');
+          assertReadable();
           if (!sentManifest) {
             sentManifest = true;
             controller.enqueue(encoder.encode(JSON.stringify({ schemaVersion: VERSION, kind: 'session_manifest', manifest }) + '\n'));
@@ -443,16 +477,22 @@ export class TraceArchive {
             if (!reader) {
               const key = keys[index++]!;
               const object = await bucket.get(key); if (!object) throw new Error(`Trace archive object is missing: ${key}`);
+              assertReadable();
               reader = object.body.pipeThrough(new DecompressionStream('gzip')).getReader();
             }
             const result = await reader.read();
+            assertReadable();
             if (!result.done) { controller.enqueue(result.value); return; }
             reader.releaseLock(); reader = undefined;
           }
+          finish();
           controller.close();
-        } catch (error) { controller.error(error); }
+        } catch (error) { finish(); controller.error(error); }
       },
-      async cancel(reason) { await reader?.cancel(reason); },
+      cancel: async reason => {
+        cancellation = reason instanceof Error ? reason : new Error('Trace archive export was cancelled');
+        try { await reader?.cancel(reason); } finally { finish(); }
+      },
     });
     return raw.pipeThrough(new CompressionStream('gzip'));
   }
@@ -465,11 +505,23 @@ export class TraceArchive {
     }
   }
   async deleteSession(sessionId: string): Promise<void> {
-    if (!this.bucket) return;
+    if (!this.bucket) {
+      const [state, tombstone, pending] = await Promise.all([
+        this.storage.get(stateKey(sessionId)), this.storage.get(tombstoneKey(sessionId)),
+        this.storage.list({ prefix: pendingPrefix(sessionId), limit: 1 }),
+      ]);
+      if (state !== undefined || tombstone !== undefined || pending.size) {
+        throw new Error('Trace archive storage binding is unavailable');
+      }
+      return;
+    }
     await this.serial(sessionId, async () => {
       const tombstone = await this.storage.get<{ deletedAt: number; purgedAt?: number }>(tombstoneKey(sessionId));
       await this.storage.put(tombstoneKey(sessionId), { deletedAt: tombstone?.deletedAt ?? Date.now() });
       const state = await this.state(sessionId); if (state) { state.deleted = true; await this.putState(state); }
+      await Promise.allSettled([...this.activeExports]
+        .filter(active => active.sessionId === sessionId)
+        .map(active => active.abort(new Error('Trace archive was deleted'))));
       const pending = await this.storage.list({ prefix: pendingPrefix(sessionId) });
       let pendingBytes = 0;
       for (const [key, value] of pending) if (key.endsWith(':meta')) pendingBytes += (value as { bytes?: number }).bytes ?? 0;
@@ -503,9 +555,43 @@ export class TraceArchive {
     return completed;
   }
   async deleteAll(): Promise<void> {
-    if (!this.bucket) return;
-    const states = await this.storage.list<State>({ prefix: 'trace:v1:state:' });
-    for (const state of states.values()) await this.deleteSession(state.sessionId);
-    await this.deletePrefix(this.workspacePrefix());
+    if (!this.bucket) {
+      const stored = await this.storage.list({ prefix: 'trace:v1:', limit: 1 });
+      if (stored.size) throw new Error('Trace archive storage binding is unavailable');
+      return;
+    }
+    this.deleteAllOperation ??= this.deleteAllNow().finally(() => { this.deleteAllOperation = undefined; });
+    return this.deleteAllOperation;
+  }
+  private async deleteAllNow(): Promise<void> {
+    this.deletingAll = true;
+    let completed = false;
+    try {
+      // Workspace shutdown prevents new model work. This local fence also
+      // rejects archive mutations that raced with deletion and drains every
+      // mutation that entered before the fence, so none can recreate R2 or
+      // durable state after the purge.
+      await Promise.allSettled([...this.chains.values()]);
+      await Promise.allSettled([...this.activeExports].map(active => active.abort(
+        new Error('Trace archive workspace deletion is in progress'),
+      )));
+      await this.deletePrefix(this.workspacePrefix());
+      // Per-session deletion deliberately retains tombstones as recreation
+      // fences. A deleted workspace cannot be recreated, so retaining those
+      // encoded session identities or any request-outbox state serves no
+      // purpose. Clear the entire trace namespace only after R2 is empty so a
+      // failed object purge remains resumable.
+      while (true) {
+        const stored = await this.storage.list({ prefix: 'trace:v1:', limit: STORAGE_DELETE_BATCH });
+        if (!stored.size) break;
+        await this.storage.delete([...stored.keys()]);
+      }
+      completed = true;
+    } finally {
+      // Keep the fence after a successful archive purge. Workspace deletion
+      // can still fail later while removing another owner, and trace activity
+      // must not recreate state during that resumable deletion window.
+      if (!completed) this.deletingAll = false;
+    }
   }
 }
