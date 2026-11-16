@@ -26,7 +26,7 @@ for (const appearance of ['light', 'dark']) {
     await expect(attention.locator('.work-list > li')).toHaveCount(3);
     await expect(page.getByRole('button', { name: /A brochure for Coach House Yard/u })).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
-    await expect(page.getByText(/Good (morning|afternoon|evening), Alex/u)).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
     const work = page.locator('.today-section--work');
     await expect(work.locator('.work-list > li')).toHaveCount(3);
     await work.getByRole('button', { name: 'Show all 5' }).click();

@@ -4,6 +4,8 @@ import './ghost-icon-button.css';
 export type GhostIcon =
   | 'add'
   | 'archive'
+  | 'merge'
+  | 'privacy'
   | 'search'
   | 'close'
   | 'remove'
@@ -48,6 +50,10 @@ function Icon({ name }: { readonly name: GhostIcon }): ReactElement {
       return <svg {...common}><path d="M12 5v14M5 12h14" /></svg>;
     case 'archive':
       return <svg {...common}><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v12h14V8M9 12h6" /></svg>;
+    case 'merge':
+      return <svg {...common}><path d="M5 4v4a4 4 0 0 0 4 4h6m-3-3 3 3-3 3M19 4v4a4 4 0 0 1-4 4M12 12v8" /></svg>;
+    case 'privacy':
+      return <svg {...common}><path d="M12 3 20 6v5c0 5-3.4 8.4-8 10-4.6-1.6-8-5-8-10V6l8-3Z" /><path d="M12 10v4m0 3h.01" /></svg>;
     case 'search':
       return <svg {...common}><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>;
     case 'close':

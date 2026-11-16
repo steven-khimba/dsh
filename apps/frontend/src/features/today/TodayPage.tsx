@@ -226,12 +226,10 @@ export function TodayPage(props: FeatureProps) {
   }, [panelActive, refreshSections]);
   const organisation = props.profile.organisations.find(item => item.id === props.profile.organisationId);
   const now = new Date();
-  const firstName = props.profile.user.name?.trim().split(/\s+/u)[0];
-  const greeting = now.getHours() < 12 ? 'Good morning' : now.getHours() < 18 ? 'Good afternoon' : 'Good evening';
   const date = new Intl.DateTimeFormat('en-IE', { weekday: 'long', day: 'numeric', month: 'long' }).format(now);
 
-  return <div ref={dashboard} className="today-dashboard"><PageHeader className="today-heading" title="Today" description={`${date}${organisation?.name ? ` · ${organisation.name}` : ''}`}><p className="today-greeting">{greeting}{firstName ? `, ${firstName}` : ''}<span aria-hidden="true">.</span></p></PageHeader>
-    <div className="today-grid"><Section {...props} id="attention" refreshToken={refreshTokens.attention} /><div className="today-secondary"><Section {...props} id="work" refreshToken={refreshTokens.work} /><Section {...props} id="schedule" refreshToken={refreshTokens.schedule} /></div></div>
+  return <div ref={dashboard} className="today-dashboard"><PageHeader className="today-heading" title="Today" description={`${date}${organisation?.name ? ` · ${organisation.name}` : ''}`} />
+    <div className="today-grid"><Section {...props} id="attention" refreshToken={refreshTokens.attention} /><div className="today-secondary"><Section {...props} id="schedule" refreshToken={refreshTokens.schedule} /><Section {...props} id="work" refreshToken={refreshTokens.work} /></div></div>
   </div>;
 }
 

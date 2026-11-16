@@ -25,6 +25,11 @@ const letting: readonly [string, FactInputType][] = [['rentPeriod', 'text'], ['f
 const record = (value: unknown): Record<string, unknown> | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const title = (key: string) => labels[key] ?? key.replace(/([a-z])([A-Z])/gu, '$1 $2').replace(/^./u, character => character.toUpperCase());
 export const factValuePresent = (value: unknown): boolean => value !== '' && value !== null && value !== undefined;
+export type MarketingGenerationPrerequisite = 'facts' | 'brand';
+export function marketingGenerationPrerequisite(factsStatus: MarketingProperty['factsStatus'], brandActive: boolean): MarketingGenerationPrerequisite | undefined {
+  if (factsStatus !== 'confirmed') return 'facts';
+  return brandActive ? undefined : 'brand';
+}
 export function booleanFactInputValue(value: unknown): '' | 'true' | 'false' {
   if (value === true || typeof value === 'string' && value.trim().toLowerCase() === 'true') return 'true';
   if (value === false || typeof value === 'string' && value.trim().toLowerCase() === 'false') return 'false';

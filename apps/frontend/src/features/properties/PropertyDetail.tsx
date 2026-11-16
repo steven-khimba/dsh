@@ -74,6 +74,19 @@ function isAccessLoss(error: unknown): boolean {
   );
 }
 
+export function formatArea(squareMetres: number, kind: "building" | "land"): string {
+  const squareMetreValue = new Intl.NumberFormat("en-IE", {
+    maximumFractionDigits: squareMetres < 100 ? 1 : 0,
+  }).format(squareMetres);
+  if (kind === "land" && squareMetres >= 10_000) {
+    const hectares = new Intl.NumberFormat("en-IE", {
+      maximumFractionDigits: 2,
+    }).format(squareMetres / 10_000);
+    return `${hectares} ha · ${squareMetreValue} m²`;
+  }
+  return `${squareMetreValue} m²`;
+}
+
 function Facts({ property }: { readonly property: CatalogueProperty }) {
   const facts: readonly [string, ReactNode][] = [
     ["Status", propertyStatusLabel(property)],
@@ -85,13 +98,13 @@ function Facts({ property }: { readonly property: CatalogueProperty }) {
       "Building area",
       property.buildingAreaSquareMetres === null
         ? null
-        : `${String(property.buildingAreaSquareMetres)} m²`,
+        : formatArea(property.buildingAreaSquareMetres, "building"),
     ],
     [
       "Land area",
       property.landAreaSquareMetres === null
         ? null
-        : `${String(property.landAreaSquareMetres)} m²`,
+        : formatArea(property.landAreaSquareMetres, "land"),
     ],
     ["Internal reference", property.editor?.internalReference],
   ];

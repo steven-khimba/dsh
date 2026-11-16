@@ -37,20 +37,23 @@ function SettingsPanel({ title, description, children, className = '' }: { reado
   return <section className={`settings-card ${className}`}><header><h2>{title}</h2>{description ? <p>{description}</p> : null}</header>{children}</section>;
 }
 
-function ConnectionCard({ provider, configured, connection, elevated, busy, onConnect, onDisconnect }: {
+function ConnectionCard({ provider, configured, connection, elevated, busy, onConnect, onDisconnect, onOpenSetup }: {
   readonly provider: ConnectionProvider; readonly configured: boolean; readonly connection: OfficeConnection | undefined; readonly elevated: boolean; readonly busy: boolean;
   readonly onConnect: (provider: ConnectionProvider) => void; readonly onDisconnect: (provider: ConnectionProvider) => void;
+  readonly onOpenSetup: (provider: ConnectionProvider) => void;
 }) {
   const title = provider === 'google' ? 'Google Workspace' : 'Microsoft 365';
   const active = connection?.status === 'connected';
   const problem = connection?.status === 'needs_auth';
   const status = active ? 'Connected' : problem ? 'Reconnect needed' : configured ? 'Available' : 'Not available';
   return <article className="settings-connection">
-    <div className="settings-row"><div><h3>{title}</h3><p>{provider === 'google' ? 'Gmail, Calendar, Drive, Docs, Sheets and Slides.' : 'Outlook, Calendar, OneDrive and SharePoint.'}</p></div><span className={`settings-status ${active ? 'good' : problem ? 'warning' : ''}`}>{status}</span></div>
-    {active || problem ? <p className="settings-account">{connection.email}</p> : null}
-    {connection?.scopes.length ? <details><summary>Granted access</summary><ul>{connection.scopes.map(scope => <li key={scope}>{scope}</li>)}</ul></details> : null}
-    <p className="settings-help">Estate CRM can request separate consent for confirmed changes to designated calendars.</p>
-    <div className="settings-actions">{configured ? <button type="button" className="settings-button quiet" disabled={busy} onClick={() => { onConnect(provider); }}>{active ? 'Manage access' : problem ? 'Reconnect' : 'Connect'}</button> : <span className="settings-help">{elevated ? 'The deployment administrator must configure this provider.' : 'Your administrator has not enabled this connection.'}</span>}{active || problem ? <button type="button" className="settings-button text danger-text" disabled={busy} onClick={() => { onDisconnect(provider); }}>Disconnect</button> : null}</div>
+    <div className="settings-connection-provider"><div className="settings-connection-heading"><h3>{title}</h3><span className={`settings-status ${active ? 'good' : problem ? 'warning' : ''}`}>{status}</span></div><p>{provider === 'google' ? 'Gmail, Calendar, Drive, Docs, Sheets and Slides.' : 'Outlook, Calendar, OneDrive and SharePoint.'}</p></div>
+    <div className="settings-connection-access">
+      {active || problem ? <p className="settings-account">{connection.email}</p> : null}
+      {connection?.scopes.length ? <details><summary>Granted access</summary><ul>{connection.scopes.map(scope => <li key={scope}>{scope}</li>)}</ul></details> : null}
+      {!configured ? <p className="settings-help">{elevated ? 'Not configured for this deployment.' : 'Your administrator has not enabled this provider.'}</p> : null}
+    </div>
+    <div className="settings-actions">{configured ? <button type="button" className="settings-button quiet" disabled={busy} onClick={() => { onConnect(provider); }}>{active ? 'Manage access' : problem ? 'Reconnect' : 'Connect'}</button> : elevated ? <button type="button" className="settings-button quiet" onClick={() => { onOpenSetup(provider); }}>View setup instructions</button> : null}{active || problem ? <button type="button" className="settings-button text danger-text" disabled={busy} onClick={() => { onDisconnect(provider); }}>Disconnect</button> : null}</div>
   </article>;
 }
 
@@ -179,6 +182,7 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
   const [invite, setInvite] = useState<InviteResult>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [consent, setConsent] = useState<ConnectionProvider>();
+  const [setupProvider, setSetupProvider] = useState<ConnectionProvider>();
   const [committedOrganisationSwitch, setCommittedOrganisationSwitch] = useState<CommittedOrganisationSwitch>();
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState<string>();
@@ -343,7 +347,7 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
     </div> : null}
     </div>
     <div className="settings-section" hidden={!show('connections')}>
-    <SettingsPanel title="Connections" description="Choose which email, calendar and document sources DSH can use.">{connections ? <div className="settings-connection-grid">{(['google', 'microsoft'] as const).map(provider => <ConnectionCard key={provider} provider={provider} configured={profile.providers?.[provider] ?? false} connection={connection(provider)} elevated={elevated} busy={busy.has(`connection-${provider}`)} onConnect={setConsent} onDisconnect={provider => { consume(run(`connection-${provider}`, async () => { if (!await confirm('Disconnect this account?', 'DSH will lose access to these sources. Files already saved remain until you delete them.', 'Disconnect')) return; const result = await settings.disconnect(provider); await refreshConnections(); setNotice(result); })); }} />)}</div> : connectionsError ? <><p role="alert">Connections couldn’t be loaded. {connectionsError}</p><button type="button" className="settings-button quiet" onClick={() => { consume(refreshConnections()); }}>Try again</button></> : <p role="status">Loading connections…</p>}</SettingsPanel>
+    <SettingsPanel title="Connections" description="Choose which email, calendar and document sources DSH can use.">{connections ? <><div className="settings-connection-list">{(['google', 'microsoft'] as const).map(provider => <ConnectionCard key={provider} provider={provider} configured={profile.providers?.[provider] ?? false} connection={connection(provider)} elevated={elevated} busy={busy.has(`connection-${provider}`)} onConnect={setConsent} onOpenSetup={provider => { setSetupProvider(provider); onNavigate('#settings/advanced'); }} onDisconnect={provider => { consume(run(`connection-${provider}`, async () => { if (!await confirm('Disconnect this account?', 'DSH will lose access to these sources. Files already saved remain until you delete them.', 'Disconnect')) return; const result = await settings.disconnect(provider); await refreshConnections(); setNotice(result); })); }} />)}</div><p className="settings-connection-note">Changes to designated calendars require separate consent when Estate CRM requests them.</p></> : connectionsError ? <><p role="alert">Connections couldn’t be loaded. {connectionsError}</p><button type="button" className="settings-button quiet" onClick={() => { consume(refreshConnections()); }}>Try again</button></> : <p role="status">Loading connections…</p>}</SettingsPanel>
     </div>
     <div className="settings-section" hidden={!show('team')}>
     {elevated ? <SettingsPanel title="Your team" description="Invite a colleague with a private link. Each person gets their own workspace."><InviteForm owner={role === 'owner'} busy={busy.has('invite')} onSubmit={(email, inviteRole) => run('invite', async () => { setInvite(await settings.createInvitation(email, inviteRole)); })} />{invite ? <div className="settings-result"><strong>Invitation ready</strong><p>Share this link with your colleague. It expires in {invite.expiresInDays} days and only works for the invited email.</p><a href={invite.url}>{invite.url}</a></div> : null}{members ? <ul className="settings-member-list">{members.map(member => <li key={member.id}><span><strong>{member.email}</strong><small>{member.role}</small></span>{canRemoveMember(role, member) ? <button type="button" className="settings-button text danger-text" disabled={busy.has(`member-${member.id}`)} onClick={() => { consume(run(`member-${member.id}`, async () => { if (!await confirm('Remove this person’s access?', 'Their active sessions and tasks will stop. Their saved work stays retained.', 'Remove access')) return; await settings.removeMember(member.id); await refreshMembers(); })); }}>Remove access</button> : null}</li>)}</ul> : membersError ? <><p role="alert">Team members couldn’t be loaded. {membersError}</p><button type="button" className="settings-button quiet" onClick={() => { consume(refreshMembers()); }}>Try again</button></> : <p role="status">Loading team members…</p>}</SettingsPanel> : null}
@@ -354,7 +358,7 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
     </div>
     <div className="settings-section" hidden={!show('advanced')}>
     <details className="settings-card settings-details"><summary>Workspace troubleshooting</summary><p>Restart if your workspace is not reconnecting or has not picked up an update. Saved files and conversations stay available.</p><button type="button" className="settings-button quiet" disabled={busy.has('restart')} onClick={() => { consume(run('restart', async () => { if (!await confirm('Restart workspace?', 'Any active task will stop. Your saved files and conversations will be kept.', 'Restart workspace')) return; await settings.stopWorkspace(); await onLaunch({}); })); }}>Restart workspace</button></details>
-    {elevated ? <ConnectorSetup /> : null}
+    {elevated ? <ConnectorSetup key={setupProvider ?? 'connector-setup'} provider={setupProvider} /> : null}
     <SettingsPanel title="Delete saved work" description="Permanently remove files and conversation history from this organisation’s workspace. Your account and connections remain." className="settings-danger-zone"><button type="button" className="settings-button danger" disabled={busy.has('delete-workspace')} onClick={() => { consume(run('delete-workspace', async () => { if (!await confirm('Delete all saved work?', 'This permanently removes files and conversation history. Any active task will stop. Your account and office connections stay available.', 'Delete all saved work')) return; await settings.deleteWorkspace(); onNavigate(profile.agencyExperience ? '#today' : '#work'); setNotice('Workspace data deleted. A new empty workspace is ready.'); })); }}>Delete workspace data</button></SettingsPanel>
     </div>
     </div>
@@ -365,10 +369,10 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
   </div></>;
 }
 
-function ConnectorSetup() {
+function ConnectorSetup({ provider }: { readonly provider: ConnectionProvider | undefined }) {
   return <SettingsPanel title="Connector setup" description="Deployment administrators can enable either provider. Client secrets stay in deployment secrets and are never entered or displayed here.">
-    <details className="settings-setup"><summary>Set up Google Workspace</summary><ol><li>Create a Google OAuth Web application and enable the Gmail, Calendar, Drive, Docs, Sheets and Slides APIs.</li><li>Add this exact authorised redirect URI: <code>{connectionCallback('google')}</code></li><li>Configure <code>googleClientId</code> and the <code>GOOGLE_CLIENT_SECRET</code> deployment secret, then redeploy.</li></ol></details>
-    <details className="settings-setup"><summary>Set up Microsoft 365</summary><ol><li>Register a confidential web application with delegated permissions.</li><li>Add this exact redirect URI: <code>{connectionCallback('microsoft')}</code></li><li>Configure <code>microsoftClientId</code>, <code>microsoftTenant</code> and the <code>MICROSOFT_CLIENT_SECRET</code> deployment secret, then redeploy.</li></ol></details>
+    <details className="settings-setup" open={provider === 'google' || undefined}><summary>Set up Google Workspace</summary><ol><li>Create a Google OAuth Web application and enable the Gmail, Calendar, Drive, Docs, Sheets and Slides APIs.</li><li>Add this exact authorised redirect URI: <code>{connectionCallback('google')}</code></li><li>Configure <code>googleClientId</code> and the <code>GOOGLE_CLIENT_SECRET</code> deployment secret, then redeploy.</li></ol></details>
+    <details className="settings-setup" open={provider === 'microsoft' || undefined}><summary>Set up Microsoft 365</summary><ol><li>Register a confidential web application with delegated permissions.</li><li>Add this exact redirect URI: <code>{connectionCallback('microsoft')}</code></li><li>Configure <code>microsoftClientId</code>, <code>microsoftTenant</code> and the <code>MICROSOFT_CLIENT_SECRET</code> deployment secret, then redeploy.</li></ol></details>
   </SettingsPanel>;
 }
 

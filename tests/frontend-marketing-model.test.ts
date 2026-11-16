@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { EstateCampaign, MarketingProperty } from '../apps/frontend/src/adapters/marketing-client.js';
-import { booleanFactInputValue, buildFactRows, campaignEditorMatchesSaved, confirmedFacts, marketingPropertyId, marketingPropertyTab, propertyCreateSubmissionFingerprint, reconcilePhotoOrder } from '../apps/frontend/src/features/marketing/model.js';
+import { booleanFactInputValue, buildFactRows, campaignEditorMatchesSaved, confirmedFacts, marketingGenerationPrerequisite, marketingPropertyId, marketingPropertyTab, propertyCreateSubmissionFingerprint, reconcilePhotoOrder } from '../apps/frontend/src/features/marketing/model.js';
 
 const property = (overrides: Partial<MarketingProperty> = {}): MarketingProperty => ({
   id: 'property-1',
@@ -45,6 +45,13 @@ describe('frontend marketing model', () => {
     for (const stage of ['details', 'assets', 'campaign', 'history']) {
       expect(marketingPropertyId(`#properties/agency-1/property-1/${stage}`)).toBeUndefined();
     }
+  });
+
+  it('prioritises fact review over brand activation for generation prerequisites', () => {
+    expect(marketingGenerationPrerequisite('proposed', false)).toBe('facts');
+    expect(marketingGenerationPrerequisite('proposed', true)).toBe('facts');
+    expect(marketingGenerationPrerequisite('confirmed', false)).toBe('brand');
+    expect(marketingGenerationPrerequisite('confirmed', true)).toBeUndefined();
   });
 
   it('normalises boolean fact controls without treating display labels as option values', () => {

@@ -106,7 +106,7 @@ label {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
 }
-.property-directory__view { display:flex; justify-content:flex-end; gap:4px; margin:-10px 0 14px; }
+.property-directory__view { display:flex; gap:2px; padding:2px; border:1px solid var(--line); border-radius:8px; background:var(--paper); }
 .website-submission-privacy { width:100%; border-top:1px solid var(--line); padding-top:6px; }
 .website-submission-privacy > summary { min-height:34px; align-content:center; color:var(--blue); cursor:pointer; font-weight:650; }
 .website-submission-privacy form,.website-submission-privacy__review,.website-submission-privacy__receipt { display:grid; gap:10px; padding-top:8px; }
@@ -114,7 +114,7 @@ label {
 .website-submission-privacy__review p { margin:0; }
 .website-submission-privacy__review small { color:var(--muted); }
 .website-submission-privacy__review > div { display:flex; flex-wrap:wrap; gap:8px; }
-.property-directory__view button { min-height:36px; padding:6px 10px; border-radius:7px; color:var(--muted); }
+.property-directory__view button { min-height:38px; padding:6px 12px; border:0; border-radius:6px; background:transparent; color:var(--muted); font:inherit; font-weight:650; }
 .property-directory__view button[aria-pressed="true"] { background:color-mix(in srgb, var(--blue) 12%, var(--surface)); color:var(--blue); }
 .property-grid--list { grid-template-columns:1fr; gap:8px; }
 .property-grid--list .property-card { grid-template-columns:112px minmax(0,1fr); grid-template-rows:112px; }
@@ -760,7 +760,7 @@ label {
   .property-grid {
     grid-template-columns: 1fr;
   }
-  .property-directory__view { display:none; }
+  .property-directory__view { display:flex; }
   .property-grid--list .property-card { grid-template-columns:104px minmax(0,1fr); grid-template-rows:112px; }
   .property-grid--list .property-card__body { display:flex; gap:4px; padding:10px 12px; }
   .property-grid--list .property-card__type { font-size:.7rem; }
@@ -874,13 +874,22 @@ label {
 .photo-reorder-actions .ghost-icon-button__tooltip { left:0; right:auto }
 
 /* Directory controls share one compact row at every viewport width. */
-.property-directory__toolbar { display: flex; align-items: center; gap: 4px; margin-bottom: 20px; }
+.property-directory__toolbar { display: grid; grid-template-columns:minmax(260px,1fr) auto; align-items: center; gap: 10px; margin-bottom: 20px; }
 .property-directory__search { display: flex; align-items: center; flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .property-directory__search input { min-width: 0; min-height: 44px; border: 0; background: transparent; }
 .property-directory__search:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
-.property-directory__toolbar > .ghost-icon-button { color: var(--blue); }
-.property-directory__toolbar > .ghost-icon-button[aria-pressed="true"] { background: color-mix(in srgb, var(--blue) 12%, transparent); }
 .property-directory__search .ghost-icon-button__tooltip { top: calc(100% + 8px); bottom: auto; }
+.property-directory__actions { display:flex; align-items:center; gap:6px; }
+.property-directory__action { min-height:44px; display:inline-flex; align-items:center; gap:7px; padding:0 11px; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--blue); font:inherit; font-weight:650; text-decoration:none; white-space:nowrap; cursor:pointer; }
+.property-directory__action svg { width:18px; height:18px; flex:none; }
+.property-directory__action:hover { background:color-mix(in srgb,var(--blue) 7%,transparent); }
+.property-directory__action[aria-pressed="true"] { border-color:color-mix(in srgb,var(--blue) 26%,var(--line)); background:color-mix(in srgb,var(--blue) 10%,transparent); }
+.property-directory__action:disabled { opacity:.55; cursor:not-allowed; }
+@media(max-width:720px){
+  .property-directory__toolbar { grid-template-columns:1fr; }
+  .property-directory__actions { justify-content:space-between; overflow-x:auto; }
+  .property-directory__action { padding-inline:8px; }
+}
 
 
 .property-history > summary { min-height:44px;align-content:center;cursor:pointer;font-weight:700 }

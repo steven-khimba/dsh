@@ -225,11 +225,10 @@ function RecentContext({ client, record, active, onOpen }: { readonly client: Re
 
 function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onReload, onPrivacyReceipt, onPrivacyDone }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly privacyOutcome?: PrivacyOutcome; readonly onBack: () => void; readonly onEdit: () => void; readonly onReload: (committed?: PartyRecord) => Promise<void>; readonly onPrivacyReceipt: (outcome: PrivacyOutcome) => void; readonly onPrivacyDone: () => void }) {
   type RecordSection = 'overview' | 'relationships' | 'activity' | 'history';
-  type ManageView = 'menu' | 'archive' | 'merge' | 'privacy';
-  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [activeSection, setActiveSection] = useState<RecordSection>('overview'); const [visitedSections, setVisitedSections] = useState<ReadonlySet<RecordSection>>(() => new Set<RecordSection>(['overview'])); const [moreOpen, setMoreOpen] = useState(false); const [moreMounted, setMoreMounted] = useState(false); const [manageView, setManageView] = useState<ManageView>('menu'); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile); const sectionId = useId();
+  type ManageView = 'merge' | 'privacy';
+  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [activeSection, setActiveSection] = useState<RecordSection>('overview'); const [visitedSections, setVisitedSections] = useState<ReadonlySet<RecordSection>>(() => new Set<RecordSection>(['overview'])); const [moreOpen, setMoreOpen] = useState(false); const [moreMounted, setMoreMounted] = useState(false); const [manageView, setManageView] = useState<ManageView>('privacy'); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile); const sectionId = useId();
   const canArchive = record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined;
   const canMerge = management && record.kind === 'person' && !record.archivedAt;
-  const showMore = management || (record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined);
   const selectSection = (section: RecordSection) => {
     setActiveSection(section);
     setVisitedSections(current => current.has(section) ? current : new Set([...current, section]));
@@ -251,17 +250,28 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
     try { const saved = await client.archivePerson(record.id, record.revision, archiveKey.current); await onReload(saved); setMoreOpen(false); } catch (error) { setFailure(errorMessage(error)); setArchiving(false); }
   };
   return <>
-    <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={!record.archivedAt || showMore ? <>{!record.archivedAt ? <button type="button" onClick={onEdit}>Edit {typeName(record.kind)}</button> : null}{showMore ? <button type="button" className="people-manage-button" aria-label="Manage record" onClick={() => { setMoreMounted(true); setMoreOpen(true); }}>Manage</button> : null}</> : undefined}>
+    <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={<>
+      {!record.archivedAt ? <GhostIconButton icon="edit" label={`Edit ${typeName(record.kind)}`} onClick={onEdit} /> : null}
+      {canArchive ? <GhostIconButton icon="archive" label="Archive person" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }} /> : null}
+      {canMerge ? <GhostIconButton icon="merge" label="Merge a duplicate person" onClick={() => { setManageView('merge'); setMoreMounted(true); setMoreOpen(true); }} /> : null}
+      {management ? <GhostIconButton icon="privacy" label="Privacy and personal data" onClick={() => { setManageView('privacy'); setMoreMounted(true); setMoreOpen(true); }} /> : null}
+    </>}>
       <button type="button" className="people-back" onClick={onBack}>← All {directory[record.kind].plural}</button>
     </PageHeader>
-    {record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
+    {canArchive && detail.archiveBlockedReason ? <p className="people-status">{detail.archiveBlockedReason}</p> : null}{record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
     <nav className="people-record-tabs" role="tablist" aria-label="People record sections">{([
       ['overview', 'Overview'], ['relationships', 'Relationships'], ['activity', 'Activity'], ['history', 'History'],
     ] as const).map(([value, label]) => <button id={`${sectionId}-${value}-tab`} type="button" role="tab" aria-selected={activeSection === value} aria-controls={`${sectionId}-${value}-panel`} tabIndex={activeSection === value ? 0 : -1} key={value} onClick={() => { selectSection(value); }} onKeyDown={event => { navigateSections(event, value); }}>{label}</button>)}</nav>
     <div className="people-record-content">
       <div id={`${sectionId}-overview-panel`} role="tabpanel" aria-labelledby={`${sectionId}-overview-tab`} hidden={activeSection !== 'overview'}>
         <div className="people-record-overview"><Summary detail={detail} organisationId={organisationId} />
-          <aside className="people-record-aside">{record.kind === 'person' ? <section><h2>Property roles</h2><ContactRoles client={client} record={record} /></section> : null}{activeSection === 'overview' ? <><RelationshipSummary client={client} record={record} organisationId={organisationId} active onNavigate={props.onNavigate} onOpen={() => { selectSection('relationships'); }} /><RecentContext client={client} record={record} active onOpen={() => { selectSection('activity'); }} /></> : null}</aside>
+          <div className="people-record-context">
+            <div className="people-property-context">
+              {record.kind === 'person' ? <section className="people-role-summary"><h2>Property roles</h2><ContactRoles client={client} record={record} /></section> : null}
+              {activeSection === 'overview' ? <RelationshipSummary client={client} record={record} organisationId={organisationId} active onNavigate={props.onNavigate} onOpen={() => { selectSection('relationships'); }} /> : null}
+            </div>
+            {activeSection === 'overview' ? <RecentContext client={client} record={record} active onOpen={() => { selectSection('activity'); }} /> : null}
+          </div>
           <RecordUtilities record={record} organisationId={organisationId} />
         </div>
       </div>
@@ -269,18 +279,9 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
       <div id={`${sectionId}-activity-panel`} role="tabpanel" aria-labelledby={`${sectionId}-activity-tab`} hidden={activeSection !== 'activity'}>{visitedSections.has('activity') ? <ActivityPanel client={client} record={record} /> : null}</div>
       <div id={`${sectionId}-history-panel`} role="tabpanel" aria-labelledby={`${sectionId}-history-tab`} hidden={activeSection !== 'history'}>{visitedSections.has('history') && activeSection === 'history' ? <HistoryPanel key={`${organisationId}:${record.id}:${String(record.revision)}`} client={client} record={record} /> : null}</div>
     </div>
-    {moreMounted ? <Dialog open={moreOpen} {...(manageView === 'menu' ? {} : { presentation: 'editor' as const })} title={manageView === 'menu' ? 'Manage record' : manageView === 'archive' ? 'Archive person' : manageView === 'merge' ? 'Merge a duplicate person' : 'Privacy and personal data'} onClose={() => { setMoreOpen(false); }}>
+    {moreMounted ? <Dialog open={moreOpen} presentation="editor" title={manageView === 'merge' ? 'Merge a duplicate person' : 'Privacy and personal data'} onClose={() => { setMoreOpen(false); }}>
       <div className="people-more-dialog">
-        {manageView === 'menu' ? <div className="people-manage-options">
-          {canArchive ? <button type="button" onClick={() => { setManageView('archive'); }}><strong>Archive person</strong><span>Move this record out of the current directory while keeping its CRM history.</span></button> : null}
-          {canMerge ? <button type="button" onClick={() => { setManageView('merge'); }}><strong>Merge a duplicate person</strong><span>Review two confirmed duplicate records before combining them.</span></button> : null}
-          {management ? <button type="button" onClick={() => { setManageView('privacy'); }}><strong>Privacy and personal data</strong><span>Export, anonymise or delete personal data through a reviewed workflow.</span></button> : null}
-        </div> : <>
-          <button type="button" className="people-back" onClick={() => { setManageView('menu'); }}>← Manage options</button>
-          {manageView === 'archive' ? <section className="people-dialog-section people-archive"><p>Move this record out of the current People directory while keeping its CRM history.</p><button type="button" className="people-secondary" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive person</button>{detail.archiveBlockedReason ? <p>{detail.archiveBlockedReason}</p> : null}</section> : null}
-          {manageView === 'merge' ? <MergePanel key="merge" client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /> : null}
-          {manageView === 'privacy' ? privacyOutcome ? <><PrivacyOutcomePanel client={client} outcome={privacyOutcome} onUpdated={onPrivacyReceipt} /><div className="people-actions"><button type="button" onClick={() => { setManageView('menu'); setMoreOpen(false); onPrivacyDone(); }}>Done</button></div></> : <PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} /> : null}
-        </>}
+        {manageView === 'merge' ? <MergePanel key="merge" client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /> : privacyOutcome ? <><PrivacyOutcomePanel client={client} outcome={privacyOutcome} onUpdated={onPrivacyReceipt} /><div className="people-actions"><button type="button" onClick={() => { setMoreOpen(false); onPrivacyDone(); }}>Done</button></div></> : <PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} />}
       </div>
     </Dialog> : null}
   </>;

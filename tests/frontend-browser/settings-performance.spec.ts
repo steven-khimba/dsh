@@ -40,6 +40,15 @@ test('slow members do not delay displaying Connections', async ({ page }) => {
   const google = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Google Workspace' }) });
   await expect(google.getByText('Connected', { exact: true })).toBeVisible();
   await expect(google.getByText('agent@example.test', { exact: true })).toBeVisible();
+  const microsoft = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Microsoft 365' }) });
+  await expect(microsoft.getByText('Not available', { exact: true })).toBeVisible();
+  await expect(microsoft.getByText('Not configured for this deployment.', { exact: true })).toBeVisible();
+  await microsoft.getByRole('button', { name: 'View setup instructions' }).click();
+  const microsoftSetup = page.locator('details.settings-setup').filter({ hasText: 'Set up Microsoft 365' });
+  await expect(page.getByRole('heading', { name: 'Connector setup' })).toBeVisible();
+  await expect(microsoftSetup).toHaveAttribute('open', '');
+  await expect(microsoftSetup.getByText('MICROSOFT_CLIENT_SECRET')).toBeVisible();
+  await expect(page.getByText('Changes to designated calendars require separate consent when Estate CRM requests them.', { exact: true })).toHaveCount(1);
   releaseMembers?.();
 });
 

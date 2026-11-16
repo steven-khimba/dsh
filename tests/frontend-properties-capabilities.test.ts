@@ -129,12 +129,12 @@ describe("property creation capability", () => {
     );
     for (const role of ["owner", "admin", "member"] as const) {
       expect(render(role, "properties")).not.toContain("Website submissions");
-      expect(render(role, "properties")).not.toContain("Online submissions");
+      expect(render(role, "properties")).not.toContain("Submission form settings");
       expect(render(role, "website")).toContain("Website submissions");
     }
-    expect(render("owner", "website")).toContain("Online submissions");
-    expect(render("admin", "website")).toContain("Online submissions");
-    expect(render("member", "website")).not.toContain("Online submissions");
+    expect(render("owner", "website")).toContain("Submission form settings");
+    expect(render("admin", "website")).toContain("Submission form settings");
+    expect(render("member", "website")).not.toContain("Submission form settings");
     expect(render("member", "website")).not.toContain(">News</a>");
   });
 

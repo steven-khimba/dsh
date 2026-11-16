@@ -29,6 +29,10 @@ function blankContent(): WebsiteNewsContent {
   return { kind: 'news', title: '', summary: '', sourcePublishedAt: todaySeconds(),
     blocks: [{ type: 'paragraph', text: '' }] };
 }
+export function websiteNewsSlug(value: string): string {
+  return value.toLocaleLowerCase('en-IE').normalize('NFKD').replace(/[\u0300-\u036f]/gu, '')
+    .replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '').slice(0, 80).replace(/-$/u, '');
+}
 function replaceArticle(state: WebsiteNewsState, article: WebsiteNewsArticle): WebsiteNewsState {
   return { ...state, articles: [...state.articles.filter(candidate => candidate.slug !== article.slug), article]
     .sort((left, right) => left.slug.localeCompare(right.slug)) };
@@ -85,6 +89,7 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
   const [state, setState] = useState<WebsiteNewsState>();
   const [retry, setRetry] = useState(0);
   const [selectedSlug, setSelectedSlug] = useState('');
+  const [articleQuery, setArticleQuery] = useState('');
   const [slug, setSlug] = useState('');
   const [content, setContent] = useState<WebsiteNewsContent>(blankContent);
   const [busy, setBusy] = useState(true);
@@ -98,6 +103,8 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
   const [pendingSelection, setPendingSelection] = useState<string>();
   const [preview, setPreview] = useState(false);
   const article = state?.articles.find(candidate => candidate.slug === selectedSlug);
+  const visibleArticles = state?.articles.filter(candidate => candidate.latestVersion.content.title
+    .toLocaleLowerCase('en-IE').includes(articleQuery.trim().toLocaleLowerCase('en-IE'))) ?? [];
   const heroImage = content.heroImage;
 
   useEffect(() => {
@@ -209,27 +216,47 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
     {busy && !state ? <p role="status">Loading News articles…</p> : null}
     {failure ? <div><p className="property-error" role="alert">{failure}</p>{!state ? <button type="button" onClick={() => { setFailure(undefined); setBusy(true); setRetry(value => value + 1); }}>Try again</button> : null}</div> : null}
     {state ? <form onSubmit={save} aria-busy={busy}><fieldset disabled={busy} className="website-edit-fields">
-      <p>News is managed only here in DSH. Save an immutable private draft before publishing. Copy is plain text; links, HTML and Markdown are not accepted.</p>
-      <label>Article
-        <select value={selectedSlug} disabled={busy} onChange={event => { const value = event.currentTarget.value; if (dirty) setPendingSelection(value); else choose(value); }}>
-          <option value="">New article</option>
-          {state.articles.map(item => <option key={item.id} value={item.slug}>{item.latestVersion.content.title}</option>)}
-        </select>
-      </label>
-      <label>URL slug
-        <input required maxLength={80} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} disabled={Boolean(article)}
-          placeholder="local-market-update" onChange={event => { setSlug(event.target.value); setDirty(true); }} />
-      </label>
+      <div className="website-editor-toolbar">
+        <div><span className="website-editor-toolbar__eyebrow">News editor</span>
+          <strong>{article?.latestVersion.content.title || 'New article'}</strong>
+          <span>{article ? article.publishedVersionId === article.latestVersion.id ? `Published${dirty ? ' · Unsaved changes' : ''}` : `Saved draft${dirty ? ' · Unsaved changes' : ''}` : dirty ? 'Unsaved changes' : 'Not saved yet'}</span>
+        </div>
+        <button type="button" className="secondary" aria-current={selectedSlug === '' ? 'page' : undefined}
+          onClick={() => { if (dirty) setPendingSelection(''); else choose(''); }}>New article</button>
+      </div>
+      {state.articles.length > 0 ? <section className="website-article-picker" aria-labelledby="website-article-picker-title">
+        <div><h3 id="website-article-picker-title">Saved articles</h3><label>Search articles
+          <input type="search" value={articleQuery} onChange={event => { setArticleQuery(event.target.value); }} />
+        </label></div>
+        {visibleArticles.length > 0 ? <div className="website-content-picker">
+          {visibleArticles.map(item => <button type="button" key={item.id} aria-current={selectedSlug === item.slug ? 'page' : undefined}
+            onClick={() => { if (dirty) setPendingSelection(item.slug); else choose(item.slug); }}>
+            <span>{item.latestVersion.content.title}</span>
+            <small>{item.publishedVersionId === item.latestVersion.id ? 'Published' : item.publishedVersionId ? 'Draft updated' : 'Draft only'}{selectedSlug === item.slug && dirty ? ' · Unsaved changes' : ''}</small>
+          </button>)}
+        </div> : <p className="website-editor-help">No saved articles match that search.</p>}
+        {state.nextCursor ? <div className="website-article-picker__more"><p className="website-editor-help">Search covers the articles loaded so far.</p><button type="button" className="text-button" disabled={busy} onClick={loadMore}>Load more articles</button></div> : null}
+      </section> : null}
+      <p className="website-editor-help">Write in plain text. Save a private draft to preview it before publishing.</p>
       <label>Title
-        <input required maxLength={160} value={content.title} onChange={event => { change({ ...content, title: event.target.value }); }} />
+        <input required maxLength={160} value={content.title} onChange={event => {
+          const title = event.target.value;
+          const shouldSuggestSlug = !article && (slug.length === 0 || slug === websiteNewsSlug(content.title));
+          change({ ...content, title });
+          if (shouldSuggestSlug) setSlug(websiteNewsSlug(title));
+        }} />
       </label>
       <label>Summary
         <textarea required maxLength={320} value={content.summary} onChange={event => { change({ ...content, summary: event.target.value }); }} />
       </label>
-      <label>Original publication date
-        <input required type="date" max={dateValue(todaySeconds())} value={dateValue(content.sourcePublishedAt)}
-          onChange={event => { if (event.target.value) change({ ...content, sourcePublishedAt: dateSeconds(event.target.value) }); }} />
-      </label>
+      <div className="website-editor-metadata"><label>URL slug
+          <input required maxLength={80} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} disabled={Boolean(article)}
+            placeholder="local-market-update" onChange={event => { setSlug(event.target.value); setDirty(true); }} />
+        </label>
+        <label>Original publication date
+          <input required type="date" max={dateValue(todaySeconds())} value={dateValue(content.sourcePublishedAt)}
+            onChange={event => { if (event.target.value) change({ ...content, sourcePublishedAt: dateSeconds(event.target.value) }); }} />
+        </label></div>
       <fieldset>
         <legend>Hero image</legend>
         <p>Optional. JPEG, PNG or WebP, no more than 2 MiB or 3,840 pixels in either direction.</p>
@@ -281,15 +308,15 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
           }}>Add heading</button>
         </div> : null}
       </section>
-      <button type="submit" disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save News draft'}</button>
+      <div className="website-editor-actions"><button type="submit" disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save News draft'}</button>
+        {article ? <button type="button" className="secondary" onClick={() => { setPreview(value => !value); }}>{preview ? 'Hide preview' : 'Preview saved draft'}</button> : null}
+        {article?.publishedVersionId && publicOrigin ? <a href={`${publicOrigin}/news/${article.slug}`} target="_blank" rel="noreferrer">View live article</a> : null}
+      </div>
       {article ? <WebsiteNewsPublicationControls article={article} busy={busy} dirty={dirty}
         publishConfirmed={confirmed} removeConfirmed={removeConfirmed}
         onPublishConfirmed={setConfirmed} onRemoveConfirmed={setRemoveConfirmed}
         onPublish={publish} onUnpublish={unpublish} /> : null}
-      {article ? <><button type="button" className="text-button" onClick={() => { setPreview(value => !value); }}>{preview ? 'Hide preview' : 'Preview saved draft'}</button>
-        {article.publishedVersionId && publicOrigin ? <a href={`${publicOrigin}/news/${article.slug}`} target="_blank" rel="noreferrer">View live article</a> : null}
-        {preview ? <WebsiteNewsPreview article={article} /> : null}</> : null}
-      {state.nextCursor ? <button type="button" className="text-button" disabled={busy} onClick={loadMore}>Load more News articles</button> : null}
+      {article && preview ? <WebsiteNewsPreview article={article} /> : null}
       {message ? <p className="property-catalogue-admin__receipt" role="status">{message}</p> : null}
     </fieldset></form> : null}
     <ConfirmDialog open={pendingSelection !== undefined} title="Discard unsaved changes?" confirmLabel="Discard changes" destructive

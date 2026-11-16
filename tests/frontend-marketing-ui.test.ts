@@ -11,7 +11,7 @@ let closeServer: (() => Promise<void>) | undefined;
 let source = '';
 let styles = '';
 
-type HarnessMode = 'marketing' | 'marketing-booleans' | 'create' | 'create-conflict' | 'create-recovery' | 'create-recovery-conflict' | 'create-uncertain' | 'marketing-job' | 'marketing-pending' | 'marketing-conflict' | 'marketing-conflict-same' | 'marketing-adoption-race' | 'marketing-video' | 'guided-campaign' | 'brand-job' | 'brand-review';
+type HarnessMode = 'marketing' | 'marketing-blocked' | 'marketing-brand-blocked' | 'marketing-booleans' | 'create' | 'create-conflict' | 'create-recovery' | 'create-recovery-conflict' | 'create-uncertain' | 'marketing-job' | 'marketing-pending' | 'marketing-conflict' | 'marketing-conflict-same' | 'marketing-adoption-race' | 'marketing-video' | 'guided-campaign' | 'brand-job' | 'brand-review';
 const capture = async (page: Page, name: string): Promise<void> => {
   if (process.env['DSH_CAPTURE_MARKETING'] !== '1') return;
   await mkdir('/tmp/dsh-marketing-redesign', { recursive: true });
@@ -107,6 +107,7 @@ beforeAll(async () => {
             if (path === '/api/estate-agents/campaigns/' + videoCampaignId + '/approve' && method === 'POST') { videoApproveRequests.push(JSON.parse(String(init.body))); videoApproved = true; return { campaign:{ id:videoCampaignId, status:'approved', revision:2, family:'social_video', approvalEligible:false } }; }
             if (path === '/api/estate-agents/properties/property-1') {
               propertyReads += 1;
+              if (activeMode === 'marketing-blocked') return { ...detail, property:{ ...property, factsStatus:'proposed' }, campaigns:[] };
               if (activeMode === 'marketing-video') return { ...detail, assets:[...assets, { id:'photo-3', kind:'photo', filename:'kitchen.jpg', contentType:'image/jpeg', bytes:100 }] };
               if (activeMode === 'marketing-booleans') return { ...detail, property:{ ...property, facts:{ berExempt:{ value:' TRUE ', status:'proposed' } } } };
               if (activeMode === 'marketing-adoption-race') {
@@ -135,7 +136,7 @@ beforeAll(async () => {
               return activeMode === 'marketing-job' ? { ...detail, jobs:propertyReads === 1 ? [runningJob] : [failedJob] } : detail;
             }
             if (path.startsWith('/api/estate-agents/properties?')) return { properties:[{ ...property, workflow:{ stage:'campaign', action:'Review marketing', state:'review' } }], next:null };
-            if (path === '/api/estate-agents/status') return { activeBrandId:'brand-1' };
+            if (path === '/api/estate-agents/status') return { activeBrandId:activeMode === 'marketing-blocked' || activeMode === 'marketing-brand-blocked' ? null : 'brand-1' };
             if (path === '/api/estate-agents/brand') {
               brandReads += 1;
               return { versions:[brandVersion], assets:[], jobs:activeMode === 'brand-job' && brandReads === 1 ? [{ id:'brand-job-1', status:'running' }] : activeMode === 'brand-job' && brandReads === 2 ? [{ id:'brand-job-1', status:'failed', error:'Analysis stopped.' }] : [], activeBrandId:null };
@@ -330,6 +331,42 @@ describe('frontend marketing browser interactions', () => {
       await expect.poll(() => page.locator('.mk-campaign-preview img').count()).toBe(1);
       expect(await page.locator('.mk-campaign-editor-panel, .mk-campaign-sidebar').evaluateAll(elements => elements.map(element => element.classList.contains('mk-campaign-editor-panel') ? 'editor' : 'sidebar'))).toEqual(['editor', 'sidebar']);
       await capture(page, 'campaign-390');
+    } finally { await page.context().close(); }
+  });
+
+  it('turns a campaign prerequisite into a direct review action', async () => {
+    const page = await pageWithHarness('marketing-blocked');
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const guidance = page.getByRole('complementary', { name: 'Next step' });
+      const action = guidance.getByRole('button', { name: 'Review property details' });
+      await expect.poll(() => action.isVisible()).toBe(true);
+      await capture(page, 'campaign-blocked-1440');
+
+      await page.getByRole('button', { name: '4. Social video' }).click();
+      await expect.poll(() => guidance.getByText('Confirm the property details before creating a social video.').isVisible()).toBe(true);
+      await expect.poll(() => action.isVisible()).toBe(true);
+      await expect.poll(() => page.getByText('Confirmed facts are required').count()).toBe(0);
+
+      await action.click();
+      await expect.poll(() => page.getByRole('button', { name: '2. Fact review' }).getAttribute('aria-current')).toBe('page');
+      await expect.poll(() => page.evaluate(() => (window as unknown as { MarketingHarness: { navigations: string[] } }).MarketingHarness.navigations.at(-1))).toBe('#properties/org-1/property-1/marketing/facts');
+      await expect.poll(() => page.getByRole('heading', { name: 'Check property details' }).isVisible()).toBe(true);
+    } finally { await page.context().close(); }
+  });
+
+  it('links a missing social-video brand to the agency brand review', async () => {
+    const page = await pageWithHarness('marketing-brand-blocked');
+    try {
+      await page.getByRole('button', { name: '4. Social video' }).click();
+      const guidance = page.getByRole('complementary', { name: 'Next step' });
+      await expect.poll(() => guidance.getByText('Activate the agency brand before creating a social video.').isVisible()).toBe(true);
+      const action = guidance.getByRole('button', { name: 'Review agency brand' });
+      await expect.poll(() => action.isVisible()).toBe(true);
+      await expect.poll(() => page.getByText('An active agency brand is required').count()).toBe(0);
+
+      await action.click();
+      await expect.poll(() => page.evaluate(() => (window as unknown as { MarketingHarness: { navigations: string[] } }).MarketingHarness.navigations.at(-1))).toBe('#agency-brand');
     } finally { await page.context().close(); }
   });
 

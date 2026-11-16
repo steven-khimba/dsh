@@ -359,13 +359,14 @@ export function WebsiteIntakeCapabilityPanel({
     }
   };
   return <section className="website-intake-capability" aria-labelledby="website-intake-capability-title">
-    <h2 id="website-intake-capability-title">Online submissions</h2>
+    <div className="website-intake-capability__heading"><div><h2 id="website-intake-capability-title">Submission form settings</h2>
+      <p>Control whether public website forms can create new requests.</p></div>
+      {capability ? <span className={`website-intake-capability__state${capability.enabled ? ' is-enabled' : ''}`}>{capability.enabled ? 'Forms enabled' : 'Forms disabled'}</span> : null}</div>
     {!peopleEnabled ? <Status message="People access must be approved before online submissions can be enabled, because submissions contain personal contact details. Existing public collection can still be disabled." /> : null}
     {!capability && !failure ? <Status message="Checking online submission access…" /> : null}
     {failure ? <Status message={failure} error /> : null}
     {notice ? <Status message={notice} /> : null}
     {capability ? <>
-      <p>Public website forms are <strong>{capability.enabled ? "enabled" : "disabled"}</strong>.</p>
       {!capability.privacyReady ? <Status message="Website enquiry privacy handling is not ready, so new online submissions cannot be enabled." error /> : null}
       {capability.inheritedFromFullRelease ? <p>This access is inherited from the agency’s full CRM release.</p> : <form onSubmit={(event) => { event.preventDefault(); change().catch(() => undefined); }}>
         <label>{capability.enabled ? "Revocation reference" : "Approval reference"}

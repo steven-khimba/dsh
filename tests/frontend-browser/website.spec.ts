@@ -8,6 +8,13 @@ const about = {
   latestVersion: { id: '03683ed9-6eab-420e-8385-cdd741bf7515', version: 2, createdAt: 1_700_000_000,
     content: { title: 'About our agency', sections: [{ id: 'overview', heading: 'Our work', body: ['We help people move.'] }] } },
 };
+const newsArticle = {
+  id: 'da688c86-2a38-46e6-aa87-e2135a53970f', siteId, type: 'news', slug: 'current-update', revision: 1,
+  publishedVersionId: null, publishedAt: null,
+  latestVersion: { id: 'c1547520-f676-45c3-b807-6f00190a6310', version: 1, createdAt: 1_700_000_000,
+    content: { kind: 'news', title: 'Current update', summary: 'Current summary.', sourcePublishedAt: 1_699_000_000,
+      blocks: [{ type: 'paragraph', text: 'Current article.' }] } },
+};
 
 test('Website keeps unsaved edits across sections and previews only the saved version', async ({ page }) => {
   const scopedHeaders = { 'x-office-organisation': organisationId };
@@ -38,11 +45,16 @@ test('Website keeps unsaved edits across sections and previews only the saved ve
   expect(loads.news).toBe(0);
   expect(loads.routing).toBe(0);
   expect(loads.members).toBe(0);
+  const copy = office.getByLabel(/Copy/u);
+  await copy.fill('First paragraph');
+  await copy.pressSequentially('\n\nSecond paragraph');
+  await expect(copy).toHaveValue('First paragraph\n\nSecond paragraph');
+  await expect(office.getByText(/Draft only · Unsaved changes/u).first()).toBeVisible();
   await title.fill('Unsaved draft');
   await office.getByRole('button', { name: 'Preview saved draft' }).click();
   await expect(office.getByLabel('Preview of saved draft version 2')).toContainText('About our agency');
   await expect(office.getByLabel('Preview of saved draft version 2')).not.toContainText('Unsaved draft');
-  await office.getByRole('combobox', { name: 'Page', exact: true }).selectOption('buying');
+  await office.getByRole('button', { name: /Buying/u }).click();
   const dialog = office.getByRole('alertdialog', { name: 'Discard unsaved changes?' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
@@ -58,6 +70,36 @@ test('Website keeps unsaved edits across sections and previews only the saved ve
   await expect(office.getByRole('heading', { name: 'Request assignment' })).toBeVisible();
   await expect.poll(() => loads.routing).toBeGreaterThan(0);
   await expect.poll(() => loads.members).toBeGreaterThan(0);
+  await expect.poll(() => office.locator('main').evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+});
+
+test('News search explains loaded scope and loads older matching articles beside the results', async ({ page }) => {
+  const headers = { 'x-office-organisation': organisationId };
+  const older = { ...newsArticle, id: '10a62b59-c0d4-46df-8f24-42134bcb1cb0', slug: 'older-market-note',
+    latestVersion: { ...newsArticle.latestVersion, id: '71fc0f50-3c5f-4c5a-9ab3-d8e623c605e2', content: {
+      ...newsArticle.latestVersion.content, title: 'Older market note', summary: 'An older update.',
+    } } };
+  await page.route('**/api/me', route => route.fulfill({ json: { authenticated: true, user: { id: 'proof-user', email: 'owner@example.test' },
+    organisationId, organisations: [{ id: organisationId, name: 'Proof agency', role: 'owner' }], agencyExperience: true, crmScope: 'full', modelConfigured: true } }));
+  await page.route('**/api/website-pages/news*', route => {
+    const paged = new URL(route.request().url()).searchParams.has('cursor');
+    return route.fulfill({ headers, json: { siteId, articles: paged ? [older] : [newsArticle], nextCursor: paged ? null : 'next-page' } });
+  });
+  await page.route('**/api/crm/website-public-configuration', route => route.fulfill({ headers, json: { result: { siteId,
+    configuration: null, configurationSha256: null } } }));
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe'); frame.id = 'office-panel-proof'; frame.src = '/office-panel#website/news';
+    frame.style.width = '390px'; frame.style.height = '820px'; frame.style.border = '0'; document.body.replaceChildren(frame);
+    addEventListener('message', event => { if (event.source === frame.contentWindow && event.origin === location.origin
+      && (event.data as { type?: string } | null)?.type === 'dsh-office:panel-ready') frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  await office.getByLabel('Search articles').fill('Older');
+  await expect(office.getByText('No saved articles match that search.')).toBeVisible();
+  await expect(office.getByText('Search covers the articles loaded so far.')).toBeVisible();
+  await office.getByRole('button', { name: 'Load more articles' }).click();
+  await expect(office.getByRole('button', { name: /Older market note/u })).toBeVisible();
   await expect.poll(() => office.locator('main').evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });
 

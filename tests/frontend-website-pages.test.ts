@@ -9,7 +9,7 @@ import {
   websitePageIdentities,
   type WebsitePage,
 } from '../apps/frontend/src/adapters/website-pages-client.js';
-import { WebsiteLegalResourcesFields } from '../apps/frontend/src/features/website/WebsitePagesPanel.js';
+import { paragraphs, WebsiteLegalResourcesFields, websitePageStatus } from '../apps/frontend/src/features/website/WebsitePagesPanel.js';
 
 const page: WebsitePage = {
   id: '5c78f22b-1d9a-4e7e-a8c2-c32faf1b80e5', siteId: 'coonan-public', type: 'about', slug: 'about', revision: 3,
@@ -25,6 +25,15 @@ const legalPage: WebsitePage = {
 };
 
 describe('website pages client', () => {
+  it('parses raw editor copy into paragraphs only when saving', () => {
+    expect(paragraphs('First paragraph\n\nSecond paragraph')).toEqual(['First paragraph', 'Second paragraph']);
+    expect(paragraphs('  First paragraph  \n\n\n  Second paragraph  ')).toEqual(['First paragraph', 'Second paragraph']);
+  });
+  it('distinguishes unsaved, draft and published pages', () => {
+    expect(websitePageStatus(undefined)).toBe('Not saved');
+    expect(websitePageStatus(page)).toBe('Draft only');
+    expect(websitePageStatus({ ...page, publishedVersionId: page.latestVersion.id })).toBe('Published');
+  });
   it('loads, saves and explicitly publishes revision-bound page versions', async () => {
     const request = vi.fn()
       .mockResolvedValueOnce({ siteId: 'coonan-public', pages: [page] })

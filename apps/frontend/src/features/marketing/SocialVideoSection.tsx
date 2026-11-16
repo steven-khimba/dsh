@@ -17,7 +17,7 @@ import {
 } from '../../adapters/marketing-client.js';
 import { Dialog } from '../../shared/Dialog.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
-import { isActiveJob } from './model.js';
+import { isActiveJob, marketingGenerationPrerequisite } from './model.js';
 import './marketing.css';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : 'The social video action failed.';
@@ -236,6 +236,7 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
   }
   const photosTooFew = editor.photoIds.length < 3;
   const narrationUnavailable = editor.narrationEnabled && !options.narrationConfigured;
+  const prerequisite = marketingGenerationPrerequisite(property.factsStatus, props.brandActive);
   const musicTracks = options.music ?? [];
   const photoName = (id: string): string => photos.find(photo => photo.id === id)?.filename ?? id;
 
@@ -244,8 +245,7 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
       <Status error>{failure}</Status>
       <ProgressPanel job={activeJob}/>
       {!musicTracks.length ? <div className="mk-callout mk-callout--warning"><strong>No music is configured</strong><p>Curated licensed tracks must be deployed before videos can be generated.</p></div>
-        : !props.brandActive ? <div className="mk-callout mk-callout--warning"><strong>An active agency brand is required</strong><button className="mk-button mk-button--secondary" type="button" onClick={() => { props.onNavigate('#agency-brand'); }}>Review agency brand</button></div>
-        : property.factsStatus !== 'confirmed' ? <div className="mk-callout mk-callout--warning"><strong>Confirmed facts are required</strong><p>Review the proposed details before generating a video.</p></div>
+        : prerequisite ? null
         : photos.length < 3 ? <div className="mk-callout mk-callout--warning"><strong>At least three photographs</strong><p>Add usable property photographs first.</p></div>
         : <div className="mk-video-form">
           <fieldset className="mk-field"><legend>Durations</legend><div className="mk-actions">{([30, 60] as const).map(duration => <label key={duration} className="mk-check"><input type="checkbox" checked={editor.durations.has(duration)} disabled={editorBusy} onChange={() => { toggleDuration(duration); }}/><span>{String(duration)} seconds</span></label>)}</div></fieldset>

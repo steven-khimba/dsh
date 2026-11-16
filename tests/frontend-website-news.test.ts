@@ -10,7 +10,7 @@ import {
   uploadWebsiteNewsMedia,
   type WebsiteNewsArticle,
 } from '../apps/frontend/src/adapters/website-news-client.js';
-import { WebsiteNewsPublicationControls } from '../apps/frontend/src/features/website/WebsiteNewsPanel.js';
+import { WebsiteNewsPublicationControls, websiteNewsSlug } from '../apps/frontend/src/features/website/WebsiteNewsPanel.js';
 
 const article: WebsiteNewsArticle = {
   id: '5c78f22b-1d9a-4e7e-a8c2-c32faf1b80e5', siteId: 'coonan-public', slug: 'local-market-update', revision: 3,
@@ -21,6 +21,10 @@ const article: WebsiteNewsArticle = {
 };
 
 describe('website News client', () => {
+  it('suggests stable URL slugs from article titles', () => {
+    expect(websiteNewsSlug('Kildare Market: Autumn 2026')).toBe('kildare-market-autumn-2026');
+    expect(websiteNewsSlug('  Café & Homes  ')).toBe('cafe-homes');
+  });
   it('keeps publication and immediate-removal confirmations independent', () => {
     const markup = renderToStaticMarkup(createElement(WebsiteNewsPublicationControls, {
       article: { ...article, publishedVersionId: article.latestVersion.id }, busy: false, dirty: false,

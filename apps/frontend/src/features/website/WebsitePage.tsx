@@ -32,10 +32,10 @@ export function WebsitePage({ client, profile, hash, onNavigate }: FeatureProps)
     {elevated && visited.has('pages') ? <div hidden={section !== 'pages'}><h2>Pages</h2><WebsitePagesPanel client={client} publicOrigin={origin} /></div> : null}
     {elevated && visited.has('news') ? <div hidden={section !== 'news'}><h2>News</h2><WebsiteNewsPanel client={client} publicOrigin={origin} /></div> : null}
     {visited.has('submissions') ? <div hidden={section !== 'submissions'}>
-      {elevated ? <WebsiteIntakeCapabilityPanel client={client} peopleEnabled={profile.crmScope === 'full' || profile.crmPeopleEnabled === true}
-        onChanged={() => { setIntakeRevision(value => value + 1); }} /> : null}
       <WebsiteSubmissionsPanel client={client} organisationId={profile.organisationId} onNavigate={onNavigate}
         refreshToken={intakeRevision} canManagePrivacy={elevated} />
+      {elevated ? <WebsiteIntakeCapabilityPanel client={client} peopleEnabled={profile.crmScope === 'full' || profile.crmPeopleEnabled === true}
+        onChanged={() => { setIntakeRevision(value => value + 1); }} /> : null}
     </div> : null}
     {elevated && visited.has('settings') ? <div hidden={section !== 'settings'}><h2>Website settings</h2><WebsiteConfigurationPanel client={client} />
       <WebsiteRoutingPanel client={client} organisationId={profile.organisationId} />

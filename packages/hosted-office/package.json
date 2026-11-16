@@ -54,7 +54,7 @@
     "@deepseek-ai/dsh-workspace": "0.2.2-rc.3",
     "@deepseek-ai/dsh-client-ui-deliverables": "0.2.2-rc.3",
     "@nagi-ovo/dsh-visualize": "https://codeload.github.com/Nagi-ovo/dsh-visualize/tar.gz/bd7b6f92b2fda248551f4141484cdaf27c7d5f78",
-    "dsh-email": "0.26.1",
+    "dsh-email": "0.27.0",
     "saxes": "6.0.0"
   },
   "engines": {

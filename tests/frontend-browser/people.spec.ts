@@ -155,9 +155,7 @@ test('a mutation response for another People record is never adopted under the o
   page.on('dialog', dialog => { dialog.accept().catch(() => undefined); });
 
   await page.goto('/account-proof#people/proof-org/person-1');
-  await page.getByRole('button', { name: 'Manage record', exact: true }).click();
   await page.getByRole('button', { name: 'Archive person' }).click();
-  await page.getByRole('dialog', { name: 'Archive person' }).getByRole('button', { name: 'Archive person', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('different or older People record');
   await expect(page.getByRole('heading', { name: 'Grace Hopper' })).toHaveCount(0);
 });
@@ -462,7 +460,6 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   const initialDirectoryReads = directoryReads;
   await page.getByRole('link', { name: /Ada Lovelace/u }).click();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
-  await page.getByRole('button', { name: 'Manage record', exact: true }).click();
   await page.getByRole('button', { name: 'Privacy and personal data' }).click();
   const moreActions = page.getByRole('dialog', { name: 'Privacy and personal data' });
   await expect(moreActions.getByRole('heading', { name: 'Privacy operations' })).toBeVisible();
@@ -485,13 +482,12 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   await expect(operation).toBeDisabled();
   await expect(reason).toBeDisabled();
   await moreActions.getByRole('button', { name: 'Close Privacy and personal data' }).click();
-  await page.getByRole('button', { name: 'Manage record', exact: true }).click();
+  await page.getByRole('button', { name: 'Privacy and personal data' }).click();
   await expect(operation).toBeDisabled();
   releaseFirstConfirm?.();
   await expect(page.getByText('Privacy operation completed.')).toBeVisible();
 
   await page.getByRole('button', { name: 'Done' }).click();
-  await page.getByRole('button', { name: 'Manage record', exact: true }).click();
   await page.getByRole('button', { name: 'Privacy and personal data' }).click();
   await operation.selectOption('anonymise');
   await reason.fill('Current anonymisation request');
@@ -748,7 +744,6 @@ test('a successful merge leaves the survivor ready for another search', async ({
   });
 
   await page.goto('/account-proof#people/proof-org/person-1');
-  await page.getByRole('button', { name: 'Manage record', exact: true }).click();
   await page.getByRole('button', { name: 'Merge a duplicate person' }).click();
   await expect(page.getByRole('dialog', { name: 'Merge a duplicate person' })).toBeVisible();
   await page.getByLabel('Search for the duplicate person').fill('Ada');
@@ -811,14 +806,26 @@ test('the flat People record stays usable without horizontal overflow at phone a
     await expect(overview.getByText('Record details', { exact: true })).toBeVisible();
     await expect(page.locator('[role="tabpanel"] .panel .panel')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    const summaryBounds = await overview.locator('.people-summary').boundingBox();
+    const contextBounds = await overview.locator('.people-record-context').boundingBox();
+    expect(summaryBounds).not.toBeNull();
+    expect(contextBounds).not.toBeNull();
+    expect(contextBounds!.y).toBeGreaterThanOrEqual(summaryBounds!.y + summaryBounds!.height);
+    if (viewport.width <= 720) {
+      const propertyBounds = await overview.locator('.people-property-context').boundingBox();
+      const recentBounds = await overview.locator('.people-recent-context').boundingBox();
+      expect(propertyBounds).not.toBeNull();
+      expect(recentBounds).not.toBeNull();
+      expect(recentBounds!.y).toBeGreaterThanOrEqual(propertyBounds!.y + propertyBounds!.height);
+    }
 
-    const manage = page.getByRole('button', { name: 'Manage record', exact: true });
+    const manage = page.getByRole('button', { name: 'Privacy and personal data', exact: true });
     await manage.focus();
     await manage.press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Manage record' });
+    const dialog = page.getByRole('dialog', { name: 'Privacy and personal data' });
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole('heading', { name: 'Manage record' })).toBeFocused();
-    const close = dialog.getByRole('button', { name: 'Close Manage record' });
+    await expect(dialog.getByRole('heading', { name: 'Privacy and personal data' })).toBeFocused();
+    const close = dialog.getByRole('button', { name: 'Close Privacy and personal data' });
     await expect(close).not.toBeFocused();
     await expect(close.locator('.ghost-icon-button__tooltip')).not.toBeVisible();
     const bounds = await dialog.boundingBox();
@@ -871,9 +878,7 @@ test('People overview exposes preferred contact actions and copies the record li
   await page.getByRole('button', { name: 'Copy link' }).click();
   await expect(page.getByText('Link copied.')).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as { copiedLink: string }).copiedLink)).toContain('/account#people/proof-org/person-1');
-  await page.getByRole('button', { name: 'Manage record' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Manage record' });
-  await expect(dialog.getByText('Archive person', { exact: true })).toBeVisible();
-  await expect(dialog.getByText('Merge a duplicate person', { exact: true })).toBeVisible();
-  await expect(dialog.getByText('Privacy and personal data', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Archive person' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Merge a duplicate person' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Privacy and personal data' })).toBeVisible();
 });
