@@ -75,7 +75,12 @@ export function MailboxView(props: { readonly controller: EmailController; reado
     return () => { abort.abort(); };
   }, [account, folder, props.controller, selected]);
 
-  const search = (event: SubmitEvent<HTMLFormElement>) => { event.preventDefault(); invalidateSelection(); setLoading(true); setOffset(0); setQuery(queryInput.trim()); setUnreadOnly(false); };
+  const search = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault(); invalidateSelection(); setLoading(true); setOffset(0); setQuery(queryInput.trim()); setUnreadOnly(false);
+    // A repeated query on the first page changes no other request dependency.
+    // Increment the explicit reload generation so it still settles loading.
+    setReload(value => value + 1);
+  };
   const run = async (operation: () => Promise<void>) => {
     if (actionRef.current) return;
     actionRef.current = true; setActionBusy(true); setError('');

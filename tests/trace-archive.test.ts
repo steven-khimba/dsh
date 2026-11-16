@@ -302,4 +302,157 @@ describe('TraceArchive', () => {
     expect([...storage.data.keys()].some(key => key.startsWith('trace:v1:pending:session:'))).toBe(false);
     expect(storage.data.get('trace:v1:tombstone:session')).toEqual(expect.objectContaining({ purgedAt: expect.any(Number) }));
   });
+
+  it('removes every durable trace record when its workspace is deleted', async () => {
+    const { archive, bucket, storage } = setup();
+    await archive.prepare('previously-deleted', 0, { ...header, id: 'previously-deleted' });
+    await archive.deleteSession('previously-deleted');
+    await archive.prepare('active', 0, { ...header, id: 'active' });
+    await archive.captureRequest('active', { id: 'pending', provider: 'p', model: 'm', body: { prompt: 'private' } });
+    storage.data.set('trace:v1:retry-delay', 30);
+    storage.data.set('unrelated', 'preserve');
+
+    expect([...storage.data.keys()]).toContain('trace:v1:tombstone:previously-deleted');
+    expect([...storage.data.keys()].some(key => key.startsWith('trace:v1:pending:active:'))).toBe(true);
+    await archive.deleteAll();
+
+    expect([...bucket.objects.keys()].filter(key => key.startsWith('traces/org/workspace/'))).toEqual([]);
+    expect([...storage.data.keys()].filter(key => key.startsWith('trace:v1:'))).toEqual([]);
+    expect(storage.data.get('unrelated')).toBe('preserve');
+    await expect(archive.prepare('late', 0, { ...header, id: 'late' }))
+      .rejects.toThrow('workspace deletion is in progress');
+  });
+
+  it('fails closed when historical trace state exists without its archive binding', async () => {
+    const storage = new MemoryStorage();
+    const archive = new TraceArchive(storage as unknown as DurableObjectStorage, undefined, owner);
+    storage.data.set('trace:v1:state:session', { private: 'retained until the archive can be purged' });
+
+    await expect(archive.deleteSession('session')).rejects.toThrow('storage binding is unavailable');
+    await expect(archive.deleteAll()).rejects.toThrow('storage binding is unavailable');
+    expect(storage.data.has('trace:v1:state:session')).toBe(true);
+
+    storage.data.clear();
+    await expect(archive.deleteAll()).resolves.toBeUndefined();
+  });
+
+  it('emits no export bytes after workspace archive deletion begins', async () => {
+    const { archive } = setup();
+    await archive.prepare('session', 0, header);
+    const exported = await archive.exportSession('session');
+
+    await archive.deleteAll();
+
+    await expect(new Response(exported).arrayBuffer()).rejects.toThrow('workspace deletion is in progress');
+  });
+
+  it('cancels an in-flight archive object reader before workspace deletion completes', async () => {
+    const { archive, bucket } = setup();
+    const events = [event(0)];
+    await archive.prepare('session', 0, header);
+    await archive.noteCommitted('session', events);
+    await archive.drain('session', 1, (offset, limit) => events.slice(offset, offset + limit));
+    await archive.completeAttachmentScan('session', 1);
+    const originalGet = bucket.get.bind(bucket);
+    let started!: () => void;
+    const readerStarted = new Promise<void>(resolve => { started = resolve; });
+    let cancelled!: () => void;
+    const readerCancelled = new Promise<void>(resolve => { cancelled = resolve; });
+    bucket.get = async key => {
+      if (!key.includes('/chunks/')) return originalGet(key);
+      return { key, body: new ReadableStream<Uint8Array>({
+        pull() { started(); },
+        cancel() { cancelled(); },
+      }) } as unknown as R2ObjectBody;
+    };
+    const exported = await archive.exportSession('session');
+    const consumption = expect(new Response(exported).arrayBuffer()).rejects
+      .toThrow('workspace deletion is in progress');
+    await readerStarted;
+
+    const deletion = archive.deleteAll();
+    await readerCancelled;
+    await deletion;
+    await consumption;
+  });
+
+  it('delivers no further export chunks after its session is deleted', async () => {
+    const { archive, bucket } = setup();
+    const events = [event(0)];
+    await archive.prepare('session', 0, header);
+    await archive.noteCommitted('session', events);
+    await archive.drain('session', 1, (offset, limit) => events.slice(offset, offset + limit));
+    await archive.completeAttachmentScan('session', 1);
+    const originalGet = bucket.get.bind(bucket);
+    let started!: () => void;
+    const readerStarted = new Promise<void>(resolve => { started = resolve; });
+    let cancelled!: () => void;
+    const readerCancelled = new Promise<void>(resolve => { cancelled = resolve; });
+    bucket.get = async key => {
+      if (!key.includes('/chunks/')) return originalGet(key);
+      return { key, body: new ReadableStream<Uint8Array>({
+        pull() { started(); },
+        cancel() { cancelled(); },
+      }) } as unknown as R2ObjectBody;
+    };
+    const exported = await archive.exportSession('session');
+    const reader = exported.getReader();
+    const first = await reader.read();
+    expect(first.value?.byteLength).toBeGreaterThan(0);
+    const next = reader.read();
+    const rejected = expect(next).rejects.toThrow('Trace archive was deleted');
+    await readerStarted;
+
+    const deletion = archive.deleteSession('session');
+    await readerCancelled;
+    await deletion;
+    await rejected;
+    expect((archive as unknown as { activeExports: Set<unknown> }).activeExports.size).toBe(0);
+  });
+
+  it('does not let a failed export cancellation block deletion or its retry', async () => {
+    const { archive, bucket } = setup();
+    await archive.prepare('session', 0, header);
+    const internals = archive as unknown as {
+      activeExports: Set<{ sessionId: string; abort(reason: Error): Promise<void> }>;
+    };
+    internals.activeExports.add({
+      sessionId: 'session',
+      abort: async () => { throw new Error('reader cancellation failed'); },
+    });
+
+    await expect(archive.deleteSession('session')).resolves.toBeUndefined();
+    expect([...bucket.objects.keys()].filter(key => key.includes('/session/'))).toEqual([]);
+    await expect(archive.deleteSession('session')).resolves.toBeUndefined();
+  });
+
+  it('drains entered writes, fences later writes and retains durable state when workspace R2 deletion fails', async () => {
+    const { archive, bucket, storage } = setup();
+    await archive.prepare('active', 0, { ...header, id: 'active' });
+    const originalPut = bucket.put.bind(bucket);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let started!: () => void;
+    const putStarted = new Promise<void>(resolve => { started = resolve; });
+    bucket.put = async (key, value) => {
+      if (key.endsWith('/attachments/digest')) { started(); await held; }
+      return originalPut(key, value);
+    };
+    const capture = archive.captureAttachment('active', {
+      digest: 'digest', contentType: 'text/plain', bytes: new TextEncoder().encode('private'),
+    });
+    await putStarted;
+    bucket.failDeletes = 1;
+    const deletion = archive.deleteAll();
+    await expect(archive.captureRequest('active', { provider: 'p', model: 'm', body: {} }))
+      .rejects.toThrow('workspace deletion is in progress');
+    release();
+    await capture;
+    await expect(deletion).rejects.toThrow('R2 delete unavailable');
+    expect([...storage.data.keys()].some(key => key.startsWith('trace:v1:'))).toBe(true);
+
+    await archive.deleteAll();
+    expect([...storage.data.keys()].filter(key => key.startsWith('trace:v1:'))).toEqual([]);
+    expect([...bucket.objects.keys()].filter(key => key.startsWith('traces/org/workspace/'))).toEqual([]);
+  });
 });

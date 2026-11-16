@@ -114,6 +114,35 @@ async function cleanupSocialVideoAttempt(env:Env,organisationId:string,jobId:str
   }
 }
 
+async function commitSocialVideoAttempt(env:Env,organisationId:string,jobId:string,artefactBytes:number):Promise<boolean>{
+  const container=env.ESTATE_CONTAINERS.getByName(jobId);
+  try{
+    // Fence broker uploads before retiring receipt metadata. The succeeded D1
+    // row makes new broker requests fail closed, while cancel drains requests
+    // that crossed that boundary before publication committed.
+    await container.cancel();
+  }catch(error){
+    console.warn(JSON.stringify({event:'social_video_commit_fence_pending',jobId,category:error instanceof Error?error.name:'Unknown'}));
+    return false;
+  }
+  try{
+    // Pass the durable identity explicitly: if receipt retirement succeeded but
+    // coordinator finalisation failed, deleteAll removed the container copy and
+    // this operation must remain idempotently retryable.
+    await container.svCommitReceipts(jobId);
+  }catch(error){
+    console.warn(JSON.stringify({event:'social_video_receipt_commit_pending',jobId,category:error instanceof Error?error.name:'Unknown'}));
+    return false;
+  }
+  try{
+    await env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(organisationId)).svCommit({jobId,artefactBytes});
+    return true;
+  }catch(error){
+    console.warn(JSON.stringify({event:'social_video_commit_pending',jobId,category:error instanceof Error?error.name:'Unknown'}));
+    return false;
+  }
+}
+
 async function abortSocialVideoAdmission(env:Env,organisationId:string,jobId:string):Promise<boolean>{
   const coordinator=env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(organisationId));
   let lastError:unknown;
@@ -1226,7 +1255,7 @@ export class EstateJob extends DurableObject<EstateEnv> {
   // Job objects and social-video organisation coordinators share this class but
   // never a role: namespaced identities keep their storage keys separate, and
   // each role rejects the other's operations outright.
-  private durableName():string|undefined{return (this as unknown as {id?:{name?:string}}).id?.name;}
+  private durableName():string|undefined{return this.ctx.id?.name;}
   private assertJobObject(operation:string):void{
     if(this.durableName()?.startsWith('social-video-org:'))throw new Error(`Coordinator objects never execute job work (${operation})`);
   }
@@ -1238,6 +1267,10 @@ export class EstateJob extends DurableObject<EstateEnv> {
   async enqueue(jobId:string):Promise<void>{this.assertJobObject('enqueue');const task=await this.ctx.storage.get<{kind:string;jobId:string}>('task'),current=await this.ctx.storage.get<string>('jobId');if((task&&(task.kind!=='estate'||task.jobId!==jobId))||(current&&current!==jobId))throw new Error('Job identity mismatch');await this.ctx.storage.put('jobId',jobId);await this.ctx.storage.put('task',{kind:'estate',jobId});await this.ctx.storage.setAlarm(Date.now()+1);}
   async enqueueCrm(agencyId:string,jobId:string):Promise<void>{this.assertJobObject('enqueueCrm');const task=await this.ctx.storage.get<{kind:string;agencyId?:string;jobId:string}>('task'),current=await this.ctx.storage.get<string>('jobId');const brochureTask=task?.kind==='dsh_brochure'||task?.kind==='crm_brochure';if((task&&(!brochureTask||task.agencyId!==agencyId||task.jobId!==jobId))||(current&&current!==jobId))throw new Error('Job identity mismatch');await this.ctx.storage.put('jobId',jobId);await this.ctx.storage.put('task',{kind:'dsh_brochure',agencyId,jobId});await this.ctx.storage.setAlarm(Date.now()+1);}
   async alarm(): Promise<void> {
+    if(this.durableName()?.startsWith('social-video-org:')){
+      await this.reconcileSocialVideoAdmission();
+      return;
+    }
     this.assertJobObject('alarm');
     const alarmStartedAt=Date.now();
     const task = await this.ctx.storage.get<{kind:string;agencyId?:string;jobId:string}>('task');
@@ -1254,6 +1287,19 @@ export class EstateJob extends DurableObject<EstateEnv> {
     const id = task?.kind==='estate'?task.jobId:await this.ctx.storage.get<string>('jobId');
     if (!id) return;
     const ts = now();
+    const queued=await this.env.DB.prepare("SELECT organisation_id,type,target_id,snapshot_json FROM estate_jobs WHERE id=? AND status IN ('queued','retry')")
+      .bind(id).first<Pick<JobRow,'organisation_id'|'type'|'target_id'|'snapshot_json'>>();
+    if(queued?.type==='campaign_render'&&json<Record<string,unknown>>(queued.snapshot_json,{}).mode==='social_video'){
+      const admitted=await this.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(queued.organisation_id)).svCanStart({jobId:id});
+      if(!admitted){
+        await this.env.DB.batch([
+          this.env.DB.prepare("UPDATE estate_campaigns SET status='failed' WHERE id=? AND organisation_id=? AND status='generating'").bind(queued.target_id,queued.organisation_id),
+          this.env.DB.prepare("UPDATE estate_jobs SET status='cancelled',error='Social video admission expired before the job started.',finished_at=?,updated_at=? WHERE id=? AND status IN ('queued','retry')").bind(ts,ts,id),
+        ]);
+        await cleanupSocialVideoAttempt(this.env,queued.organisation_id,id);
+        return;
+      }
+    }
     const job = await this.env.DB.prepare(
       `UPDATE estate_jobs SET status='running',attempts=attempts+1,started_at=COALESCE(started_at,?),updated_at=? WHERE id=? AND status IN ('queued','retry') AND ${jobRowAccessGuard('estate_jobs')} RETURNING *`
     ).bind(ts, ts, id).first<JobRow>();
@@ -1459,7 +1505,9 @@ export class EstateJob extends DurableObject<EstateEnv> {
           ]);
           const saved=await this.env.DB.prepare("SELECT id FROM estate_jobs WHERE id=? AND status='succeeded'").bind(job.id).first();
           if(!saved)throw new Error('Permanent job failure: Job target or access changed before results were published.');
-          await this.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(job.organisation_id)).svCommit({jobId:job.id,artefactBytes:publishedBytes}).catch(()=>undefined);
+          // Publication is already durable. If finalisation is interrupted, the
+          // coordinator reservation remains and bounded maintenance retries it.
+          await commitSocialVideoAttempt(this.env,job.organisation_id,job.id,publishedBytes);
         }catch(error){
           const saved=await this.env.DB.prepare("SELECT id FROM estate_jobs WHERE id=? AND status='succeeded'").bind(job.id).first();
           if(!saved){
@@ -1533,6 +1581,23 @@ export class EstateJob extends DurableObject<EstateEnv> {
 
   // ---- Social video organisation coordination (social-video-org:<organisationId>) ----
   private static readonly coordinationWindowSeconds=24*60*60;
+  private static readonly admissionReconcileSeconds=2*60;
+  private async reconcileSocialVideoAdmission():Promise<void>{
+    await this.assertCoordinatorObject('reconcileSocialVideoAdmission');
+    const pending=await this.ctx.storage.get<{jobId:string;organisationId:string;acquiredAt:number}>('sv:pending-admission');
+    if(!pending)return;
+    const reconcileAt=(pending.acquiredAt+EstateJob.admissionReconcileSeconds)*1000;
+    if(Date.now()<reconcileAt){await this.ctx.storage.setAlarm(reconcileAt);return;}
+    const committed=await this.env.DB.prepare('SELECT id FROM estate_jobs WHERE id=? AND organisation_id=?').bind(pending.jobId,pending.organisationId).first();
+    if(committed){
+      await this.ctx.storage.transaction(async txn=>{
+        const current=await txn.get<{jobId:string}>('sv:pending-admission');
+        if(current?.jobId===pending.jobId)await txn.delete('sv:pending-admission');
+      });
+      return;
+    }
+    await this.svAbortAdmission({jobId:pending.jobId});
+  }
   /** Admit one generation: acquire the organisation's single lease and enforce the bounded daily request count. */
   async svAdmit(input:{organisationId:string;jobId:string;dailyGenerationLimit:number}):Promise<{ok:true}|{ok:false;reason:'lease-busy'|'daily-limit'}>{
     await this.assertCoordinatorObject('svAdmit');
@@ -1544,39 +1609,94 @@ export class EstateJob extends DurableObject<EstateEnv> {
       const held=await this.env.DB.prepare("SELECT status FROM estate_jobs WHERE id=? AND organisation_id=?").bind(lease.jobId,lease.organisationId).first<{status:string}>();
       if(!held||['queued','retry','running'].includes(held.status))return{ok:false,reason:'lease-busy'};
     }
-    const history=(await this.ctx.storage.get<Array<{jobId:string;at:number}>>('sv:generations'))??[];
-    const recent=history.filter(entry=>entry.at>ts-EstateJob.coordinationWindowSeconds);
-    if(recent.length>=input.dailyGenerationLimit)return{ok:false,reason:'daily-limit'};
-    await this.ctx.storage.put('sv:lease',{jobId:input.jobId,organisationId:input.organisationId,acquiredAt:ts});
-    await this.ctx.storage.put('sv:generations',[...recent.filter(entry=>entry.jobId!==input.jobId),{jobId:input.jobId,at:ts}].slice(-1000));
-    // The output allowance stays reserved until the artefacts are committed or their deletion is confirmed.
-    await this.ctx.storage.put(`sv:reservation:${input.jobId}`,{bytes:socialVideoLimits.maxRetainedOutputBytes,committed:false});
-    return{ok:true};
+    const observedLeaseJobId=lease?.jobId;
+    return this.ctx.storage.transaction(async txn=>{
+      const currentLease=await txn.get<{jobId:string;organisationId:string;acquiredAt:number}>('sv:lease');
+      if(currentLease?.jobId===input.jobId)return{ok:true} as const;
+      if(currentLease&&currentLease.jobId!==observedLeaseJobId)return{ok:false,reason:'lease-busy'} as const;
+      const history=(await txn.get<Array<{jobId:string;at:number}>>('sv:generations'))??[];
+      const recent=history.filter(entry=>entry.at>ts-EstateJob.coordinationWindowSeconds);
+      if(recent.length>=input.dailyGenerationLimit)return{ok:false,reason:'daily-limit'} as const;
+      const admission={jobId:input.jobId,organisationId:input.organisationId,acquiredAt:ts,phase:'pending' as const};
+      await txn.setAlarm((ts+EstateJob.admissionReconcileSeconds)*1000);
+      await txn.put('sv:pending-admission',admission);
+      await txn.put(`sv:admission:${input.jobId}`,admission);
+      await txn.put('sv:lease',admission);
+      await txn.put('sv:generations',[...recent.filter(entry=>entry.jobId!==input.jobId),{jobId:input.jobId,at:ts}].slice(-1000));
+      // The output allowance stays reserved until the artefacts are committed or their deletion is confirmed.
+      await txn.put(`sv:reservation:${input.jobId}`,{bytes:socialVideoLimits.maxRetainedOutputBytes,committed:false});
+      return{ok:true} as const;
+    });
   }
   /** Roll back an admission only when it never produced a durable job row. */
   async svAbortAdmission(input:{jobId:string}):Promise<boolean>{
     await this.assertCoordinatorObject('svAbortAdmission');
     // A committed job row wins any ambiguous request outcome. This check keeps
     // a concurrent/late rollback from under-counting a real generation.
-    if(await this.env.DB.prepare('SELECT id FROM estate_jobs WHERE id=?').bind(input.jobId).first())return false;
-    const history=(await this.ctx.storage.get<Array<{jobId:string;at:number}>>('sv:generations'))??[];
-    await this.ctx.storage.put('sv:generations',history.filter(entry=>entry.jobId!==input.jobId));
-    await this.ctx.storage.delete(`sv:reservation:${input.jobId}`);
-    await this.svRelease(input);
-    return true;
+    const committed=await this.env.DB.prepare('SELECT id FROM estate_jobs WHERE id=?').bind(input.jobId).first();
+    return this.ctx.storage.transaction(async txn=>{
+      const admission=await txn.get<{phase:'pending'|'started'}>(`sv:admission:${input.jobId}`);
+      const pending=await txn.get<{jobId:string}>('sv:pending-admission');
+      if(committed||admission?.phase==='started'){
+        if(pending?.jobId===input.jobId)await txn.delete('sv:pending-admission');
+        return false;
+      }
+      const lease=await txn.get<{jobId:string}>('sv:lease');
+      const reservation=await txn.get(`sv:reservation:${input.jobId}`);
+      // No matching pending or legacy admission means another terminal path
+      // already won; keep this operation idempotent.
+      if(admission?.phase!=='pending'&&!(lease?.jobId===input.jobId&&reservation))return true;
+      const history=(await txn.get<Array<{jobId:string;at:number}>>('sv:generations'))??[];
+      await txn.put('sv:generations',history.filter(entry=>entry.jobId!==input.jobId));
+      await txn.delete([`sv:reservation:${input.jobId}`,`sv:admission:${input.jobId}`]);
+      if(lease?.jobId===input.jobId)await txn.delete('sv:lease');
+      if(pending?.jobId===input.jobId)await txn.delete('sv:pending-admission');
+      return true;
+    });
+  }
+  async svCanStart(input:{jobId:string}):Promise<boolean>{
+    await this.assertCoordinatorObject('svCanStart');
+    return this.ctx.storage.transaction(async txn=>{
+      const [lease,reservation,admission]=await Promise.all([
+        txn.get<{jobId:string}>('sv:lease'),
+        txn.get(`sv:reservation:${input.jobId}`),
+        txn.get<{jobId:string;organisationId:string;acquiredAt:number;phase:'pending'|'started'}>(`sv:admission:${input.jobId}`),
+      ]);
+      if(lease?.jobId!==input.jobId||!reservation)return false;
+      if(admission?.phase==='started')return true;
+      // Legacy active admissions have no phase record; claiming them here is
+      // safe because the lease and reservation are still paired.
+      const claimed={jobId:input.jobId,organisationId:admission?.organisationId??'',acquiredAt:admission?.acquiredAt??now(),phase:'started' as const};
+      await txn.put(`sv:admission:${input.jobId}`,claimed);
+      const pending=await txn.get<{jobId:string}>('sv:pending-admission');
+      if(pending?.jobId===input.jobId)await txn.delete('sv:pending-admission');
+      return true;
+    });
   }
   /** Release the organisation lease. An uncommitted reservation remains as a cleanup record. */
   async svRelease(input:{jobId:string}):Promise<void>{
     await this.assertCoordinatorObject('svRelease');
-    const lease=await this.ctx.storage.get<{jobId:string}>('sv:lease');
-    if(lease?.jobId===input.jobId)await this.ctx.storage.delete('sv:lease');
+    await this.ctx.storage.transaction(async txn=>{
+      const lease=await txn.get<{jobId:string}>('sv:lease');
+      if(lease?.jobId===input.jobId)await txn.delete('sv:lease');
+    });
     console.log(JSON.stringify({event:'social_video_lease_released',jobId:input.jobId}));
   }
   /** Release the reservation after the artefacts were durably published in D1. */
   async svCommit(input:{jobId:string;artefactBytes:number}):Promise<void>{
     await this.assertCoordinatorObject('svCommit');
-    await this.ctx.storage.delete(`sv:reservation:${input.jobId}`);
+    // Retry checkpoints and progress are useful only while the same job can run
+    // again. Delete them before the reservation so a partial failure remains
+    // discoverable by maintenance.
+    await Promise.all([
+      this.ctx.storage.delete(`sv:progress:${input.jobId}`),
+      this.ctx.storage.delete(`sv:checkpoints:${input.jobId}`),
+      this.ctx.storage.delete(`sv:admission:${input.jobId}`),
+    ]);
     await this.svRelease(input);
+    // Delete the recovery marker last. Any earlier failure remains visible to
+    // bounded maintenance and can be retried idempotently.
+    await this.ctx.storage.delete(`sv:reservation:${input.jobId}`);
   }
   async svNeedsCleanup(input:{jobId:string}):Promise<boolean>{
     await this.assertCoordinatorObject('svNeedsCleanup');
@@ -1586,8 +1706,17 @@ export class EstateJob extends DurableObject<EstateEnv> {
   async svConfirmCleanup(input:{jobId:string}):Promise<void>{
     await this.assertCoordinatorObject('svConfirmCleanup');
     const reservation=await this.ctx.storage.get<{bytes:number;committed:boolean}>(`sv:reservation:${input.jobId}`);
-    if(reservation&&!reservation.committed)await this.ctx.storage.delete(`sv:reservation:${input.jobId}`);
+    if(reservation&&!reservation.committed){
+      // Keep the reservation until terminal per-job metadata is gone so a
+      // partial storage failure remains visible to maintenance.
+      await Promise.all([
+        this.ctx.storage.delete(`sv:progress:${input.jobId}`),
+        this.ctx.storage.delete(`sv:checkpoints:${input.jobId}`),
+        this.ctx.storage.delete(`sv:admission:${input.jobId}`),
+      ]);
+    }
     await this.svRelease(input);
+    if(reservation&&!reservation.committed)await this.ctx.storage.delete(`sv:reservation:${input.jobId}`);
   }
   /** Reserve narration characters before provider requests; uncertain outcomes are never refunded automatically. */
   async svReserveNarration(input:{organisationId:string;characters:number;limit:number}):Promise<{ok:true;used:number}|{ok:false;used:number}>{
@@ -1648,16 +1777,22 @@ export async function processEstateJobs(env:Env):Promise<void>{
     env.DB.prepare("UPDATE estate_brand_versions SET status='failed' WHERE status='analysing' AND EXISTS(SELECT 1 FROM estate_jobs job WHERE job.id=estate_brand_versions.analysis_job_id AND job.target_id=estate_brand_versions.id AND job.organisation_id=estate_brand_versions.organisation_id AND job.type='brand_analysis' AND job.status='running' AND job.updated_at<? AND job.attempts>=3)").bind(cutoff),
     env.DB.prepare("UPDATE estate_jobs SET status='failed',error='The job could not be recovered.',finished_at=?,updated_at=? WHERE status='running' AND updated_at<? AND attempts>=3").bind(ts,ts,cutoff),
   ]);
-  // A failed cleanup remains represented by its reservation. Retry a bounded,
-  // rotating batch so transient R2, D1 or Durable Object failures cannot turn
-  // provisional uploads into permanent orphans.
-  const terminalVideoTotal=await env.DB.prepare(`SELECT COUNT(*) AS total FROM estate_jobs job JOIN estate_campaigns campaign ON campaign.id=job.target_id AND campaign.organisation_id=job.organisation_id WHERE job.type='campaign_render' AND job.status IN ('failed','cancelled') AND json_extract(campaign.content_json,'$.kind')='social_video'`).first<number>('total')??0;
+  // A pending terminal transition remains represented by its reservation.
+  // Retry a bounded, rotating batch: failed/cancelled jobs reclaim provisional
+  // objects, while succeeded jobs preserve their published campaign artefacts.
+  const terminalVideoTotal=await env.DB.prepare(`SELECT COUNT(*) AS total FROM estate_jobs job JOIN estate_campaigns campaign ON campaign.id=job.target_id AND campaign.organisation_id=job.organisation_id WHERE job.type='campaign_render' AND job.status IN ('succeeded','failed','cancelled') AND json_extract(campaign.content_json,'$.kind')='social_video'`).first<number>('total')??0;
   const terminalVideoCount=Math.min(terminalVideoTotal,cleanupBatchSize),terminalVideoOffset=terminalVideoTotal>cleanupBatchSize?(hour*cleanupBatchSize)%terminalVideoTotal:0;
-  const loadTerminalVideos=(limit:number,offset:number)=>env.DB.prepare(`SELECT job.id,job.organisation_id FROM estate_jobs job JOIN estate_campaigns campaign ON campaign.id=job.target_id AND campaign.organisation_id=job.organisation_id WHERE job.type='campaign_render' AND job.status IN ('failed','cancelled') AND json_extract(campaign.content_json,'$.kind')='social_video' ORDER BY job.updated_at,job.id LIMIT ? OFFSET ?`).bind(limit,offset).all<{id:string;organisation_id:string}>();
+  const loadTerminalVideos=(limit:number,offset:number)=>env.DB.prepare(`SELECT job.id,job.organisation_id,job.status,
+    COALESCE((SELECT SUM(file.bytes) FROM estate_campaign_files file WHERE file.campaign_id=job.target_id AND file.organisation_id=job.organisation_id),0) AS artefact_bytes
+    FROM estate_jobs job JOIN estate_campaigns campaign ON campaign.id=job.target_id AND campaign.organisation_id=job.organisation_id
+    WHERE job.type='campaign_render' AND job.status IN ('succeeded','failed','cancelled') AND json_extract(campaign.content_json,'$.kind')='social_video'
+    ORDER BY job.updated_at,job.id LIMIT ? OFFSET ?`).bind(limit,offset).all<{id:string;organisation_id:string;status:string;artefact_bytes:number}>();
   const firstTerminalVideos=await loadTerminalVideos(terminalVideoCount,terminalVideoOffset),wrappedTerminalVideos=firstTerminalVideos.results.length<terminalVideoCount?await loadTerminalVideos(terminalVideoCount-firstTerminalVideos.results.length,0):{results:[]};
   await Promise.allSettled([...firstTerminalVideos.results,...wrappedTerminalVideos.results].map(async job=>{
     const coordinator=env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(job.organisation_id));
-    if(await coordinator.svNeedsCleanup({jobId:job.id}))await cleanupSocialVideoAttempt(env,job.organisation_id,job.id);
+    if(!await coordinator.svNeedsCleanup({jobId:job.id}))return;
+    if(job.status==='succeeded')await commitSocialVideoAttempt(env,job.organisation_id,job.id,job.artefact_bytes);
+    else await cleanupSocialVideoAttempt(env,job.organisation_id,job.id);
   }));
   const jobs=await env.DB.prepare("SELECT id FROM estate_jobs WHERE status IN ('queued','retry') ORDER BY created_at LIMIT 50").all<{id:string}>();
   const failures: unknown[]=[];

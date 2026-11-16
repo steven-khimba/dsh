@@ -103,6 +103,35 @@ describe('social video receipt cleanup',()=>{
     expect(queued.at(-1)?.slice(0,3)).toEqual([receipt.key,'org-a',receipt.bytes]);
     expect(queued.at(-1)?.[3]).toBeLessThan(100_000_000_000);
   });
+  it('retires succeeded receipt metadata while preserving committed objects',async()=>{
+    const committed={id:'receipt-a',key:'estate/org-a/video-a',filename:'video.mp4',kind:'video',contentType:'video/mp4',bytes:123,digest:'a'.repeat(64),epoch:'epoch-a',verified:true};
+    const superseded={...committed,id:'receipt-b',key:'estate/org-a/old-video',digest:'b'.repeat(64)};
+    const values=new Map<string,unknown>([
+      ['jobId','job-a'],['sv:receipt:receipt-a',committed],['sv:receipt:receipt-b',superseded],
+      [`sv:identity:${committed.digest}:${committed.filename}`,'receipt-a'],
+    ]);
+    const prepare=vi.fn((sql:string)=>({bind:()=>({
+      first:async()=>sql.includes("status='succeeded'")?{organisation_id:'org-a',target_id:'campaign-a'}:null,
+      all:async()=>({results:sql.includes('estate_campaign_files')?[{storage_key:committed.key}]:[]}),
+      run:async()=>({success:true}),
+    })}));
+    const deleteAll=vi.fn(async()=>{values.clear();});
+    const storage={
+      get:async(key:string)=>values.get(key),
+      list:async({prefix}:{prefix:string})=>new Map([...values].filter(([key])=>key.startsWith(prefix))),
+      deleteAll,
+    };
+    const filesDelete=vi.fn(async()=>undefined);
+    const container=new EstateContainer({storage} as any,{DB:{prepare},FILES:{delete:filesDelete}} as any);
+
+    await container.svCommitReceipts('job-a');
+
+    expect(filesDelete).toHaveBeenCalledOnce();
+    expect(filesDelete).toHaveBeenCalledWith(superseded.key);
+    expect(filesDelete).not.toHaveBeenCalledWith(committed.key);
+    expect(deleteAll).toHaveBeenCalledOnce();
+    expect(values.size).toBe(0);
+  });
 });
 describe('isolated estate model broker', () => {
   it('rejects stale container epochs before calling the provider', async () => {

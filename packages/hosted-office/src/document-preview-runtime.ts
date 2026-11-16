@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
@@ -287,6 +287,7 @@ export class DocumentPreviewRuntime {
   private disposed = false;
   private root?: string;
   private starting?: Promise<void>;
+  private submissionTail: Promise<void> = Promise.resolve();
   private readonly controller = new AbortController();
   private cleanupTimer?: ReturnType<typeof setInterval>;
 
@@ -296,6 +297,12 @@ export class DocumentPreviewRuntime {
     if (this.root) return;
     this.starting ??= mkdtemp(join(resolve(tmpdir()), 'dsh-document-previews-')).then(root => { this.root = root; });
     await this.starting;
+    if (this.disposed) {
+      const root = this.root;
+      this.root = undefined;
+      if (root) await rm(root, { recursive: true, force: true });
+      throw new PreviewRuntimeError(503, 'unavailable', 'The preview renderer is unavailable.');
+    }
     if (!this.cleanupTimer) {
       this.cleanupTimer = setInterval(() => { this.evict().catch(() => {}); }, 5 * 60 * 1000);
       this.cleanupTimer.unref();
@@ -306,25 +313,36 @@ export class DocumentPreviewRuntime {
     if (this.disposed) throw new PreviewRuntimeError(503, 'unavailable', 'The preview renderer is unavailable.');
     await this.start();
     const { input, retry } = decodeSubmission(value);
-    await this.evict();
-    const existing = this.records.get(input.previewId);
-    if (existing) {
-      if (existing.digest !== input.digest || existing.contentType !== input.contentType || existing.filename !== input.filename) {
-        throw new PreviewRuntimeError(409, 'preview_conflict', 'This preview ID belongs to another source version.');
+    let release!: () => void;
+    const previous = this.submissionTail;
+    this.submissionTail = new Promise<void>(resolve => { release = resolve; });
+    await previous;
+    try {
+      if (this.disposed) throw new PreviewRuntimeError(503, 'unavailable', 'The preview renderer is unavailable.');
+      await this.evict();
+      if (this.disposed) throw new PreviewRuntimeError(503, 'unavailable', 'The preview renderer is unavailable.');
+      const existing = this.records.get(input.previewId);
+      if (existing) {
+        if (existing.digest !== input.digest || existing.contentType !== input.contentType || existing.filename !== input.filename) {
+          throw new PreviewRuntimeError(409, 'preview_conflict', 'This preview ID belongs to another source version.');
+        }
+        if (existing.status !== 'failed' || !retry) {
+          console.info('Document preview cache hit', { status: existing.status });
+          return this.publicStatus(existing);
+        }
+        await this.remove(existing);
+        if (this.disposed) throw new PreviewRuntimeError(503, 'unavailable', 'The preview renderer is unavailable.');
       }
-      if (existing.status !== 'failed' || !retry) {
-        console.info('Document preview cache hit', { status: existing.status });
-        return this.publicStatus(existing);
-      }
-      await this.remove(existing);
+      if (this.active && this.queue.length >= MAX_QUEUED) throw new PreviewRuntimeError(429, 'queue_full', 'The document preview queue is full.');
+      const record: PreviewRecord = { previewId: input.previewId, filename: input.filename, contentType: input.contentType,
+        digest: input.digest, status: 'preparing', createdAt: this.now(), accessedAt: this.now() };
+      this.records.set(record.previewId, record);
+      this.queue.push({ record, input });
+      this.scheduleDrain();
+      return this.publicStatus(record);
+    } finally {
+      release();
     }
-    if (this.active && this.queue.length >= MAX_QUEUED) throw new PreviewRuntimeError(429, 'queue_full', 'The document preview queue is full.');
-    const record: PreviewRecord = { previewId: input.previewId, filename: input.filename, contentType: input.contentType,
-      digest: input.digest, status: 'preparing', createdAt: this.now(), accessedAt: this.now() };
-    this.records.set(record.previewId, record);
-    this.queue.push({ record, input });
-    this.scheduleDrain();
-    return this.publicStatus(record);
   }
 
   status(previewId: string): PreviewStatus {
@@ -381,8 +399,7 @@ export class DocumentPreviewRuntime {
     this.active = true;
     const startedAt = this.now();
     try {
-      const directory = join(this.root!, job.record.previewId);
-      await mkdir(directory, { recursive: false, mode: 0o700 });
+      const directory = await mkdtemp(join(this.root!, `${job.record.previewId}-`));
       job.record.directory = directory;
       this.controller.signal.throwIfAborted();
       const pages = await this.render(job.input, directory, this.controller.signal);
@@ -429,7 +446,7 @@ export class DocumentPreviewRuntime {
   }
 
   private async remove(record: PreviewRecord): Promise<void> {
-    this.records.delete(record.previewId);
+    if (this.records.get(record.previewId) === record) this.records.delete(record.previewId);
     if (record.directory) await rm(record.directory, { recursive: true, force: true });
   }
 

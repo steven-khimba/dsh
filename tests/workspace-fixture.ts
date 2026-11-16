@@ -20,6 +20,9 @@ export async function createWorkspaceFixture({
     get: async (key: string) => values.get(key),
     put: async (key: string, value: unknown) => { values.set(key, value); },
     delete: async (key: string) => values.delete(key),
+    list: async ({ prefix = '', limit }: { prefix?: string; limit?: number } = {}) => new Map(
+      [...values].filter(([key]) => key.startsWith(prefix)).slice(0, limit),
+    ),
     ...(runtimeMocks ? {
       setAlarm: vi.fn(async () => {}),
       deleteAlarm: vi.fn(async () => {}),

@@ -25,6 +25,10 @@ test('mailbox controls form one compact row and retain folder, search and unread
   await page.getByLabel('Search current folder').fill('willow');
   await search.click();
   await expect(page.getByText('Result for willow', { exact: true })).toBeVisible();
+  const reads = await page.evaluate(() => Number(document.documentElement.dataset.mailboxReads ?? '0'));
+  await search.click();
+  await expect.poll(() => page.evaluate(() => Number(document.documentElement.dataset.mailboxReads ?? '0'))).toBe(reads + 1);
+  await expect(search).toBeEnabled();
 
   await page.getByRole('button', { name: 'Close mailbox search', exact: true }).click();
   const unread = page.getByRole('button', { name: 'Show unread messages', exact: true });

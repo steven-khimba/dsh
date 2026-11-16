@@ -281,11 +281,18 @@ export class EstateContainer extends Container<Env> {
     const artifactMatch = /^\/estate\/artifact\/([A-Za-z0-9-]{8,100})$/.exec(path);
     if (request.method === 'GET' && artifactMatch) {
       // Retry attempts of the same job may reuse retained internal artefacts.
-      const receipt = await this.ctx.storage.get<Pick<UploadReceipt, 'key' | 'filename' | 'contentType' | 'verified'>>(`sv:receipt:${artifactMatch[1]}`);
+      const receipt = await this.ctx.storage.get<UploadReceipt>(`sv:receipt:${artifactMatch[1]}`);
       if (receipt?.verified) {
+        if (receipt.kind !== 'video-narration' || receipt.contentType !== 'audio/mpeg') return new Response('Artefact not found', { status: 404 });
+        if (!Number.isSafeInteger(receipt.bytes) || receipt.bytes < 1 || receipt.bytes > 2 * 1024 * 1024 || !/^[0-9a-f]{64}$/.test(receipt.digest)) {
+          return new Response('Artefact failed integrity validation', { status: 503 });
+        }
         const object = await this.env.FILES.get(receipt.key);
         if (!object) return new Response('Artefact could not be restored', { status: 503 });
-        return new Response(object.body, { headers: { 'content-type': receipt.contentType, 'cache-control': 'no-store' } });
+        if(typeof object.size==='number'&&object.size!==receipt.bytes){await object.body.cancel();return new Response('Artefact failed integrity validation',{status:503});}
+        const bytes=await boundedBody(new Response(object.body),2*1024*1024);
+        if(bytes.length!==receipt.bytes||await sha256Hex(bytes)!==receipt.digest)return new Response('Artefact failed integrity validation',{status:503});
+        return new Response(bytes, { headers: { 'content-type': receipt.contentType, 'cache-control': 'no-store' } });
       }
       // A regenerated campaign may reuse narration from its explicit source
       // campaign. Resolve the opaque file id inside the organisation/property
@@ -445,6 +452,30 @@ export class EstateContainer extends Container<Env> {
       // Only discard the durable receipt after R2 deletion succeeds or the
       // D1 deletion queue has accepted responsibility for retrying it.
       await deleteEstateStorageObject(this.env, job.organisation_id, receipt.key, receipt.bytes);
+    }
+    await this.ctx.storage.deleteAll();
+  }
+  /**
+   * Retire broker metadata after publication. Objects referenced by the
+   * succeeded campaign remain; any superseded attempt objects are reclaimed.
+   */
+  async svCommitReceipts(jobId: string): Promise<void> {
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(jobId)) throw new Error('Invalid job identity');
+    const storedJobId = await this.ctx.storage.get<string>('jobId');
+    if (storedJobId && storedJobId !== jobId) throw new Error('Job identity mismatch');
+    const job = await this.env.DB.prepare(`SELECT organisation_id,target_id FROM estate_jobs
+      WHERE id=? AND type='campaign_render' AND status='succeeded'
+        AND json_extract(snapshot_json,'$.mode')='social_video'`)
+      .bind(jobId).first<{ organisation_id: string; target_id: string }>();
+    if (!job) throw new Error('Social video commit is not durably published');
+    const committed = await this.env.DB.prepare(`SELECT storage_key FROM estate_campaign_files
+      WHERE campaign_id=? AND organisation_id=?`).bind(job.target_id, job.organisation_id).all<{ storage_key: string }>();
+    const committedKeys = new Set(committed.results.map(file => file.storage_key));
+    const receipts = await this.ctx.storage.list<UploadReceipt>({ prefix: 'sv:receipt:' });
+    for (const receipt of receipts.values()) {
+      if (!committedKeys.has(receipt.key)) {
+        await deleteEstateStorageObject(this.env, job.organisation_id, receipt.key, receipt.bytes);
+      }
     }
     await this.ctx.storage.deleteAll();
   }

@@ -437,15 +437,37 @@ describe('social video options and generation requests', () => {
 describe('social video organisation coordinator', () => {
   function coordinatorInstance(env: object, name = 'social-video-org:org-a') {
     const values = new Map<string, unknown>();
+    const deleteValue = vi.fn(async (key: string) => { values.delete(key); });
+    const setAlarm=vi.fn(async(_at:number|Date)=>undefined);
+    let transactionTail=Promise.resolve();
+    const transaction=vi.fn(async<T>(closure:(txn:DurableObjectTransaction)=>Promise<T>):Promise<T>=>{
+      const previous=transactionTail;let release!:()=>void;
+      transactionTail=new Promise<void>(resolve=>{release=resolve;});
+      await previous;
+      const staged=new Map(values);let alarm:number|Date|undefined;
+      const txn={
+        get:async(key:string)=>staged.get(key),
+        put:async(key:string,value:unknown)=>{staged.set(key,value);},
+        delete:async(key:string|string[])=>{const keys=Array.isArray(key)?key:[key];let deleted=0;for(const item of keys)if(staged.delete(item))deleted+=1;return Array.isArray(key)?deleted:deleted>0;},
+        setAlarm:async(at:number|Date)=>{alarm=at;},
+      } as unknown as DurableObjectTransaction;
+      try{
+        const result=await closure(txn);
+        if(alarm!==undefined)await setAlarm(alarm);
+        values.clear();for(const [key,value] of staged)values.set(key,value);
+        return result;
+      }finally{release();}
+    });
     const storage = {
       get: async (key: string) => values.get(key),
       put: async (key: string, value: unknown) => { values.set(key, value); },
-      delete: async (key: string) => { values.delete(key); },
-      setAlarm: vi.fn(),
+      delete: deleteValue,
+      setAlarm,
+      transaction,
     };
-    const instance = new EstateJob({ storage } as any, env as any);
-    (instance as unknown as { id?: { name?: string } }).id = { name };
-    return { instance, values };
+    const id={name,toString:()=>name,equals:(other:{name?:string})=>other.name===name};
+    const instance = new EstateJob({ id,storage } as any, env as any);
+    return { instance, values, storage };
   }
   it('separates coordinator and job roles by namespaced identity', async () => {
     const { env, db } = await environment();
@@ -476,13 +498,47 @@ describe('social video organisation coordinator', () => {
   });
   it('rolls back an uncommitted admission without consuming quota',async()=>{
     const {env}=await environment();
-    const {instance,values}=coordinatorInstance(env);
+    const {instance,values,storage}=coordinatorInstance(env);
     expect(await instance.svAdmit({organisationId:'org-a',jobId:'job-aborted',dailyGenerationLimit:1})).toEqual({ok:true});
+    storage.transaction.mockRejectedValueOnce(new Error('storage unavailable'));
+    await expect(instance.svAbortAdmission({jobId:'job-aborted'})).rejects.toThrow('storage unavailable');
+    expect(values.has('sv:reservation:job-aborted')).toBe(true);
+    expect(values.has('sv:lease')).toBe(true);
+    expect(values.get('sv:generations')).toEqual([{jobId:'job-aborted',at:expect.any(Number)}]);
+    expect((await instance.svAdmit({organisationId:'org-a',jobId:'job-blocked',dailyGenerationLimit:2}))).toEqual({ok:false,reason:'lease-busy'});
     expect(await instance.svAbortAdmission({jobId:'job-aborted'})).toBe(true);
     expect(values.has('sv:reservation:job-aborted')).toBe(false);
     expect(values.has('sv:lease')).toBe(false);
     expect(values.get('sv:generations')).toEqual([]);
     expect(await instance.svAdmit({organisationId:'org-a',jobId:'job-next',dailyGenerationLimit:1})).toEqual({ok:true});
+  });
+  it('serialises concurrent admissions and start-versus-abort decisions',async()=>{
+    const base=await environment();
+    const concurrent=coordinatorInstance(base.env);
+    const admissions=await Promise.all([
+      concurrent.instance.svAdmit({organisationId:'org-a',jobId:'job-race-a',dailyGenerationLimit:10}),
+      concurrent.instance.svAdmit({organisationId:'org-a',jobId:'job-race-b',dailyGenerationLimit:10}),
+    ]);
+    expect(admissions.filter(result=>result.ok)).toHaveLength(1);
+
+    let releaseQuery!:()=>void,signalQuery!:()=>void;
+    const queryStarted=new Promise<void>(resolve=>{signalQuery=resolve;}),queryReleased=new Promise<void>(resolve=>{releaseQuery=resolve;});
+    const env={DB:{prepare:()=>({bind:()=>({first:async()=>{signalQuery();await queryReleased;return undefined;}})})}};
+    const {instance,values}=coordinatorInstance(env);
+    const admitted='job-start-wins';
+    await instance.svAdmit({organisationId:'org-a',jobId:admitted,dailyGenerationLimit:10});
+    const aborting=instance.svAbortAdmission({jobId:admitted});
+    await queryStarted;
+    expect(await instance.svCanStart({jobId:admitted})).toBe(true);
+    releaseQuery();
+    expect(await aborting).toBe(false);
+    expect(values.get(`sv:admission:${admitted}`)).toMatchObject({phase:'started'});
+    expect(values.has(`sv:reservation:${admitted}`)).toBe(true);
+
+    const second=coordinatorInstance({DB:{prepare:()=>({bind:()=>({first:async()=>undefined})})}});
+    await second.instance.svAdmit({organisationId:'org-a',jobId:'job-abort-wins',dailyGenerationLimit:10});
+    expect(await second.instance.svAbortAdmission({jobId:'job-abort-wins'})).toBe(true);
+    expect(await second.instance.svCanStart({jobId:'job-abort-wins'})).toBe(false);
   });
   it('does not roll back an admission once a concurrent job write is visible',async()=>{
     const {env,db}=await environment();
@@ -493,6 +549,50 @@ describe('social video organisation coordinator', () => {
     expect(await instance.svAbortAdmission({jobId:'job-committed'})).toBe(false);
     expect(values.has('sv:reservation:job-committed')).toBe(true);
     expect(await instance.svAdmit({organisationId:'org-a',jobId:'job-next',dailyGenerationLimit:2})).toEqual({ok:false,reason:'lease-busy'});
+  });
+  it('never lets an old finaliser delete a replacement lease',async()=>{
+    const {env,db}=await environment();await enableDirect(db);
+    const {instance,values}=coordinatorInstance(env);
+    await instance.svAdmit({organisationId:'org-a',jobId:'job-old',dailyGenerationLimit:10});
+    db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('job-old','org-a','alice','campaign_render','target-1','succeeded','{\"assetIds\":[]}',1,1)").run();
+    const [released,admitted]=await Promise.all([
+      instance.svRelease({jobId:'job-old'}),
+      instance.svAdmit({organisationId:'org-a',jobId:'job-replacement',dailyGenerationLimit:10}),
+    ]);
+    void released;
+    expect(admitted).toEqual({ok:true});
+    expect(values.get('sv:lease')).toMatchObject({jobId:'job-replacement'});
+    expect(values.has('sv:reservation:job-replacement')).toBe(true);
+  });
+  it('durably reconciles an orphaned admission after its D1 deadline',async()=>{
+    vi.useFakeTimers();vi.setSystemTime(1_000_000);
+    try{
+      const {env}=await environment();
+      const {instance,values,storage}=coordinatorInstance(env);
+      await instance.svAdmit({organisationId:'org-a',jobId:'job-orphan',dailyGenerationLimit:2});
+      expect(storage.setAlarm).toHaveBeenCalledWith(1_120_000);
+      expect(values.has('sv:pending-admission')).toBe(true);
+      await vi.advanceTimersByTimeAsync(120_001);
+      await instance.alarm();
+      expect(values.has('sv:pending-admission')).toBe(false);
+      expect(values.has('sv:lease')).toBe(false);
+      expect(values.has('sv:reservation:job-orphan')).toBe(false);
+      expect(values.get('sv:generations')).toEqual([]);
+    }finally{vi.useRealTimers();}
+  });
+  it('keeps an admitted job when D1 resolves the ambiguous write',async()=>{
+    vi.useFakeTimers();vi.setSystemTime(1_000_000);
+    try{
+      const {env,db}=await environment();await enableDirect(db);
+      const {instance,values}=coordinatorInstance(env);
+      await instance.svAdmit({organisationId:'org-a',jobId:'job-visible',dailyGenerationLimit:2});
+      db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('job-visible','org-a','alice','campaign_render','target-1','queued','{\"assetIds\":[]}',1,1)").run();
+      await vi.advanceTimersByTimeAsync(120_001);
+      await instance.alarm();
+      expect(values.has('sv:pending-admission')).toBe(false);
+      expect(values.get('sv:lease')).toMatchObject({jobId:'job-visible'});
+      expect(values.has('sv:reservation:job-visible')).toBe(true);
+    }finally{vi.useRealTimers();}
   });
   it('reserves narration characters within a rolling window', async () => {
     const { env } = await environment();
@@ -516,6 +616,35 @@ describe('social video organisation coordinator', () => {
     expect(await instance.svJobProgress({ jobId: 'job-p' })).toMatchObject({ attempt: 1, stage: 'rendering' });
     await expect(instance.svProgress({ organisationId: 'org-a', jobId: 'job-p', attempt: 1, stage: 'finished' })).rejects.toThrow('Unsupported progress stage');
     expect(await instance.svJobProgress({ jobId: 'job-p' })).toMatchObject({ stage: 'rendering' });
+  });
+  it('removes retry metadata only when terminal coordination is finalised', async () => {
+    const { env } = await environment();
+    const { instance, values, storage } = coordinatorInstance(env);
+    await instance.svAdmit({ organisationId: 'org-a', jobId: 'job-success', dailyGenerationLimit: 10 });
+    values.set('sv:progress:job-success', { stage: 'rendering' });
+    values.set('sv:checkpoints:job-success', [{ key: 'checkpoint' }]);
+    storage.transaction.mockRejectedValueOnce(new Error('storage unavailable'));
+    await expect(instance.svCommit({ jobId: 'job-success', artefactBytes: 123 })).rejects.toThrow('storage unavailable');
+    expect(values.has('sv:reservation:job-success')).toBe(true);
+    expect(values.has('sv:lease')).toBe(true);
+    await instance.svCommit({ jobId: 'job-success', artefactBytes: 123 });
+    expect(values.has('sv:progress:job-success')).toBe(false);
+    expect(values.has('sv:checkpoints:job-success')).toBe(false);
+    expect(values.has('sv:admission:job-success')).toBe(false);
+    expect(values.has('sv:reservation:job-success')).toBe(false);
+
+    await instance.svAdmit({ organisationId: 'org-a', jobId: 'job-failed', dailyGenerationLimit: 10 });
+    values.set('sv:progress:job-failed', { stage: 'uploading' });
+    values.set('sv:checkpoints:job-failed', [{ key: 'checkpoint' }]);
+    storage.transaction.mockRejectedValueOnce(new Error('storage unavailable'));
+    await expect(instance.svConfirmCleanup({ jobId: 'job-failed' })).rejects.toThrow('storage unavailable');
+    expect(values.has('sv:reservation:job-failed')).toBe(true);
+    expect(values.has('sv:lease')).toBe(true);
+    await instance.svConfirmCleanup({ jobId: 'job-failed' });
+    expect(values.has('sv:progress:job-failed')).toBe(false);
+    expect(values.has('sv:checkpoints:job-failed')).toBe(false);
+    expect(values.has('sv:admission:job-failed')).toBe(false);
+    expect(values.has('sv:reservation:job-failed')).toBe(false);
   });
 });
 
@@ -542,13 +671,14 @@ describe('social video generation job', () => {
     };
     db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,asset_ids,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,1,1,'generating',?,?,'alice',1,'alice',1)").run(campaignId, 'org-a', 'p1', 'brand-1', JSON.stringify({ kind: 'social_video', schemaVersion: 1, templateVersion: 1, durations: [30], music: { id: 'calm-01', catalogueVersion: 1 }, narration: { enabled: false, voiceId: null } }), JSON.stringify(photoIds));
     db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,attempts,snapshot_json,created_at,updated_at) VALUES(?,?,'alice','campaign_render',?,'queued',0,?,1,1)").run(jobId, 'org-a', campaignId, JSON.stringify(snapshot));
-    const coordinator = { svAdmit: vi.fn(async () => ({ ok: true })), svRelease: vi.fn(async () => undefined), svAbortAdmission:vi.fn(async()=>true), svCommit: vi.fn(async () => undefined), svNeedsCleanup:vi.fn(async()=>true), svConfirmCleanup: vi.fn(async () => undefined), svCheckpoints: vi.fn(async () => []), svProgress: vi.fn(async () => undefined) };
+    const coordinator = { svAdmit: vi.fn(async () => ({ ok: true })), svRelease: vi.fn(async () => undefined), svAbortAdmission:vi.fn(async()=>true), svCanStart:vi.fn(async()=>true), svCommit: vi.fn(async () => undefined), svNeedsCleanup:vi.fn(async()=>true), svConfirmCleanup: vi.fn(async () => undefined), svCheckpoints: vi.fn(async () => []), svProgress: vi.fn(async () => undefined) };
     const containerRun = vi.fn();
     const containerCancel = vi.fn(async () => undefined);
     const svCleanupReceipts = vi.fn(async () => undefined);
+    const svCommitReceipts = vi.fn(async () => undefined);
     (env as unknown as { ESTATE_JOBS?: unknown }).ESTATE_JOBS = { getByName: vi.fn((name: string) => name.startsWith('social-video-org:') ? coordinator : { enqueue: vi.fn(async () => undefined) }) };
-    (env as unknown as { ESTATE_CONTAINERS?: unknown }).ESTATE_CONTAINERS = { getByName: vi.fn(() => ({ run: containerRun, cancel: containerCancel, svCleanupReceipts })) };
-    return { env, db, photoIds, campaignId, jobId, coordinator, containerRun, containerCancel, svCleanupReceipts, photoMeta };
+    (env as unknown as { ESTATE_CONTAINERS?: unknown }).ESTATE_CONTAINERS = { getByName: vi.fn(() => ({ run: containerRun, cancel: containerCancel, svCleanupReceipts, svCommitReceipts })) };
+    return { env, db, photoIds, campaignId, jobId, coordinator, containerRun, containerCancel, svCleanupReceipts, svCommitReceipts, photoMeta };
   }
   async function receiptFor(filename: string, bytes: Uint8Array, key: string) {
     const kind = filename.endsWith('.mp4') ? 'video' : 'video-cover';
@@ -557,7 +687,7 @@ describe('social video generation job', () => {
   }
 
   it('publishes verified broker uploads without buffering base64 assets', async () => {
-    const { env, db, photoIds, campaignId, jobId, coordinator, containerRun, svCleanupReceipts } = await videoJobEnvironment();
+    const { env, db, photoIds, campaignId, jobId, coordinator, containerRun, svCleanupReceipts, svCommitReceipts } = await videoJobEnvironment();
     const mp4 = mp4Bytes(), cover = jpegBytes();
     const receipts = [await receiptFor('social-video-30.mp4', mp4, 'receipt-key-video'), await receiptFor('social-video-30-cover.jpg', cover, 'receipt-key-cover')];
     containerRun.mockResolvedValue({ result: { content: videoContent([30], photoIds), issues: [] }, files: [], uploads: receipts });
@@ -580,6 +710,47 @@ describe('social video generation job', () => {
     const fileRows = db.raw.prepare('SELECT kind,filename FROM estate_campaign_files WHERE campaign_id=? ORDER BY filename').all(campaignId);
     expect(fileRows.map((row: any) => row.filename)).toEqual(['social-video-30-cover.jpg', 'social-video-30.mp4']);
     expect(coordinator.svCommit).toHaveBeenCalledWith({ jobId, artefactBytes: mp4.length + cover.length });
+    expect(svCommitReceipts).toHaveBeenCalledWith(jobId);
+    expect(svCleanupReceipts).not.toHaveBeenCalled();
+  });
+
+  it('cancels a late D1 job whose coordinator admission was reconciled',async()=>{
+    const {env,db,campaignId,jobId,coordinator,containerRun,svCleanupReceipts}=await videoJobEnvironment();
+    coordinator.svCanStart.mockResolvedValue(false);
+    const values=new Map<string,unknown>();
+    const storage={get:async(key:string)=>values.get(key),put:async(key:string,value:unknown)=>{values.set(key,value);},delete:async(key:string)=>{values.delete(key);},setAlarm:vi.fn()};
+    const job=new EstateJob({storage} as any,env);
+    await job.enqueue(jobId);
+    await job.alarm();
+    expect(containerRun).not.toHaveBeenCalled();
+    expect((db.raw.prepare('SELECT status FROM estate_jobs WHERE id=?').get(jobId) as any).status).toBe('cancelled');
+    expect((db.raw.prepare('SELECT status FROM estate_campaigns WHERE id=?').get(campaignId) as any).status).toBe('failed');
+    expect(svCleanupReceipts).toHaveBeenCalledOnce();
+  });
+
+  it('recovers interrupted successful finalisation without deleting published files', async () => {
+    const { env, db, photoIds, jobId, coordinator, containerRun, svCleanupReceipts, svCommitReceipts } = await videoJobEnvironment();
+    const mp4 = mp4Bytes(), cover = jpegBytes();
+    const receipts = [await receiptFor('social-video-30.mp4', mp4, 'receipt-key-video'), await receiptFor('social-video-30-cover.jpg', cover, 'receipt-key-cover')];
+    containerRun.mockResolvedValue({ result: { content: videoContent([30], photoIds), issues: [] }, files: [], uploads: receipts });
+    (env as unknown as { FILES?: unknown }).FILES = filesBucket(new Map([['receipt-key-video', mp4], ['receipt-key-cover', cover]]));
+    coordinator.svCommit.mockRejectedValueOnce(new Error('Coordinator storage unavailable'));
+    const values = new Map<string, unknown>();
+    const storage = { get: async (key: string) => values.get(key), put: async (key: string, value: unknown) => { values.set(key, value); }, delete: async (key: string) => { values.delete(key); }, setAlarm: vi.fn() };
+    const job = new EstateJob({ storage } as any, env);
+    await job.enqueue(jobId);
+    await job.alarm();
+
+    expect((db.raw.prepare('SELECT status FROM estate_jobs WHERE id=?').get(jobId) as any).status).toBe('succeeded');
+    expect(svCommitReceipts).toHaveBeenCalledOnce();
+    expect(coordinator.svCommit).toHaveBeenCalledOnce();
+    expect(svCleanupReceipts).not.toHaveBeenCalled();
+
+    await processEstateJobs(env);
+    expect(svCommitReceipts).toHaveBeenCalledTimes(2);
+    expect(svCommitReceipts).toHaveBeenLastCalledWith(jobId);
+    expect(coordinator.svCommit).toHaveBeenCalledTimes(2);
+    expect(coordinator.svCommit).toHaveBeenLastCalledWith({ jobId, artefactBytes: mp4.length + cover.length });
     expect(svCleanupReceipts).not.toHaveBeenCalled();
   });
 
@@ -755,6 +926,20 @@ describe('social video estate broker', () => {
     jobRow.snapshot_json=JSON.stringify({...JSON.parse(jobRow.snapshot_json),sourceCampaignId:crypto.randomUUID()});
     expect((await container.estateBroker(brokerRequest(`/estate/artifact/${audioId}`),'job-a','epoch-a')).status).toBe(404);
     expect((env.DB.prepare as any).mock.calls.some(([sql]:[string])=>sql.includes('target.property_id=source.property_id'))).toBe(true);
+  });
+  it('revalidates retained narration receipts before retry reuse',async()=>{
+    const {container,values,files}=await brokerSetup();
+    const audioId=crypto.randomUUID(),audio=mp3Bytes(),key='retry-audio-key',digest=await sha256Hex(audio);
+    values.set(`sv:receipt:${audioId}`,{id:audioId,key,filename:'social-video-30-narration.mp3',kind:'video-narration',contentType:'audio/mpeg',bytes:audio.length,digest,epoch:'epoch-a',verified:true});
+    files.set(key,audio);
+    const good=await container.estateBroker(brokerRequest(`/estate/artifact/${audioId}`),'job-a','epoch-a');
+    expect(good.status).toBe(200);
+    expect(new Uint8Array(await good.arrayBuffer())).toEqual(audio);
+
+    files.set(key,new Uint8Array([...audio,0]));
+    expect((await container.estateBroker(brokerRequest(`/estate/artifact/${audioId}`),'job-a','epoch-a')).status).toBe(503);
+    const corrupt=audio.slice();corrupt[corrupt.length-1]=(corrupt.at(-1)??0)^1;files.set(key,corrupt);
+    expect((await container.estateBroker(brokerRequest(`/estate/artifact/${audioId}`),'job-a','epoch-a')).status).toBe(503);
   });
   it('reserves narration quota before dispatching to the provider and never refunds failures', async () => {
     const reserve = vi.fn(async () => ({ ok: false, used: 50_000 }));
