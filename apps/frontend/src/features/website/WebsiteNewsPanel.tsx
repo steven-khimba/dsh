@@ -101,7 +101,7 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
   const operation = useRef<{ signature: string; key: string } | undefined>(undefined);
   const uploadOperations = useRef(new Map<string, string>());
   const [pendingSelection, setPendingSelection] = useState<string>();
-  const [preview, setPreview] = useState(false);
+  const [step, setStep] = useState<'write' | 'preview' | 'publish'>('write');
   const article = state?.articles.find(candidate => candidate.slug === selectedSlug);
   const visibleArticles = state?.articles.filter(candidate => candidate.latestVersion.content.title
     .toLocaleLowerCase('en-IE').includes(articleQuery.trim().toLocaleLowerCase('en-IE'))) ?? [];
@@ -122,7 +122,7 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
   const choose = (value: string) => {
     const selected = state?.articles.find(candidate => candidate.slug === value);
     setSelectedSlug(value); setSlug(selected?.slug ?? ''); setContent(selected?.latestVersion.content ?? blankContent());
-    setDirty(false); setConfirmed(false); setRemoveConfirmed(false); setFailure(undefined); setMessage(undefined); setPreview(false);
+    setDirty(false); setConfirmed(false); setRemoveConfirmed(false); setFailure(undefined); setMessage(undefined); setStep('write');
   };
   const patchBlock = (index: number, value: WebsiteNewsBlock) => {
     change({ ...content, blocks: content.blocks.map((block, position) => position === index ? value : block) });
@@ -153,7 +153,8 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
   };
   const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!state || busy) return;
+    if (!state || busy || step !== 'write') return;
+    if (!dirty && article) { setStep('preview'); return; }
     const snapshot = content, articleSlug = slug;
     const signature = JSON.stringify(['draft', state.siteId, articleSlug, article?.revision ?? null, snapshot]);
     if (operation.current?.signature !== signature) operation.current = { signature, key: crypto.randomUUID() };
@@ -163,8 +164,8 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
         operation.current = undefined;
         setState(current => current ? replaceArticle(current, saved) : current);
         setSelectedSlug(saved.slug); setSlug(saved.slug); setContent(saved.latestVersion.content);
-        setDirty(false); setConfirmed(false); setRemoveConfirmed(false);
-        setMessage('News draft saved. Review it, then confirm publication when it is ready.');
+        setDirty(false); setConfirmed(false); setRemoveConfirmed(false); setStep('preview');
+        setMessage('Draft saved. Check the preview before publishing.');
       })
       .catch((error: unknown) => { setFailure(errorMessage(error)); })
       .finally(() => { setBusy(false); });
@@ -212,7 +213,7 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
       .finally(() => { setBusy(false); });
   };
 
-  return <section className="property-catalogue-admin property-website-pages property-website-news">
+  return <section className="property-catalogue-admin property-website-pages property-website-news news-guided">
     {busy && !state ? <p role="status">Loading News articles…</p> : null}
     {failure ? <div><p className="property-error" role="alert">{failure}</p>{!state ? <button type="button" onClick={() => { setFailure(undefined); setBusy(true); setRetry(value => value + 1); }}>Try again</button> : null}</div> : null}
     {state ? <form onSubmit={save} aria-busy={busy}><fieldset disabled={busy} className="website-edit-fields">
@@ -224,99 +225,111 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
         <button type="button" className="secondary" aria-current={selectedSlug === '' ? 'page' : undefined}
           onClick={() => { if (dirty) setPendingSelection(''); else choose(''); }}>New article</button>
       </div>
-      {state.articles.length > 0 ? <section className="website-article-picker" aria-labelledby="website-article-picker-title">
-        <div><h3 id="website-article-picker-title">Saved articles</h3><label>Search articles
+      {state.articles.length > 0 ? <details className="website-article-picker">
+        <summary>Saved articles ({String(state.articles.length)})</summary>
+        <div><label>Search articles
           <input type="search" value={articleQuery} onChange={event => { setArticleQuery(event.target.value); }} />
         </label></div>
         {visibleArticles.length > 0 ? <div className="website-content-picker">
           {visibleArticles.map(item => <button type="button" key={item.id} aria-current={selectedSlug === item.slug ? 'page' : undefined}
-            onClick={() => { if (dirty) setPendingSelection(item.slug); else choose(item.slug); }}>
+            onClick={event => { if (dirty) setPendingSelection(item.slug); else choose(item.slug); event.currentTarget.closest('details')?.removeAttribute('open'); }}>
             <span>{item.latestVersion.content.title}</span>
             <small>{item.publishedVersionId === item.latestVersion.id ? 'Published' : item.publishedVersionId ? 'Draft updated' : 'Draft only'}{selectedSlug === item.slug && dirty ? ' · Unsaved changes' : ''}</small>
           </button>)}
         </div> : <p className="website-editor-help">No saved articles match that search.</p>}
         {state.nextCursor ? <div className="website-article-picker__more"><p className="website-editor-help">Search covers the articles loaded so far.</p><button type="button" className="text-button" disabled={busy} onClick={loadMore}>Load more articles</button></div> : null}
+      </details> : null}
+      <ol className="news-guided__steps" aria-label="Publishing steps">
+        <li aria-current={step === 'write' ? 'step' : undefined}>Write</li>
+        <li aria-current={step === 'preview' ? 'step' : undefined}>Preview</li>
+        <li aria-current={step === 'publish' ? 'step' : undefined}>Publish</li>
+      </ol>
+      {step === 'write' ? <section className="news-guided__body" aria-label="Write article">
+        <label>Title
+          <input required maxLength={160} value={content.title} onChange={event => {
+            const title = event.target.value;
+            const shouldSuggestSlug = !article && (slug.length === 0 || slug === websiteNewsSlug(content.title));
+            change({ ...content, title });
+            if (shouldSuggestSlug) setSlug(websiteNewsSlug(title));
+          }} />
+        </label>
+        <label>Summary
+          <textarea required maxLength={320} value={content.summary} onChange={event => { change({ ...content, summary: event.target.value }); }} />
+        </label>
+        <div className="news-guided__image">
+          <strong>Cover image <span className="website-editor-help">(optional)</span></strong>
+          <p className="website-editor-help">JPEG, PNG or WebP, up to 2 MiB and 3,840 pixels per side.</p>
+          <label>{heroImage ? 'Replace image' : 'Upload image'}
+            <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={uploadImage} />
+          </label>
+          {heroImage ? <>
+            <label>Image alt text
+              <input required maxLength={300} value={heroImage.alt} onChange={event => {
+                change({ ...content, heroImage: { mediaId: heroImage.mediaId, alt: event.target.value } });
+              }} />
+            </label>
+            <button type="button" className="text-button" onClick={() => { change(withoutHeroImage(content)); }}>Remove image</button>
+          </> : null}
+        </div>
+        <section className="news-guided__body" aria-labelledby="website-news-blocks-title">
+          <h3 id="website-news-blocks-title">Body</h3>
+          {content.blocks.map((block, index) => <div className="news-guided__block" key={String(index)}>
+            <div className="news-guided__block-head">
+              <label>Content type
+                <select value={block.type === 'paragraph' ? 'paragraph' : String(block.level)} onChange={event => {
+                  const value = event.target.value;
+                  patchBlock(index, value === 'paragraph' ? changedBlock(block, 'paragraph') : { type: 'heading', level: value === '3' ? 3 : 2, text: block.text });
+                }}>
+                  <option value="paragraph">Paragraph</option><option value="2">Heading</option><option value="3">Subheading</option>
+                </select>
+              </label>
+              {content.blocks.length > 1 ? <button type="button" className="text-button" aria-label={`Remove ${block.type} ${String(index + 1)}`} onClick={() => {
+                change({ ...content, blocks: content.blocks.filter((_, position) => position !== index) });
+              }}>Remove</button> : null}
+            </div>
+            <label>{block.type === 'heading' ? 'Heading' : 'Paragraph'} {String(index + 1)}
+              {block.type === 'heading'
+                ? <input required maxLength={160} value={block.text} onChange={event => { patchBlock(index, { ...block, text: event.target.value }); }} />
+                : <textarea required maxLength={2_000} value={block.text} onChange={event => { patchBlock(index, { ...block, text: event.target.value }); }} />}
+            </label>
+          </div>)}
+          {content.blocks.length < 100 ? <div className="news-guided__add">
+            <button type="button" className="secondary" onClick={() => {
+              change({ ...content, blocks: [...content.blocks, { type: 'paragraph', text: '' }] });
+            }}>+ Add paragraph</button>
+            <button type="button" className="secondary" onClick={() => {
+              change({ ...content, blocks: [...content.blocks, { type: 'heading', level: 2, text: '' }] });
+            }}>+ Add heading</button>
+          </div> : null}
+        </section>
+        <details className="news-guided__details">
+          <summary>Article settings</summary>
+          <div className="website-editor-metadata"><label>URL slug
+            <input required maxLength={80} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} disabled={Boolean(article)}
+              placeholder="local-market-update" onInvalid={event => { event.currentTarget.closest('details')?.setAttribute('open', ''); }} onChange={event => { setSlug(event.target.value); setDirty(true); }} />
+          </label>
+          <label>Original publication date
+            <input required type="date" max={dateValue(todaySeconds())} value={dateValue(content.sourcePublishedAt)}
+              onChange={event => { if (event.target.value) change({ ...content, sourcePublishedAt: dateSeconds(event.target.value) }); }} />
+          </label></div>
+        </details>
+        <div className="news-guided__actions"><button type="submit" disabled={busy || (!dirty && !article)}>{busy ? 'Saving…' : 'Continue to preview'}</button></div>
       </section> : null}
-      <p className="website-editor-help">Write in plain text. Save a private draft to preview it before publishing.</p>
-      <label>Title
-        <input required maxLength={160} value={content.title} onChange={event => {
-          const title = event.target.value;
-          const shouldSuggestSlug = !article && (slug.length === 0 || slug === websiteNewsSlug(content.title));
-          change({ ...content, title });
-          if (shouldSuggestSlug) setSlug(websiteNewsSlug(title));
-        }} />
-      </label>
-      <label>Summary
-        <textarea required maxLength={320} value={content.summary} onChange={event => { change({ ...content, summary: event.target.value }); }} />
-      </label>
-      <div className="website-editor-metadata"><label>URL slug
-          <input required maxLength={80} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} disabled={Boolean(article)}
-            placeholder="local-market-update" onChange={event => { setSlug(event.target.value); setDirty(true); }} />
-        </label>
-        <label>Original publication date
-          <input required type="date" max={dateValue(todaySeconds())} value={dateValue(content.sourcePublishedAt)}
-            onChange={event => { if (event.target.value) change({ ...content, sourcePublishedAt: dateSeconds(event.target.value) }); }} />
-        </label></div>
-      <fieldset>
-        <legend>Hero image</legend>
-        <p>Optional. JPEG, PNG or WebP, no more than 2 MiB or 3,840 pixels in either direction.</p>
-        <label>Upload image
-          <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={uploadImage} />
-        </label>
-        {heroImage ? <>
-          <label>Image alt text
-            <input required maxLength={300} value={heroImage.alt} onChange={event => {
-              change({ ...content, heroImage: { mediaId: heroImage.mediaId, alt: event.target.value } });
-            }} />
-          </label>
-          <button type="button" className="text-button" disabled={busy} onClick={() => {
-            change(withoutHeroImage(content));
-          }}>Remove image from this draft</button>
-        </> : null}
-      </fieldset>
-      <section className="property-website-pages__sections" aria-labelledby="website-news-blocks-title">
-        <h3 id="website-news-blocks-title">Article content</h3>
-        {content.blocks.map((block, index) => <fieldset key={String(index)}>
-          <legend>Block {String(index + 1)}</legend>
-          <label>Type
-            <select value={block.type} onChange={event => {
-              patchBlock(index, changedBlock(block, event.target.value === 'heading' ? 'heading' : 'paragraph'));
-            }}>
-              <option value="paragraph">Paragraph</option><option value="heading">Heading</option>
-            </select>
-          </label>
-          {block.type === 'heading' ? <label>Heading level
-            <select value={block.level} onChange={event => {
-              patchBlock(index, { ...block, level: event.target.value === '3' ? 3 : 2 });
-            }}><option value="2">Section heading</option><option value="3">Subheading</option></select>
-          </label> : null}
-          <label>{block.type === 'heading' ? 'Heading' : 'Paragraph'}
-            {block.type === 'heading'
-              ? <input required maxLength={160} value={block.text} onChange={event => { patchBlock(index, { ...block, text: event.target.value }); }} />
-              : <textarea required maxLength={2_000} value={block.text} onChange={event => { patchBlock(index, { ...block, text: event.target.value }); }} />}
-          </label>
-          {content.blocks.length > 1 ? <button type="button" className="text-button" onClick={() => {
-            change({ ...content, blocks: content.blocks.filter((_, position) => position !== index) });
-          }}>Remove block</button> : null}
-        </fieldset>)}
-        {content.blocks.length < 100 ? <div className="property-website-news__add-blocks">
-          <button type="button" className="text-button" onClick={() => {
-            change({ ...content, blocks: [...content.blocks, { type: 'paragraph', text: '' }] });
-          }}>Add paragraph</button>
-          <button type="button" className="text-button" onClick={() => {
-            change({ ...content, blocks: [...content.blocks, { type: 'heading', level: 2, text: '' }] });
-          }}>Add heading</button>
-        </div> : null}
-      </section>
-      <div className="website-editor-actions"><button type="submit" disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save News draft'}</button>
-        {article ? <button type="button" className="secondary" onClick={() => { setPreview(value => !value); }}>{preview ? 'Hide preview' : 'Preview saved draft'}</button> : null}
-        {article?.publishedVersionId && publicOrigin ? <a href={`${publicOrigin}/news/${article.slug}`} target="_blank" rel="noreferrer">View live article</a> : null}
-      </div>
-      {article ? <WebsiteNewsPublicationControls article={article} busy={busy} dirty={dirty}
-        publishConfirmed={confirmed} removeConfirmed={removeConfirmed}
-        onPublishConfirmed={setConfirmed} onRemoveConfirmed={setRemoveConfirmed}
-        onPublish={publish} onUnpublish={unpublish} /> : null}
-      {article && preview ? <WebsiteNewsPreview article={article} /> : null}
+      {step === 'preview' && article ? <section className="news-guided__body" aria-label="Preview article">
+        <div><h3>Preview your article</h3><p className="website-editor-help">This is the saved draft, version {String(article.latestVersion.version)}. Review it before publishing.</p></div>
+        <WebsiteNewsPreview article={article} />
+        <div className="news-guided__actions"><button type="button" className="secondary" onClick={() => { setStep('write'); }}>Back to writing</button>
+          <button type="button" onClick={() => { setStep('publish'); }}>Continue to publish</button></div>
+      </section> : null}
+      {step === 'publish' && article ? <section className="news-guided__body news-guided__publish" aria-label="Publish article">
+        <div><h3>Publish your article</h3><p className="website-editor-help">Confirm that you have reviewed the saved draft before it goes live.</p></div>
+        <WebsiteNewsPublicationControls article={article} busy={busy} dirty={dirty}
+          publishConfirmed={confirmed} removeConfirmed={removeConfirmed}
+          onPublishConfirmed={setConfirmed} onRemoveConfirmed={setRemoveConfirmed}
+          onPublish={publish} onUnpublish={unpublish} />
+        {article.publishedVersionId && publicOrigin ? <a href={`${publicOrigin}/news/${article.slug}`} target="_blank" rel="noreferrer">View live article</a> : null}
+        <div className="news-guided__actions"><button type="button" className="secondary" onClick={() => { setConfirmed(false); setRemoveConfirmed(false); setStep('preview'); }}>Back to preview</button></div>
+      </section> : null}
       {message ? <p className="property-catalogue-admin__receipt" role="status">{message}</p> : null}
     </fieldset></form> : null}
     <ConfirmDialog open={pendingSelection !== undefined} title="Discard unsaved changes?" confirmLabel="Discard changes" destructive

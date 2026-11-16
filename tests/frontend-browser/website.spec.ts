@@ -95,6 +95,7 @@ test('News search explains loaded scope and loads older matching articles beside
       && (event.data as { type?: string } | null)?.type === 'dsh-office:panel-ready') frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
   });
   const office = page.frameLocator('#office-panel-proof');
+  await office.getByText('Saved articles (1)').click();
   await office.getByLabel('Search articles').fill('Older');
   await expect(office.getByText('No saved articles match that search.')).toBeVisible();
   await expect(office.getByText('Search covers the articles loaded so far.')).toBeVisible();
@@ -196,5 +197,57 @@ test('Submissions is available on Website to staff and its controls fit a narrow
   await expect(office.getByText('No website submissions found.')).toBeVisible();
   await expect(office.getByRole('heading', { name: 'Online submissions' })).toHaveCount(0);
   await expect(office.getByRole('link', { name: 'News', exact: true })).toHaveCount(0);
+  await expect.poll(() => office.locator('main').evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+});
+
+test('News guides a saved draft through preview and explicit publication', async ({ page }) => {
+  const headers = { 'x-office-organisation': organisationId };
+  let saves = 0;
+  let publishes = 0;
+  await page.route('**/api/me', route => route.fulfill({ json: { authenticated: true, user: { id: 'proof-user', email: 'owner@example.test' },
+    organisationId, organisations: [{ id: organisationId, name: 'Proof agency', role: 'owner' }], agencyExperience: true, crmScope: 'full', modelConfigured: true } }));
+  await page.route('**/api/website-pages/news*', route => route.fulfill({ headers, json: { siteId, articles: [newsArticle], nextCursor: null } }));
+  await page.route('**/api/website-pages/news/current-update/draft', route => {
+    saves += 1;
+    const payload = route.request().postDataJSON() as { content: typeof newsArticle.latestVersion.content };
+    return route.fulfill({ headers, json: { article: { ...newsArticle, revision: 2,
+      latestVersion: { ...newsArticle.latestVersion, version: 2, content: payload.content } } } });
+  });
+  await page.route(`**/api/website-pages/${newsArticle.id}/publish`, route => {
+    publishes += 1;
+    return route.fulfill({ headers, json: { article: { ...newsArticle, revision: 3, publishedVersionId: newsArticle.latestVersion.id,
+      publishedAt: 1_700_000_000, latestVersion: { ...newsArticle.latestVersion, version: 2,
+        content: { ...newsArticle.latestVersion.content, title: 'Unsaved title' } } } } });
+  });
+  await page.route('**/api/crm/website-public-configuration', route => route.fulfill({ headers, json: { result: { siteId,
+    configuration: null, configurationSha256: null } } }));
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe'); frame.id = 'office-panel-proof'; frame.src = '/office-panel#website/news';
+    frame.style.width = '390px'; frame.style.height = '820px'; frame.style.border = '0'; document.body.replaceChildren(frame);
+    addEventListener('message', event => { if (event.source === frame.contentWindow && event.origin === location.origin
+      && (event.data as { type?: string } | null)?.type === 'dsh-office:panel-ready') frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  await office.getByText('Saved articles (1)').click();
+  await office.getByRole('button', { name: /Current update/u }).click();
+  await office.getByLabel('Title', { exact: true }).fill('Updated title');
+  await office.getByRole('button', { name: 'Continue to preview' }).click();
+  await expect(office.getByLabel('Preview of saved draft version 2')).toContainText('Updated title');
+  expect(saves).toBe(1);
+  await office.getByRole('button', { name: 'Back to writing' }).click();
+  await office.getByLabel('Title', { exact: true }).fill('Unsaved title');
+  await office.getByRole('button', { name: 'Continue to preview' }).click();
+  await expect(office.getByLabel('Preview of saved draft version 2')).toContainText('Unsaved title');
+  expect(saves).toBe(2);
+  await office.getByRole('button', { name: 'Continue to publish' }).click();
+  const publish = office.getByRole('button', { name: 'Publish saved draft' });
+  await expect(publish).toBeDisabled();
+  expect(publishes).toBe(0);
+  await office.getByLabel('I reviewed the saved News draft and want to publish it on the consumer website').check();
+  await expect(publish).toBeEnabled();
+  await publish.click();
+  await expect(office.getByText('News article published to the consumer website.')).toBeVisible();
+  expect(publishes).toBe(1);
   await expect.poll(() => office.locator('main').evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });
