@@ -1,0 +1,46 @@
+import { spawnSync } from 'node:child_process';
+import { writeFile, rm } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+
+/** @param {string | undefined} source */
+export function productionSettings(source) {
+  if (!source) throw new Error('Set the DSH_DEPLOYMENT_SETTINGS_JSON Workers Builds secret.');
+  let settings;
+  try { settings = JSON.parse(source); } catch { throw new Error('DSH_DEPLOYMENT_SETTINGS_JSON must be valid JSON.'); }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings) || settings.environment !== 'production' || settings.preserveRemoteSecrets !== true) {
+    throw new Error('Workers Builds requires production settings with preserveRemoteSecrets set to true.');
+  }
+  return settings;
+}
+
+/** @param {string} executable @param {string[]} args */
+function run(executable, args) {
+  const result = spawnSync(executable, args, { stdio: 'inherit', env: process.env });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${executable} failed (${String(result.signal ?? result.status)}).`);
+}
+
+export async function workersBuild() {
+  const settings = productionSettings(process.env.DSH_DEPLOYMENT_SETTINGS_JSON);
+  const settingsPath = 'deployment.production.json';
+  let created = false;
+  try {
+    // Refuse to overwrite an existing local configuration. No Worker secrets are
+    // supplied to the build: preflight verifies the existing remote secret names.
+    await writeFile(settingsPath, JSON.stringify(settings) + '\n', { flag: 'wx', mode: 0o600 });
+    created = true;
+    run('npm', ['run', 'build:packages']);
+    run('docker', ['build', '--platform', 'linux/amd64', '--build-arg', 'DSH_ENABLE_BROWSER_PRODUCT_POLICY=1', '-f', 'runtime/Dockerfile', '-t', 'dsh-office:qualification', '.']);
+    run('docker', ['run', '--rm', '--platform', 'linux/amd64', 'dsh-office:qualification', 'python3', 'runtime/verify-office.py']);
+    run('node', ['scripts/deploy.mjs', 'production']);
+  } finally {
+    if (created) await rm(settingsPath, { force: true });
+  }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  try { await workersBuild(); } catch (error) {
+    console.error(error instanceof Error ? error.message : 'Workers build failed.');
+    process.exitCode = 1;
+  }
+}

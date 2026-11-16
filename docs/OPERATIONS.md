@@ -359,3 +359,18 @@ Container applications untouched, run `node scripts/deploy.mjs production
 therefore skips container image build, publication and instance rollout. Omit
 the flag for every ordinary release: the default deployment behaviour continues
 to publish and roll out effective Container changes.
+
+### Cloudflare Workers Builds production releases
+
+Workers Builds can build the Linux image away from the developer's Mac. Its production branch is `release/production`, not `main`: pushing to that branch triggers an automatic production deployment. Only promote an exact commit after the `main` GitHub Actions checks and all applicable release qualifications have passed. Do not enable Cloudflare Preview builds for this production Worker.
+
+Connect the existing `dsh-office-production` Worker to `steven-khimba/dsh` in **Settings → Builds**, with root directory `/`, production branch `release/production`, and the following commands:
+
+- Build: `python3 -m pip install --requirement requirements-lint.txt && npx playwright install chromium`
+- Deploy: `node scripts/workers-build.mjs`
+
+Workers Builds installs npm dependencies automatically. `.node-version` and `.python-version` pin the same Node and Python versions as repository CI. Add `DSH_DEPLOYMENT_SETTINGS_JSON` as a **build secret**, containing the entire `deployment.production.json` configuration with `environment: "production"` and `preserveRemoteSecrets: true`. Treat it as sensitive operational configuration. Do not add provider keys or the encryption key to this build secret. Keep those Worker secrets provisioned separately: the existing preflight verifies their names in the target Worker and refuses to continue when a required secret is missing. The Workers Builds token must be able to read the D1 schema and the target Worker's secret names and deploy Workers, routes and Containers to the intended account.
+
+The deploy entrypoint writes the supplied settings to a new, owner-only temporary file, builds the packages and the Linux/amd64 image with the browser policy enabled, runs `runtime/verify-office.py` inside it, then invokes the normal production deployment script. That script verifies the D1 schema, runs `npm run check`, builds and audits assets, deploys, and checks Worker health. The temporary settings file is removed on normal completion or a caught failure. Wrangler may rebuild the image during deployment; this qualification does not establish that the deployed image has the same digest. Record the deployed Worker version and container digests, wait for both rollouts, and perform signed-in production acceptance checks. Worker health alone does not qualify either container.
+
+Before promoting a release, confirm that the full applicable GitHub Actions and release checks have succeeded for the **same commit**. Advance `release/production` to that reviewed commit using a fast-forward push; do not force-push or use a moving branch without checking its commit. Monitor the Workers Build and verify the deployed Worker and both container rollouts. A failed build can occur after the Worker has been uploaded, because Worker and container deployment are not transactional; inspect production before retrying. Cloudflare currently limits builds to 20 minutes and 20 GB of disk, so qualify the first complete remote build and its duration before relying on this path for releases. If it exceeds these limits or cannot run the image verification, leave the previous release process in place and resolve the limitation; do not skip the checks.
