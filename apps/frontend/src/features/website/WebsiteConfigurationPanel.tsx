@@ -28,10 +28,13 @@ function editable(configuration: PublicWebsiteConfiguration | null): PublicWebsi
   return configuration ?? { name: '', offices: [blankOffice([])] };
 }
 
+type ConfigurationSection = 'details' | 'social' | 'offices' | 'team';
+
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
 
 export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeClient }) {
   const nextOfficeKey = useRef(1);
+  const handlingInvalid = useRef(false);
   const nextTeamKey = useRef(1);
   const [state, setState] = useState<WebsiteConfigurationState>();
   const [retry, setRetry] = useState(0);
@@ -42,6 +45,7 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
   const [busy, setBusy] = useState(true);
   const [failure, setFailure] = useState<string>();
   const [saved, setSaved] = useState(false);
+  const [section, setSection] = useState<ConfigurationSection | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     loadWebsiteConfiguration(client)
@@ -77,8 +81,38 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
   return <section className="property-catalogue-admin property-website-configuration">
     {busy && !state ? <p role="status">Loading website details…</p> : null}
     {failure ? <div><p className="property-error" role="alert">{failure}</p>{!state ? <button type="button" onClick={() => { setFailure(undefined); setBusy(true); setRetry(value => value + 1); }}>Try again</button> : null}</div> : null}
-    {state ? <form onSubmit={submit} aria-busy={busy}><fieldset disabled={busy} className="website-edit-fields">
-      <p>These details are published on this organisation’s consumer website. They do not change CRM property records or private mailbox settings.</p>
+    {state ? <>
+      {section === null ? <div className="website-settings-index">
+        <p>Manage the information published on your organisation’s website.</p>
+        <div className="website-settings-index__site"><span>Public website</span><strong>{configuration.name || 'Website details'}</strong></div>
+        {JSON.stringify(configuration) !== JSON.stringify(editable(state.configuration)) ? <p className="website-settings-unsaved" role="status">You have unpublished changes. Open a section to review and save them.</p> : null}
+        <nav aria-label="Public website settings" className="website-settings-index__list">
+          {([
+            ['details', 'Website details', 'Name, description and browser colour'],
+            ['social', 'Social links', `${String(configuration.socialLinks?.length ?? 0)} links`],
+            ['offices', 'Offices', `${String(configuration.offices.length)} ${configuration.offices.length === 1 ? 'office' : 'offices'}`],
+            ['team', 'Public team', `${String(configuration.team?.length ?? 0)} team members`],
+          ] as const).map(([id, title, summary]) => <button key={id} type="button" className="website-settings-index__row" onClick={() => { setSection(id); }}>
+            <span><strong>{title}</strong><small>{summary}</small></span><span aria-hidden="true" className="website-settings-index__arrow">›</span>
+          </button>)}
+        </nav>
+        {saved ? <p className="property-catalogue-admin__receipt" role="status">Public website details saved.</p> : null}
+      </div> : null}
+      <form onSubmit={submit} aria-busy={busy} hidden={section === null} onInvalid={event => {
+        const target = event.target as HTMLInputElement;
+        const invalidSection = target.closest<HTMLElement>('[data-configuration-section]')?.dataset['configurationSection'] as ConfigurationSection | undefined;
+        if (invalidSection && invalidSection !== section) {
+          event.preventDefault();
+          if (!handlingInvalid.current) {
+            handlingInvalid.current = true;
+            setSection(invalidSection);
+            requestAnimationFrame(() => { handlingInvalid.current = false; target.focus(); target.reportValidity(); });
+          }
+        }
+      }}><fieldset disabled={busy} className="website-edit-fields">
+      <button type="button" className="text-button website-settings-back" onClick={() => { setSection(null); }}>‹ Website settings</button>
+      <div className="website-settings-editor" data-configuration-section="details" hidden={section !== 'details'}>
+      <h3>Website details</h3><p>These details are published on your organisation’s website.</p>
       <label>Website name
         <input required maxLength={120} value={configuration.name}
           onChange={event => { setConfiguration(current => ({ ...current, name: event.target.value })); setConfirmed(false); setSaved(false); }} />
@@ -98,7 +132,8 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
           onChange={event => { const value = event.target.value; setConfiguration(current => ({ ...current,
             ...(value ? { accent: value } : { accent: undefined }) })); setConfirmed(false); setSaved(false); }} />
       </label>
-      <section aria-labelledby="public-social-title"><h3 id="public-social-title">Social links</h3>
+      </div>
+      <section className="website-settings-editor" data-configuration-section="social" hidden={section !== 'social'} aria-labelledby="public-social-title"><h3 id="public-social-title">Social links</h3>
         {(configuration.socialLinks ?? []).map((link, index) => <fieldset key={String(index)}>
           <legend>Social link {String(index + 1)}</legend>
           <label>Label<input required maxLength={80} value={link.label} onChange={event => {
@@ -118,7 +153,7 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
           setConfiguration(current => ({ ...current, socialLinks: [...(current.socialLinks ?? []), { label: '', url: '' }] })); setConfirmed(false); setSaved(false);
         }}>Add social link</button> : null}
       </section>
-      <section className="property-website-configuration__offices" aria-labelledby="public-offices-title">
+      <section className="property-website-configuration__offices website-settings-editor" data-configuration-section="offices" hidden={section !== 'offices'} aria-labelledby="public-offices-title">
         <h3 id="public-offices-title">Public offices</h3>
         {configuration.offices.map((office, index) => <fieldset key={officeKeys[index]}>
           <legend>Office {String(index + 1)}</legend>
@@ -176,7 +211,7 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
           Add office
         </button> : null}
       </section>
-      <section className="property-website-configuration__team" aria-labelledby="public-team-title">
+      <section className="property-website-configuration__team website-settings-editor" data-configuration-section="team" hidden={section !== 'team'} aria-labelledby="public-team-title">
         <h3 id="public-team-title">Public team</h3>
         <p>Add only people who have been reviewed for publication. Private DSH memberships are never added automatically.</p>
         {(configuration.team ?? []).map((member, index) => <fieldset key={teamKeys[index]}>
@@ -230,6 +265,6 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
       </label>
       <button type="submit" disabled={busy || !confirmed}>{busy ? 'Saving…' : 'Save public website details'}</button>
       {saved ? <p className="property-catalogue-admin__receipt" role="status">Public website details saved.</p> : null}
-    </fieldset></form> : null}
+    </fieldset></form></> : null}
   </section>;
 }

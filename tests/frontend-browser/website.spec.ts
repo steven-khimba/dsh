@@ -19,13 +19,17 @@ const newsArticle = {
 test('Website keeps unsaved edits across sections and previews only the saved version', async ({ page }) => {
   const scopedHeaders = { 'x-office-organisation': organisationId };
   const loads = { pages: 0, news: 0, routing: 0, members: 0 };
+  let published: { confirmed: boolean; input: { configuration: { name: string; offices: { id: string; name: string; address: string }[] } } } | undefined;
   await page.route('**/api/me', route => route.fulfill({ json: { authenticated: true, user: { id: 'proof-user', email: 'owner@example.test' },
     organisationId, organisations: [{ id: organisationId, name: 'Proof agency', role: 'owner' }], agencyExperience: true, crmScope: 'full', modelConfigured: true } }));
   await page.route('**/api/website-pages', route => { loads.pages += 1; return route.fulfill({ headers: scopedHeaders, json: { siteId, pages: [about] } }); });
   await page.route('**/api/website-pages/news*', route => { loads.news += 1; return route.fulfill({ headers: scopedHeaders, json: { siteId, articles: [], nextCursor: null } }); });
-  await page.route('**/api/crm/website-public-configuration', route => route.fulfill({ headers: scopedHeaders, json: { result: { siteId,
-    configuration: { name: 'Proof agency', offices: [{ id: 'main', name: 'Main office', address: 'Main Street' }] }, configurationSha256: 'a'.repeat(64),
-    publicOrigin: 'https://example.com' } } }));
+  await page.route('**/api/crm/website-public-configuration', route => {
+    if (route.request().method() === 'PUT') published = route.request().postDataJSON() as typeof published;
+    return route.fulfill({ headers: scopedHeaders, json: { result: { siteId,
+      configuration: published?.input.configuration ?? { name: 'Proof agency', offices: [{ id: 'main', name: 'Main office', address: 'Main Street' }] }, configurationSha256: 'a'.repeat(64),
+      publicOrigin: 'https://example.com' } } });
+  });
   await page.route('**/api/crm/website-routing', route => { loads.routing += 1; return route.fulfill({ headers: scopedHeaders, json: { result: { siteId, revision: 0,
     assignees: { enquiry: null, valuation_request: null, viewing_request: null } } } }); });
   await page.route('**/api/members', route => { loads.members += 1; return route.fulfill({ headers: scopedHeaders, json: { organisationId, members: [
@@ -67,6 +71,28 @@ test('Website keeps unsaved edits across sections and previews only the saved ve
   await office.getByRole('link', { name: 'Pages', exact: true }).click();
   await expect(title).toHaveValue('Unsaved draft');
   await office.getByRole('link', { name: 'Settings', exact: true }).click();
+  const index = office.getByRole('navigation', { name: 'Public website settings' });
+  await expect(index.getByRole('button')).toHaveCount(4);
+  await index.getByRole('button', { name: /Website details/u }).click();
+  await office.getByLabel('Website name').fill('Updated agency');
+  await office.getByRole('button', { name: /Website settings/u }).click();
+  await expect(office.getByText(/You have unpublished changes/u)).toBeVisible();
+  await index.getByRole('button', { name: /Social links/u }).click();
+  await office.getByRole('button', { name: 'Add social link' }).click();
+  await office.getByRole('button', { name: /Website settings/u }).click();
+  await index.getByRole('button', { name: /Offices/u }).click();
+  await expect(office.locator('[data-configuration-section=offices] textarea').first()).toHaveValue('Main Street');
+  const confirmation = office.getByLabel('I reviewed these public details and want to publish them for this organisation’s website');
+  await confirmation.check();
+  await office.getByRole('button', { name: 'Save public website details' }).click();
+  await expect(office.getByRole('heading', { name: 'Social links', exact: true })).toBeVisible();
+  await office.getByLabel('Label', { exact: true }).fill('Website');
+  await office.getByLabel('HTTPS address').fill('https://example.com');
+  await confirmation.check();
+  await office.getByRole('button', { name: 'Save public website details' }).click();
+  await expect(office.getByText('Public website details saved.')).toBeVisible();
+  expect(published?.confirmed).toBe(true);
+  expect(published?.input.configuration.name).toBe('Updated agency');
   await expect(office.getByRole('heading', { name: 'Request assignment' })).toBeVisible();
   await expect.poll(() => loads.routing).toBeGreaterThan(0);
   await expect.poll(() => loads.members).toBeGreaterThan(0);
