@@ -366,7 +366,7 @@ Workers Builds can build the Linux image away from the developer's Mac. Its prod
 
 Connect the existing `dsh-office-production` Worker to `steven-khimba/dsh` in **Settings → Builds**, with root directory `/`, production branch `release/production`, and the following commands:
 
-- Build: `python3 -m pip install --requirement requirements-lint.txt && npx playwright install chromium`
+- Build: `python3 -m pip install --requirement requirements-lint.txt && npx playwright install --with-deps chromium`
 - Deploy: `node scripts/workers-build.mjs`
 
 Workers Builds installs npm dependencies automatically. `.node-version` and `.python-version` pin the same Node and Python versions as repository CI. Add `DSH_DEPLOYMENT_SETTINGS_JSON` as a **build secret**, containing the entire `deployment.production.json` configuration with `environment: "production"` and `preserveRemoteSecrets: true`. Treat it as sensitive operational configuration. Do not add provider keys or the encryption key to this build secret. Keep those Worker secrets provisioned separately: the existing preflight verifies their names in the target Worker and refuses to continue when a required secret is missing. The Workers Builds token must be able to read the D1 schema and the target Worker's secret names and deploy Workers, routes and Containers to the intended account.
