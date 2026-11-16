@@ -16,6 +16,7 @@ import {
 import { errorMessage } from '../../shared/Status.js';
 import { ConfirmDialog } from '../../shared/Dialog.js';
 import { WebsitePagePreview } from './EditorialPreview.js';
+import './website-pages.css';
 
 const defaultTitles: Readonly<Record<WebsitePageIdentity['slug'], string>> = {
   about: 'About us', buying: 'Buying with us', services: 'Our services',
@@ -111,8 +112,10 @@ export function WebsitePagesPanel({ client, publicOrigin }: { readonly client: O
   const [message, setMessage] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const operation = useRef<{ signature: string; key: string } | undefined>(undefined);
+  const handlingInvalid = useRef(false);
   const [pendingSelection, setPendingSelection] = useState<WebsitePageIdentity>();
   const [preview, setPreview] = useState(false);
+  const [activeSectionId, setActiveSectionId] = useState<string | null>('overview');
   const page = state?.pages.find(candidate => candidate.slug === selected.slug);
   useEffect(() => {
     const controller = new AbortController();
@@ -122,6 +125,7 @@ export function WebsitePagesPanel({ client, publicOrigin }: { readonly client: O
         const loaded = value.pages.find(candidate => candidate.slug === websitePageIdentities[0].slug);
         const initialContent = loaded?.latestVersion.content ?? blankContent(websitePageIdentities[0]);
         setContent(initialContent); setCopyDrafts(sectionDrafts(initialContent));
+        setActiveSectionId(initialContent.sections[0]?.id ?? null);
       } })
       .catch((error: unknown) => { if (!controller.signal.aborted) setFailure(errorMessage(error)); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
@@ -134,6 +138,7 @@ export function WebsitePagesPanel({ client, publicOrigin }: { readonly client: O
     const next = state?.pages.find(candidate => candidate.slug === identity.slug);
     const nextContent = next?.latestVersion.content ?? blankContent(identity);
     setSelected(identity); setContent(nextContent); setCopyDrafts(sectionDrafts(nextContent));
+    setActiveSectionId(nextContent.sections[0]?.id ?? null);
     setDirty(false); setConfirmed(false); setFailure(undefined); setMessage(undefined); setPreview(false);
   };
   const patchSection = (index: number, patch: Partial<WebsitePageSection>) => {
@@ -176,41 +181,65 @@ export function WebsitePagesPanel({ client, publicOrigin }: { readonly client: O
   return <section className="property-catalogue-admin property-website-pages">
     {busy && !state ? <p role="status">Loading website pages…</p> : null}
     {failure ? <div><p className="property-error" role="alert">{failure}</p>{!state ? <button type="button" onClick={() => { setFailure(undefined); setBusy(true); setRetry(value => value + 1); }}>Try again</button> : null}</div> : null}
-    {state ? <form onSubmit={save} aria-busy={busy}><fieldset disabled={busy} className="website-edit-fields">
-      <div className="website-editor-toolbar">
-        <div><span className="website-editor-toolbar__eyebrow">Editing page</span>
-          <strong>{selected.label}</strong>
-          <span>{websitePageStatus(page)}{dirty ? ' · Unsaved changes' : ''}</span>
-        </div>
-      </div>
-      <nav className="website-content-picker" aria-label="Website pages">
-        {websitePageIdentities.map(identity => {
-          const candidate = state.pages.find(item => item.slug === identity.slug);
-          return <button type="button" key={identity.slug} aria-current={selected.slug === identity.slug ? 'page' : undefined}
-            onClick={() => { if (dirty) setPendingSelection(identity); else choose(identity); }}>
-            <span>{identity.label}</span><small>{websitePageStatus(candidate)}{selected.slug === identity.slug && dirty ? ' · Unsaved changes' : ''}</small>
-          </button>;
-        })}
-      </nav>
-      <p className="website-editor-help">Write the page as plain text. Save a private draft to preview it before publishing.</p>
+    {state ? <form onSubmit={save} aria-busy={busy} onInvalid={event => {
+      const target = event.target as HTMLInputElement;
+      const sectionId = target.closest<HTMLElement>('[data-page-section-id]')?.dataset['pageSectionId'];
+      if (sectionId && sectionId !== activeSectionId) {
+        event.preventDefault();
+        if (!handlingInvalid.current) {
+          handlingInvalid.current = true; setActiveSectionId(sectionId);
+          requestAnimationFrame(() => { handlingInvalid.current = false; target.focus(); target.reportValidity(); });
+        }
+      }
+    }}><fieldset disabled={busy} className="website-edit-fields">
+      <label className="website-page-picker">Page
+        <select aria-label="Website page" value={selected.slug} onChange={event => {
+          const identity = websitePageIdentities.find(item => item.slug === event.currentTarget.value);
+          if (!identity || identity.slug === selected.slug) return;
+          if (dirty) setPendingSelection(identity); else choose(identity);
+        }}>
+          {websitePageIdentities.map(identity => {
+            const candidate = state.pages.find(item => item.slug === identity.slug);
+            return <option key={identity.slug} value={identity.slug}>{identity.label} — {websitePageStatus(candidate)}</option>;
+          })}
+        </select>
+      </label>
+      <p className="website-editor-help" role="status">{websitePageStatus(page)}{dirty ? ' · Unsaved changes' : ''}</p>
+      <section className="website-page-basics" aria-labelledby="website-page-basics-title">
+      <h3 id="website-page-basics-title">Page details</h3>
       <label>Page title
         <input required maxLength={160} value={content.title} onChange={event => { change({ ...content, title: event.target.value }); }} />
       </label>
-      <label>Search description <span className="muted">(optional)</span>
+      <label><span>Search description <span className="muted">(optional)</span></span>
         <textarea maxLength={320} value={content.description ?? ''} onChange={event => {
           change(withDescription(content, event.target.value));
         }} />
       </label>
       {selected.type === 'legal' ? <WebsiteLegalResourcesFields content={content} onChange={change} /> : null}
+      </section>
       <section className="property-website-pages__sections" aria-labelledby="website-page-sections-title">
-        <h3 id="website-page-sections-title">Page sections</h3>
-        {content.sections.map((section, index) => <fieldset key={section.id}>
-          <legend>Section {String(index + 1)}</legend>
+        <div className="website-page-sections__heading"><div><h3 id="website-page-sections-title">Page content</h3><p>Choose a section to edit its heading and copy.</p></div>
+        {content.sections.length < 20 ? <button type="button" className="text-button" onClick={() => {
+          const id = nextSectionId(content.sections);
+          setCopyDrafts(current => ({ ...current, [id]: '' }));
+          change({ ...content, sections: [...content.sections, { id, heading: '', body: [''] }] });
+          setActiveSectionId(id);
+        }}>Add section</button> : null}</div>
+        <nav className="website-page-section-list" aria-label="Page sections">
+          {content.sections.map((section, index) => <button key={section.id} type="button"
+            aria-current={activeSectionId === section.id ? 'true' : undefined}
+            onClick={() => { setActiveSectionId(section.id); }}>
+            <span><small>Section {String(index + 1)}</small><strong>{section.heading || 'Untitled section'}</strong></span><span aria-hidden="true">›</span>
+          </button>)}
+        </nav>
+        {content.sections.map((section, index) => <div className="website-page-section-editor" key={section.id}
+          data-page-section-id={section.id} hidden={activeSectionId !== section.id}>
+          <h4>{section.heading || `Section ${String(index + 1)}`}</h4>
           <label>Heading
             <input required maxLength={160} value={section.heading}
               onChange={event => { patchSection(index, { heading: event.target.value }); }} />
           </label>
-          <label>Copy <span className="muted">(leave a blank line between paragraphs)</span>
+          <label><span>Copy <span className="muted">(leave a blank line between paragraphs)</span></span>
             <textarea required maxLength={20 * 2_000} value={copyDrafts[section.id] ?? ''}
               onChange={event => {
                 setCopyDrafts(current => ({ ...current, [section.id]: event.target.value }));
@@ -220,31 +249,27 @@ export function WebsitePagesPanel({ client, publicOrigin }: { readonly client: O
           {content.sections.length > 1 ? <button type="button" className="text-button" onClick={() => {
             setCopyDrafts(current => Object.fromEntries(Object.entries(current).filter(([id]) => id !== section.id)));
             change({ ...content, sections: content.sections.filter((_, position) => position !== index) });
+            setActiveSectionId(content.sections.find((_, position) => position !== index)?.id ?? null);
           }}>Remove section</button> : null}
-        </fieldset>)}
-        {content.sections.length < 20 ? <button type="button" className="text-button" onClick={() => {
-          const id = nextSectionId(content.sections);
-          setCopyDrafts(current => ({ ...current, [id]: '' }));
-          change({ ...content, sections: [...content.sections, { id, heading: '', body: [''] }] });
-        }}>Add section</button> : null}
+        </div>)}
       </section>
+      <section className="website-page-save" aria-labelledby="website-page-save-title"><div><h3 id="website-page-save-title">Draft</h3><p>{dirty ? 'Your changes are private until you save this draft.' : page ? 'This draft is saved.' : 'Save a draft to preview and publish this page.'}</p></div>
       <div className="website-editor-actions"><button type="submit" disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save draft'}</button>
       {page ? <>
-        <p className="property-website-pages__version">Latest draft: version {String(page.latestVersion.version)}.
-          {page.publishedVersionId === page.latestVersion.id ? ' This version is published.'
-            : page.publishedVersionId ? ' An earlier version is live.' : ' No version is published.'}</p>
         <button type="button" className="secondary" onClick={() => { setPreview(value => !value); }}>{preview ? 'Hide preview' : 'Preview saved draft'}</button>
         {page.publishedVersionId && publicOrigin ? <a href={`${publicOrigin}/${selected.slug}`} target="_blank" rel="noreferrer">View live page</a> : null}
-      </> : null}</div>
+      </> : null}</div></section>
       {page && preview ? <WebsitePagePreview page={page} /> : null}
-      {page ? <>
+      {page ? <section className="website-page-publish" aria-labelledby="website-page-publish-title">
+        <div><h3 id="website-page-publish-title">Publish</h3><p className="property-website-pages__version">Version {String(page.latestVersion.version)} · {page.publishedVersionId === page.latestVersion.id ? 'Published'
+          : page.publishedVersionId ? 'An earlier version is live' : 'Not published yet'}</p></div>
         <label className="property-catalogue-admin__confirmation">
           <input type="checkbox" checked={confirmed} disabled={busy || dirty}
             onChange={event => { setConfirmed(event.currentTarget.checked); }} />
           I reviewed the saved draft and want to publish it on the consumer website
         </label>
         <button type="button" disabled={busy || dirty || !confirmed} onClick={publish}>{busy ? 'Publishing…' : 'Publish saved draft'}</button>
-      </> : null}
+      </section> : null}
       {message ? <p className="property-catalogue-admin__receipt" role="status">{message}</p> : null}
     </fieldset></form> : null}
     <ConfirmDialog open={pendingSelection !== undefined} title="Discard unsaved changes?" confirmLabel="Discard changes" destructive

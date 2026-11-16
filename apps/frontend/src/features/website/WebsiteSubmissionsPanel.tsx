@@ -14,6 +14,7 @@ import {
 import type { FeatureProps } from "../../contracts/application.js";
 import { errorMessage, StatusNotice } from "../../shared/Status.js";
 import { encodeEntityRouteSegment } from "../../contracts/entity-route.js";
+import "./website-enquiries.css";
 
 function Status({ message, error = false }: { readonly message: string; readonly error?: boolean }) {
   return <StatusNotice error={error} className={error ? "property-status property-status--error" : "property-status"}>{message}</StatusNotice>;
@@ -252,26 +253,26 @@ export function WebsiteSubmissionsPanel({
     {loading && items.length === 0 ? <Status message="Loading website submissions…" /> : null}
     {!loading && items.length === 0 && !failure ? <Status message={`No ${filter === "all" ? "website" : statusLabels[filter].toLowerCase()} submissions found.`} /> : null}
     {items.length > 0 ? <ol className="website-submissions__list">
-      {items.map((item) => <li key={item.id}>
-        <div className="website-submissions__identity">
-          <span>{requestKindLabels[item.requestKind]}</span>
-          <strong>{contactName(item)}</strong>
-          <time dateTime={item.receivedAt}>{receivedAt(item.receivedAt)}</time>
-        </div>
+      {items.map((item) => <li key={item.id} className="website-submissions__item">
+        <header className="website-submissions__identity">
+          <div><span>{requestKindLabels[item.requestKind]}</span><time dateTime={item.receivedAt}>{receivedAt(item.receivedAt)}</time></div>
+          <h3>{contactName(item)}</h3>
+          <span className={`website-submissions__status is-${item.status}`}>{statusLabels[item.status]}</span>
+        </header>
         <div className="website-submissions__request">
           <p>{item.extractedRequest ?? "No request summary was supplied."}</p>
-          {item.nextAction ? <small>{item.nextAction}</small> : null}
-          {item.contact?.email || item.contact?.telephone ? <small>
+          {item.nextAction ? <p className="website-submissions__next"><strong>Next step</strong>{item.nextAction}</p> : null}
+          {item.contact?.email || item.contact?.telephone ? <p className="website-submissions__contact">
             {[item.contact.email, item.contact.telephone].filter(Boolean).join(" · ")}
-          </small> : null}
+          </p> : null}
         </div>
         <div className="website-submissions__actions">
-          <span>Assigned to: {item.assignedAgentId === null ? 'Unassigned' : item.assignedAgentName || 'Former staff member'}</span>
+          <span><strong>Assigned to</strong> {item.assignedAgentId === null ? 'Unassigned' : item.assignedAgentName || 'Former staff member'}</span>
           {item.propertyId ? <a href={propertyHash(organisationId, item.propertyId)} onClick={(event) => {
             event.preventDefault();
             onNavigate(propertyHash(organisationId, item.propertyId ?? ""));
           }}>Open property</a> : <span>No linked property</span>}
-          <label>Status
+          <label>Update status
             <select aria-label={`Status for ${contactName(item)}`} value={item.status} disabled={busy.has(item.id)}
               onChange={(event) => { transition(item, event.target.value as WebsiteIntakeStatus).catch(() => undefined); }}>
               {websiteIntakeStatuses.map((value) => <option value={value} key={value}>{statusLabels[value]}</option>)}

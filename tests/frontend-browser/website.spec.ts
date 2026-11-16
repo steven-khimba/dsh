@@ -49,7 +49,13 @@ test('Website keeps unsaved edits across sections and previews only the saved ve
   expect(loads.news).toBe(0);
   expect(loads.routing).toBe(0);
   expect(loads.members).toBe(0);
-  const copy = office.getByLabel(/Copy/u);
+  await office.getByRole('button', { name: 'Add section' }).click();
+  await expect(office.locator('.website-page-section-editor:visible')).toHaveCount(1);
+  const addedSection = office.locator('.website-page-section-editor:visible');
+  await addedSection.getByLabel('Heading').fill('Next steps');
+  await addedSection.getByLabel(/Copy/u).fill('Talk to our team.');
+  await office.getByRole('navigation', { name: 'Page sections' }).getByRole('button').first().click();
+  const copy = office.locator('.website-page-section-editor:visible').getByLabel(/Copy/u);
   await copy.fill('First paragraph');
   await copy.pressSequentially('\n\nSecond paragraph');
   await expect(copy).toHaveValue('First paragraph\n\nSecond paragraph');
@@ -58,7 +64,7 @@ test('Website keeps unsaved edits across sections and previews only the saved ve
   await office.getByRole('button', { name: 'Preview saved draft' }).click();
   await expect(office.getByLabel('Preview of saved draft version 2')).toContainText('About our agency');
   await expect(office.getByLabel('Preview of saved draft version 2')).not.toContainText('Unsaved draft');
-  await office.getByRole('button', { name: /Buying/u }).click();
+  await office.getByLabel('Website page').selectOption('buying');
   const dialog = office.getByRole('alertdialog', { name: 'Discard unsaved changes?' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
@@ -79,6 +85,7 @@ test('Website keeps unsaved edits across sections and previews only the saved ve
   await expect(office.getByText(/You have unpublished changes/u)).toBeVisible();
   await index.getByRole('button', { name: /Social links/u }).click();
   await office.getByRole('button', { name: 'Add social link' }).click();
+  await expect(office.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
   await office.getByRole('button', { name: /Website settings/u }).click();
   await index.getByRole('button', { name: /Public team/u }).click();
   await office.getByRole('button', { name: '+ Add team member' }).click();
@@ -86,6 +93,8 @@ test('Website keeps unsaved edits across sections and previews only the saved ve
   await expect(office.getByRole('button', { name: /New team member/u })).toBeVisible();
   await office.getByRole('button', { name: /Website settings/u }).click();
   await index.getByRole('button', { name: /Offices/u }).click();
+  await expect(office.getByRole('button', { name: /Main office.*Main Street/u })).toBeVisible();
+  await office.getByRole('button', { name: /Main office.*Main Street/u }).click();
   await expect(office.locator('[data-configuration-section=offices] textarea').first()).toHaveValue('Main Street');
   const confirmation = office.getByLabel('I reviewed these public details and want to publish them for this organisation’s website');
   await confirmation.check();

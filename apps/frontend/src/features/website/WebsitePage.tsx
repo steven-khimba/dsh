@@ -30,7 +30,7 @@ export function WebsitePage({ client, profile, hash, onNavigate }: FeatureProps)
     <nav className="website-nav" aria-label="Website administration">{pages.filter(page => elevated || page.id === 'submissions').map(page => <a key={page.id} href={`#website/${page.id}`}
       aria-current={section === page.id ? 'page' : undefined} onClick={event => { event.preventDefault(); onNavigate(`#website/${page.id}`); }}>{page.label}</a>)}</nav>
     {elevated && visited.has('pages') ? <div hidden={section !== 'pages'}><h2>Pages</h2><WebsitePagesPanel client={client} publicOrigin={origin} /></div> : null}
-    {elevated && visited.has('news') ? <div hidden={section !== 'news'}><h2>News</h2><WebsiteNewsPanel client={client} publicOrigin={origin} /></div> : null}
+    {elevated && visited.has('news') ? <div hidden={section !== 'news'}><h2 className="visually-hidden">News</h2><WebsiteNewsPanel client={client} publicOrigin={origin} /></div> : null}
     {visited.has('submissions') ? <div hidden={section !== 'submissions'}>
       <WebsiteSubmissionsPanel client={client} organisationId={profile.organisationId} onNavigate={onNavigate}
         refreshToken={intakeRevision} canManagePrivacy={elevated} />

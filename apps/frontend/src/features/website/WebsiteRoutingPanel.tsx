@@ -3,10 +3,12 @@ import type { OfficeClient } from '../../adapters/office-client.js';
 import { createSettingsClient, type OfficeMember } from '../../adapters/settings-client.js';
 import { loadWebsiteRouting, saveWebsiteRouting, type WebsiteAssignees, type WebsiteRequestKind, type WebsiteRouting } from '../../adapters/website-routing-client.js';
 import { errorMessage } from '../../shared/Status.js';
+import './website-enquiries.css';
 
-const requestKinds: readonly { readonly kind: WebsiteRequestKind; readonly label: string }[] = [
-  { kind: 'enquiry', label: 'Property enquiries' }, { kind: 'valuation_request', label: 'Valuation requests' },
-  { kind: 'viewing_request', label: 'Viewing requests' },
+const requestKinds: readonly { readonly kind: WebsiteRequestKind; readonly label: string; readonly description: string }[] = [
+  { kind: 'enquiry', label: 'Property enquiries', description: 'General questions sent from a property page.' },
+  { kind: 'valuation_request', label: 'Valuation requests', description: 'Requests from owners considering a sale or letting.' },
+  { kind: 'viewing_request', label: 'Viewing requests', description: 'Requests to arrange a property viewing.' },
 ];
 
 export function WebsiteRoutingPanel({ client, organisationId }: { readonly client: OfficeClient; readonly organisationId: string }) {
@@ -37,19 +39,22 @@ export function WebsiteRoutingPanel({ client, organisationId }: { readonly clien
       .catch((error: unknown) => { setFailure(errorMessage(error)); })
       .finally(() => { setBusy(false); });
   };
-  return <section className="property-catalogue-admin"><h2>Request assignment</h2>
-    <p>Choose who receives each new website request. Existing requests are unchanged.</p>
+  const changed = state !== undefined && assignees !== undefined
+    && JSON.stringify(state.assignees) !== JSON.stringify(assignees);
+  return <section className="property-catalogue-admin website-routing"><header><h2>Request assignment</h2>
+    <p>Choose who receives each type of new website request. This does not change requests already received.</p></header>
     {failure ? <div><p role="alert" className="property-error">{failure}</p>{!state ? <button type="button" onClick={() => { setFailure(undefined); setBusy(true); setRetry(value => value + 1); }}>Try again</button> : null}</div> : null}
     {busy && !state ? <p role="status">Loading request settings…</p> : null}
-    {state && assignees ? <form onSubmit={submit}>{requestKinds.map(({ kind, label }) => <label key={kind}>{label}
-      <select value={assignees[kind] ?? ''} disabled={busy} onChange={event => {
+    {state && assignees ? <form onSubmit={submit}><div className="website-routing__list">{requestKinds.map(({ kind, label, description }) => <label key={kind} className="website-routing__row">
+      <span><strong>{label}</strong><small>{description}</small></span>
+      <select aria-label={`Assignee for ${label}`} value={assignees[kind] ?? ''} disabled={busy} onChange={event => {
         const value = event.currentTarget.value; setAssignees(current => current ? { ...current, [kind]: value || null } : current); setSaved(false);
       }}><option value="">Unassigned</option>
         {assignees[kind] && !members.some(member => member.id === assignees[kind]) ? <option value={assignees[kind] ?? ''}>Former or inactive staff member</option> : null}
         {members.map(member => <option key={member.id} value={member.id}>{member.name || member.email}</option>)}
-      </select></label>)}
-      <button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save request assignment'}</button>
-      {saved ? <p role="status">Request assignment saved.</p> : null}
+      </select></label>)}</div>
+      <div className="website-routing__footer"><button type="submit" disabled={busy || !changed}>{busy ? 'Saving…' : 'Save assignments'}</button>
+        {saved ? <p role="status">Request assignments saved.</p> : changed ? <p>Changes have not been saved.</p> : <p>Assignments are up to date.</p>}</div>
     </form> : null}
   </section>;
 }

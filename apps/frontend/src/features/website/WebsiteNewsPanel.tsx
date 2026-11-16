@@ -146,7 +146,7 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
       .then(({ signature, media }) => {
         uploadOperations.current.delete(signature);
         change({ ...content, heroImage: { mediaId: media.id, alt: '' } });
-        setMessage('News image uploaded privately. Add meaningful alt text, then save the draft to attach it.');
+        setMessage('Image uploaded. Add a description, then save your draft.');
       })
       .catch((error: unknown) => { setFailure(errorMessage(error)); })
       .finally(() => { setBusy(false); });
@@ -194,7 +194,7 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
         operation.current = undefined;
         setState(current => current ? replaceArticle(current, unpublished) : current);
         setConfirmed(false); setRemoveConfirmed(false);
-        setMessage('News article removed from the consumer website. Its immutable drafts remain in DSH.');
+        setMessage('Article removed from the website. Your saved drafts are still available.');
       })
       .catch((error: unknown) => { setFailure(errorMessage(error)); })
       .finally(() => { setBusy(false); });
@@ -217,13 +217,12 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
     {busy && !state ? <p role="status">Loading News articles…</p> : null}
     {failure ? <div><p className="property-error" role="alert">{failure}</p>{!state ? <button type="button" onClick={() => { setFailure(undefined); setBusy(true); setRetry(value => value + 1); }}>Try again</button> : null}</div> : null}
     {state ? <form onSubmit={save} aria-busy={busy}><fieldset disabled={busy} className="website-edit-fields">
-      <div className="website-editor-toolbar">
-        <div><span className="website-editor-toolbar__eyebrow">News editor</span>
-          <strong>{article?.latestVersion.content.title || 'New article'}</strong>
-          <span>{article ? article.publishedVersionId === article.latestVersion.id ? `Published${dirty ? ' · Unsaved changes' : ''}` : `Saved draft${dirty ? ' · Unsaved changes' : ''}` : dirty ? 'Unsaved changes' : 'Not saved yet'}</span>
+      <div className="news-guided__heading">
+        <div><strong>{content.title || 'New article'}</strong>
+          {(article || dirty) ? <span>{article ? article.publishedVersionId === article.latestVersion.id ? `Published${dirty ? ' · Unsaved changes' : ''}` : `Saved draft${dirty ? ' · Unsaved changes' : ''}` : 'Unsaved changes'}</span> : null}
         </div>
-        <button type="button" className="secondary" aria-current={selectedSlug === '' ? 'page' : undefined}
-          onClick={() => { if (dirty) setPendingSelection(''); else choose(''); }}>New article</button>
+        {(article || dirty) ? <button type="button" className="secondary"
+          onClick={() => { if (dirty) setPendingSelection(''); else choose(''); }}>New article</button> : null}
       </div>
       {state.articles.length > 0 ? <details className="website-article-picker">
         <summary>Saved articles ({String(state.articles.length)})</summary>
@@ -258,12 +257,12 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
         </label>
         <div className="news-guided__image">
           <strong>Cover image <span className="website-editor-help">(optional)</span></strong>
-          <p className="website-editor-help">JPEG, PNG or WebP, up to 2 MiB and 3,840 pixels per side.</p>
+          <p className="website-editor-help">Choose a JPEG, PNG or WebP image up to 2 MiB and 3,840 pixels per side.</p>
           <label>{heroImage ? 'Replace image' : 'Upload image'}
             <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={uploadImage} />
           </label>
           {heroImage ? <>
-            <label>Image alt text
+            <label>Describe this image
               <input required maxLength={300} value={heroImage.alt} onChange={event => {
                 change({ ...content, heroImage: { mediaId: heroImage.mediaId, alt: event.target.value } });
               }} />
@@ -272,10 +271,10 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
           </> : null}
         </div>
         <section className="news-guided__body" aria-labelledby="website-news-blocks-title">
-          <h3 id="website-news-blocks-title">Body</h3>
+          <h3 id="website-news-blocks-title">Article</h3>
           {content.blocks.map((block, index) => <div className="news-guided__block" key={String(index)}>
             <div className="news-guided__block-head">
-              <label>Content type
+              <label>Style
                 <select value={block.type === 'paragraph' ? 'paragraph' : String(block.level)} onChange={event => {
                   const value = event.target.value;
                   patchBlock(index, value === 'paragraph' ? changedBlock(block, 'paragraph') : { type: 'heading', level: value === '3' ? 3 : 2, text: block.text });

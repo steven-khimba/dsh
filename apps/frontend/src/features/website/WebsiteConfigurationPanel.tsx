@@ -9,6 +9,7 @@ import {
   type WebsiteConfigurationState,
 } from '../../adapters/website-configuration-client.js';
 import { errorMessage } from '../../shared/Status.js';
+import './website-configuration.css';
 
 function blankOffice(offices: readonly PublicWebsiteOffice[]): PublicWebsiteOffice {
   const ids = new Set(offices.map(office => office.id));
@@ -40,6 +41,8 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
   const [retry, setRetry] = useState(0);
   const [configuration, setConfiguration] = useState<PublicWebsiteConfiguration>(() => editable(null));
   const [officeKeys, setOfficeKeys] = useState<readonly string[]>(['public-office-row-0']);
+  const [activeOfficeKey, setActiveOfficeKey] = useState<string | null>(null);
+  const [activeSocialIndex, setActiveSocialIndex] = useState<number | null>(null);
   const [teamKeys, setTeamKeys] = useState<readonly string[]>([]);
   const [activeTeamKey, setActiveTeamKey] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
@@ -103,12 +106,18 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
         const target = event.target as HTMLInputElement;
         const invalidSection = target.closest<HTMLElement>('[data-configuration-section]')?.dataset['configurationSection'] as ConfigurationSection | undefined;
         const invalidTeamKey = target.closest<HTMLElement>('[data-team-key]')?.dataset['teamKey'];
-        if ((invalidSection && invalidSection !== section) || (invalidTeamKey && invalidTeamKey !== activeTeamKey)) {
+        const invalidOfficeKey = target.closest<HTMLElement>('[data-office-key]')?.dataset['officeKey'];
+        const invalidSocialIndex = target.closest<HTMLElement>('[data-social-index]')?.dataset['socialIndex'];
+        if ((invalidSection && invalidSection !== section) || (invalidTeamKey && invalidTeamKey !== activeTeamKey)
+          || (invalidOfficeKey && invalidOfficeKey !== activeOfficeKey)
+          || (invalidSocialIndex !== undefined && Number(invalidSocialIndex) !== activeSocialIndex)) {
           event.preventDefault();
           if (!handlingInvalid.current) {
             handlingInvalid.current = true;
             if (invalidSection) setSection(invalidSection);
             if (invalidTeamKey) setActiveTeamKey(invalidTeamKey);
+            if (invalidOfficeKey) setActiveOfficeKey(invalidOfficeKey);
+            if (invalidSocialIndex !== undefined) setActiveSocialIndex(Number(invalidSocialIndex));
             requestAnimationFrame(() => { handlingInvalid.current = false; target.focus(); target.reportValidity(); });
           }
         }
@@ -120,25 +129,38 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
         <input required maxLength={120} value={configuration.name}
           onChange={event => { setConfiguration(current => ({ ...current, name: event.target.value })); setConfirmed(false); setSaved(false); }} />
       </label>
-      <label>Legal name <span className="muted">(optional)</span>
+      <label><span>Legal name <span className="muted">(optional)</span></span>
         <input maxLength={200} value={configuration.legalName ?? ''}
           onChange={event => { const value = event.target.value; setConfiguration(current => ({ ...current,
             ...(value ? { legalName: value } : { legalName: undefined }) })); setConfirmed(false); setSaved(false); }} />
       </label>
-      <label>Description <span className="muted">(optional)</span>
+      <label><span>Description <span className="muted">(optional)</span></span>
         <textarea maxLength={1000} value={configuration.description ?? ''}
           onChange={event => { const value = event.target.value; setConfiguration(current => ({ ...current,
             ...(value ? { description: value } : { description: undefined }) })); setConfirmed(false); setSaved(false); }} />
       </label>
-      <label>Browser theme colour <span className="muted">(optional, hexadecimal)</span>
+      <label><span>Browser theme colour <span className="muted">(optional, hexadecimal)</span></span>
         <input maxLength={7} pattern="#[0-9A-Fa-f]{6}" placeholder="#006633" value={configuration.accent ?? ''}
           onChange={event => { const value = event.target.value; setConfiguration(current => ({ ...current,
             ...(value ? { accent: value } : { accent: undefined }) })); setConfirmed(false); setSaved(false); }} />
       </label>
       </div>
       <section className="website-settings-editor" data-configuration-section="social" hidden={section !== 'social'} aria-labelledby="public-social-title"><h3 id="public-social-title">Social links</h3>
-        {(configuration.socialLinks ?? []).map((link, index) => <fieldset key={String(index)}>
-          <legend>Social link {String(index + 1)}</legend>
+        <p>Choose which social profiles appear on your public website.</p>
+        {activeSocialIndex === null ? <div className="website-configuration-list">
+          {(configuration.socialLinks ?? []).length === 0 ? <p>No social links added yet.</p> : null}
+          {(configuration.socialLinks ?? []).map((link, index) => <button key={String(index)} type="button" className="website-configuration-list__row" onClick={() => { setActiveSocialIndex(index); }}>
+            <span><strong>{link.label || 'New social link'}</strong><small>{link.url || 'Add a web address'}</small></span><span aria-hidden="true">›</span>
+          </button>)}
+          {(configuration.socialLinks?.length ?? 0) < 10 ? <button type="button" className="website-configuration-list__add" onClick={() => {
+            const index = configuration.socialLinks?.length ?? 0;
+            setConfiguration(current => ({ ...current, socialLinks: [...(current.socialLinks ?? []), { label: '', url: '' }] }));
+            setActiveSocialIndex(index); setConfirmed(false); setSaved(false);
+          }}>+ Add social link</button> : null}
+        </div> : null}
+        {(configuration.socialLinks ?? []).map((link, index) => <div className="website-configuration-editor" data-social-index={String(index)} hidden={activeSocialIndex !== index} key={String(index)}>
+          <button type="button" className="text-button website-configuration-editor__back" onClick={() => { setActiveSocialIndex(null); }}>‹ All social links</button>
+          <h4>{link.label || 'New social link'}</h4>
           <label>Label<input required maxLength={80} value={link.label} onChange={event => {
             const label = event.currentTarget.value;
             setConfiguration(current => ({ ...current, socialLinks: (current.socialLinks ?? []).map((item, i) => i === index ? { ...item, label } : item) })); setConfirmed(false); setSaved(false);
@@ -147,19 +169,29 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
             const url = event.currentTarget.value;
             setConfiguration(current => ({ ...current, socialLinks: (current.socialLinks ?? []).map((item, i) => i === index ? { ...item, url } : item) })); setConfirmed(false); setSaved(false);
           }} /></label>
-          <button type="button" className="text-button" onClick={() => { setConfiguration(current => {
+          <button type="button" className="website-configuration-editor__done" onClick={() => { setActiveSocialIndex(null); }}>Done</button>
+          <button type="button" className="text-button website-configuration-editor__remove" onClick={() => { setConfiguration(current => {
             const links = (current.socialLinks ?? []).filter((_, i) => i !== index);
             return { ...current, socialLinks: links.length ? links : undefined };
-          }); setConfirmed(false); setSaved(false); }}>Remove social link</button>
-        </fieldset>)}
-        {(configuration.socialLinks?.length ?? 0) < 10 ? <button type="button" className="text-button" onClick={() => {
-          setConfiguration(current => ({ ...current, socialLinks: [...(current.socialLinks ?? []), { label: '', url: '' }] })); setConfirmed(false); setSaved(false);
-        }}>Add social link</button> : null}
+          }); setActiveSocialIndex(null); setConfirmed(false); setSaved(false); }}>Remove social link</button>
+        </div>)}
       </section>
       <section className="property-website-configuration__offices website-settings-editor" data-configuration-section="offices" hidden={section !== 'offices'} aria-labelledby="public-offices-title">
         <h3 id="public-offices-title">Public offices</h3>
-        {configuration.offices.map((office, index) => <fieldset key={officeKeys[index]}>
-          <legend>Office {String(index + 1)}</legend>
+        <p>These are the offices customers can see and contact.</p>
+        {activeOfficeKey === null ? <div className="website-configuration-list">
+          {configuration.offices.map((office, index) => <button key={officeKeys[index]} type="button" className="website-configuration-list__row" onClick={() => { setActiveOfficeKey(officeKeys[index] ?? null); }}>
+            <span><strong>{office.name || 'New office'}</strong><small>{office.address || 'Add an address'}</small></span><span aria-hidden="true">›</span>
+          </button>)}
+          {configuration.offices.length < 20 ? <button type="button" className="website-configuration-list__add" onClick={() => {
+            const key = `public-office-row-${String(nextOfficeKey.current++)}`;
+            setConfiguration(current => ({ ...current, offices: [...current.offices, blankOffice(current.offices)] }));
+            setOfficeKeys(current => [...current, key]); setActiveOfficeKey(key); setConfirmed(false); setSaved(false);
+          }}>+ Add office</button> : null}
+        </div> : null}
+        {configuration.offices.map((office, index) => <div className="website-configuration-editor website-office-editor" data-office-key={officeKeys[index]} hidden={activeOfficeKey !== officeKeys[index]} key={officeKeys[index]}>
+          <button type="button" className="text-button website-configuration-editor__back" onClick={() => { setActiveOfficeKey(null); }}>‹ All offices</button>
+          <h4>{office.name || 'New office'}</h4>
           <label>Name
             <input required maxLength={120} value={office.name}
               onChange={event => { patchOffice(index, { name: event.target.value }); }} />
@@ -168,13 +200,13 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
             <textarea required maxLength={500} value={office.address}
               onChange={event => { patchOffice(index, { address: event.target.value }); }} />
           </label>
-          <label>Telephone <span className="muted">(optional)</span>
+          <label><span>Telephone <span className="muted">(optional)</span></span>
             <input maxLength={100} pattern={'\\+?(?:[(). \\-]*[0-9]){7,15}[(). \\-]*'}
               title="Use 7 to 15 digits with spaces or + ( ) . -"
               value={office.telephone ?? ''}
               onChange={event => { patchOffice(index, { telephone: event.target.value || undefined }); }} />
           </label>
-          <label>Email <span className="muted">(optional)</span>
+          <label><span>Email <span className="muted">(optional)</span></span>
             <input type="email" maxLength={320} value={office.email ?? ''}
               onChange={event => { patchOffice(index, { email: event.target.value || undefined }); }} />
           </label>
@@ -193,26 +225,22 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
                   <label>Closes<input required type="time" min={entry.open} value={entry.close} onChange={event => { patchDay({ ...entry, close: event.currentTarget.value }); }} /></label></> : null}
               </div>;
             })}
-            <label>Opening hours note <span className="muted">(optional)</span><textarea maxLength={500} value={office.openingHours?.note ?? ''} onChange={event => {
+            <label><span>Opening hours note <span className="muted">(optional)</span></span><textarea maxLength={500} value={office.openingHours?.note ?? ''} onChange={event => {
               patchOffice(index, { openingHours: { week: office.openingHours?.week ?? [], note: event.currentTarget.value || undefined } });
             }} /></label>
             {office.openingHours ? <button type="button" className="text-button" onClick={() => { patchOffice(index, { openingHours: undefined }); }}>Remove opening hours</button> : null}
           </fieldset>
-          {configuration.offices.length > 1 ? <button type="button" className="text-button"
+          <button type="button" className="website-configuration-editor__done" onClick={() => { setActiveOfficeKey(null); }}>Done</button>
+          {configuration.offices.length > 1 ? <button type="button" className="text-button website-configuration-editor__remove"
             onClick={() => { setConfiguration(current => ({ ...current,
               offices: current.offices.filter((_, position) => position !== index),
               ...(current.team === undefined ? {} : { team: current.team.map(member => member.officeId === office.id
                 ? { ...member, officeId: undefined } : member) }),
             }));
-              setOfficeKeys(current => current.filter((_, position) => position !== index)); setConfirmed(false); setSaved(false); }}>
+              setOfficeKeys(current => current.filter((_, position) => position !== index)); setActiveOfficeKey(null); setConfirmed(false); setSaved(false); }}>
             Remove office
           </button> : null}
-        </fieldset>)}
-        {configuration.offices.length < 20 ? <button type="button" className="text-button"
-          onClick={() => { setConfiguration(current => ({ ...current, offices: [...current.offices, blankOffice(current.offices)] }));
-            setOfficeKeys(current => [...current, `public-office-row-${String(nextOfficeKey.current++)}`]); setConfirmed(false); setSaved(false); }}>
-          Add office
-        </button> : null}
+        </div>)}
       </section>
       <section className="property-website-configuration__team website-settings-editor" data-configuration-section="team" hidden={section !== 'team'} aria-labelledby="public-team-title">
         <h3 id="public-team-title">Public team</h3>
