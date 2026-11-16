@@ -93,7 +93,7 @@ for (const access of [
     await expect(page.getByRole('heading', { name: 'Connector setup' })).toHaveCount(access.elevated ? 1 : 0);
     if (!access.elevated) {
       await page.getByRole('link', { name: 'Connections', exact: true }).click();
-      await expect(page.getByText('Your administrator has not enabled this connection.')).toBeVisible();
+      await expect(page.getByText('Your administrator has not enabled this provider.', { exact: true })).toBeVisible();
     }
   });
 }
