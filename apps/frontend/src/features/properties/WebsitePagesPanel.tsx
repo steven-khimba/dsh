@@ -5,9 +5,11 @@ import {
   publishWebsitePage,
   saveWebsitePageDraft,
   websitePageIdentities,
+  websiteOfficialLegalLinks,
   type WebsitePage,
   type WebsitePageContent,
   type WebsitePageIdentity,
+  type WebsiteOfficialLegalLink,
   type WebsitePageSection,
   type WebsitePagesState,
 } from '../../adapters/website-pages-client.js';
@@ -39,9 +41,50 @@ function withDescription(content: WebsitePageContent, value: string): WebsitePag
   return withoutDescription;
 }
 
+function withLegalResources(
+  content: WebsitePageContent,
+  contactEmail: string,
+  selectedLinks: ReadonlySet<WebsiteOfficialLegalLink>,
+): WebsitePageContent {
+  const officialLinks = websiteOfficialLegalLinks.map(link => link.id).filter(link => selectedLinks.has(link));
+  if (!contactEmail && officialLinks.length === 0) {
+    const { legalResources: _legalResources, ...withoutLegalResources } = content;
+    return withoutLegalResources;
+  }
+  return { ...content, legalResources: {
+    ...(contactEmail ? { contactEmail } : {}),
+    ...(officialLinks.length > 0 ? { officialLinks } : {}),
+  } };
+}
+
 function replacePage(state: WebsitePagesState, page: WebsitePage): WebsitePagesState {
   return { ...state, pages: [...state.pages.filter(candidate => candidate.slug !== page.slug), page]
     .sort((left, right) => left.slug.localeCompare(right.slug)) };
+}
+
+export function WebsiteLegalResourcesFields(props: {
+  readonly content: WebsitePageContent;
+  readonly onChange: (content: WebsitePageContent) => void;
+}) {
+  return <fieldset>
+    <legend>Official legal resources</legend>
+    <p>Select only the reviewed resources that should appear with this policy. DSH stores fixed identifiers; the website owns their official labels and destinations.</p>
+    <label>Privacy contact email <span className="muted">(optional)</span>
+      <input type="email" maxLength={254} value={props.content.legalResources?.contactEmail ?? ''} onChange={event => {
+        props.onChange(withLegalResources(props.content, event.target.value,
+          new Set(props.content.legalResources?.officialLinks ?? [])));
+      }} />
+    </label>
+    {websiteOfficialLegalLinks.map(link => <label key={link.id} className="property-catalogue-admin__confirmation">
+      <input type="checkbox" checked={props.content.legalResources?.officialLinks?.includes(link.id) ?? false}
+        onChange={event => {
+          const links = new Set(props.content.legalResources?.officialLinks ?? []);
+          if (event.currentTarget.checked) links.add(link.id); else links.delete(link.id);
+          props.onChange(withLegalResources(props.content, props.content.legalResources?.contactEmail ?? '', links));
+        }} />
+      {link.label}
+    </label>)}
+  </fieldset>;
 }
 
 export function WebsitePagesPanel({ client }: { readonly client: OfficeClient }) {
@@ -125,6 +168,7 @@ export function WebsitePagesPanel({ client }: { readonly client: OfficeClient })
           change(withDescription(content, event.target.value));
         }} />
       </label>
+      {selected.type === 'legal' ? <WebsiteLegalResourcesFields content={content} onChange={change} /> : null}
       <section className="property-website-pages__sections" aria-labelledby="website-page-sections-title">
         <h3 id="website-page-sections-title">Page sections</h3>
         {content.sections.map((section, index) => <fieldset key={section.id}>

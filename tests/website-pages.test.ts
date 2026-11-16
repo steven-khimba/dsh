@@ -9,6 +9,7 @@ const content = {
 };
 const identities = {
   about: { slug: 'about', type: 'about' }, buying: { slug: 'buying', type: 'buying' },
+  privacy: { slug: 'privacy-policy', type: 'legal' },
 } as const;
 
 function mutation(path: string, method: string, body: unknown, key = crypto.randomUUID(), user = 'alice'): Request {
@@ -127,6 +128,82 @@ describe('staff-managed consumer website pages', () => {
       content: { ...content, title: 'About Coonan Property #1 (local-first)' },
     }), env);
     expect(punctuation.status).toBe(201);
+  });
+
+  it('stores and publicly projects only bounded legal resources on legal fixed pages', async () => {
+    const { env } = await environment();
+    attachCrm(env);
+    const legalContent = { ...content, title: 'Privacy notice', legalResources: {
+      contactEmail: 'privacy@coonan.com',
+      officialLinks: ['dpc-raise-concern', 'psra-register', 'psra-complaints'],
+    } };
+    const draft = await app.fetch(mutation('/api/website-pages/privacy-policy/draft', 'PUT', {
+      siteId: 'site-a', identity: identities.privacy, expectedRevision: null, content: legalContent,
+    }), env);
+    expect(draft.status).toBe(201);
+    const page = (await draft.json() as { page: { id: string; revision: number; latestVersion: { id: string; content: unknown } } }).page;
+    expect(page.latestVersion.content).toEqual(legalContent);
+    expect((await app.fetch(mutation(`/api/website-pages/${page.id}/publish`, 'POST', {
+      expectedRevision: page.revision, versionId: page.latestVersion.id, confirmed: true,
+    }), env)).status).toBe(200);
+    const headers = { 'x-crm-site-id': 'site-a', authorization: `Bearer ${'a'.repeat(32)}` };
+    expect(await (await app.fetch(new Request('https://office.example.com/website/v1/public/pages/privacy-policy', { headers }), env)).json())
+      .toMatchObject({ siteId: 'site-a', page: { type: 'legal', slug: 'privacy-policy', content: legalContent } });
+  });
+
+  it('rejects legal resources on non-legal pages and rejects unbounded resource fields and identifiers', async () => {
+    const { env } = await environment();
+    attachCrm(env);
+    const resources = { contactEmail: 'privacy@coonan.com', officialLinks: ['dpc-raise-concern'] };
+    expect((await app.fetch(mutation('/api/website-pages/about/draft', 'PUT', {
+      siteId: 'site-a', identity: identities.about, expectedRevision: null,
+      content: { ...content, legalResources: resources },
+    }), env)).status).toBe(400);
+    for (const legalResources of [
+      { officialLinks: ['dpc-raise-concern', 'dpc-raise-concern'] },
+      { officialLinks: ['dpc-raise-concern', 'psra-register', 'psra-complaints', 'psra-register'] },
+      { officialLinks: ['https://example.com'] },
+      { contactEmail: 'not-an-email' },
+      { contactEmail: 'privacy@coonan.com', url: 'https://example.com' },
+      { officialLinks: ['dpc-raise-concern'], labels: ['Custom label'] },
+    ]) {
+      expect((await app.fetch(mutation('/api/website-pages/privacy-policy/draft', 'PUT', {
+        siteId: 'site-a', identity: identities.privacy, expectedRevision: null,
+        content: { ...content, title: 'Privacy notice', legalResources },
+      }), env)).status).toBe(400);
+    }
+  });
+
+  it('fails closed on malformed stored legal resources before publication changes page state', async () => {
+    const { env, db } = await environment();
+    attachCrm(env);
+    const draft = await app.fetch(mutation('/api/website-pages/about/draft', 'PUT', {
+      siteId: 'site-a', identity: identities.about, expectedRevision: null, content,
+    }), env);
+    const page = (await draft.json() as { page: { id: string; revision: number; latestVersion: { id: string } } }).page;
+    const malformedContent = { ...content, legalResources: {
+      contactEmail: 'privacy@coonan.com', officialLinks: ['dpc-raise-concern'],
+    } };
+    db.raw.prepare('UPDATE estate_website_page_versions SET content_json=? WHERE id=?')
+      .run(JSON.stringify(malformedContent), page.latestVersion.id);
+
+    const staff = await app.fetch(accountRequest('/api/website-pages'), env);
+    expect(staff.status).toBe(500);
+    expect(await staff.text()).not.toContain('privacy@coonan.com');
+    const publish = await app.fetch(mutation(`/api/website-pages/${page.id}/publish`, 'POST', {
+      expectedRevision: page.revision, versionId: page.latestVersion.id, confirmed: true,
+    }), env);
+    expect(publish.status).toBe(500);
+    expect(db.raw.prepare('SELECT revision,published_version_id FROM estate_website_pages WHERE id=?').get(page.id))
+      .toEqual({ revision: 1, published_version_id: null });
+
+    db.raw.prepare(`UPDATE estate_website_pages SET published_version_id=?,published_revision=2,
+      published_by='alice',published_at=1 WHERE id=?`).run(page.latestVersion.id, page.id);
+    const publicResponse = await app.fetch(new Request('https://office.example.com/website/v1/public/pages/about', { headers: {
+      'x-crm-site-id': 'site-a', authorization: `Bearer ${'a'.repeat(32)}`,
+    } }), env);
+    expect(publicResponse.status).toBe(500);
+    expect(await publicResponse.text()).not.toContain('privacy@coonan.com');
   });
 
   it('serves only the credential-bound published version without exposing staff metadata', async () => {

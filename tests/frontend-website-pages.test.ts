@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type { OfficeClient } from '../apps/frontend/src/adapters/office-client.js';
 import {
   loadWebsitePages,
@@ -7,12 +9,19 @@ import {
   websitePageIdentities,
   type WebsitePage,
 } from '../apps/frontend/src/adapters/website-pages-client.js';
+import { WebsiteLegalResourcesFields } from '../apps/frontend/src/features/properties/WebsitePagesPanel.js';
 
 const page: WebsitePage = {
   id: '5c78f22b-1d9a-4e7e-a8c2-c32faf1b80e5', siteId: 'coonan-public', type: 'about', slug: 'about', revision: 3,
   publishedVersionId: null, publishedAt: null,
   latestVersion: { id: '03683ed9-6eab-420e-8385-cdd741bf7515', version: 2, createdAt: 1_700_000_000,
     content: { title: 'About Coonan Property', sections: [{ id: 'overview', heading: 'Overview', body: ['Local property expertise.'] }] } },
+};
+const legalPage: WebsitePage = {
+  ...page, type: 'legal', slug: 'privacy-policy',
+  latestVersion: { ...page.latestVersion, content: { ...page.latestVersion.content, title: 'Privacy notice', legalResources: {
+    contactEmail: 'privacy@coonan.com', officialLinks: ['dpc-raise-concern', 'psra-complaints'],
+  } } },
 };
 
 describe('website pages client', () => {
@@ -60,5 +69,36 @@ describe('website pages client', () => {
     request.mockResolvedValueOnce({ siteId: 'coonan-public', pages: [{ ...page,
       latestVersion: { ...page.latestVersion, content: { ...page.latestVersion.content, title: '**Formatted**' } } }] });
     await expect(loadWebsitePages(client)).rejects.toThrow('website page response is invalid');
+  });
+
+  it('accepts only fixed legal-resource identifiers on legal pages', async () => {
+    const request = vi.fn<() => Promise<unknown>>(async () => ({ siteId: legalPage.siteId, pages: [legalPage] }));
+    const client = { request, cancelPending: vi.fn(), dispose: vi.fn() } as unknown as OfficeClient;
+    await expect(loadWebsitePages(client)).resolves.toEqual({ siteId: legalPage.siteId, pages: [legalPage] });
+    request.mockResolvedValueOnce({ siteId: page.siteId, pages: [{ ...page,
+      latestVersion: { ...page.latestVersion, content: legalPage.latestVersion.content } }] });
+    await expect(loadWebsitePages(client)).rejects.toThrow('website page response is invalid');
+    for (const legalResources of [
+      { officialLinks: ['dpc-raise-concern', 'dpc-raise-concern'] },
+      { officialLinks: ['custom-link'] },
+      { contactEmail: 'privacy@coonan.com', url: 'https://example.com' },
+    ]) {
+      request.mockResolvedValueOnce({ siteId: legalPage.siteId, pages: [{ ...legalPage, latestVersion: {
+        ...legalPage.latestVersion, content: { ...legalPage.latestVersion.content, legalResources },
+      } }] });
+      await expect(loadWebsitePages(client)).rejects.toThrow('website page response is invalid');
+    }
+  });
+
+  it('renders reviewable fixed choices without accepting a URL or custom label', () => {
+    const markup = renderToStaticMarkup(createElement(WebsiteLegalResourcesFields, {
+      content: legalPage.latestVersion.content, onChange: vi.fn(),
+    }));
+    expect(markup).toContain('Privacy contact email');
+    expect(markup).toContain('Data Protection Commission: raise a concern');
+    expect(markup).toContain('PSRA public register');
+    expect(markup).toContain('PSRA complaints process');
+    expect(markup).not.toContain('type="url"');
+    expect(markup).not.toContain('href=');
   });
 });

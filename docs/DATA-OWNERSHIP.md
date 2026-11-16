@@ -131,6 +131,13 @@ pointer. Public index and detail reads validate the CRM site credential first
 and project only the selected published version. This first slice is plain text;
 it stores no external media URL or untracked editorial object.
 
+The two fixed legal pages may additionally store one reviewed contact email and
+a unique, bounded selection of the fixed `dpc-raise-concern`, `psra-register`
+and `psra-complaints` resource identifiers in their existing version
+`content_json`. The consumer website owns the corresponding official labels and
+destinations. DSH accepts no arbitrary legal-resource URL, label or HTML, and
+News and other fixed pages cannot carry this field.
+
 The private trace archive is a derived, immutable copy of new runtime activity.
 It carries the organisation, workspace and session identities of its source, but
 it does not make the conversation shared or create another editable conversation

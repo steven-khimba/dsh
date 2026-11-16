@@ -10,11 +10,22 @@ export const websitePageIdentities = [
 
 export type WebsitePageIdentity = typeof websitePageIdentities[number];
 export type WebsitePageSlug = WebsitePageIdentity['slug'];
+export const websiteOfficialLegalLinks = [
+  { id: 'dpc-raise-concern', label: 'Data Protection Commission: raise a concern' },
+  { id: 'psra-register', label: 'PSRA public register' },
+  { id: 'psra-complaints', label: 'PSRA complaints process' },
+] as const;
+export type WebsiteOfficialLegalLink = typeof websiteOfficialLegalLinks[number]['id'];
+export interface WebsiteLegalResources {
+  readonly contactEmail?: string;
+  readonly officialLinks?: readonly WebsiteOfficialLegalLink[];
+}
 export interface WebsitePageSection { readonly id: string; readonly heading: string; readonly body: readonly string[] }
 export interface WebsitePageContent {
   readonly title: string;
   readonly description?: string;
   readonly sections: readonly WebsitePageSection[];
+  readonly legalResources?: WebsiteLegalResources;
 }
 export interface WebsitePage {
   readonly id: string;
@@ -52,10 +63,37 @@ function editorialText(value: unknown, maximum: number): string | undefined {
 function positiveInteger(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 }
+function hasOnlyKeys(value: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  return Object.keys(value).every(key => allowed.has(key));
+}
 function identity(slug: unknown, type: unknown): WebsitePageIdentity | undefined {
   return websitePageIdentities.find(candidate => candidate.slug === slug && candidate.type === type);
 }
-function parseContent(value: unknown): WebsitePageContent {
+function parseLegalResources(value: unknown): WebsiteLegalResources {
+  const source = record(value);
+  if (!source || !hasOnlyKeys(source, new Set(['contactEmail', 'officialLinks']))) {
+    throw new Error('The website page response is invalid.');
+  }
+  const contactEmail = source['contactEmail'];
+  if (contactEmail !== undefined && (typeof contactEmail !== 'string' || contactEmail.length > 254
+    || contactEmail !== contactEmail.trim() || contactEmail !== contactEmail.toLowerCase()
+    || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(contactEmail))) {
+    throw new Error('The website page response is invalid.');
+  }
+  const officialLinksSource = source['officialLinks'];
+  const officialLinkIds = new Set<unknown>(websiteOfficialLegalLinks.map(link => link.id));
+  if (officialLinksSource !== undefined && (!Array.isArray(officialLinksSource)
+    || officialLinksSource.length > websiteOfficialLegalLinks.length
+    || officialLinksSource.some(link => !officialLinkIds.has(link))
+    || new Set(officialLinksSource).size !== officialLinksSource.length)) {
+    throw new Error('The website page response is invalid.');
+  }
+  return {
+    ...(contactEmail === undefined ? {} : { contactEmail }),
+    ...(officialLinksSource === undefined ? {} : { officialLinks: officialLinksSource as WebsiteOfficialLegalLink[] }),
+  };
+}
+function parseContent(value: unknown, pageIdentity: WebsitePageIdentity): WebsitePageContent {
   const source = record(value);
   const title = editorialText(source?.['title'], 160);
   const description = source?.['description'] === undefined ? undefined : editorialText(source['description'], 320);
@@ -70,7 +108,10 @@ function parseContent(value: unknown): WebsitePageContent {
     || sections.some(item => !item) || new Set(sections.map(item => item?.id)).size !== sections.length) {
     throw new Error('The website page response is invalid.');
   }
-  return { title, ...(description ? { description } : {}), sections: sections as WebsitePageSection[] };
+  const legalResourcesSource = source?.['legalResources'];
+  if (legalResourcesSource !== undefined && pageIdentity.type !== 'legal') throw new Error('The website page response is invalid.');
+  return { title, ...(description ? { description } : {}), sections: sections as WebsitePageSection[],
+    ...(legalResourcesSource === undefined ? {} : { legalResources: parseLegalResources(legalResourcesSource) }) };
 }
 function parsePage(value: unknown): WebsitePage {
   const source = record(value), latest = record(source?.['latestVersion']);
@@ -85,7 +126,7 @@ function parsePage(value: unknown): WebsitePage {
     || publishedAt !== null && !positiveInteger(publishedAt)) throw new Error('The website page response is invalid.');
   return { id, siteId, type: foundIdentity.type, slug: foundIdentity.slug, revision,
     publishedVersionId: publishedVersionId as string | null, publishedAt: publishedAt as number | null,
-    latestVersion: { id: versionId, version, content: parseContent(latest?.['content']), createdAt } };
+    latestVersion: { id: versionId, version, content: parseContent(latest?.['content'], foundIdentity), createdAt } };
 }
 function pageEnvelope(value: unknown): WebsitePage {
   const page = record(value)?.['page'];
