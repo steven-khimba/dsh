@@ -137,7 +137,7 @@ export function WebsiteSubmissionsPanel({
   readonly canManagePrivacy?: boolean;
 }) {
   const client = useMemo(() => createWebsiteIntakeClient(officeClient), [officeClient]);
-  const [filter, setFilter] = useState<WebsiteIntakeStatus | "all">("new");
+  const [filter, setFilter] = useState<WebsiteIntakeStatus | "all">("all");
   const [cursors, setCursors] = useState<readonly (WebsiteIntakeCursor | undefined)[]>([]);
   const [before, setBefore] = useState<WebsiteIntakeCursor>();
   const [items, setItems] = useState<readonly WebsiteIntakeItem[]>([]);
@@ -258,6 +258,7 @@ export function WebsiteSubmissionsPanel({
           </small> : null}
         </div>
         <div className="website-submissions__actions">
+          <span>Assigned to: {item.assignedAgentId === null ? 'Unassigned' : item.assignedAgentName || 'Former staff member'}</span>
           {item.propertyId ? <a href={propertyHash(organisationId, item.propertyId)} onClick={(event) => {
             event.preventDefault();
             onNavigate(propertyHash(organisationId, item.propertyId ?? ""));

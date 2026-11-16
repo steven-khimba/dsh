@@ -15,6 +15,7 @@ export interface Env {
   ESTATE_SOCIAL_VIDEO_MUSIC?: string;
   ESTATE_SOCIAL_VIDEO_DAILY_GENERATIONS?: string;
   ESTATE_SOCIAL_VIDEO_DAILY_NARRATION_CHARACTERS?: string;
+  WEBSITE_PUBLIC_ORIGINS?: string;
   ESTATE_IMAGES?: ImagesBinding;
   TRACE_ARCHIVE?: R2Bucket;
   DB: D1Database; FILES: R2Bucket; ASSETS: Fetcher; CRM?: Fetcher;

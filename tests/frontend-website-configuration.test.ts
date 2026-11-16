@@ -20,7 +20,7 @@ describe('public website configuration client', () => {
     const request = vi.fn(async () => response());
     const client = { request, cancelPending: vi.fn(), dispose: vi.fn() } as unknown as OfficeClient;
     const current = await loadWebsiteConfiguration(client);
-    expect(current).toEqual({ siteId: 'coonan-public', configuration, configurationSha256: 'a'.repeat(64) });
+    expect(current).toEqual({ siteId: 'coonan-public', configuration, configurationSha256: 'a'.repeat(64), publicOrigin: null });
     await expect(saveWebsiteConfiguration(client, current, configuration)).resolves.toEqual(current);
     expect(request).toHaveBeenNthCalledWith(1, '/api/crm/website-public-configuration');
     expect(request).toHaveBeenNthCalledWith(2, '/api/crm/website-public-configuration', expect.objectContaining({
@@ -34,7 +34,7 @@ describe('public website configuration client', () => {
     const request = vi.fn(async () => response(null, null));
     const client = { request, cancelPending: vi.fn(), dispose: vi.fn() } as unknown as OfficeClient;
     await expect(loadWebsiteConfiguration(client)).resolves.toEqual({
-      siteId: 'coonan-public', configuration: null, configurationSha256: null,
+      siteId: 'coonan-public', configuration: null, configurationSha256: null, publicOrigin: null,
     });
     request.mockResolvedValueOnce(response(null, configuration));
     await expect(loadWebsiteConfiguration(client)).rejects.toThrow('invalid website configuration state');
@@ -54,11 +54,24 @@ describe('public website configuration client', () => {
   });
 
   it('keeps legacy public configuration without a team compatible', async () => {
-    const legacy = { ...configuration, team: undefined };
+    const { team: _team, ...legacy } = configuration;
     const request = vi.fn(async () => response('a'.repeat(64), legacy));
     const client = { request, cancelPending: vi.fn(), dispose: vi.fn() } as unknown as OfficeClient;
     await expect(loadWebsiteConfiguration(client)).resolves.toEqual({
-      siteId: 'coonan-public', configuration: legacy, configurationSha256: 'a'.repeat(64),
+      siteId: 'coonan-public', configuration: legacy, configurationSha256: 'a'.repeat(64), publicOrigin: null,
     });
   });
+  it('retains social links, opening hours and only an HTTPS origin', async () => {
+    const extended: PublicWebsiteConfiguration = { ...configuration,
+      socialLinks: [{ label: 'Instagram', url: 'https://example.com/agency' }],
+      offices: [{ ...configuration.offices[0]!, openingHours: { week: [{ day: 0, open: '09:00', close: '17:00' }], note: 'By appointment on holidays' } }],
+    };
+    const request = vi.fn(async () => ({ result: { ...response('a'.repeat(64), extended).result, publicOrigin: 'https://example.com' } }));
+    const client = { request, cancelPending: vi.fn(), dispose: vi.fn() } as unknown as OfficeClient;
+    await expect(loadWebsiteConfiguration(client)).resolves.toEqual({ siteId: 'coonan-public', configuration: extended,
+      configurationSha256: 'a'.repeat(64), publicOrigin: 'https://example.com' });
+    request.mockResolvedValueOnce({ result: { ...response('a'.repeat(64), extended).result, publicOrigin: 'https://user@example.com' } });
+    await expect(loadWebsiteConfiguration(client)).rejects.toThrow('origin was invalid');
+  });
+
 });

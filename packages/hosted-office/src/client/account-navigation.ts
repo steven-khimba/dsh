@@ -5,8 +5,8 @@ import {
 } from './route-segment.js';
 
 export interface AccountNavigationTarget {
-  panel: 'dsh-email.workbench' | `dsh-email.shared.${string}` | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings' | 'office-agency-brand' | 'schedules' | 'office-calendar';
-  section: 'email' | 'today' | 'properties' | 'people' | 'settings' | 'agency-brand' | 'scheduled' | 'calendar';
+  panel: 'dsh-email.workbench' | `dsh-email.shared.${string}` | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings' | 'office-agency-brand' | 'schedules' | 'office-calendar' | 'office-website';
+  section: 'email' | 'today' | 'properties' | 'people' | 'settings' | 'agency-brand' | 'scheduled' | 'calendar' | 'website';
   destination: string;
 }
 
@@ -17,6 +17,7 @@ export interface AccountNavigationAccess {
   today?: boolean;
   work?: boolean;
   agencyBrand?: boolean;
+  website?: boolean;
   organisationId?: string;
 }
 
@@ -36,6 +37,7 @@ const PANELS = {
   properties: 'estate-properties',
   people: 'estate-people',
   settings: 'office-settings',
+  website: 'office-website',
 } as const;
 
 const calendarDestination = /^#calendar(?:\/(?:month|week|day)\/(\d{4}-\d{2}-\d{2}))?$/u;
@@ -131,6 +133,7 @@ export function resolveAccountNavigation(
     if (!root || access.propertiesRoot === false) return null;
   }
   if (requested === 'people' && !access.people) return null;
+  if (requested === 'website' && access.website !== true) return null;
   if (requested === 'today' && access.today === false) return null;
   if (requested === 'work' && access.work === false && destination !== '#work/files') return null;
   if (requested === 'chats' && access.work === false) return null;
@@ -175,6 +178,9 @@ export function resolveAccountNavigation(
   } else if (canonicalSection === 'calendar' && typeof destination === 'string'
     && validCalendarDestination(destination)) {
     canonicalDestination = destination;
+  } else if (canonicalSection === 'website') {
+    canonicalDestination = typeof destination === 'string' && /^#website\/(?:pages|news|settings)$/u.test(destination)
+      ? destination : '#website/pages';
   }
 
   return { panel: PANELS[canonicalSection], section: canonicalSection, destination: canonicalDestination };
@@ -189,6 +195,7 @@ function canonicalCompatibilityDestination(requested: unknown, destination: stri
   }
   if (requested === 'calendar') return validCalendarDestination(destination) ? destination : undefined;
   if (requested === 'email') return emailDestination.test(destination) ? destination : undefined;
+  if (requested === 'website' && destination === '#website') return '#website/pages';
   const legacy: Readonly<Record<string, string>> = {
     chats: '#today', connections: '#settings', files: '#work/files',
   };

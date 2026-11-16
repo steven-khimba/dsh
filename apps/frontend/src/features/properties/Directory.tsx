@@ -17,9 +17,6 @@ import {
 } from "./model.js";
 import { errorMessage, Status } from "./internal.js";
 import { CatalogueAdminPanel } from "./CatalogueAdminPanel.js";
-import { WebsiteConfigurationPanel } from "./WebsiteConfigurationPanel.js";
-import { WebsitePagesPanel } from "./WebsitePagesPanel.js";
-import { WebsiteNewsPanel } from "./WebsiteNewsPanel.js";
 import { WebsiteIntakeCapabilityPanel, WebsiteSubmissionsPanel } from "./WebsiteSubmissionsPanel.js";
 import type { OfficeClient } from "../../adapters/office-client.js";
 
@@ -276,9 +273,6 @@ export function Directory({
       </form>
       {catalogueAdmin ? <CatalogueAdminPanel client={catalogueAdmin.client} scope={catalogueAdmin.scope}
         onApplied={() => { markRefreshing(); setRefresh(value => value + 1); onCatalogueChanged?.(); }} /> : null}
-      {catalogueAdmin ? <WebsiteConfigurationPanel client={catalogueAdmin.client} /> : null}
-      {catalogueAdmin ? <WebsitePagesPanel client={catalogueAdmin.client} /> : null}
-      {catalogueAdmin ? <WebsiteNewsPanel client={catalogueAdmin.client} /> : null}
       {catalogueAdmin ? <WebsiteIntakeCapabilityPanel client={catalogueAdmin.client}
         peopleEnabled={catalogueAdmin.peopleEnabled}
         onChanged={() => { setWebsiteIntakeRevision((value) => value + 1); }} /> : null}

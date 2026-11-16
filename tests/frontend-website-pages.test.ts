@@ -9,7 +9,7 @@ import {
   websitePageIdentities,
   type WebsitePage,
 } from '../apps/frontend/src/adapters/website-pages-client.js';
-import { WebsiteLegalResourcesFields } from '../apps/frontend/src/features/properties/WebsitePagesPanel.js';
+import { WebsiteLegalResourcesFields } from '../apps/frontend/src/features/website/WebsitePagesPanel.js';
 
 const page: WebsitePage = {
   id: '5c78f22b-1d9a-4e7e-a8c2-c32faf1b80e5', siteId: 'coonan-public', type: 'about', slug: 'about', revision: 3,
@@ -33,9 +33,9 @@ describe('website pages client', () => {
         publishedAt: 1_700_000_001 }, replayed: false });
     const client = { request, cancelPending: vi.fn(), dispose: vi.fn() } as unknown as OfficeClient;
     await expect(loadWebsitePages(client)).resolves.toEqual({ siteId: 'coonan-public', pages: [page] });
-    await expect(saveWebsitePageDraft(client, page.siteId, websitePageIdentities[0], page.revision, page.latestVersion.content))
+    await expect(saveWebsitePageDraft(client, page.siteId, websitePageIdentities[0], page.revision, page.latestVersion.content, 'df14d524-03b5-4dc9-a246-12b735f42ea2'))
       .resolves.toEqual(page);
-    await expect(publishWebsitePage(client, page)).resolves.toMatchObject({ revision: 4, publishedVersionId: page.latestVersion.id });
+    await expect(publishWebsitePage(client, page, 'df14d524-03b5-4dc9-a246-12b735f42ea2')).resolves.toMatchObject({ revision: 4, publishedVersionId: page.latestVersion.id });
     expect(request).toHaveBeenNthCalledWith(2, '/api/website-pages/about/draft', expect.objectContaining({
       method: 'PUT', body: JSON.stringify({ siteId: page.siteId, identity: { slug: 'about', type: 'about' },
         expectedRevision: page.revision, content: page.latestVersion.content }),
@@ -101,4 +101,20 @@ describe('website pages client', () => {
     expect(markup).not.toContain('type="url"');
     expect(markup).not.toContain('href=');
   });
+});
+
+it('previews the saved page content and legal resources in public reading order', async () => {
+  const { WebsitePagePreview } = await import('../apps/frontend/src/features/website/EditorialPreview.js');
+  const value: WebsitePage = { ...legalPage, latestVersion: { ...legalPage.latestVersion, content: {
+    ...legalPage.latestVersion.content, description: 'Your privacy matters.', sections: [
+      { id: 'one', heading: 'Information', body: ['First paragraph.', 'Second paragraph.'] },
+      { id: 'two', heading: 'Your rights', body: ['Further details.'] },
+    ],
+  } } };
+  const markup = renderToStaticMarkup(createElement(WebsitePagePreview, { page: value }));
+  for (const text of ['Privacy notice', 'Your privacy matters.', 'Information', 'First paragraph.', 'Second paragraph.', 'Your rights', 'Further details.', 'Contact and official resources', 'privacy@coonan.com', 'Raise a concern with the Data Protection Commission']) expect(markup).toContain(text);
+  expect(markup.indexOf('First paragraph.')).toBeLessThan(markup.indexOf('Second paragraph.'));
+  expect(markup.indexOf('Second paragraph.')).toBeLessThan(markup.indexOf('Your rights'));
+  expect(markup).toContain('href="mailto:privacy@coonan.com"');
+  expect(markup).toContain('https://www.dataprotection.ie/en/individuals/exercising-your-rights/raising-concern-commission');
 });

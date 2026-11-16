@@ -115,13 +115,14 @@ describe("property creation capability", () => {
     expect(render("owner")).toContain("Manage source catalogue");
     expect(render("admin")).toContain("Manage source catalogue");
     expect(render("member")).not.toContain("Manage source catalogue");
-    expect(render("owner")).toContain("Manage public website details");
-    expect(render("admin")).toContain("Manage public website details");
+    expect(render("owner")).not.toContain("Manage public website details");
+    expect(render("admin")).not.toContain("Manage public website details");
     expect(render("member")).not.toContain("Manage public website details");
     expect(render("owner")).toContain("Online submissions");
     expect(render("admin")).toContain("Online submissions");
     expect(render("member")).not.toContain("Online submissions");
     expect(render("owner")).toContain("Website submissions");
+    expect(render("owner")).toContain('<option value="all" selected="">All statuses</option>');
     expect(render("admin")).toContain("Website submissions");
     expect(render("member")).toContain("Website submissions");
   });

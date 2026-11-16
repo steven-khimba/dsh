@@ -85,6 +85,8 @@ Deployment checks configuration and credentials, runs the build and tests, uploa
 
 The explicit `setupOnly: true` publication mode requires the encryption key but permits missing provider credentials. It keeps all private and authentication routes closed; workspace routing can be enabled separately for DNS/TLS qualification. Current production configuration is in the ignored `deployment.production.json`; fill or remotely provision the required provider credentials. See the operations guide before changing `setupOnly` to `false`.
 
+For Website administration, an operator may add `websitePublicOrigins` to the deployment settings as a JSON object mapping each verified CRM website site ID to its public HTTPS origin, for example `{"example-site":"https://agency.example"}`. Confirm each site ID belongs to the intended agency and that the origin serves that site's website before deployment. Values are origins only, without credentials, paths, query strings or fragments. The setting defaults to an empty map, which hides live-site links; it must not contain website credentials or other secrets. The deployment generator passes the validated map to the Worker as `WEBSITE_PUBLIC_ORIGINS`.
+
 ## Validation
 
 Run `npm run check`, `npm run test:session-recovery` and `npm run test:estate-runtime`. The estate runtime check also needs the Python libraries and fonts described in [the estate guide](docs/ESTATE-AGENTS.md). Follow the operations guide for authenticated acceptance on the target deployment.

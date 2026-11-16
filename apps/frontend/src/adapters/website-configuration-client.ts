@@ -13,6 +13,7 @@ export interface PublicWebsiteOffice {
   readonly address: string;
   readonly telephone?: string | undefined;
   readonly email?: string | undefined;
+  readonly openingHours?: { readonly week: readonly { readonly day: number; readonly open: string; readonly close: string }[]; readonly note?: string | undefined } | undefined;
 }
 
 export interface PublicWebsiteTeamMember {
@@ -31,12 +32,14 @@ export interface PublicWebsiteConfiguration {
   readonly accent?: string | undefined;
   readonly offices: readonly PublicWebsiteOffice[];
   readonly team?: readonly PublicWebsiteTeamMember[] | undefined;
+  readonly socialLinks?: readonly { readonly label: string; readonly url: string }[] | undefined;
 }
 
 export interface WebsiteConfigurationState {
   readonly siteId: string;
   readonly configuration: PublicWebsiteConfiguration | null;
   readonly configurationSha256: string | null;
+  readonly publicOrigin: string | null;
 }
 
 const object = (value: unknown): JsonRecord | undefined =>
@@ -77,6 +80,23 @@ function optionalEmail(value: unknown, name: string): string | undefined {
   return email;
 }
 
+function openingHours(value: unknown): PublicWebsiteOffice['openingHours'] {
+  if (value === undefined) return undefined;
+  const hours = object(value);
+  if (!hours || !Array.isArray(hours['week']) || hours['week'].length > 7) throw new Error('The CRM returned invalid opening hours.');
+  const week = hours['week'].map((raw): { day: number; open: string; close: string } => {
+    const item = object(raw);
+    if (!item || typeof item['day'] !== 'number' || !Number.isInteger(item['day']) || item['day'] < 0 || item['day'] > 6
+      || typeof item['open'] !== 'string' || typeof item['close'] !== 'string'
+      || !/^([01]\d|2[0-3]):[0-5]\d$/u.test(item['open']) || !/^([01]\d|2[0-3]):[0-5]\d$/u.test(item['close'])
+      || item['open'] >= item['close']) throw new Error('The CRM returned invalid opening hours.');
+    return { day: item['day'], open: item['open'], close: item['close'] };
+  });
+  if (new Set(week.map(item => item.day)).size !== week.length) throw new Error('The CRM returned duplicate opening days.');
+  const note = optionalText(hours['note'], 500, 'opening hours note');
+  return { week, ...(note === undefined ? {} : { note }) };
+}
+
 function parseConfiguration(value: unknown): PublicWebsiteConfiguration {
   const source = object(value);
   if (!source || !Array.isArray(source['offices']) || source['offices'].length < 1 || source['offices'].length > 20) {
@@ -87,12 +107,14 @@ function parseConfiguration(value: unknown): PublicWebsiteConfiguration {
     if (!item) throw new Error('The CRM returned an invalid public office.');
     const email = optionalEmail(item['email'], 'public office email');
     const telephone = optionalTelephone(item['telephone']);
+    const hours = openingHours(item['openingHours']);
     return {
       id: requiredText(item['id'], 100, 'public office identifier'),
       name: requiredText(item['name'], 120, 'public office name'),
       address: requiredText(item['address'], 500, 'public office address'),
       ...(telephone === undefined ? {} : { telephone }),
       ...(email === undefined ? {} : { email }),
+      ...(hours === undefined ? {} : { openingHours: hours }),
     };
   });
   if (new Set(offices.map(office => office.id)).size !== offices.length
@@ -128,6 +150,18 @@ function parseConfiguration(value: unknown): PublicWebsiteConfiguration {
   const legalName = optionalText(source['legalName'], 200, 'public legal name');
   const description = optionalText(source['description'], 1_000, 'public description');
   const accent = optionalText(source['accent'], 7, 'public accent colour');
+  const rawLinks = source['socialLinks'];
+  if (rawLinks !== undefined && (!Array.isArray(rawLinks) || rawLinks.length > 10)) throw new Error('The CRM returned invalid social links.');
+  const socialLinks = (rawLinks ?? []).map((raw: unknown) => {
+    const link = object(raw);
+    if (!link) throw new Error('The CRM returned an invalid social link.');
+    const label = requiredText(link['label'], 80, 'social link label');
+    const url = requiredText(link['url'], 2048, 'social link URL');
+    let parsed: URL;
+    try { parsed = new URL(url); } catch { throw new Error('The CRM returned an invalid social link URL.'); }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new Error('The CRM returned an invalid social link URL.');
+    return { label, url };
+  });
   if (accent !== undefined && !/^#[0-9a-fA-F]{6}$/u.test(accent)) {
     throw new Error('The CRM returned an invalid public accent colour.');
   }
@@ -137,6 +171,7 @@ function parseConfiguration(value: unknown): PublicWebsiteConfiguration {
     ...(description === undefined ? {} : { description }),
     ...(accent === undefined ? {} : { accent }),
     ...(rawTeam === undefined ? {} : { team }),
+    ...(rawLinks === undefined ? {} : { socialLinks }),
   };
 }
 
@@ -148,13 +183,21 @@ function parseState(value: unknown): WebsiteConfigurationState {
       && (typeof result['configurationSha256'] !== 'string' || !sha256.test(result['configurationSha256']))) {
     throw new Error('The CRM returned an invalid website configuration state.');
   }
+  let publicOrigin: string | null = null;
+  if (result['publicOrigin'] !== undefined && result['publicOrigin'] !== null) {
+    if (typeof result['publicOrigin'] !== 'string') throw new Error('The website origin was invalid.');
+    let url: URL;
+    try { url = new URL(result['publicOrigin']); } catch { throw new Error('The website origin was invalid.'); }
+    if (url.protocol !== 'https:' || url.username || url.password || url.origin !== result['publicOrigin']) throw new Error('The website origin was invalid.');
+    publicOrigin = url.origin;
+  }
   if (result['configuration'] === null) {
     if (result['configurationSha256'] !== null) throw new Error('The CRM returned an invalid website configuration state.');
-    return { siteId: result['siteId'], configuration: null, configurationSha256: null };
+    return { siteId: result['siteId'], configuration: null, configurationSha256: null, publicOrigin };
   }
   if (result['configurationSha256'] === null) throw new Error('The CRM returned an invalid website configuration state.');
   return { siteId: result['siteId'], configuration: parseConfiguration(result['configuration']),
-    configurationSha256: result['configurationSha256'] };
+    configurationSha256: result['configurationSha256'], publicOrigin };
 }
 
 export async function loadWebsiteConfiguration(client: OfficeClient): Promise<WebsiteConfigurationState> {

@@ -234,6 +234,31 @@ describe('CRM website catalogue gateway', () => {
     expect(privateMembership.status).toBe(502);
   });
 
+  it('forwards public social links and office hours while rejecting malformed settings', async () => {
+    const request = () => new Request('https://office.example.com/website/v1/public/site', {
+      headers: { authorization: headers.authorization, 'x-crm-site-id': headers['x-crm-site-id'] },
+    });
+    const site = { siteId: 'coonan-public', name: 'Coonan Property',
+      socialLinks: [{ label: 'LinkedIn', url: 'https://example.ie/profile' }],
+      offices: [{ id: 'maynooth', name: 'Maynooth', address: 'Main Street',
+        openingHours: { week: [{ day: 0, open: '09:00', close: '17:30' }], note: 'By appointment' } }] };
+    const forward = (value: unknown) => forwardWebsiteSite(request(), {
+      fetch: vi.fn(async () => Response.json({ result: value })),
+    });
+    const valid = await forward(site);
+    expect(valid.status).toBe(200);
+    expect(await valid.json()).toEqual(site);
+    for (const invalid of [
+      { ...site, socialLinks: [{ label: 'Bad', url: 'https://user:password@example.ie' }] },
+      { ...site, socialLinks: [{ label: 'Bad', url: 'http://example.ie' }] },
+      { ...site, offices: [{ ...site.offices[0], openingHours: { week: [{ day: 0, open: '17:00', close: '09:00' }] } }] },
+      { ...site, offices: [{ ...site.offices[0], openingHours: { week: [
+        { day: 0, open: '09:00', close: '17:00' }, { day: 0, open: '10:00', close: '18:00' },
+      ] } }] },
+      { ...site, offices: [{ ...site.offices[0], openingHours: { ...site.offices[0]!.openingHours, privateNote: 'private' } }] },
+    ]) expect((await forward(invalid)).status).toBe(502);
+  });
+
   it('rejects oversized and invalid requests before CRM', async () => {
     const fetch = vi.fn(async () => Response.json({}));
     const request = (path: string, body = '{}', requestHeaders: HeadersInit = headers) =>

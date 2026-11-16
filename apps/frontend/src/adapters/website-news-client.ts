@@ -115,23 +115,24 @@ export async function saveWebsiteNewsDraft(
   articleSlug: string,
   expectedRevision: number | null,
   content: WebsiteNewsContent,
+  idempotencyKey: string,
 ): Promise<WebsiteNewsArticle> {
   return articleEnvelope(await client.request<unknown>(`/api/website-pages/news/${articleSlug}/draft`, {
-    method: 'PUT', headers: { 'content-type': 'application/json', 'x-idempotency-key': crypto.randomUUID() },
+    method: 'PUT', headers: { 'content-type': 'application/json', 'x-idempotency-key': idempotencyKey },
     body: JSON.stringify({ siteId, expectedRevision, content }),
   }));
 }
 
-export async function publishWebsiteNews(client: OfficeClient, article: WebsiteNewsArticle): Promise<WebsiteNewsArticle> {
+export async function publishWebsiteNews(client: OfficeClient, article: WebsiteNewsArticle, idempotencyKey: string): Promise<WebsiteNewsArticle> {
   return articleEnvelope(await client.request<unknown>(`/api/website-pages/${article.id}/publish`, {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-idempotency-key': crypto.randomUUID() },
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-idempotency-key': idempotencyKey },
     body: JSON.stringify({ expectedRevision: article.revision, versionId: article.latestVersion.id, confirmed: true }),
   }));
 }
 
-export async function unpublishWebsiteNews(client: OfficeClient, article: WebsiteNewsArticle): Promise<WebsiteNewsArticle> {
+export async function unpublishWebsiteNews(client: OfficeClient, article: WebsiteNewsArticle, idempotencyKey: string): Promise<WebsiteNewsArticle> {
   return articleEnvelope(await client.request<unknown>(`/api/website-pages/news/${article.id}/unpublish`, {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-idempotency-key': crypto.randomUUID() },
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-idempotency-key': idempotencyKey },
     body: JSON.stringify({ expectedRevision: article.revision, confirmed: true }),
   }));
 }

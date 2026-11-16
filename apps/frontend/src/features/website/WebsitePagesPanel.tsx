@@ -1,4 +1,4 @@
-import { useEffect, useState, type SubmitEvent } from 'react';
+import { useEffect, useRef, useState, type SubmitEvent } from 'react';
 import type { OfficeClient } from '../../adapters/office-client.js';
 import {
   loadWebsitePages,
@@ -13,10 +13,12 @@ import {
   type WebsitePageSection,
   type WebsitePagesState,
 } from '../../adapters/website-pages-client.js';
-import { errorMessage } from './internal.js';
+import { errorMessage } from '../../shared/Status.js';
+import { ConfirmDialog } from '../../shared/Dialog.js';
+import { WebsitePagePreview } from './EditorialPreview.js';
 
 const defaultTitles: Readonly<Record<WebsitePageIdentity['slug'], string>> = {
-  about: 'About Coonan Property', buying: 'Buying with Coonan Property', services: 'Our services',
+  about: 'About us', buying: 'Buying with us', services: 'Our services',
   'privacy-policy': 'Privacy notice', 'terms-and-conditions': 'Terms and conditions',
 };
 
@@ -87,8 +89,9 @@ export function WebsiteLegalResourcesFields(props: {
   </fieldset>;
 }
 
-export function WebsitePagesPanel({ client }: { readonly client: OfficeClient }) {
+export function WebsitePagesPanel({ client, publicOrigin }: { readonly client: OfficeClient; readonly publicOrigin: string | null }) {
   const [state, setState] = useState<WebsitePagesState>();
+  const [retry, setRetry] = useState(0);
   const [selected, setSelected] = useState<WebsitePageIdentity>(websitePageIdentities[0]);
   const [content, setContent] = useState<WebsitePageContent>(() => blankContent(websitePageIdentities[0]));
   const [busy, setBusy] = useState(true);
@@ -96,6 +99,9 @@ export function WebsitePagesPanel({ client }: { readonly client: OfficeClient })
   const [confirmed, setConfirmed] = useState(false);
   const [message, setMessage] = useState<string>();
   const [failure, setFailure] = useState<string>();
+  const operation = useRef<{ signature: string; key: string } | undefined>(undefined);
+  const [pendingSelection, setPendingSelection] = useState<WebsitePageIdentity>();
+  const [preview, setPreview] = useState(false);
   const page = state?.pages.find(candidate => candidate.slug === selected.slug);
   useEffect(() => {
     const controller = new AbortController();
@@ -108,14 +114,14 @@ export function WebsitePagesPanel({ client }: { readonly client: OfficeClient })
       .catch((error: unknown) => { if (!controller.signal.aborted) setFailure(errorMessage(error)); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => { controller.abort(); };
-  }, [client]);
+  }, [client, retry]);
   const change = (value: WebsitePageContent) => {
     setContent(value); setDirty(true); setConfirmed(false); setMessage(undefined);
   };
   const choose = (identity: WebsitePageIdentity) => {
     const next = state?.pages.find(candidate => candidate.slug === identity.slug);
     setSelected(identity); setContent(next?.latestVersion.content ?? blankContent(identity));
-    setDirty(false); setConfirmed(false); setFailure(undefined); setMessage(undefined);
+    setDirty(false); setConfirmed(false); setFailure(undefined); setMessage(undefined); setPreview(false);
   };
   const patchSection = (index: number, patch: Partial<WebsitePageSection>) => {
     change({ ...content, sections: content.sections.map((section, position) => position === index
@@ -125,9 +131,12 @@ export function WebsitePagesPanel({ client }: { readonly client: OfficeClient })
     event.preventDefault();
     if (!state || busy) return;
     const snapshot = content;
+    const signature = JSON.stringify(['draft', state.siteId, selected, page?.revision ?? null, snapshot]);
+    if (operation.current?.signature !== signature) operation.current = { signature, key: crypto.randomUUID() };
     setBusy(true); setFailure(undefined); setMessage(undefined);
-    saveWebsitePageDraft(client, state.siteId, selected, page?.revision ?? null, snapshot)
+    saveWebsitePageDraft(client, state.siteId, selected, page?.revision ?? null, snapshot, operation.current.key)
       .then(saved => {
+        operation.current = undefined;
         setState(current => current ? replacePage(current, saved) : current);
         setContent(saved.latestVersion.content); setDirty(false); setConfirmed(false);
         setMessage('Draft saved. Review it, then confirm publication when it is ready.');
@@ -137,25 +146,27 @@ export function WebsitePagesPanel({ client }: { readonly client: OfficeClient })
   };
   const publish = () => {
     if (!state || !page || dirty || !confirmed || busy) return;
+    const signature = JSON.stringify(['publish', page.id, page.revision, page.latestVersion.id]);
+    if (operation.current?.signature !== signature) operation.current = { signature, key: crypto.randomUUID() };
     setBusy(true); setFailure(undefined); setMessage(undefined);
-    publishWebsitePage(client, page)
+    publishWebsitePage(client, page, operation.current.key)
       .then(published => {
+        operation.current = undefined;
         setState(current => current ? replacePage(current, published) : current);
         setConfirmed(false); setMessage('Page published to the consumer website.');
       })
       .catch((error: unknown) => { setFailure(errorMessage(error)); })
       .finally(() => { setBusy(false); });
   };
-  return <details className="property-catalogue-admin property-website-pages">
-    <summary>Manage public website pages</summary>
+  return <section className="property-catalogue-admin property-website-pages">
     {busy && !state ? <p role="status">Loading website pages…</p> : null}
-    {failure ? <p className="property-error" role="alert">{failure}</p> : null}
-    {state ? <form onSubmit={save}>
+    {failure ? <div><p className="property-error" role="alert">{failure}</p>{!state ? <button type="button" onClick={() => { setFailure(undefined); setBusy(true); setRetry(value => value + 1); }}>Try again</button> : null}</div> : null}
+    {state ? <form onSubmit={save} aria-busy={busy}><fieldset disabled={busy} className="website-edit-fields">
       <p>Save an immutable draft before publishing. This edits consumer page copy only; CRM property data and contact details remain elsewhere. Copy is plain text: web links, HTML and Markdown formatting are not accepted.</p>
       <label>Page
         <select value={selected.slug} disabled={busy} onChange={event => {
           const identity = websitePageIdentities.find(candidate => candidate.slug === event.target.value);
-          if (identity) choose(identity);
+          if (identity) { if (dirty) setPendingSelection(identity); else choose(identity); }
         }}>
           {websitePageIdentities.map(identity => <option key={identity.slug} value={identity.slug}>{identity.label}</option>)}
         </select>
@@ -193,7 +204,11 @@ export function WebsitePagesPanel({ client }: { readonly client: OfficeClient })
       <button type="submit" disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save draft'}</button>
       {page ? <>
         <p className="property-website-pages__version">Latest draft: version {String(page.latestVersion.version)}.
-          {page.publishedVersionId === page.latestVersion.id ? ' This version is published.' : ' This version is not published.'}</p>
+          {page.publishedVersionId === page.latestVersion.id ? ' This version is published.'
+            : page.publishedVersionId ? ' An earlier version is live.' : ' No version is published.'}</p>
+        <button type="button" className="text-button" onClick={() => { setPreview(value => !value); }}>{preview ? 'Hide preview' : 'Preview saved draft'}</button>
+        {page.publishedVersionId && publicOrigin ? <a href={`${publicOrigin}/${selected.slug}`} target="_blank" rel="noreferrer">View live page</a> : null}
+        {preview ? <WebsitePagePreview page={page} /> : null}
         <label className="property-catalogue-admin__confirmation">
           <input type="checkbox" checked={confirmed} disabled={busy || dirty}
             onChange={event => { setConfirmed(event.currentTarget.checked); }} />
@@ -202,6 +217,10 @@ export function WebsitePagesPanel({ client }: { readonly client: OfficeClient })
         <button type="button" disabled={busy || dirty || !confirmed} onClick={publish}>{busy ? 'Publishing…' : 'Publish saved draft'}</button>
       </> : null}
       {message ? <p className="property-catalogue-admin__receipt" role="status">{message}</p> : null}
-    </form> : null}
-  </details>;
+    </fieldset></form> : null}
+    <ConfirmDialog open={pendingSelection !== undefined} title="Discard unsaved changes?" confirmLabel="Discard changes" destructive
+      onClose={() => { setPendingSelection(undefined); }} onConfirm={() => { if (pendingSelection) choose(pendingSelection); setPendingSelection(undefined); }}>
+      <p>Save your draft first if you want to keep these changes.</p>
+    </ConfirmDialog>
+  </section>;
 }

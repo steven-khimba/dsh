@@ -1,0 +1,98 @@
+import { expect, test } from '@playwright/test';
+
+const organisationId = 'proof-org';
+const siteId = 'proof-site';
+const about = {
+  id: '5c78f22b-1d9a-4e7e-a8c2-c32faf1b80e5', siteId, type: 'about', slug: 'about', revision: 3,
+  publishedVersionId: null, publishedAt: null,
+  latestVersion: { id: '03683ed9-6eab-420e-8385-cdd741bf7515', version: 2, createdAt: 1_700_000_000,
+    content: { title: 'About our agency', sections: [{ id: 'overview', heading: 'Our work', body: ['We help people move.'] }] } },
+};
+
+test('Website keeps unsaved edits across sections and previews only the saved version', async ({ page }) => {
+  const scopedHeaders = { 'x-office-organisation': organisationId };
+  await page.route('**/api/me', route => route.fulfill({ json: { authenticated: true, user: { id: 'proof-user', email: 'owner@example.test' },
+    organisationId, organisations: [{ id: organisationId, name: 'Proof agency', role: 'owner' }], agencyExperience: true, crmScope: 'full', modelConfigured: true } }));
+  await page.route('**/api/website-pages', route => route.fulfill({ headers: scopedHeaders, json: { siteId, pages: [about] } }));
+  await page.route('**/api/website-pages/news*', route => route.fulfill({ headers: scopedHeaders, json: { siteId, articles: [], nextCursor: null } }));
+  await page.route('**/api/crm/website-public-configuration', route => route.fulfill({ headers: scopedHeaders, json: { result: { siteId,
+    configuration: { name: 'Proof agency', offices: [{ id: 'main', name: 'Main office', address: 'Main Street' }] }, configurationSha256: 'a'.repeat(64),
+    publicOrigin: 'https://example.com' } } }));
+  await page.route('**/api/crm/website-routing', route => route.fulfill({ headers: scopedHeaders, json: { result: { siteId, revision: 0,
+    assignees: { enquiry: null, valuation_request: null, viewing_request: null } } } }));
+  await page.route('**/api/members', route => route.fulfill({ headers: scopedHeaders, json: { organisationId, members: [
+    { id: 'proof-user', name: 'Owner', email: 'owner@example.test', role: 'owner', status: 'active' },
+  ] } }));
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe'); frame.id = 'office-panel-proof'; frame.src = '/office-panel#website/pages';
+    frame.style.width = '390px'; frame.style.height = '820px'; frame.style.border = '0'; document.body.replaceChildren(frame);
+    addEventListener('message', event => { if (event.source === frame.contentWindow && event.origin === location.origin
+      && (event.data as { type?: string } | null)?.type === 'dsh-office:panel-ready') frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  const title = office.getByLabel('Page title');
+  await expect(title).toHaveValue('About our agency');
+  await title.fill('Unsaved draft');
+  await office.getByRole('button', { name: 'Preview saved draft' }).click();
+  await expect(office.getByLabel('Preview of saved draft version 2')).toContainText('About our agency');
+  await expect(office.getByLabel('Preview of saved draft version 2')).not.toContainText('Unsaved draft');
+  await office.getByRole('combobox', { name: 'Page', exact: true }).selectOption('buying');
+  const dialog = office.getByRole('alertdialog', { name: 'Discard unsaved changes?' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(title).toHaveValue('Unsaved draft');
+  await office.getByRole('link', { name: 'News', exact: true }).click();
+  await expect(office.getByRole('heading', { name: 'News', exact: true })).toBeVisible();
+  await office.getByRole('link', { name: 'Pages', exact: true }).click();
+  await expect(title).toHaveValue('Unsaved draft');
+  await office.getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(office.getByRole('heading', { name: 'Request assignment' })).toBeVisible();
+  await expect.poll(() => office.locator('main').evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+});
+
+test('saving a draft locks the editor and retries an uncertain response with the same key', async ({ page }) => {
+  const headers = { 'x-office-organisation': organisationId };
+  const keys: string[] = [];
+  let releaseFirst: () => void = () => undefined;
+  let firstStarted: () => void = () => undefined;
+  const started = new Promise<void>(resolve => { firstStarted = resolve; });
+  const release = new Promise<void>(resolve => { releaseFirst = resolve; });
+  await page.route('**/api/me', route => route.fulfill({ json: { authenticated: true, user: { id: 'proof-user', email: 'owner@example.test' },
+    organisationId, organisations: [{ id: organisationId, name: 'Proof agency', role: 'owner' }], agencyExperience: true, crmScope: 'full', modelConfigured: true } }));
+  await page.route('**/api/website-pages', route => route.fulfill({ headers, json: { siteId, pages: [about] } }));
+  await page.route('**/api/website-pages/about/draft', async route => {
+    keys.push(route.request().headers()['x-idempotency-key'] ?? '');
+    if (keys.length === 1) { firstStarted(); await release; await route.abort('failed'); return; }
+    const payload = route.request().postDataJSON() as { content: typeof about.latestVersion.content };
+    await route.fulfill({ headers, json: { page: { ...about, revision: keys.length + 2,
+      latestVersion: { ...about.latestVersion, content: payload.content, version: keys.length + 1 } }, replayed: keys.length === 2 } });
+  });
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe'); frame.id = 'office-panel-proof'; frame.src = '/office-panel#website/pages';
+    frame.style.width = '900px'; frame.style.height = '820px'; document.body.replaceChildren(frame);
+    addEventListener('message', event => { if (event.source === frame.contentWindow && event.origin === location.origin
+      && (event.data as { type?: string } | null)?.type === 'dsh-office:panel-ready') frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  const title = office.getByLabel('Page title');
+  await expect(title).toHaveValue('About our agency');
+  await title.fill('First saved version');
+  await office.getByRole('button', { name: 'Save draft' }).click();
+  await started;
+  await expect(title).toBeDisabled();
+  await expect(office.getByRole('button', { name: 'Add section' })).toBeDisabled();
+  releaseFirst();
+  await expect(office.getByRole('alert')).toBeVisible();
+  await expect(title).toBeEnabled();
+  await office.getByRole('button', { name: 'Save draft' }).click();
+  await expect(office.getByText('Draft saved. Review it, then confirm publication when it is ready.')).toBeVisible();
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  await title.fill('A changed version');
+  await office.getByRole('button', { name: 'Save draft' }).click();
+  await expect.poll(() => keys.length).toBe(3);
+  expect(keys[2]).not.toBe(keys[1]);
+});

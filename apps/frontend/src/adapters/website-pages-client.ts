@@ -148,16 +148,17 @@ export async function saveWebsitePageDraft(
   selected: WebsitePageIdentity,
   expectedRevision: number | null,
   content: WebsitePageContent,
+  idempotencyKey: string,
 ): Promise<WebsitePage> {
   return pageEnvelope(await client.request<unknown>(`/api/website-pages/${selected.slug}/draft`, {
-    method: 'PUT', headers: { 'content-type': 'application/json', 'x-idempotency-key': crypto.randomUUID() },
+    method: 'PUT', headers: { 'content-type': 'application/json', 'x-idempotency-key': idempotencyKey },
     body: JSON.stringify({ siteId, identity: { slug: selected.slug, type: selected.type }, expectedRevision, content }),
   }));
 }
 
-export async function publishWebsitePage(client: OfficeClient, page: WebsitePage): Promise<WebsitePage> {
+export async function publishWebsitePage(client: OfficeClient, page: WebsitePage, idempotencyKey: string): Promise<WebsitePage> {
   return pageEnvelope(await client.request<unknown>(`/api/website-pages/${page.id}/publish`, {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-idempotency-key': crypto.randomUUID() },
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-idempotency-key': idempotencyKey },
     body: JSON.stringify({ expectedRevision: page.revision, versionId: page.latestVersion.id, confirmed: true }),
   }));
 }

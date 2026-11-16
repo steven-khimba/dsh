@@ -2916,3 +2916,32 @@ test.describe("Dublin local property deadlines", () => {
     expect(taskCreateCount).toBe(0);
   });
 });
+
+test('website inbox shows automatically assigned requests and safe staff names to members', async ({ page }) => {
+  const inputs: Record<string, unknown>[] = [];
+  let memberDirectoryCalls = 0;
+  await page.route('**/api/me', route => route.fulfill({ json: { ...profile,
+    organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'member' }] } }));
+  await page.route('**/api/members', route => { memberDirectoryCalls += 1; return route.fulfill({ status: 403 }); });
+  await page.route('**/api/crm/operations/*', async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
+    await fulfilOperation(route, operation === 'property.catalogue.list' ? { properties: [], next: null } : {});
+  });
+  await page.route('**/api/crm/website-intake-availability', route => route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { enabled: true } }));
+  await page.route('**/api/crm/website-intake-submissions/list', async route => {
+    const body = route.request().postDataJSON() as { input: Record<string, unknown> };
+    inputs.push(body.input);
+    const base = { revision: 1, updatedAt: '2026-11-16T10:00:00.000Z', receivedAt: '2026-11-16T09:55:00.000Z',
+      requestKind: 'enquiry', propertyId: null, instructionId: null, extractedRequest: 'Please contact me', nextAction: null, status: 'assigned' };
+    await fulfilOperation(route, { items: [
+      { ...base, id: 'enquiry-1', contact: { displayName: 'A customer', email: null, telephone: null }, assignedAgentId: 'staff-1', assignedAgentName: 'Aisling Byrne' },
+      { ...base, id: 'enquiry-2', contact: { displayName: 'Another customer', email: null, telephone: null }, assignedAgentId: 'staff-2', assignedAgentName: null },
+    ], next: null });
+  });
+  await page.goto('/account-proof#properties');
+  const inbox = page.getByRole('region', { name: 'Website submissions' });
+  await expect(inbox.getByText('Assigned to: Aisling Byrne')).toBeVisible();
+  await expect(inbox.getByText('Assigned to: Former staff member')).toBeVisible();
+  expect(inputs[0]).not.toHaveProperty('status');
+  expect(memberDirectoryCalls).toBe(0);
+});

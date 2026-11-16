@@ -290,6 +290,41 @@ describe('standalone CRM DSH consumer boundary', () => {
       .toEqual({ enabled: true });
   });
 
+  it('projects only authorised submission assignees from the current agency for ordinary staff', async () => {
+    const { env, db } = await environment();
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    db.raw.prepare("UPDATE users SET name='Alice Agent' WHERE id='alice'").run();
+    db.raw.prepare("INSERT INTO users VALUES('former','former@example.com','Former Agent',0)").run();
+    db.raw.prepare("INSERT INTO memberships VALUES('org-a','former','member','inactive')").run();
+    const items = [
+      { id: 'first', assignedAgentId: 'alice' },
+      { id: 'second', assignedAgentId: 'former' },
+      { id: 'foreign', assignedAgentId: 'bob' },
+      { id: 'unknown', assignedAgentId: 'missing' },
+      { id: 'unassigned', assignedAgentId: null },
+    ];
+    const upstream = vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      return Response.json({ result: path.endsWith('website.intake.list') ? { items, next: null } : items[0] });
+    });
+    env.CRM = { fetch: upstream } as unknown as Fetcher;
+    const list = await app.fetch(accountRequest('/api/crm/website-intake-submissions/list', 'POST', { input: {} }), env);
+    expect(list.status).toBe(200);
+    const body = await list.json() as { result: { items: { assignedAgentName: string | null }[] } };
+    expect(body.result.items.map(value => value.assignedAgentName)).toEqual(['Alice Agent', 'Former Agent', null, null, null]);
+    expect(JSON.stringify(body)).not.toContain('example.com');
+    expect(JSON.stringify(body)).not.toContain('bob@example');
+    const transition = await app.fetch(accountRequest('/api/crm/website-intake-submissions/first/status', 'POST', {
+      input: { id: 'first', expectedRevision: 1, status: 'assigned' }, idempotencyKey: 'website-intake:assigned-test',
+    }), env);
+    expect(await transition.json()).toMatchObject({ result: { id: 'first', assignedAgentName: 'Alice Agent' } });
+    expect((upstream.mock.calls.at(-1)?.[0] as Request).headers.get('x-crm-agency-id')).toBe('org-a');
+    env.CRM = { fetch: vi.fn(async () => Response.json({ error: 'Unavailable' }, { status: 403 })) } as unknown as Fetcher;
+    const denied = await app.fetch(accountRequest('/api/crm/website-intake-submissions/list', 'POST', { input: {} }), env);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'Unavailable' });
+  });
+
   it('only returns active staff in the caller’s full CRM agency', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
     env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
@@ -583,6 +618,66 @@ describe('standalone CRM DSH consumer boundary', () => {
     }), env)).status).toBe(400);
     db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
     expect((await app.fetch(accountRequest('/api/crm/website-public-configuration'), env)).status).toBe(403);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('validates extended public settings and resolves only the configured website origin', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
+    env.WEBSITE_PUBLIC_ORIGINS = JSON.stringify({ 'site-a': 'https://example.ie', 'site-b': 'https://other.example' });
+    const configuration = { name: 'Agency', offices: [{ id: 'main', name: 'Main', address: 'Main Street',
+      openingHours: { week: [{ day: 0, open: '09:00', close: '17:30' }], note: 'By appointment on Sundays' } }],
+      socialLinks: [{ label: 'LinkedIn', url: 'https://example.ie/linkedin' }] };
+    const fetch = vi.fn(async () => Response.json({ result: { siteId: 'site-a', configuration, configurationSha256: 'a'.repeat(64) } }));
+    env.CRM = { fetch } as unknown as Fetcher;
+    const loaded = await app.fetch(accountRequest('/api/crm/website-public-configuration'), env);
+    expect(await loaded.json()).toMatchObject({ result: { siteId: 'site-a', publicOrigin: 'https://example.ie' } });
+    const input = { siteId: 'site-a', configuration, expectedConfigurationSha256: 'a'.repeat(64) };
+    expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', { confirmed: true, input }), env)).status).toBe(200);
+    for (const invalidConfiguration of [
+      { ...configuration, socialLinks: [{ label: 'Bad', url: 'https://user:password@example.ie' }] },
+      { ...configuration, socialLinks: [{ label: 'Bad', url: 'http://example.ie' }] },
+      { ...configuration, offices: [{ ...configuration.offices[0], openingHours: {
+        week: [{ day: 0, open: '17:00', close: '09:00' }] } }] },
+      { ...configuration, offices: [{ ...configuration.offices[0], openingHours: {
+        week: [{ day: 0, open: '09:00', close: '17:00' }, { day: 0, open: '10:00', close: '18:00' }] } }] },
+    ]) {
+      expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', {
+        confirmed: true, input: { ...input, configuration: invalidConfiguration },
+      }), env)).status).toBe(400);
+    }
+    for (const origin of ['https://user:pass@example.ie', 'https://example.ie/path', 'http://example.ie', 'ftp://example.ie']) {
+      env.WEBSITE_PUBLIC_ORIGINS = JSON.stringify({ 'site-a': origin });
+      const response = await app.fetch(accountRequest('/api/crm/website-public-configuration'), env);
+      expect((await response.json() as { result: { publicOrigin?: string } }).result.publicOrigin).toBeUndefined();
+    }
+    env.WEBSITE_PUBLIC_ORIGINS = JSON.stringify({ 'site-b': 'https://other.example' });
+    const otherSite = await app.fetch(accountRequest('/api/crm/website-public-configuration'), env);
+    expect((await otherSite.json() as { result: { publicOrigin?: string } }).result.publicOrigin).toBeUndefined();
+  });
+
+  it('restricts website routing to an agency administrator and forwards confirmed revision-bound mutations', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
+    const fetch = vi.fn(async (request: Request) => Response.json({ path: new URL(request.url).pathname,
+      agency: request.headers.get('x-crm-agency-id'), human: request.headers.get('x-crm-human-confirmation'),
+      body: await request.json() }));
+    env.CRM = { fetch } as unknown as Fetcher;
+    const response = await app.fetch(accountRequest('/api/crm/website-routing'), env);
+    expect(await response.json()).toMatchObject({ path: '/crm/v1/operations/website.site.routing.get', agency: 'org-a', human: null, body: { input: {} } });
+    const input = { siteId: 'site-a', expectedRevision: 0,
+      assignees: { enquiry: 'alice', valuation_request: null, viewing_request: null } };
+    const envelope = { confirmed: true, input, idempotencyKey: 'website-routing:test-123' };
+    const saved = await app.fetch(accountRequest('/api/crm/website-routing', 'PUT', envelope), env);
+    expect(await saved.json()).toMatchObject({ path: '/crm/v1/operations/website.site.routing.set', agency: 'org-a',
+      human: '1', body: { input, idempotencyKey: envelope.idempotencyKey } });
+    expect((await app.fetch(accountRequest('/api/crm/website-routing', 'PUT', { ...envelope, confirmed: false }), env)).status).toBe(400);
+    const forged = accountRequest('/api/crm/website-routing', 'PUT', envelope);
+    forged.headers.set('origin', 'https://attacker.example');
+    expect((await app.fetch(forged, env)).status).toBe(403);
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await app.fetch(accountRequest('/api/crm/website-routing'), env)).status).toBe(403);
+    expect((await app.fetch(accountRequest('/api/crm/website-routing', 'PUT', envelope), env)).status).toBe(403);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 

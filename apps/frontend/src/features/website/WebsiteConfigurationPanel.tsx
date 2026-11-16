@@ -8,7 +8,7 @@ import {
   type PublicWebsiteTeamMember,
   type WebsiteConfigurationState,
 } from '../../adapters/website-configuration-client.js';
-import { errorMessage } from './internal.js';
+import { errorMessage } from '../../shared/Status.js';
 
 function blankOffice(offices: readonly PublicWebsiteOffice[]): PublicWebsiteOffice {
   const ids = new Set(offices.map(office => office.id));
@@ -28,10 +28,13 @@ function editable(configuration: PublicWebsiteConfiguration | null): PublicWebsi
   return configuration ?? { name: '', offices: [blankOffice([])] };
 }
 
+const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
+
 export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeClient }) {
   const nextOfficeKey = useRef(1);
   const nextTeamKey = useRef(1);
   const [state, setState] = useState<WebsiteConfigurationState>();
+  const [retry, setRetry] = useState(0);
   const [configuration, setConfiguration] = useState<PublicWebsiteConfiguration>(() => editable(null));
   const [officeKeys, setOfficeKeys] = useState<readonly string[]>(['public-office-row-0']);
   const [teamKeys, setTeamKeys] = useState<readonly string[]>([]);
@@ -51,7 +54,7 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
       .catch((error: unknown) => { if (!controller.signal.aborted) setFailure(errorMessage(error)); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => { controller.abort(); };
-  }, [client]);
+  }, [client, retry]);
   const patchOffice = (index: number, patch: Partial<PublicWebsiteOffice>) => {
     setConfiguration(current => ({ ...current,
       offices: current.offices.map((office, position) => position === index ? { ...office, ...patch } : office) }));
@@ -71,11 +74,10 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
       .catch((error: unknown) => { setFailure(errorMessage(error)); })
       .finally(() => { setBusy(false); });
   };
-  return <details className="property-catalogue-admin property-website-configuration">
-    <summary>Manage public website details</summary>
+  return <section className="property-catalogue-admin property-website-configuration">
     {busy && !state ? <p role="status">Loading website details…</p> : null}
-    {failure ? <p className="property-error" role="alert">{failure}</p> : null}
-    {state ? <form onSubmit={submit}>
+    {failure ? <div><p className="property-error" role="alert">{failure}</p>{!state ? <button type="button" onClick={() => { setFailure(undefined); setBusy(true); setRetry(value => value + 1); }}>Try again</button> : null}</div> : null}
+    {state ? <form onSubmit={submit} aria-busy={busy}><fieldset disabled={busy} className="website-edit-fields">
       <p>These details are published on this organisation’s consumer website. They do not change CRM property records or private mailbox settings.</p>
       <label>Website name
         <input required maxLength={120} value={configuration.name}
@@ -96,6 +98,26 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
           onChange={event => { const value = event.target.value; setConfiguration(current => ({ ...current,
             ...(value ? { accent: value } : { accent: undefined }) })); setConfirmed(false); setSaved(false); }} />
       </label>
+      <section aria-labelledby="public-social-title"><h3 id="public-social-title">Social links</h3>
+        {(configuration.socialLinks ?? []).map((link, index) => <fieldset key={String(index)}>
+          <legend>Social link {String(index + 1)}</legend>
+          <label>Label<input required maxLength={80} value={link.label} onChange={event => {
+            const label = event.currentTarget.value;
+            setConfiguration(current => ({ ...current, socialLinks: (current.socialLinks ?? []).map((item, i) => i === index ? { ...item, label } : item) })); setConfirmed(false); setSaved(false);
+          }} /></label>
+          <label>HTTPS address<input required type="url" maxLength={2048} pattern="https://.*" value={link.url} onChange={event => {
+            const url = event.currentTarget.value;
+            setConfiguration(current => ({ ...current, socialLinks: (current.socialLinks ?? []).map((item, i) => i === index ? { ...item, url } : item) })); setConfirmed(false); setSaved(false);
+          }} /></label>
+          <button type="button" className="text-button" onClick={() => { setConfiguration(current => {
+            const links = (current.socialLinks ?? []).filter((_, i) => i !== index);
+            return { ...current, socialLinks: links.length ? links : undefined };
+          }); setConfirmed(false); setSaved(false); }}>Remove social link</button>
+        </fieldset>)}
+        {(configuration.socialLinks?.length ?? 0) < 10 ? <button type="button" className="text-button" onClick={() => {
+          setConfiguration(current => ({ ...current, socialLinks: [...(current.socialLinks ?? []), { label: '', url: '' }] })); setConfirmed(false); setSaved(false);
+        }}>Add social link</button> : null}
+      </section>
       <section className="property-website-configuration__offices" aria-labelledby="public-offices-title">
         <h3 id="public-offices-title">Public offices</h3>
         {configuration.offices.map((office, index) => <fieldset key={officeKeys[index]}>
@@ -118,6 +140,26 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
             <input type="email" maxLength={320} value={office.email ?? ''}
               onChange={event => { patchOffice(index, { email: event.target.value || undefined }); }} />
           </label>
+          <fieldset><legend>Opening hours</legend><p>Days without hours are shown as closed. Times are local to Ireland.</p>
+            {weekdays.map((day, dayIndex) => {
+              const entry = office.openingHours?.week.find(item => item.day === dayIndex);
+              const patchDay = (next: { readonly day: number; readonly open: string; readonly close: string } | undefined) => {
+                const week = (office.openingHours?.week ?? []).filter(item => item.day !== dayIndex);
+                if (next) week.push(next);
+                patchOffice(index, { openingHours: { ...office.openingHours, week: week.sort((a, b) => a.day - b.day) } });
+              };
+              return <div key={day}><label><input type="checkbox" checked={entry !== undefined} onChange={event => {
+                patchDay(event.currentTarget.checked ? { day: dayIndex, open: '09:00', close: '17:00' } : undefined);
+              }} /> {day}</label>
+                {entry ? <><label>Opens<input required type="time" value={entry.open} onChange={event => { patchDay({ ...entry, open: event.currentTarget.value }); }} /></label>
+                  <label>Closes<input required type="time" min={entry.open} value={entry.close} onChange={event => { patchDay({ ...entry, close: event.currentTarget.value }); }} /></label></> : null}
+              </div>;
+            })}
+            <label>Opening hours note <span className="muted">(optional)</span><textarea maxLength={500} value={office.openingHours?.note ?? ''} onChange={event => {
+              patchOffice(index, { openingHours: { week: office.openingHours?.week ?? [], note: event.currentTarget.value || undefined } });
+            }} /></label>
+            {office.openingHours ? <button type="button" className="text-button" onClick={() => { patchOffice(index, { openingHours: undefined }); }}>Remove opening hours</button> : null}
+          </fieldset>
           {configuration.offices.length > 1 ? <button type="button" className="text-button"
             onClick={() => { setConfiguration(current => ({ ...current,
               offices: current.offices.filter((_, position) => position !== index),
@@ -188,6 +230,6 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
       </label>
       <button type="submit" disabled={busy || !confirmed}>{busy ? 'Saving…' : 'Save public website details'}</button>
       {saved ? <p className="property-catalogue-admin__receipt" role="status">Public website details saved.</p> : null}
-    </form> : null}
-  </details>;
+    </fieldset></form> : null}
+  </section>;
 }

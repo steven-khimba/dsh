@@ -27,6 +27,8 @@ export interface WebsiteIntakeItem {
   readonly contact: WebsiteIntakeContact | null;
   readonly propertyId: string | null;
   readonly instructionId: string | null;
+  readonly assignedAgentId: string | null;
+  readonly assignedAgentName: string | null;
   readonly extractedRequest: string | null;
   readonly nextAction: string | null;
   readonly status: WebsiteIntakeStatus;
@@ -147,6 +149,8 @@ function intakeItem(value: unknown): WebsiteIntakeItem {
     contact: contact(item["contact"]),
     propertyId: nullableText(item["propertyId"], "website submission property"),
     instructionId: nullableText(item["instructionId"], "website submission instruction"),
+    assignedAgentId: nullableText(item["assignedAgentId"] ?? null, "website submission assignee"),
+    assignedAgentName: nullableText(item["assignedAgentName"] ?? null, "website submission assignee name"),
     extractedRequest: nullableText(item["extractedRequest"], "website submission request"),
     nextAction: nullableText(item["nextAction"], "website submission next action"),
     status: status(item["status"]),

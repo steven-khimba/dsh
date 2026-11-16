@@ -30,8 +30,37 @@ describe('office launch destinations', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       theme: { appearance: 'dark' },
-      crmScope: 'catalogue_demo', crmPeopleEnabled: false,
+      crmScope: 'catalogue_demo', crmPeopleEnabled: false, websiteEnabled: true,
     });
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect(await (await app.fetch(new Request(`${origin}/office-context`, { headers: { cookie } }), env)).json())
+      .toMatchObject({ websiteEnabled: false });
+  });
+
+  it('accepts only canonical Website account destinations for CRM agency owners and admins', async () => {
+    const { env, db } = await environment();
+    env.CRM = { fetch: vi.fn() } as any;
+    db.raw.exec(`CREATE TABLE crm_agencies (
+      agency_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, release_scope TEXT NOT NULL,
+      release_approved_at TEXT, release_approved_by TEXT
+    ); CREATE TABLE crm_full_release_approvals (
+      agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL
+    )`);
+    db.raw.prepare("INSERT INTO crm_agencies VALUES('org-a',1,'catalogue_demo',NULL,NULL)").run();
+    const launch = (destination: string) => app.fetch(accountRequest('/api/workspace/launch', 'POST', {
+      intent: 'account', section: 'website', destination,
+    }), env);
+    for (const destination of ['#website', '#website/pages', '#website/news', '#website/settings']) {
+      expect((await launch(destination)).status).toBe(200);
+    }
+    for (const destination of ['#website/other', '#website/../settings', '#website/news/anything']) {
+      expect((await launch(destination)).status).toBe(400);
+    }
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await launch('#website/pages')).status).toBe(403);
+    db.raw.prepare("UPDATE memberships SET role='owner' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    db.raw.prepare("UPDATE crm_agencies SET enabled=0 WHERE agency_id='org-a'").run();
+    expect((await launch('#website/pages')).status).toBe(403);
   });
 
   it('reports configured web capabilities without disclosing provider credentials', async () => {

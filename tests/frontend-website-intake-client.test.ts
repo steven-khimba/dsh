@@ -11,6 +11,8 @@ const item = {
   contact: { displayName: "Aoife Byrne", email: "aoife@example.test", telephone: "+353 1 555 0100" },
   propertyId: "property-1",
   instructionId: "instruction-1",
+  assignedAgentId: null,
+  assignedAgentName: null,
   extractedRequest: "Viewing requested. Preferred time: Friday afternoon.",
   nextAction: "Review website viewing request for instruction-1",
   status: "new",
@@ -34,6 +36,19 @@ describe("website intake client", () => {
       method: "POST",
       body: JSON.stringify({ input: { status: "new", limit: 25 } }),
     }));
+  });
+
+  it("accepts older CRM responses that do not include an assignee", async () => {
+    const { assignedAgentId: _assignedAgentId, assignedAgentName: _assignedAgentName, ...legacyItem } = item;
+    const { client } = office({ result: { items: [legacyItem], next: null } });
+    await expect(createWebsiteIntakeClient(client).list({ limit: 25 }))
+      .resolves.toEqual({ items: [item], next: null });
+  });
+
+  it("preserves the bounded assignee display name supplied for the inbox", async () => {
+    const assigned = { ...item, assignedAgentId: "staff-1", assignedAgentName: "Aisling Byrne", status: "assigned" };
+    const { client } = office({ result: { items: [assigned], next: null } });
+    await expect(createWebsiteIntakeClient(client).list({ limit: 25 })).resolves.toEqual({ items: [assigned], next: null });
   });
 
   it("uses revision and the caller-retained idempotency key for triage", async () => {

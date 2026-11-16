@@ -95,8 +95,9 @@ agency owner may replace it. Provider connections and mailbox access remain unde
 their existing owners and authorisation checks.
 
 Consumer website public configuration belongs to CRM's existing, credential-bound
-website source. It contains only bounded public identity, office and explicitly
-reviewed team-profile fields for that site; it does not derive from DSH users or
+website source. It contains only bounded public identity, social links, office
+details and opening hours, and explicitly reviewed team profiles for that site;
+it does not derive from DSH users or
 memberships, the operational mailbox directory, CRM People, or CRM client
 organisations. A public team profile has a public-only identifier and may refer
 only to an office already present in the same public configuration. It never
@@ -106,13 +107,17 @@ compare-and-swap and audit metadata. Public reads use the same site credential a
 the catalogue and return only the validated public projection. DSH stores no copy
 and declares no CRM-owned schema column.
 
-Roll out team-profile support CRM first, DSH second and the consumer site third.
-Do not save a team-bearing configuration until both CRM and DSH recognise it.
-Once saved, keep compatible CRM and DSH versions during rollback; older strict
-parsers deliberately reject the additional field. Before rolling back to an older
-pair, republish the configuration without `team` through a compatible owner/admin
-editor and verify the credential-bound public-site response. Restoring code alone
-does not rewrite the JSON configuration held in the CRM directory.
+Roll out new public fields to every strict reader before enabling writes. Once a
+new field is saved, rollback must retain compatible CRM, DSH gateway and consumer
+readers; older parsers reject the stored fields. Restoring code alone does not
+rewrite the JSON configuration held in the CRM directory.
+
+Website request-routing defaults are private agency/site-scoped CRM metadata.
+CRM verifies the selected user against active agency membership, applies the
+current default to new enquiries once, and retains the assignment on retries.
+DSH exposes owner/admin settings and shows assignments in the existing inbox.
+The values are included in validated CRM recovery exports and never appear in the
+public website configuration. Property records and status remain CRM-owned.
 
 Consumer website editorial pages belong to DSH Marketing. The
 `estate_website_pages` record owns only agency/site-scoped page identity, type,

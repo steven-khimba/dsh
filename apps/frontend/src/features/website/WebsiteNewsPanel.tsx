@@ -1,4 +1,4 @@
-import { useEffect, useState, type SubmitEvent } from 'react';
+import { useEffect, useRef, useState, type SubmitEvent } from 'react';
 import type { OfficeClient } from '../../adapters/office-client.js';
 import {
   loadWebsiteNews,
@@ -10,7 +10,9 @@ import {
   type WebsiteNewsContent,
   type WebsiteNewsState,
 } from '../../adapters/website-news-client.js';
-import { errorMessage } from './internal.js';
+import { errorMessage } from '../../shared/Status.js';
+import { ConfirmDialog } from '../../shared/Dialog.js';
+import { WebsiteNewsPreview } from './EditorialPreview.js';
 
 function todaySeconds(): number {
   const date = new Date();
@@ -48,7 +50,8 @@ export function WebsiteNewsPublicationControls(props: {
 }) {
   return <>
     <p className="property-website-pages__version">Latest draft: version {String(props.article.latestVersion.version)}.
-      {props.article.publishedVersionId === props.article.latestVersion.id ? ' This version is published.' : ' This version is not published.'}</p>
+      {props.article.publishedVersionId === props.article.latestVersion.id ? ' This version is published.'
+        : props.article.publishedVersionId ? ' An earlier version is live.' : ' No version is published.'}</p>
     <label className="property-catalogue-admin__confirmation">
       <input type="checkbox" checked={props.publishConfirmed} disabled={props.busy || props.dirty}
         onChange={event => { props.onPublishConfirmed(event.currentTarget.checked); }} />
@@ -69,8 +72,9 @@ export function WebsiteNewsPublicationControls(props: {
   </>;
 }
 
-export function WebsiteNewsPanel({ client }: { readonly client: OfficeClient }) {
+export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: OfficeClient; readonly publicOrigin: string | null }) {
   const [state, setState] = useState<WebsiteNewsState>();
+  const [retry, setRetry] = useState(0);
   const [selectedSlug, setSelectedSlug] = useState('');
   const [slug, setSlug] = useState('');
   const [content, setContent] = useState<WebsiteNewsContent>(blankContent);
@@ -80,6 +84,9 @@ export function WebsiteNewsPanel({ client }: { readonly client: OfficeClient }) 
   const [removeConfirmed, setRemoveConfirmed] = useState(false);
   const [message, setMessage] = useState<string>();
   const [failure, setFailure] = useState<string>();
+  const operation = useRef<{ signature: string; key: string } | undefined>(undefined);
+  const [pendingSelection, setPendingSelection] = useState<string>();
+  const [preview, setPreview] = useState(false);
   const article = state?.articles.find(candidate => candidate.slug === selectedSlug);
 
   useEffect(() => {
@@ -89,7 +96,7 @@ export function WebsiteNewsPanel({ client }: { readonly client: OfficeClient }) 
       .catch((error: unknown) => { if (!controller.signal.aborted) setFailure(errorMessage(error)); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => { controller.abort(); };
-  }, [client]);
+  }, [client, retry]);
 
   const change = (value: WebsiteNewsContent) => {
     setContent(value); setDirty(true); setConfirmed(false); setRemoveConfirmed(false); setMessage(undefined);
@@ -97,7 +104,7 @@ export function WebsiteNewsPanel({ client }: { readonly client: OfficeClient }) 
   const choose = (value: string) => {
     const selected = state?.articles.find(candidate => candidate.slug === value);
     setSelectedSlug(value); setSlug(selected?.slug ?? ''); setContent(selected?.latestVersion.content ?? blankContent());
-    setDirty(false); setConfirmed(false); setRemoveConfirmed(false); setFailure(undefined); setMessage(undefined);
+    setDirty(false); setConfirmed(false); setRemoveConfirmed(false); setFailure(undefined); setMessage(undefined); setPreview(false);
   };
   const patchBlock = (index: number, value: WebsiteNewsBlock) => {
     change({ ...content, blocks: content.blocks.map((block, position) => position === index ? value : block) });
@@ -106,9 +113,12 @@ export function WebsiteNewsPanel({ client }: { readonly client: OfficeClient }) 
     event.preventDefault();
     if (!state || busy) return;
     const snapshot = content, articleSlug = slug;
+    const signature = JSON.stringify(['draft', state.siteId, articleSlug, article?.revision ?? null, snapshot]);
+    if (operation.current?.signature !== signature) operation.current = { signature, key: crypto.randomUUID() };
     setBusy(true); setFailure(undefined); setMessage(undefined);
-    saveWebsiteNewsDraft(client, state.siteId, articleSlug, article?.revision ?? null, snapshot)
+    saveWebsiteNewsDraft(client, state.siteId, articleSlug, article?.revision ?? null, snapshot, operation.current.key)
       .then(saved => {
+        operation.current = undefined;
         setState(current => current ? replaceArticle(current, saved) : current);
         setSelectedSlug(saved.slug); setSlug(saved.slug); setContent(saved.latestVersion.content);
         setDirty(false); setConfirmed(false); setRemoveConfirmed(false);
@@ -119,9 +129,12 @@ export function WebsiteNewsPanel({ client }: { readonly client: OfficeClient }) 
   };
   const publish = () => {
     if (!state || !article || dirty || !confirmed || busy) return;
+    const signature = JSON.stringify(['publish', article.id, article.revision, article.latestVersion.id]);
+    if (operation.current?.signature !== signature) operation.current = { signature, key: crypto.randomUUID() };
     setBusy(true); setFailure(undefined); setMessage(undefined);
-    publishWebsiteNews(client, article)
+    publishWebsiteNews(client, article, operation.current.key)
       .then(published => {
+        operation.current = undefined;
         setState(current => current ? replaceArticle(current, published) : current);
         setConfirmed(false); setRemoveConfirmed(false); setMessage('News article published to the consumer website.');
       })
@@ -130,9 +143,12 @@ export function WebsiteNewsPanel({ client }: { readonly client: OfficeClient }) 
   };
   const unpublish = () => {
     if (!state || !article?.publishedVersionId || dirty || !removeConfirmed || busy) return;
+    const signature = JSON.stringify(['unpublish', article.id, article.revision]);
+    if (operation.current?.signature !== signature) operation.current = { signature, key: crypto.randomUUID() };
     setBusy(true); setFailure(undefined); setMessage(undefined);
-    unpublishWebsiteNews(client, article)
+    unpublishWebsiteNews(client, article, operation.current.key)
       .then(unpublished => {
+        operation.current = undefined;
         setState(current => current ? replaceArticle(current, unpublished) : current);
         setConfirmed(false); setRemoveConfirmed(false);
         setMessage('News article removed from the consumer website. Its immutable drafts remain in DSH.');
@@ -154,14 +170,13 @@ export function WebsiteNewsPanel({ client }: { readonly client: OfficeClient }) 
       .finally(() => { setBusy(false); });
   };
 
-  return <details className="property-catalogue-admin property-website-pages property-website-news">
-    <summary>Manage News articles</summary>
+  return <section className="property-catalogue-admin property-website-pages property-website-news">
     {busy && !state ? <p role="status">Loading News articles…</p> : null}
-    {failure ? <p className="property-error" role="alert">{failure}</p> : null}
-    {state ? <form onSubmit={save}>
+    {failure ? <div><p className="property-error" role="alert">{failure}</p>{!state ? <button type="button" onClick={() => { setFailure(undefined); setBusy(true); setRetry(value => value + 1); }}>Try again</button> : null}</div> : null}
+    {state ? <form onSubmit={save} aria-busy={busy}><fieldset disabled={busy} className="website-edit-fields">
       <p>News is managed only here in DSH. Save an immutable private draft before publishing. Copy is plain text; links, HTML and Markdown are not accepted.</p>
       <label>Article
-        <select value={selectedSlug} disabled={busy} onChange={event => { choose(event.target.value); }}>
+        <select value={selectedSlug} disabled={busy} onChange={event => { const value = event.currentTarget.value; if (dirty) setPendingSelection(value); else choose(value); }}>
           <option value="">New article</option>
           {state.articles.map(item => <option key={item.id} value={item.slug}>{item.latestVersion.content.title}</option>)}
         </select>
@@ -219,8 +234,15 @@ export function WebsiteNewsPanel({ client }: { readonly client: OfficeClient }) 
         publishConfirmed={confirmed} removeConfirmed={removeConfirmed}
         onPublishConfirmed={setConfirmed} onRemoveConfirmed={setRemoveConfirmed}
         onPublish={publish} onUnpublish={unpublish} /> : null}
+      {article ? <><button type="button" className="text-button" onClick={() => { setPreview(value => !value); }}>{preview ? 'Hide preview' : 'Preview saved draft'}</button>
+        {article.publishedVersionId && publicOrigin ? <a href={`${publicOrigin}/news/${article.slug}`} target="_blank" rel="noreferrer">View live article</a> : null}
+        {preview ? <WebsiteNewsPreview article={article} /> : null}</> : null}
       {state.nextCursor ? <button type="button" className="text-button" disabled={busy} onClick={loadMore}>Load more News articles</button> : null}
       {message ? <p className="property-catalogue-admin__receipt" role="status">{message}</p> : null}
-    </form> : null}
-  </details>;
+    </fieldset></form> : null}
+    <ConfirmDialog open={pendingSelection !== undefined} title="Discard unsaved changes?" confirmLabel="Discard changes" destructive
+      onClose={() => { setPendingSelection(undefined); }} onConfirm={() => { if (pendingSelection !== undefined) choose(pendingSelection); setPendingSelection(undefined); }}>
+      <p>Save your draft first if you want to keep these changes.</p>
+    </ConfirmDialog>
+  </section>;
 }
