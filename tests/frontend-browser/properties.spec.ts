@@ -500,6 +500,41 @@ test("mobile directory shows a full placeholder page while the first request loa
   await expect(page.getByText("No properties are available yet.")).toBeVisible();
 });
 
+test("property directory automatically appends pages and can retry a failed page", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const requests: { after?: string; query?: string }[] = [];
+  let failed = false;
+  await page.route("**/api/me", route => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
+    if (operation !== "property.catalogue.list") return fulfilOperation(route, {});
+    const body = route.request().postDataJSON() as { input: { after?: string; query?: string } };
+    requests.push(body.input);
+    if (body.input.query) return fulfilOperation(route, { properties: [property("filtered", "Filtered property")], next: null });
+    if (body.input.after === "second" && !failed) {
+      failed = true;
+      return route.fulfill({ status: 500, headers: { "x-office-organisation": "proof-org" }, json: { error: { message: "Temporary failure" } } });
+    }
+    if (body.input.after === "second") return fulfilOperation(route, { properties: [property("second", "Second property")], next: null });
+    return fulfilOperation(route, { properties: Array.from({ length: 24 }, (_, i) => property(`first-${String(i)}`, `First property ${String(i)}`)), next: "second" });
+  });
+  await page.goto("/account-proof#properties");
+  await expect(page.getByRole("link", { name: /First property 0/ })).toBeVisible();
+  await page.locator(".property-directory__more").scrollIntoViewIfNeeded();
+  await expect(page.getByRole("button", { name: "Retry loading properties" })).toBeVisible();
+  await expect(page.getByRole("link", { name: /First property 0/ })).toBeAttached();
+  await page.getByRole("button", { name: "Retry loading properties" }).click();
+  await expect(page.getByRole("link", { name: /Second property/ })).toBeVisible();
+  expect(requests.filter(request => request.after === "second")).toHaveLength(2);
+  await expect(page.getByRole("link", { name: /First property 0/ })).toBeAttached();
+  await page.getByLabel("Search properties").fill("Filtered");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByRole("link", { name: /Filtered property/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /First property 0/ })).toHaveCount(0);
+  expect(requests.at(-1)).toMatchObject({ query: "Filtered" });
+  expect(requests.at(-1)?.after).toBeUndefined();
+});
+
 test("property directory keeps its structure and only preserves results for the same scope", async ({ page }) => {
   let stage: "initial" | "refresh" = "initial";
   let releaseRefresh: (() => void) | undefined;

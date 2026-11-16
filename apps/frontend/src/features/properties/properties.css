@@ -1,8 +1,7 @@
 .properties-heading,
 .property-hero,
 .property-section-heading,
-.property-actions,
-.property-pagination {
+.property-actions {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -224,15 +223,6 @@ label {
 .property-placeholder-line--facts { width: 30%; }
 .property-placeholder-line--price { width: 24%; }
 .property-placeholder-line--action { width: 32%; }
-.property-pagination {
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 20px;
-}
-.property-pagination .ghost-icon-button {
-  min-width: 44px;
-  min-height: 44px;
-}
 .property-status {
   color: var(--muted);
 }
@@ -819,9 +809,6 @@ label {
     width: 100%;
     max-width: none;
   }
-  .property-pagination {
-    justify-content: space-between;
-  }
   .property-editor .property-actions {
     position: sticky;
     bottom: 0;
@@ -914,3 +901,6 @@ label {
 .property-history dt { color:var(--muted) }
 .property-history dd { margin:0;overflow-wrap:anywhere }
 @media(max-width:720px){.property-history dl > div{grid-template-columns:1fr;gap:3px}}
+
+.property-directory__more { min-height: 44px; display: flex; align-items: center; justify-content: center; margin-top: 16px; color: var(--muted); }
+.property-directory__more button { min-height: 44px; }

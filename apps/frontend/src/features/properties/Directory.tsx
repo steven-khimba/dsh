@@ -130,10 +130,10 @@ export function Directory({
   const [appliedQuery, setAppliedQuery] = useState("");
   const [archivedOnly, setArchivedOnly] = useState(false);
   const [view, setView] = useState<"list" | "gallery">("list");
-  const [cursors, setCursors] = useState<readonly (string | undefined)[]>([]);
-  const [after, setAfter] = useState<string>();
+  const [cursor, setCursor] = useState<{ readonly scope: string; readonly value: string }>();
   const [refresh, setRefresh] = useState(0);
   const requestVersion = useRef(0);
+  const sentinel = useRef<HTMLDivElement>(null);
   const completedLoad = useRef<{
     readonly client: PropertyClient;
     readonly key: string;
@@ -142,8 +142,9 @@ export function Directory({
     organisationId,
     archivedOnly,
     appliedQuery,
-    after ?? null,
+    refreshToken,
   ]);
+  const after = cursor?.scope === scope ? cursor.value : undefined;
   const [catalogue, setCatalogue] = useState<{
     readonly client: PropertyClient;
     readonly scope: string;
@@ -159,16 +160,9 @@ export function Directory({
       ? { ...current, loading: true, failure: "" }
       : current);
   };
-  const load = (
-    nextAfter: string | undefined,
-    nextCursors: readonly (string | undefined)[],
-  ) => {
-    setAfter(nextAfter);
-    setCursors(nextCursors);
-  };
   useEffect(() => {
     if (!active) return;
-    const loadKey = `${scope}\u0000${String(refresh)}\u0000${String(refreshToken)}`;
+    const loadKey = `${scope}\u0000${after ?? ""}\u0000${String(refresh)}\u0000${String(refreshToken)}`;
     if (
       completedLoad.current?.client === client &&
       completedLoad.current.key === loadKey
@@ -186,7 +180,13 @@ export function Directory({
       .then((value) => {
         if (!controller.signal.aborted && version === requestVersion.current) {
           completedLoad.current = { client, key: loadKey };
-          setCatalogue({ client, scope, page: value, loading: false, failure: "" });
+          setCatalogue((current) => {
+            const previous = after && current.client === client && current.scope === scope ? current.page : undefined;
+            const ids = new Set(previous?.properties.map((property) => property.id) ?? []);
+            const properties = previous ? [...previous.properties, ...value.properties.filter((property) => !ids.has(property.id))] : value.properties;
+            return { client, scope, page: { ...value, properties }, loading: false,
+              failure: after && value.next === after ? "Could not load more properties. Please try again." : "" };
+          });
         }
       })
       .catch((error: unknown) => {
@@ -223,8 +223,7 @@ export function Directory({
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const nextQuery = query.trim();
-    setAfter(undefined);
-    setCursors([]);
+    setCursor(undefined);
     if (nextQuery === appliedQuery) {
       markRefreshing();
       setRefresh((value) => value + 1);
@@ -232,6 +231,19 @@ export function Directory({
     else setAppliedQuery(nextQuery);
   };
   const page = visible.page;
+  useEffect(() => {
+    const element = sentinel.current;
+    if (!element || !active || visible.loading || visible.failure || !page?.next || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setCatalogue((current) => current.client === client && current.scope === scope
+          ? { ...current, loading: true, failure: "" } : current);
+        if (page.next) setCursor({ scope, value: page.next });
+      }
+    }, { rootMargin: "400px 0px" });
+    observer.observe(element);
+    return () => { observer.disconnect(); };
+  }, [active, client, page?.next, scope, visible.failure, visible.loading]);
   return (
     <section className="property-directory" aria-labelledby="properties-title">
       <PageHeader id="properties-title" title="Properties" mobileShellTitle />
@@ -258,8 +270,7 @@ export function Directory({
           disabled={visible.loading}
           onClick={() => {
             setArchivedOnly((value) => !value);
-            setAfter(undefined);
-            setCursors([]);
+            setCursor(undefined);
           }}
         />
         <div className="property-directory__view" role="group" aria-label="Property view">
@@ -269,10 +280,10 @@ export function Directory({
         </div>
       </form>
       {visible.failure ? <Status message={visible.failure} error /> : null}
-      {visible.loading && page ? <Status message="Updating properties…" /> : null}
+      {visible.loading && page && !after ? <Status message="Updating properties…" /> : null}
       {!page && visible.loading ? (
         <PropertyPlaceholders />
-      ) : !page ? null : page.properties.length === 0 ? (
+      ) : !page ? null : page.properties.length === 0 && !page.next ? (
         <Status
           message={
             archivedOnly
@@ -300,31 +311,13 @@ export function Directory({
               />
             ))}
           </div>
-          <nav className="property-pagination" aria-label="Property pages">
-            {cursors.length ? (
-              <GhostIconButton
-                type="button"
-                icon="left"
-                label="Previous page"
-                disabled={visible.loading}
-                onClick={() => {
-                  const previous = cursors.at(-1);
-                  load(previous, cursors.slice(0, -1));
-                }}
-              />
-            ) : null}
-            {page.next ? (
-              <GhostIconButton
-                type="button"
-                icon="right"
-                label="Next page"
-                disabled={visible.loading}
-                onClick={() => {
-                  load(page.next ?? undefined, [...cursors, after]);
-                }}
-              />
-            ) : null}
-          </nav>
+          {page.next ? <div ref={sentinel} className="property-directory__more">
+            {visible.loading ? <span role="status">Loading more properties…</span> : visible.failure || typeof IntersectionObserver === "undefined" ? <button type="button" onClick={() => {
+              markRefreshing();
+              if (page.next === after) setRefresh((value) => value + 1);
+              else if (page.next) setCursor({ scope, value: page.next });
+            }}>{visible.failure ? "Retry loading properties" : "Load more properties"}</button> : null}
+          </div> : null}
         </>
       )}
     </section>
