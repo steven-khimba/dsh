@@ -280,7 +280,11 @@ export async function renderSocialVideo(render) {
     mergedDuration = offset + (segments[index]?.frames ?? 0) / videoFrameRate;
   }
   // zoompan emits full-range frames; convert to limited-range yuv420p for social platforms.
-  filters.push(`[${current}]format=yuv420p,scale=out_range=limited,format=yuv420p,fps=${String(videoFrameRate)}[vout]`);
+  // FFmpeg 5 can end an xfade chain one frame before its nominal timestamp even
+  // when the frame budget is exact. Pad that single boundary frame, then trim
+  // to the contractual frame count so every supported FFmpeg version emits the
+  // same deterministic duration.
+  filters.push(`[${current}]format=yuv420p,scale=out_range=limited,format=yuv420p,fps=${String(videoFrameRate)},tpad=stop_mode=clone:stop=1,trim=end_frame=${String(plan.totalFrames)},setpts=N/(${String(videoFrameRate)}*TB)[vout]`);
 
   const audioBaseIndex = segments.length + captionInputPaths.length;
   const args = ['-y', '-hide_banner', ...inputs];
