@@ -8,7 +8,7 @@ import {
   forwardWebsiteCatalogue, forwardWebsiteIntake, forwardWebsiteSite, websiteCataloguePaths,
   websiteIntakePath, websitePublicSitePath,
 } from './crm-website-intake.js';
-import { publicWebsitePage, websitePages } from './website-pages.js';
+import { publicWebsiteNews, publicWebsiteNewsArticle, publicWebsitePage, websitePages } from './website-pages.js';
 export { CrmEstateBridge, CrmOfficeBridge } from './crm-integration.js';
 export { EstateJob } from './estate-agents.js';
 export { EstateContainer } from './estate-container.js';
@@ -197,6 +197,8 @@ app.use('*', async (c, next) => {
 });
 app.all(websiteIntakePath, c => forwardWebsiteIntake(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 app.all(websitePublicSitePath, c => forwardWebsiteSite(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
+app.get('/website/v1/public/news', c => publicWebsiteNews(c.req.raw, c.env));
+app.get('/website/v1/public/news/:slug', c => publicWebsiteNewsArticle(c.req.raw, c.env, c.req.param('slug')));
 app.get('/website/v1/public/pages/:slug', c => publicWebsitePage(c.req.raw, c.env, c.req.param('slug')));
 for (const path of websiteCataloguePaths) {
   app.all(path, c => forwardWebsiteCatalogue(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
@@ -498,6 +500,7 @@ const sharedAccountWorkspacePaths = new Set([
 
 function isSharedWorkspacePath(pathname: string): boolean {
   if (pathname === websitePublicSitePath) return false;
+  if (pathname === '/website/v1/public/news' || pathname.startsWith('/website/v1/public/news/')) return false;
   if (pathname.startsWith('/website/v1/public/pages/')) return false;
   if (sharedAccountWorkspacePaths.has(pathname)) return false;
   return !sharedAccountPaths.some(path => pathname === path || pathname.startsWith(`${path}/`));

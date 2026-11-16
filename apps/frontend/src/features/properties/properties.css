@@ -919,6 +919,7 @@ label {
 .property-website-pages__sections fieldset { display:grid;gap:12px;margin:0;border:1px solid var(--line);padding:14px }
 .property-website-pages__sections fieldset .text-button { justify-self:start }
 .property-website-pages__version { font-weight:600 }
+.property-website-news__add-blocks { display:flex;flex-wrap:wrap;gap:12px }
 @media(max-width:720px){.property-catalogue-admin__review dl > div{grid-template-columns:1fr;gap:3px}}
 @media(max-width:720px){.property-website-configuration__offices fieldset{grid-template-columns:1fr}.property-website-configuration__offices fieldset label:nth-of-type(2){grid-column:auto}}
 @media(max-width:720px){.website-submissions{padding:16px}.website-submissions > header{display:grid}.website-submissions__list > li{grid-template-columns:1fr;gap:14px}.website-submissions__actions{grid-template-columns:minmax(0,1fr) minmax(140px,.7fr);align-items:end}.website-submissions__pagination{justify-content:flex-start}}

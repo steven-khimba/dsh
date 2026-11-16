@@ -124,6 +124,13 @@ validate the existing CRM site credential and then return only the pointed
 version for that exact site. Neither table stores property facts, consumer
 accounts, private DSH membership data or a fallback copy of CRM records.
 
+Consumer News articles use the same owner and version boundary with
+`page_type='standard'` and a dedicated strict News content shape. Drafts remain
+private until a revision-bound owner/admin publication moves the published
+pointer. Public index and detail reads validate the CRM site credential first
+and project only the selected published version. This first slice is plain text;
+it stores no external media URL or untracked editorial object.
+
 The private trace archive is a derived, immutable copy of new runtime activity.
 It carries the organisation, workspace and session identities of its source, but
 it does not make the conversation shared or create another editable conversation
