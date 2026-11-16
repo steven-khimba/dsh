@@ -5,6 +5,7 @@ import { database } from './helpers.js';
 
 const schema = readFileSync('db/schema.sql', 'utf8');
 const websitePagesOperation = readFileSync('db/operations/add-estate-website-pages.sql', 'utf8');
+const websiteMediaOperation = readFileSync('db/operations/add-estate-website-media.sql', 'utf8');
 const expectedTables = [
   'audit_events',
   'connections',
@@ -29,6 +30,7 @@ const expectedTables = [
   'estate_voice_drafts',
   'estate_voice_notes',
   'estate_voice_quota',
+  'estate_website_media',
   'estate_website_page_versions',
   'estate_website_pages',
   'invitations',
@@ -69,6 +71,8 @@ const expectedIndexes = [
   'estate_voice_drafts_owner',
   'estate_voice_notes_property',
   'estate_voice_quota_day',
+  'estate_website_media_organisation_state',
+  'estate_website_media_recovery',
   'estate_website_page_versions_page',
   'estate_website_pages_site',
   'login_identity_user',
@@ -120,6 +124,7 @@ describe('greenfield database schema', () => {
       'estate_voice_draft_chunk_cleanup',
       'estate_voice_note_source_deleted',
       'estate_website_page_publish_guard',
+      'estate_website_version_media_guard',
       'office_drafts_brand_deleted',
       'office_drafts_brand_role_removed',
       'office_drafts_membership_revoked',
@@ -147,6 +152,11 @@ describe('greenfield database schema', () => {
     expect(columns(raw, 'estate_brand_versions')).toContain('analysis_job_id');
     expect(columns(raw, 'estate_assets')).toEqual(expect.arrayContaining(['delete_requested_at', 'is_generated', 'generated_by_job_id']));
     expect(columns(raw, 'estate_campaigns')).toContain('asset_ids');
+    expect(columns(raw, 'estate_website_media')).toEqual([
+      'id', 'organisation_id', 'kind', 'storage_key', 'digest', 'content_type', 'bytes', 'width', 'height', 'state',
+      'upload_operation_id', 'upload_fingerprint', 'reservation_expires_at', 'created_by', 'created_at', 'verified_at',
+      'last_error_code', 'lease_token', 'lease_expires_at', 'delete_requested_at', 'deleted_at',
+    ]);
     expect(raw.prepare("SELECT name FROM sqlite_master WHERE name IN ('webhook_receipts','workos_id','workos_session_id')").all()).toEqual([]);
   });
 
@@ -312,5 +322,33 @@ describe('website pages operation', () => {
     expect(() => raw.exec(`INSERT INTO estate_website_page_versions(
       id,organisation_id,page_id,version,content_json,created_by,created_at
     ) VALUES('version-b','org-b','page-a',1,'{}','bob',1)`)).toThrow();
+  });
+});
+
+describe('website media operation', () => {
+  it('adds only the approved media table and enforces ready organisation-scoped references', () => {
+    const raw = database().raw;
+    raw.exec(`PRAGMA foreign_keys=ON;
+      CREATE TABLE organisations(id TEXT PRIMARY KEY);
+      CREATE TABLE users(id TEXT PRIMARY KEY);
+      CREATE TABLE estate_website_page_versions(
+        id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL, content_json TEXT NOT NULL
+      );
+      INSERT INTO organisations VALUES('org-a'),('org-b');
+      INSERT INTO users VALUES('alice'),('bob');`);
+    raw.exec(websiteMediaOperation);
+    expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='estate_website_media'").all())
+      .toEqual([{ name: 'estate_website_media' }]);
+    raw.exec(`INSERT INTO estate_website_media(
+      id,organisation_id,kind,storage_key,digest,content_type,bytes,width,height,state,
+      upload_operation_id,upload_fingerprint,reservation_expires_at,created_by,created_at,verified_at
+    ) VALUES('00000000-0000-4000-8000-000000000001','org-a','news_hero','website-news/v1/key',
+      '${'a'.repeat(64)}','image/png',100,1,1,'ready','operation','fingerprint',2,'alice',1,1)`);
+    expect(() => raw.exec(`INSERT INTO estate_website_page_versions VALUES(
+      'version-b','org-b','{"heroImage":{"mediaId":"00000000-0000-4000-8000-000000000001","alt":"Home"}}'
+    )`)).toThrow('Website media is unavailable');
+    raw.exec(`INSERT INTO estate_website_page_versions VALUES(
+      'version-a','org-a','{"heroImage":{"mediaId":"00000000-0000-4000-8000-000000000001","alt":"Home"}}'
+    )`);
   });
 });

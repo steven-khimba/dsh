@@ -342,3 +342,13 @@ File deletion stops the runtime, removes all saved versions under that filename 
 On model/provider outage, keep saved work and show an actionable retry/reconnect state. Do not turn failures into a fallback provider call without customer disclosure. For an identity or broker incident, remove the affected membership/connection first, stop its container, then rotate the relevant secret and review metadata-only audit entries. Never copy tokens or source contents into an issue.
 
 Record the deployed Worker version and image digest so a rollback can restore the matching application builds. Requalify saved sessions when changing the pinned Harness release.
+
+## Consumer website News media
+
+News hero-image upload fails closed unless `WEBSITE_MEDIA_MAX_STORAGE_BYTES` is
+set to a positive per-organisation byte limit. Do not copy the Estate asset
+quota or infer this value from R2 capacity. Measure the accepted historical
+image set and the shared production bucket, review the migration headroom, and
+record the chosen limit in the release evidence before enabling uploads. The
+historical import remains blocked until that measurement and editorial image
+rights and alt-text review are complete.

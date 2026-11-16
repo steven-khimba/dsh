@@ -136,6 +136,14 @@ pointer. Public index and detail reads validate the CRM site credential first
 and project only the selected published version. This first slice is plain text;
 it stores no external media URL or untracked editorial object.
 
+Consumer News hero images are private DSH Marketing objects inventoried in
+`estate_website_media`. A News version may hold only an organisation-scoped
+`ready` media ID and its contextual alt text; it never stores an R2 key or an
+external URL. DSH owns upload, validation, quota reservation and retryable
+deletion. Public delivery validates the CRM site and the exact currently
+published News reference before reading the private object. The consumer website
+has no upload, editing or asset-management endpoint.
+
 The two fixed legal pages may additionally store one reviewed contact email and
 a unique, bounded selection of the fixed `dpc-raise-concern`, `psra-register`
 and `psra-complaints` resource identifiers in their existing version

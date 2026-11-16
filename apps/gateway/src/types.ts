@@ -36,6 +36,7 @@ export interface Env {
   OPENROUTER_API_KEY?: string; OPENROUTER_MODEL?: string;
   MAX_RUN_SECONDS: string;
   MAX_FILE_BYTES: string; MAX_STORAGE_BYTES: string;
+  WEBSITE_MEDIA_MAX_STORAGE_BYTES?: string;
 }
 export interface Principal { userId: string; email: string; name: string; organisationId: string | null; sessionHash: string; activeCrmMembership?: number; }
 export type Role = 'owner' | 'admin' | 'member';
