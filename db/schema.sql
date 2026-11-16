@@ -338,6 +338,7 @@ CREATE TABLE estate_operation_receipts (
 );
 CREATE INDEX estate_operation_receipts_expiry ON estate_operation_receipts(created_at);
 CREATE INDEX estate_jobs_target_updated ON estate_jobs(organisation_id,type,target_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS estate_jobs_extraction_revision ON estate_jobs(organisation_id,type,target_id,(CAST(json_extract(snapshot_json,'$.property.revision') AS INTEGER)));
 
 CREATE TABLE IF NOT EXISTS office_drafts (
   organisation_id TEXT NOT NULL,
@@ -476,7 +477,11 @@ END;
 
 
 -- Standalone CRM consumer integration.
-CREATE TABLE IF NOT EXISTS crm_brochure_reservations (
+-- Owner note: the dsh_brochure_* tables below are DSH-owned. They were
+-- renamed from crm_brochure_* (see db/operations/upgrade-dsh-brochure-table-names.sql);
+-- CRM-owned directory tables such as crm_agencies live in the CRM service
+-- schema, not here. See docs/DATA-OWNERSHIP.md.
+CREATE TABLE IF NOT EXISTS dsh_brochure_reservations (
   agency_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
   idempotency_key TEXT NOT NULL, request_digest TEXT NOT NULL, job_id TEXT NOT NULL UNIQUE,
   status TEXT NOT NULL CHECK(status IN ('queued','running','retry','succeeded','blocked','failed')), attempts INTEGER NOT NULL DEFAULT 0,
@@ -485,22 +490,22 @@ CREATE TABLE IF NOT EXISTS crm_brochure_reservations (
   actor_user_id TEXT NOT NULL REFERENCES users(id), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
   PRIMARY KEY(agency_id,idempotency_key), UNIQUE(agency_id,job_id)
 );
-CREATE INDEX IF NOT EXISTS crm_brochure_reservations_job ON crm_brochure_reservations(agency_id,job_id);
-CREATE INDEX IF NOT EXISTS crm_brochure_reservations_due ON crm_brochure_reservations(status,updated_at);
-CREATE TABLE IF NOT EXISTS crm_brochure_source_assets (
+CREATE INDEX IF NOT EXISTS dsh_brochure_reservations_job ON dsh_brochure_reservations(agency_id,job_id);
+CREATE INDEX IF NOT EXISTS dsh_brochure_reservations_due ON dsh_brochure_reservations(status,updated_at);
+CREATE TABLE IF NOT EXISTS dsh_brochure_source_assets (
   id TEXT PRIMARY KEY, agency_id TEXT NOT NULL, job_id TEXT NOT NULL, filename TEXT NOT NULL, kind TEXT NOT NULL,
   content_type TEXT NOT NULL, storage_key TEXT NOT NULL UNIQUE, bytes INTEGER NOT NULL, digest TEXT NOT NULL, created_at INTEGER NOT NULL,
-  FOREIGN KEY(agency_id,job_id) REFERENCES crm_brochure_reservations(agency_id,job_id) ON DELETE CASCADE
+  FOREIGN KEY(agency_id,job_id) REFERENCES dsh_brochure_reservations(agency_id,job_id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS crm_brochure_source_job ON crm_brochure_source_assets(agency_id,job_id);
-CREATE TABLE IF NOT EXISTS crm_brochure_files (
+CREATE INDEX IF NOT EXISTS dsh_brochure_source_job ON dsh_brochure_source_assets(agency_id,job_id);
+CREATE TABLE IF NOT EXISTS dsh_brochure_files (
   id TEXT PRIMARY KEY, agency_id TEXT NOT NULL, job_id TEXT NOT NULL, kind TEXT NOT NULL, filename TEXT NOT NULL,
   content_type TEXT NOT NULL, storage_key TEXT NOT NULL UNIQUE, bytes INTEGER NOT NULL, digest TEXT NOT NULL, created_at INTEGER NOT NULL,
-  UNIQUE(job_id,filename), FOREIGN KEY(agency_id,job_id) REFERENCES crm_brochure_reservations(agency_id,job_id) ON DELETE CASCADE
+  UNIQUE(job_id,filename), FOREIGN KEY(agency_id,job_id) REFERENCES dsh_brochure_reservations(agency_id,job_id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS crm_brochure_files_job ON crm_brochure_files(agency_id,job_id);
+CREATE INDEX IF NOT EXISTS dsh_brochure_files_job ON dsh_brochure_files(agency_id,job_id);
 
-CREATE TABLE IF NOT EXISTS crm_brochure_styles (
+CREATE TABLE IF NOT EXISTS dsh_brochure_styles (
   agency_id TEXT PRIMARY KEY REFERENCES organisations(id) ON DELETE CASCADE,
   revision INTEGER NOT NULL CHECK(revision > 0),
   style_json TEXT NOT NULL CHECK(json_valid(style_json))

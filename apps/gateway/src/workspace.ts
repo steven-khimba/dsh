@@ -696,7 +696,7 @@ export class Workspace extends Container<Env> {
   async propertyFiles() {
     await this.record();
     return this.ctx.storage.sql.exec<ArtifactHead>(
-      "SELECT *,rowid AS version FROM office_artifacts WHERE status='ready' AND kind='generated' ORDER BY rowid DESC",
+      "SELECT id,filename,content_type,bytes,digest,created_at_ms,rowid AS version FROM office_artifacts WHERE status='ready' AND kind='generated' ORDER BY rowid DESC",
     ).toArray().map(artifact => {
       if (artifact.created_at_ms === null) {
         throw new Error('Workspace artifact data is incompatible. Delete and recreate this workspace.');

@@ -4,6 +4,17 @@ import { now } from '../apps/gateway/src/security.js';
 import { environment } from './helpers.js';
 
 describe('scheduled maintenance isolation', () => {
+  it('attempts deletion recovery for every workspace across pages each run', async () => {
+    const { env, db, stub } = await environment();
+    const insert = db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at,deleted_at) VALUES(?,?,?,?,?)');
+    for (let i = 0; i < 101; i += 1) insert.run(i.toString(16).padStart(32, '0'), 'org-a', 'alice', now(), now());
+    stub.resumeWorkspaceDeletion.mockRejectedValueOnce(new Error('transient deletion failure'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(worker.scheduled({} as ScheduledController, env)).rejects.toThrow('Scheduled maintenance did not complete');
+    expect(stub.resumeWorkspaceDeletion).toHaveBeenCalledTimes(101);
+    expect(stub.purgeDeleted).toHaveBeenCalledTimes(100);
+  });
   it('continues other jobs, draft expiry and workspace recovery when a job cannot be re-armed', async () => {
     const { env, db, stub } = await environment();
     const ts = now();

@@ -60,6 +60,38 @@ Use `production` for a fresh production database. The command targets the databa
 
 `scripts/deploy.mjs` generates the selected environment's Wrangler configuration and checks DSH-owned D1 tables and their attached objects against `db/schema.sql` before uploading the Worker and Linux/amd64 images. The schema check reads metadata only. CRM's separately migrated directory/coordination objects share this database and remain under their own schema owner; see [Data ownership](DATA-OWNERSHIP.md). An unexpected column, index or trigger on a DSH-owned table still blocks deployment, as does the retired property master. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
 
+### Brochure table-name schema upgrade
+
+Existing databases created with the misleading `crm_brochure_*` names must rename
+those four DSH-owned tables and their indexes before deploying a Worker that uses
+the `dsh_brochure_*` names. Inspect production without changing it using
+`npm run db:upgrade:brochure-table-names`. For staging, append `-- staging`.
+The command accepts only an exact legacy schema or an exact current schema; it
+rejects partial and mixed renames and verifies the rest of the DSH-owned schema.
+
+This is a coordinated maintenance-window cutover. The old Worker queries the old
+table names and will fail after the rename, while the new Worker cannot run before
+the rename. Pause new CRM brochure render traffic and scheduled brochure job
+processing, allow every queued, running or retrying brochure reservation to drain,
+and keep that gate in place while running the upgrade. Pre-upgrade and
+post-upgrade counts are separate reads and can race with a writer when traffic is
+not quiesced.
+
+Apply the production rename with
+`npm run db:upgrade:brochure-table-names -- --apply --maintenance-gate-confirmed`,
+or append `staging --apply --maintenance-gate-confirmed` for staging. The explicit
+gate flag records the operator's confirmation and the helper also refuses to run
+while a reservation remains queued, running or retrying. Before the atomic D1 file import, the command
+records a Time Travel bookmark and the row count of every affected table. It then
+requires the exact current object names and definitions, unchanged row counts,
+clean foreign keys, `PRAGMA quick_check`, and the normal canonical schema check.
+Retain the bookmark and count receipt with the release evidence. Deploy the exact
+matching Worker immediately after verification, verify brochure access and job
+processing, and only then resume traffic and schedules. If verification or
+deployment fails, keep the maintenance gate closed; do not retry, restore or
+resume until the reported state, live Worker version and recovery bookmark have
+been reviewed together.
+
 ### Agency email address schema upgrade
 
 Existing databases created before the agency email address directory lack the

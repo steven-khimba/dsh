@@ -25,6 +25,8 @@ export interface Env {
   WORKSPACE_ROUTING?: 'shared' | 'subdomain';
   APP_ORIGIN: string; WORKSPACE_DOMAIN: string;
   TOKEN_ENCRYPTION_KEYS: string;
+  /** Shared secret CRM presents to the DSH bridge entrypoints. Optional until CRM deploys it. */
+  CRM_BRIDGE_SECRET?: string;
   GOOGLE_LOGIN_CLIENT_ID?: string; GOOGLE_LOGIN_CLIENT_SECRET?: string;
   GOOGLE_CLIENT_ID: string; GOOGLE_CLIENT_SECRET: string;
   MICROSOFT_CLIENT_ID: string; MICROSOFT_CLIENT_SECRET: string; MICROSOFT_TENANT: string;

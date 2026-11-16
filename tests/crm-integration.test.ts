@@ -106,13 +106,21 @@ function recordFullApproval(db: Awaited<ReturnType<typeof environment>>['db'], a
   );
 }
 
+const unsupportedAccess = () => Response.json({ error: { code: 'not_found', message: 'CRM operation not found.' } }, { status: 404 });
+const isAccess = (request: Request) => new URL(request.url).pathname.endsWith('/agency.access.get');
+
 const principal = { organisationId: 'org-a', userId: 'alice' } as Principal;
+// Access lookups go to CRM once per actor; business-operation assertions
+// count every other CRM call.
+const businessCalls = (fetch: { mock: { calls: unknown[][] } }) => fetch.mock.calls.filter(
+  ([request]) => !new URL((request as Request).url).pathname.endsWith('/agency.access.get'),
+);
 const brochureJpeg = Uint8Array.from(atob('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAGAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDoKKKK+XPFP//Z'), character => character.charCodeAt(0));
 
 describe('standalone CRM DSH consumer boundary', () => {
   it('keeps fresh account bootstrap available when CRM compatibility tables are absent', async () => {
     const { env } = await environment();
-    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    env.CRM = { fetch: vi.fn(async () => unsupportedAccess()) } as unknown as Fetcher;
 
     expect(await getCrmAccess(env, principal)).toEqual({ crmScope: null, crmPeopleEnabled: false });
     const response = await app.fetch(accountRequest('/api/me'), env);
@@ -122,7 +130,7 @@ describe('standalone CRM DSH consumer boundary', () => {
 
   it('retains catalogue access but denies full release when the full approval table is absent', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
-    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    env.CRM = { fetch: vi.fn(async () => unsupportedAccess()) } as unknown as Fetcher;
     db.raw.exec('DROP TABLE crm_full_release_approvals');
     db.raw.prepare("INSERT INTO crm_agencies VALUES ('org-a', 1, 'catalogue_demo', ?, 'fixture')")
       .run('2026-11-10T10:00:00.000Z');
@@ -136,7 +144,7 @@ describe('standalone CRM DSH consumer boundary', () => {
 
   it('keeps account bootstrap available when the optional People approval table is absent', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
-    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    env.CRM = { fetch: vi.fn(async () => unsupportedAccess()) } as unknown as Fetcher;
     db.raw.exec('DROP TABLE crm_people_release_approvals');
     db.raw.prepare("INSERT INTO crm_agencies VALUES ('org-a', 1, 'catalogue_demo', ?, 'fixture')")
       .run('2026-11-10T10:00:00.000Z');
@@ -162,7 +170,7 @@ describe('standalone CRM DSH consumer boundary', () => {
 
   it('does not reinterpret database failures as absent compatibility tables', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
-    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    env.CRM = { fetch: vi.fn(async () => unsupportedAccess()) } as unknown as Fetcher;
     db.raw.prepare("INSERT INTO crm_agencies VALUES ('org-a', 1, 'catalogue_demo', ?, 'fixture')")
       .run('2026-11-10T10:00:00.000Z');
     const healthy = env.DB.withSession('first-primary');
@@ -178,7 +186,7 @@ describe('standalone CRM DSH consumer boundary', () => {
 
   it('does not reinterpret an incompatible agency table as an absent compatibility table', async () => {
     const { env, db } = await environment();
-    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    env.CRM = { fetch: vi.fn(async () => unsupportedAccess()) } as unknown as Fetcher;
     db.raw.exec('CREATE TABLE crm_agencies (agency_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL)');
 
     await expect(getCrmAccess(env, principal)).rejects.toThrow(/release_scope/u);
@@ -186,7 +194,7 @@ describe('standalone CRM DSH consumer boundary', () => {
 
   it('adds People and its staff directory without expanding the catalogue release', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
-    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    env.CRM = { fetch: vi.fn(async () => unsupportedAccess()) } as unknown as Fetcher;
     db.raw.prepare("INSERT INTO crm_agencies VALUES ('org-a', 1, 'catalogue_demo', ?, 'fixture')").run('2026-11-10T10:00:00.000Z');
     const list = () => app.fetch(accountRequest('/api/crm/staff'), env);
     expect(await getCrmAccess(env, principal)).toEqual({ crmScope: 'catalogue_demo', crmPeopleEnabled: false });
@@ -204,7 +212,7 @@ describe('standalone CRM DSH consumer boundary', () => {
 
   it('only returns active staff in the caller’s full CRM agency', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
-    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    env.CRM = { fetch: vi.fn(async () => unsupportedAccess()) } as unknown as Fetcher;
     const approvedAt = '2026-11-10T10:00:00.000Z';
     db.raw.prepare("INSERT INTO crm_agencies VALUES ('org-a', 1, 'catalogue_demo', ?, 'fixture')").run(approvedAt);
     const list = () => app.fetch(accountRequest('/api/crm/staff'), env);
@@ -221,7 +229,7 @@ describe('standalone CRM DSH consumer boundary', () => {
 
   it('identifies provider grants owned by the current administrator', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
-    env.CRM = { fetch: vi.fn() } as unknown as Fetcher;
+    env.CRM = { fetch: vi.fn(async () => unsupportedAccess()) } as unknown as Fetcher;
     const approvedAt = '2026-11-10T10:00:00.000Z';
     db.raw.prepare("INSERT INTO crm_agencies VALUES ('org-a', 1, 'full', ?, 'fixture')").run(approvedAt);
     recordFullApproval(db, approvedAt, 'fixture');
@@ -239,7 +247,7 @@ describe('standalone CRM DSH consumer boundary', () => {
   });
 
   it('fails closed for production full scope without its matching qualification, while retaining catalogue and staging access', async () => {
-    const { env, db } = await environment(); releaseDirectory(db); (env as any).CRM = { fetch: vi.fn() };
+    const { env, db } = await environment(); releaseDirectory(db); (env as any).CRM = { fetch: vi.fn(async () => unsupportedAccess()) };
     const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
     db.raw.prepare(`INSERT INTO crm_agencies VALUES(?,?,?,?,?)`).run('org-a', 1, 'full', approvedAt, approvedBy);
 
@@ -367,6 +375,96 @@ describe('standalone CRM DSH consumer boundary', () => {
     }
   });
 
+  it('binds catalogue manifests to an authorised administrator, agency and explicit human action', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
+    const fetch = vi.fn(async (request: Request) => isAccess(request) ? unsupportedAccess() : Response.json({ result: {
+      properties: 1, ber: 0, snapshotSha256: 'a'.repeat(64), reused: false,
+    }, forwarded: {
+      path: new URL(request.url).pathname,
+      human: request.headers.get('x-crm-human-confirmation'),
+      agency: request.headers.get('x-crm-agency-id'),
+      user: request.headers.get('x-crm-user-id'),
+      body: await request.json(),
+    } }));
+    (env as any).CRM = { fetch };
+    const input = { version: 1, profile: 'recent_transactions_card_v1',
+      source: 'https://coonan.com/recent-transactions/', snapshotSha256: 'a'.repeat(64),
+      capturedAt: '2026-11-15T14:11:57Z', entries: [{ sourceId: '700001',
+        sourceUrl: 'https://coonan.com/property/recent-card-1/', property: {}, ber: null }] };
+    const response = await app.fetch(accountRequest('/api/crm/catalogue-manifests/sync', 'POST', { input }), env);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-office-organisation')).toBe('org-a');
+    expect(await response.json()).toEqual({
+      result: { properties: 1, ber: 0, snapshotSha256: 'a'.repeat(64), reused: false },
+      forwarded: { path: '/crm/v1/operations/demo.catalogue.sync', human: '1', agency: 'org-a', user: 'alice',
+        body: { input, idempotencyKey: `dsh.catalogue.sync.${'a'.repeat(64)}` } },
+    });
+
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    const denied = await app.fetch(accountRequest('/api/crm/catalogue-manifests/sync', 'POST', { input }), env);
+    expect(denied.status).toBe(403);
+    expect(businessCalls(fetch)).toHaveLength(1);
+  });
+
+  it('allows guarded replacement only for the catalogue demo scope', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'full')").run();
+    const fetch = vi.fn(async (request: Request) => {
+      if (isAccess(request)) return unsupportedAccess();
+      throw new Error('A catalogue replacement must not reach CRM for full scope');
+    });
+    (env as any).CRM = { fetch };
+    const input = { version: 1, source: 'https://coonan.com/property-listings/',
+      snapshotSha256: 'a'.repeat(64), capturedAt: '2026-11-15T14:11:57Z',
+      entries: [{ sourceId: '700001', sourceUrl: 'https://coonan.com/property/active-card-1/', property: {}, ber: null }],
+      expectedPreviousSnapshotSha256: 'b'.repeat(64), expectedPreviousProperties: 1, maximumRemovedProperties: 0 };
+    const response = await app.fetch(accountRequest('/api/crm/catalogue-manifests/replace', 'POST', { input }), env);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Catalogue replacement is available only in the catalogue demo workspace.' });
+    expect(businessCalls(fetch)).toHaveLength(0);
+  });
+
+  it('publishes an exact viewing only through an owner or administrator human action', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
+    db.raw.prepare("INSERT INTO crm_agencies VALUES('org-a',1,'full',?,?)").run(approvedAt, approvedBy);
+    recordFullApproval(db, approvedAt, approvedBy);
+    const fetch = vi.fn(async (request: Request) => isAccess(request) ? unsupportedAccess() : Response.json({
+      path: new URL(request.url).pathname,
+      human: request.headers.get('x-crm-human-confirmation'),
+      agency: request.headers.get('x-crm-agency-id'),
+      body: await request.json(),
+    }));
+    (env as any).CRM = { fetch };
+    const envelope = { input: { id: 'viewing-1', expectedRevision: 4, published: true, confirmedOpenToPublic: true },
+      idempotencyKey: 'viewing-publication-1' };
+    const response = await app.fetch(accountRequest('/api/crm/viewings/viewing-1/publication', 'POST', envelope), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ path: '/crm/v1/operations/viewing.publication.set', human: '1',
+      agency: 'org-a', body: envelope });
+    const missingConfirmation = await app.fetch(accountRequest('/api/crm/viewings/viewing-1/publication', 'POST', {
+      input: { id: 'viewing-1', expectedRevision: 4, published: true }, idempotencyKey: 'viewing-publication-2',
+    }), env);
+    expect(missingConfirmation.status).toBe(400);
+    const unpublish = { input: { id: 'viewing-1', expectedRevision: 5, published: false },
+      idempotencyKey: 'viewing-publication-3' };
+    const unpublished = await app.fetch(accountRequest('/api/crm/viewings/viewing-1/publication', 'POST', unpublish), env);
+    expect(unpublished.status).toBe(200);
+    expect(await unpublished.json()).toMatchObject({ body: unpublish, human: '1', agency: 'org-a' });
+    const invalidUnpublish = await app.fetch(accountRequest('/api/crm/viewings/viewing-1/publication', 'POST', {
+      input: { ...unpublish.input, confirmedOpenToPublic: true }, idempotencyKey: 'viewing-publication-4',
+    }), env);
+    expect(invalidUnpublish.status).toBe(400);
+    const mismatch = await app.fetch(accountRequest('/api/crm/viewings/viewing-2/publication', 'POST', envelope), env);
+    expect(mismatch.status).toBe(400);
+    expect(businessCalls(fetch)).toHaveLength(2);
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    const denied = await app.fetch(accountRequest('/api/crm/viewings/viewing-1/publication', 'POST', envelope), env);
+    expect(denied.status).toBe(403);
+    expect(businessCalls(fetch)).toHaveLength(2);
+  });
+
   it('binds explicit property review actions to exact URL records and current revisions', async () => {
     const { env } = await environment();
     const fetch = vi.fn(async (request: Request) => Response.json({
@@ -423,6 +521,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     releaseDirectory(db);
     db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
     const fetch = vi.fn(async (request: Request) => {
+      if (isAccess(request)) return unsupportedAccess();
       expect(new URL(request.url).pathname).toBe('/crm/v1/operations/property.catalogue.get');
       expect(request.headers.get('x-crm-agency-id')).toBe('org-a');
       expect(request.headers.get('x-crm-user-id')).toBe('alice');
@@ -451,7 +550,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(pdf.getTitle()).toBe('Lios Mór');
     expect(pdf.getAuthor()).toBe('Coonan Property');
     expect(pdf.getPages().map(page => [page.getWidth(), page.getHeight()])).toEqual([PageSizes.A4]);
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(businessCalls(fetch)).toHaveLength(1);
   });
 
   it('requires the draft projection to match the requested instruction', async () => {
@@ -491,7 +590,7 @@ describe('standalone CRM DSH consumer boundary', () => {
       'BER', 'B2', 'Viewing', 'By appointment only.', 'Eircode: W23 C3X9',
       'Contact Information', 'Mick Wright', '01 628 6128',
     ].join('\n');
-    const crmFetch = vi.fn(async () => Response.json({ result: { property: {
+    const crmFetch = vi.fn(async (request: Request) => isAccess(request) ? unsupportedAccess() : Response.json({ result: { property: {
       id: 'property-42', title: '82 Leinster Wood, Carton Demesne', address: 'Maynooth, Co. Kildare',
       category: 'residential', marketingType: 'sale', bedrooms: 4, bathrooms: 4,
       buildingAreaSquareMetres: 187, landAreaSquareMetres: 1214,
@@ -538,7 +637,7 @@ describe('standalone CRM DSH consumer boundary', () => {
       object instanceof PDFDict ? [object.get(PDFName.of('BaseFont'))?.toString()] : []);
     expect(embeddedFonts.some(name => name?.includes('SourceSans3-Regular'))).toBe(true);
     expect(embeddedFonts.some(name => name?.includes('SourceSans3-Semibold'))).toBe(true);
-    expect(crmFetch).toHaveBeenCalledOnce();
+    expect(businessCalls(crmFetch)).toHaveLength(1);
     expect(photoFetch.mock.calls.map(([url]) => url)).toEqual([cover, room]);
     expect(photoFetch.mock.calls.every(([, init]) => init?.redirect === 'manual')).toBe(true);
     expect(filesGet.mock.calls.map(([key]) => key).sort()).toEqual([
@@ -551,7 +650,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     const { env, db } = await environment();
     releaseDirectory(db);
     db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo'),('org-b',1,'catalogue_demo')").run();
-    (env as any).CRM = { fetch: vi.fn() };
+    (env as any).CRM = { fetch: vi.fn(async () => unsupportedAccess()) };
     const path = '/api/crm/brochure-style';
     const style = { name: 'Coonan Property', colour: '#1d6434', priceColour: '#00adef', textColour: '#656263', logo: null };
     const load = (user = 'alice') => app.fetch(accountRequest(path, 'GET', undefined, user), env);
@@ -774,19 +873,19 @@ describe('standalone CRM DSH consumer boundary', () => {
       }][])[0]![1];
       expect(payload.brochurePhotoOrder.map(id => assets.find(asset => asset.id === id)?.filename)).toEqual(['second.jpg', 'first.jpg']);
     }
-    expect(db.raw.prepare('SELECT brand_json FROM crm_brochure_reservations').get()).toEqual({ brand_json: JSON.stringify(brand) });
+    expect(db.raw.prepare('SELECT brand_json FROM dsh_brochure_reservations').get()).toEqual({ brand_json: JSON.stringify(brand) });
     expect(db.raw.prepare("SELECT count(*) AS total FROM sqlite_master WHERE type='table' AND name='estate_properties'").get()).toEqual({ total: 0 });
     expect(db.raw.prepare('SELECT count(*) AS total FROM estate_campaigns').get()).toEqual({ total: 0 });
     expect(db.raw.prepare('SELECT count(*) AS total FROM estate_jobs').get()).toEqual({ total: 0 });
     const replay = await bridge.fetch(new Request('https://dsh.internal/crm/brochures/render', { method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' }, body: JSON.stringify(input) }));
     if (revokeDuringWrite) {
       expect(replay.status).toBe(403);
-      expect(db.raw.prepare('SELECT status,attempts FROM crm_brochure_reservations').get()).toEqual({ status: 'failed', attempts: 1 });
-      expect(db.raw.prepare('SELECT count(*) AS total FROM crm_brochure_files').get()).toEqual({ total: 0 });
+      expect(db.raw.prepare('SELECT status,attempts FROM dsh_brochure_reservations').get()).toEqual({ status: 'failed', attempts: 1 });
+      expect(db.raw.prepare('SELECT count(*) AS total FROM dsh_brochure_files').get()).toEqual({ total: 0 });
       expect(objects.size).toBe(0);
       return;
     }
-    expect(db.raw.prepare('SELECT status FROM crm_brochure_reservations').get()).toEqual({ status: 'succeeded' });
+    expect(db.raw.prepare('SELECT status FROM dsh_brochure_reservations').get()).toEqual({ status: 'succeeded' });
     expect(replay.status).toBe(200); const result = await replay.json() as { status: string; artifacts: Array<{ kind: string }> };
     expect(result.status).toBe('ready'); expect(new Set(result.artifacts.map(artifact => artifact.kind))).toEqual(new Set([
       'brochure', 'window_card', 'social', 'preview', 'listing_data', 'social_copy', 'approval_email',
@@ -822,8 +921,8 @@ describe('standalone CRM DSH consumer boundary', () => {
 
     expect((await bridge.fetch(request())).status).toBe(202);
     await pending[0];
-    expect(db.raw.prepare('SELECT status,attempts FROM crm_brochure_reservations').get()).toEqual({ status: 'failed', attempts: 1 });
-    expect(db.raw.prepare('SELECT count(*) AS total FROM crm_brochure_files').get()).toEqual({ total: 0 });
+    expect(db.raw.prepare('SELECT status,attempts FROM dsh_brochure_reservations').get()).toEqual({ status: 'failed', attempts: 1 });
+    expect(db.raw.prepare('SELECT count(*) AS total FROM dsh_brochure_files').get()).toEqual({ total: 0 });
     expect(objects.size).toBe(0);
     const replay = await bridge.fetch(request());
     expect(await replay.json()).toMatchObject({ status: 'failed', error: 'The renderer returned an invalid artifact' });
@@ -866,12 +965,12 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect({ status: failedAcknowledgement.status, body: await failedAcknowledgement.json() }).toEqual({
       status: 503, body: { error: 'The estate brochure renderer is unavailable.' },
     });
-    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_files').get()).toEqual({ total: acknowledgement.artifacts.length });
-    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_reservations').get()).toEqual({ total: 1 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM dsh_brochure_files').get()).toEqual({ total: acknowledgement.artifacts.length });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM dsh_brochure_reservations').get()).toEqual({ total: 1 });
     expect((await acknowledge()).status).toBe(200);
     expect(await (await acknowledge()).json()).toEqual({ status: 'acknowledged', jobId: result.jobId });
-    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_files').get()).toEqual({ total: 0 });
-    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_source_assets').get()).toEqual({ total: 0 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM dsh_brochure_files').get()).toEqual({ total: 0 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM dsh_brochure_source_assets').get()).toEqual({ total: 0 });
     expect(objects.size).toBe(0);
     const altered = structuredClone(acknowledgement);
     altered.artifacts[0]!.digest = '0'.repeat(64);
@@ -914,10 +1013,10 @@ describe('standalone CRM DSH consumer boundary', () => {
     const replay = await bridge.fetch(request());
     expect(replay.status).toBe(200);
     expect(await replay.json()).toMatchObject({ status: 'blocked', brand: { id: 'brand-blocked' }, issues });
-    expect(db.raw.prepare('SELECT status,issues_json,error,attempts FROM crm_brochure_reservations').get()).toEqual({
+    expect(db.raw.prepare('SELECT status,issues_json,error,attempts FROM dsh_brochure_reservations').get()).toEqual({
       status: 'blocked', issues_json: JSON.stringify(issues), error: issues[0]!.message, attempts: 1,
     });
-    expect(db.raw.prepare('SELECT count(*) AS total FROM crm_brochure_files').get()).toEqual({ total: 0 });
+    expect(db.raw.prepare('SELECT count(*) AS total FROM dsh_brochure_files').get()).toEqual({ total: 0 });
     expect(objects.size).toBe(0);
     expect(pending).toHaveLength(1);
     expect(runCrm).toHaveBeenCalledTimes(rendererRuns ? 1 : 0);
@@ -940,10 +1039,10 @@ describe('standalone CRM DSH consumer boundary', () => {
 
     expect(response.status).toBe(202);
     await Promise.all(pending);
-    const jobId = String(db.raw.prepare('SELECT job_id FROM crm_brochure_reservations').get()!.job_id);
+    const jobId = String(db.raw.prepare('SELECT job_id FROM dsh_brochure_reservations').get()!.job_id);
     expect(enqueueCrm).toHaveBeenCalledWith('org-a', jobId);
     expect(runCrm).not.toHaveBeenCalled();
-    expect(db.raw.prepare('SELECT status,attempts FROM crm_brochure_reservations').get()).toEqual({ status: 'queued', attempts: 0 });
+    expect(db.raw.prepare('SELECT status,attempts FROM dsh_brochure_reservations').get()).toEqual({ status: 'queued', attempts: 0 });
   });
 
   it('does not report a source-staging crash window as an accepted render', async () => {
@@ -972,15 +1071,15 @@ describe('standalone CRM DSH consumer boundary', () => {
 
     const first = bridge.fetch(request());
     await putStarted;
-    expect(db.raw.prepare('SELECT status,attempts FROM crm_brochure_reservations').get()).toEqual({ status: 'running', attempts: 0 });
-    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_source_assets').get()).toEqual({ total: 1 });
+    expect(db.raw.prepare('SELECT status,attempts FROM dsh_brochure_reservations').get()).toEqual({ status: 'running', attempts: 0 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM dsh_brochure_source_assets').get()).toEqual({ total: 1 });
     const replayDuringUpload = await bridge.fetch(request());
     expect(replayDuringUpload.status).toBe(503);
     expect(await replayDuringUpload.json()).toEqual({ error: 'The brochure source upload is incomplete.' });
 
     releaseUpload();
     expect((await first).status).toBe(202);
-    expect(db.raw.prepare('SELECT status,attempts FROM crm_brochure_reservations').get()).toEqual({ status: 'queued', attempts: 0 });
+    expect(db.raw.prepare('SELECT status,attempts FROM dsh_brochure_reservations').get()).toEqual({ status: 'queued', attempts: 0 });
   });
 
   it('inventories every output key before its first R2 write so an interrupted attempt remains recoverable', async () => {
@@ -1006,12 +1105,12 @@ describe('standalone CRM DSH consumer boundary', () => {
     }))).status).toBe(202);
 
     await putStarted;
-    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_files').get()).toEqual({ total: 9 });
-    expect(db.raw.prepare('SELECT status,attempts FROM crm_brochure_reservations').get()).toEqual({ status: 'running', attempts: 1 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM dsh_brochure_files').get()).toEqual({ total: 9 });
+    expect(db.raw.prepare('SELECT status,attempts FROM dsh_brochure_reservations').get()).toEqual({ status: 'running', attempts: 1 });
     releasePut();
     await pending[0];
-    expect(db.raw.prepare('SELECT status FROM crm_brochure_reservations').get()).toEqual({ status: 'retry' });
-    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_files').get()).toEqual({ total: 0 });
+    expect(db.raw.prepare('SELECT status FROM dsh_brochure_reservations').get()).toEqual({ status: 'retry' });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM dsh_brochure_files').get()).toEqual({ total: 0 });
   });
 
   it('fails closed when durable CRM renders have reserved the agency storage allowance', async () => {
@@ -1020,7 +1119,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     env.MAX_STORAGE_BYTES = String(20 * 1024 * 1024);
     db.raw.prepare(`INSERT INTO estate_brand_versions(id,organisation_id,version,revision,status,specification_json,created_by,created_at)
       VALUES('brand-quota','org-a',1,1,'active',?,'alice',?)`).run(JSON.stringify(approvedBrandSpecification), now());
-    db.raw.prepare(`INSERT INTO crm_brochure_reservations(
+    db.raw.prepare(`INSERT INTO dsh_brochure_reservations(
       agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at
     ) VALUES('org-a','existing','digest','existing-job','queued','{}','{}','alice',?,?)`).run(now(), now());
     const bridge = new CrmEstateBridge({ waitUntil: vi.fn() } as never, env);
@@ -1031,7 +1130,7 @@ describe('standalone CRM DSH consumer boundary', () => {
 
     expect(response.status).toBe(507);
     expect(await response.json()).toEqual({ error: 'The agency brochure storage limit has been reached.' });
-    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_reservations').get()).toEqual({ total: 1 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM dsh_brochure_reservations').get()).toEqual({ total: 1 });
   });
 
   it('atomically admits only one concurrent render for the remaining agency allowance', async () => {
@@ -1049,20 +1148,20 @@ describe('standalone CRM DSH consumer boundary', () => {
 
     const responses = await Promise.all([submit('quota-race-a'), submit('quota-race-b')]);
     expect(responses.map(response => response.status).sort()).toEqual([202, 507]);
-    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM crm_brochure_reservations').get()).toEqual({ total: 1 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS total FROM dsh_brochure_reservations').get()).toEqual({ total: 1 });
   });
 
   it('expires only old failed brochure storage and preserves successful and unsafe cross-agency records', async () => {
     const { env, db } = await environment();
     const old = now() - 31 * 24 * 60 * 60;
-    const insertReservation = db.raw.prepare(`INSERT INTO crm_brochure_reservations(
+    const insertReservation = db.raw.prepare(`INSERT INTO dsh_brochure_reservations(
       agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at
     ) VALUES(?,?,?,?,?,'{}','{}',?,?,?)`);
     insertReservation.run('org-a', 'failed-safe', 'digest-a', 'failed-safe', 'failed', 'alice', old, old);
     insertReservation.run('org-a', 'failed-unsafe', 'digest-b', 'failed-unsafe', 'failed', 'alice', old, old);
     insertReservation.run('org-a', 'failed-wrong-job', 'digest-d', 'failed-wrong-job', 'failed', 'alice', old, old);
     insertReservation.run('org-a', 'succeeded', 'digest-c', 'succeeded', 'succeeded', 'alice', old, old);
-    const insertSource = db.raw.prepare(`INSERT INTO crm_brochure_source_assets(
+    const insertSource = db.raw.prepare(`INSERT INTO dsh_brochure_source_assets(
       id,agency_id,job_id,filename,kind,content_type,storage_key,bytes,digest,created_at
     ) VALUES(?,?,?,?,?,'application/pdf',?,1,'digest',?)`);
     insertSource.run('safe-source', 'org-a', 'failed-safe', 'safe.pdf', 'other', 'crm-estate/org-a/source/failed-safe/safe.pdf', old);
@@ -1076,10 +1175,10 @@ describe('standalone CRM DSH consumer boundary', () => {
     await expect(processCrmBrochureJobs(env)).rejects.toThrow(AggregateError);
 
     expect(deleted).toEqual(['crm-estate/org-a/source/failed-safe/safe.pdf']);
-    expect(db.raw.prepare('SELECT job_id FROM crm_brochure_reservations ORDER BY job_id').all()).toEqual([
+    expect(db.raw.prepare('SELECT job_id FROM dsh_brochure_reservations ORDER BY job_id').all()).toEqual([
       { job_id: 'failed-unsafe' }, { job_id: 'failed-wrong-job' }, { job_id: 'succeeded' },
     ]);
-    expect(db.raw.prepare('SELECT id FROM crm_brochure_source_assets ORDER BY id').all()).toEqual([
+    expect(db.raw.prepare('SELECT id FROM dsh_brochure_source_assets ORDER BY id').all()).toEqual([
       { id: 'kept-source' }, { id: 'unsafe-source' }, { id: 'wrong-job-source' },
     ]);
   });
@@ -1089,10 +1188,10 @@ describe('standalone CRM DSH consumer boundary', () => {
     vi.setSystemTime(735 * 60 * 60 * 1000);
     try {
       const { env, db } = await environment(), deleted: string[] = [], old = 1;
-      const reservation = db.raw.prepare(`INSERT INTO crm_brochure_reservations(
+      const reservation = db.raw.prepare(`INSERT INTO dsh_brochure_reservations(
         agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at
       ) VALUES('org-a',?,?,?,'failed','{}','{}','alice',?,?)`);
-      const source = db.raw.prepare(`INSERT INTO crm_brochure_source_assets(
+      const source = db.raw.prepare(`INSERT INTO dsh_brochure_source_assets(
         id,agency_id,job_id,filename,kind,content_type,storage_key,bytes,digest,created_at
       ) VALUES(?,'org-a',?,?,'other','application/pdf',?,1,'digest',?)`);
       for (let index = 0; index < 20; index++) {
@@ -1107,12 +1206,12 @@ describe('standalone CRM DSH consumer boundary', () => {
 
       await expect(processCrmBrochureJobs(env)).rejects.toThrow(AggregateError);
       expect(deleted).toEqual([]);
-      expect(db.raw.prepare("SELECT job_id FROM crm_brochure_reservations WHERE job_id='z-safe'").get()).toEqual({ job_id: 'z-safe' });
+      expect(db.raw.prepare("SELECT job_id FROM dsh_brochure_reservations WHERE job_id='z-safe'").get()).toEqual({ job_id: 'z-safe' });
 
       vi.setSystemTime(736 * 60 * 60 * 1000);
       await expect(processCrmBrochureJobs(env)).rejects.toThrow(AggregateError);
       expect(deleted).toEqual(['crm-estate/org-a/source/z-safe/safe.pdf']);
-      expect(db.raw.prepare("SELECT job_id FROM crm_brochure_reservations WHERE job_id='z-safe'").get()).toBeUndefined();
+      expect(db.raw.prepare("SELECT job_id FROM dsh_brochure_reservations WHERE job_id='z-safe'").get()).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }
@@ -1121,7 +1220,7 @@ describe('standalone CRM DSH consumer boundary', () => {
   it('reconciles queued and interrupted CRM brochures through their agency-scoped durable owners', async () => {
     const { env, db } = await environment(), enqueueCrm = vi.fn(async () => {});
     const timestamp = now(), stale = timestamp - 1_000;
-    const insert = db.raw.prepare(`INSERT INTO crm_brochure_reservations(
+    const insert = db.raw.prepare(`INSERT INTO dsh_brochure_reservations(
       agency_id,idempotency_key,request_digest,job_id,status,attempts,snapshot_json,brand_json,actor_user_id,created_at,updated_at
     ) VALUES(?,?,?,?,?,?,'{}','{}',?,?,?)`);
     insert.run('org-a', 'queued', 'digest-a', 'queued-job', 'queued', 0, 'alice', timestamp, timestamp);
@@ -1143,7 +1242,7 @@ describe('standalone CRM DSH consumer boundary', () => {
 
   it('reports reconciliation failures after attempting every eligible CRM brochure', async () => {
     const { env, db } = await environment(), attempted: string[] = [], timestamp = now();
-    const insert = db.raw.prepare(`INSERT INTO crm_brochure_reservations(
+    const insert = db.raw.prepare(`INSERT INTO dsh_brochure_reservations(
       agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at
     ) VALUES('org-a',?,?,?,'queued','{}','{}','alice',?,?)`);
     insert.run('first', 'digest-a', 'first-job', timestamp, timestamp);
@@ -1162,7 +1261,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     vi.setSystemTime(765 * 60 * 60 * 1000);
     try {
       const { env, db } = await environment(), attempted: string[] = [], timestamp = now();
-      const insert = db.raw.prepare(`INSERT INTO crm_brochure_reservations(
+      const insert = db.raw.prepare(`INSERT INTO dsh_brochure_reservations(
         agency_id,idempotency_key,request_digest,job_id,status,snapshot_json,brand_json,actor_user_id,created_at,updated_at
       ) VALUES('org-a',?,?,?,'queued','{}','{}','alice',?,?)`);
       for (let index = 0; index < 50; index++) {

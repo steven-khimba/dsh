@@ -365,6 +365,16 @@ label {
   cursor: pointer;
   font-weight: 700;
 }
+.property-composer > form > p,
+.property-composer > form > .property-composer__dates,
+.property-composer > form > .property-status {
+  grid-column: 1/-1;
+}
+.property-composer__dates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
 .property-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -605,6 +615,29 @@ label {
   cursor: pointer;
   font-weight: 650;
 }
+.record-actions > label,
+.record-actions > button,
+.record-actions > p,
+.record-actions > .property-status,
+.calendar-confirmation {
+  margin-top: 12px;
+}
+.calendar-confirmation {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.calendar-confirmation h3 { margin: 0 0 12px; }
+.calendar-confirmation dl { display: grid; gap: 8px; margin: 0 0 14px; }
+.calendar-confirmation dl > div {
+  display: grid;
+  grid-template-columns: minmax(130px, .5fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.calendar-confirmation dt { color: var(--muted); }
+.calendar-confirmation dd { margin: 0; overflow-wrap: anywhere; }
+.calendar-confirmation > :first-child { margin-top: 0; }
+.calendar-confirmation > :last-child { margin-bottom: 0; }
 .property-more-actions > summary {
   cursor: pointer;
   font-weight: 650;
@@ -694,9 +727,11 @@ label {
   .property-form-grid,
   .instruction-composer form,
   .property-composer form,
+  .property-composer__dates,
   .relationship-search {
     grid-template-columns: 1fr;
   }
+  .calendar-confirmation dl > div { grid-template-columns: 1fr; gap: 2px; }
   .property-form-grid .wide {
     grid-column: auto;
   }
@@ -790,6 +825,24 @@ label {
 .property-directory__toolbar > .ghost-icon-button { color: var(--blue); }
 .property-directory__toolbar > .ghost-icon-button[aria-pressed="true"] { background: color-mix(in srgb, var(--blue) 12%, transparent); }
 .property-directory__search .ghost-icon-button__tooltip { top: calc(100% + 8px); bottom: auto; }
+
+.property-catalogue-admin { margin:-8px 0 18px;border-block:1px solid var(--line);padding:10px 0 }
+.property-catalogue-admin > summary { min-height:40px;align-content:center;cursor:pointer;color:var(--blue);font-weight:700 }
+.property-catalogue-admin > form { display:grid;gap:14px;max-width:760px;padding:8px 0 6px }
+.property-catalogue-admin p { margin:0;color:var(--muted);line-height:1.5 }
+.property-catalogue-admin__review { display:grid;gap:14px }
+.property-catalogue-admin__review h3 { margin:4px 0 0;font-size:1.05rem }
+.property-catalogue-admin__review dl { display:grid;gap:8px;margin:0 }
+.property-catalogue-admin__review dl > div { display:grid;grid-template-columns:minmax(150px,.7fr) minmax(0,2fr);gap:12px }
+.property-catalogue-admin__review dt { color:var(--muted) }
+.property-catalogue-admin__review dd { margin:0;overflow-wrap:anywhere }
+.property-catalogue-admin__review code,.property-catalogue-admin__receipt code { font-size:.78rem;overflow-wrap:anywhere }
+.property-catalogue-admin__confirmation { grid-template-columns:auto 1fr;align-items:start;gap:10px;font-weight:600;line-height:1.45 }
+.property-catalogue-admin__confirmation input { width:auto;min-height:0;margin-top:3px }
+.property-catalogue-admin__review button { justify-self:start }
+.property-catalogue-admin .property-error { color:var(--danger,#a22) }
+.property-catalogue-admin__receipt { padding:10px 12px;border-left:3px solid var(--blue);background:color-mix(in srgb,var(--blue) 7%,transparent) }
+@media(max-width:720px){.property-catalogue-admin__review dl > div{grid-template-columns:1fr;gap:3px}}
 
 .property-history > summary { min-height:44px;align-content:center;cursor:pointer;font-weight:700 }
 .property-history > p { color:var(--muted) }

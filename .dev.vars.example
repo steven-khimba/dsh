@@ -1,5 +1,6 @@
 # Copy to .dev.vars. Never commit credentials. Values are deliberately blank.
 TOKEN_ENCRYPTION_KEYS=
+CRM_BRIDGE_SECRET=
 AUTH0_CLIENT_SECRET=
 GOOGLE_CLIENT_SECRET=
 MICROSOFT_CLIENT_SECRET=

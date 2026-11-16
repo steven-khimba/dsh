@@ -15,7 +15,7 @@ const flowCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__Host-'
 const loginPurpose = 'login:google';
 const invitationToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const accountIdentifier = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
-const accountRecordPage = new RegExp(`^(?:(?:properties|catalogue|legacy-properties)/(${accountIdentifier})/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity|details|assets|campaign|history)|/instructions/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity|details|assets|campaign|history))?)?|people/(${accountIdentifier})/${accountIdentifier})$`, 'u');
+const accountRecordPage = new RegExp(`^(?:(?:properties|catalogue|legacy-properties)/(${accountIdentifier})/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity|details|assets|campaign|history)|/marketing/(?:sources|facts|campaign|video)|/instructions/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity|details|assets|campaign|history))?)?|people/(${accountIdentifier})/${accountIdentifier})$`, 'u');
 const accountPage = z.union([
   z.enum([
     'today', 'properties/new', 'work', 'work/files', 'scheduled', 'email', 'settings', 'properties', 'people', 'agency-brand',
@@ -56,8 +56,9 @@ export async function readPrincipal(env: Env, token: string | undefined, checkCr
 }
 export const authenticated: MiddlewareHandler<AppBindings> = async (c, next) => {
   const path = c.req.path;
-  const checkCrmMembership = path === '/api/crm/openapi.json' || path.startsWith('/api/crm/operations/')
-    || path.startsWith('/api/crm/properties/') || path.startsWith('/api/document-previews');
+  // Compute CRM membership for every CRM route so a future route outside the
+  // historical prefixes cannot silently skip (or break) the actor() check.
+  const checkCrmMembership = path.startsWith('/api/crm/') || path.startsWith('/api/document-previews');
   const readSession = () => readPrincipal(c.env, getCookie(c, sessionCookie(c.env)), checkCrmMembership);
   const principal = path.startsWith('/api/crm/') ? await readDirectory(readSession).catch((error: unknown) => {
     if (transientDirectoryFailure(error)) throw new HTTPException(503, { message: 'The account directory is temporarily unavailable.' });
@@ -125,8 +126,34 @@ async function enrol(env: Env, identity: LoginIdentity, inviteHash: string | nul
   return userId;
 }
 
+// Best-effort per-isolate login throttle. It complements (not replaces)
+// Cloudflare rate-limit rules: each /login otherwise writes an oauth_states
+// row, so unauthenticated flooding must be shed before any database work.
+const loginAttempts = new Map<string, { start: number; count: number }>();
+const loginWindowMs = 60_000;
+const loginMaxAttempts = 30;
+const loginMaxClients = 512;
+export function loginRateLimited(clientKey: string, at = Date.now()): boolean {
+  const current = loginAttempts.get(clientKey);
+  if (current && at >= current.start && at - current.start < loginWindowMs) {
+    if (current.count >= loginMaxAttempts) return true;
+    current.count += 1;
+    return false;
+  }
+  // Keep memory bounded even when all entries are still active. This is a
+  // best-effort local throttle; edge rules provide distributed enforcement.
+  loginAttempts.delete(clientKey);
+  if (loginAttempts.size >= loginMaxClients) loginAttempts.delete(loginAttempts.keys().next().value!);
+  loginAttempts.set(clientKey, { start: at, count: 1 });
+  return false;
+}
+
 export const auth = new Hono<AppBindings>();
 auth.get('/login', async c => {
+  // Cloudflare always sets this in production; without it (local/tests) there
+  // is no trustworthy client key to throttle on.
+  const clientKey = c.req.header('cf-connecting-ip');
+  if (clientKey && loginRateLimited(clientKey)) throw new HTTPException(429, { message: 'Too many sign-in attempts. Try again shortly.' });
   const provider = z.enum(['google', 'microsoft']).optional().parse(c.req.query('provider'));
   if (provider === 'microsoft') throw new HTTPException(501, { message: 'Microsoft sign-in is coming soon.' });
   if (!loginConfigured(c.env)) throw new HTTPException(503, { message: 'Google sign-in is unavailable.' });

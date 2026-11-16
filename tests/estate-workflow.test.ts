@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
+import { estateWorkflow, type EstateWorkflowRow } from '../apps/gateway/src/estate-workflow.js';
 import { accountRequest as baseAccountRequest, environment } from './helpers.js';
 
 const properties = '/api/estate-agents/properties';
@@ -62,6 +63,21 @@ function attachPropertyCrm(env: Awaited<ReturnType<typeof environment>>['env']) 
 }
 
 describe('guided agency workflow', () => {
+  it('returns the job that belongs to the selected workflow state', () => {
+    const base: EstateWorkflowRow = {
+      status: 'draft', facts_status: 'unconfirmed', revision: 2, fact_suggestions_job_id: null,
+      workflow_campaign_id: 'campaign-1', workflow_campaign_status: 'generating',
+      workflow_campaign_property_revision: 2, workflow_campaign_brand_version_id: 'brand-1',
+      workflow_active_brand_id: 'brand-1', workflow_marketing_job_id: 'marketing-job',
+      workflow_marketing_job_status: 'running', workflow_extraction_job_id: 'extraction-job',
+      workflow_extraction_job_status: 'running', workflow_issues: null, workflow_has_assets: true,
+    };
+
+    expect(estateWorkflow(base)).toMatchObject({ state: 'extracting', jobId: 'extraction-job' });
+    expect(estateWorkflow({ ...base, facts_status: 'confirmed', workflow_extraction_job_status: null }))
+      .toMatchObject({ state: 'rendering', jobId: 'marketing-job' });
+  });
+
   it('uses the canonical marketing workflow consistently on Today, property lists and details', async () => {
     const { env, db } = await environment();
     attachPropertyCrm(env);
@@ -111,6 +127,44 @@ describe('guided agency workflow', () => {
       action: 'Review marketing pack', stage: 'campaign',
     }] });
     expect(operations).toEqual(['property.marketing.list']);
+  });
+
+  it('keeps social videos out of the ordinary marketing-pack workflow', async () => {
+    const { env, db } = await environment();
+    db.raw.prepare("INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES('org-a',1,1,'alice')").run();
+    db.raw.prepare(`INSERT INTO estate_brand_versions
+      (id,organisation_id,version,status,created_by,created_at,activated_by,activated_at)
+      VALUES('brand-active','org-a',1,'active','alice',1,'alice',1)`).run();
+    const insertCampaign = db.raw.prepare(`INSERT INTO estate_campaigns
+      (id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,created_by,created_at,updated_by,updated_at)
+      VALUES(?, 'org-a', ?, 'brand-active', ?, 1, ?, ?, 'alice', ?, 'alice', ?)`);
+    insertCampaign.run('pack-ready', 'property-mixed', 1, 'ready', '{}', 1, 1);
+    insertCampaign.run('video-newer', 'property-mixed', 2, 'generating', '{"kind":"social_video"}', 2, 2);
+    insertCampaign.run('video-only', 'property-video-only', 1, 'ready', '{"kind":"social_video"}', 1, 1);
+    const crmRows = new Map(['property-mixed', 'property-video-only'].map((id, index) => [id, {
+      id, organisation_id: 'org-a', category: 'residential', marketing_type: 'sale', is_auction: 0,
+      address: `${index + 1} Main Street`, price: 500000, price_qualifier: null, bedrooms: 3, bathrooms: 2,
+      status: 'facts_confirmed', facts_json: '{}', fact_suggestions_json: '[]', fact_suggestions_job_id: null,
+      facts_status: 'confirmed', revision: 1, created_at: 1, updated_at: 1,
+    }]));
+    env.CRM = { fetch: async (request: Request) => {
+      const operation = new URL(request.url).pathname.split('/').at(-1)!;
+      const body = await request.json() as { input: { id?: string } };
+      if (operation === 'property.marketing.get') {
+        const row = crmRows.get(body.input.id ?? '');
+        return row
+          ? Response.json({ result: row })
+          : Response.json({ error: { message: 'Property not found' } }, { status: 404 });
+      }
+      return Response.json({ error: { message: 'CRM operation not found' } }, { status: 404 });
+    } } as Fetcher;
+
+    const mixed = await property(await app.fetch(accountRequest(`${properties}/property-mixed`), env));
+    const videoOnly = await property(await app.fetch(accountRequest(`${properties}/property-video-only`), env));
+
+    expect(mixed.workflow).toMatchObject({ state: 'review', campaignId: 'pack-ready' });
+    expect(videoOnly.workflow).toMatchObject({ state: 'generate' });
+    expect(videoOnly.workflow).not.toHaveProperty('campaignId');
   });
 
   it('returns an authorised bounded preview instead of failing or claiming full coverage above 2,000 properties', async () => {
@@ -198,6 +252,11 @@ describe('guided agency workflow', () => {
     expect(await (await app.fetch(accountRequest(materials, 'GET', undefined, 'bob'), env)).json()).toEqual({ assets: [] });
     const create = () => app.fetch(accountRequest(properties, 'POST', { address: 'A property for materials', marketingType: 'sale' }), env);
     const first = await property(await create()), second = await property(await create());
+    const attachPath = `${properties}/${first.id}/draft-material`;
+    const command = accountRequest(attachPath, 'POST');
+    expect((await app.fetch(new Request(command, { body: JSON.stringify({ assetIds: [asset.id], padding: 'x'.repeat(8 * 1024) }) }), env)).status).toBe(413);
+    expect((await app.fetch(new Request(command, { body: '{"assetIds":' }), env)).status).toBe(400);
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_assets').get()).toEqual({ count: 0 });
     const attach = (id: string, assetIds: string[]) => app.fetch(accountRequest(`${properties}/${id}/draft-material`, 'POST', { assetIds }), env);
     expect((await attach(first.id, [asset.id, crypto.randomUUID()])).status).toBe(409);
     expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_assets').get()).toEqual({ count: 0 });

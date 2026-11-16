@@ -55,6 +55,8 @@ Run `npm run db:local` once per fresh local D1 database.
 
 ESLint rejects inline configuration and the Ruff check ignores source-level suppressions. Keep any necessary exceptions in the relevant root lint configuration, scoped to the affected files and rules, with a reason. The explicit `any` exception is limited to test files.
 
+`npm run check` is the local gate (tables, ownership, lint, typecheck, unit tests, build), but it is not the full release gate: the Python estate renderer tests (`npm run test:estate-runtime:unit` for the fast unit suite, `npm run test:estate-runtime` for full qualification, both needing the runtime Python libraries and fonts), the browser suites and `npm run test:session-recovery` run separately and in CI.
+
 `npm run smoke` starts the **native Harness UI against a synthetic local persistence/MCP/model fixture**, at `http://localhost:8080`. It uses only `.data/smoke` and does not call provider APIs. This is useful for integration debugging; it bypasses the account gateway and must remain bound to loopback. Stop it with Ctrl-C.
 
 Open that address in a browser and submit a test message as well as running the API verifier. Server readiness and API responses do not establish that all browser plugins activated. The hosted profile supplies a read-only `settings.describe` bridge for the native UI foundations; settings mutation and credential-management controllers remain disabled.
@@ -71,6 +73,8 @@ The second command creates synthetic DOCX/XLSX/PPTX files, reopens them, convert
 ## Deployment
 
 Follow [the operations guide](docs/OPERATIONS.md). Start with `deployment.example.json`, create the required secrets locally, provision D1/R2 and initialise the empty D1 database before deploying.
+
+`CRM_BRIDGE_SECRET` is optional. If set, both CRM-to-DSH bridge entrypoints require the same value in the `x-dsh-bridge-secret` request header. The current CRM integration does not send that header, so enabling the secret before updating and configuring CRM will break brochure, provider and CRM AI bridge requests. Coordinate the caller update and secret rollout before enabling it.
 
 ```sh
 npm run db:remote -- staging

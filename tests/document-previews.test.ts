@@ -244,6 +244,7 @@ describe('document previews', () => {
     )`);
     db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
     const crmFetch = vi.fn(async (request: Request) => {
+      if (request.url.endsWith('/agency.access.get')) return Response.json({ result: { releaseScope: 'catalogue_demo', peopleEnabled: false } });
       expect(new URL(request.url).pathname).toBe('/crm/v1/operations/property.catalogue.get');
       expect(await request.clone().json()).toEqual({ input: { id: 'property-1', includeEditor: true } });
       return Response.json({ result: { property: {
@@ -263,7 +264,7 @@ describe('document previews', () => {
     const status = await app.fetch(accountRequest(`/api/document-previews/${encodeURIComponent(created.previewId)}`), env);
     expect(status.status).toBe(200);
     expect(await status.json()).toMatchObject({ status: 'ready', pageCount: 1 });
-    expect(crmFetch).toHaveBeenCalledTimes(2);
+    expect(crmFetch.mock.calls.filter(([request]) => request.url.endsWith('/property.catalogue.get'))).toHaveLength(2);
     expect((stub as any).documentPreviewRequest).toHaveBeenCalledTimes(2);
   });
 
@@ -323,7 +324,12 @@ describe('document previews', () => {
       VALUES(?,?,?,?,?,?,?,?,?,?)`).run('11111111-1111-4111-8111-111111111122', 'org-a',
       '11111111-1111-4111-8111-111111111121', 'brochure', 'brochure.pdf', 'application/pdf', 'campaign-key', bytes.length, exactDigest, 1);
     env.FILES = { get: vi.fn(async () => ({ body: new Response(bytes).body })) } as unknown as R2Bucket;
-    env.CRM = { fetch: vi.fn(async () => Response.json({ result: { id: 'property-1', revision: 3, status: 'campaign_ready' } })) } as unknown as Fetcher;
+    env.CRM = { fetch: vi.fn(async () => Response.json({ result: {
+      id: 'property-1', organisation_id: 'org-a', category: 'residential', marketing_type: 'sale', is_auction: 0,
+      address: '1 Main Street', price: 500000, price_qualifier: null, bedrooms: 3, bathrooms: 2,
+      status: 'campaign_ready', facts_json: '{}', fact_suggestions_json: '[]', fact_suggestions_job_id: null,
+      facts_status: 'confirmed', revision: 3, created_at: 1, updated_at: 1,
+    } })) } as unknown as Fetcher;
     const response = await app.fetch(accountRequest('/api/document-previews', 'POST', {
       source: { owner: 'estate-campaign', campaignId: '11111111-1111-4111-8111-111111111121', fileId: '11111111-1111-4111-8111-111111111122' },
     }), env);

@@ -1,4 +1,4 @@
-import { estateCampaignContentSchema } from '../../../packages/estate-agents/src/contracts.js';
+import { estateCampaignContentSchema } from '@dsh-office/estate-agents/contracts';
 import { inertDocxBytesValid, inertPdfBytesValid } from './brochure-contract.js';
 
 type Segment = 'brand' | 'campaign' | 'social_video';

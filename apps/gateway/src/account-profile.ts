@@ -1,5 +1,5 @@
 import { estateVoiceEnabled } from './estate-voice.js';
-import { getCrmAccess } from './crm-integration.js';
+import { getCrmAccess } from './crm-access.js';
 import { loginConfigured } from './oidc.js';
 import { modelConfigured } from './model.js';
 import { officeLogoURL } from './office-logo.js';

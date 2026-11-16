@@ -44,7 +44,7 @@ function cleanScheduleSessionReference(value: unknown, sessionId: string): { val
 }
 interface StoredPromptReceipt extends Record<string, SqlStorageValue> {
   session_id: string; request_id: string; fingerprint: string; owner: string; state: 'pending' | 'complete';
-  status: number | null; response: string | null; content_type: string | null;
+  status: number | null; response: string | null; content_type: string | null; claimed_at: number | null;
 }
 const promptReceiptBytes = (value: StoredPromptReceipt): number => utf8Bytes(value.session_id) + utf8Bytes(value.request_id)
   + utf8Bytes(value.fingerprint) + utf8Bytes(value.owner) + utf8Bytes(value.state) + utf8Bytes(value.response) + utf8Bytes(value.content_type);
@@ -191,7 +191,9 @@ export class WorkspaceStore {
       if (!columns.has(name)) this.db.sql.exec(`ALTER TABLE office_sessions ADD COLUMN ${name} ${declaration}`);
     }
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_events (session_id TEXT NOT NULL,seq INTEGER NOT NULL,event TEXT NOT NULL,PRIMARY KEY(session_id,seq))');
-    db.sql.exec("CREATE TABLE IF NOT EXISTS office_prompt_receipts (session_id TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,owner TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','complete')),status INTEGER,response TEXT,content_type TEXT,PRIMARY KEY(session_id,request_id))");
+    db.sql.exec("CREATE TABLE IF NOT EXISTS office_prompt_receipts (session_id TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,owner TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','complete')),status INTEGER,response TEXT,content_type TEXT,claimed_at INTEGER,PRIMARY KEY(session_id,request_id))");
+    const receiptColumns = new Set(this.db.sql.exec<{ name: string }>('PRAGMA table_info(office_prompt_receipts)').toArray().map(row => row.name));
+    if (!receiptColumns.has('claimed_at')) this.db.sql.exec('ALTER TABLE office_prompt_receipts ADD COLUMN claimed_at INTEGER');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_units (name TEXT PRIMARY KEY,descriptor TEXT NOT NULL)');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_records (unit TEXT NOT NULL,table_name TEXT NOT NULL,record_key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(unit,table_name,record_key))');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_tombstones (kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id))');
@@ -236,13 +238,19 @@ export class WorkspaceStore {
           WHERE event.session_id=session.id AND json_extract(event.event,'$.type')='session/title'
           ORDER BY event.seq DESC LIMIT 1) AS title_event
       FROM office_sessions session ORDER BY session.id
-    `).toArray().map(row => {
-      const titleEvent = row.title_event === null ? undefined : object(parseJson(row.title_event));
-      const title = object(titleEvent?.data)?.title;
-      return {
-        header: sessionHeader.parse(parseJson(row.header)), inheritedEventCount: row.inherited, eventCount: row.next_seq,
-        revision: String(row.next_seq), title: typeof title === 'string' ? title : 'Untitled conversation',
-      };
+    `).toArray().flatMap(row => {
+      try {
+        const titleEvent = row.title_event === null ? undefined : object(parseJson(row.title_event));
+        const title = object(titleEvent?.data)?.title;
+        return [{
+          header: sessionHeader.parse(parseJson(row.header)), inheritedEventCount: row.inherited, eventCount: row.next_seq,
+          revision: String(row.next_seq), title: typeof title === 'string' ? title : 'Untitled conversation',
+        }];
+      } catch {
+        // One malformed header must not make every session unlistable.
+        console.warn(JSON.stringify({ event: 'workspace_session_header_invalid', sessionId: row.id }));
+        return [];
+      }
     });
   }
   sessionBinding(id: string): PropertySessionBinding | null {
@@ -501,9 +509,9 @@ export class WorkspaceStore {
         }
         this.reserveMetadata(promptReceiptBytes({
           session_id: value.sessionId, request_id: value.requestId, fingerprint: value.fingerprint,
-          owner: value.owner, state: 'pending', status: null, response: null, content_type: null,
+          owner: value.owner, state: 'pending', status: null, response: null, content_type: null, claimed_at: null,
         }));
-        this.db.sql.exec("INSERT INTO office_prompt_receipts(session_id,request_id,fingerprint,owner,state) VALUES(?,?,?,?,'pending')", value.sessionId, value.requestId, value.fingerprint, value.owner);
+        this.db.sql.exec("INSERT INTO office_prompt_receipts(session_id,request_id,fingerprint,owner,state,claimed_at) VALUES(?,?,?,?,'pending',?)", value.sessionId, value.requestId, value.fingerprint, value.owner, Math.floor(Date.now() / 1000));
         return { state: 'claimed' as const };
       }
       if (existing.fingerprint !== value.fingerprint) return { state: 'conflict' as const };
@@ -523,8 +531,12 @@ export class WorkspaceStore {
       // earlier acceptance or admits the input once. While an operation is live,
       // the bridge coalesces duplicate callers before they reach this claim.
       if (existing.owner !== value.owner) {
+        // Owner transfer on exact retry is intentional: the bridge coalesces
+        // live duplicates and native admission deduplicates by requestId, so
+        // a restarted runtime may reclaim its own settled attempt. The
+        // claimed_at stamp is retained for observability.
         this.reserveMetadata(utf8Bytes(value.owner) - utf8Bytes(existing.owner));
-        this.db.sql.exec('UPDATE office_prompt_receipts SET owner=? WHERE session_id=? AND request_id=?', value.owner, value.sessionId, value.requestId);
+        this.db.sql.exec('UPDATE office_prompt_receipts SET owner=?,claimed_at=? WHERE session_id=? AND request_id=?', value.owner, Math.floor(Date.now() / 1000), value.sessionId, value.requestId);
       }
       return { state: 'claimed' as const };
     });
@@ -585,7 +597,9 @@ export class WorkspaceStore {
         if (!rows.length) break;
         for (const row of rows) {
           if (row.unit === 'workspace') {
-            const value = object(parseJson(row.value));
+            let parsed: unknown;
+            try { parsed = parseJson(row.value); } catch { continue; }
+            const value = object(parsed);
             if (!value) continue;
             let changed = false;
             for (const key of ['sessionIds', 'archivedSessionIds', 'pinnedSessionIds']) {
@@ -600,7 +614,9 @@ export class WorkspaceStore {
             continue;
           }
           if (row.unit === 'schedule' && row.table_name === 'tasks') {
-            const cleaned = cleanScheduleSessionReference(parseJson(row.value), id);
+            let parsed: unknown;
+            try { parsed = parseJson(row.value); } catch { continue; }
+            const cleaned = cleanScheduleSessionReference(parsed, id);
             if (cleaned.remove) {
               this.reserveMetadata(-utf8Bytes(row.value));
               this.db.sql.exec('DELETE FROM office_records WHERE unit=? AND table_name=? AND record_key=?', row.unit, row.table_name, row.record_key);

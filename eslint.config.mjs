@@ -125,6 +125,14 @@ export default defineConfig(
     },
   },
   {
+    files: ['apps/gateway/src/**/*.ts'],
+    rules: {
+      // Consume workspace packages through their published dist entrypoints,
+      // never their source trees, so the gateway runs the versioned contract.
+      'no-restricted-imports': ['error', { patterns: [{ group: ['**/packages/*/src/**'], message: 'Import workspace packages by package name (published dist entrypoints), not from their src trees.' }] }],
+    },
+  },
+  {
     files: ['apps/gateway/src/**/*.ts', 'packages/*/src/**/*.ts'],
     rules: {
       '@typescript-eslint/no-unsafe-assignment': 'error',

@@ -1,4 +1,5 @@
 import { crmPropertyList, type CrmPropertyRow } from './crm-property-store.js';
+import { socialVideoFamilySql } from './social-video.js';
 import type { Env } from './types.js';
 
 type LocalCampaign = {
@@ -82,7 +83,11 @@ export function estateWorkflow(row: EstateWorkflowRow) {
     const issues = parse<Array<{ blocking?: boolean; message?: string }>>(row.workflow_issues, []);
     for (const issue of issues) if (issue.blocking && issue.message) blockers.push(issue.message);
   }
-  const jobId = row.workflow_marketing_job_id ?? row.workflow_extraction_job_id;
+  const jobId = state === 'extracting' || state === 'extraction_failed'
+    ? row.workflow_extraction_job_id
+    : state === 'rendering' || state === 'marketing_failed'
+      ? row.workflow_marketing_job_id
+      : null;
   return { step, stage, action, priority, blockers, state,
     ...(jobId ? { jobId } : {}),
     ...(row.workflow_campaign_id ? { campaignId: row.workflow_campaign_id } : {}) };
@@ -104,8 +109,10 @@ export async function estateWorkflowRows(env: Env, organisationId: string, prope
   const ids = JSON.stringify(properties.map(property => property.id));
   const campaigns = await env.DB.prepare(`SELECT campaign.* FROM estate_campaigns campaign
     WHERE campaign.organisation_id=? AND campaign.property_id IN (SELECT value FROM json_each(?))
+      AND ${socialVideoFamilySql('campaign', 'marketing_pack')}
       AND NOT EXISTS(SELECT 1 FROM estate_campaigns newer
         WHERE newer.organisation_id=campaign.organisation_id AND newer.property_id=campaign.property_id
+          AND ${socialVideoFamilySql('newer', 'marketing_pack')}
           AND newer.version>campaign.version)`)
     .bind(organisationId, ids).all<LocalCampaign>();
   const latest = new Map(campaigns.results.map(campaign => [campaign.property_id, campaign]));

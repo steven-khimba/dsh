@@ -52,10 +52,10 @@
     "estate_jobs": {"role": "service", "sources": ["db/schema.sql"]},
     "estate_property_messages": {"role": "child", "sources": ["db/schema.sql"]},
     "estate_history": {"role": "snapshot", "sources": ["db/schema.sql"]},
-    "crm_brochure_reservations": {"role": "child", "sources": ["db/schema.sql"]},
-    "crm_brochure_source_assets": {"role": "child", "sources": ["db/schema.sql"]},
-    "crm_brochure_files": {"role": "child", "sources": ["db/schema.sql"]},
-    "crm_brochure_styles": {"role": "service", "sources": ["db/schema.sql"]}
+    "dsh_brochure_reservations": {"role": "child", "sources": ["db/schema.sql"]},
+    "dsh_brochure_source_assets": {"role": "child", "sources": ["db/schema.sql"]},
+    "dsh_brochure_files": {"role": "child", "sources": ["db/schema.sql"]},
+    "dsh_brochure_styles": {"role": "service", "sources": ["db/schema.sql"]}
   },
   "crmAuthority": {
     "kind": "remote-authority-wiring",
@@ -70,6 +70,16 @@
     "readOperations": [
       "property.catalogue.list",
       "property.catalogue.get"
+    ],
+    "marketingSource": "apps/gateway/src/crm-property-store.ts",
+    "marketingOperations": [
+      "property.marketing.list",
+      "property.marketing.get",
+      "property.marketing.create",
+      "property.marketing.update",
+      "property.marketing.confirm",
+      "property.marketing.suggest",
+      "property.marketing.invalidate"
     ]
   },
   "retiredMaster": { "table": "estate_properties" }

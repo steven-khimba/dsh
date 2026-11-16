@@ -179,6 +179,12 @@ async function auditCrmContract(root, contract) {
   for (const operation of contract.readOperations) {
     if (!new RegExp(`["']${operation.replaceAll('.', '\\.')}["']`, 'u').test(client)) errors.push(`CRM wiring tripwire: property client no longer uses reviewed read operation ${operation}.`);
   }
+  if (contract.marketingSource && contract.marketingOperations) {
+    const marketing = await readFile(join(root, contract.marketingSource), 'utf8');
+    for (const operation of contract.marketingOperations) {
+      if (!marketing.includes(`'${operation}'`)) errors.push(`CRM wiring tripwire: reviewed marketing operation ${operation} is missing.`);
+    }
+  }
   return errors;
 }
 

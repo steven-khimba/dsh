@@ -1,5 +1,8 @@
 /** Shared directory filter. Both callers use `a` for the CRM agency row. */
 export function releaseQualificationClause(environment: string | undefined): string {
+  // Local and staging skip the approval-row requirement. That exemption is
+  // safe only while staging holds synthetic data; never point staging at
+  // live agency data without removing this exemption first.
   if (environment === 'local' || environment === 'staging') return '';
   return `AND (a.release_scope = 'catalogue_demo' OR (a.release_scope = 'full' AND EXISTS (
     SELECT 1 FROM crm_full_release_approvals approval

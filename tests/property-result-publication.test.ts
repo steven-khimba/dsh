@@ -121,6 +121,7 @@ describe('property result publication', () => {
     } }));
     const requests: Array<{ key: string; input: Record<string, unknown>; human: string | null }> = [];
     env.CRM = { fetch: vi.fn(async (request: Request) => {
+      if (request.url.endsWith('/agency.access.get')) return Response.json({ result: { releaseScope: 'full', peopleEnabled: true } });
       if (request.url.endsWith('/property.work.get')) return Response.json({ result: {
         property: { id: 'property-1', revision: 1 }, selectedInstruction: { id: 'instruction-1', revision: 2 },
       } });
@@ -185,6 +186,7 @@ describe('property result publication', () => {
     expect(requests).toHaveLength(3);
 
     (env.CRM.fetch as ReturnType<typeof vi.fn>).mockImplementation((request: Request) => {
+      if (request.url.endsWith('/agency.access.get')) return Response.json({ result: { releaseScope: 'full', peopleEnabled: true } });
       if (request.url.endsWith('/property.work.get')) return Response.json({ result: {
         property: { id: 'property-1', revision: 2 }, selectedInstruction: { id: 'instruction-2', revision: 1 },
       } });
@@ -230,6 +232,7 @@ describe('property result publication', () => {
     } }));
     const created: Array<Record<string, unknown>> = [];
     env.CRM = { fetch: vi.fn(async (request: Request) => {
+      if (request.url.endsWith('/agency.access.get')) return Response.json({ result: { releaseScope: 'full', peopleEnabled: true } });
       if (request.url.endsWith('/property.work.get')) return Response.json({ result: {
         property: { id: 'property-1', revision: 4 }, selectedInstruction: null,
       } });

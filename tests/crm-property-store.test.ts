@@ -25,7 +25,7 @@ async function sent(fetch: ReturnType<typeof vi.fn>) {
 
 describe('CRM property authority adapter', () => {
   it('binds every read to an explicit agency and user identity', async () => {
-    const fixture = env({ properties: [row], next: null });
+    const fixture = env({ properties: [{ ...row, futureCrmField: true }], next: null, futurePageField: true });
     const input = { query: 'Main', limit: 200, after: 'property-0', type: 'auction', category: 'farm', status: 'facts_confirmed' } as const;
     await expect(crmPropertyList(fixture.env, actor, input)).resolves.toEqual({ properties: [row], next: null });
     const { request, body } = await sent(fixture.fetch);
@@ -101,5 +101,43 @@ describe('CRM property authority adapter', () => {
       .rejects.toMatchObject({ status: 503 });
     await expect(crmPropertyGet(conflict, { organisationId: '../other', userId: 'user-1' }, 'property-1'))
       .rejects.toBeInstanceOf(HTTPException);
+  });
+
+  it('rejects malformed, cross-agency and wrong-property success responses', async () => {
+    await expect(crmPropertyGet(env({ ...row, address: undefined }).env, actor, row.id))
+      .rejects.toMatchObject({ status: 502 });
+    await expect(crmPropertyGet(env({ ...row, organisation_id: 'agency-2' }).env, actor, row.id))
+      .rejects.toMatchObject({ status: 502 });
+    await expect(crmPropertyGet(env({ ...row, id: 'property-2' }).env, actor, row.id))
+      .rejects.toMatchObject({ status: 502 });
+    await expect(crmPropertyList(env({ properties: [{ ...row, organisation_id: 'agency-2' }], next: null }).env, actor))
+      .rejects.toMatchObject({ status: 502 });
+    await expect(crmPropertyList(env({ properties: [row], next: '../invalid' }).env, actor))
+      .rejects.toMatchObject({ status: 502 });
+    await expect(crmPropertyUpdate(env({ ...row, id: 'property-2' }).env, actor, {
+      id: row.id, expectedRevision: 1, changes: { price: 490_000 }, idempotencyKey: 'update-property-1',
+    })).rejects.toMatchObject({ status: 502 });
+  });
+});
+
+describe('CRM property error mapping and current authorisation', () => {
+  it('preserves the upstream status for non-JSON error bodies', async () => {
+    const plain = { CRM: { fetch: vi.fn(async () => new Response('proxy error', { status: 404 })) } } as never;
+    await expect(crmPropertyGet(plain, actor, 'property-gone')).rejects.toMatchObject({ status: 404 });
+    const ok = { CRM: { fetch: vi.fn(async () => new Response('not json', { status: 200 })) } } as never;
+    await expect(crmPropertyGet(ok, actor, 'property-1')).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('rechecks access for a second read while an earlier read is still pending', async () => {
+    let releaseFirst!: (response: Response) => void;
+    const firstResponse = new Promise<Response>(resolve => { releaseFirst = resolve; });
+    const fetch = vi.fn().mockReturnValueOnce(firstResponse)
+      .mockResolvedValueOnce(Response.json({ error: 'Access revoked' }, { status: 403 }));
+    const fixture = { CRM: { fetch } } as never;
+    const first = crmPropertyGet(fixture, actor, 'property-1');
+    await expect(crmPropertyGet(fixture, actor, 'property-1')).rejects.toMatchObject({ status: 403 });
+    releaseFirst(Response.json({ result: row }));
+    await expect(first).resolves.toEqual(row);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

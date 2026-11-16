@@ -135,7 +135,7 @@ describe('estate agency workspace',()=>{
     const original=env.CRM!.fetch.bind(env.CRM),fetch=vi.fn((request:Request)=>original(request));
     env.CRM={fetch} as unknown as Fetcher;
     const prepare=vi.spyOn(env.DB,'prepare');
-    const listed=await app.fetch(accountRequest('/api/estate-agents/properties'),env);
+    const listed=await app.fetch(accountRequest('/api/estate-agents/properties?limit=200'),env);
     expect(listed.status).toBe(200);
     const first=await listed.json() as any;
     expect(first.properties).toHaveLength(200);expect(first.next).toBe('p199');
@@ -329,16 +329,20 @@ describe('estate agency workspace',()=>{
     expect((await app.fetch(accountRequest(base),env)).status).toBe(503);expect(get).not.toHaveBeenCalled();
   });
 
-  it('bounds JSON commands even when the client declares text/plain',async()=>{
-    const {env,db}=await environment();await enableDirect(db);const ts=now();
+  it('bounds and validates JSON commands without rejecting a normal command',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn();
     seedProperty(env,{id:'p1',address:'Bounded request home',created_at:ts,updated_at:ts});
+    env.ESTATE_JOBS={getByName:()=>({enqueue})} as unknown as typeof env.ESTATE_JOBS;
     const template=accountRequest('/api/estate-agents/properties/p1/assistant','POST',{message:'placeholder',idempotencyKey:'bounded-command'});
     const headers=new Headers(template.headers);headers.set('content-type','text/plain');
-    const body=JSON.stringify({message:'x'.repeat(256*1024),idempotencyKey:'bounded-command'});
-    const response=await app.fetch(new Request(template.url,{method:'POST',headers,body}),env);
-    expect(response.status).toBe(413);
-    expect(db.raw.prepare('SELECT COUNT(*) count FROM estate_property_messages').get()).toEqual({count:0});
-    expect(db.raw.prepare('SELECT COUNT(*) count FROM estate_jobs').get()).toEqual({count:0});
+    const oversized=JSON.stringify({message:'question',padding:'x'.repeat(1024*1024),idempotencyKey:'bounded-command'});
+    expect((await app.fetch(new Request(template.url,{method:'POST',headers,body:oversized}),env)).status).toBe(413);
+    expect((await app.fetch(new Request(template.url,{method:'POST',headers,body:'{"message":'}),env)).status).toBe(400);
+    const normal=await app.fetch(accountRequest('/api/estate-agents/properties/p1/assistant','POST',{message:'Summarise this home',idempotencyKey:'bounded-normal'}),env);
+    expect(normal.status).toBe(202);
+    expect(db.raw.prepare('SELECT COUNT(*) count FROM estate_property_messages').get()).toEqual({count:1});
+    expect(db.raw.prepare('SELECT COUNT(*) count FROM estate_jobs').get()).toEqual({count:1});
+    expect(enqueue).toHaveBeenCalledOnce();
   });
 
   it('keeps property file uploads on their separate file-size limit',async()=>{
@@ -713,6 +717,33 @@ describe('estate agency workspace',()=>{
     expect(db.raw.prepare("SELECT role,content FROM estate_property_messages WHERE job_id='job-a'").get()).toEqual({role:'assistant',content:'The confirmed property details are ready for review.'});expect(cancel).toHaveBeenCalled();
   });
 
+  it('upgrades a persisted pre-rename brochure task when the reconciler re-enqueues it',async()=>{
+    const {env}=await environment();
+    const values=new Map<string,unknown>([
+      ['jobId','brochure-job'],
+      ['task',{kind:'crm_brochure',agencyId:'org-a',jobId:'brochure-job'}],
+    ]);
+    const storage={get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>{values.set(k,v);},setAlarm:vi.fn()};
+    const job=new EstateJob({storage} as any,env as any);
+    await job.enqueueCrm('org-a','brochure-job');
+    expect(values.get('task')).toEqual({kind:'dsh_brochure',agencyId:'org-a',jobId:'brochure-job'});
+    expect(storage.setAlarm).toHaveBeenCalledOnce();
+    await expect(job.enqueueCrm('org-b','brochure-job')).rejects.toThrow('Job identity mismatch');
+  });
+
+  it('runs and upgrades a persisted pre-rename brochure alarm',async()=>{
+    const {env}=await environment();
+    const values=new Map<string,unknown>([
+      ['jobId','missing-brochure-job'],
+      ['task',{kind:'crm_brochure',agencyId:'org-a',jobId:'missing-brochure-job'}],
+    ]);
+    const storage={get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>{values.set(k,v);},setAlarm:vi.fn()};
+    const job=new EstateJob({storage} as any,env as any);
+    await job.alarm();
+    expect(values.get('task')).toEqual({kind:'dsh_brochure',agencyId:'org-a',jobId:'missing-brochure-job'});
+    expect(storage.setAlarm).not.toHaveBeenCalled();
+  });
+
   it('does not report extraction success when a user edit wins the revision race',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now();
     seedProperty(env,{id:'p1',address:'Original address',revision:1,created_at:ts,updated_at:ts});
@@ -811,6 +842,23 @@ describe('estate agency workspace',()=>{
     db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at,deleted_at,is_generated,generated_by_job_id) VALUES('legacy-preview','org-a',NULL,'legacy','example','brand-brochure-preview.png','image/png','legacy-key',3,'digest','alice',?,NULL,1,NULL)").run(ts);
     db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at,deleted_at,is_generated,generated_by_job_id) VALUES('ambiguous-preview','org-a',NULL,'ambiguous-draft','example','brand-brochure-preview.png','image/png','ambiguous-key',3,'digest','alice',?,NULL,1,NULL)").run(ts);
     const response=await app.fetch(accountRequest('/api/estate-agents/brand'),env),body=await response.json() as any,legacy=body.versions.find((version:any)=>version.id==='legacy'),ambiguous=body.versions.find((version:any)=>version.id==='ambiguous-draft');expect(response.status).toBe(200);expect(body.activeBrandId).toBe('legacy');expect(body.previews).toEqual([]);expect(legacy.previews).toEqual([]);expect(ambiguous.previews).toEqual([]);
+  });
+
+  it('returns complete brand and property inventories beyond the former response caps',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now();
+    seedProperty(env,{id:'p1',address:'Large retained inventory',created_at:ts,updated_at:ts});
+    const insertVersion=db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES(?,'org-a',?,?,'alice',?)");
+    const insertAsset=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,brand_version_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a',?,?,?,?,'image/png',?,1,'digest','alice',?)");
+    insertVersion.run('brand-active',1,'active',ts);
+    for(let version=2;version<=101;version+=1)insertVersion.run(`brand-${version}`,version,'draft',ts+version);
+    for(let index=0;index<=1000;index+=1){
+      insertAsset.run(`brand-asset-${index}`,null,'brand-active','logo',`brand-${index}.png`,`brand-${index}`,ts+index);
+      insertAsset.run(`property-asset-${index}`,'p1',null,'photo',`property-${index}.png`,`property-${index}`,ts+index);
+    }
+    const brandResponse=await app.fetch(accountRequest('/api/estate-agents/brand'),env),brandBody=await brandResponse.json() as any;
+    expect(brandResponse.status).toBe(200);expect(brandBody.activeBrandId).toBe('brand-active');expect(brandBody.versions).toHaveLength(101);expect(brandBody.assets).toHaveLength(1001);
+    const propertyResponse=await app.fetch(accountRequest('/api/estate-agents/properties/p1'),env),propertyBody=await propertyResponse.json() as any;
+    expect(propertyResponse.status).toBe(200);expect(propertyBody.assets).toHaveLength(1001);
   });
 
   it('does not publish a completed job after its agency access is revoked',async()=>{

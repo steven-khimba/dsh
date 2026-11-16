@@ -31,6 +31,7 @@
     "db:local": "node scripts/run.mjs wrangler d1 execute dsh-office --local --file db/schema.sql --config wrangler.jsonc",
     "db:upgrade:campaign-version-scope": "node scripts/upgrade-estate-campaign-version-scope.mjs production",
     "db:upgrade:agency-email-addresses": "node scripts/upgrade-agency-email-addresses.mjs",
+    "db:upgrade:brochure-table-names": "node scripts/upgrade-dsh-brochure-table-names.mjs",
     "db:remote": "node scripts/bootstrap.mjs --init-database",
     "smoke": "node scripts/smoke.mjs",
     "keygen": "node scripts/keygen.mjs",
@@ -42,7 +43,8 @@
     "test:frontend:browser": "playwright test --config playwright.frontend.config.ts",
     "test:frontend:workspace": "node_modules/node/bin/node scripts/verify-frontend-workspace.mjs --browser-policy",
     "test:browser-policy": "node_modules/node/bin/node scripts/verify-browser-policy.mjs",
-    "test:frontend:crm": "node_modules/node/bin/node scripts/qualify-frontend-crm-local.mjs"
+    "test:frontend:crm": "node_modules/node/bin/node scripts/qualify-frontend-crm-local.mjs",
+    "test:estate-runtime:unit": "PYTHONPATH=runtime/estate python3 -m unittest runtime/estate/test_runtime.py"
   },
   "dependencies": {
     "@cloudflare/containers": "0.3.7",

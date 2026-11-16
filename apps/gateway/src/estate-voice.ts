@@ -3,7 +3,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmPropertyGet, crmPropertyInvalidate } from './crm-property-store.js';
 import { deleteEstateStorageObject } from './estate-storage-cleanup.js';
-import { boundedBody, integerLimit, now, safeFilename, sha256Hex } from './security.js';
+import { boundedBody, boundedJson, integerLimit, now, safeFilename, sha256Hex } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 export const voiceMaximumBytes = 50 * 1024 * 1024;
@@ -11,6 +11,7 @@ const chunkMaximumBytes = 2 * 1024 * 1024;
 const maximumChunks = 720;
 const draftLifetime = 30 * 86400;
 const maximumDuration = 1200;
+const voiceControlJsonMaximumBytes = 16 * 1024;
 const voiceTypes = new Set([
   'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/mpeg', 'audio/mp3',
   'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/webm', 'video/webm', 'video/mp4',
@@ -448,7 +449,7 @@ export function registerEstateVoice(app: Hono<AppBindings>, deps: VoiceRoutes) {
   });
   app.put('/voice-status', async c => {
     const principal = c.get('principal'), org = await deps.enabled(c.env, principal);
-    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(await c.req.json());
+    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(await boundedJson(c.req.raw, voiceControlJsonMaximumBytes));
     if (enabled && !c.env.DEEPGRAM_API_KEY) throw new HTTPException(503, { message: 'The transcription service has not been configured.' });
     const result = await c.env.DB.prepare(`UPDATE estate_settings SET voice_enabled=? WHERE organisation_id=? AND enabled=1
       AND EXISTS(SELECT 1 FROM memberships WHERE organisation_id=? AND user_id=? AND status='active' AND role IN ('admin','owner'))`)
@@ -475,7 +476,7 @@ export function registerEstateVoice(app: Hono<AppBindings>, deps: VoiceRoutes) {
   app.post('/voice-drafts/:draftId/bind', async c => {
     const principal = c.get('principal'), org = await deps.enabled(c.env, principal);
     const id = z.uuid().parse(c.req.param('draftId'));
-    const { propertyId } = z.object({ propertyId: z.uuid() }).strict().parse(await c.req.json());
+    const { propertyId } = z.object({ propertyId: z.uuid() }).strict().parse(await boundedJson(c.req.raw, voiceControlJsonMaximumBytes));
     await checkedProperty(c.env, org, principal.userId, propertyId);
     const draft = await c.env.DB.prepare(`UPDATE estate_voice_drafts SET property_id=?,updated_at=?
       WHERE id=? AND organisation_id=? AND user_id=? AND deleted_at IS NULL AND updated_at>?
@@ -559,7 +560,8 @@ export function registerEstateVoice(app: Hono<AppBindings>, deps: VoiceRoutes) {
   app.post('/properties/:id/voice-notes/:assetId/extract', async c => {
     const principal = c.get('principal'), org = await deps.enabled(c.env, principal), propertyId = c.req.param('id'), assetId = c.req.param('assetId');
     await checkedProperty(c.env, org, principal.userId, propertyId);
-    const input = z.object({ revision: z.number().int().positive(), transcriptRevision: z.number().int().positive().optional(), idempotencyKey: z.uuid() }).strict().parse(await c.req.json());
+    const input = z.object({ revision: z.number().int().positive(), transcriptRevision: z.number().int().positive().optional(), idempotencyKey: z.uuid() }).strict()
+      .parse(await boundedJson(c.req.raw, voiceControlJsonMaximumBytes));
     await noteById(c.env, org, propertyId, assetId);
     const transcript = await latestTranscript(c.env, org, propertyId, assetId);
     if (!transcript) throw new HTTPException(409, { message: 'Review the transcript before suggesting property details.' });

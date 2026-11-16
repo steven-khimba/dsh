@@ -1,5 +1,6 @@
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { z } from 'zod';
 import type { Env } from './types.js';
 
 export type CrmPropertyActor = { organisationId: string; userId: string };
@@ -24,6 +25,29 @@ export type CrmPropertyChanges = Partial<CrmPropertyInput> & {
 type MutationKey = { idempotencyKey: string };
 
 const identifier = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
+const propertyIdentifier = z.string().trim().min(1).max(128).regex(identifier);
+const propertyProjection = z.object({
+  id: propertyIdentifier,
+  organisation_id: propertyIdentifier,
+  category: z.enum(['residential', 'new_homes', 'commercial', 'farm', 'stud_farm', 'development_land']).nullable(),
+  marketing_type: z.enum(['sale', 'letting']),
+  is_auction: z.number().int().min(0).max(1),
+  address: z.string(),
+  price: z.number().int().nonnegative().nullable(),
+  price_qualifier: z.string().nullable(),
+  bedrooms: z.number().int().nonnegative().nullable(),
+  bathrooms: z.number().int().nonnegative().nullable(),
+  status: z.enum(['draft', 'facts_confirmed', 'campaign_ready', 'approved', 'archived']),
+  facts_json: z.string(),
+  fact_suggestions_json: z.string(),
+  fact_suggestions_job_id: propertyIdentifier.nullable(),
+  archive_blocked_reason: z.string().nullable().optional(),
+  facts_status: z.enum(['unconfirmed', 'confirmed', 'conflicted']),
+  revision: z.number().int().positive(),
+  created_at: z.number().int().nonnegative(),
+  updated_at: z.number().int().nonnegative(),
+});
+const propertyPage = z.object({ properties: z.array(propertyProjection).max(200), next: propertyIdentifier.nullable() });
 
 function actorHeaders(actor: CrmPropertyActor, human: boolean): Headers {
   if (!identifier.test(actor.organisationId) || !identifier.test(actor.userId)) {
@@ -36,8 +60,8 @@ function actorHeaders(actor: CrmPropertyActor, human: boolean): Headers {
   return headers;
 }
 
-async function operation<T>(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, name: string, input: unknown,
-  options: { human?: boolean; idempotencyKey?: string } = {}): Promise<T> {
+async function operation(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, name: string, input: unknown,
+  options: { human?: boolean; idempotencyKey?: string } = {}): Promise<unknown> {
   if (!env.CRM) throw new HTTPException(503, { message: 'The CRM is not available in this Office environment.' });
   let response: Response;
   try {
@@ -50,7 +74,15 @@ async function operation<T>(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, name
   }
   let body: unknown;
   try { body = await response.json(); }
-  catch { throw new HTTPException(502, { message: 'The CRM returned an unreadable property response.' }); }
+  catch {
+    // Preserve the real upstream status for non-JSON error bodies (proxy or
+    // binding error pages); only a malformed success body is a 502.
+    if (!response.ok) {
+      const status = response.status >= 400 && response.status <= 599 ? response.status : 502;
+      throw new HTTPException(status as ContentfulStatusCode, { message: 'The CRM property operation could not be completed.' });
+    }
+    throw new HTTPException(502, { message: 'The CRM returned an unreadable property response.' });
+  }
   if (!response.ok) {
     const error = body && typeof body === 'object' && !Array.isArray(body) ? (body as { error?: unknown }).error : undefined;
     const message = typeof error === 'string' ? error
@@ -61,44 +93,59 @@ async function operation<T>(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, name
   }
   const result = body && typeof body === 'object' && !Array.isArray(body) ? (body as { result?: unknown }).result : undefined;
   if (result === undefined) throw new HTTPException(502, { message: 'The CRM returned an incomplete property response.' });
-  return result as T;
+  return result;
 }
 
-export function crmPropertyList(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
+function invalidPropertyResponse(): never {
+  throw new HTTPException(502, { message: 'The CRM returned an invalid property response.' });
+}
+
+function exactProperty(result: unknown, actor: CrmPropertyActor, expectedId?: string): CrmPropertyRow {
+  const parsed = propertyProjection.safeParse(result);
+  if (!parsed.success || parsed.data.organisation_id !== actor.organisationId
+    || expectedId !== undefined && parsed.data.id !== expectedId) invalidPropertyResponse();
+  return parsed.data;
+}
+
+export async function crmPropertyList(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
   input: { query?: string; after?: string; limit?: number; type?: 'sale' | 'letting' | 'auction';
     category?: CrmPropertyCategory; status?: CrmPropertyRow['status'] } = {}) {
-  return operation<{ properties: CrmPropertyRow[]; next: string | null }>(env, actor, 'property.marketing.list', input);
+  const parsed = propertyPage.safeParse(await operation(env, actor, 'property.marketing.list', input));
+  if (!parsed.success || parsed.data.properties.some(property => property.organisation_id !== actor.organisationId)) {
+    invalidPropertyResponse();
+  }
+  return parsed.data;
 }
 
-export function crmPropertyGet(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, id: string, options: { includeArchiveState?: boolean } = {}) {
-  return operation<CrmPropertyRow>(env, actor, 'property.marketing.get', { id, ...options });
+export async function crmPropertyGet(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, id: string, options: { includeArchiveState?: boolean } = {}) {
+  return exactProperty(await operation(env, actor, 'property.marketing.get', { id, ...options }), actor, id);
 }
 
-export function crmPropertyCreate(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, input: CrmPropertyInput & MutationKey) {
+export async function crmPropertyCreate(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, input: CrmPropertyInput & MutationKey) {
   const { idempotencyKey, ...property } = input;
-  return operation<CrmPropertyRow>(env, actor, 'property.marketing.create', property, { human: true, idempotencyKey });
+  return exactProperty(await operation(env, actor, 'property.marketing.create', property, { human: true, idempotencyKey }), actor);
 }
 
-export function crmPropertyUpdate(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
+export async function crmPropertyUpdate(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
   input: { id: string; expectedRevision: number; changes: CrmPropertyChanges } & MutationKey) {
   const { idempotencyKey, ...property } = input;
-  return operation<CrmPropertyRow>(env, actor, 'property.marketing.update', property, { human: true, idempotencyKey });
+  return exactProperty(await operation(env, actor, 'property.marketing.update', property, { human: true, idempotencyKey }), actor, input.id);
 }
 
-export function crmPropertyConfirm(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
+export async function crmPropertyConfirm(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
   input: { id: string; expectedRevision: number; facts: CrmPropertyFacts } & MutationKey) {
   const { idempotencyKey, ...property } = input;
-  return operation<CrmPropertyRow>(env, actor, 'property.marketing.confirm', property, { human: true, idempotencyKey });
+  return exactProperty(await operation(env, actor, 'property.marketing.confirm', property, { human: true, idempotencyKey }), actor, input.id);
 }
 
-export function crmPropertySuggest(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
+export async function crmPropertySuggest(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
   input: { id: string; expectedRevision: number; suggestions: unknown[]; jobId: string; conflicted?: boolean } & MutationKey) {
   const { idempotencyKey, ...property } = input;
-  return operation<CrmPropertyRow>(env, actor, 'property.marketing.suggest', property, { idempotencyKey });
+  return exactProperty(await operation(env, actor, 'property.marketing.suggest', property, { idempotencyKey }), actor, input.id);
 }
 
-export function crmPropertyInvalidate(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
+export async function crmPropertyInvalidate(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
   input: { id: string; expectedRevision: number; reason: string; sourceAssetIds?: string[]; invalidateConfirmedFacts?: boolean } & MutationKey) {
   const { idempotencyKey, ...property } = input;
-  return operation<CrmPropertyRow>(env, actor, 'property.marketing.invalidate', property, { idempotencyKey });
+  return exactProperty(await operation(env, actor, 'property.marketing.invalidate', property, { idempotencyKey }), actor, input.id);
 }

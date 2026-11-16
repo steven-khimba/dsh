@@ -22,6 +22,18 @@ async function createBrowserGrant(db: Awaited<ReturnType<typeof environment>>['d
 }
 
 describe('workspace lifecycle races', () => {
+  it('lists older ready files after more than 500 newer files', async () => {
+    const { workspace } = await fixture();
+    const sql = (workspace as any).ctx.storage.sql;
+    for (let i = 0; i < 501; i += 1) {
+      sql.exec("INSERT INTO office_artifacts(id,filename,key,bytes,content_type,digest,status,kind,created_at,created_at_ms) VALUES(?,?,?,?,?,?,'ready','generated',?,?)",
+        `file-${i}`, `file-${i}.txt`, `key-${i}`, 1, 'text/plain', 'a'.repeat(64), i, i * 1000);
+    }
+    expect(workspace.listArtifacts()).toHaveLength(501);
+    const propertyFiles = await workspace.propertyFiles();
+    expect(propertyFiles).toHaveLength(501);
+    expect(propertyFiles.at(-1)).toMatchObject({ artifactId: 'file-0' });
+  });
   it('upgrades a populated historical session store additively and idempotently', () => {
     const sql = database();
     sql.raw.exec(`CREATE TABLE office_sessions (id TEXT PRIMARY KEY,header TEXT NOT NULL,inherited INTEGER NOT NULL,next_seq INTEGER NOT NULL DEFAULT 0);

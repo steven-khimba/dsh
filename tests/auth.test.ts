@@ -72,6 +72,7 @@ describe('Reagent Google sign-in',()=>{
     ['files', '/#files'], ['chats', '/#chats'], ['connections', '/#connections'],
     ['catalogue', '/#catalogue'], ['legacy-properties', '/#legacy-properties'],
     ['properties/org-a/one/details', '/account#properties/org-a/one/details'],
+    ['properties/org-a/one/marketing/video', '/account#properties/org-a/one/marketing/video'],
     ['properties/org-a/one/instructions/instruction-1/assets', '/account#properties/org-a/one/instructions/instruction-1/assets'],
     ['https://external.example/', ''], ['//external.example/', ''], ['properties/org-a/../../example', ''],
   ])(
@@ -84,7 +85,7 @@ describe('Reagent Google sign-in',()=>{
       expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}${suffix}`);
     },
   );
-  it.each(['properties/org-b/record:one', 'people/org-b/record:one', 'properties/org-b/record:one/instructions/instruction-one/work'])('continues to a shared %s record after Google sign-in and selects its workspace', async destination => {
+  it.each(['properties/org-b/record:one', 'people/org-b/record:one', 'properties/org-b/record:one/marketing/video', 'properties/org-b/record:one/instructions/instruction-one/work'])('continues to a shared %s record after Google sign-in and selects its workspace', async destination => {
     const f = await fixture();
     await f.finish(await f.start(await f.invite()));
     const user = f.db.raw.prepare("SELECT id FROM users WHERE email='new@example.com'").get()?.id;

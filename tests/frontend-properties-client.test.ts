@@ -133,6 +133,7 @@ describe("frontend property client", () => {
           amountCents: 50_000_000,
           qualifier: "Guide",
           rentFrequency: null,
+          websiteEnabled: false,
         },
       },
     };
@@ -146,6 +147,7 @@ describe("frontend property client", () => {
           id: "instruction-1",
           amountCents: 50_000_000,
           qualifier: "Guide",
+          websiteEnabled: false,
         },
       },
     });
@@ -193,6 +195,28 @@ describe("frontend property client", () => {
           },
           idempotencyKey: "property-edit:fixed-key",
         }),
+      }),
+    );
+  });
+
+  it("uses the dedicated human gateway workflow for open-viewing publication", async () => {
+    const { request, officeClient } = office({ result: { id: "viewing-1", revision: 5 } });
+    const client = createPropertyClient(officeClient);
+    const input = { id: "viewing-1", expectedRevision: 4, published: true, confirmedOpenToPublic: true };
+    await client.setViewingPublication("viewing-1", input, "viewing-publication-1");
+    expect(request).toHaveBeenCalledWith(
+      "/api/crm/viewings/viewing-1/publication",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ input, idempotencyKey: "viewing-publication-1" }),
+      }),
+    );
+    const unpublish = { id: "viewing-1", expectedRevision: 5, published: false };
+    await client.setViewingPublication("viewing-1", unpublish, "viewing-publication-2");
+    expect(request).toHaveBeenLastCalledWith(
+      "/api/crm/viewings/viewing-1/publication",
+      expect.objectContaining({
+        body: JSON.stringify({ input: unpublish, idempotencyKey: "viewing-publication-2" }),
       }),
     );
   });

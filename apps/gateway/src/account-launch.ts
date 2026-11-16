@@ -1,0 +1,51 @@
+import { z } from 'zod';
+
+/** Canonical account-launch destinations. Panel state only, never redirects. */
+export const accountLaunchSection = z.enum(['today', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand', 'calendar']);
+export type AccountLaunchSection = z.infer<typeof accountLaunchSection>;
+const accountEntityId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
+function accountEntitySegment(value: string | undefined): string | undefined {
+  if (value === undefined) return;
+  try {
+    const decoded = decodeURIComponent(value);
+    return accountEntityId.test(decoded) ? decoded : undefined;
+  } catch { return; }
+}
+const propertyStages = new Set(['overview', 'work', 'documents', 'marketing', 'activity']);
+const marketingTabs = new Set(['sources', 'facts', 'campaign', 'video']);
+
+/** Accept only canonical account hashes. They are panel state, never redirect targets. */
+export function accountLaunchDestination(section: AccountLaunchSection, destination: string): { organisationId?: string } | null {
+  if (section === 'today') return destination === '#today' ? {} : null;
+  if (section === 'work') return destination === '#work' || destination === '#work/files' ? {} : null;
+  if (section === 'properties') {
+    if (destination === '#properties' || destination === '#properties/new') return {};
+    const parts = destination.split('/');
+    const organisationId = accountEntitySegment(parts[1]);
+    if (parts[0] !== '#properties' || !organisationId || !accountEntitySegment(parts[2])) return null;
+    if (parts.length === 3 || parts.length === 4 && propertyStages.has(parts[3]!)) return { organisationId };
+    // Deep marketing launches are canonical frontend routes (navigation.ts).
+    if (parts.length === 5 && parts[3] === 'marketing' && marketingTabs.has(parts[4]!)) return { organisationId };
+    if (parts[3] === 'instructions' && accountEntitySegment(parts[4])
+      && (parts.length === 5 || parts.length === 6 && propertyStages.has(parts[5]!))) return { organisationId };
+    return null;
+  }
+  if (section === 'people') {
+    if (destination === '#people') return {};
+    const parts = destination.split('/');
+    const organisationId = accountEntitySegment(parts[1]);
+    return parts[0] === '#people' && parts.length === 3 && organisationId && accountEntitySegment(parts[2])
+      ? { organisationId } : null;
+  }
+  if (section === 'calendar') {
+    if (destination === '#calendar') return {};
+    const match = /^#calendar\/(?:month|week|day)\/(\d{4}-\d{2}-\d{2})$/u.exec(destination);
+    if (!match?.[1]) return null;
+    const date = new Date(`${match[1]}T00:00:00Z`);
+    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === match[1] ? {} : null;
+  }
+  const exact: Partial<Record<AccountLaunchSection, string>> = {
+    email: '#email', scheduled: '#scheduled', settings: '#settings', 'agency-brand': '#agency-brand',
+  };
+  return destination === exact[section] ? {} : null;
+}

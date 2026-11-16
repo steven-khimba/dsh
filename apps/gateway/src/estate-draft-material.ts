@@ -3,12 +3,13 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmPropertyGet } from './crm-property-store.js';
 import { deleteEstateStorageObject } from './estate-storage-cleanup.js';
-import { boundedBody, integerLimit, now, safeFilename, sha256Hex } from './security.js';
+import { boundedBody, boundedJson, integerLimit, now, safeFilename, sha256Hex } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 const ttl = 30 * 86400;
 const maximumFiles = 25;
 const maximumBytes = 100 * 1024 * 1024;
+const draftMaterialJsonMaximumBytes = 8 * 1024;
 const kindSchema = z.enum(['photo', 'floor_plan', 'ber', 'particulars', 'other']);
 const mediaTypes = new Set(['image/jpeg', 'image/png', 'application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']);
 
@@ -121,7 +122,8 @@ export function registerEstateDraftMaterial(
     const property = await crmPropertyGet(c.env, { organisationId: org, userId: user.userId }, propertyId);
     if (property.status === 'archived') throw new HTTPException(404, { message: 'Property not found.' });
     const { assetIds } = z.object({ assetIds: z.array(z.uuid()).min(1).max(maximumFiles)
-      .refine(ids => new Set(ids).size === ids.length) }).strict().parse(await c.req.json());
+      .refine(ids => new Set(ids).size === ids.length) }).strict()
+      .parse(await boundedJson(c.req.raw, draftMaterialJsonMaximumBytes));
     const ids = JSON.stringify(assetIds), timestamp = now();
     await c.env.DB.batch([
       c.env.DB.prepare(`

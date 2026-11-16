@@ -21,7 +21,7 @@ export async function workspaceBrochureStyle(env: Env, agencyId: string) {
       json_extract(brand.specification_json,'$.agencyName') AS agency_name,
       json_extract(brand.specification_json,'$.colours.primary') AS primary_colour
     FROM organisations org
-    LEFT JOIN crm_brochure_styles saved ON saved.agency_id=org.id
+    LEFT JOIN dsh_brochure_styles saved ON saved.agency_id=org.id
     LEFT JOIN estate_brand_versions brand ON brand.organisation_id=org.id AND brand.status='active'
     WHERE org.id=? AND org.deleted_at IS NULL
   `).bind(agencyId).first<{

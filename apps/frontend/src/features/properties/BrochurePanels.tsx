@@ -136,7 +136,7 @@ function BrochureActionButton({
   readonly icon: BrochureActionIcon;
   readonly label: string;
   readonly disabled?: boolean;
-  readonly onClick: () => void;
+  readonly onClick?: () => void;
 }): ReactElement {
   return (
     <button
@@ -452,7 +452,6 @@ export function BrochurePanel({
               icon="open"
               label="Open brochure"
               disabled
-              onClick={() => undefined}
             />
           ) : (
             <BrochureActionButton icon="open" label="Open brochure" onClick={() => { openDocumentPreview({
@@ -466,7 +465,6 @@ export function BrochurePanel({
               icon="download"
               label="Download brochure"
               disabled
-              onClick={() => undefined}
             />
           ) : (
             <a

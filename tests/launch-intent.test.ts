@@ -15,7 +15,7 @@ async function enter(env: Awaited<ReturnType<typeof environment>>['env'], input:
 describe('office launch destinations', () => {
   it('returns the actual user theme and CRM access fields in workspace context', async () => {
     const { env, db } = await environment();
-    env.CRM = { fetch: vi.fn() } as any;
+    env.CRM = { fetch: vi.fn(async () => Response.json({ error: { code: 'not_found', message: 'CRM operation not found.' } }, { status: 404 })) } as any;
     db.raw.exec(`CREATE TABLE crm_agencies (
       agency_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, release_scope TEXT NOT NULL,
       release_approved_at TEXT, release_approved_by TEXT

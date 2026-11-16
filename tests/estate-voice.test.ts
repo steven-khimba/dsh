@@ -83,6 +83,18 @@ async function voiceFixture() {
 }
 
 describe('estate voice notes', () => {
+  it('bounds and validates voice control JSON without rejecting a normal update', async () => {
+    const { env, db } = await voiceFixture();
+    const command = accountRequest(`${base}/voice-status`, 'PUT');
+    const oversized = new Request(command, { body: JSON.stringify({ enabled: false, padding: 'x'.repeat(16 * 1024) }) });
+    expect((await app.fetch(oversized, env)).status).toBe(413);
+    expect((await app.fetch(new Request(command, { body: '{"enabled":' }), env)).status).toBe(400);
+    expect(db.raw.prepare("SELECT voice_enabled FROM estate_settings WHERE organisation_id='org-a'").get()).toEqual({ voice_enabled: 1 });
+    const normal = await app.fetch(accountRequest(`${base}/voice-status`, 'PUT', { enabled: false }), env);
+    expect(normal.status).toBe(200);expect(await normal.json()).toEqual({ enabled: false });
+    expect(db.raw.prepare("SELECT voice_enabled FROM estate_settings WHERE organisation_id='org-a'").get()).toEqual({ voice_enabled: 0 });
+  });
+
   it('keeps recording chunks private and attaches once even when the response is lost', async () => {
     const { env, db, enqueue } = await voiceFixture();
     const draftId = crypto.randomUUID(), operation = crypto.randomUUID(), path = `${base}/voice-drafts/${draftId}`;

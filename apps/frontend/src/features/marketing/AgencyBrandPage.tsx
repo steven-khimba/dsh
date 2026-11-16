@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, ty
 import type { FeatureProps } from '../../contracts/application.js';
 import { createMarketingClient, createMarketingOperationId, safeMarketingUrl, type BrandAssetKind, type BrandDetail, type BrandVersion, type EstateJob } from '../../adapters/marketing-client.js';
 import { ConfirmDialog } from '../../shared/Dialog.js';
+import { StatusNotice } from '../../shared/Status.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { isPreviewableDocument, openDocumentPreview } from '../../shared/document-preview.js';
@@ -20,7 +21,7 @@ const itemText = (value: unknown): string => {
 };
 
 function Notice({ children, error = false }: { readonly children?: ReactNode; readonly error?: boolean }) {
-  return children ? <p className={`mk-status${error ? ' mk-status--error' : ''}`} role={error ? 'alert' : 'status'}>{children}</p> : null;
+  return <StatusNotice error={error} className={`mk-status${error ? ' mk-status--error' : ''}`}>{children}</StatusNotice>;
 }
 
 function BrandJob({ job, retry }: { readonly job: EstateJob | undefined; readonly retry: (id: string) => Promise<void> }) {

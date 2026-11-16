@@ -83,8 +83,13 @@ Approved names and purposes:
 - `estate_voice_quota`: per-agency daily source-audio reservations and usage.
 - `estate_draft_material`: private property-marketing files staged before an
   explicit attachment to a CRM property.
-- `crm_brochure_styles`: the current revisioned agency brochure presentation
-  override owned by DSH marketing.
+- `dsh_brochure_styles`: the current revisioned agency brochure presentation
+  override owned by DSH marketing. Renamed from `crm_brochure_styles` on
+  2026-11-15 at the user's direction (same table, no new table, no data
+  rewrite; existing databases run
+  `db/operations/upgrade-dsh-brochure-table-names.sql` first). The same rename
+  covers `crm_brochure_reservations`, `crm_brochure_source_assets` and
+  `crm_brochure_files`, now `dsh_brochure_*`.
 
 The approved migration must use these exact table names only, preserve existing
 users and settings, introduce no helper table, retain CRM as the sole property

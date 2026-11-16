@@ -12,7 +12,9 @@ import {
 } from '../packages/estate-agents/src/contracts.js';
 
 type CanonicalProperty = {
-  id: string; organisation_id: string; address: string; marketing_type: 'sale' | 'letting'; is_auction: number;
+  id: string; organisation_id: string; category: 'residential' | null; address: string;
+  marketing_type: 'sale' | 'letting'; is_auction: number; price: number | null; price_qualifier: string | null;
+  bedrooms: number | null; bathrooms: number | null;
   status: string; facts_json: string; fact_suggestions_json: string; fact_suggestions_job_id: string | null;
   facts_status: string; revision: number; created_at: number; updated_at: number;
 };
@@ -21,7 +23,10 @@ function propertyStore(env: object) { const store = crmStores.get(env); if (!sto
 function seedProperty(env: object, seed: Partial<CanonicalProperty> & Pick<CanonicalProperty, 'id' | 'address'>) {
   const ts = now();
   const row: CanonicalProperty = {
-    id: seed.id, organisation_id: seed.organisation_id ?? 'org-a', address: seed.address, marketing_type: seed.marketing_type ?? 'sale', is_auction: 0,
+    id: seed.id, organisation_id: seed.organisation_id ?? 'org-a', category: seed.category ?? null,
+    address: seed.address, marketing_type: seed.marketing_type ?? 'sale', is_auction: 0,
+    price: seed.price ?? null, price_qualifier: seed.price_qualifier ?? null,
+    bedrooms: seed.bedrooms ?? null, bathrooms: seed.bathrooms ?? null,
     status: seed.status ?? 'facts_confirmed', facts_json: seed.facts_json ?? '{"bedrooms":{"value":3,"status":"confirmed"}}',
     fact_suggestions_json: '[]', fact_suggestions_job_id: null, facts_status: seed.facts_status ?? 'confirmed',
     revision: seed.revision ?? 1, created_at: ts, updated_at: ts,

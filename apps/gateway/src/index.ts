@@ -3,8 +3,11 @@ import { purgeEstateDraftMaterial } from './estate-draft-material.js';
 import { estateVoiceEnabled, purgeEstateVoiceDrafts } from './estate-voice.js';
 import { estateTodayAttention } from './estate-workflow.js';
 import { estateAgents, processEstateJobs } from './estate-agents.js';
-import { crmAccountRoutes, getCrmAccess, processCrmBrochureJobs } from './crm-integration.js';
-import { forwardWebsiteIntake, websiteIntakePath } from './crm-website-intake.js';
+import { crmAccountRoutes, processCrmBrochureJobs } from './crm-integration.js';
+import { getCrmAccess } from './crm-access.js';
+import {
+  forwardWebsiteCatalogue, forwardWebsiteIntake, websiteCataloguePaths, websiteIntakePath,
+} from './crm-website-intake.js';
 export { CrmEstateBridge, CrmOfficeBridge } from './crm-integration.js';
 export { EstateJob } from './estate-agents.js';
 export { EstateContainer } from './estate-container.js';
@@ -34,55 +37,12 @@ import type { AppBindings, Env, WorkspaceRecord } from './types.js';
 export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
 
+import { accountLaunchDestination, accountLaunchSection } from './account-launch.js';
+
 const app = new Hono<AppBindings>();
 const accountJsonMaximumBytes = 64 * 1024;
 const estateWelcomeImage = '/images/estate-welcome.webp';
 const propertyContextId = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
-const accountLaunchSection = z.enum(['today', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand', 'calendar']);
-type AccountLaunchSection = z.infer<typeof accountLaunchSection>;
-const accountEntityId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
-function accountEntitySegment(value: string | undefined): string | undefined {
-  if (value === undefined) return;
-  try {
-    const decoded = decodeURIComponent(value);
-    return accountEntityId.test(decoded) ? decoded : undefined;
-  } catch { return; }
-}
-const propertyStages = new Set(['overview', 'work', 'documents', 'marketing', 'activity']);
-
-/** Accept only canonical account hashes. They are panel state, never redirect targets. */
-function accountLaunchDestination(section: AccountLaunchSection, destination: string): { organisationId?: string } | null {
-  if (section === 'today') return destination === '#today' ? {} : null;
-  if (section === 'work') return destination === '#work' || destination === '#work/files' ? {} : null;
-  if (section === 'properties') {
-    if (destination === '#properties' || destination === '#properties/new') return {};
-    const parts = destination.split('/');
-    const organisationId = accountEntitySegment(parts[1]);
-    if (parts[0] !== '#properties' || !organisationId || !accountEntitySegment(parts[2])) return null;
-    if (parts.length === 3 || parts.length === 4 && propertyStages.has(parts[3]!)) return { organisationId };
-    if (parts[3] === 'instructions' && accountEntitySegment(parts[4])
-      && (parts.length === 5 || parts.length === 6 && propertyStages.has(parts[5]!))) return { organisationId };
-    return null;
-  }
-  if (section === 'people') {
-    if (destination === '#people') return {};
-    const parts = destination.split('/');
-    const organisationId = accountEntitySegment(parts[1]);
-    return parts[0] === '#people' && parts.length === 3 && organisationId && accountEntitySegment(parts[2])
-      ? { organisationId } : null;
-  }
-  if (section === 'calendar') {
-    if (destination === '#calendar') return {};
-    const match = /^#calendar\/(?:month|week|day)\/(\d{4}-\d{2}-\d{2})$/u.exec(destination);
-    if (!match?.[1]) return null;
-    const date = new Date(`${match[1]}T00:00:00Z`);
-    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === match[1] ? {} : null;
-  }
-  const exact: Partial<Record<AccountLaunchSection, string>> = {
-    email: '#email', scheduled: '#scheduled', settings: '#settings', 'agency-brand': '#agency-brand',
-  };
-  return destination === exact[section] ? {} : null;
-}
 type VerifiedPropertyWorkContext = {
   propertyId: string; propertyRevision: number; instructionId?: string; instructionRevision?: number;
 };
@@ -192,6 +152,9 @@ app.use('*', async (c, next) => {
   return next();
 });
 app.all(websiteIntakePath, c => forwardWebsiteIntake(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
+for (const path of websiteCataloguePaths) {
+  app.all(path, c => forwardWebsiteCatalogue(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
+}
 app.route('/auth', auth);
 app.route('/connections', connections);
 app.get('/api/me', async c => {
@@ -471,7 +434,7 @@ function workspaceOrigin(env: Env, id: string): string {
 }
 
 const sharedAccountPaths = [
-  '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath,
+  '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath, ...websiteCataloguePaths,
   // The build owns hashed modules under one reserved namespace.
   '/office-assets', '/appearance.js', '/paper-tokens.css', '/office-theme.css',
   '/images', '/crm-brochure-fonts',
@@ -883,7 +846,7 @@ export default {
       env.DB.prepare('DELETE FROM workspace_sessions WHERE expires_at<?').bind(now()),
     ]), failures);
     await runMaintenancePhase('estate_jobs', () => processEstateJobs(env), failures);
-    await runMaintenancePhase('crm_brochure_jobs', () => processCrmBrochureJobs(env), failures);
+    await runMaintenancePhase('dsh_brochure_jobs', () => processCrmBrochureJobs(env), failures);
     await Promise.all([
       runMaintenancePhase('drafts', () => purgeExpiredDrafts(env), failures),
       runMaintenancePhase('voice_drafts', () => purgeEstateVoiceDrafts(env), failures),
@@ -891,15 +854,25 @@ export default {
       runMaintenancePhase('operation_receipts', () => env.DB.prepare('DELETE FROM estate_operation_receipts WHERE created_at<?').bind(now() - 30 * 86400).run(), failures),
     ]);
     await runMaintenancePhase('workspaces', async () => {
-      const workspaces = await env.DB.prepare('SELECT id FROM workspaces').all<{ id: string }>();
-      for (const workspace of workspaces.results) {
-        const stub = env.WORKSPACES.getByName(workspace.id);
-        try {
-          if (!await stub.resumeWorkspaceDeletion()) await stub.purgeDeleted();
-        } catch (error) {
-          failures.push(error);
-          console.error(JSON.stringify({ event: 'workspace_maintenance_failed', workspaceId: workspace.id, category: error instanceof Error ? error.name : 'Unknown' }));
+      // Page through the complete inventory: deletion recovery is an hourly
+      // retry, and a rotating single page could delay it by days at scale.
+      const batchSize = 50;
+      let after = '';
+      while (true) {
+        const workspaces = await env.DB.prepare('SELECT id FROM workspaces WHERE id>? ORDER BY id LIMIT ?')
+          .bind(after, batchSize).all<{ id: string }>();
+        if (!workspaces.results.length) break;
+        for (const workspace of workspaces.results) {
+          const stub = env.WORKSPACES.getByName(workspace.id);
+          try {
+            if (!await stub.resumeWorkspaceDeletion()) await stub.purgeDeleted();
+          } catch (error) {
+            failures.push(error);
+            console.error(JSON.stringify({ event: 'workspace_maintenance_failed', workspaceId: workspace.id, category: error instanceof Error ? error.name : 'Unknown' }));
+          }
         }
+        after = workspaces.results[workspaces.results.length - 1]!.id;
+        if (workspaces.results.length < batchSize) break;
       }
     }, failures);
     if (failures.length) throw new AggregateError(failures, 'Scheduled maintenance did not complete');

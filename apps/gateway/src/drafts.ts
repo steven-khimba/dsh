@@ -92,11 +92,15 @@ const metadata = (row: Omit<DraftRow, 'data_json'>) => ({
 const draftView = (row: DraftRow) => ({ ...metadata(row), data: draftInput.shape.data.parse(JSON.parse(row.data_json)) });
 
 export async function listPrivateDrafts(env: Env, identity: DraftIdentity, limit = 100) {
+  // Fetch a candidate pool at least as large as the requested visible limit:
+  // property-availability filtering below can drop rows, so the pool must be
+  // larger than `limit` for small limits, and must grow with larger ones.
+  const candidateLimit = Math.min(500, Math.max(limit, 100));
   const result = await env.DB.prepare(`SELECT id,kind,resource_id,base_revision,revision,updated_at FROM office_drafts d
     WHERE organisation_id=? AND user_id=? AND updated_at>? AND ${accessible}
       AND (d.kind<>'chat' OR COALESCE(length(trim(json_extract(d.data_json,'$.text'))),0)>0)
     ORDER BY updated_at DESC,id LIMIT ?`)
-    .bind(identity.organisationId, identity.userId, now() - ttlSeconds, 100).all<Omit<DraftRow, 'data_json'>>();
+    .bind(identity.organisationId, identity.userId, now() - ttlSeconds, candidateLimit).all<Omit<DraftRow, 'data_json'>>();
   let propertyDraftsUnavailable = false;
   const visible: Omit<DraftRow, 'data_json'>[] = [];
   const checks = new Map<string, Promise<boolean>>();

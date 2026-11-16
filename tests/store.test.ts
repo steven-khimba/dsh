@@ -281,3 +281,11 @@ describe('ordered durable sessions', () => {
     expect(() => store.openUnit({ name: 'extra', version: 1, tables: [], hasGlobal: false })).toThrow('unit limit');
   });
 });
+describe('prompt claim lease and malformed rows', () => {
+  it('lists valid sessions when another header is malformed', () => {
+    const db = database(); const store = new WorkspaceStore(db.storage as any);
+    store.createSession({ header: { id: 'good' } });
+    db.raw.prepare("INSERT INTO office_sessions(id,header,inherited,next_seq) VALUES('bad','not-json',0,0)").run();
+    expect(store.listSessions().map(session => session.header.id)).toEqual(['good']);
+  });
+});

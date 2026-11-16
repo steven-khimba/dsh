@@ -7,6 +7,7 @@ import { readVoiceRecording, removeVoiceRecording, voiceStorageScope, type Store
 import { ConfirmDialog, Dialog } from '../../shared/Dialog.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { PageHeader } from '../../shared/PageHeader.js';
+import { StatusNotice } from '../../shared/Status.js';
 import { isPreviewableDocument, openDocumentPreview } from '../../shared/document-preview.js';
 import { booleanFactInputValue, buildFactRows, campaignEditorMatchesSaved, confirmedFacts, factValuePresent, isActiveJob, marketingPropertyId, marketingPropertyTab, reconcilePhotoOrder, type FactRow, type MarketingTab } from './model.js';
 
@@ -47,8 +48,7 @@ function WorkflowTabs({ tab, detail, brandActive, onSelect }: { readonly tab: Ma
 }
 
 function Status({ children, error = false }: { readonly children?: ReactNode; readonly error?: boolean }) {
-  if (!children) return null;
-  return <p className={`mk-status${error ? ' mk-status--error' : ''}`} role={error ? 'alert' : 'status'}>{children}</p>;
+  return <StatusNotice error={error} className={`mk-status${error ? ' mk-status--error' : ''}`}>{children}</StatusNotice>;
 }
 
 interface MarketingDraftContext { readonly office: OfficeClient; readonly identity: DraftIdentity }

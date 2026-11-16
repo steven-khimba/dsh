@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
 import {
   DEFAULT_MOCK_CALENDAR_PRESET,
@@ -40,7 +40,15 @@ const call = (
     body: body === undefined ? undefined : JSON.stringify(body),
   }), storage, preset);
 
-afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-11-01T12:00:00.000Z'));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('private mock calendar owner', () => {
   it('shares a persistent source and event model across reads and revision-checked writes', async () => {

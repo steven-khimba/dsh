@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { HTTPException } from 'hono/http-exception';
-import { estatePropertyCategory } from '../../../packages/estate-agents/src/contracts.js';
+import { estatePropertyCategory } from '@dsh-office/estate-agents/contracts';
 import { estateAgentRequestForPrincipal, estateCampaignInputBudget, estatePropertyListType } from './estate-agents.js';
 import type { Env, Principal, WorkspaceRecord } from './types.js';
 

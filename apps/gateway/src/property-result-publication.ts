@@ -3,7 +3,7 @@ import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import { audit, privateWorkspace } from './db.js';
-import { getCrmScope } from './crm-integration.js';
+import { getCrmScope } from './crm-access.js';
 import { base64url, boundedBody, bytesToBase64, requireSameOrigin, sha256Hex } from './security.js';
 import type { AppBindings, Env, WorkspaceRecord } from './types.js';
 
