@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { buildPackages } from './build-packages.mjs';
 import { auditDist, auditFrontend } from './check-dist.mjs';
 import { withFrontendBuildLock } from './build-lock.mjs';
-const environment=process.argv[2]??'staging';
+import { containerRolloutArguments, parseDeploymentArguments } from './deploy-options.mjs';
+const { environment, workerOnly } = parseDeploymentArguments(process.argv.slice(2));
 /** @param {unknown} error */
 const errorMessage = error => error instanceof Error ? error.message : String(error);
 /** @param {unknown} error */
@@ -21,7 +22,7 @@ try{
   const checks = spawnSync('npm', ['run', 'check'], { stdio: 'inherit' });
   if (checks.error) throw checks.error;
   if (checks.status !== 0) throw new Error('Repository checks failed. Resolve the reported failures before deployment.');
-  const deployArgs=['node_modules/wrangler/bin/wrangler.js','deploy','--config',path];
+  const deployArgs=['node_modules/wrangler/bin/wrangler.js','deploy',...containerRolloutArguments(workerOnly),'--config',path];
   if(Object.keys(secret.values).length){
     await mkdir('.data',{recursive:true});secretUpload=`.data/deploy-${environment}-${process.pid}.secrets.json`;
     await writeFile(secretUpload,JSON.stringify(secret.values),{mode:0o600,flag:'wx'});deployArgs.push('--secrets-file',secretUpload);
