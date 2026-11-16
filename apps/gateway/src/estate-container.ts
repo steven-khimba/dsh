@@ -6,6 +6,7 @@ import { consumeModelRequest } from './db.js';
 import { modelConnection } from './model.js';
 import { estateVoiceBroker } from './estate-voice.js';
 import { videoOutputFormat } from './estate-exports.js';
+import { deleteEstateStorageObject } from './estate-storage-cleanup.js';
 import {
   socialVideoDailyNarrationCharacterLimit,
   socialVideoLimits,
@@ -83,6 +84,7 @@ export class EstateContainer extends Container<Env> {
   enableInternet = false;
   allowedHosts = ['office.internal'];
   private readonly providerRequests = new Set<AbortController>();
+  private readonly brokerRequestCompletions = new Set<Promise<void>>();
 
   async run(jobId: string, input: unknown, timeoutCapSeconds?: number): Promise<unknown> {
     return this.runJob(jobId, input, 'estate_runtime_status', 'Property analysis or rendering failed', timeoutCapSeconds);
@@ -116,10 +118,14 @@ export class EstateContainer extends Container<Env> {
     return response.json();
   }
   async cancel(): Promise<void> {
+    // Revoke the epoch first so no new broker request can enter, then abort and
+    // drain requests that already passed the fence. Receipt cleanup is safe
+    // only after this method resolves.
+    await this.ctx.storage.delete('epoch');
     for (const request of this.providerRequests) request.abort();
+    await Promise.allSettled([...this.brokerRequestCompletions]);
     this.providerRequests.clear();
-    try { await this.ctx.storage.delete('epoch'); }
-    finally { await this.destroy(); }
+    await this.destroy();
   }
   private async activeJob(jobId: string): Promise<{ organisation_id: string }> {
     let job = await this.env.DB.prepare(`SELECT j.organisation_id FROM estate_jobs j JOIN memberships m ON m.organisation_id=j.organisation_id AND m.user_id=j.actor_user_id JOIN organisations o ON o.id=j.organisation_id JOIN estate_settings es ON es.organisation_id=j.organisation_id WHERE j.id=? AND j.status='running' AND m.status='active' AND o.deleted_at IS NULL AND es.enabled=1`).bind(jobId).first<{ organisation_id: string }>();
@@ -127,7 +133,28 @@ export class EstateContainer extends Container<Env> {
     if (!job) throw new Error('Property job access revoked');
     return job;
   }
+  private async estateRequest(request:Request,jobId:string,epoch:string):Promise<Response>{
+    const controller=new AbortController();
+    let finish!:()=>void;
+    const completion=new Promise<void>(resolve=>{finish=resolve;});
+    // Register before the first await. Cancellation therefore drains requests
+    // that passed dispatch but are still waiting for their DB authorisation.
+    this.providerRequests.add(controller);
+    this.brokerRequestCompletions.add(completion);
+    try{
+      if(epoch!==await this.ctx.storage.get('epoch')||jobId!==await this.ctx.storage.get('jobId'))return new Response('Stale job',{status:403});
+      await this.activeJob(jobId);
+      console.log(JSON.stringify({event:'estate_broker_authorised',jobId}));
+      this.renewActivityTimeout();
+      return await this.estateBroker(request,jobId,epoch);
+    }finally{
+      this.providerRequests.delete(controller);
+      finish();
+      this.brokerRequestCompletions.delete(completion);
+    }
+  }
   async model(request: Request, jobId: string, epoch: string): Promise<Response> {
+    if(new URL(request.url).pathname.startsWith('/estate/'))return this.estateRequest(request,jobId,epoch);
     if (epoch !== await this.ctx.storage.get('epoch') || jobId !== await this.ctx.storage.get('jobId')) return new Response('Stale job', { status: 403 });
     const job = await this.activeJob(jobId);
     console.log(JSON.stringify({ event: 'estate_broker_authorised', jobId }));
@@ -138,15 +165,6 @@ export class EstateContainer extends Container<Env> {
       try {
         return await estateVoiceBroker(request, this.env, jobId, controller.signal, async () =>
           !controller.signal.aborted && epoch === await this.ctx.storage.get('epoch'));
-      } finally {
-        this.providerRequests.delete(controller);
-      }
-    }
-    if (new URL(request.url).pathname.startsWith('/estate/')) {
-      const controller = new AbortController();
-      this.providerRequests.add(controller);
-      try {
-        return await this.estateBroker(request, jobId, epoch);
       } finally {
         this.providerRequests.delete(controller);
       }
@@ -415,15 +433,18 @@ export class EstateContainer extends Container<Env> {
   /** Delete this job's provisional upload objects; the deletion queue catches R2 failures. */
   async svCleanupReceipts(): Promise<void> {
     const jobId = await this.ctx.storage.get<string>('jobId');
-    let organisationId = 'unknown';
-    if (jobId) organisationId = (await this.env.DB.prepare('SELECT organisation_id FROM estate_jobs WHERE id=?').bind(jobId).first<{ organisation_id: string }>())?.organisation_id ?? 'unknown';
     const receipts = await this.ctx.storage.list<UploadReceipt>({ prefix: 'sv:receipt:' });
+    if (!receipts.size) {
+      await this.ctx.storage.deleteAll();
+      return;
+    }
+    if (!jobId) throw new Error('Social video cleanup is missing its job identity');
+    const job = await this.env.DB.prepare('SELECT organisation_id FROM estate_jobs WHERE id=?').bind(jobId).first<{ organisation_id: string }>();
+    if (!job) throw new Error('Social video cleanup could not resolve its organisation');
     for (const receipt of receipts.values()) {
-      try {
-        await this.env.FILES.delete(receipt.key);
-      } catch {
-        await this.env.DB.prepare('INSERT OR IGNORE INTO estate_storage_deletions(storage_key,organisation_id,bytes,created_at) VALUES(?,?,?,?)').bind(receipt.key, organisationId, receipt.bytes, Date.now()).run().catch(() => undefined);
-      }
+      // Only discard the durable receipt after R2 deletion succeeds or the
+      // D1 deletion queue has accepted responsibility for retrying it.
+      await deleteEstateStorageObject(this.env, job.organisation_id, receipt.key, receipt.bytes);
     }
     await this.ctx.storage.deleteAll();
   }

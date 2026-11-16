@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=24.9.0"
+    "node": ">=26.0.0"
   },
   "workspaces": [
     "packages/hosted-office",
@@ -24,7 +24,8 @@
     "test": "node scripts/run.mjs vitest run",
     "check:ownership": "node scripts/property-ownership.mjs",
     "check:tables": "node scripts/table-permissions.mjs",
-    "check": "npm run build:packages && npm run check:tables && npm run check:ownership && npm run lint && npm run typecheck && npm test && npm run build && npm run check:dist",
+    "check:navigation": "node scripts/navigation-policy.mjs",
+    "check": "npm run build:packages && npm run check:tables && npm run check:ownership && npm run check:navigation && npm run lint && npm run typecheck && npm test && npm run build && npm run check:dist",
     "deploy:staging": "node scripts/deploy.mjs staging",
     "preflight": "node scripts/preflight.mjs",
     "bootstrap": "node scripts/bootstrap.mjs",
@@ -88,7 +89,7 @@
     "@cloudflare/workers-types": "5.20261115.1",
     "@eslint/js": "10.0.1",
     "@playwright/test": "1.65.1",
-    "@types/node": "24.19.2",
+    "@types/node": "26.6.6",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@typescript/native": "npm:typescript@7.0.2",
@@ -96,7 +97,7 @@
     "eslint": "10.15.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.14.0",
-    "node": "24.22.3",
+    "node": "26.13.1",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.72.2",
     "vite": "8.3.8",

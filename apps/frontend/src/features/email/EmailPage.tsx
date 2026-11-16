@@ -33,6 +33,7 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
   const [runtime, setRuntime] = useState<{ readonly organisationId: string; readonly controller: EmailController }>();
   const [accounts, setAccounts] = useState<readonly EmailAccount[]>([]);
   const [defaultAccount, setDefaultAccount] = useState('');
+  const [activeAccount, setActiveAccount] = useState('');
   const [drafts, setDrafts] = useState<EmailDraftList>();
   const [requestedDraft, setRequestedDraft] = useState<string>();
   const [tab, setTab] = useState<'mailbox' | 'drafts'>('mailbox');
@@ -66,6 +67,9 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
       setDraftsError('');
       setAccounts(value.accounts);
       setDefaultAccount(value.defaultAccount);
+      setActiveAccount(value.accounts.some(account => account.name === value.defaultAccount)
+        ? value.defaultAccount
+        : value.accounts[0]?.name ?? '');
     }).catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : 'Email could not load.'); })
       .finally(() => { if (active) setLoading(false); });
     return () => {
@@ -122,7 +126,7 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
     setError('');
     let openedDraft = false;
     try {
-      const account = defaultAccount || accounts[0]?.name || '';
+      const account = activeAccount || defaultAccount || accounts[0]?.name || '';
       const draft = await controller.createDraft({ account, to: '', cc: '', subject: '', text: '' }, abort.signal);
       const list = await controller.listDrafts(abort.signal);
       if (abort.signal.aborted || runtimeGeneration.current !== generation || composeGeneration.current !== generation) return;
@@ -182,7 +186,7 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
       : !controller ? <div className="email-empty"><h3>Email unavailable</h3>{error ? null : <p>The email runtime is unavailable.</p>}<button type="button" onClick={retryStartup}>Try again</button></div>
       : tab === 'mailbox' ? accounts.length === 0
       ? <div className="email-empty"><h3>No mailbox connected</h3><p>Add and test an email account in the existing plugin configuration. Local drafts remain available.</p><button type="button" onClick={showDrafts}>Open local drafts</button></div>
-      : <MailboxView controller={controller} accounts={accounts} defaultAccount={defaultAccount} onDraft={openDraft} onShowDrafts={showDrafts} onFoldersChange={setFolders} requestedFolder={requestedFolder} composeButton={composeButton} />
+      : <MailboxView controller={controller} accounts={accounts} account={activeAccount || defaultAccount || accounts[0]?.name || ''} onAccountChange={setActiveAccount} onDraft={openDraft} onShowDrafts={showDrafts} onFoldersChange={setFolders} requestedFolder={requestedFolder} composeButton={composeButton} />
       : drafts ? <DraftsView controller={controller} initial={drafts} onDirtyChange={reportDraftDirty} onBusyChange={reportDraftBusy} {...(requestedDraft === undefined ? {} : { requestedDraft })} />
       : <div className="email-empty">{draftsError ? <><h3>Drafts unavailable</h3><p className="email-alert error" role="alert">{draftsError}</p><button type="button" onClick={showDrafts}>Try again</button></> : <p role="status">Loading drafts…</p>}</div>}
   </section>;

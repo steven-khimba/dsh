@@ -32,3 +32,21 @@ test('mailbox controls form one compact row and retain folder, search and unread
   await expect(page.getByRole('button', { name: 'Show all messages', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => page.evaluate(() => JSON.parse(document.documentElement.dataset.mailboxRequest ?? '{}').unreadOnly)).toBe(true);
 });
+
+test('multiple mailbox accounts can be selected without retaining the old account state', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto('/email-proof?mailbox=1&multi-account=1');
+  const toolbar = page.getByLabel('Mailbox controls');
+  const geometry = await toolbar.evaluate(element => ({ width: element.getBoundingClientRect().width, scrollWidth: element.scrollWidth, viewport: window.innerWidth }));
+  expect(geometry.width).toBeLessThanOrEqual(geometry.viewport);
+  expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.viewport);
+  const account = page.getByLabel('Account');
+  await expect(account).toHaveValue('proof');
+  await page.getByLabel('Folder', { exact: true }).selectOption('Archive');
+  await expect.poll(() => page.evaluate(() => JSON.parse(document.documentElement.dataset.mailboxRequest ?? '{}').folder)).toBe('Archive');
+
+  await account.selectOption('second');
+  await expect.poll(() => page.evaluate(() => JSON.parse(document.documentElement.dataset.mailboxRequest ?? '{}'))).toMatchObject({ account: 'second', folder: 'INBOX', query: '', unreadOnly: false });
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await expect(page.getByLabel('Sending account')).toHaveValue('second');
+});

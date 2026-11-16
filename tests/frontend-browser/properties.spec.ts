@@ -2233,6 +2233,198 @@ test("party searches discard stale selections and relationship retries retain th
   await expect.poll(() => savedOfferingParty).toBe("person-final");
 });
 
+test("relationship updates suppress duplicate submissions and retain retry identity", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const selected = instruction("instruction-relationship-update");
+  const baseProperty = property("property-relationship-update", "Relationship property");
+  const detail = {
+    ...baseProperty,
+    editor: {
+      ...baseProperty.editor,
+      instruction: instructionEditorProjection(selected),
+    },
+  };
+  const relationshipRecord = (revision: number) => ({
+    relationship: {
+      id: "relationship-update-1",
+      kind: "relationship",
+      revision,
+      updatedAt: "2026-11-16T09:00:00.000Z",
+      data: {
+        fromPartyId: "party-owner-1",
+        targetKind: "property",
+        targetId: detail.id,
+        role: "owner",
+        effectiveFrom: "2026-01-01",
+        effectiveTo: revision >= 5 ? "2026-11-16" : null,
+        capacity: revision >= 4 ? "Power of attorney" : null,
+        authorityEvidenceDocumentIds: [],
+        ownershipShareBasisPoints: 5000,
+      },
+    },
+    party: { id: "party-owner-1", name: "Alice Owner", archivedAt: null },
+    target: null,
+  });
+  let committedRevision = 3;
+  let servedRevision = 3;
+  const editAttempts: Array<{
+    readonly input: Record<string, unknown> | undefined;
+    readonly key: string | undefined;
+  }> = [];
+  const endAttempts: Array<{
+    readonly input: Record<string, unknown> | undefined;
+    readonly key: string | undefined;
+  }> = [];
+  let markEditStarted: (() => void) | undefined;
+  const editStarted = new Promise<void>((resolve) => { markEditStarted = resolve; });
+  let releaseEdit: (() => void) | undefined;
+  const editReleased = new Promise<void>((resolve) => { releaseEdit = resolve; });
+  let markEndStarted: (() => void) | undefined;
+  const endStarted = new Promise<void>((resolve) => { markEndStarted = resolve; });
+  let releaseEnd: (() => void) | undefined;
+  const endReleased = new Promise<void>((resolve) => { releaseEnd = resolve; });
+  let relationshipReads = 0;
+  let markRefreshStarted: (() => void) | undefined;
+  const refreshStarted = new Promise<void>((resolve) => { markRefreshStarted = resolve; });
+  let releaseRefresh: (() => void) | undefined;
+  const refreshReleased = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+  let delayNextRelationshipRefresh = false;
+  let refreshFailureInjected = false;
+
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = decodeURIComponent(
+      new URL(route.request().url()).pathname.split("/").at(-1) ?? "",
+    );
+    const body = route.request().postDataJSON() as {
+      input?: Record<string, unknown>;
+      idempotencyKey?: string;
+    };
+    if (operation === "property.work.get") {
+      await fulfilOperation(route, {
+        property: detail,
+        instructions: [selected],
+        selectedInstruction: selected,
+        counts: {},
+      });
+      return;
+    }
+    if (operation === "instruction.get") {
+      await fulfilOperation(route, instructionRecord(selected, detail.id));
+      return;
+    }
+    if (operation === "relationship.listFor") {
+      relationshipReads += 1;
+      if (delayNextRelationshipRefresh && !refreshFailureInjected) {
+        delayNextRelationshipRefresh = false;
+        refreshFailureInjected = true;
+        markRefreshStarted?.();
+        await refreshReleased;
+        await route.fulfill({
+          status: 503,
+          headers: { "x-office-organisation": "proof-org" },
+          json: { error: "The refreshed relationship could not load." },
+        });
+        return;
+      }
+      await fulfilOperation(route, { records: [relationshipRecord(servedRevision)], nextCursor: null });
+      return;
+    }
+    if (operation === "relationship.people.update") {
+      const data = body.input?.["data"] as Record<string, unknown> | undefined;
+      const attempts = data?.["effectiveTo"] ? endAttempts : editAttempts;
+      attempts.push({ input: body.input, key: body.idempotencyKey });
+      if (attempts.length === 1) {
+        if (attempts === editAttempts) {
+          markEditStarted?.();
+          await editReleased;
+        } else {
+          markEndStarted?.();
+          await endReleased;
+        }
+        await route.fulfill({
+          status: 503,
+          headers: { "x-office-organisation": "proof-org" },
+          json: { error: "The relationship result is uncertain." },
+        });
+      } else {
+        committedRevision = attempts === editAttempts ? 4 : 5;
+        if (attempts === editAttempts) delayNextRelationshipRefresh = true;
+        await fulfilOperation(route, { id: "relationship-update-1" });
+      }
+      return;
+    }
+    await fulfilOperation(route, {});
+  });
+
+  await page.goto(
+    "/account-proof#properties/proof-org/property-relationship-update/instructions/instruction-relationship-update/overview",
+  );
+  await expect(page.getByRole("heading", { name: "Relationship property" })).toBeVisible();
+  const relationships = page
+    .locator("section.property-panel")
+    .filter({ has: page.getByRole("heading", { name: "People" }) });
+  await relationships.locator("summary").filter({ hasText: /^Edit$/u }).click();
+  await relationships.getByLabel("Capacity or context").fill("Power of attorney");
+  const save = relationships.getByRole("button", { name: "Save relationship" });
+  await save.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await editStarted;
+  expect(editAttempts).toHaveLength(1);
+  await expect(save).toBeDisabled();
+  releaseEdit?.();
+  await expect(relationships.getByText("The relationship result is uncertain.")).toBeVisible();
+  await save.click();
+  await expect.poll(() => editAttempts.length).toBe(2);
+  expect(editAttempts[1]).toEqual(editAttempts[0]);
+  expect(editAttempts[0]?.key).toMatch(/^relationship:/u);
+
+  const end = relationships.getByRole("button", { name: "End", exact: true });
+  await refreshStarted;
+  await expect(save).toBeDisabled();
+  await expect(end).toBeDisabled();
+  releaseRefresh?.();
+  await expect(relationships.getByText("The refreshed relationship could not load.")).toBeVisible();
+  await expect(save).toBeDisabled();
+  await expect(end).toBeDisabled();
+  const failedRefreshReads = relationshipReads;
+  await relationships.getByRole("button", { name: "Retry loading relationships" }).click();
+  await expect.poll(() => relationshipReads).toBeGreaterThan(failedRefreshReads);
+  await expect(relationships.getByText("Saved, but the updated relationship has not loaded yet. Retry or load more people.")).toBeVisible();
+  await expect(save).toBeDisabled();
+  await expect(end).toBeDisabled();
+  servedRevision = committedRevision;
+  const staleRefreshReads = relationshipReads;
+  await relationships.getByRole("button", { name: "Retry loading relationships" }).click();
+  await expect.poll(() => relationshipReads).toBeGreaterThan(staleRefreshReads);
+  await expect(save).toBeEnabled();
+  await expect(end).toBeEnabled();
+
+  await end.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await endStarted;
+  expect(endAttempts).toHaveLength(1);
+  await expect(end).toBeDisabled();
+  releaseEnd?.();
+  await expect(relationships.getByText("The relationship result is uncertain.")).toBeVisible();
+  const readsBeforeEndRetry = relationshipReads;
+  await end.click();
+  await expect.poll(() => endAttempts.length).toBe(2);
+  expect(endAttempts[1]).toEqual(endAttempts[0]);
+  expect(endAttempts[0]?.key).toMatch(/^relationship:/u);
+  await expect.poll(() => relationshipReads).toBeGreaterThan(readsBeforeEndRetry);
+  await expect(relationships.getByText("Saved, but the updated relationship has not loaded yet. Retry or load more people.")).toBeVisible();
+  await expect(save).toBeDisabled();
+  await expect(end).toBeDisabled();
+  servedRevision = committedRevision;
+  const staleEndRefreshReads = relationshipReads;
+  await relationships.getByRole("button", { name: "Retry loading relationships" }).click();
+  await expect.poll(() => relationshipReads).toBeGreaterThan(staleEndRefreshReads);
+  await expect(save).toBeEnabled();
+  await expect(relationships.getByRole("button", { name: "End", exact: true })).toHaveCount(0);
+});
+
 test("old instruction drafts preserve the current website publication setting", async ({ page }: { page: Page }) => {
   const selected = instruction("instruction-published");
   const base = property("property-published", "Published property", 7);

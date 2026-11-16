@@ -4,6 +4,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import reactHooks from 'eslint-plugin-react-hooks';
 import frontendRules from './scripts/frontend-rules.mjs';
+import reactEventRules from './scripts/react-event-rules.mjs';
 
 // React Hooks' published plugin type includes a nested `configs.flat` helper
 // that is not an ESLint plugin config entry. Register only the plugin surface
@@ -113,11 +114,12 @@ export default defineConfig(
   {
     files: ['apps/frontend/src/**/*.{ts,tsx}'],
     extends: [tseslint.configs.strictTypeChecked],
-    plugins: { 'react-hooks': reactHooksPlugin, frontend: frontendRules },
+    plugins: { 'react-hooks': reactHooksPlugin, frontend: frontendRules, 'react-event': reactEventRules },
     languageOptions: { globals: globals.browser },
     rules: {
       ...reactHooks.configs.recommended.rules,
       'frontend/boundaries': 'error',
+      'react-event/no-current-target-after-await': 'error',
       '@typescript-eslint/no-non-null-assertion': 'error',
       '@typescript-eslint/ban-ts-comment': ['error', {
         'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true, 'ts-check': false,

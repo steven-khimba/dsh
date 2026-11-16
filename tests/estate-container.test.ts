@@ -6,12 +6,12 @@ function deferred() {
   const promise=new Promise<void>(done=>{resolve=done;});
   return{promise,resolve};
 }
-function setup(options:{pauseConsumption?:boolean}={}) {
+function setup(options:{pauseConsumption?:boolean;pauseActiveJob?:boolean}={}) {
   const values = new Map<string, unknown>([['jobId','job-a'],['epoch','epoch-a']]);
   let active = true;
-  const consumptionStarted=deferred(),consumptionReleased=deferred();
+  const consumptionStarted=deferred(),consumptionReleased=deferred(),activeJobStarted=deferred(),activeJobReleased=deferred();
   const prepare = vi.fn((sql: string) => ({ bind: () => ({ first: async () => {
-    if(sql.includes('estate_jobs'))return active ? { organisation_id: 'org-a' } : null;
+    if(sql.includes('estate_jobs')){if(options.pauseActiveJob){activeJobStarted.resolve();await activeJobReleased.promise;}return active ? { organisation_id: 'org-a' } : null;}
     if(sql.includes('dsh_brochure_reservations'))return null;
     if(options.pauseConsumption){consumptionStarted.resolve();await consumptionReleased.promise;}
     return{requests:1};
@@ -19,7 +19,7 @@ function setup(options:{pauseConsumption?:boolean}={}) {
   const env = { DB: { prepare }, OPENROUTER_API_KEY: 'test-secret', MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', OPENROUTER_MODEL: 'deepseek/example' } as unknown as Env;
   const ctx = { storage: { get: async (key: string) => values.get(key), put: async (key: string, value: unknown) => { values.set(key, value); }, delete: async (key:string) => values.delete(key) } } as unknown as DurableObjectState<object>;
   const container = new EstateContainer(ctx, env);
-  return { container, revoke: () => { active = false; }, consumptionStarted:consumptionStarted.promise, releaseConsumption:consumptionReleased.resolve };
+  return { container, revoke: () => { active = false; }, consumptionStarted:consumptionStarted.promise, releaseConsumption:consumptionReleased.resolve, activeJobStarted:activeJobStarted.promise, releaseActiveJob:activeJobReleased.resolve };
 }
 const request = (body: unknown) => new Request('http://office.internal/model', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body) });
 describe.each([
@@ -72,6 +72,36 @@ describe('CRM brochure alarm deadline', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+describe('social video receipt cleanup',()=>{
+  it('retains receipts until failed R2 deletion is durably queued',async()=>{
+    const receipt={id:'receipt-a',key:'estate/org-a/video-a',filename:'video.mp4',kind:'video',contentType:'video/mp4',bytes:123,digest:'a'.repeat(64),epoch:'epoch-a',verified:true};
+    const values=new Map<string,unknown>([['jobId','job-a'],['sv:receipt:receipt-a',receipt]]);
+    let queueFails=true;
+    const queued:Array<unknown[]>=[];
+    const prepare=vi.fn((sql:string)=>({bind:(...args:unknown[])=>({
+      first:async()=>sql.includes('SELECT organisation_id')?{organisation_id:'org-a'}:null,
+      run:async()=>{if(sql.includes('estate_storage_deletions')){queued.push(args);if(queueFails)throw new Error('D1 unavailable');}return{success:true};},
+    })}));
+    const deleteAll=vi.fn(async()=>{values.clear();});
+    const storage={
+      get:async(key:string)=>values.get(key),
+      list:async({prefix}:{prefix:string})=>new Map([...values].filter(([key])=>key.startsWith(prefix))),
+      deleteAll,
+    };
+    const filesDelete=vi.fn(async()=>{throw new Error('R2 unavailable');});
+    const container=new EstateContainer({storage} as any,{DB:{prepare},FILES:{delete:filesDelete}} as any);
+
+    await expect(container.svCleanupReceipts()).rejects.toThrow('D1 unavailable');
+    expect(values.get('sv:receipt:receipt-a')).toEqual(receipt);
+    expect(deleteAll).not.toHaveBeenCalled();
+
+    queueFails=false;
+    await container.svCleanupReceipts();
+    expect(deleteAll).toHaveBeenCalledOnce();
+    expect(queued.at(-1)?.slice(0,3)).toEqual([receipt.key,'org-a',receipt.bytes]);
+    expect(queued.at(-1)?.[3]).toBeLessThan(100_000_000_000);
   });
 });
 describe('isolated estate model broker', () => {
@@ -137,5 +167,18 @@ describe('isolated estate model broker', () => {
     const pending=container.model(request({kind:'vision',system:'s',prompt:'p'}),'job-a','epoch-a');
     await providerStarted.promise;await container.cancel();
     expect(providerSignal?.aborted).toBe(true);expect((await pending).status).toBe(403);
+  });
+  it('drains an estate request that is still awaiting its initial authorisation',async()=>{
+    const {container,activeJobStarted,releaseActiveJob}=setup({pauseActiveJob:true});
+    Object.defineProperty(container,'destroy',{value:vi.fn(async()=>undefined)});
+    const pending=container.model(new Request('http://office.internal/estate/progress',{method:'POST',body:'{}'}),'job-a','epoch-a');
+    await activeJobStarted;
+    let cancelled=false;
+    const cancel=container.cancel().then(()=>{cancelled=true;});
+    await Promise.resolve();
+    expect(cancelled).toBe(false);
+    releaseActiveJob();
+    expect((await pending).status).toBe(403);
+    await cancel;
   });
 });

@@ -47,7 +47,7 @@ npm run db:local
 npm run dev
 ```
 
-Node 24.9+ and Python 3.14 are required. The project pins a local Node 24.13 binary; the runner scripts use it. The production image and CI pin Python 3.14.10. Docker must be available for Cloudflare's local Container runtime. No provider credentials are bundled. Copy `.dev.vars.example` to `.dev.vars` and set public client IDs in local Wrangler configuration to exercise real login locally.
+Node 26+ and Python 3.14 are required. The project pins a local Node 26.13.1 binary; the runner scripts use it. The production image and CI pin Python 3.14.10. Docker must be available for Cloudflare's local Container runtime. No provider credentials are bundled. Copy `.dev.vars.example` to `.dev.vars` and set public client IDs in local Wrangler configuration to exercise real login locally.
 
 Run `npm run db:local` once per fresh local D1 database.
 

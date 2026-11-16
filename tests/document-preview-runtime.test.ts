@@ -125,6 +125,57 @@ describe('document preview runtime', () => {
     } finally { await runtime.dispose(); }
   });
 
+  it('rejects mismatched local and central Office archive names', async () => {
+    const runtime = new DocumentPreviewRuntime(pageRenderer);
+    try {
+      const original = officeRequest(baseDocx);
+      const bytes = Buffer.from(original.bytesBase64, 'base64');
+      bytes[30] = bytes[30]! ^ 1;
+      await expect(runtime.submit({ ...original, digest: createHash('sha256').update(bytes).digest('hex'), bytesBase64: bytes.toString('base64') }))
+        .rejects.toMatchObject({ status: 415, code: 'invalid_document' });
+    } finally { await runtime.dispose(); }
+  });
+
+  it('rejects alternate Unicode archive paths', async () => {
+    const bytes = Buffer.from(zipSync({
+      '[Content_Types].xml': strToU8('<Types/>'),
+      'word/document.xml': strToU8('<document/>'),
+      'word/harmless.xml': [strToU8('content'), { extra: { 0x7075: strToU8('alternate path') } }],
+    }));
+    const runtime = new DocumentPreviewRuntime(pageRenderer);
+    try {
+      await expect(runtime.submit({ ...officeRequest(baseDocx), digest: createHash('sha256').update(bytes).digest('hex'), bytesBase64: bytes.toString('base64') }))
+        .rejects.toMatchObject({ status: 415, code: 'invalid_document' });
+    } finally { await runtime.dispose(); }
+  });
+
+  it('rejects ambiguous Office archive paths', async () => {
+    const runtime = new DocumentPreviewRuntime(pageRenderer);
+    try {
+      for (const [index, path] of ['word/./vbaProject.bin', 'word//_rels/document.xml.rels'].entries()) {
+        await expect(runtime.submit(officeRequest({ ...baseDocx, [path]: 'content' }, { previewId: `office-path-${index.toString().padStart(8, '0')}` })))
+          .rejects.toMatchObject({ status: 415, code: 'invalid_document' });
+      }
+    } finally { await runtime.dispose(); }
+  });
+
+  it('rejects encoded and prefixed external relationships and XML declarations that define entities', async () => {
+    const render = vi.fn(pageRenderer);
+    const runtime = new DocumentPreviewRuntime(render);
+    try {
+      const relationships = [
+        '<r:Relationships xmlns:r="http://schemas.openxmlformats.org/package/2006/relationships"><r:Relationship Type="image" Target="https://example.invalid/image" TargetMode="External"/></r:Relationships>',
+        '<Relationships><Relationship Type="image" Target="https://example.invalid/image" TargetMode="Ext&#101;rnal"/></Relationships>',
+        '<!DOCTYPE Relationships [<!ENTITY mode "External">]><Relationships><Relationship Type="image" Target="https://example.invalid/image" TargetMode="&mode;"/></Relationships>',
+      ];
+      for (const [index, xml] of relationships.entries()) {
+        await expect(runtime.submit(officeRequest({ ...baseDocx, 'word/_rels/document.xml.rels': xml }, { previewId: `office-unsafe-${index.toString().padStart(8, '0')}` })))
+          .rejects.toMatchObject({ status: 415, code: 'unsafe_document' });
+      }
+      expect(render).not.toHaveBeenCalled();
+    } finally { await runtime.dispose(); }
+  });
+
   it('rejects active and fetched Office content but accepts passive external hyperlinks', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const render = vi.fn(pageRenderer) as DocumentPreviewRender;

@@ -21,6 +21,14 @@ export const frontendBoundaryRule = {
     const filename = context.filename;
     const source = layer(filename);
     const sourceCode = context.sourceCode;
+    const adapterOwnedGlobals = new Set([
+      'BroadcastChannel',
+      '__ModuleLoader__',
+      'caches',
+      'indexedDB',
+      'localStorage',
+      'sessionStorage',
+    ]);
     function report(node, reason) { context.report({ node, messageId: 'boundary', data: { reason } }); }
     function propertyName(node) {
       if (!node.computed && node.property.type === 'Identifier') return node.property.name;
@@ -99,14 +107,16 @@ export const frontendBoundaryRule = {
         }
       },
       Identifier(node) {
-        if (source.kind === 'adapters' || !['localStorage', 'sessionStorage', '__ModuleLoader__'].includes(node.name)) return;
-        if (isReference(node) && isUnshadowed(node)) report(node, 'Storage and Harness globals belong in adapters.');
+        if (source.kind === 'adapters' || !adapterOwnedGlobals.has(node.name)) return;
+        if (isReference(node) && isUnshadowed(node)) {
+          report(node, 'Browser persistence, cross-context and Harness globals belong in adapters.');
+        }
       },
       MemberExpression(node) {
         const name = propertyName(node);
         if (source.kind !== 'adapters' && isGlobalObject(node.object)
-          && ['localStorage', 'sessionStorage', '__ModuleLoader__'].includes(name)) {
-          report(node, 'Storage and Harness globals belong in adapters.');
+          && adapterOwnedGlobals.has(name)) {
+          report(node, 'Browser persistence, cross-context and Harness globals belong in adapters.');
         }
       },
       JSXAttribute(node) {

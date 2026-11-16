@@ -9,7 +9,6 @@ import { humanise, splitIds } from "./model.js";
 import {
   errorMessage,
   formText,
-  idempotencyKey,
   Status,
   stringValue,
 } from "./internal.js";
@@ -22,15 +21,25 @@ function RelationshipEditor({
   client,
   item,
   onSaved,
+  busy,
+  acquire,
+  release,
 }: {
   readonly client: PropertyClient;
   readonly item: RelationshipRecord;
   readonly onSaved: () => void;
+  readonly busy: boolean;
+  readonly acquire: () => boolean;
+  readonly release: () => void;
 }) {
   const [feedback, setFeedback] = useState("");
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const pending = useRef<PendingCreate | undefined>(undefined);
   const data = item.relationship.data;
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (savingRef.current) return;
     const values = new FormData(event.currentTarget);
     const role = formText(values, "role");
     const ownership = formText(values, "ownership");
@@ -44,32 +53,34 @@ function RelationshipEditor({
       setFeedback("Only an owner relationship can have an ownership share.");
       return;
     }
+    const input = {
+      id: item.relationship.id,
+      expectedRevision: item.relationship.revision,
+      data: {
+        ...data, role, effectiveFrom: from, effectiveTo: to,
+        capacity: formText(values, "capacity").trim() || null,
+        authorityEvidenceDocumentIds: splitIds(formText(values, "evidence")),
+        ownershipShareBasisPoints: ownership ? Math.round(Number(ownership) * 100) : null,
+      },
+    };
+    pending.current = preparePendingCreate(pending.current, "relationship", input, () => input);
+    if (!acquire()) return;
+    savingRef.current = true;
+    setSaving(true);
+    setFeedback("");
+    let saved = false;
     try {
-      await client.mutate(
-        "relationship.people.update",
-        {
-          id: item.relationship.id,
-          expectedRevision: item.relationship.revision,
-          data: {
-            ...data,
-            role,
-            effectiveFrom: from,
-            effectiveTo: to,
-            capacity: formText(values, "capacity").trim() || null,
-            authorityEvidenceDocumentIds: splitIds(
-              formText(values, "evidence"),
-            ),
-            ownershipShareBasisPoints: ownership
-              ? Math.round(Number(ownership) * 100)
-              : null,
-          },
-        },
-        idempotencyKey("relationship"),
-      );
+      await client.mutate("relationship.people.update", pending.current.input, pending.current.key);
+      pending.current = undefined;
       setFeedback("Relationship saved.");
+      saved = true;
       onSaved();
     } catch (error) {
       setFeedback(errorMessage(error));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+      if (!saved) release();
     }
   };
   const evidence = Array.isArray(data["authorityEvidenceDocumentIds"])
@@ -140,7 +151,7 @@ function RelationshipEditor({
           message={feedback}
           error={Boolean(feedback && !feedback.endsWith("saved."))}
         />
-        <button type="submit">Save relationship</button>
+        <button type="submit" disabled={saving || busy}>Save relationship</button>
       </form>
     </details>
   );
@@ -172,6 +183,31 @@ export function RelationshipsPanel({
   }>();
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
+  const mutationRef = useRef(new Set<string>());
+  const [mutating, setMutating] = useState<ReadonlySet<string>>(new Set());
+  const acquire = (id: string) => {
+    if (mutationRef.current.has(id)) return false;
+    mutationRef.current.add(id);
+    setMutating(new Set(mutationRef.current));
+    return true;
+  };
+  const release = (id: string) => {
+    mutationRef.current.delete(id);
+    setMutating(new Set(mutationRef.current));
+  };
+  const pendingEnds = useRef(new Map<string, PendingCreate>());
+  const awaitingRefresh = useRef(new Map<string, number>());
+  const settleRefresh = (records: readonly RelationshipRecord[]) => {
+    for (const record of records) {
+      const revision = awaitingRefresh.current.get(record.relationship.id);
+      if (revision !== undefined && record.relationship.revision > revision) {
+        awaitingRefresh.current.delete(record.relationship.id);
+        mutationRef.current.delete(record.relationship.id);
+      }
+    }
+    setMutating(new Set(mutationRef.current));
+    if (awaitingRefresh.current.size) setFailure("Saved, but the updated relationship has not loaded yet. Retry or load more people.");
+  };
   const pendingRelationship = useRef<PendingCreate | undefined>(undefined);
   const load = () => {
     const requestGeneration = ++generation.current;
@@ -183,6 +219,7 @@ export function RelationshipsPanel({
         if (generation.current !== requestGeneration) return;
         setRecords(page.records);
         setNextCursor(page.nextCursor);
+        settleRefresh(page.records);
       })
       .catch((error: unknown) => {
         if (generation.current === requestGeneration)
@@ -216,6 +253,7 @@ export function RelationshipsPanel({
       const page = await client.listRelationships(property.id, cursor);
       if (generation.current !== requestGeneration) return;
       setRecords((current) => [...(current ?? []), ...page.records]);
+      settleRefresh(page.records);
       setNextCursor(page.nextCursor);
     } catch (error) {
       if (generation.current === requestGeneration)
@@ -225,23 +263,25 @@ export function RelationshipsPanel({
     }
   };
   const end = async (item: RelationshipRecord) => {
-    const data = {
-      ...item.relationship.data,
-      effectiveTo: localDateInputValue(),
-    };
+    const id = item.relationship.id;
+    if (!acquire(id)) return;
+    const intent = { id, expectedRevision: item.relationship.revision };
+    const pending = preparePendingCreate(pendingEnds.current.get(id), "relationship", intent, () => ({
+      ...intent, data: { ...item.relationship.data, effectiveTo: localDateInputValue() },
+    }));
+    pendingEnds.current.set(id, pending);
+    setFailure("");
+    let saved = false;
     try {
-      await client.mutate(
-        "relationship.people.update",
-        {
-          id: item.relationship.id,
-          expectedRevision: item.relationship.revision,
-          data,
-        },
-        idempotencyKey("relationship"),
-      );
+      await client.mutate("relationship.people.update", pending.input, pending.key);
+      pendingEnds.current.delete(id);
+      saved = true;
+      awaitingRefresh.current.set(id, item.relationship.revision);
       load();
     } catch (error) {
       setFailure(errorMessage(error));
+    } finally {
+      if (!saved) release(id);
     }
   };
   const link = async (event: SubmitEvent<HTMLFormElement>) => {
@@ -323,7 +363,7 @@ export function RelationshipsPanel({
           </button>
         )}
       </div>
-      {failure ? <Status message={failure} error /> : null}
+      {failure ? <><Status message={failure} error /><button type="button" onClick={load}>Retry loading relationships</button></> : null}
       {linking ? (
         <div className="relationship-search">
           <form
@@ -465,13 +505,17 @@ export function RelationshipsPanel({
                   <RelationshipEditor
                     client={client}
                     item={item}
-                    onSaved={load}
+                    onSaved={() => { awaitingRefresh.current.set(item.relationship.id, item.relationship.revision); load(); }}
+                    busy={mutating.has(item.relationship.id)}
+                    acquire={() => acquire(item.relationship.id)}
+                    release={() => { release(item.relationship.id); }}
                   />
                 ) : null}
                 {!readOnly && !data["effectiveTo"] ? (
                   <button
                     type="button"
                     className="secondary"
+                    disabled={mutating.has(item.relationship.id)}
                     onClick={() => {
                       end(item).catch((error: unknown) => {
                         setFailure(errorMessage(error));

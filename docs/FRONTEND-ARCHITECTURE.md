@@ -243,11 +243,17 @@ day boundary. An explicit date edit writes the canonical UTC form.
 
 ## Enforcement and release gates
 
-Standard TypeScript, ESLint, React Hooks and accessibility rules enforce code
-correctness. A small repository check enforces only DSH-specific boundaries:
+Standard TypeScript, ESLint and React Hooks rules enforce code correctness.
+DSH-specific lint also detects common event-handler reads of `currentTarget`
+after an await; capture the element or values first. This conservative check is
+not a substitute for reviewing event lifetimes. Repository checks enforce boundaries:
 forbidden layer imports, browser imports of server code, external effects outside
-adapters, Harness access outside its adapter, React or account-router code in the
-workspace bundle, and retired entry points returning to active output.
+adapters (including IndexedDB, Cache API and BroadcastChannel), Harness access
+outside its adapter, React or account-router code in the workspace bundle, and
+retired entry points returning to active output.
+The navigation policy check audits sidebar registrations and retained panel
+redirects against the destinations described above. Changes to those
+destinations require a deliberate update to the policy and its tests.
 
 The hosted runtime also needs a reviewed browser-operation policy. It must cover
 ordinary RPC, streams, event delivery and shared HTTP actions for browser owner

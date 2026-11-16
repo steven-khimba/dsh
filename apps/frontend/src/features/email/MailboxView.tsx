@@ -10,9 +10,9 @@ import { sameMailboxScope, selectionMatchesPreview, toggleMailboxSelection, type
 const addresses = (values: readonly { readonly name?: string; readonly address?: string }[]) => values.map(value => value.name && value.address ? `${value.name} <${value.address}>` : value.address ?? value.name).filter(Boolean).join(', ');
 const date = (value: string) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('en-IE') : '';
 
-export function MailboxView(props: { readonly controller: EmailController; readonly accounts: readonly EmailAccount[]; readonly defaultAccount: string; readonly onDraft: (id: string) => void; readonly onShowDrafts: () => void; readonly onFoldersChange: (folders: readonly EmailFolder[]) => void; readonly requestedFolder: string; readonly composeButton: ReactNode }) {
+export function MailboxView(props: { readonly controller: EmailController; readonly accounts: readonly EmailAccount[]; readonly account: string; readonly onAccountChange: (account: string) => void; readonly onDraft: (id: string) => void; readonly onShowDrafts: () => void; readonly onFoldersChange: (folders: readonly EmailFolder[]) => void; readonly requestedFolder: string; readonly composeButton: ReactNode }) {
   const { onFoldersChange, requestedFolder } = props;
-  const [account] = useState(props.defaultAccount || props.accounts[0]?.name || '');
+  const account = props.account;
   const [folders, setFolders] = useState<readonly EmailFolder[]>([]);
   const [folder, setFolder] = useState('');
   const [queryInput, setQueryInput] = useState('');
@@ -45,6 +45,7 @@ export function MailboxView(props: { readonly controller: EmailController; reado
   };
 
   useEffect(() => {
+    if (!account) return;
     const abort = new AbortController();
     props.controller.folders(account, abort.signal).then(value => {
       if (abort.signal.aborted) return;
@@ -139,9 +140,16 @@ export function MailboxView(props: { readonly controller: EmailController; reado
       invalidateSelection(); setReload(value => value + 1);
     }
   };
+  const changeAccount = (nextAccount: string) => {
+    if (nextAccount === account) return;
+    invalidateSelection(true); setFolders([]); setFolder(''); setPage(undefined); setSelected(undefined); setDetail(undefined);
+    setQueryInput(''); setQuery(''); setUnreadOnly(false); setSearchOpen(false); setOffset(0); setError(''); setManageFolders(false); setLoading(true);
+    props.onAccountChange(nextAccount);
+  };
 
   return <div className={`email-workbench${selected !== undefined ? ' has-open-message' : ''}`}>
     <div className="email-mailbox-toolbar" aria-label="Mailbox controls">
+      {props.accounts.length > 1 ? <label className="email-toolbar-select"><select aria-label="Account" value={account} onChange={event => { changeAccount(event.target.value); }} disabled={loading || actionBusy}>{props.accounts.map(item => <option key={item.name} value={item.name}>{item.user || item.name}</option>)}</select></label> : null}
       <label className="email-toolbar-select">
         <select aria-label="Folder" value={`folder:${folder}`} onChange={event => { if (event.target.value === 'local-drafts') { props.onShowDrafts(); return; } invalidateSelection(true); setLoading(true); setError(''); setPage(undefined); setSelected(undefined); setDetail(undefined); setFolder(event.target.value.slice(7)); setOffset(0); }} disabled={loading}>
           {folders.map(item => <option key={item.path} value={`folder:${item.path}`}>{item.name}</option>)}

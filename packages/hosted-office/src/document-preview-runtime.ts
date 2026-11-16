@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { createConverter, type RenderedImage } from '@deepseek-ai/libreoffice-kit';
+import { SaxesParser } from 'saxes';
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 28 * 1024 * 1024;
@@ -124,6 +125,22 @@ function decodeSubmission(value: unknown): { input: DocumentPreviewRenderInput; 
 
 interface ZipEntry { name: string; method: number; compressed: number; uncompressed: number; offset: number }
 
+function validateZipExtra(bytes: Uint8Array, start: number, length: number): void {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const end = start + length;
+  if (end > bytes.length) throw new PreviewRuntimeError(415, 'invalid_document', 'The Office document archive is invalid.');
+  for (let offset = start; offset < end;) {
+    if (offset + 4 > end) throw new PreviewRuntimeError(415, 'invalid_document', 'The Office document archive is invalid.');
+    const type = view.getUint16(offset, true);
+    const size = view.getUint16(offset + 2, true);
+    offset += 4;
+    if (offset + size > end || type === 0x7075) {
+      throw new PreviewRuntimeError(415, 'invalid_document', 'The Office document archive has an ambiguous path.');
+    }
+    offset += size;
+  }
+}
+
 function zipEntries(bytes: Uint8Array): ZipEntry[] {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocd = -1;
@@ -138,8 +155,10 @@ function zipEntries(bytes: Uint8Array): ZipEntry[] {
   const result: ZipEntry[] = [];
   let offset = centralOffset;
   let total = 0;
+  const names = new Set<string>();
   for (let index = 0; index < count; index++) {
     if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) throw new PreviewRuntimeError(415, 'invalid_document', 'The Office document archive is invalid.');
+    const flags = view.getUint16(offset + 8, true);
     const method = view.getUint16(offset + 10, true);
     const compressed = view.getUint32(offset + 20, true);
     const uncompressed = view.getUint32(offset + 24, true);
@@ -147,13 +166,26 @@ function zipEntries(bytes: Uint8Array): ZipEntry[] {
     const extraLength = view.getUint16(offset + 30, true);
     const commentLength = view.getUint16(offset + 32, true);
     const localOffset = view.getUint32(offset + 42, true);
-    if (offset + 46 + nameLength + extraLength + commentLength > bytes.length || localOffset >= bytes.length || ![0, 8].includes(method)) {
+    if (offset + 46 + nameLength + extraLength + commentLength > bytes.length || localOffset >= bytes.length || (flags & 1) !== 0 || ![0, 8].includes(method)) {
       throw new PreviewRuntimeError(415, 'invalid_document', 'The Office document archive is invalid.');
     }
+    validateZipExtra(bytes, offset + 46 + nameLength, extraLength);
     const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength)).replaceAll('\\', '/');
-    if (!name || name.startsWith('/') || name.split('/').includes('..') || name.includes('\0')) {
+    const segments = name.endsWith('/') ? name.slice(0, -1).split('/') : name.split('/');
+    if (!name || segments.some(segment => !segment || segment === '.' || segment === '..') || name.includes('\0')) {
       throw new PreviewRuntimeError(415, 'invalid_document', 'The Office document contains an unsafe archive path.');
     }
+    const identity = name.toLowerCase();
+    if (names.has(identity) || localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50
+      || view.getUint16(localOffset + 6, true) !== flags || view.getUint16(localOffset + 8, true) !== method) {
+      throw new PreviewRuntimeError(415, 'invalid_document', 'The Office document archive is ambiguous.');
+    }
+    const localNameLength = view.getUint16(localOffset + 26, true);
+    if (localOffset + 30 + localNameLength > bytes.length || decoder.decode(bytes.subarray(localOffset + 30, localOffset + 30 + localNameLength)).replaceAll('\\', '/') !== name) {
+      throw new PreviewRuntimeError(415, 'invalid_document', 'The Office document archive is ambiguous.');
+    }
+    validateZipExtra(bytes, localOffset + 30 + localNameLength, view.getUint16(localOffset + 28, true));
+    names.add(identity);
     total += uncompressed;
     if (!Number.isSafeInteger(total) || total > 250 * 1024 * 1024) throw new PreviewRuntimeError(413, 'archive_too_large', 'The Office document expands beyond the preview limit.');
     result.push({ name, method, compressed, uncompressed, offset: localOffset });
@@ -189,17 +221,21 @@ function validateOfficeArchive(bytes: Uint8Array, contentType?: string): void {
     throw new PreviewRuntimeError(415, 'unsafe_document', 'The Office document relationship metadata is too large.');
   }
   for (const entry of relationships) {
-    const xml = new TextDecoder().decode(zipEntryBytes(bytes, entry));
-    for (const match of xml.matchAll(/<Relationship\b[^>]*>/giu)) {
-      const relationship = match[0];
-      const external = /\bTargetMode\s*=\s*["']External["']/iu.test(relationship);
-      const hyperlink = /\bType\s*=\s*["'][^"']*\/hyperlink["']/iu.test(relationship);
-      const targetScheme = /\bTarget\s*=\s*["']\s*(?:https?|ftp|file|javascript|data):/iu.test(relationship);
-      // Hyperlinks are passive metadata in the raster output. Other external
-      // relationships can fetch templates, images or linked Office content.
-      if ((external || targetScheme) && !hyperlink) {
-        throw new PreviewRuntimeError(415, 'unsafe_document', 'Office documents with fetched external content cannot be previewed.');
-      }
+    try {
+      const xml = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(zipEntryBytes(bytes, entry));
+      const parser = new SaxesParser();
+      parser.on('doctype', () => { throw new Error('Document types are not allowed'); });
+      parser.on('opentag', tag => {
+        if (tag.name.split(':').pop()?.toLowerCase() !== 'relationship') return;
+        const attributes = new Map(Object.entries(tag.attributes).map(([key, value]) => [key.toLowerCase(), value]));
+        const external = attributes.get('targetmode')?.toLowerCase() === 'external';
+        const hyperlink = /\/hyperlink$/iu.test(attributes.get('type') ?? '');
+        const targetScheme = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/iu.test((attributes.get('target') ?? '').trim());
+        if ((external || targetScheme) && !hyperlink) throw new Error('External content is not allowed');
+      });
+      parser.write(xml).close();
+    } catch {
+      throw new PreviewRuntimeError(415, 'unsafe_document', 'Office documents with unsafe relationship metadata cannot be previewed.');
     }
   }
 }
