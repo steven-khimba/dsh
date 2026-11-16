@@ -121,6 +121,24 @@ test('Calendar keeps event creation visible for a populated day on a phone', asy
   await expect(page.getByRole('dialog', { name: 'Add event' })).toBeVisible();
 });
 
+test('event week selection moves both dates while retaining the time and duration', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/calendar-proof');
+  const editor = await openPhoneEventEditor(page);
+  await editor.getByLabel('Starts').fill('2026-11-16T21:38');
+  await editor.getByLabel('Ends').fill('2026-11-17T22:08');
+  const week = editor.getByRole('group', { name: 'Event week' });
+  await expect(week.getByRole('button', { name: 'Move event to Monday, 16 November', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await week.getByRole('button', { name: 'Move event to Wednesday, 18 November', exact: true }).click();
+  await expect(editor.getByLabel('Starts')).toHaveValue('2026-11-18T21:38');
+  await expect(editor.getByLabel('Ends')).toHaveValue('2026-11-19T22:08');
+  await editor.getByLabel('All-day event').check();
+  await week.getByRole('button', { name: 'Move event to Friday, 20 November', exact: true }).click();
+  await expect(editor.getByLabel('Starts')).toHaveValue('2026-11-20');
+  await expect(editor.getByLabel('Ends')).toHaveValue('2026-11-21');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test('selecting days within a loaded calendar interval updates the agenda without fetching again', async ({ page }) => {
   await page.goto(currentMonthRoute());
   await expect(page.getByText('Morning briefing', { exact: true })).toBeVisible();

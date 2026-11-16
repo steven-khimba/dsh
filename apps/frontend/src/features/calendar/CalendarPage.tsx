@@ -222,6 +222,17 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
   const [allDay, setAllDay] = useState(event?.allDay ?? false);
   const [startValue, setStartValue] = useState(initialStart);
   const [endValue, setEndValue] = useState(initialEnd);
+  const selectedDate = checkedCalendarDate(startValue.slice(0, 10));
+  const weekStart = startOfWeek(selectedDate ? localCalendarDate(selectedDate) : state.date);
+  const editorDays = Array.from({ length: 7 }, (_, index) => addDays(weekStart, index));
+  const moveEventToDay = (day: Date) => {
+    if (!selectedDate) return;
+    const nextDate = dateKey(day);
+    const offset = Math.round((Date.parse(`${nextDate}T00:00:00Z`) - Date.parse(`${selectedDate}T00:00:00Z`)) / DAY_MILLISECONDS);
+    setStartValue(`${nextDate}${startValue.slice(10)}`);
+    const endDate = checkedCalendarDate(endValue.slice(0, 10));
+    if (endDate) setEndValue(`${addCalendarDateDays(endDate, offset)}${endValue.slice(10)}`);
+  };
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
   useEffect(() => { if (readOnly) dialogRef.current?.querySelector<HTMLButtonElement>('button')?.focus(); }, [readOnly]);
   useEffect(() => {
@@ -276,6 +287,10 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
   return <div className="calendar-dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
     <section ref={dialogRef} className="calendar-dialog" role="dialog" aria-modal="true" aria-labelledby="calendar-editor-title" aria-describedby={validation || requestError ? 'calendar-editor-error' : undefined}>
       <header><div><p>{readOnly ? 'Read-only calendar' : event ? 'Calendar event' : 'New calendar event'}</p><h2 id="calendar-editor-title">{readOnly ? 'Event details' : event ? 'Edit event' : 'Add event'}</h2></div><GhostIconButton icon="close" label="Close event editor" onClick={onClose} disabled={busy} /></header>
+      <div className="calendar-editor-week" role="group" aria-label="Event week">
+        <div className="calendar-editor-week__heading"><span>Event date</span><strong>{weekTitle(weekStart)}</strong></div>
+        <div className="calendar-editor-week__days">{editorDays.map(day => <button type="button" key={dateKey(day)} aria-label={`Move event to ${dayTitle(day)}`} aria-pressed={dateKey(day) === selectedDate} disabled={readOnly || busy || !selectedDate} onClick={() => { moveEventToDay(day); }}><span>{new Intl.DateTimeFormat('en-IE', { weekday: 'short' }).format(day)}</span><strong>{day.getDate()}</strong></button>)}</div>
+      </div>
       <form onSubmit={submit}>
         <label>Title<input name="title" required autoFocus={!readOnly} disabled={readOnly} defaultValue={event?.title ?? ''} /></label>
         <label>Calendar<select name="calendarId" required disabled={readOnly} defaultValue={event?.calendarId ?? sources[0]?.id}>{sources.map(source => <option key={source.id} value={source.id}>{source.name} · {source.account}</option>)}</select></label>
