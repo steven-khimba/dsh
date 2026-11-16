@@ -200,7 +200,9 @@ describe('Office schedule page', () => {
     expect(page.type).toBe('section');
     expect(page.props?.['data-testid']).toBe('office-schedule-page');
     expect(elements(page).some(element => element.props?.className === 'office-schedule__rows')).toBe(true);
-    expect(button(page, 'new.action').props?.className).toContain('office-schedule__button--primary');
+    expect(button(page, 'new.action').props?.className).toContain('office-schedule__button--ghost');
+    const toolbar = elements(page).find(element => element.props?.className === 'office-schedule__toolbar');
+    expect(toolbar?.children).toContain(button(page, 'new.action'));
     expect(elements(page).some(element => element.props?.['data-testid'] === 'task-manager-page')).toBe(false);
     expect(facade.useTaskDetail).toHaveBeenCalledWith(props, snapshot, undefined);
   });

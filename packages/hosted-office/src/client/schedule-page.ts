@@ -123,6 +123,7 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 .office-schedule__icon { display: block; flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .office-schedule__toolbar { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; padding: 0 40px; }
 .office-schedule__filters { display: flex; gap: 24px; min-width: 0; overflow-x: auto; }
+.office-schedule__new { width: 44px; min-width: 44px; height: 44px; padding: 0; }
 .office-schedule__filter { position: relative; min-height: 48px; padding: 0 1px; border: 0; color: var(--dsw-alias-label-secondary); background: transparent; font-size: 13px; font-weight: 550; white-space: nowrap; cursor: pointer; }
 .office-schedule__filter[aria-pressed="true"] { color: var(--dsw-alias-label-primary); }
 .office-schedule__filter[aria-pressed="true"]::after { content: ''; position: absolute; right: 0; bottom: 0; left: 0; height: 2px; border-radius: 2px; background: var(--office-accent, var(--dsw-alias-state-business-primary)); }
@@ -171,10 +172,11 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 @media (max-width: 767px) {
   .office-schedule { height: 100%; }
   .office-schedule__header { align-items: flex-start; flex-direction: column; gap: 18px; padding: 10px 20px 20px; }
-  html:has(.dsh-mobile-shell) .office-schedule__header { align-items: center; flex-direction: row; justify-content: flex-end; gap: 10px; padding: 10px 16px 12px; }
+  html:has(.dsh-mobile-shell) .office-schedule { grid-template-rows: auto minmax(0, 1fr); }
+  html:has(.dsh-mobile-shell) .office-schedule__header { display: none; }
   html:has(.dsh-mobile-shell) .office-schedule__heading { display: none; }
-  .office-schedule__toolbar { gap: 10px; padding: 0 20px 14px; }
-  .office-schedule__filters { width: 100%; gap: 16px; }
+  .office-schedule__toolbar { gap: 10px; padding: 10px 20px 14px; }
+  .office-schedule__filters { flex: 1 1 0; width: auto; gap: 16px; }
   .office-schedule__search { width: 100%; }
   .office-schedule__list-inner { padding: 16px 20px 40px; }
   .office-schedule__clear { width: 100%; }
@@ -367,11 +369,6 @@ export function createOfficeSchedulePage(
       React.createElement('div', { className: 'office-schedule__heading office-page-header__heading' },
         React.createElement('h1', { ref: heading, tabIndex: -1 }, t('title')),
       ),
-      React.createElement('button', {
-        className: 'office-schedule__button office-schedule__button--primary',
-        type: 'button',
-        onClick: (event: ButtonEvent) => openManual(event.currentTarget),
-      }, scheduleIcon(React, 'plus'), t('new.action')),
     ),
     React.createElement('div', { className: 'office-schedule__toolbar' },
       React.createElement('div', {
@@ -384,6 +381,13 @@ export function createOfficeSchedulePage(
         'aria-pressed': filter === value,
         onClick: () => setFilter(value),
       }, filterLabel(value, t)))),
+      React.createElement('button', {
+        className: 'office-schedule__button office-schedule__button--ghost office-schedule__new',
+        type: 'button',
+        'aria-label': t('new.action'),
+        title: t('new.action'),
+        onClick: (event: ButtonEvent) => openManual(event.currentTarget),
+      }, scheduleIcon(React, 'plus')),
       React.createElement('div', { className: 'office-schedule__search' },
         scheduleIcon(React, 'search'),
         React.createElement('input', {
