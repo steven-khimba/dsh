@@ -2153,11 +2153,8 @@ test("archived property detail never mounts mutable marketing sources", async ({
   await expect(
     page.getByRole("heading", { name: "Archived property" }),
   ).toBeVisible();
-  await expect(
-    page.getByText(
-      "This archived property is read-only. Its source-material workflow is no longer loaded.",
-    ),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Property facts" })).toBeVisible();
+  await expect(page.getByRole("option", { name: "Marketing", exact: true })).toHaveCount(0);
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {

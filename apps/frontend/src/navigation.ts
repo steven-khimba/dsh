@@ -8,7 +8,7 @@ export interface AccountAccess { readonly agencyExperience: boolean; readonly pe
 const propertyAliases: Readonly<Record<string, string>> = { details: 'overview', assets: 'documents', campaign: 'marketing', history: 'activity' };
 const propertySections = new Set(['overview', 'work', 'documents', 'marketing', 'activity']);
 
-function canonicalPropertyHash(hash: string): string | undefined {
+function canonicalPropertyHash(hash: string, removeMarketing = false): string | undefined {
   const candidate = hash.replace(/^#(?:catalogue|legacy-properties)(?=\/|$)/u, '#properties');
   if (candidate === '#properties' || candidate === '#properties/new') return candidate;
   const parts = candidate.slice(1).split('/');
@@ -20,10 +20,10 @@ function canonicalPropertyHash(hash: string): string | undefined {
   if (parts.length === 3) return root;
   if (parts.length === 4) {
     const section = propertyAliases[parts[3] ?? ''] ?? parts[3];
-    return section && propertySections.has(section) ? `${root}/${section}` : undefined;
+    return section && propertySections.has(section) ? `${root}/${removeMarketing && section === 'marketing' ? 'overview' : section}` : undefined;
   }
   if (parts.length === 5 && parts[3] === 'marketing' && ['sources', 'facts', 'campaign', 'video'].includes(parts[4] ?? '')) {
-    return `${root}/marketing/${parts[4] ?? 'sources'}`;
+    return removeMarketing ? `${root}/overview` : `${root}/marketing/${parts[4] ?? 'sources'}`;
   }
   if (parts.length !== 5 && parts.length !== 6 || parts[3] !== 'instructions') return undefined;
   const instructionId = parts[4] ? decodeEntityRouteSegment(parts[4]) : undefined;
@@ -31,7 +31,7 @@ function canonicalPropertyHash(hash: string): string | undefined {
   const instruction = `${root}/instructions/${encodeEntityRouteSegment(instructionId)}`;
   if (parts.length === 5) return instruction;
   const section = propertyAliases[parts[5] ?? ''] ?? parts[5];
-  return section && propertySections.has(section) ? `${instruction}/${section}` : undefined;
+  return section && propertySections.has(section) ? `${instruction}/${removeMarketing && section === 'marketing' ? 'overview' : section}` : undefined;
 }
 
 function canonicalPeopleHash(hash: string): string | undefined {
@@ -69,7 +69,7 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
     }
     return { section: home, hash: `#${home}`, redirected: true };
   }
-  const propertyHash = canonicalPropertyHash(hash);
+  const propertyHash = canonicalPropertyHash(hash, Boolean(access.crmScope));
   if (propertyHash && (propertyHash === '#properties' || propertiesEnabled)) {
     return { section: 'properties', hash: propertyHash, redirected: propertyHash !== hash };
   }

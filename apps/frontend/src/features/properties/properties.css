@@ -246,8 +246,8 @@ label {
 .property-hero__pricing { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .property-hero__pricing > span { font-size: 1.15rem; font-weight: 700; }
 .property-hero__pricing > strong { padding: 4px 9px; border-radius: 999px; background: color-mix(in srgb, var(--blue) 10%, var(--surface)); color: var(--blue); font-size: .75rem; font-weight: 650; }
-.property-context > summary, .property-marketing-workflow > summary { min-height: 44px; align-content: center; cursor: pointer; font-size: .9rem; font-weight: 650; }
-.property-context[open] > summary, .property-marketing-workflow[open] > summary { margin-bottom: 16px; }
+.property-context > summary { min-height: 44px; align-content: center; cursor: pointer; font-size: .9rem; font-weight: 650; }
+.property-context[open] > summary { margin-bottom: 16px; }
 .property-context:not([open]) { padding-block: 0; }
 .property-section-select { display:none; }
 .property-section-unavailable { max-width:46rem; }
@@ -255,7 +255,6 @@ label {
 .property-overview-grid--without-photos { grid-template-columns:minmax(280px,680px); }
 .property-overview-grid > .property-panel { margin:0; }
 .property-overview-grid > .property-photos-panel .property-photos { grid-template-columns:repeat(2,minmax(0,1fr)); }
-.property-marketing-workflow { min-width: 0; padding-block: 8px; border-top: 1px solid var(--line); }
 .property-context > .property-section-heading {
   align-items: center;
   flex-wrap: wrap;
@@ -536,9 +535,7 @@ label {
 .property-panel.property-photos-panel { padding:0; border:0; border-radius:0; background:transparent; }
 .photo-section-heading h2 { margin: 0 0 8px; font-size: 28px; line-height: 1.2; letter-spacing: -.025em; }
 .photo-section-heading p { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 0; color: var(--muted); font-size: 14px; }
-.photo-save-state { display: inline-flex; align-items: center; gap: 4px; color: var(--blue); }
-.photo-save-state.is-unsaved { color: var(--muted); }
-.photo-save-state svg { width: 17px; height: 17px; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.photo-save-state { color: var(--muted); }
 .property-photos-panel .photo-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 22px 0 18px; }
 .property-photos-panel .photo-filters button { min-width: 0; min-height: 44px; padding: 8px; border: 1px solid var(--line); border-radius: 9px; background: transparent; color: var(--ink); font-size: 15px; font-weight: 500; white-space: nowrap; transition: background-color 140ms ease, border-color 140ms ease; }
 .property-photos-panel .photo-filters button[aria-pressed="true"] { border-color: transparent; background: color-mix(in srgb, var(--blue) 13%, var(--surface)); color: var(--blue); font-weight: 650; }

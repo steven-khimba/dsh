@@ -86,7 +86,7 @@ export function SharedMailboxView({ organisationId, mailbox, createClient = crea
           <span>Read only</span>
         </div> : <button type="button" className="email-reader-back" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>}
         {error && selected ? <p className="email-alert error" role="alert">{error}</p> : null}
-        {detail && selected ? <article><header><h3>{detail.subject || '(No subject)'}</h3><p><strong>From</strong> {detail.from}</p>{detail.to ? <p><strong>To</strong> {detail.to}</p> : null}<time>{displayDate(detail.date)}</time></header><pre className="email-body">{detail.text || detail.snippet || '(Empty message)'}</pre></article>
+        {detail && selected ? <article><header><h3>{detail.subject || '(No subject)'}</h3><div className="email-message-meta"><p title={detail.from}><strong>From</strong> {detail.from}</p><time dateTime={detail.date}>{displayDate(detail.date)}</time></div></header><pre className="email-body">{detail.text || detail.snippet || '(Empty message)'}</pre></article>
           : selected && !error ? <p role="status">Loading message…</p>
             : <div className="email-empty"><h3>Select a message</h3><p>Open a message to read it.</p></div>}
       </section>

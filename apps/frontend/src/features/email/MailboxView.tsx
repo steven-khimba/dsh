@@ -201,7 +201,7 @@ export function MailboxView(props: { readonly controller: EmailController; reado
       </div> : <button type="button" className="email-reader-back" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>}
       {error && selected !== undefined ? <p className="email-alert error" role="alert">{error}</p> : null}
       {detail && selected !== undefined ? <article>
-        <header><h3>{detail.subject || '(No subject)'}</h3><p><strong>From</strong> {addresses(detail.from)}</p>{detail.to.length ? <p><strong>To</strong> {addresses(detail.to)}</p> : null}<time>{date(detail.date)}</time></header>
+        <header><h3>{detail.subject || '(No subject)'}</h3><div className="email-message-meta"><p title={addresses(detail.from)}><strong>From</strong> {addresses(detail.from)}</p><time dateTime={detail.date}>{date(detail.date)}</time></div></header>
         <EmailMessageBody key={`${account}:${folder}:${String(selected)}`} detail={detail} account={account} folder={folder} uid={selected} loadImage={loadMessageImage} />
         {detail.attachments.length ? <ul className="email-files">{detail.attachments.map((file, index) => <li key={`${file.part}-${file.filename}`}><span>{file.filename} · {Math.ceil(file.size / 1024)} KiB</span><button type="button" onClick={() => { run(() => download(index, file.filename)).catch(() => undefined); }}>Download</button></li>)}</ul> : null}
         <div className="email-actions">

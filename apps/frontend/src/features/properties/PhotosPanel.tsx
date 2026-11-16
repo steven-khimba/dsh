@@ -25,13 +25,11 @@ export function PhotosPanel({
   client,
   onSaved,
   onPreview,
-  onOpenSources,
 }: {
   readonly property: CatalogueProperty;
   readonly client: PropertyClient;
   readonly onSaved: (property: CatalogueProperty) => void;
   readonly onPreview?: () => void;
-  readonly onOpenSources?: () => void;
 }) {
   const selectionId = useId();
   const [photos, setPhotos] = useState<EditablePhoto[]>(() =>
@@ -214,15 +212,6 @@ export function PhotosPanel({
           <h2>Photos</h2>
         </header>
         <p className="photo-empty">No property photos recorded.</p>
-        {onOpenSources ? (
-          <button
-            type="button"
-            className="secondary"
-            onClick={onOpenSources}
-          >
-            Open Sources
-          </button>
-        ) : null}
       </section>
     );
   const showOptions = (photo: EditablePhoto) => {
@@ -236,27 +225,9 @@ export function PhotosPanel({
     >
       <header className="photo-section-heading">
         <h2>Photos</h2>
-        <p>
-          Property photos <span aria-hidden="true">·</span>{" "}
-          <span
-            className={`photo-save-state${dirty ? " is-unsaved" : ""}`}
-            role="status"
-          >
-            {!dirty && !saving && !readOnly ? (
-              <svg viewBox="0 0 20 20" aria-hidden="true" fill="none">
-                <circle cx="10" cy="10" r="8" />
-                <path d="m6 10 3 3 5-6" />
-              </svg>
-            ) : null}
-            {saving
-              ? "Saving…"
-              : readOnly
-                ? "Read only"
-                : dirty
-                  ? "Unsaved changes"
-                  : "Saved"}
-          </span>
-        </p>
+        {saving || dirty || readOnly ? <p><span className="photo-save-state" role="status">
+          {saving ? "Saving…" : readOnly ? "Read only" : "Unsaved changes"}
+        </span></p> : null}
       </header>
       <div className="photo-filters" role="group" aria-label="Photo filters">
         {(

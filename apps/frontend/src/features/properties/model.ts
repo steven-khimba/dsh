@@ -25,7 +25,6 @@ export interface PropertyRoute {
   readonly propertyId: string;
   readonly instructionId: string | null;
   readonly section: PropertySection;
-  readonly marketingTab?: "sources" | "facts" | "campaign" | "video";
 }
 
 /** Stable component identity for state that must never cross CRM resources. */
@@ -48,7 +47,7 @@ export function parsePropertyRoute(hash: string): PropertyRoute | null {
       organisationId,
       propertyId,
       instructionId,
-      section: (instruction[4] ?? "overview") as PropertySection,
+      section: (instruction[4] === "marketing" ? "overview" : instruction[4] ?? "overview") as PropertySection,
     };
   }
   const detail = detailRoute.exec(hash);
@@ -60,8 +59,7 @@ export function parsePropertyRoute(hash: string): PropertyRoute | null {
     organisationId,
     propertyId,
     instructionId: null,
-    section: (detail[3] ?? "overview") as PropertySection,
-    ...(detail[4] ? { marketingTab: detail[4] as "sources" | "facts" | "campaign" | "video" } : {}),
+    section: (detail[3] === "marketing" ? "overview" : detail[3] ?? "overview") as PropertySection,
   };
 }
 

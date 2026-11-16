@@ -39,6 +39,7 @@ import {
 import { parseWorkspaceScreen, workspacePanelDestination, workspaceScreenHref } from './workspace-route.js';
 import { frameCoalescer } from './frame-coalescer.js';
 import { mobileShellModel } from './mobile-shell.js';
+import { collapseMobileGuide } from './mobile-guide.js';
 
 type ModuleRequire = (id: string) => Record<string, unknown>;
 
@@ -1788,6 +1789,21 @@ moduleWindow.__ModuleLoader__.load({
       return () => { observer.disconnect(); queuedUpdate.dispose(); unsubscribe(); };
     }
 
+    function installMobileGuideGuard(ctx: ClientContext): () => void {
+      const mobile = window.matchMedia('(max-width: 767px)');
+      const update = () => {
+        const visibleGuide = document.querySelector('[data-sidebar-right-panel="fullscreen"] [data-sidebar-right-guide]');
+        collapseMobileGuide(ctx.sidebarRight, officeContext?.agencyExperience === true && mobile.matches && visibleGuide !== null);
+      };
+      const queued = frameCoalescer(update, callback => requestAnimationFrame(callback), handle => { cancelAnimationFrame(handle); });
+      const observer = new MutationObserver(() => { queued.schedule(); });
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-sidebar-right-panel'] });
+      const unsubscribe = contextStore.subscribe(update);
+      mobile.addEventListener('change', update);
+      update();
+      return () => { observer.disconnect(); queued.dispose(); unsubscribe(); mobile.removeEventListener('change', update); };
+    }
+
     function installOfficeTitle(): () => void {
       const update = () => {
         const next = document.title.replace(/DeepSeek Harness/gi, 'DSH Office');
@@ -1817,6 +1833,7 @@ moduleWindow.__ModuleLoader__.load({
         ctx.effect(installStyles, 'hosted-office: client styles');
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
+        ctx.effect(() => installMobileGuideGuard(ctx), 'hosted-office: mobile guide');
         ctx.slots.inject('shell.bottom', () => ctx.slots.register(
           { name: 'shell.bottom' },
           MobileShell(ctx),

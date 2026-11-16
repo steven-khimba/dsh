@@ -3,7 +3,7 @@ import type { FeatureProps } from '../../contracts/application.js';
 import { createPeopleClient, peopleRecordName, type ActivityItem, type GroupData, type OrganisationData, type PartyData, type PartyDetail, type PartyKind, type PartyRecord, type PersonData, type PostalAddress, type RelationshipItem } from '../../adapters/people-client.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
 import { Dialog } from '../../shared/Dialog.js';
-import { GhostIconButton } from '../../shared/GhostIconButton.js';
+import { GhostIconButton, GhostIconLink } from '../../shared/GhostIconButton.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { PartyEditor } from './editors.js';
 import { ActivityPanel, HistoryPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, relationshipRoleNames, type PrivacyOutcome } from './panels.js';
@@ -130,13 +130,8 @@ function Summary({ detail, organisationId }: { readonly detail: PartyDetail; rea
   const facts: readonly [string, ReactNode][] = record.kind === 'person' ? (() => { const person = data as PersonData; const fullName = [person.givenName, person.familyName].filter(Boolean).join(' '); return [['Full name', fullName && fullName !== heading ? fullName : null], ['Email', person.emails.length > 0 ? contactValues(person.emails, emailHref) : null], ['Telephone', person.telephones.length > 0 ? contactValues(person.telephones, telephoneHref) : null], ['Postal address', person.addresses.map(addressText).join('\n')], ['Preferred contact', person.preferredChannel && person.preferredChannel !== 'none' ? channelNames[person.preferredChannel] ?? person.preferredChannel.replaceAll('_', ' ') : null]]; })()
     : record.kind === 'organisation' ? (() => { const organisation = data as OrganisationData; return [['Legal name', organisation.legalName !== heading ? organisation.legalName : null], ['Trading name', organisation.tradingName && organisation.tradingName !== heading ? organisation.tradingName : null], ['Entity type', entityNames[organisation.entityType]], ['Registration', [organisation.registrationJurisdiction, organisation.registrationNumber].filter(Boolean).join(' · ')], ['Email', organisation.emails.length > 0 ? contactValues(organisation.emails, emailHref) : null], ['Telephone', organisation.telephones.length > 0 ? contactValues(organisation.telephones, telephoneHref) : null], ['Postal address', organisation.addresses.map(addressText).join('\n')]]; })()
       : [['Purpose', purposeNames[(data as GroupData).purpose]]];
-  const emails = record.kind === 'party_group' ? [] : (data as PersonData | OrganisationData).emails;
-  const telephones = record.kind === 'party_group' ? [] : (data as PersonData | OrganisationData).telephones;
-  const email = preferredContactHref(emails, emailHref);
-  const telephone = preferredContactHref(telephones, telephoneHref);
   const visibleFacts = facts.filter(([, value]) => value !== null && value !== undefined && value !== '');
-  return <section className="people-summary"><h2>{record.kind === 'person' ? 'Contact details' : record.kind === 'organisation' ? 'Organisation details' : 'Group details'}</h2>
-    {email || telephone ? <div className="people-contact-actions" aria-label="Contact actions">{email ? <a href={email}>Email</a> : null}{telephone ? <a href={telephone}>Call</a> : null}</div> : null}
+  return <section className="people-summary"><h2 className="visually-hidden">{record.kind === 'person' ? 'Contact details' : record.kind === 'organisation' ? 'Organisation details' : 'Group details'}</h2>
     {visibleFacts.length > 0 ? <dl>{visibleFacts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> : <p className="people-summary-empty">No details have been added yet.</p>}
     {detail.linkedParties.length > 0 && <><h3>{record.kind === 'organisation' ? 'Associated people' : 'Members'}</h3><ul className="people-linked">{detail.linkedParties.map(party => { const href = linkedRecordHash(organisationId, party); return <li key={party.id}>{href === undefined ? <span>{party.name}</span> : <a href={href}>{party.name}</a>}<small>{party.kind.replaceAll('_', ' ')}</small></li>; })}</ul></>}
   </section>;
@@ -159,7 +154,7 @@ function RecordUtilities({ record, organisationId }: { readonly record: PartyRec
   </details>;
 }
 
-function ContactRoles({ client, record }: { readonly client: ReturnType<typeof createPeopleClient>; readonly record: PartyRecord }) {
+function ContactRoles({ client, record, compact = false }: { readonly client: ReturnType<typeof createPeopleClient>; readonly record: PartyRecord; readonly compact?: boolean }) {
   const [badges, setBadges] = useState<readonly string[]>();
   const [failure, setFailure] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -171,10 +166,10 @@ function ContactRoles({ client, record }: { readonly client: ReturnType<typeof c
     return () => { controller.abort(); };
   }, [attempt, client, record.id, record.revision]);
   if (failure) return <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" onClick={() => { setBadges(undefined); setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button></>;
-  if (!badges) return <p role="status" className="people-status">Loading contact roles…</p>;
+  if (!badges) return <p role="status" className={compact ? 'visually-hidden' : 'people-status'}>Loading contact roles…</p>;
   return badges.length > 0
     ? <div className="people-badges" aria-label="Current roles">{badges.map(role => <span key={role}>{roleNames[role] ?? humanise(role)}</span>)}</div>
-    : <p>No current property roles.</p>;
+    : compact ? null : <p>No current property roles.</p>;
 }
 
 function RelationshipSummary({ client, record, organisationId, active, onOpen, onNavigate }: { readonly client: ReturnType<typeof createPeopleClient>; readonly record: PartyRecord; readonly organisationId: string; readonly active: boolean; readonly onOpen: () => void; readonly onNavigate: (hash: string) => void }) {
@@ -225,10 +220,14 @@ function RecentContext({ client, record, active, onOpen }: { readonly client: Re
 
 function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onReload, onPrivacyReceipt, onPrivacyDone }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly privacyOutcome?: PrivacyOutcome; readonly onBack: () => void; readonly onEdit: () => void; readonly onReload: (committed?: PartyRecord) => Promise<void>; readonly onPrivacyReceipt: (outcome: PrivacyOutcome) => void; readonly onPrivacyDone: () => void }) {
   type RecordSection = 'overview' | 'relationships' | 'activity' | 'history';
-  type ManageView = 'merge' | 'privacy';
-  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [activeSection, setActiveSection] = useState<RecordSection>('overview'); const [visitedSections, setVisitedSections] = useState<ReadonlySet<RecordSection>>(() => new Set<RecordSection>(['overview'])); const [moreOpen, setMoreOpen] = useState(false); const [moreMounted, setMoreMounted] = useState(false); const [manageView, setManageView] = useState<ManageView>('privacy'); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile); const sectionId = useId();
+  type ManageView = 'menu' | 'merge' | 'privacy';
+  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [archiveBlockedOpen, setArchiveBlockedOpen] = useState(false); const [activeSection, setActiveSection] = useState<RecordSection>('overview'); const [visitedSections, setVisitedSections] = useState<ReadonlySet<RecordSection>>(() => new Set<RecordSection>(['overview'])); const [moreOpen, setMoreOpen] = useState(false); const [moreMounted, setMoreMounted] = useState(false); const [manageView, setManageView] = useState<ManageView>('menu'); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile); const sectionId = useId();
   const canArchive = record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined;
   const canMerge = management && record.kind === 'person' && !record.archivedAt;
+  const contactData = record.kind === 'party_group' ? undefined : record.data as PersonData | OrganisationData;
+  const email = contactData ? preferredContactHref(contactData.emails, emailHref) : undefined;
+  const telephone = contactData ? preferredContactHref(contactData.telephones, telephoneHref) : undefined;
+  const openMore = (view: ManageView) => { setManageView(view); setMoreMounted(true); setMoreOpen(true); };
   const selectSection = (section: RecordSection) => {
     setActiveSection(section);
     setVisitedSections(current => current.has(section) ? current : new Set([...current, section]));
@@ -251,14 +250,19 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
   };
   return <>
     <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={<>
-      {!record.archivedAt ? <button type="button" className="people-record-action" aria-label={`Edit ${typeName(record.kind)}`} onClick={onEdit}>Edit</button> : null}
-      {canArchive ? <button type="button" className="people-record-action" aria-label="Archive person" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive</button> : null}
-      {canMerge ? <button type="button" className="people-record-action" aria-label="Merge a duplicate person" onClick={() => { setManageView('merge'); setMoreMounted(true); setMoreOpen(true); }}>Merge</button> : null}
-      {management ? <button type="button" className="people-record-action" aria-label="Privacy and personal data" onClick={() => { setManageView('privacy'); setMoreMounted(true); setMoreOpen(true); }}>Privacy</button> : null}
+      {!record.archivedAt ? <GhostIconButton icon="edit" label={`Edit ${typeName(record.kind)}`} onClick={onEdit} /> : null}
+      {canArchive ? <GhostIconButton icon="archive" label="Archive person" disabled={archiving} onClick={() => {
+        if (detail.archiveBlockedReason) setArchiveBlockedOpen(true);
+        else archive().catch(() => undefined);
+      }} /> : null}
+      {email ? <GhostIconLink icon="unread" label="Email" href={email} /> : null}
+      {telephone ? <GhostIconLink icon="call" label="Call" href={telephone} /> : null}
+      <GhostIconButton icon="more" label="More actions" onClick={() => { openMore('menu'); }} />
     </>}>
-      <button type="button" className="people-back" onClick={onBack}>← All {directory[record.kind].plural}</button>
+      <GhostIconButton icon="left" label={`All ${directory[record.kind].plural}`} className="people-back" onClick={onBack} />
+      {record.kind === 'person' ? <ContactRoles client={client} record={record} compact /> : null}
     </PageHeader>
-    {canArchive && detail.archiveBlockedReason ? <p className="people-status">{detail.archiveBlockedReason}</p> : null}{record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
+    {record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
     <nav className="people-record-tabs" role="tablist" aria-label="People record sections">{([
       ['overview', 'Overview'], ['relationships', 'Relationships'], ['activity', 'Activity'], ['history', 'History'],
     ] as const).map(([value, label]) => <button id={`${sectionId}-${value}-tab`} type="button" role="tab" aria-selected={activeSection === value} aria-controls={`${sectionId}-${value}-panel`} tabIndex={activeSection === value ? 0 : -1} key={value} onClick={() => { selectSection(value); }} onKeyDown={event => { navigateSections(event, value); }}>{label}</button>)}</nav>
@@ -267,7 +271,6 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
         <div className="people-record-overview"><Summary detail={detail} organisationId={organisationId} />
           <div className="people-record-context">
             <div className="people-property-context">
-              {record.kind === 'person' ? <section className="people-role-summary"><h2>Property roles</h2><ContactRoles client={client} record={record} /></section> : null}
               {activeSection === 'overview' ? <RelationshipSummary client={client} record={record} organisationId={organisationId} active onNavigate={props.onNavigate} onOpen={() => { selectSection('relationships'); }} /> : null}
             </div>
             {activeSection === 'overview' ? <RecentContext client={client} record={record} active onOpen={() => { selectSection('activity'); }} /> : null}
@@ -279,9 +282,18 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
       <div id={`${sectionId}-activity-panel`} role="tabpanel" aria-labelledby={`${sectionId}-activity-tab`} hidden={activeSection !== 'activity'}>{visitedSections.has('activity') ? <ActivityPanel client={client} record={record} /> : null}</div>
       <div id={`${sectionId}-history-panel`} role="tabpanel" aria-labelledby={`${sectionId}-history-tab`} hidden={activeSection !== 'history'}>{visitedSections.has('history') && activeSection === 'history' ? <HistoryPanel key={`${organisationId}:${record.id}:${String(record.revision)}`} client={client} record={record} /> : null}</div>
     </div>
-    {moreMounted ? <Dialog open={moreOpen} presentation="editor" title={manageView === 'merge' ? 'Merge a duplicate person' : 'Privacy and personal data'} onClose={() => { setMoreOpen(false); }}>
+    <Dialog open={archiveBlockedOpen} title="Cannot archive person" onClose={() => { setArchiveBlockedOpen(false); }}>
+      <div className="dialog-copy"><p>{detail.archiveBlockedReason}</p></div>
+      <div className="people-actions"><button type="button" onClick={() => { setArchiveBlockedOpen(false); }}>OK</button></div>
+    </Dialog>
+    {moreMounted ? <Dialog open={moreOpen} presentation="editor" title={manageView === 'menu' ? 'More actions' : manageView === 'merge' ? 'Merge a duplicate person' : 'Privacy and personal data'} onClose={() => { setMoreOpen(false); }}>
       <div className="people-more-dialog">
-        {manageView === 'merge' ? <MergePanel key="merge" client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /> : privacyOutcome ? <><PrivacyOutcomePanel client={client} outcome={privacyOutcome} onUpdated={onPrivacyReceipt} /><div className="people-actions"><button type="button" onClick={() => { setMoreOpen(false); onPrivacyDone(); }}>Done</button></div></> : <PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} />}
+        {manageView === 'menu' ? <div className="people-more-actions">
+          {canMerge ? <button type="button" aria-label="Merge a duplicate person" onClick={() => { setManageView('merge'); }}>Merge duplicate</button> : null}
+          {management ? <button type="button" aria-label="Privacy and personal data" onClick={() => { setManageView('privacy'); }}>Privacy and personal data</button> : null}
+        </div> : null}
+        <div hidden={manageView !== 'merge'}><MergePanel key="merge" client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /></div>
+        <div hidden={manageView !== 'privacy'}>{privacyOutcome ? <><PrivacyOutcomePanel client={client} outcome={privacyOutcome} onUpdated={onPrivacyReceipt} /><div className="people-actions"><button type="button" onClick={() => { setMoreOpen(false); onPrivacyDone(); }}>Done</button></div></> : <PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} />}</div>
       </div>
     </Dialog> : null}
   </>;

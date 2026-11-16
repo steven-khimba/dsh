@@ -128,7 +128,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
       case 'website': return <WebsitePage {...props} />;
       case 'agency-brand': return <AgencyBrandPage {...props} />;
       case 'properties': return profile.crmScope
-        ? <PropertiesPage {...props} renderCreateProperty={() => <CreatePropertyPage {...props} />} renderMarketing={() => <MarketingPage {...props} contextual />} />
+        ? <PropertiesPage {...props} renderCreateProperty={() => <CreatePropertyPage {...props} />} />
         : route.hash === '#properties/new'
           ? <CreatePropertyPage {...props} />
           : route.hash === '#properties'

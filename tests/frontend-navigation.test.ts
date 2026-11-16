@@ -27,11 +27,14 @@ describe("frontend account navigation", () => {
     ).toBe("people");
   });
 
-  it("keeps an explicit property marketing workflow tab", () => {
+  it("opens legacy marketing links on the property overview", () => {
     expect(resolveAccountLocation("#properties/org-a/property-a/marketing/sources", access)).toEqual({
       section: "properties",
-      hash: "#properties/org-a/property-a/marketing/sources",
-      redirected: false,
+      hash: "#properties/org-a/property-a/overview",
+      redirected: true,
+    });
+    expect(resolveAccountLocation("#properties/org-a/property-a/marketing/sources", { ...access, crmScope: null, estateEnabled: true })).toEqual({
+      section: "properties", hash: "#properties/org-a/property-a/marketing/sources", redirected: false,
     });
   });
   it("canonicalises encoded entity links and decodes organisation checks", () => {
@@ -59,6 +62,7 @@ describe("frontend account navigation", () => {
   });
   it("maps old links onto canonical subordinate destinations", () => {
     const redirects = new Map([
+      ["#properties/org-a/property-a/instructions/instruction-a/marketing", "#properties/org-a/property-a/instructions/instruction-a/overview"],
       ["#chats", "#today"],
       ["#connections", "#settings/connections"],
       ["#files", "#work/files"],
@@ -66,7 +70,7 @@ describe("frontend account navigation", () => {
       ["#legacy-properties", "#properties"],
       ["#properties/org-a/property-a/details", "#properties/org-a/property-a/overview"],
       ["#properties/org-a/property-a/assets", "#properties/org-a/property-a/documents"],
-      ["#properties/org-a/property-a/campaign", "#properties/org-a/property-a/marketing"],
+      ["#properties/org-a/property-a/campaign", "#properties/org-a/property-a/overview"],
       ["#properties/org-a/property-a/history", "#properties/org-a/property-a/activity"],
     ]);
     for (const [hash, canonical] of redirects) {

@@ -1,5 +1,5 @@
 import { PageHeader } from '../../shared/PageHeader.js';
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   CatalogueProperty,
   PropertyClient,
@@ -10,7 +10,6 @@ import type {
 import { OfficeRequestError } from "../../adapters/office-client.js";
 import { ConfirmDialog, Dialog } from "../../shared/Dialog.js";
 import {
-  canLoadPropertySourceMaterials,
   canReviewPropertyMarketing,
   humanise,
   propertyPriceLabel,
@@ -37,7 +36,6 @@ const sections: readonly PropertySection[] = [
   "overview",
   "work",
   "documents",
-  "marketing",
   "activity",
 ];
 
@@ -46,7 +44,7 @@ export function availablePropertySections(profile: {
   readonly estateAgents?: { readonly enabled?: boolean } | null;
 }): readonly PropertySection[] {
   if (profile.crmScope === "full") return sections;
-  return profile.estateAgents?.enabled === true ? ["overview", "marketing"] : ["overview"];
+  return ["overview"];
 }
 const collections: Readonly<
   Record<
@@ -138,6 +136,7 @@ export function PropertyDetail({
   readonly onDataChanged: () => void;
   readonly onAccessLost: () => void;
 }) {
+  const brochureRef = useRef<HTMLDivElement>(null);
   const organisationRole = props.profile.organisations.find(item => item.id === route.organisationId)?.role;
   const canPublishWebsite = props.profile.crmScope === "full"
     && (organisationRole === "owner" || organisationRole === "admin");
@@ -397,10 +396,6 @@ export function PropertyDetail({
       ? []
       : collections[route.section];
   const workContextOpen = selected !== null;
-  const canOpenSources = canLoadPropertySourceMaterials(
-    property,
-    props.profile.estateAgents?.enabled === true,
-  );
   const hasPropertyPhotos = Boolean(
     safeHttpsUrl(property.primaryImageUrl) ||
     property.sourceMedia.length ||
@@ -477,15 +472,13 @@ export function PropertyDetail({
         <p>This agency’s current CRM connection does not provide this property section.</p>
         <button type="button" className="secondary" onClick={() => { navigate("overview", null); }}>Open overview</button>
       </section> : null}
-      {props.profile.crmScope !== "full" && route.section === "overview" &&
-      (!selected || validatedInstruction) ? (
-        <BrochurePanel
-          client={client}
-          property={property}
-          instruction={validatedInstruction}
-          organisationId={route.organisationId}
-          catalogueOnly
-        />
+      {sectionAvailable && route.section === "overview" && (!selected || validatedInstruction) ? (
+        <div ref={brochureRef}>
+          <BrochurePanel client={client} property={property} instruction={validatedInstruction}
+            organisationId={route.organisationId} catalogueOnly={props.profile.crmScope !== "full"} />
+          {canReviewPropertyMarketing(props.profile.crmScope, property) ? <BrochureReviews
+            client={client} property={property} preferredInstruction={validatedInstruction} /> : null}
+        </div>
       ) : null}
       {work && (route.section === "overview" || route.section === "work" || selected) ? (
         <details className="property-context" open={workContextOpen}>
@@ -637,10 +630,7 @@ export function PropertyDetail({
                 key={`${property.id}-${String(property.revision)}`}
                 property={property}
                 client={client}
-                onPreview={() => { navigate("marketing"); }}
-                {...(canOpenSources ? { onOpenSources: () => {
-                  props.onNavigate(`${propertyHash(route.organisationId, property.id, null, "marketing")}/sources`);
-                } } : {})}
+                onPreview={() => { brochureRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}
                 onSaved={(updated) => {
                   updateProperty(updated);
                   refreshData();
@@ -739,42 +729,6 @@ export function PropertyDetail({
           />
         ))}
       </div> : null}
-      {sectionAvailable && route.section === "marketing" ? (
-        <>
-          {canLoadPropertySourceMaterials(
-            property,
-            props.profile.estateAgents?.enabled === true,
-          ) ? (
-            <div className="property-marketing-workflow">{props.renderMarketing?.()}</div>
-          ) : property.archivedAt ? (
-            <section className="property-panel">
-              <h2>Property marketing</h2>
-              <p>
-                This archived property is read-only. Its source-material
-                workflow is no longer loaded.
-              </p>
-            </section>
-          ) : null}
-          {canReviewPropertyMarketing(props.profile.crmScope, property) ? (
-            !selected || validatedInstruction ? (
-              <BrochureReviews
-                client={client}
-                property={property}
-                preferredInstruction={validatedInstruction}
-              />
-            ) : null
-          ) : null}
-          {!selected || validatedInstruction ? (
-            <BrochurePanel
-              client={client}
-              property={property}
-              instruction={validatedInstruction}
-              organisationId={route.organisationId}
-              catalogueOnly={props.profile.crmScope !== "full"}
-            />
-          ) : null}
-        </>
-      ) : null}
       {property.archiveBlockedReason ? (
         <Dialog open={archiveOpen} title="Cannot archive property" onClose={() => { setArchiveOpen(false); }}>
           <div className="dialog-copy"><p>{property.archiveBlockedReason}</p></div>

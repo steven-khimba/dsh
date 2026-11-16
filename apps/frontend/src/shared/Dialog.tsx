@@ -35,6 +35,9 @@ export function Dialog({ open, title, children, onClose, busy = false, role = 'd
     if ((!open || !active) && dialog.open) dialog.close();
     return () => { if (dialog.open) dialog.close(); };
   }, [active, open]);
+  useEffect(() => {
+    if (open && active && ref.current?.open) titleRef.current?.focus({ preventScroll: true });
+  }, [active, open, title]);
   return <dialog ref={ref} className={`office-dialog office-dialog--${presentation}`} role={role} aria-labelledby={heading}
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <header className="dialog-heading"><h2 ref={titleRef} id={heading} tabIndex={-1}>{title}</h2>

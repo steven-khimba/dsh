@@ -129,22 +129,20 @@ async function installGallery(
   return { gallery, writes };
 }
 
-test("empty property photos point enabled agencies to Sources", async ({ page }) => {
+test("empty property photos do not link to the removed Marketing section", async ({ page }) => {
   const { gallery } = await installGallery(page, {
     estateEnabled: true,
     photoLabels: [],
   });
   await expect(gallery.getByText("No property photos recorded.")).toBeVisible();
-  await gallery.getByRole("button", { name: "Open Sources" }).click();
-  await expect.poll(() => page.evaluate(() => location.hash)).toBe(
-    "#properties/proof-org/photo-property/marketing/sources",
-  );
+  await expect(gallery.getByRole("button", { name: "Open Sources" })).toHaveCount(0);
 });
 
 test("photo filters, options and cover selection preserve one explicit revisioned save", async ({
   page,
 }) => {
   const { gallery, writes } = await installGallery(page);
+  await expect(gallery.getByText("Saved", { exact: true })).toHaveCount(0);
   const filters = gallery.getByRole("group", { name: "Photo filters" });
   await expect(
     filters.getByRole("button", { name: "All 6", exact: true }),
@@ -238,13 +236,7 @@ test("photo filters, options and cover selection preserve one explicit revisione
     gallery.getByRole("button", { name: "Brochure preview" }),
   ).toBeEnabled();
   await gallery.getByRole("button", { name: "Brochure preview" }).click();
-  const sectionSelect = page.getByLabel("Property section");
-  if (await sectionSelect.isVisible())
-    await expect(sectionSelect).toHaveValue("marketing");
-  else
-    await expect(
-      page.getByRole("button", { name: /^Marketing/ }),
-    ).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("heading", { name: "Brochure", exact: true })).toBeInViewport();
 });
 
 test("failed photo saves retain edits and the exact retry identity", async ({

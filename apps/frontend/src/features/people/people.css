@@ -8,21 +8,25 @@
 .people-card > .ghost-icon-button .ghost-icon-button__tooltip { left:0; right:auto }
 @media(max-width:720px) { .people-repeat .ghost-icon-button__tooltip { left:0; right:auto } }
 
-/* Record details are one flat document: tabs defer secondary CRM reads without
-   turning each section into another card. */
-.people-record-header{margin-bottom:14px}
-.people-record-header .people-back{margin:8px 0 0}
-.people-record-action{min-height:42px;padding:0 13px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--ink);font:inherit;font-weight:620;cursor:pointer}
-.people-record-action:hover:not(:disabled){border-color:color-mix(in srgb,var(--ink) 28%,var(--line));background:color-mix(in srgb,var(--ink) 5%,transparent)}
-.people-record-tabs{display:flex;gap:22px;max-width:100%;min-width:0;margin:0;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+/* Record details keep the app's established tokens while adopting the calmer,
+   icon-led hierarchy from the graphite concept. */
+.people-record-header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:18px;margin-bottom:22px;padding:8px 0 2px}
+.people-record-header .office-page-header__heading{position:relative;min-width:0;padding-left:52px}
+.people-record-header .office-page-header__heading>h1{font-size:clamp(2rem,4vw,2.75rem);line-height:1.08;letter-spacing:-.035em}
+.people-record-header .people-back{position:absolute;top:-5px;left:0;margin:0;color:var(--blue)!important}
+.people-record-header .people-badges{margin:12px 0 0}
+.people-record-header .people-status{min-height:0;margin:12px 0 0;font-size:.875rem}
+.people-record-header .office-page-header__actions{gap:2px;padding-top:0;color:var(--blue)}
+.people-record-header .office-page-header__actions .ghost-icon-button__tooltip{top:calc(100% + 8px);bottom:auto}
+.people-record-tabs{display:grid;grid-template-columns:repeat(4,max-content);gap:clamp(20px,4vw,40px);max-width:100%;min-width:0;margin:0;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
 .people-record-tabs::-webkit-scrollbar{display:none}
-.people-record-tabs button{position:relative;min-height:48px;padding:0 1px;border:0;background:none;color:var(--muted);font:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
+.people-record-tabs button{position:relative;min-height:52px;padding:0 1px;border:0;background:none;color:var(--muted);font:inherit;font-size:1rem;font-weight:600;white-space:nowrap;cursor:pointer}
 .people-record-tabs button::after{content:"";position:absolute;right:0;bottom:-1px;left:0;height:2px;border-radius:2px 2px 0 0;background:transparent}
 .people-record-tabs button[aria-selected=true]{color:var(--ink)}
 .people-record-tabs button[aria-selected=true]::after{background:var(--blue)}
 .people-record-tabs button:focus-visible{outline:2px solid var(--blue);outline-offset:-4px}
 .people-record-content{min-width:0}
-.people-record-content>[role=tabpanel]{padding-top:28px}
+.people-record-content>[role=tabpanel]{padding-top:30px}
 .people-record-overview{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
 .people-record-overview .people-summary{margin:0}
 .people-record-overview .people-summary dl{margin:0}
@@ -44,12 +48,19 @@
 .people-more-dialog>:last-child{padding-bottom:0}
 .people-more-dialog .people-section h2,.people-dialog-section h3{margin:0 0 8px;font-size:1rem}
 .people-more-dialog .people-archive{margin:0}
+.people-more-actions{display:grid}
+.people-more-actions>button{min-height:52px;padding:0;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font:inherit;font-weight:650;text-align:left;cursor:pointer}
+.people-more-actions>button:first-child{border-top:1px solid var(--line)}
+.people-more-actions>button:hover:not(:disabled){color:var(--blue)}
+.people-more-actions>button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.people-more-actions>p{margin:14px 0 0;font-size:.875rem;line-height:1.5}
 
 @media(max-width:720px){
-  .people-record-header{gap:14px}
-  .people-record-header .office-page-header__actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-  .people-record-action{width:100%;min-height:44px}
-  .people-record-tabs{gap:20px}
+  .people-record-header{grid-template-columns:1fr;gap:4px;margin-bottom:16px;padding-top:2px}
+  .people-record-header .office-page-header__heading{padding-left:44px}
+  .people-record-header .office-page-header__heading>h1{min-height:auto;margin-inline-start:0;font-size:2rem;line-height:1.12}
+  .people-record-header .office-page-header__actions{display:flex;margin-left:40px;justify-content:flex-start;gap:0}
+  .people-record-tabs{gap:22px}
   .people-record-content>[role=tabpanel]{padding-top:22px}
   .people-record-context{grid-template-columns:1fr;gap:24px;margin-top:22px;padding-top:22px}
   .people-recent-context{padding:24px 0 0;border-top:1px solid var(--line);border-left:0}
@@ -333,23 +344,24 @@
   }
 }
 
-/* Keep directory tabs on one line; record tabs have longer labels. */
+/* Keep all four record tabs in one accessible row; narrow phones can scroll the
+   row without compressing the labels into a dense two-line grid. */
 @media(max-width:420px) {
   .people-record-tabs {
-    display:grid;
-    grid-template-columns:repeat(2,minmax(0,1fr));
-    gap:0;
-    overflow:visible;
+    display:flex;
+    gap:20px;
+    overflow-x:auto;
   }
   .people-record-tabs button {
-    width:100%;
+    width:auto;
+    flex:none;
     min-height:44px;
-    padding-inline:8px;
-    text-align:center;
+    padding-inline:1px;
+    font-size:.875rem;
   }
   .people-record-tabs button::after {
-    right:8px;
-    left:8px;
+    right:0;
+    left:0;
   }
 }
 

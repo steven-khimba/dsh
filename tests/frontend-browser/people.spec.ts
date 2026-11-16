@@ -1,5 +1,11 @@
-import { expect } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { test } from './embedded-office.js';
+
+async function chooseRecordAction(page: Page, name: 'Archive person' | 'Merge a duplicate person' | 'Privacy and personal data') {
+  if (name === 'Archive person') { await page.getByRole('button', { name, exact: true }).click(); return; }
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('dialog', { name: 'More actions' }).getByRole('button', { name, exact: true }).click();
+}
 
 const editablePersonData = (displayName: string) => ({
   displayName,
@@ -60,13 +66,13 @@ test('record loading keeps navigation and the record structure available', async
   expect(await page.evaluate(() => window.innerWidth)).toBe(page.viewportSize()?.width);
   await expect(page.getByRole('button', { name: 'All people' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'People record' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Contact details' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Contact details' })).toHaveCount(1);
   await expect(page.getByText('Retrieving the latest details…')).toBeVisible();
   releaseDetail?.();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   await expect.poll(() => operations.includes('role.badges')).toBe(true);
   expect(operations.every(operation => ['party.detail.get', 'role.badges', 'relationship.listFor', 'party.activity.list'].includes(operation))).toBe(true);
-  await expect(page.getByRole('heading', { name: 'Property roles' })).toBeVisible();
+  await expect(page.getByText('No current property roles.')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Connected records' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Recent context' })).toBeVisible();
   await expect(page.getByText('Preferred contact', { exact: true })).toHaveCount(0);
@@ -155,7 +161,7 @@ test('a mutation response for another People record is never adopted under the o
   page.on('dialog', dialog => { dialog.accept().catch(() => undefined); });
 
   await page.goto('/account-proof#people/proof-org/person-1');
-  await page.getByRole('button', { name: 'Archive person' }).click();
+  await chooseRecordAction(page, 'Archive person');
   await expect(page.getByRole('alert')).toContainText('different or older People record');
   await expect(page.getByRole('heading', { name: 'Grace Hopper' })).toHaveCount(0);
 });
@@ -470,7 +476,7 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   const initialDirectoryReads = directoryReads;
   await page.getByRole('link', { name: /Ada Lovelace/u }).click();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
-  await page.getByRole('button', { name: 'Privacy and personal data' }).click();
+  await chooseRecordAction(page, 'Privacy and personal data');
   const moreActions = page.getByRole('dialog', { name: 'Privacy and personal data' });
   await expect(moreActions.getByRole('heading', { name: 'Privacy operations' })).toBeVisible();
   const operation = page.getByLabel('Operation');
@@ -492,13 +498,13 @@ test('privacy review ignores stale proposals and scopes confirmation keys to one
   await expect(operation).toBeDisabled();
   await expect(reason).toBeDisabled();
   await moreActions.getByRole('button', { name: 'Close Privacy and personal data' }).click();
-  await page.getByRole('button', { name: 'Privacy and personal data' }).click();
+  await chooseRecordAction(page, 'Privacy and personal data');
   await expect(operation).toBeDisabled();
   releaseFirstConfirm?.();
   await expect(page.getByText('Privacy operation completed.')).toBeVisible();
 
   await page.getByRole('button', { name: 'Done' }).click();
-  await page.getByRole('button', { name: 'Privacy and personal data' }).click();
+  await chooseRecordAction(page, 'Privacy and personal data');
   await operation.selectOption('anonymise');
   await reason.fill('Current anonymisation request');
   await page.getByRole('button', { name: 'Review privacy operation' }).click();
@@ -585,7 +591,7 @@ test('retained People sections retry failed reads without losing mutation drafts
   await page.goto('/account-proof#people/proof-org/person-1');
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
 
-  const contactRoles = page.getByRole('tabpanel', { name: 'Overview' }).locator('section').filter({ has: page.getByRole('heading', { name: 'Property roles' }) });
+  const contactRoles = page.locator('.people-record-header');
   await expect(contactRoles.getByRole('alert')).toContainText('Contact roles unavailable');
   await expect(contactRoles.getByText('No current property roles.')).toHaveCount(0);
   const failedRoleReads = roleReads;
@@ -754,7 +760,7 @@ test('a successful merge leaves the survivor ready for another search', async ({
   });
 
   await page.goto('/account-proof#people/proof-org/person-1');
-  await page.getByRole('button', { name: 'Merge a duplicate person' }).click();
+  await chooseRecordAction(page, 'Merge a duplicate person');
   await expect(page.getByRole('dialog', { name: 'Merge a duplicate person' })).toBeVisible();
   await page.getByLabel('Search for the duplicate person').fill('Ada');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
@@ -798,7 +804,7 @@ test('the flat People record stays usable without horizontal overflow at phone a
     await page.goto('/account-proof#people/proof-org/person-1');
     await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
     await expect(page.getByRole('tablist', { name: 'People record sections' })).toBeVisible();
-    for (const name of ['Overview', 'Relationships', 'Activity', 'History']) {
+    for (const name of ['Overview', 'Relationships', 'Activity']) {
       const tab = page.getByRole('tab', { name, exact: true });
       await expect(tab).toBeVisible();
       expect(await tab.evaluate(element => {
@@ -806,9 +812,10 @@ test('the flat People record stays usable without horizontal overflow at phone a
         return bounds.left >= 0 && bounds.right <= window.innerWidth && bounds.height >= 44;
       })).toBe(true);
     }
+    await expect(page.getByRole('tab', { name: 'History', exact: true })).toBeVisible();
     const overview = page.getByRole('tabpanel', { name: 'Overview' });
-    await expect(overview.getByRole('heading', { name: 'Contact details' })).toBeVisible();
-    await expect(overview.getByRole('heading', { name: 'Property roles' })).toBeVisible();
+    await expect(overview.getByRole('heading', { name: 'Contact details' })).toHaveCount(1);
+    await expect(page.getByText('Landlord', { exact: true })).toBeVisible();
     await expect(overview.getByRole('heading', { name: 'Connected records' })).toBeVisible();
     await expect(overview.getByRole('heading', { name: 'Recent context' })).toBeVisible();
     await expect(overview.getByText('Preferred contact', { exact: true })).toBeVisible();
@@ -829,9 +836,12 @@ test('the flat People record stays usable without horizontal overflow at phone a
       expect(recentBounds!.y).toBeGreaterThanOrEqual(propertyBounds!.y + propertyBounds!.height);
     }
 
-    const manage = page.getByRole('button', { name: 'Privacy and personal data', exact: true });
+    const manage = page.getByRole('button', { name: 'More actions', exact: true });
     await manage.focus();
     await manage.press('Enter');
+    const actionMenu = page.getByRole('dialog', { name: 'More actions' });
+    await expect(actionMenu.getByRole('heading', { name: 'More actions' })).toBeFocused();
+    await actionMenu.getByRole('button', { name: 'Privacy and personal data' }).click();
     const dialog = page.getByRole('dialog', { name: 'Privacy and personal data' });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('heading', { name: 'Privacy and personal data' })).toBeFocused();
@@ -888,8 +898,43 @@ test('People overview exposes preferred contact actions and copies the record li
   await page.getByRole('button', { name: 'Copy link' }).click();
   await expect(page.getByText('Link copied.')).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as { copiedLink: string }).copiedLink)).toContain('/account#people/proof-org/person-1');
-  await expect(page.getByRole('button', { name: 'Edit person' })).toHaveText('Edit');
-  await expect(page.getByRole('button', { name: 'Archive person' })).toHaveText('Archive');
-  await expect(page.getByRole('button', { name: 'Merge a duplicate person' })).toHaveText('Merge');
-  await expect(page.getByRole('button', { name: 'Privacy and personal data' })).toHaveText('Privacy');
+  await expect(page.getByRole('button', { name: 'Edit person' })).toHaveAttribute('data-icon', 'edit');
+  await expect(page.getByRole('button', { name: 'More actions' })).toHaveAttribute('data-icon', 'more');
+  await expect(page.getByRole('button', { name: 'Archive person' })).toHaveAttribute('data-icon', 'archive');
+  await page.getByRole('button', { name: 'More actions' }).click();
+  const actions = page.getByRole('dialog', { name: 'More actions' });
+  await expect(actions.getByRole('button', { name: 'Merge a duplicate person' })).toBeVisible();
+  await expect(actions.getByRole('button', { name: 'Privacy and personal data' })).toBeVisible();
+});
+
+test('blocked archive explains the reason only when the archive icon is selected', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/me', route => route.fulfill({ json: {
+    authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
+    organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'owner' }], crmScope: 'full', crmPeopleEnabled: true, agencyExperience: true,
+  } }));
+  let archiveCalls = 0;
+  const reason = 'End this person’s link to the active property before archiving them.';
+  await page.route('**/api/crm/operations/*', async route => {
+    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
+    let result: unknown = {};
+    if (operation === 'party.detail.get') result = { record: { id: 'person-1', kind: 'person', revision: 1, name: 'Ada Lovelace', data: editablePersonData('Ada Lovelace') }, linkedParties: [], archiveBlockedReason: reason };
+    else if (operation === 'role.badges') result = [];
+    else if (operation === 'party.activity.list') result = { activities: [] };
+    else if (operation === 'relationship.listFor') result = { records: [] };
+    else if (operation === 'person.archive') archiveCalls += 1;
+    await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result } });
+  });
+  await page.goto('/account-proof#people/proof-org/person-1');
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+  await expect(page.getByText(reason)).not.toBeVisible();
+  const archive = page.getByRole('button', { name: 'Archive person' });
+  await expect(archive).toHaveAttribute('data-icon', 'archive');
+  await archive.click();
+  const dialog = page.getByRole('dialog', { name: 'Cannot archive person' });
+  await expect(dialog.getByText(reason)).toBeVisible();
+  await dialog.getByRole('button', { name: 'OK' }).click();
+  await expect(dialog).not.toBeVisible();
+  expect(archiveCalls).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });

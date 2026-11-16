@@ -19,6 +19,8 @@ export type GhostIcon =
   | 'compose'
   | 'copy'
   | 'edit'
+  | 'call'
+  | 'more'
   | 'folder'
   | 'unread';
 
@@ -82,6 +84,10 @@ function Icon({ name }: { readonly name: GhostIcon }): ReactElement {
       return <svg {...common}><rect x="8" y="8" width="11" height="11" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></svg>;
     case 'edit':
       return <svg {...common}><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4Z" /><path d="m13.5 6.5 4 4" /></svg>;
+    case 'call':
+      return <svg {...common}><path d="M7.2 3.5 4.5 5.2c-.9.6-1.2 1.8-.8 2.8 2.3 5.8 6.5 10 12.3 12.3 1 .4 2.2.1 2.8-.8l1.7-2.7-4.8-3.1-1.5 1.6c-2.4-1.2-4.3-3.1-5.5-5.5l1.6-1.5-3.1-4.8Z" /></svg>;
+    case 'more':
+      return <svg {...common}><circle cx="5" cy="12" r="1.25" /><circle cx="12" cy="12" r="1.25" /><circle cx="19" cy="12" r="1.25" /></svg>;
     case 'folder':
       return <svg {...common}><path d="M3 6.5h6l2 2h10v9.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6.5Z" /></svg>;
     case 'unread':
