@@ -322,3 +322,10 @@ image set and the shared production bucket, review the migration headroom, and
 record the chosen limit in the release evidence before enabling uploads. The
 historical import remains blocked until that measurement and editorial image
 rights and alt-text review are complete.
+
+When a reviewed release changes only Worker code and must leave both configured
+Container applications untouched, run `node scripts/deploy.mjs production
+--worker-only`. This passes Cloudflare's `--containers-rollout none` option and
+therefore skips container image build, publication and instance rollout. Omit
+the flag for every ordinary release: the default deployment behaviour continues
+to publish and roll out effective Container changes.
