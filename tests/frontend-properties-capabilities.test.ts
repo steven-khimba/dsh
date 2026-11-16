@@ -118,6 +118,12 @@ describe("property creation capability", () => {
     expect(render("owner")).toContain("Manage public website details");
     expect(render("admin")).toContain("Manage public website details");
     expect(render("member")).not.toContain("Manage public website details");
+    expect(render("owner")).toContain("Online submissions");
+    expect(render("admin")).toContain("Online submissions");
+    expect(render("member")).not.toContain("Online submissions");
+    expect(render("owner")).toContain("Website submissions");
+    expect(render("admin")).toContain("Website submissions");
+    expect(render("member")).toContain("Website submissions");
   });
 
   it("requires explicit confirmation for publication and permits removal", () => {

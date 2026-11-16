@@ -409,6 +409,57 @@ const viewingPublicationEnvelope = z.object({
   idempotencyKey: propertyWorkflowKey,
 }).strict();
 
+const websiteIntakeStatus = z.enum(['new', 'assigned', 'contacted', 'qualified', 'closed', 'spam']);
+const websiteIntakeCursor = z.object({ updatedAt: z.iso.datetime(), id: identifier }).strict();
+const websiteIntakeListInput = z.object({
+  status: websiteIntakeStatus.optional(), before: websiteIntakeCursor.optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+}).strict();
+const websiteIntakeTransitionEnvelope = z.object({
+  input: z.object({ id: identifier, expectedRevision: z.number().int().positive(), status: websiteIntakeStatus }).strict(),
+  idempotencyKey: propertyWorkflowKey,
+}).strict();
+const websiteIntakeCapabilityEnvelope = z.object({
+  confirmed: z.literal(true),
+  input: z.object({
+    enabled: z.boolean(), expectedEnabled: z.boolean(), expectedRevision: z.number().int().nonnegative(),
+    qualificationRef: z.string().trim().min(1).max(500),
+  }).strict(),
+  idempotencyKey: propertyWorkflowKey,
+}).strict();
+const websiteIntakePrivacyOperation = z.enum(['export', 'anonymise', 'delete']);
+const websiteIntakePrivacyProposalEnvelope = z.object({
+  input: z.object({ id: identifier, operation: websiteIntakePrivacyOperation,
+    reason: z.string().trim().min(1).max(500) }).strict(),
+  idempotencyKey: propertyWorkflowKey,
+}).strict();
+const websiteIntakePrivacyConfirmationEnvelope = z.object({
+  input: z.object({ proposalId: identifier }).strict(), idempotencyKey: propertyWorkflowKey,
+}).strict();
+
+async function websiteIntakeAvailable(env: Env, principal: Principal): Promise<boolean> {
+  const access = await getCrmAccess(env, principal);
+  if (access.crmScope === 'full') return true;
+  if (access.crmScope !== 'catalogue_demo' || !principal.organisationId) return false;
+  const db = env.DB.withSession('first-primary');
+  const columns = await db.prepare("SELECT name FROM pragma_table_info('crm_agencies')").all<{ name: string }>();
+  const available = new Set(columns.results.map(column => column.name));
+  if (!['website_intake_approved_at', 'website_intake_approved_by', 'website_intake_qualification_ref',
+    'website_intake_operation_key', 'website_intake_revision']
+    .every(column => available.has(column))) {
+    throw new HTTPException(503, { message: 'Website submission capability has not been migrated in this environment.' });
+  }
+  // A non-zero revision proves this agency previously enabled the narrowly
+  // scoped intake workflow. Retained submissions remain reachable after public
+  // collection or People access is revoked; the CRM still exposes only its
+  // website-specific projection and privacy operations.
+  return await db.prepare(`SELECT 1 AS available FROM crm_agencies a
+    JOIN memberships m ON m.organisation_id=a.agency_id AND m.user_id=? AND m.status='active'
+    WHERE a.agency_id=? AND a.enabled=1 AND a.release_scope='catalogue_demo'
+      AND a.website_intake_revision>0 LIMIT 1`)
+    .bind(principal.userId, principal.organisationId).first('available') === 1;
+}
+
 const catalogueManifestSourceUrl = z.string().max(500)
   .regex(/^https:\/\/coonan\.com\/property\/[a-zA-Z0-9%._-]+\/$/u);
 const catalogueManifestEntry = z.object({
@@ -738,6 +789,138 @@ crmAccountRoutes.post('/viewings/:viewingId/publication', async c => {
   return accountResponse(await crmFetch(c.env, crmRequest(request, current, true,
     '/crm/v1/operations/viewing.publication.set')), current.agencyId);
 });
+crmAccountRoutes.get('/website-intake-availability', async c => {
+  const principal = c.get('principal');
+  const current = actor(principal, true);
+  return accountResponse(json({ enabled: await websiteIntakeAvailable(c.env, principal) }), current.agencyId);
+});
+crmAccountRoutes.get('/website-intake-capability', async c => {
+  const principal = c.get('principal');
+  const current = actor(principal, true);
+  await membership(c.env, principal, ['owner', 'admin']);
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify({ input: {} }),
+  });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, false,
+    '/crm/v1/operations/website.intake.capability.get')), current.agencyId);
+});
+crmAccountRoutes.put('/website-intake-capability', async c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const principal = c.get('principal');
+  const current = actor(principal, true);
+  await membership(c.env, principal, ['owner', 'admin']);
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 8 * 1024))); }
+  catch { return accountResponse(json({ error: 'Enter a valid website submission approval.' }, 400), current.agencyId); }
+  const parsed = websiteIntakeCapabilityEnvelope.safeParse(body);
+  if (!parsed.success) {
+    return accountResponse(json({ error: 'Confirm the change and provide an approval or revocation reference.' }, 400), current.agencyId);
+  }
+  if (parsed.data.input.enabled && !(await getCrmAccess(c.env, principal)).crmPeopleEnabled) {
+    return accountResponse(json({ error: 'People access is required before online submissions can be enabled.' }, 403), current.agencyId);
+  }
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify({ input: parsed.data.input, idempotencyKey: parsed.data.idempotencyKey }),
+  });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, true,
+    '/crm/v1/operations/website.intake.capability.set')), current.agencyId);
+});
+crmAccountRoutes.post('/website-intake-submissions/list', async c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const current = actor(c.get('principal'), true);
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 8 * 1024))); }
+  catch { return accountResponse(json({ error: 'Invalid website submission list request.' }, 400), current.agencyId); }
+  const parsed = z.object({ input: websiteIntakeListInput }).strict().safeParse(body);
+  if (!parsed.success) return accountResponse(json({ error: 'Invalid website submission list request.' }, 400), current.agencyId);
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify(parsed.data),
+  });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, false,
+    '/crm/v1/operations/website.intake.list')), current.agencyId);
+});
+crmAccountRoutes.post('/website-intake-submissions/:submissionId/status', async c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const current = actor(c.get('principal'), true);
+  const submissionId = identifier.safeParse(c.req.param('submissionId'));
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 8 * 1024))); }
+  catch { return accountResponse(json({ error: 'Invalid website submission status request.' }, 400), current.agencyId); }
+  const parsed = websiteIntakeTransitionEnvelope.safeParse(body);
+  if (!submissionId.success || !parsed.success || parsed.data.input.id !== submissionId.data) {
+    return accountResponse(json({ error: 'The status request must match the selected website submission.' }, 400), current.agencyId);
+  }
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify(parsed.data),
+  });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, true,
+    '/crm/v1/operations/website.intake.transition')), current.agencyId);
+});
+crmAccountRoutes.post('/website-intake-submissions/:submissionId/privacy-proposals', async c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const principal = c.get('principal');
+  const current = actor(principal, true);
+  await membership(c.env, principal, ['owner', 'admin']);
+  const submissionId = identifier.safeParse(c.req.param('submissionId'));
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 8 * 1024))); }
+  catch { return accountResponse(json({ error: 'Invalid website privacy proposal.' }, 400), current.agencyId); }
+  const parsed = websiteIntakePrivacyProposalEnvelope.safeParse(body);
+  if (!submissionId.success || !parsed.success || parsed.data.input.id !== submissionId.data) {
+    return accountResponse(json({ error: 'The privacy proposal must match the selected website submission.' }, 400), current.agencyId);
+  }
+  const request = new Request(c.req.url, { method: 'POST', headers: { 'content-type': 'application/json' },
+    signal: c.req.raw.signal, body: JSON.stringify(parsed.data) });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, true,
+    '/crm/v1/operations/website.intake.privacy.propose')), current.agencyId);
+});
+crmAccountRoutes.post('/website-intake-privacy/:proposalId/confirm', async c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const principal = c.get('principal');
+  const current = actor(principal, true);
+  await membership(c.env, principal, ['owner', 'admin']);
+  const proposalId = identifier.safeParse(c.req.param('proposalId'));
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 8 * 1024))); }
+  catch { return accountResponse(json({ error: 'Invalid website privacy confirmation.' }, 400), current.agencyId); }
+  const parsed = websiteIntakePrivacyConfirmationEnvelope.safeParse(body);
+  if (!proposalId.success || !parsed.success || parsed.data.input.proposalId !== proposalId.data) {
+    return accountResponse(json({ error: 'The privacy confirmation must match the reviewed proposal.' }, 400), current.agencyId);
+  }
+  const request = new Request(c.req.url, { method: 'POST', headers: { 'content-type': 'application/json' },
+    signal: c.req.raw.signal, body: JSON.stringify(parsed.data) });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, true,
+    '/crm/v1/operations/website.intake.privacy.confirm')), current.agencyId);
+});
+crmAccountRoutes.get('/website-intake-privacy/:operationId/status', async c => {
+  const principal = c.get('principal');
+  const current = actor(principal, true);
+  await membership(c.env, principal, ['owner', 'admin']);
+  const operationId = identifier.safeParse(c.req.param('operationId'));
+  if (!operationId.success) return accountResponse(json({ error: 'Invalid website privacy operation.' }, 400), current.agencyId);
+  const request = new Request(c.req.url, { method: 'POST', headers: { 'content-type': 'application/json' },
+    signal: c.req.raw.signal, body: JSON.stringify({ input: { operationId: operationId.data } }) });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, true,
+    '/crm/v1/operations/website.intake.privacy.status')), current.agencyId);
+});
+crmAccountRoutes.get('/website-intake-privacy/:operationId/documents/:documentId', async c => {
+  const principal = c.get('principal');
+  const current = actor(principal, true);
+  await membership(c.env, principal, ['owner', 'admin']);
+  const operationId = identifier.safeParse(c.req.param('operationId'));
+  const documentId = identifier.safeParse(c.req.param('documentId'));
+  if (!operationId.success || !documentId.success) {
+    return accountResponse(json({ error: 'Invalid website privacy document.' }, 400), current.agencyId);
+  }
+  const request = new Request(c.req.url, { method: 'POST', headers: { 'content-type': 'application/json' },
+    signal: c.req.raw.signal, body: JSON.stringify({ input: { operationId: operationId.data, documentId: documentId.data } }) });
+  return accountResponse(await crmFetch(c.env, crmRequest(request, current, true,
+    '/crm/v1/operations/website.intake.privacy.content')), current.agencyId);
+});
 crmAccountRoutes.post('/operations/:operation', async c => {
   requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
   const current = actor(c.get('principal'), true);
@@ -750,6 +933,9 @@ crmAccountRoutes.post('/operations/:operation', async c => {
   }
   if (name === 'website.site.configuration.get' || name === 'website.site.configuration.set') {
     return accountResponse(json({ error: 'Use the website details workflow for this operation.' }, 403), current.agencyId);
+  }
+  if (name.startsWith('website.intake.')) {
+    return accountResponse(json({ error: 'Use the website submissions workflow for this operation.' }, 403), current.agencyId);
   }
   if (name === 'brochure.create') return accountResponse(json({ error: 'Open the property in Properties to create its brochure.' }, 403), current.agencyId);
   // The CRM checks current membership and release scope against its primary directory.

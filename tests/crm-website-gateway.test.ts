@@ -244,7 +244,28 @@ describe('CRM website catalogue gateway', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('accepts only bounded JPEG or PNG media', async () => {
+  it.each([
+    ['image/jpeg', new Uint8Array([0xff, 0xd8, 0xff, 0xdb])],
+    ['image/png', new Uint8Array([137, 80, 78, 71])],
+    ['image/webp', new TextEncoder().encode('RIFF....WEBP')],
+    ['image/avif', new TextEncoder().encode('....ftypavif')],
+  ])('accepts bounded %s media', async (contentType, bytes) => {
+    const request = new Request('https://office.example.com/crm/v1/website/catalogue/media', {
+      method: 'POST', headers, body: '{}',
+    });
+    const response = await forwardWebsiteCatalogue(request, { fetch: vi.fn(async () => new Response(bytes, { headers: {
+      'content-type': contentType, 'content-length': String(bytes.byteLength),
+      'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff',
+    } })) });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe(contentType);
+    expect(response.headers.get('content-length')).toBe(String(bytes.byteLength));
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+  });
+
+  it('rejects an unexpected successful media type', async () => {
     const request = new Request('https://office.example.com/crm/v1/website/catalogue/media', { method: 'POST', headers, body: '{}' });
     const rejected = await forwardWebsiteCatalogue(request, { fetch: vi.fn(async () => new Response('<html>', { headers: { 'content-type': 'text/html' } })) });
     expect(rejected.status).toBe(502);

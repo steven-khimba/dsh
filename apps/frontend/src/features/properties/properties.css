@@ -107,6 +107,36 @@ label {
   gap: 16px;
 }
 .property-directory__view { display:flex; justify-content:flex-end; gap:4px; margin:-10px 0 14px; }
+.website-submissions { margin:24px 0; padding:20px; border:1px solid var(--line); border-radius:10px; background:var(--surface); }
+.website-submissions > header { display:flex; align-items:flex-start; justify-content:space-between; gap:20px; }
+.website-submissions h2 { margin:0; font-size:1.15rem; }
+.website-submissions header p { max-width:52rem; margin:6px 0 0; color:var(--muted); }
+.website-submissions header label { min-width:160px; }
+.website-submissions__note { margin:14px 0; color:var(--muted); font-size:.86rem; }
+.website-submissions__list { display:grid; gap:0; margin:0; padding:0; list-style:none; border-top:1px solid var(--line); }
+.website-submissions__list > li { display:grid; grid-template-columns:minmax(150px,.7fr) minmax(240px,1.5fr) minmax(170px,.6fr); gap:24px; align-items:start; padding:18px 0; border-bottom:1px solid var(--line); }
+.website-submissions__identity,.website-submissions__request,.website-submissions__actions { display:grid; gap:6px; min-width:0; }
+.website-submissions__identity > span { color:var(--blue); font-size:.72rem; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+.website-submissions__identity time,.website-submissions__request small,.website-submissions__actions > span { color:var(--muted); font-size:.8rem; }
+.website-submissions__request p { margin:0; line-height:1.5; overflow-wrap:anywhere; }
+.website-submissions__actions { justify-items:start; }
+.website-submissions__actions > a { min-height:32px; align-content:center; }
+.website-submissions__actions label { width:100%; }
+.website-submissions__actions select { min-height:38px; }
+.website-submissions__pagination { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+.website-intake-capability { margin:18px 0; padding:18px 0; border-block:1px solid var(--line); }
+.website-intake-capability h2 { margin:0; font-size:1.05rem; }
+.website-intake-capability form { display:grid; gap:14px; max-width:760px; }
+.website-intake-capability form > button { justify-self:start; }
+.website-intake-capability__confirmation { grid-template-columns:auto 1fr; align-items:start; gap:10px; line-height:1.45; }
+.website-intake-capability__confirmation input { width:auto; min-height:0; margin-top:3px; }
+.website-submission-privacy { width:100%; border-top:1px solid var(--line); padding-top:6px; }
+.website-submission-privacy > summary { min-height:34px; align-content:center; color:var(--blue); cursor:pointer; font-weight:650; }
+.website-submission-privacy form,.website-submission-privacy__review,.website-submission-privacy__receipt { display:grid; gap:10px; padding-top:8px; }
+.website-submission-privacy form button,.website-submission-privacy__review button,.website-submission-privacy__receipt button { justify-self:start; }
+.website-submission-privacy__review p { margin:0; }
+.website-submission-privacy__review small { color:var(--muted); }
+.website-submission-privacy__review > div { display:flex; flex-wrap:wrap; gap:8px; }
 .property-directory__view button { min-height:36px; padding:6px 10px; border-radius:7px; color:var(--muted); }
 .property-directory__view button[aria-pressed="true"] { background:color-mix(in srgb, var(--blue) 12%, var(--surface)); color:var(--blue); }
 .property-grid--list { grid-template-columns:1fr; gap:8px; }
@@ -884,6 +914,7 @@ label {
 .property-website-configuration__offices fieldset .text-button { justify-self:start }
 @media(max-width:720px){.property-catalogue-admin__review dl > div{grid-template-columns:1fr;gap:3px}}
 @media(max-width:720px){.property-website-configuration__offices fieldset{grid-template-columns:1fr}.property-website-configuration__offices fieldset label:nth-of-type(2){grid-column:auto}}
+@media(max-width:720px){.website-submissions{padding:16px}.website-submissions > header{display:grid}.website-submissions__list > li{grid-template-columns:1fr;gap:14px}.website-submissions__actions{grid-template-columns:minmax(0,1fr) minmax(140px,.7fr);align-items:end}.website-submissions__pagination{justify-content:flex-start}}
 
 .property-history > summary { min-height:44px;align-content:center;cursor:pointer;font-weight:700 }
 .property-history > p { color:var(--muted) }

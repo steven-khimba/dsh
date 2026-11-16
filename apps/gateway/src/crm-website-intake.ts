@@ -102,7 +102,7 @@ function websiteHeaders(request: Request, credentials: { siteId: string; authori
 async function uncached(response: Response, media = false): Promise<Response> {
   const contentType = response.headers.get('content-type');
   const mediaType = contentType?.split(';', 1)[0]?.trim().toLowerCase();
-  if (media && response.ok && mediaType !== 'image/jpeg' && mediaType !== 'image/png') {
+  if (media && response.ok && !['image/avif', 'image/jpeg', 'image/png', 'image/webp'].includes(mediaType ?? '')) {
     await response.body?.cancel().catch(() => undefined);
     return error('Website media returned an invalid response.', 502);
   }

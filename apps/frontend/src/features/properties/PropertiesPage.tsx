@@ -139,8 +139,10 @@ export function PropertiesPage(props: PropertiesPageProps) {
             props.onNavigate(href);
           }}
           canCreate={canCreate}
+          websiteSubmissions={{ client: props.client, canManagePrivacy: canManageCatalogue }}
           {...(canManageCatalogue && props.profile.crmScope
-            ? { catalogueAdmin: { client: props.client, scope: props.profile.crmScope },
+            ? { catalogueAdmin: { client: props.client, scope: props.profile.crmScope,
+              peopleEnabled: props.profile.crmScope === "full" || props.profile.crmPeopleEnabled === true },
               onCatalogueChanged: clearCachedPropertyAccess }
             : {})}
         />

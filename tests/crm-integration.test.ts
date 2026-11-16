@@ -135,6 +135,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(await getCrmAccess(env, principal)).toEqual({
       crmScope: 'catalogue_demo', crmPeopleEnabled: false,
     });
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-availability'), env)).status).toBe(503);
     db.raw.prepare("UPDATE crm_agencies SET release_scope='full' WHERE agency_id='org-a'").run();
     expect(await getCrmAccess(env, principal)).toEqual({ crmScope: null, crmPeopleEnabled: false });
   });
@@ -205,6 +206,88 @@ describe('standalone CRM DSH consumer boundary', () => {
     db.raw.prepare("DELETE FROM crm_people_release_approvals WHERE agency_id='org-a'").run();
     expect((await list()).status).toBe(403);
     expect((await getCrmAccess(env, principal)).crmScope).toBe('catalogue_demo');
+  });
+
+  it('keeps website intake behind dedicated tenant-scoped human workflows and same-origin checks', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.exec(`ALTER TABLE crm_agencies ADD COLUMN website_intake_approved_at TEXT;
+      ALTER TABLE crm_agencies ADD COLUMN website_intake_approved_by TEXT;
+      ALTER TABLE crm_agencies ADD COLUMN website_intake_qualification_ref TEXT;
+      ALTER TABLE crm_agencies ADD COLUMN website_intake_operation_key TEXT;
+      ALTER TABLE crm_agencies ADD COLUMN website_intake_revision INTEGER NOT NULL DEFAULT 0 CHECK(website_intake_revision>=0);`);
+    db.raw.prepare(`INSERT INTO crm_agencies(agency_id,enabled,release_scope,release_approved_at,release_approved_by,
+      website_intake_approved_at,website_intake_approved_by,website_intake_qualification_ref)
+      VALUES('org-a',1,'catalogue_demo',?,?,?,?,'owner approval')`)
+      .run('2026-11-10T10:00:00.000Z', 'fixture', '2026-11-16T10:00:00.000Z', 'alice');
+    const upstream = vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('capability.get') || path.endsWith('capability.set')) {
+        return Response.json({ result: { revision: 1, enabled: true, approvedAt: '2026-11-16T10:00:00.000Z', approvedBy: 'alice',
+          qualificationRef: 'owner approval', inheritedFromFullRelease: false, privacyReady: true } });
+      }
+      if (path.endsWith('website.intake.list')) return Response.json({ result: { items: [], next: null } });
+      return Response.json({ result: { id: 'enquiry-1', revision: 2 } });
+    });
+    env.CRM = { fetch: upstream } as unknown as Fetcher;
+
+    expect(await (await app.fetch(accountRequest('/api/crm/website-intake-availability'), env)).json())
+      .toEqual({ enabled: false });
+    const capabilityInput = {
+      confirmed: true, input: { enabled: true, expectedEnabled: false, expectedRevision: 0, qualificationRef: 'owner approval' },
+      idempotencyKey: 'website-intake-capability:test',
+    };
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-capability', 'PUT', capabilityInput), env)).status).toBe(403);
+    db.raw.prepare("INSERT INTO crm_people_release_approvals VALUES('org-a',?,'alice','website-privacy-workflow')")
+      .run('2026-11-16T09:00:00.000Z');
+    db.raw.prepare("UPDATE crm_agencies SET website_intake_revision=1 WHERE agency_id='org-a'").run();
+    expect(await (await app.fetch(accountRequest('/api/crm/website-intake-availability'), env)).json())
+      .toEqual({ enabled: true });
+    const capability = await app.fetch(accountRequest('/api/crm/website-intake-capability', 'PUT', capabilityInput), env);
+    expect(capability.status).toBe(200);
+    const capabilityRequest = upstream.mock.calls.at(-1)?.[0] as Request;
+    expect(capabilityRequest.headers.get('x-crm-human-confirmation')).toBe('1');
+    expect(capabilityRequest.headers.get('x-crm-agency-id')).toBe('org-a');
+
+    const list = await app.fetch(accountRequest('/api/crm/website-intake-submissions/list', 'POST', {
+      input: { status: 'new', limit: 25 },
+    }), env);
+    expect(list.status).toBe(200);
+    const transition = await app.fetch(accountRequest('/api/crm/website-intake-submissions/enquiry-1/status', 'POST', {
+      input: { id: 'enquiry-1', expectedRevision: 1, status: 'assigned' }, idempotencyKey: 'website-intake:transition-test',
+    }), env);
+    expect(transition.status).toBe(200);
+    expect((upstream.mock.calls.at(-1)?.[0] as Request).headers.get('x-crm-human-confirmation')).toBe('1');
+    const privacy = await app.fetch(accountRequest('/api/crm/website-intake-submissions/enquiry-1/privacy-proposals', 'POST', {
+      input: { id: 'enquiry-1', operation: 'export', reason: 'Customer access request' }, idempotencyKey: 'website-intake:privacy-propose',
+    }), env);
+    expect(privacy.status).toBe(200);
+    expect((upstream.mock.calls.at(-1)?.[0] as Request).headers.get('x-crm-human-confirmation')).toBe('1');
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-privacy/proposal-1/confirm', 'POST', {
+      input: { proposalId: 'proposal-1' }, idempotencyKey: 'website-intake:privacy-confirm',
+    }), env)).status).toBe(200);
+    expect((await app.fetch(accountRequest('/api/crm/operations/website.intake.list', 'POST', { input: {} }), env)).status).toBe(403);
+
+    for (const [path, body] of [
+      ['/api/crm/website-intake-capability', { confirmed: true, input: { enabled: false, expectedEnabled: true, expectedRevision: 1, qualificationRef: 'revoke' }, idempotencyKey: 'website-intake:revoke' }],
+      ['/api/crm/website-intake-submissions/list', { input: {} }],
+      ['/api/crm/website-intake-submissions/enquiry-1/status', { input: { id: 'enquiry-1', expectedRevision: 1, status: 'assigned' }, idempotencyKey: 'website-intake:status' }],
+    ] as const) {
+      const forged = accountRequest(path, path.endsWith('capability') ? 'PUT' : 'POST', body);
+      forged.headers.set('origin', 'https://attacker.example');
+      expect((await app.fetch(forged, env)).status).toBe(403);
+    }
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-capability'), env)).status).toBe(403);
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-submissions/list', 'POST', { input: { limit: 25 } }), env)).status).toBe(200);
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-submissions/enquiry-1/status', 'POST', {
+      input: { id: 'enquiry-1', expectedRevision: 1, status: 'assigned' }, idempotencyKey: 'website-intake:member-status',
+    }), env)).status).toBe(200);
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-submissions/enquiry-1/privacy-proposals', 'POST', {
+      input: { id: 'enquiry-1', operation: 'export', reason: 'Customer request' }, idempotencyKey: 'website-intake:member-privacy',
+    }), env)).status).toBe(403);
+    db.raw.prepare("DELETE FROM crm_people_release_approvals WHERE agency_id='org-a'").run();
+    expect(await (await app.fetch(accountRequest('/api/crm/website-intake-availability'), env)).json())
+      .toEqual({ enabled: true });
   });
 
   it('only returns active staff in the caller’s full CRM agency', async () => {
