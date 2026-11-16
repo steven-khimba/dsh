@@ -15,7 +15,7 @@ export function productionSettings(source) {
 
 /** @param {string} executable @param {string[]} args */
 function run(executable, args) {
-  const result = spawnSync(executable, args, { stdio: 'inherit', env: process.env });
+  const result = spawnSync(executable, args, { stdio: 'inherit', env: { ...process.env, WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST: '1' } });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${executable} failed (${String(result.signal ?? result.status)}).`);
 }
@@ -31,8 +31,10 @@ export async function workersBuild(qualificationOnly = false) {
     await writeFile(settingsPath, JSON.stringify(settings) + '\n', { flag: 'wx', mode: 0o600 });
     created = true;
     run('npm', ['run', 'build:packages']);
-    run('docker', ['build', '--platform', 'linux/amd64', '--build-arg', 'DSH_ENABLE_BROWSER_PRODUCT_POLICY=1', '-f', 'runtime/Dockerfile', '-t', 'dsh-office:qualification', '.']);
-    run('docker', ['run', '--rm', '--platform', 'linux/amd64', 'dsh-office:qualification', 'python3', 'runtime/verify-office.py']);
+    // Workers Builds runs Docker inside a container without bridge networking.
+    // Wrangler uses the same host network mode through the environment above.
+    run('docker', ['build', '--network', 'host', '--platform', 'linux/amd64', '--build-arg', 'DSH_ENABLE_BROWSER_PRODUCT_POLICY=1', '-f', 'runtime/Dockerfile', '-t', 'dsh-office:qualification', '.']);
+    run('docker', ['run', '--network', 'host', '--rm', '--platform', 'linux/amd64', 'dsh-office:qualification', 'python3', 'runtime/verify-office.py']);
     if (qualificationOnly) run('npm', ['run', 'check']);
     else run('node', ['scripts/deploy.mjs', 'production']);
   } finally {
