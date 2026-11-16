@@ -27,6 +27,7 @@ import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 
 const identifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const websiteIdentifier = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u);
+const publicTeamIdentifier = z.string().regex(/^public-team-[a-z0-9][a-z0-9-]{0,87}$/u);
 const websiteTelephone = z.string().trim().min(1).max(100).regex(/^\+?[0-9(). -]+$/u).refine(value => {
   const digits = value.replace(/\D/gu, '').length;
   return digits >= 7 && digits <= 15;
@@ -49,7 +50,25 @@ const websiteConfiguration = z.object({
       seen.add(office.id);
     }
   }),
-}).strict();
+  team: z.array(z.object({
+    id: publicTeamIdentifier,
+    name: z.string().trim().min(1).max(120),
+    title: z.string().trim().min(1).max(160).optional(),
+    officeId: websiteIdentifier.optional(),
+    telephone: websiteTelephone.optional(),
+    email: z.email().max(320).optional(),
+  }).strict()).min(1).max(100).optional(),
+}).strict().superRefine((configuration, context) => {
+  const offices = new Set(configuration.offices.map(office => office.id));
+  const team = new Set<string>();
+  for (const [index, member] of (configuration.team ?? []).entries()) {
+    if (team.has(member.id)) context.addIssue({ code: 'custom', path: ['team', index, 'id'], message: 'Team member IDs must be unique.' });
+    team.add(member.id);
+    if (member.officeId !== undefined && !offices.has(member.officeId)) {
+      context.addIssue({ code: 'custom', path: ['team', index, 'officeId'], message: 'Team member office must be public.' });
+    }
+  }
+});
 const operationPath = /^\/crm\/v1\/operations\/([A-Za-z][A-Za-z0-9._]{1,127})$/u;
 const runtimeOperations = new Set<string>(crmToolManifest.map(entry => entry.operation));
 const agencyDirectoryTable = 'crm_agencies';

@@ -32,6 +32,7 @@ const publicWebsiteTelephone = z.string().min(1).max(100).regex(/^\+?[0-9(). -]+
   const digits = value.replace(/\D/gu, '').length;
   return value === value.trim() && digits >= 7 && digits <= 15;
 }, 'Telephone numbers must be trimmed and contain 7 to 15 digits.');
+const publicTeamIdentifier = z.string().regex(/^public-team-[a-z0-9][a-z0-9-]{0,87}$/u);
 const publicWebsiteSite = z.object({
   siteId: z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u),
   name: z.string().min(1).max(120),
@@ -49,7 +50,25 @@ const publicWebsiteSite = z.object({
       seen.add(office.id);
     }
   }),
-}).strict();
+  team: z.array(z.object({
+    id: publicTeamIdentifier,
+    name: z.string().min(1).max(120),
+    title: z.string().min(1).max(160).optional(),
+    officeId: z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u).optional(),
+    telephone: publicWebsiteTelephone.optional(),
+    email: z.email().max(320).optional(),
+  }).strict()).min(1).max(100).optional(),
+}).strict().superRefine((configuration, context) => {
+  const offices = new Set(configuration.offices.map(office => office.id));
+  const team = new Set<string>();
+  for (const [index, member] of (configuration.team ?? []).entries()) {
+    if (team.has(member.id)) context.addIssue({ code: 'custom', path: ['team', index, 'id'], message: 'Team member IDs must be unique.' });
+    team.add(member.id);
+    if (member.officeId !== undefined && !offices.has(member.officeId)) {
+      context.addIssue({ code: 'custom', path: ['team', index, 'officeId'], message: 'Team member office must be public.' });
+    }
+  }
+});
 
 type CrmBinding = { fetch(request: Request): Promise<Response> };
 

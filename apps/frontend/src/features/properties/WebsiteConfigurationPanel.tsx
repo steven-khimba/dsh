@@ -5,6 +5,7 @@ import {
   saveWebsiteConfiguration,
   type PublicWebsiteConfiguration,
   type PublicWebsiteOffice,
+  type PublicWebsiteTeamMember,
   type WebsiteConfigurationState,
 } from '../../adapters/website-configuration-client.js';
 import { errorMessage } from './internal.js';
@@ -16,15 +17,24 @@ function blankOffice(offices: readonly PublicWebsiteOffice[]): PublicWebsiteOffi
   return { id: `office-${String(suffix)}`, name: '', address: '' };
 }
 
+function blankTeamMember(team: readonly PublicWebsiteTeamMember[]): PublicWebsiteTeamMember {
+  const ids = new Set(team.map(member => member.id));
+  let id = `public-team-${crypto.randomUUID()}`;
+  while (ids.has(id)) id = `public-team-${crypto.randomUUID()}`;
+  return { id, name: '' };
+}
+
 function editable(configuration: PublicWebsiteConfiguration | null): PublicWebsiteConfiguration {
   return configuration ?? { name: '', offices: [blankOffice([])] };
 }
 
 export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeClient }) {
   const nextOfficeKey = useRef(1);
+  const nextTeamKey = useRef(1);
   const [state, setState] = useState<WebsiteConfigurationState>();
   const [configuration, setConfiguration] = useState<PublicWebsiteConfiguration>(() => editable(null));
   const [officeKeys, setOfficeKeys] = useState<readonly string[]>(['public-office-row-0']);
+  const [teamKeys, setTeamKeys] = useState<readonly string[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(true);
   const [failure, setFailure] = useState<string>();
@@ -36,6 +46,7 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
         const next = editable(value.configuration);
         setState(value); setConfiguration(next);
         setOfficeKeys(next.offices.map(() => `public-office-row-${String(nextOfficeKey.current++)}`));
+        setTeamKeys((next.team ?? []).map(() => `public-team-row-${String(nextTeamKey.current++)}`));
       } })
       .catch((error: unknown) => { if (!controller.signal.aborted) setFailure(errorMessage(error)); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
@@ -44,6 +55,11 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
   const patchOffice = (index: number, patch: Partial<PublicWebsiteOffice>) => {
     setConfiguration(current => ({ ...current,
       offices: current.offices.map((office, position) => position === index ? { ...office, ...patch } : office) }));
+    setConfirmed(false); setSaved(false);
+  };
+  const patchTeamMember = (index: number, patch: Partial<PublicWebsiteTeamMember>) => {
+    setConfiguration(current => ({ ...current,
+      team: (current.team ?? []).map((member, position) => position === index ? { ...member, ...patch } : member) }));
     setConfirmed(false); setSaved(false);
   };
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -103,7 +119,11 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
               onChange={event => { patchOffice(index, { email: event.target.value || undefined }); }} />
           </label>
           {configuration.offices.length > 1 ? <button type="button" className="text-button"
-            onClick={() => { setConfiguration(current => ({ ...current, offices: current.offices.filter((_, position) => position !== index) }));
+            onClick={() => { setConfiguration(current => ({ ...current,
+              offices: current.offices.filter((_, position) => position !== index),
+              ...(current.team === undefined ? {} : { team: current.team.map(member => member.officeId === office.id
+                ? { ...member, officeId: undefined } : member) }),
+            }));
               setOfficeKeys(current => current.filter((_, position) => position !== index)); setConfirmed(false); setSaved(false); }}>
             Remove office
           </button> : null}
@@ -112,6 +132,53 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
           onClick={() => { setConfiguration(current => ({ ...current, offices: [...current.offices, blankOffice(current.offices)] }));
             setOfficeKeys(current => [...current, `public-office-row-${String(nextOfficeKey.current++)}`]); setConfirmed(false); setSaved(false); }}>
           Add office
+        </button> : null}
+      </section>
+      <section className="property-website-configuration__team" aria-labelledby="public-team-title">
+        <h3 id="public-team-title">Public team</h3>
+        <p>Add only people who have been reviewed for publication. Private DSH memberships are never added automatically.</p>
+        {(configuration.team ?? []).map((member, index) => <fieldset key={teamKeys[index]}>
+          <legend>Team member {String(index + 1)}</legend>
+          <label>Name
+            <input required maxLength={120} value={member.name}
+              onChange={event => { patchTeamMember(index, { name: event.target.value }); }} />
+          </label>
+          <label>Public title <span className="muted">(optional)</span>
+            <input maxLength={160} value={member.title ?? ''}
+              onChange={event => { patchTeamMember(index, { title: event.target.value || undefined }); }} />
+          </label>
+          <label>Office <span className="muted">(optional)</span>
+            <select value={member.officeId ?? ''}
+              onChange={event => { patchTeamMember(index, { officeId: event.target.value || undefined }); }}>
+              <option value="">No office shown</option>
+              {configuration.offices.map(office => <option key={office.id} value={office.id}>{office.name}</option>)}
+            </select>
+          </label>
+          <label>Telephone <span className="muted">(optional)</span>
+            <input maxLength={100} pattern={'\\+?(?:[(). \\-]*[0-9]){7,15}[(). \\-]*'}
+              title="Use 7 to 15 digits with spaces or + ( ) . -"
+              value={member.telephone ?? ''}
+              onChange={event => { patchTeamMember(index, { telephone: event.target.value || undefined }); }} />
+          </label>
+          <label>Email <span className="muted">(optional)</span>
+            <input type="email" maxLength={320} value={member.email ?? ''}
+              onChange={event => { patchTeamMember(index, { email: event.target.value || undefined }); }} />
+          </label>
+          <button type="button" className="text-button"
+            onClick={() => { setConfiguration(current => {
+              const team = (current.team ?? []).filter((_, position) => position !== index);
+              return { ...current, ...(team.length ? { team } : { team: undefined }) };
+            }); setTeamKeys(current => current.filter((_, position) => position !== index));
+            setConfirmed(false); setSaved(false); }}>
+            Remove team member
+          </button>
+        </fieldset>)}
+        {(configuration.team?.length ?? 0) < 100 ? <button type="button" className="text-button"
+          onClick={() => { setConfiguration(current => ({ ...current,
+            team: [...(current.team ?? []), blankTeamMember(current.team ?? [])] }));
+            setTeamKeys(current => [...current, `public-team-row-${String(nextTeamKey.current++)}`]);
+            setConfirmed(false); setSaved(false); }}>
+          Add team member
         </button> : null}
       </section>
       <label className="property-catalogue-admin__confirmation">

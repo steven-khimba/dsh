@@ -115,7 +115,7 @@ describe('CRM website catalogue gateway', () => {
       expect(await request.json()).toEqual({});
       return Response.json({ result: { siteId: 'coonan-public', name: 'Coonan Property', offices: [
         { id: 'maynooth', name: 'Maynooth', address: 'Main Street, Maynooth', telephone: '01 628 6128' },
-      ] } });
+      ], team: [{ id: 'public-team-will-coonan', name: 'Will Coonan', officeId: 'maynooth', telephone: '01 610 6053' }] } });
     });
     const response = await forwardWebsiteSite(new Request('https://office.example.com/website/v1/public/site', {
       headers: { authorization: headers.authorization, 'x-crm-site-id': headers['x-crm-site-id'] },
@@ -123,7 +123,7 @@ describe('CRM website catalogue gateway', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ siteId: 'coonan-public', name: 'Coonan Property', offices: [
       { id: 'maynooth', name: 'Maynooth', address: 'Main Street, Maynooth', telephone: '01 628 6128' },
-    ] });
+    ], team: [{ id: 'public-team-will-coonan', name: 'Will Coonan', officeId: 'maynooth', telephone: '01 610 6053' }] });
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect((await forwardWebsiteSite(new Request('https://office.example.com/website/v1/public/site'), { fetch })).status).toBe(403);
     const privateField = await forwardWebsiteSite(new Request('https://office.example.com/website/v1/public/site', {
@@ -136,6 +136,12 @@ describe('CRM website catalogue gateway', () => {
     }), { fetch: vi.fn(async () => Response.json({ result: { siteId: 'coonan-public', name: 'Coonan Property',
       offices: [{ id: 'maynooth', name: 'Maynooth', address: 'Main Street', telephone: 'Call reception' }] } })) });
     expect(invalidTelephone.status).toBe(502);
+    const privateMembership = await forwardWebsiteSite(new Request('https://office.example.com/website/v1/public/site', {
+      headers: { authorization: headers.authorization, 'x-crm-site-id': headers['x-crm-site-id'] },
+    }), { fetch: vi.fn(async () => Response.json({ result: { siteId: 'coonan-public', name: 'Coonan Property',
+      offices: [{ id: 'maynooth', name: 'Maynooth', address: 'Main Street' }],
+      team: [{ id: 'public-team-member', name: 'Private membership', userId: 'private-membership-id' }] } })) });
+    expect(privateMembership.status).toBe(502);
   });
 
   it('rejects oversized and invalid requests before CRM', async () => {

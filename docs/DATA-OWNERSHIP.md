@@ -95,12 +95,24 @@ agency owner may replace it. Provider connections and mailbox access remain unde
 their existing owners and authorisation checks.
 
 Consumer website public configuration belongs to CRM's existing, credential-bound
-website source. It contains only bounded public identity and office fields for that
-site; it does not derive from DSH's operational mailbox directory or CRM client
-organisations. DSH provides the owner/admin review and explicit human-confirmation
-UI, while CRM applies agency isolation, compare-and-swap and audit metadata. Public
-reads use the same site credential as the catalogue and return only the validated
-public projection. DSH stores no copy and declares no CRM-owned schema column.
+website source. It contains only bounded public identity, office and explicitly
+reviewed team-profile fields for that site; it does not derive from DSH users or
+memberships, the operational mailbox directory, CRM People, or CRM client
+organisations. A public team profile has a public-only identifier and may refer
+only to an office already present in the same public configuration. It never
+stores or exposes a private DSH user identifier. DSH provides the owner/admin
+review and explicit human-confirmation UI, while CRM applies agency isolation,
+compare-and-swap and audit metadata. Public reads use the same site credential as
+the catalogue and return only the validated public projection. DSH stores no copy
+and declares no CRM-owned schema column.
+
+Roll out team-profile support CRM first, DSH second and the consumer site third.
+Do not save a team-bearing configuration until both CRM and DSH recognise it.
+Once saved, keep compatible CRM and DSH versions during rollback; older strict
+parsers deliberately reject the additional field. Before rolling back to an older
+pair, republish the configuration without `team` through a compatible owner/admin
+editor and verify the credential-bound public-site response. Restoring code alone
+does not rewrite the JSON configuration held in the CRM directory.
 
 The private trace archive is a derived, immutable copy of new runtime activity.
 It carries the organisation, workspace and session identities of its source, but

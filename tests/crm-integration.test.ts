@@ -462,7 +462,8 @@ describe('standalone CRM DSH consumer boundary', () => {
     const { env, db } = await environment(); releaseDirectory(db);
     db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
     const configuration = { name: 'Coonan Property', legalName: 'Coonan Property Limited', accent: '#006633',
-      offices: [{ id: 'maynooth', name: 'Maynooth', address: 'Main Street, Maynooth', telephone: '01 628 6128' }] };
+      offices: [{ id: 'maynooth', name: 'Maynooth', address: 'Main Street, Maynooth', telephone: '01 628 6128' }],
+      team: [{ id: 'public-team-will-coonan', name: 'Will Coonan', officeId: 'maynooth', telephone: '01 610 6053' }] };
     const fetch = vi.fn(async (request: Request) => Response.json({ result: {
       siteId: 'coonan-public', configuration, configurationSha256: 'a'.repeat(64),
     }, forwarded: { path: new URL(request.url).pathname, human: request.headers.get('x-crm-human-confirmation'),
@@ -486,6 +487,16 @@ describe('standalone CRM DSH consumer boundary', () => {
       offices: [{ ...configuration.offices[0]!, telephone: 'Call reception' }] } };
     expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', {
       confirmed: true, input: invalidTelephone,
+    }), env)).status).toBe(400);
+    const invalidTeamOffice = { ...input, configuration: { ...configuration,
+      team: [{ ...configuration.team[0]!, officeId: 'private-membership-id' }] } };
+    expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', {
+      confirmed: true, input: invalidTeamOffice,
+    }), env)).status).toBe(400);
+    const privateMembershipReference = { ...input, configuration: { ...configuration,
+      team: [{ id: 'public-team-private-profile', name: 'Public profile', userId: 'private-membership-id' }] } };
+    expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', {
+      confirmed: true, input: privateMembershipReference,
     }), env)).status).toBe(400);
     db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
     expect((await app.fetch(accountRequest('/api/crm/website-public-configuration'), env)).status).toBe(403);
