@@ -3,9 +3,25 @@ import { expect, test, type Page } from '@playwright/test';
 const calendarDateKey = (date = new Date()) => `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 const currentMonthRoute = () => `/calendar-proof#calendar/month/${calendarDateKey()}`;
 const eventSlot = (page: Page) => page.locator('.calendar-slot-control').first();
+const agenda = (page: Page) => page.locator('#calendar-agenda:not([hidden])');
+const agendaEvent = (page: Page, title: string) => agenda(page).getByText(title, { exact: true });
+
+async function displayedEvent(page: Page, title: string) {
+  const agendaItem = agendaEvent(page, title);
+  return await agendaItem.isVisible()
+    ? agendaItem
+    : page.getByText(title, { exact: true }).first();
+}
+
+async function eventTrigger(page: Page) {
+  const slot = eventSlot(page);
+  return await slot.isVisible()
+    ? slot
+    : agenda(page).getByRole('button', { name: 'Add an event', exact: true });
+}
 
 async function openEventEditor(page: Page) {
-  await eventSlot(page).click();
+  await (await eventTrigger(page)).click();
   return page.getByRole('dialog', { name: 'Add event' });
 }
 
@@ -17,19 +33,19 @@ async function openPhoneEventEditor(page: Page) {
 
 test('revoked access clears retained events and closes the event editor', async ({ page }) => {
   await page.goto('/calendar-proof?revoke-access=1');
-  await expect(page.getByText('Morning briefing', { exact: true }).first()).toBeVisible();
+  await expect(agendaEvent(page, 'Morning briefing')).toBeVisible();
   await page.getByRole('button', { name: /Morning briefing/u }).last().click();
   await expect(page.getByRole('dialog', { name: 'Edit event' })).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(page.getByRole('alert')).toContainText('Calendar access was revoked.');
   await expect(page.getByText('Morning briefing', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(eventSlot(page)).toBeDisabled();
+  await expect(await eventTrigger(page)).toBeDisabled();
 });
 
 test('revoked access during event creation clears stale calendar state and revalidates permissions on retry', async ({ page }) => {
   await page.goto('/calendar-proof?revoke-mutation=create');
-  await expect(page.getByText('Morning briefing', { exact: true }).first()).toBeVisible();
+  await expect(agendaEvent(page, 'Morning briefing')).toBeVisible();
   const editor = await openEventEditor(page);
   await editor.getByLabel('Title').fill('Permission proof');
   await editor.getByRole('button', { name: 'Save event' }).click();
@@ -37,16 +53,16 @@ test('revoked access during event creation clears stale calendar state and reval
   await expect(page.getByRole('alert')).toContainText('Calendar access was revoked.');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByText('Morning briefing', { exact: true })).toHaveCount(0);
-  await expect(eventSlot(page)).toBeDisabled();
+  await expect(await eventTrigger(page)).toBeDisabled();
 
   await page.getByRole('button', { name: 'Refresh events' }).click();
-  await expect(page.getByText('Morning briefing', { exact: true }).first()).toBeVisible();
-  await expect(eventSlot(page)).toBeEnabled();
+  await expect(agendaEvent(page, 'Morning briefing')).toBeVisible();
+  await expect(await eventTrigger(page)).toBeEnabled();
 });
 
 test('revoked access during event update clears stale state despite an older pending read', async ({ page }) => {
   await page.goto('/calendar-proof?revoke-mutation=update&slow-stale-read=1');
-  await expect(page.getByText('Morning briefing', { exact: true }).first()).toBeVisible();
+  await expect(agendaEvent(page, 'Morning briefing')).toBeVisible();
   await page.getByRole('button', { name: /Morning briefing/u }).last().click();
   const editor = page.getByRole('dialog', { name: 'Edit event' });
   await editor.getByLabel('Title').fill('Stale update');
@@ -58,12 +74,12 @@ test('revoked access during event update clears stale state despite an older pen
   await expect(page.getByText('Morning briefing', { exact: true })).toHaveCount(0);
   await page.waitForTimeout(300);
   await expect(page.getByText('Morning briefing', { exact: true })).toHaveCount(0);
-  await expect(eventSlot(page)).toBeDisabled();
+  await expect(await eventTrigger(page)).toBeDisabled();
 });
 
 test('revoked access during event deletion clears stale calendar state', async ({ page }) => {
   await page.goto('/calendar-proof?revoke-mutation=delete');
-  await expect(page.getByText('Morning briefing', { exact: true }).first()).toBeVisible();
+  await expect(agendaEvent(page, 'Morning briefing')).toBeVisible();
   await page.getByRole('button', { name: /Morning briefing/u }).last().click();
   await page.getByRole('dialog', { name: 'Edit event' }).getByRole('button', { name: 'Delete event' }).click();
   await page.getByRole('alertdialog', { name: 'Delete calendar event?' }).getByRole('button', { name: 'Delete event' }).click();
@@ -71,34 +87,34 @@ test('revoked access during event deletion clears stale calendar state', async (
   await expect(page.getByRole('alert')).toContainText('Calendar access was revoked.');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByText('Morning briefing', { exact: true })).toHaveCount(0);
-  await expect(eventSlot(page)).toBeDisabled();
+  await expect(await eventTrigger(page)).toBeDisabled();
 });
 
 test('a failed source bootstrap recovers on manual refresh and restores event writes', async ({ page }) => {
   await page.goto('/calendar-proof?source-bootstrap-fails-once=1');
   await expect(page.getByRole('alert')).toContainText('Calendar sources are temporarily unavailable.');
-  await expect(eventSlot(page)).toBeDisabled();
+  await expect(await eventTrigger(page)).toBeDisabled();
   await expect(page.getByText('Morning briefing', { exact: true })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Refresh events' }).click();
-  await expect(page.getByText('Morning briefing', { exact: true }).first()).toBeVisible();
-  await expect(eventSlot(page)).toBeEnabled();
+  await expect(agendaEvent(page, 'Morning briefing')).toBeVisible();
+  await expect(await eventTrigger(page)).toBeEnabled();
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.calendarSourceReads)).toBe('2');
 
   const editor = await openEventEditor(page);
   await editor.getByLabel('Title').fill('Recovered source write');
   await editor.getByRole('button', { name: 'Save event' }).click();
-  await expect(page.getByText('Recovered source write', { exact: true }).first()).toBeVisible();
+  await expect(agendaEvent(page, 'Recovered source write')).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.calendarMutations)).toBe('1');
 });
 
 test('an ordinary event refresh failure preserves loaded calendar state and write access', async ({ page }) => {
   await page.goto('/calendar-proof?event-refresh-fails-once=1');
-  await expect(page.getByText('Morning briefing', { exact: true }).first()).toBeVisible();
+  await expect(agendaEvent(page, 'Morning briefing')).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(page.getByRole('alert')).toContainText('Calendar events are temporarily unavailable.');
-  await expect(page.getByText('Morning briefing', { exact: true }).first()).toBeVisible();
-  await expect(eventSlot(page)).toBeEnabled();
+  await expect(agendaEvent(page, 'Morning briefing')).toBeVisible();
+  await expect(await eventTrigger(page)).toBeEnabled();
 });
 
 test('Calendar opens its bare route in week view without the redundant page introduction', async ({ page }) => {
@@ -177,7 +193,7 @@ test('Calendar combines sources and supports event creation and filtering', asyn
   await editor.getByLabel('Location').fill('Teams');
   await editor.getByRole('button', { name: 'Save event' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByText('Vendor call', { exact: true }).first()).toBeVisible();
+  await expect(agendaEvent(page, 'Vendor call')).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.calendarMutations)).toBe('1');
 });
 
@@ -199,13 +215,13 @@ test('Calendar edits and deletes an existing event', async ({ page }) => {
   const editor = page.getByRole('dialog', { name: 'Edit event' });
   await editor.getByLabel('Title').fill('Team briefing');
   await editor.getByRole('button', { name: 'Save event' }).click();
-  await expect(page.getByText('Team briefing', { exact: true }).first()).toBeVisible();
+  await expect(agendaEvent(page, 'Team briefing')).toBeVisible();
   await page.getByRole('button', { name: /Team briefing/u }).last().click();
   await page.getByRole('dialog', { name: 'Edit event' }).getByRole('button', { name: 'Delete event' }).click();
   const confirmation = page.getByRole('alertdialog', { name: 'Delete calendar event?' });
   await expect(confirmation).toContainText('This permanently removes “Team briefing”');
   await confirmation.getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.getByText('Team briefing', { exact: true }).first()).toBeVisible();
+  await expect(agendaEvent(page, 'Team briefing')).toBeVisible();
   await page.getByRole('dialog', { name: 'Edit event' }).getByRole('button', { name: 'Delete event' }).click();
   await page.getByRole('alertdialog', { name: 'Delete calendar event?' }).getByRole('button', { name: 'Delete event' }).click();
   await expect(page.getByText('Team briefing', { exact: true })).toHaveCount(0);
@@ -255,7 +271,7 @@ test('Calendar creates a one-day all-day event from the default same-date inputs
   expect((await editor.getByLabel('Starts').inputValue()).slice(0, 10)).toBe((await editor.getByLabel('Ends').inputValue()).slice(0, 10));
   await editor.getByRole('button', { name: 'Save event' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByText('Office closed', { exact: true })).toBeVisible();
+  await expect(await displayedEvent(page, 'Office closed')).toBeVisible();
 });
 
 test('Calendar uses date-only controls for all-day events on a phone', async ({ page }) => {
@@ -337,7 +353,7 @@ test('Calendar handles empty source filters and events spanning midnight', async
 
 test('Calendar closes its editor with Escape and restores trigger focus', async ({ page }) => {
   await page.goto('/calendar-proof');
-  const addEvent = eventSlot(page);
+  const addEvent = await eventTrigger(page);
   await addEvent.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog', { name: 'Add event' })).toBeVisible();
