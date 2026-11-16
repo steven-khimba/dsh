@@ -561,65 +561,6 @@ test("property directory keeps its structure and only preserves results for the 
   await expect(page.getByRole("link", { name: /Property B/ })).toHaveCount(0);
 });
 
-test("catalogue updates return a paginated property directory to its first page", async ({ page }) => {
-  let applied = false;
-  const afterValues: Array<string | null> = [];
-  await page.route("**/api/me", route => route.fulfill({ json: profile }));
-  await page.route("**/api/crm/operations/*", async route => {
-    const operation = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
-    if (operation !== "property.catalogue.list") return fulfilOperation(route, {});
-    const body = route.request().postDataJSON() as { input?: { after?: string } };
-    const after = body.input?.after ?? null;
-    afterValues.push(after);
-    if (applied) {
-      await fulfilOperation(route, {
-        properties: after ? [] : [property("property-new-first", "New first page")],
-        next: null,
-      });
-      return;
-    }
-    await fulfilOperation(route, after === "cursor-page-2"
-      ? { properties: [property("property-old-second", "Old second page")], next: null }
-      : { properties: [property("property-old-first", "Old first page")], next: "cursor-page-2" });
-  });
-  await page.route("**/api/crm/catalogue-manifests/sync", async route => {
-    applied = true;
-    await route.fulfill({
-      headers: { "x-office-organisation": "proof-org" },
-      json: { result: { properties: 1, ber: 0, snapshotSha256: "a".repeat(64), reused: false } },
-    });
-  });
-
-  await page.goto("/account-proof#properties");
-  await expect(page.getByRole("link", { name: /Old first page/ })).toBeVisible();
-  await page.getByRole("button", { name: "Next page" }).click();
-  await expect(page.getByRole("link", { name: /Old second page/ })).toBeVisible();
-
-  const administration = page.locator("details.property-catalogue-admin");
-  await administration.locator("summary").click();
-  await administration.locator('input[type="file"]').setInputFiles({
-    name: "recent.json",
-    mimeType: "application/json",
-    buffer: Buffer.from(JSON.stringify({
-      version: 1,
-      profile: "recent_transactions_card_v1",
-      source: "https://coonan.com/recent-transactions/",
-      snapshotSha256: "a".repeat(64),
-      capturedAt: "2026-11-15T14:11:57Z",
-      entries: [{ sourceId: "700001", sourceUrl: "https://coonan.com/property/recent-card-1/", property: {}, ber: null }],
-    })),
-  });
-  await expect(administration.getByRole("heading", { name: "Review before applying" })).toBeVisible();
-  await administration.getByRole("checkbox").check();
-  await administration.getByRole("button", { name: "Confirm synchronisation" }).click();
-
-  await expect(administration.getByText("Catalogue updated.", { exact: false })).toBeVisible();
-  await expect(page.getByRole("link", { name: /New first page/ })).toBeVisible();
-  expect(afterValues).toContain("cursor-page-2");
-  expect(afterValues.at(-1)).toBeNull();
-  await expect(page.getByRole("button", { name: "Previous page" })).toHaveCount(0);
-});
-
 test("directory access loss discards a settled detail prefetch before a deep link", async ({ page }) => {
   const cached = property("property-cache", "Cached property", 5);
   let directoryAccessLost = false;

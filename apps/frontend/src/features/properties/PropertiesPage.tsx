@@ -62,8 +62,12 @@ export function PropertiesPage(props: PropertiesPageProps) {
     if (!inRecord && previouslyInRecord.current) {
       const top = directoryScroll.current;
       if (top !== undefined)
+        // Let both the retained directory and the account shell finish their
+        // return layout before restoring the saved document position.
         requestAnimationFrame(() => {
-          window.scrollTo({ top });
+          requestAnimationFrame(() => {
+            window.scrollTo({ top });
+          });
         });
     }
     previouslyInRecord.current = inRecord;
