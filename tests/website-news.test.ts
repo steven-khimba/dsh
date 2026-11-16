@@ -199,6 +199,7 @@ describe('DSH-managed consumer News', () => {
       ['external-link', content('Visit https://spam.example')],
       ['future-date', content('Future', now() + 86_400)],
       ['bad-heading-order', { ...content(), blocks: [{ type: 'heading', level: 3, text: 'Orphan subheading' }] }],
+      ['legal-resources', { ...content(), legalResources: { officialLinks: ['dpc-raise-concern'] } }],
     ] as const) {
       expect((await app.fetch(mutation(`/api/website-pages/news/${slug}/draft`, 'PUT', {
         siteId: 'site-a', expectedRevision: null, content: invalidContent,

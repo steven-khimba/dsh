@@ -31,6 +31,18 @@ const pageIdentity = z.discriminatedUnion('slug', [
   z.object({ slug: z.literal('terms-and-conditions'), type: z.literal('legal') }),
 ]);
 const publicSlug = z.enum(['about', 'buying', 'services', 'privacy-policy', 'terms-and-conditions']);
+const legalPageSlugs = new Set<z.infer<typeof publicSlug>>(['privacy-policy', 'terms-and-conditions']);
+const officialLegalLink = z.enum(['dpc-raise-concern', 'psra-register', 'psra-complaints']);
+const legalResources = z.object({
+  contactEmail: z.string().trim().toLowerCase().max(254).pipe(z.email()).optional(),
+  officialLinks: z.array(officialLegalLink).max(officialLegalLink.options.length).superRefine((links, context) => {
+    const seen = new Set<z.infer<typeof officialLegalLink>>();
+    for (const [index, link] of links.entries()) {
+      if (seen.has(link)) context.addIssue({ code: 'custom', path: [index], message: 'Official legal links must be unique.' });
+      seen.add(link);
+    }
+  }).optional(),
+}).strict();
 const section = z.object({
   id: z.string().min(1).max(60).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
   heading: editorialText(160),
@@ -40,6 +52,7 @@ const content = z.object({
   title: editorialText(160),
   description: editorialText(320).optional(),
   sections: z.array(section).min(1).max(20),
+  legalResources: legalResources.optional(),
 }).strict().superRefine((value, context) => {
   const ids = new Set<string>();
   for (const [index, item] of value.sections.entries()) {
@@ -73,7 +86,11 @@ const draftInput = z.object({
   identity: pageIdentity,
   expectedRevision: z.number().int().positive().nullable(),
   content,
-}).strict();
+}).strict().superRefine((value, context) => {
+  if (value.content.legalResources !== undefined && !legalPageSlugs.has(value.identity.slug)) {
+    context.addIssue({ code: 'custom', path: ['content', 'legalResources'], message: 'Legal resources are allowed only on legal pages.' });
+  }
+});
 const newsDraftInput = z.object({
   siteId: identifier,
   expectedRevision: z.number().int().positive().nullable(),
@@ -100,12 +117,21 @@ interface NewsRow {
   version_id: string; version: number; content_json: string; created_at: number;
 }
 
-function decodeContent(value: string): WebsiteContent {
+function decodePageIdentity(slug: unknown, type: unknown): z.infer<typeof pageIdentity> {
+  const parsed = pageIdentity.safeParse({ slug, type });
+  if (!parsed.success) throw new HTTPException(500, { message: 'A website page identity is invalid.' });
+  return parsed.data;
+}
+
+function decodeContent(value: string, identity: z.infer<typeof pageIdentity>): WebsiteContent {
   let decoded: unknown;
   try { decoded = JSON.parse(value); }
   catch { throw new HTTPException(500, { message: 'A website page version is invalid.' }); }
   const parsed = content.safeParse(decoded);
   if (!parsed.success) throw new HTTPException(500, { message: 'A website page version is invalid.' });
+  if (parsed.data.legalResources !== undefined && !legalPageSlugs.has(identity.slug)) {
+    throw new HTTPException(500, { message: 'A website page version is invalid.' });
+  }
   return parsed.data;
 }
 
@@ -119,10 +145,11 @@ function decodeNewsContent(value: string): NewsContent {
 }
 
 function present(row: PageRow) {
+  const identity = decodePageIdentity(row.slug, row.page_type);
   return {
     id: row.id, siteId: row.site_id, type: row.page_type, slug: row.slug, revision: row.revision,
     publishedVersionId: row.published_version_id, publishedAt: row.published_at,
-    latestVersion: { id: row.version_id, version: row.version, content: decodeContent(row.content_json), createdAt: row.created_at },
+    latestVersion: { id: row.version_id, version: row.version, content: decodeContent(row.content_json, identity), createdAt: row.created_at },
   };
 }
 
@@ -404,8 +431,8 @@ websitePages.post('/:pageId/publish', async c => {
   const pageId = z.uuid().parse(c.req.param('pageId'));
   const input = publishInput.parse(await boundedJson(c.req.raw, 16 * 1024));
   await membership(c.env, principal, ['owner', 'admin']);
-  const page = await c.env.DB.prepare('SELECT site_id,page_type FROM estate_website_pages WHERE id=? AND organisation_id=?')
-    .bind(pageId, principal.organisationId).first<{ site_id: string; page_type: string }>();
+  const page = await c.env.DB.prepare('SELECT site_id,page_type,slug FROM estate_website_pages WHERE id=? AND organisation_id=?')
+    .bind(pageId, principal.organisationId).first<{ site_id: string; page_type: string; slug: string }>();
   if (!page) throw new HTTPException(404, { message: 'Website page not found.' });
   await requirePublishing(c.env, principal, page.site_id, c.req.raw.signal);
   const isNews = page.page_type === 'standard';
@@ -414,6 +441,12 @@ websitePages.post('/:pageId/publish', async c => {
       WHERE version.id=? AND version.page_id=? AND version.organisation_id=?`)
       .bind(input.versionId, pageId, principal.organisationId).first<{ content_json: string }>();
     if (candidate) decodeNewsContent(candidate.content_json);
+  } else {
+    const identity = decodePageIdentity(page.slug, page.page_type);
+    const candidate = await c.env.DB.prepare(`SELECT version.content_json FROM estate_website_page_versions version
+      WHERE version.id=? AND version.page_id=? AND version.organisation_id=?`)
+      .bind(input.versionId, pageId, principal.organisationId).first<{ content_json: string }>();
+    if (candidate) decodeContent(candidate.content_json, identity);
   }
   const receipt = await estateReceipt(c.req.raw, principal, `website-page-publish:${pageId}`, input);
   if (!receipt) throw new HTTPException(428, { message: 'An idempotency key is required.' });
@@ -463,7 +496,7 @@ export async function publicWebsitePage(request: Request, env: Env, pageSlug: st
   }
   return Response.json({ siteId: row.site_id, page: {
     type: row.page_type, slug: row.slug, revision: row.published_revision, version: row.version, publishedAt: row.published_at,
-    content: decodeContent(row.content_json),
+    content: decodeContent(row.content_json, decodePageIdentity(row.slug, row.page_type)),
   } }, { headers: { 'cache-control': 'no-store' } });
 }
 
