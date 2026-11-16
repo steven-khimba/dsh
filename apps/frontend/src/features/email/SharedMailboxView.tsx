@@ -79,12 +79,12 @@ export function SharedMailboxView({ organisationId, mailbox, createClient = crea
       </section>
       <section className="email-reader" aria-label="Message detail">
         {detail && selected ? <div className="email-reader-toolbar email-reader-toolbar--readonly">
-          <button type="button" className="email-reader-back" aria-label="Back to messages" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>
+          <button type="button" className="email-reader-back" data-office-native-back="" aria-label="Back to messages" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg>
             <span>Email</span>
           </button>
           <span>Read only</span>
-        </div> : <button type="button" className="email-reader-back" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>}
+        </div> : <button type="button" className="email-reader-back" data-office-native-back={selected ? '' : undefined} onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>}
         {error && selected ? <p className="email-alert error" role="alert">{error}</p> : null}
         {detail && selected ? <article><header><h3>{detail.subject || '(No subject)'}</h3><div className="email-message-meta"><p title={detail.from}><strong>From</strong> {detail.from}</p><time dateTime={detail.date}>{displayDate(detail.date)}</time></div></header><pre className="email-body">{detail.text || detail.snippet || '(Empty message)'}</pre></article>
           : selected && !error ? <p role="status">Loading message…</p>

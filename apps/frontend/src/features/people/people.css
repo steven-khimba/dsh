@@ -398,3 +398,7 @@
   .staff-directory dl>div:last-child{grid-column:auto}
   .people-merge-review dl>div{grid-template-columns:1fr;gap:3px}
 }
+
+@media (max-width: 767px) {
+  html[data-office-shell-back] .people-record-header .office-page-header__heading { padding-left: 0; }
+}

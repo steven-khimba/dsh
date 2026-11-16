@@ -110,7 +110,7 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
           }
         }
       }}><fieldset disabled={busy} className="website-edit-fields">
-      <button type="button" className="text-button website-settings-back" onClick={() => { setSection(null); }}>‹ Website settings</button>
+      <button type="button" data-office-back className="text-button website-settings-back" onClick={() => { setSection(null); }}>‹ Website settings</button>
       <div className="website-settings-editor" data-configuration-section="details" hidden={section !== 'details'}>
       <h3>Website details</h3><p>These details are published on your organisation’s website.</p>
       <label>Website name

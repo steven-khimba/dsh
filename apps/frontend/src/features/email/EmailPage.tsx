@@ -168,7 +168,7 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
 
   return <section className="email-page" aria-label="Email" aria-busy={loading}>
     {!loading && controller && tab === 'drafts' ? <div className="email-mailbox-toolbar" aria-label="Mailbox controls">
-      <GhostIconButton icon="left" label="Back to mailbox" disabled={draftBusy} onClick={() => { openInbox(); }} />
+      <GhostIconButton icon="left" label="Back to mailbox" data-office-native-back="" disabled={draftBusy} onClick={() => { openInbox(); }} />
       <label className="email-toolbar-select"><select aria-label="Folder" value="local-drafts" disabled={draftBusy} onChange={event => { if (event.target.value.startsWith('folder:')) openInbox(event.target.value.slice(7)); }}>
         {folders.length ? folders.map(item => <option key={item.path} value={`folder:${item.path}`}>{item.name}</option>) : <option value="folder:">Inbox</option>}
         <option value="local-drafts">Local drafts</option>

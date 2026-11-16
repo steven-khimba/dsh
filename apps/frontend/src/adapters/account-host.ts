@@ -44,14 +44,40 @@ export function accountHost() {
     profileChanged() { bridge?.post({ type: 'dsh-office:profile-changed', value: 'updated' }); },
     onProfileRefresh(listener: () => void): () => void {
       if (!embedded || !bridge || !trustedParentOrigin) return () => undefined;
+      let backSupported = false;
+      let lastAvailable: boolean | undefined;
+      const findBack = (): HTMLButtonElement | undefined => {
+        if (!isPanelActive() || document.querySelector('dialog[open]')) return undefined;
+        const target = [...document.querySelectorAll<HTMLButtonElement>('button[data-office-back]')].reverse().find(button => {
+          if (button.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+          for (let element = button.parentElement; element; element = element.parentElement) {
+            const style = getComputedStyle(element);
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
+          }
+          return true;
+        });
+        return target && !target.matches(':disabled') ? target : undefined;
+      };
+      const updateBack = () => {
+        if (!backSupported) return;
+        const available = findBack() !== undefined;
+        if (available !== lastAvailable) { lastAvailable = available; bridge.post({ type: 'dsh-office:back-state', available }); }
+      };
+      const observer = new MutationObserver(updateBack);
+      observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'inert', 'disabled', 'open', 'style', 'class'] });
       const receive = (event: MessageEvent<unknown>) => {
         const message = trustedOfficeParentMessage(event, { source: window.parent, origin: trustedParentOrigin });
-        if (message?.type === 'dsh-office:panel-activity') setPanelActive(message.active);
+        if (message?.type === 'dsh-office:panel-activity') { setPanelActive(message.active); updateBack(); }
+        else if (message?.type === 'dsh-office:back-support') {
+          backSupported = true;
+          document.documentElement.dataset['officeShellBack'] = '';
+          updateBack();
+        } else if (message?.type === 'dsh-office:back' && backSupported) findBack()?.click();
         else if (message?.type === 'dsh-office:refresh-profile' && isPanelActive()) listener();
       };
       window.addEventListener('message', receive);
       bridge.post({ type: 'dsh-office:panel-ready' });
-      return () => { window.removeEventListener('message', receive); };
+      return () => { observer.disconnect(); delete document.documentElement.dataset['officeShellBack']; window.removeEventListener('message', receive); };
     },
     onSignOutRequest(listener: () => void): () => void {
       if (!embedded || !bridge || !trustedParentOrigin) return () => undefined;

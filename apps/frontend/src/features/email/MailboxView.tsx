@@ -182,7 +182,7 @@ export function MailboxView(props: { readonly controller: EmailController; reado
     </section>
     <section ref={readerRef} className="email-reader" aria-label="Message detail">
       {detail && selected !== undefined ? <div className="email-reader-toolbar">
-        <button type="button" className="email-reader-back" aria-label="Back to messages" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>
+        <button type="button" className="email-reader-back" data-office-native-back="" aria-label="Back to messages" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg>
           <span>Email</span>
         </button>
@@ -198,7 +198,7 @@ export function MailboxView(props: { readonly controller: EmailController; reado
             <div>{selectedRow?.flagsSupported !== false ? <button type="button" onClick={() => { run(() => mark(selectedRow?.seen ? 'unread' : 'read')).catch(() => undefined); }}>{selectedRow?.seen ? 'Mark unread' : 'Mark read'}</button> : null}<button type="button" onClick={() => { run(() => reply(true)).catch(() => undefined); }}>Reply all</button></div>
           </details>
         </div>
-      </div> : <button type="button" className="email-reader-back" onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>}
+      </div> : <button type="button" className="email-reader-back" data-office-native-back={selected !== undefined ? '' : undefined} onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>}
       {error && selected !== undefined ? <p className="email-alert error" role="alert">{error}</p> : null}
       {detail && selected !== undefined ? <article>
         <header><h3>{detail.subject || '(No subject)'}</h3><div className="email-message-meta"><p title={addresses(detail.from)}><strong>From</strong> {addresses(detail.from)}</p><time dateTime={detail.date}>{date(detail.date)}</time></div></header>

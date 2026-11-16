@@ -79,3 +79,6 @@ button:disabled { cursor:default; opacity:.55 }
 .office-dialog .photo-dialog-actions {
   position:sticky; bottom:0; z-index:2; padding-block:16px; background:var(--surface);
 }
+
+/* The workspace shell presents this page-level action in its mobile header. */
+@media (max-width: 767px) { html[data-office-shell-back] button[data-office-back]:not([data-office-back-keep]) { display: none !important; } }

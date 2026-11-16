@@ -318,7 +318,7 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
       {step === 'preview' && article ? <section className="news-guided__body" aria-label="Preview article">
         <div><h3>Preview your article</h3><p className="website-editor-help">This is the saved draft, version {String(article.latestVersion.version)}. Review it before publishing.</p></div>
         <WebsiteNewsPreview article={article} />
-        <div className="news-guided__actions"><button type="button" className="secondary" onClick={() => { setStep('write'); }}>Back to writing</button>
+        <div className="news-guided__actions"><button type="button" data-office-back data-office-back-keep className="secondary" onClick={() => { setStep('write'); }}>Back to writing</button>
           <button type="button" onClick={() => { setStep('publish'); }}>Continue to publish</button></div>
       </section> : null}
       {step === 'publish' && article ? <section className="news-guided__body news-guided__publish" aria-label="Publish article">
@@ -328,7 +328,7 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
           onPublishConfirmed={setConfirmed} onRemoveConfirmed={setRemoveConfirmed}
           onPublish={publish} onUnpublish={unpublish} />
         {article.publishedVersionId && publicOrigin ? <a href={`${publicOrigin}/news/${article.slug}`} target="_blank" rel="noreferrer">View live article</a> : null}
-        <div className="news-guided__actions"><button type="button" className="secondary" onClick={() => { setConfirmed(false); setRemoveConfirmed(false); setStep('preview'); }}>Back to preview</button></div>
+        <div className="news-guided__actions"><button type="button" data-office-back data-office-back-keep className="secondary" onClick={() => { setConfirmed(false); setRemoveConfirmed(false); setStep('preview'); }}>Back to preview</button></div>
       </section> : null}
       {message ? <p className="property-catalogue-admin__receipt" role="status">{message}</p> : null}
     </fieldset></form> : null}

@@ -3,12 +3,15 @@ import { expect, test, type Page } from '@playwright/test';
 test('mobile opens a message and returns to the inbox, including read errors', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 700 });
   await page.goto('/email-proof?mailbox=1');
+  await expect(page.locator('[data-office-native-back]')).toHaveCount(0);
   await page.getByRole('button', { name: /Viewing request/u }).click();
+  await expect(page.getByRole('button', { name: 'Back to messages' })).toHaveAttribute('data-office-native-back', '');
   await expect(page.getByRole('region', { name: 'Messages' })).toBeHidden();
   await expect(page.getByText('Can I arrange a viewing?')).toBeInViewport();
   await page.screenshot({ path: testInfo.outputPath('email-reader-mobile.png') });
   await page.getByRole('button', { name: 'Back to messages' }).click();
   await expect(page.getByRole('button', { name: /Viewing request/u })).toBeVisible();
+  await expect(page.locator('[data-office-native-back]')).toHaveCount(0);
   await page.getByRole('button', { name: /Viewing request/u }).click();
   await expect(page.getByText('Can I arrange a viewing?')).toBeVisible();
 
@@ -165,6 +168,17 @@ test('Inbox requires confirmation before discarding unsaved draft edits', async 
   await expect(page.getByRole('heading', { name: 'No mailbox connected' })).toBeVisible();
 });
 
+test('the mobile draft back action preserves the unsaved-edit confirmation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openEditedDraft(page);
+  const back = page.getByRole('button', { name: 'Back to drafts', exact: true });
+  await expect(back).toHaveAttribute('data-office-native-back', '');
+  await expect(page.getByRole('button', { name: 'Back to mailbox' })).toHaveAttribute('data-office-native-back', '');
+  page.once('dialog', dialog => { expect(dialog.message()).toBe('Discard unsaved edits and return to drafts?'); dialog.dismiss().catch(() => undefined); });
+  await back.click();
+  await expect(page.getByLabel('Message')).toHaveValue('Unsaved changes');
+});
+
 test('draft deletion uses a focused confirmation dialog and mobile shows either the list or editor', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/email-proof');
@@ -172,6 +186,7 @@ test('draft deletion uses a focused confirmation dialog and mobile shows either 
   await page.getByRole('button', { name: /Saved subject/u }).click();
   await expect(page.getByRole('region', { name: 'Draft editor' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Local drafts · 1' })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Back to drafts', exact: true })).toHaveAttribute('data-office-native-back', '');
   await page.getByRole('button', { name: 'Back to drafts', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Local drafts · 1' })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Draft editor' })).toBeHidden();

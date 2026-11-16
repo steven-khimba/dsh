@@ -259,7 +259,7 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
       {telephone ? <GhostIconLink icon="call" label="Call" href={telephone} /> : null}
       <GhostIconButton icon="more" label="More actions" onClick={() => { openMore('menu'); }} />
     </>}>
-      <GhostIconButton icon="left" label={`All ${directory[record.kind].plural}`} className="people-back" onClick={onBack} />
+      <GhostIconButton icon="left" data-office-back label={`All ${directory[record.kind].plural}`} className="people-back" onClick={onBack} />
       {record.kind === 'person' ? <ContactRoles client={client} record={record} compact /> : null}
     </PageHeader>
     {record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
@@ -395,7 +395,7 @@ export function PeoplePage(props: FeatureProps) {
     if (!currentDetail) {
       const previewDetail: PartyDetail | undefined = currentPreview && !recordFailure ? { record: currentPreview, linkedParties: [] } : undefined;
       recordContent = <>
-        <PageHeader title={previewDetail ? peopleRecordName(previewDetail.record) : 'People record'}><button type="button" className="people-back" onClick={() => { props.onNavigate('#people'); }}>← All people</button></PageHeader>
+        <PageHeader title={previewDetail ? peopleRecordName(previewDetail.record) : 'People record'}><button type="button" data-office-back className="people-back" onClick={() => { props.onNavigate('#people'); }}>← All people</button></PageHeader>
         {recordFailure
           ? <><p role="alert" className="people-error">{recordFailure}</p><button type="button" className="people-secondary" onClick={() => { setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button></>
           : <>{previewDetail ? <Summary detail={previewDetail} organisationId={organisationId} /> : <section className="people-summary" aria-busy="true"><h2>Contact details</h2></section>}<p role="status" className="people-status">Retrieving the latest details…</p></>}

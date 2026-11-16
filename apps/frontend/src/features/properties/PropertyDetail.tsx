@@ -294,6 +294,7 @@ export function PropertyDetail({
         <PageHeader title="Property details" />
         <button
           type="button"
+          data-office-back
           className="text-button"
           onClick={() => {
             props.onNavigate("#properties");
@@ -323,6 +324,7 @@ export function PropertyDetail({
         <PageHeader title={property.title} />
         <button
           type="button"
+          data-office-back
           className="text-button"
           onClick={() => {
             props.onNavigate("#properties");
@@ -405,7 +407,7 @@ export function PropertyDetail({
     <article className="property-detail">
       <PageHeader title={summary.title} />
       <div className="property-toolbar">
-        <button type="button" className="text-button property-back" aria-label="Back to properties" onClick={() => { props.onNavigate("#properties"); }}>
+        <button type="button" data-office-back className="text-button property-back" aria-label="Back to properties" onClick={() => { props.onNavigate("#properties"); }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
           Properties
         </button>

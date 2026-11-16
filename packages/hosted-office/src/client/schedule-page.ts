@@ -53,6 +53,7 @@ interface DialogKeyEvent extends KeyEvent {
 
 interface MarkerElement {
   readonly textContent?: string | null;
+  getAttribute(name: string): string | null;
   querySelector(selector: string): MarkerElement | null;
   setAttribute(name: string, value: string): void;
   removeAttribute(name: string): void;
@@ -313,7 +314,12 @@ export function createOfficeSchedulePage(
       const Observer = browser.MutationObserver;
       if (browserDocument === undefined || Observer === undefined) return undefined;
       const marker = 'data-office-schedule-delete-dialog';
+      const backMarker = 'data-office-native-back';
       const annotate = (): void => {
+        for (const button of Array.from(browserDocument.querySelectorAll('.office-schedule__detail-pane button[aria-label]'))) {
+          const label = button.getAttribute('aria-label');
+          if (label === props.t('detail.close') || label === props.t('host.closeCreate')) button.setAttribute(backMarker, '');
+        }
         for (const dialog of Array.from(browserDocument.querySelectorAll('[role="dialog"]'))) {
           const title = dialog.querySelector('h1, h2, h3');
           if (title?.textContent?.trim() === props.t('delete.title')) dialog.setAttribute(marker, '');
@@ -325,6 +331,7 @@ export function createOfficeSchedulePage(
       return () => {
         observer.disconnect();
         for (const dialog of Array.from(browserDocument.querySelectorAll(`[${marker}]`))) dialog.removeAttribute(marker);
+        for (const button of Array.from(browserDocument.querySelectorAll(`.office-schedule__detail-pane [${backMarker}]`))) button.removeAttribute(backMarker);
       };
     }, [detailVisible, props.t]);
 

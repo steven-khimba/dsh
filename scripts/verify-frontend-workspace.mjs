@@ -343,7 +343,7 @@ try {
   await context.route('**/office-panel*', route => route.fulfill({
     status: 200,
     contentType: 'text/html',
-    body: '<!doctype html><html><body><main><h1>Account destination</h1><output id="destination"></output></main><script>document.querySelector("#destination").textContent=location.hash;addEventListener("message",e=>{if(e.source!==parent||e.origin!==location.origin)return;if(e.data?.type==="dsh-office:signout-ping")parent.postMessage({type:"dsh-office:signout-ready"},location.origin);if(e.data?.type==="dsh-office:request-signout")parent.postMessage({type:"test:signout-request"},location.origin)});parent.postMessage({type:"dsh-office:signout-ready"},location.origin);</script></body></html>',
+    body: '<!doctype html><html><body><main><h1>Account destination</h1><output id="destination"></output><button id="offer-back">Offer back</button><output id="back-count">0</output></main><script>document.querySelector("#destination").textContent=location.hash;addEventListener("message",e=>{if(e.source!==parent||e.origin!==location.origin)return;if(e.data?.type==="dsh-office:back"){document.querySelector("#back-count").textContent="1";parent.postMessage({type:"dsh-office:back-state",available:false},location.origin)}if(e.data?.type==="dsh-office:signout-ping")parent.postMessage({type:"dsh-office:signout-ready"},location.origin);if(e.data?.type==="dsh-office:request-signout")parent.postMessage({type:"test:signout-request"},location.origin)});document.querySelector("#offer-back").onclick=()=>parent.postMessage({type:"dsh-office:back-state",available:true},location.origin);parent.postMessage({type:"dsh-office:panel-ready"},location.origin);parent.postMessage({type:"dsh-office:signout-ready"},location.origin);</script></body></html>',
   }));
   await context.route('**/api/agency-email-addresses', route => route.fulfill({
     status: 200,
@@ -611,7 +611,7 @@ try {
   }
   if (mobileOnly) {
     assert(agencyShellEnabled, 'Mobile qualification requires the agency shell');
-    for (const width of [390, 430]) {
+    for (const width of [320, 375, 390, 430]) {
       for (const height of [667, 844, 740]) {
         await page.setViewportSize({ width, height });
         const header = await page.locator('.dsh-mobile-topbar').boundingBox();
@@ -623,15 +623,64 @@ try {
           return element.contains(element.ownerDocument.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
         });
         assert(headerHit, 'Mobile header is geometrically present but clipped or covered');
+        const targets = await page.locator('.dsh-mobile-nav__item').evaluateAll(elements => elements.map(element => {
+          const bounds = element.getBoundingClientRect();
+          return { left: bounds.left, right: bounds.right, height: bounds.height, width: bounds.width };
+        }));
+        assert(targets.every(target => target.left >= 0 && target.right <= width && target.width >= 44 && target.height >= 44),
+          `Mobile navigation targets are too small or clipped: ${JSON.stringify({ width, height, targets })}`);
+        assert.equal(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth), true, 'Mobile shell overflows horizontally');
         const people = page.locator('.dsh-mobile-nav').getByRole('button', { name: 'People', exact: true });
         await people.click();
         assert.equal(await page.locator('.dsh-mobile-nav [aria-current="page"]').count(), 1);
         assert.equal(await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).getAttribute('aria-current'), null);
         assert.equal(await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).evaluate(element => globalThis.getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)');
 
+        if (width === 320 && height === 667) {
+          const title = page.locator('.dsh-mobile-topbar h1');
+          const before = await title.boundingBox();
+          assert.equal(await page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true }).count(), 0);
+          const frame = page.frameLocator('iframe.dsh-office-account-panel:visible');
+          await frame.getByRole('button', { name: 'Offer back' }).click();
+          const back = page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true });
+          await back.waitFor({ state: 'visible' });
+          const after = await title.boundingBox();
+          const backBounds = await back.boundingBox();
+          assert(before && after && backBounds && Math.abs(before.x - after.x) <= 1 && backBounds.width >= 44 && backBounds.height >= 44,
+            `Mobile back slot moves the title or clips its target: ${JSON.stringify({ before, after, backBounds })}`);
+          await back.click();
+          await waitFor('mobile back action', async () => await frame.locator('#back-count').textContent() === '1');
+          await back.waitFor({ state: 'hidden' });
+        }
         if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, `mobile-${width}-${height}.png`) });
       }
     }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Scheduled tasks', exact: true }).click();
+    const schedule = page.getByTestId('office-schedule-page');
+    await schedule.getByRole('button', { name: 'New task', exact: true }).click();
+    const editor = page.locator('aside[aria-label="New scheduled task"]');
+    await editor.waitFor({ state: 'visible' });
+    const scheduleBack = page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true });
+    await scheduleBack.waitFor({ state: 'visible' });
+    await scheduleBack.click();
+    await editor.waitFor({ state: 'hidden' });
+    await scheduleBack.waitFor({ state: 'hidden' });
+    await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Email', exact: true }).click();
+    await page.getByRole('region', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
+    const accounts = await emailAction(page, 'mailbox', { action: 'accounts' });
+    const folders = await emailAction(page, 'mailbox', { action: 'folders', account: accounts.defaultAccount });
+    const folder = folders.folders.find(item => item.specialUse === '\\Inbox')?.path ?? folders.folders[0].path;
+    const messages = await emailAction(page, 'mailbox', { action: 'list', account: accounts.defaultAccount, folder, limit: 20, offset: 0 });
+    const subject = messages.messages[0].subject;
+    await page.getByRole('button', { name: new RegExp(subject.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).first().click();
+    const emailBack = page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true });
+    await emailBack.waitFor({ state: 'visible' });
+    await emailBack.click();
+    await emailBack.waitFor({ state: 'hidden' });
+    await page.locator('.email-list').waitFor({ state: 'visible' });
     assert.deepEqual(pageErrors, []);
     console.log(JSON.stringify({ passed: true, browser: webkitBrowser ? 'webkit' : 'chromium', mobileOnly: true, pageErrors }));
     return;
@@ -900,6 +949,14 @@ try {
   if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'schedule-editor-mobile.png') });
   await saveSchedule.click();
   await taskDetail.getByRole('heading', { name: 'Frontend schedule proof edited', exact: true }).waitFor({ state: 'visible' });
+  if (agencyShellEnabled) {
+    const back = page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true });
+    await back.waitFor({ state: 'visible' });
+    await back.click();
+    await taskDetail.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Frontend schedule proof edited', exact: true }).click();
+    await taskDetail.waitFor({ state: 'visible' });
+  }
   await page.setViewportSize({ width: 1440, height: 960 });
   await taskDetail.getByRole('button', { name: 'Scheduled task actions', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Run now', exact: true }).click();

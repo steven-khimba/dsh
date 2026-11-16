@@ -39,6 +39,7 @@ import {
 import { parseWorkspaceScreen, workspacePanelDestination, workspaceScreenHref } from './workspace-route.js';
 import { frameCoalescer } from './frame-coalescer.js';
 import { mobileShellModel } from './mobile-shell.js';
+import { createMobileBackStore } from './mobile-back.js';
 import { collapseMobileGuide } from './mobile-guide.js';
 
 type ModuleRequire = (id: string) => Record<string, unknown>;
@@ -140,7 +141,7 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-mobile-shell{display:none}
 .dsh-mobile-topbar,.dsh-mobile-nav,.dsh-mobile-more{box-sizing:border-box;font-family:var(--dsh-font-family-text,system-ui)}
 @media(max-width:767px){
-  :root{--dsh-mobile-safe-top:env(safe-area-inset-top,0px);--dsh-mobile-safe-bottom:env(safe-area-inset-bottom,0px);--dsh-frame-header-inset:calc(52px + var(--dsh-mobile-safe-top));--dsh-frame-footer-inset:calc(64px + var(--dsh-mobile-safe-bottom));--dsh-frame-leading-clearance:0px}
+  :root{--dsh-mobile-safe-top:env(safe-area-inset-top,0px);--dsh-mobile-safe-bottom:env(safe-area-inset-bottom,0px);--dsh-frame-header-inset:calc(52px + var(--dsh-mobile-safe-top));--dsh-frame-footer-inset:calc(62px + var(--dsh-mobile-safe-bottom));--dsh-frame-leading-clearance:0px}
   html:has(.dsh-mobile-shell) [data-shell-leading]{display:none!important}
   html:has(.dsh-mobile-shell) [data-sidebar-mask],
   html:has(.dsh-mobile-shell) [data-sidebar-mask]+div{display:none!important}
@@ -150,19 +151,21 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
   html:has(.dsh-mobile-shell) [data-shell-bottom]{overflow:visible!important}
   html:has(.dsh-mobile-shell) [data-center-col],html:has(.dsh-mobile-shell) [data-rightbar-col]{padding-top:var(--dsh-frame-header-inset);min-height:0}
   .dsh-mobile-shell{display:block;position:relative;z-index:40;min-height:var(--dsh-frame-footer-inset);background:var(--dsw-alias-bg-layer-1)}
-  .dsh-mobile-topbar{position:absolute;z-index:42;right:0;bottom:calc(100vh - var(--dsh-frame-header-inset));bottom:calc(100dvh - var(--dsh-frame-header-inset));left:0;display:flex;align-items:center;justify-content:space-between;gap:12px;height:var(--dsh-frame-header-inset);padding:calc(4px + var(--dsh-mobile-safe-top)) max(14px,env(safe-area-inset-right,0px)) 4px max(14px,env(safe-area-inset-left,0px));border-bottom:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 94%,transparent);backdrop-filter:blur(18px)}
-  .dsh-mobile-topbar h1{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:16px;line-height:22px;letter-spacing:-.01em}
-  .dsh-mobile-topbar button{flex:none;min-width:44px;min-height:44px;padding:9px 10px;border:0;border-radius:9px;background:transparent;color:var(--office-accent,var(--dsw-alias-state-business-primary));font:600 13px/18px inherit;cursor:pointer}
+  .dsh-mobile-topbar{position:absolute;z-index:42;right:0;bottom:calc(100vh - var(--dsh-frame-header-inset));bottom:calc(100dvh - var(--dsh-frame-header-inset));left:0;display:flex;align-items:center;justify-content:space-between;gap:12px;height:var(--dsh-frame-header-inset);padding:calc(4px + var(--dsh-mobile-safe-top)) max(16px,env(safe-area-inset-right,0px)) 4px max(18px,env(safe-area-inset-left,0px));border-bottom:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 96%,transparent);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
+  .dsh-mobile-topbar__leading{display:flex;align-items:center;min-width:0;gap:2px;flex:1}.dsh-mobile-topbar__back-space{display:grid;place-items:center;flex:none;width:44px;height:44px;margin-left:-10px}.dsh-mobile-topbar__back-space .dsh-mobile-topbar__back{display:grid;place-items:center;width:44px;height:44px;padding:0;background:transparent}.dsh-mobile-topbar__back svg{width:22px;height:22px}
+  .dsh-mobile-topbar h1{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:17px;line-height:22px;font-weight:700;letter-spacing:-.02em}
+  .dsh-mobile-topbar button{flex:none;min-width:44px;min-height:44px;padding:0 12px;border:0;border-radius:10px;background:color-mix(in srgb,var(--office-accent,var(--dsw-alias-state-business-primary)) 9%,transparent);color:var(--office-accent,var(--dsw-alias-state-business-primary));font-family:inherit;font-size:13px;font-weight:650;line-height:18px;cursor:pointer}
   @media(hover:hover){.dsh-mobile-topbar button:hover{background:var(--dsw-alias-interactive-bg-hover)}}
-  .dsh-mobile-nav{position:absolute;z-index:42;right:0;bottom:0;left:0;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;align-items:start;min-height:var(--dsh-frame-footer-inset);padding:5px max(6px,env(safe-area-inset-right,0px)) var(--dsh-mobile-safe-bottom) max(6px,env(safe-area-inset-left,0px));border-top:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 96%,transparent);backdrop-filter:blur(18px)}
-  .dsh-mobile-nav__item{display:grid;place-items:center;align-content:center;gap:2px;min-width:0;min-height:54px;padding:3px 2px;border:0;border-radius:10px;background:transparent;color:var(--dsw-alias-label-secondary);font:500 10px/14px inherit;cursor:pointer}
-  .dsh-mobile-nav__item svg{width:21px;height:21px}.dsh-mobile-nav__item:not([aria-current="page"]),.dsh-mobile-nav__item:not([aria-current="page"]):hover{color:var(--dsw-alias-label-secondary)!important;background:transparent!important}.dsh-mobile-nav__item[aria-current="page"]{color:var(--office-accent,var(--dsw-alias-state-business-primary));background:color-mix(in srgb,var(--office-accent,var(--dsw-alias-state-business-primary)) 10%,transparent)}
+  .dsh-mobile-nav{position:absolute;z-index:42;right:0;bottom:0;left:0;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;align-items:start;min-height:var(--dsh-frame-footer-inset);padding:3px max(8px,env(safe-area-inset-right,0px)) var(--dsh-mobile-safe-bottom) max(8px,env(safe-area-inset-left,0px));border-top:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 97%,transparent);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
+  .dsh-mobile-nav__item{display:grid;place-items:center;align-content:center;gap:1px;min-width:0;min-height:56px;padding:2px;border:0;border-radius:10px;background:transparent;color:var(--dsw-alias-label-secondary);font-family:inherit;font-size:10px;font-weight:600;line-height:14px;cursor:pointer}
+  .dsh-mobile-nav__item svg{box-sizing:content-box;width:20px;height:20px;padding:3px 13px;border-radius:9px}.dsh-mobile-nav__item:not([aria-current="page"]),.dsh-mobile-nav__item:not([aria-current="page"]):hover{color:var(--dsw-alias-label-secondary)!important;background:transparent!important}.dsh-mobile-nav__item[aria-current="page"]{color:var(--office-accent,var(--dsw-alias-state-business-primary));background:transparent}.dsh-mobile-nav__item[aria-current="page"] svg{background:color-mix(in srgb,var(--office-accent,var(--dsw-alias-state-business-primary)) 14%,transparent)}
   .dsh-mobile-nav__item:focus-visible,.dsh-mobile-topbar button:focus-visible,.dsh-mobile-more button:focus-visible{outline:2px solid var(--dsw-focus-ring-color);outline-offset:-2px}
   .dsh-mobile-more{position:absolute;z-index:43;right:10px;bottom:calc(var(--dsh-frame-footer-inset) + 8px);left:10px;max-height:calc(100vh - var(--dsh-frame-header-inset) - var(--dsh-frame-footer-inset) - 16px);max-height:calc(100dvh - var(--dsh-frame-header-inset) - var(--dsh-frame-footer-inset) - 16px);padding:8px;overflow:auto;border:1px solid var(--dsw-alias-border-l3);border-radius:16px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 16px 48px rgb(0 0 0/.28)}
   .dsh-mobile-more__section{padding:5px}.dsh-mobile-more__section+.dsh-mobile-more__section{border-top:1px solid var(--dsw-alias-border-l3)}
   .dsh-mobile-more__label{display:block;padding:6px 8px;color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase}
   .dsh-mobile-more button{display:flex;align-items:center;gap:12px;width:100%;min-height:46px;padding:9px 10px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary);font:500 14px/20px inherit;text-align:left;cursor:pointer}
   .dsh-mobile-more button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dsh-mobile-more button svg{flex:none}.dsh-mobile-more button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  html:has(.dsh-mobile-shell) [data-office-native-back-active]{display:none!important}
   [data-sidebar-right-guide-entry="terminal"]{display:none!important}
   [data-sidebar-right-guide-entry] kbd{display:none!important}
   [data-sidebar-right-guide]{padding-inline:16px!important}
@@ -370,6 +373,7 @@ moduleWindow.__ModuleLoader__.load({
     let officeContext: OfficeContext | null = null;
     let pendingSignOut = false;
     let pendingSignOutTimer: number | undefined;
+    const mobileBack = createMobileBackStore();
     const panelDestinations = new Map<string, string>();
     const panelDestinationListeners = new Map<string, Set<(destination: string) => void>>();
     const pendingExternalDestinations = new Map<string, string>();
@@ -650,6 +654,7 @@ moduleWindow.__ModuleLoader__.load({
         const panel = React.useSyncExternalStore(ctx.layout.panelInfo.subscribe, ctx.layout.panelInfo.getSnapshot, ctx.layout.panelInfo.getSnapshot);
         const sessions = React.useSyncExternalStore(ctx.sessions.list.subscribe, ctx.sessions.list.getSnapshot, ctx.sessions.list.getSnapshot);
         const generation = React.useSyncExternalStore(ctx.connection.generation.subscribe, ctx.connection.generation.getSnapshot, ctx.connection.generation.getSnapshot);
+        React.useSyncExternalStore(mobileBack.subscribe, mobileBack.getSnapshot, mobileBack.getSnapshot);
         const [moreOpen, setMoreOpen] = React.useState(false);
         const moreId = React.useId();
         const moreButton = React.useRef<HTMLButtonElement | null>(null);
@@ -673,7 +678,11 @@ moduleWindow.__ModuleLoader__.load({
         }, h(Icon, { size: 21 }), h('span', null, label));
         return h('div', { className: 'dsh-mobile-shell' },
           generation === undefined && h('div', { className: 'dsh-office-startup-status', role: 'status', 'aria-live': 'polite' }, 'Connecting to your workspace…'),
-          h('header', { className: 'dsh-mobile-topbar' }, h('h1', null, model.title), h('button', {
+          h('header', { className: 'dsh-mobile-topbar' }, h('div', { className: 'dsh-mobile-topbar__leading' },
+            h('span', { className: 'dsh-mobile-topbar__back-space' }, mobileBack.has(active) ? h('button', {
+              type: 'button', className: 'dsh-mobile-topbar__back', 'aria-label': 'Back', onClick: () => { mobileBack.invoke(active); },
+            }, h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm15 18-6-6 6-6' }))) : null),
+            h('h1', null, model.title)), h('button', {
             type: 'button', onClick: () => { setMoreOpen(false); ctx.uiWorkspace.startSession(); },
           }, 'New chat')),
           moreOpen && h('div', { id: moreId, ref: moreMenu, className: 'dsh-mobile-more', role: 'menu', 'aria-label': 'More', onKeyDown: (event: KeyboardEvent) => {
@@ -783,7 +792,18 @@ moduleWindow.__ModuleLoader__.load({
             const panelWindow = frame.current?.contentWindow;
             if (event.origin !== origin || !panelWindow || event.source !== panelWindow) return;
             const data = event.data as { type?: unknown; value?: unknown; destination?: unknown } | null;
+            if (data?.type === 'dsh-office:back-state' && typeof (data as { available?: unknown }).available === 'boolean') {
+              const available = (data as { available: boolean }).available;
+              mobileBack.set(panelId, available ? () => {
+                if (ctx.layout.panelInfo.getSnapshot().activePanelId === panelId && frame.current?.contentWindow === panelWindow) {
+                  panelWindow.postMessage({ type: 'dsh-office:back' }, origin);
+                }
+              } : undefined);
+              return;
+            }
             if (data?.type === 'dsh-office:panel-ready') {
+              mobileBack.set(panelId, undefined);
+              panelWindow.postMessage({ type: 'dsh-office:back-support' }, origin);
               panelWindow.postMessage({
                 type: 'dsh-office:panel-activity',
                 active: ctx.layout.panelInfo.getSnapshot().activePanelId === panelId,
@@ -871,7 +891,7 @@ moduleWindow.__ModuleLoader__.load({
             }
           };
           window.addEventListener('message', receive);
-          return () => window.removeEventListener('message', receive);
+          return () => { window.removeEventListener('message', receive); mobileBack.set(panelId, undefined); };
         }, [accountOrigin, context?.userId]);
         React.useEffect(() => {
           if (!assistantRequest) return;
@@ -1804,6 +1824,42 @@ moduleWindow.__ModuleLoader__.load({
       return () => { observer.disconnect(); queued.dispose(); unsubscribe(); mobile.removeEventListener('change', update); };
     }
 
+    function installNativeMobileBack(ctx: ClientContext): () => void {
+      let previousPanel: string | null = null;
+      let previousButton: HTMLButtonElement | null = null;
+      const mobile = window.matchMedia('(max-width: 767px)');
+      const update = () => {
+        const active = ctx.layout.panelInfo.getSnapshot().activePanelId;
+        const native = active === 'schedules' || active === 'dsh-email.workbench' || active?.startsWith('dsh-email.shared.') === true;
+        const dialogOpen = Array.from(document.querySelectorAll<HTMLElement>('dialog[open], [role=dialog][aria-modal=true], [role=alertdialog]')).some(dialog => dialog.getClientRects().length > 0);
+        const target = native && !dialogOpen && mobile.matches && officeContext?.agencyExperience === true
+          ? Array.from(document.querySelectorAll<HTMLButtonElement>('[data-global-panel] [data-office-native-back]')).findLast(button =>
+            button.parentElement !== null && button.parentElement.getClientRects().length > 0 && !button.closest('[hidden],[inert],[aria-hidden="true"]')) ?? null
+          : null;
+        const candidate = target && !target.matches(':disabled') && target.getAttribute('aria-disabled') !== 'true' ? target : null;
+        if (active === previousPanel && candidate === previousButton) return;
+        if (previousPanel) mobileBack.set(previousPanel, undefined);
+        previousButton?.removeAttribute('data-office-native-back-active');
+        previousPanel = native ? active : null;
+        previousButton = candidate;
+        if (previousPanel && candidate) {
+          candidate.setAttribute('data-office-native-back-active', '');
+          const panel = previousPanel;
+          mobileBack.set(panel, () => {
+            if (ctx.layout.panelInfo.getSnapshot().activePanelId === panel && candidate.isConnected && !candidate.matches(':disabled') && candidate.getAttribute('aria-disabled') !== 'true') candidate.click();
+          });
+        }
+      };
+      const queued = frameCoalescer(update, callback => requestAnimationFrame(callback), handle => { cancelAnimationFrame(handle); });
+      const observer = new MutationObserver(() => { queued.schedule(); });
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'inert', 'disabled', 'aria-disabled', 'open', 'class', 'data-office-native-back'] });
+      const unsubscribePanel = ctx.layout.panelInfo.subscribe(update);
+      const unsubscribeContext = contextStore.subscribe(update);
+      mobile.addEventListener('change', update);
+      update();
+      return () => { observer.disconnect(); queued.dispose(); unsubscribePanel(); unsubscribeContext(); mobile.removeEventListener('change', update); previousButton?.removeAttribute('data-office-native-back-active'); if (previousPanel) mobileBack.set(previousPanel, undefined); };
+    }
+
     function installOfficeTitle(): () => void {
       const update = () => {
         const next = document.title.replace(/DeepSeek Harness/gi, 'DSH Office');
@@ -1834,6 +1890,7 @@ moduleWindow.__ModuleLoader__.load({
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
         ctx.effect(() => installMobileGuideGuard(ctx), 'hosted-office: mobile guide');
+        ctx.effect(() => installNativeMobileBack(ctx), 'hosted-office: mobile back');
         ctx.slots.inject('shell.bottom', () => ctx.slots.register(
           { name: 'shell.bottom' },
           MobileShell(ctx),

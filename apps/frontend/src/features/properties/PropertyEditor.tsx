@@ -886,7 +886,7 @@ export function PropertyEditor({
         </section>
         <Status message={feedback} error={Boolean(feedback && !saving)} />
         <div className="property-actions">
-          <button type="button" className="secondary" onClick={onCancel}>
+          <button type="button" data-office-back data-office-back-keep className="secondary" onClick={onCancel}>
             Cancel
           </button>
           <button type="submit">Save changes</button>

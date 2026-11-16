@@ -1,6 +1,7 @@
 export type OfficeFrameMessage =
   | { readonly type: 'dsh-office:signout-ready' }
   | { readonly type: 'dsh-office:panel-ready' }
+  | { readonly type: 'dsh-office:back-state'; readonly available: boolean }
   | { readonly type: 'dsh-office:section'; readonly value: string; readonly destination?: string }
   | { readonly type: 'dsh-office:destination'; readonly value: string; readonly destination: string }
   | { readonly type: 'dsh-office:new-task'; readonly value: string }
@@ -11,6 +12,7 @@ export type OfficeFrameMessage =
 export type OfficeParentMessage =
   | { readonly type: 'dsh-office:panel-activity'; readonly active: boolean }
   | { readonly type: 'dsh-office:refresh-profile' }
+  | { readonly type: 'dsh-office:back-support' | 'dsh-office:back' }
   | { readonly type: 'dsh-office:signout-ping' }
   | { readonly type: 'dsh-office:request-signout' };
 
@@ -27,7 +29,9 @@ export function trustedOfficeParentMessage(
   }
   if (data.type === 'dsh-office:refresh-profile'
     || data.type === 'dsh-office:signout-ping'
-    || data.type === 'dsh-office:request-signout') return { type: data.type };
+    || data.type === 'dsh-office:request-signout'
+    || data.type === 'dsh-office:back-support'
+    || data.type === 'dsh-office:back') return { type: data.type };
   return undefined;
 }
 

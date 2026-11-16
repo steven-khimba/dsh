@@ -84,6 +84,7 @@ export function PropertiesPage(props: PropertiesPageProps) {
           <p role="alert">Property creation is not enabled for this agency.</p>
           <button
             type="button"
+            data-office-back
             onClick={() => {
               props.onNavigate("#properties");
             }}
