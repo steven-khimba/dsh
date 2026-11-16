@@ -365,6 +365,7 @@ test('directory changes hide stale records and ignore superseded responses', asy
 });
 
 test('returning from a record preserves the People directory state without refetching it', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   let directoryReads = 0;
   await page.route('**/api/me', route => route.fulfill({ json: {
     authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
@@ -398,9 +399,18 @@ test('returning from a record preserves the People directory state without refet
   await page.goto('/account-proof#people');
   await expect(page.getByText('Ada Lovelace', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'People', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Add person' })).toHaveText('Add person');
-  await expect(page.getByRole('button', { name: 'Show archived people' })).toHaveText('Archived');
+  await expect(page.getByRole('button', { name: 'Add person' })).toHaveAttribute('data-icon', 'add');
+  await expect(page.getByRole('button', { name: 'Show archived people' })).toHaveAttribute('data-icon', 'archive');
   await expect(page.getByRole('button', { name: 'Search', exact: true })).toHaveAttribute('data-icon', 'search');
+  const controls = await page.locator('.people-directory-search, .people-directory-toolbar > .ghost-icon-button').all();
+  const boxes = await Promise.all(controls.map(control => control.boundingBox()));
+  expect(boxes).toHaveLength(3);
+  for (const box of boxes) {
+    expect(box).not.toBeNull();
+    expect(box!.y + box!.height / 2).toBeCloseTo(boxes[0]!.y + boxes[0]!.height / 2, 0);
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+  }
   const initialDirectoryReads = directoryReads;
   await page.getByLabel('Search people').fill('Ada');
   await page.getByRole('button', { name: 'Search', exact: true }).click();

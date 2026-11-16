@@ -886,22 +886,20 @@ label {
 .photo-reorder-actions .ghost-icon-button__tooltip { left:0; right:auto }
 
 /* Directory controls share one compact row at every viewport width. */
-.property-directory__toolbar { display: grid; grid-template-columns:minmax(260px,1fr) auto; align-items: center; gap: 10px; margin-bottom: 20px; }
+.property-directory__toolbar { display: grid; grid-template-columns:minmax(0,1fr) auto; align-items: center; gap: 4px; margin-bottom: 20px; }
 .property-directory__search { display: flex; align-items: center; flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .property-directory__search input { min-width: 0; min-height: 44px; border: 0; background: transparent; }
 .property-directory__search:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
 .property-directory__search .ghost-icon-button__tooltip { top: calc(100% + 8px); bottom: auto; }
-.property-directory__actions { display:flex; align-items:center; gap:6px; }
+.property-directory__actions { display:flex; align-items:center; gap:0; }
 .property-directory__action { min-height:44px; display:inline-flex; align-items:center; gap:7px; padding:0 11px; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--blue); font:inherit; font-weight:650; text-decoration:none; white-space:nowrap; cursor:pointer; }
 .property-directory__action svg { width:18px; height:18px; flex:none; }
 .property-directory__action:hover { background:color-mix(in srgb,var(--blue) 7%,transparent); }
 .property-directory__action[aria-pressed="true"] { border-color:color-mix(in srgb,var(--blue) 26%,var(--line)); background:color-mix(in srgb,var(--blue) 10%,transparent); }
 .property-directory__action:disabled { opacity:.55; cursor:not-allowed; }
-@media(max-width:720px){
-  .property-directory__toolbar { grid-template-columns:1fr; }
-  .property-directory__actions { justify-content:space-between; overflow-x:auto; }
-  .property-directory__action { padding-inline:8px; }
-}
+.property-directory__view { gap:0; padding:0; border:0; background:transparent; }
+.property-directory__view .ghost-icon-button[aria-pressed="true"] { background:color-mix(in srgb, var(--blue) 12%, var(--surface)); color:var(--blue); }
+.property-directory__actions .ghost-icon-button__tooltip { top:calc(100% + 8px); bottom:auto; }
 
 
 .property-history > summary { min-height:44px;align-content:center;cursor:pointer;font-weight:700 }

@@ -56,12 +56,12 @@
   .people-record-overview .people-summary dl>div{gap:4px;padding:12px 0}
 }
 
-/* Keep the People directory on the same visual system as Properties: a wide
-   search field followed by quiet actions whose purpose stays visible. */
+/* Keep the directory search and actions on one row. */
 .people-directory-toolbar{display:flex;align-items:center;gap:4px;margin-bottom:20px}
 .people-directory-action{min-height:44px;padding:0 12px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--blue);font:inherit;font-size:.875rem;font-weight:650;white-space:nowrap;cursor:pointer}
 .people-directory-action:hover:not(:disabled),.people-directory-action[aria-pressed=true]{background:color-mix(in srgb,var(--blue) 10%,transparent)}
-.people-directory-action--primary{border-color:color-mix(in srgb,var(--blue) 24%,transparent);background:color-mix(in srgb,var(--blue) 8%,transparent)}
+.people-directory-action.ghost-icon-button[aria-pressed=true]{background:color-mix(in srgb,var(--blue) 10%,transparent)}
+.people-directory-action .ghost-icon-button__tooltip{top:calc(100% + 8px);bottom:auto}
 .people-directory-search{display:flex;align-items:center;flex:1;flex-direction:row;min-width:0;margin:0;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
 .people-directory-search:focus-within{outline:2px solid var(--blue);outline-offset:2px}
 .people-directory-search input{min-width:0;min-height:44px;padding:9px 11px;border:0;border-radius:10px;background:transparent}
@@ -69,8 +69,6 @@
 .people-status:empty{display:none}
 
 @media(max-width:720px){
-  .people-directory-toolbar{align-items:center;flex-direction:row;flex-wrap:wrap;gap:6px}
-  .people-directory-search{width:100%;flex-basis:100%}
   .people-directory-search>.ghost-icon-button{width:44px}
 }
 

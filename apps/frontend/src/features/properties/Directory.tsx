@@ -7,7 +7,7 @@ import type {
 import { OfficeRequestError } from "../../adapters/office-client.js";
 import { PageHeader } from "../../shared/PageHeader.js";
 import type { FeatureProps } from "../../contracts/application.js";
-import { GhostIconButton } from "../../shared/GhostIconButton.js";
+import { GhostIconButton, GhostIconLink } from "../../shared/GhostIconButton.js";
 import {
   humanise,
   propertyHash,
@@ -249,14 +249,11 @@ export function Directory({
           <GhostIconButton type="submit" icon="search" label="Search" disabled={visible.loading} />
         </div>
         <div className="property-directory__actions">
-        {canCreate ? <a className="property-directory__action" href="#properties/new" onClick={(event) => { event.preventDefault(); onNavigate("#properties/new"); }}>
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 5v14M5 12h14" /></svg>
-          Add property
-        </a> : null}
-        <button
-          type="button"
+        {canCreate ? <GhostIconLink icon="add" label="Add property" className="property-directory__action" href="#properties/new" onClick={(event) => { event.preventDefault(); onNavigate("#properties/new"); }} /> : null}
+        <GhostIconButton
+          icon="archive"
           className="property-directory__action"
-          aria-label={archivedOnly ? "Show current properties" : "Show archived properties"}
+          label={archivedOnly ? "Show current properties" : "Show archived properties"}
           aria-pressed={archivedOnly}
           disabled={visible.loading}
           onClick={() => {
@@ -264,13 +261,10 @@ export function Directory({
             setAfter(undefined);
             setCursors([]);
           }}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v12h14V8M9 12h6" /></svg>
-          {archivedOnly ? "Current" : "Archived"}
-        </button>
+        />
         <div className="property-directory__view" role="group" aria-label="Property view">
-          <button type="button" aria-pressed={view === "list"} onClick={() => { setView("list"); }}>List</button>
-          <button type="button" aria-pressed={view === "gallery"} onClick={() => { setView("gallery"); }}>Gallery</button>
+          <GhostIconButton icon="list" label="List" aria-pressed={view === "list"} onClick={() => { setView("list"); }} />
+          <GhostIconButton icon="gallery" label="Gallery" aria-pressed={view === "gallery"} onClick={() => { setView("gallery"); }} />
         </div>
         </div>
       </form>

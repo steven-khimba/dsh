@@ -110,8 +110,8 @@ function Directory({ kind, setKind, client, organisationId, scopeIdentity, archi
         <input id="people-directory-query" type="search" maxLength={320} autoComplete="off" placeholder={`Search ${directory[kind].plural}`} value={query} onChange={event => { setQuery(event.currentTarget.value); }} />
         <GhostIconButton type="submit" icon="search" label="Search" disabled={loading} />
       </div>
-      <button type="button" className="people-directory-action people-directory-action--primary" onClick={onCreate}>Add {directory[kind].singular}</button>
-      {kind === 'person' ? <button type="button" className="people-directory-action" aria-label={archivedOnly ? 'Show current people' : 'Show archived people'} aria-pressed={archivedOnly} disabled={loading} onClick={() => { setArchivedOnly(!archivedOnly); }}>{archivedOnly ? 'Current' : 'Archived'}</button> : null}
+      <GhostIconButton icon="add" label={`Add ${directory[kind].singular}`} className="people-directory-action" onClick={onCreate} />
+      {kind === 'person' ? <GhostIconButton icon="archive" label={archivedOnly ? 'Show current people' : 'Show archived people'} className="people-directory-action" aria-pressed={archivedOnly} disabled={loading} onClick={() => { setArchivedOnly(!archivedOnly); }} /> : null}
     </form>
     <p className="people-status" role="status">{loading && records.length === 0 ? `Loading ${directory[kind].plural}…` : failure && records.length === 0 ? '' : appliedQuery ? `${String(records.length)} ${records.length === 1 ? directory[kind].singular : directory[kind].plural} shown.` : ''}</p>
     {failure ? <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Try again</button></> : null}

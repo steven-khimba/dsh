@@ -485,6 +485,16 @@ test("mobile directory shows a full placeholder page while the first request loa
   expect(add).not.toBeNull();
   expect(archive).not.toBeNull();
   expect(add!.x).toBeLessThan(archive!.x);
+  const toolbar = page.locator(".property-directory__toolbar");
+  const controls = await toolbar.locator(".property-directory__search, .property-directory__actions .ghost-icon-button").all();
+  const boxes = await Promise.all(controls.map(control => control.boundingBox()));
+  expect(boxes).toHaveLength(5);
+  for (const box of boxes) {
+    expect(box).not.toBeNull();
+    expect(box!.y + box!.height / 2).toBeCloseTo(add!.y + add!.height / 2, 0);
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+  }
   await pending?.fulfill({ headers: { "x-office-organisation": "proof-org" }, json: { result: { properties: [], next: null } } });
   await expect(placeholders).toHaveCount(0);
   await expect(page.getByText("No properties are available yet.")).toBeVisible();
