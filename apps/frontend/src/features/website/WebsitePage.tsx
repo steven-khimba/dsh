@@ -12,6 +12,8 @@ const pages = [{ id: 'pages', label: 'Pages' }, { id: 'news', label: 'News' }, {
 
 export function WebsitePage({ client, profile, hash, onNavigate }: FeatureProps) {
   const section = hash === '#website/news' ? 'news' : hash === '#website/settings' ? 'settings' : 'pages';
+  const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set([section]));
+  if (!visited.has(section)) setVisited(new Set([...visited, section]));
   const [origin, setOrigin] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
@@ -22,11 +24,11 @@ export function WebsitePage({ client, profile, hash, onNavigate }: FeatureProps)
   return <div className="website-page"><PageHeader title="Website" description="Manage the information published on your website." />
     <nav className="website-nav" aria-label="Website administration">{pages.map(page => <a key={page.id} href={`#website/${page.id}`}
       aria-current={section === page.id ? 'page' : undefined} onClick={event => { event.preventDefault(); onNavigate(`#website/${page.id}`); }}>{page.label}</a>)}</nav>
-    <div hidden={section !== 'pages'}><h2>Pages</h2><WebsitePagesPanel client={client} publicOrigin={origin} /></div>
-    <div hidden={section !== 'news'}><h2>News</h2><WebsiteNewsPanel client={client} publicOrigin={origin} /></div>
-    <div hidden={section !== 'settings'}><h2>Website settings</h2><WebsiteConfigurationPanel client={client} />
+    {visited.has('pages') ? <div hidden={section !== 'pages'}><h2>Pages</h2><WebsitePagesPanel client={client} publicOrigin={origin} /></div> : null}
+    {visited.has('news') ? <div hidden={section !== 'news'}><h2>News</h2><WebsiteNewsPanel client={client} publicOrigin={origin} /></div> : null}
+    {visited.has('settings') ? <div hidden={section !== 'settings'}><h2>Website settings</h2><WebsiteConfigurationPanel client={client} />
       <WebsiteRoutingPanel client={client} organisationId={profile.organisationId} />
       <p>Manage property status, website publication and submissions in <a href="#properties" onClick={event => { event.preventDefault(); onNavigate('#properties'); }}>Properties</a>.</p>
-    </div>
+    </div> : null}
   </div>;
 }
