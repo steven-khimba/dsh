@@ -1207,7 +1207,13 @@ try {
   await scopePage.getByRole('heading', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
   const folderSelect = scopePage.getByRole('combobox', { name: 'Folder', exact: true });
   await folderSelect.waitFor({ state: 'attached' });
-  assert.equal(await scopePage.getByRole('combobox', { name: 'Account', exact: true }).count(), 0);
+  const accountSelect = scopePage.getByRole('combobox', { name: 'Account', exact: true });
+  await accountSelect.waitFor({ state: 'visible' });
+  assert.equal(await accountSelect.inputValue(), 'old-account', 'The configured default mailbox account was not selected');
+  assert.deepEqual(await accountSelect.locator('option').evaluateAll(options => options.map(option => ({ value: option.value, label: option.textContent }))), [
+    { value: 'old-account', label: 'old@example.test' },
+    { value: 'new-account', label: 'new@example.test' },
+  ], 'The assembled workspace did not expose all configured mailbox accounts');
   await scopePage.waitForTimeout(1_000);
   assert.equal(await scopePage.getByLabel('Select Old account message').count(), 1, `Old mailbox did not render:\n${(await scopePage.locator('body').innerText()).slice(0, 4_000)}\nActions: ${JSON.stringify(scopedMailboxActions)}`);
   await scopePage.getByRole('button', { name: 'Old account message', exact: false }).click();
