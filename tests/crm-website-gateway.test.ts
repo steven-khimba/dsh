@@ -47,7 +47,8 @@ describe('CRM website catalogue gateway', () => {
 
   it('registers the exact public routes and strips private response headers', async () => {
     expect([...websiteCataloguePaths]).toEqual([
-      '/crm/v1/website/catalogue/search', '/crm/v1/website/catalogue/detail',
+      '/crm/v1/website/catalogue/search', '/crm/v1/website/catalogue/legacy',
+      '/crm/v1/website/catalogue/detail',
       '/crm/v1/website/catalogue/media', '/crm/v1/website/catalogue/open-viewings',
       '/crm/v1/website/catalogue/open-viewings/index',
     ]);
@@ -63,6 +64,51 @@ describe('CRM website catalogue gateway', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('set-cookie')).toBeNull();
     expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('forwards the credential-bound legacy property resolver through the bounded catalogue gateway', async () => {
+    const body = { legacySlug: 'mount-prospect-stud-mount-prospect-rathangan-co-kildare' };
+    const fetch = vi.fn(async (request: Request) => {
+      expect(new URL(request.url).pathname).toBe('/crm/v1/website/catalogue/legacy');
+      expect(request.method).toBe('POST');
+      expect(request.headers.get('authorization')).toBe(headers.authorization);
+      expect(request.headers.get('x-crm-site-id')).toBe(headers['x-crm-site-id']);
+      expect(request.headers.get('x-crm-website-client-ip')).toBe('192.0.2.41');
+      expect(request.headers.get('cookie')).toBeNull();
+      expect(await request.json()).toEqual(body);
+      return Response.json({ result: { listingId: 'property-1', slug: 'mount-prospect-stud-property-1' } }, {
+        headers: { 'cache-control': 'public, max-age=3600', 'set-cookie': 'private=1' },
+      });
+    });
+    const response = await forwardWebsiteCatalogue(new Request(
+      'https://office.example.com/crm/v1/website/catalogue/legacy', {
+        method: 'POST', headers: { ...headers, cookie: 'private=1', 'cf-connecting-ip': '192.0.2.41' },
+        body: JSON.stringify(body),
+      }), { fetch });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ result: { listingId: 'property-1', slug: 'mount-prospect-stud-property-1' } });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps legacy resolver misses uniform and rejects requests outside the catalogue boundary', async () => {
+    const fetch = vi.fn(async () => Response.json({ error: 'Property not found.' }, { status: 404 }));
+    const request = (path: string, requestHeaders: HeadersInit = headers) => new Request(
+      `https://office.example.com${path}`, {
+        method: 'POST', headers: requestHeaders, body: JSON.stringify({ legacySlug: 'missing-property' }),
+      });
+
+    const missing = await forwardWebsiteCatalogue(request('/crm/v1/website/catalogue/legacy'), { fetch });
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: 'Property not found.' });
+    expect(missing.headers.get('cache-control')).toBe('no-store');
+    expect((await forwardWebsiteCatalogue(request('/crm/v1/website/catalogue/legacy?source=old'), { fetch })).status).toBe(404);
+    expect((await forwardWebsiteCatalogue(request('/crm/v1/website/catalogue/legacy', {
+      'content-type': 'application/json',
+    }), { fetch })).status).toBe(403);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it('forwards the strict Stud Farms search contract without weakening the CRM boundary', async () => {

@@ -22,6 +22,7 @@ export const websitePublicSitePath = '/website/v1/public/site';
 const websiteCatalogueSitePath = '/crm/v1/website/catalogue/site';
 export const websiteCataloguePaths = new Set([
   '/crm/v1/website/catalogue/search',
+  '/crm/v1/website/catalogue/legacy',
   '/crm/v1/website/catalogue/detail',
   '/crm/v1/website/catalogue/media',
   '/crm/v1/website/catalogue/open-viewings',
