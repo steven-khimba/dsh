@@ -77,14 +77,19 @@ Follow [the operations guide](docs/OPERATIONS.md). Start with `deployment.exampl
 `CRM_BRIDGE_SECRET` is optional. If set, both CRM-to-DSH bridge entrypoints require the same value in the `x-dsh-bridge-secret` request header. The current CRM integration does not send that header, so enabling the secret before updating and configuring CRM will break brochure, provider and CRM AI bridge requests. Coordinate the caller update and secret rollout before enabling it.
 
 ```sh
-npm run db:remote -- staging
+npm run db:init -- staging # once, for a newly created empty database only
+npm run db:verify -- staging
 npm run preflight -- staging
 npm run deploy:staging
 ```
 
+The former `db:remote` command was removed because its name did not distinguish destructive initialisation from read-only verification. Use `db:init` only for a newly created database and `db:verify` for existing targets.
+
 Deployment checks configuration and credentials, runs the build and tests, uploads the Worker and container images, and verifies the public health endpoint.
 
 The explicit `setupOnly: true` publication mode requires the encryption key but permits missing provider credentials. It keeps all private and authentication routes closed; workspace routing can be enabled separately for DNS/TLS qualification. Current production configuration is in the ignored `deployment.production.json`; fill or remotely provision the required provider credentials. See the operations guide before changing `setupOnly` to `false`.
+
+For Website administration, an operator may add `websitePublicOrigins` to the deployment settings as a JSON object mapping each verified CRM website site ID to its public HTTPS origin, for example `{"example-site":"https://agency.example"}`. Confirm each site ID belongs to the intended agency and that the origin serves that site's website before deployment. Values are origins only, without credentials, paths, query strings or fragments. The setting defaults to an empty map, which hides live-site links; it must not contain website credentials or other secrets. The deployment generator passes the validated map to the Worker as `WEBSITE_PUBLIC_ORIGINS`.
 
 ## Validation
 

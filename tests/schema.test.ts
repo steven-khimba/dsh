@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { assertDatabaseSchema, schemaMetadataQuery } from '../scripts/database-schema.mjs';
+import { assertDatabaseIsEmpty, assertDatabaseSchema, schemaMetadataQuery } from '../scripts/database-schema.mjs';
 import { database } from './helpers.js';
 
 const schema = readFileSync('db/schema.sql', 'utf8');
+const websitePagesOperation = readFileSync('db/operations/add-estate-website-pages.sql', 'utf8');
 const expectedTables = [
   'audit_events',
   'connections',
@@ -28,6 +29,8 @@ const expectedTables = [
   'estate_voice_drafts',
   'estate_voice_notes',
   'estate_voice_quota',
+  'estate_website_page_versions',
+  'estate_website_pages',
   'invitations',
   'login_identities',
   'memberships',
@@ -66,6 +69,8 @@ const expectedIndexes = [
   'estate_voice_drafts_owner',
   'estate_voice_notes_property',
   'estate_voice_quota_day',
+  'estate_website_page_versions_page',
+  'estate_website_pages_site',
   'login_identity_user',
   'office_drafts_expiry',
   'one_active_workspace',
@@ -83,6 +88,24 @@ function columns(raw: ReturnType<typeof freshDatabase>, table: string) {
 }
 
 describe('greenfield database schema', () => {
+  it('permits initialisation only when no application database objects exist', () => {
+    const reserved = database();
+    expect(() => assertDatabaseIsEmpty(reserved.raw.prepare(schemaMetadataQuery).all())).not.toThrow();
+
+    reserved.raw.exec('CREATE TABLE _cf_KV (key TEXT PRIMARY KEY, value BLOB)');
+    expect(() => assertDatabaseIsEmpty(reserved.raw.prepare(schemaMetadataQuery).all())).not.toThrow();
+
+    const futurePlatformObject = database();
+    futurePlatformObject.raw.exec('CREATE TABLE _cf_application_data (id TEXT PRIMARY KEY)');
+    expect(() => assertDatabaseIsEmpty(futurePlatformObject.raw.prepare(schemaMetadataQuery).all()))
+      .toThrow('Existing objects: table _cf_application_data');
+
+    const disguisedApplicationObject = database();
+    disguisedApplicationObject.raw.exec('CREATE TABLE application_data (id TEXT); CREATE INDEX _cf_application_index ON application_data(id)');
+    expect(() => assertDatabaseIsEmpty(disguisedApplicationObject.raw.prepare(schemaMetadataQuery).all()))
+      .toThrow('index _cf_application_index');
+  });
+
   it('creates the complete current schema without migration or data-rewrite statements', () => {
     expect(schema.replace(/^CREATE TRIGGER\b[\s\S]*?^END;/gim, '')).not.toMatch(/^\s*(?:ALTER|DROP|INSERT|UPDATE|DELETE)\b/im);
     const raw = freshDatabase();
@@ -96,6 +119,7 @@ describe('greenfield database schema', () => {
       'estate_job_asset_guard',
       'estate_voice_draft_chunk_cleanup',
       'estate_voice_note_source_deleted',
+      'estate_website_page_publish_guard',
       'office_drafts_brand_deleted',
       'office_drafts_brand_role_removed',
       'office_drafts_membership_revoked',
@@ -264,7 +288,29 @@ describe('greenfield database configuration', () => {
     });
     const scripts = JSON.parse(readFileSync('package.json', 'utf8')).scripts;
     expect(scripts['db:local']).toContain('--file db/schema.sql');
-    expect(scripts['db:remote']).toBe('node scripts/bootstrap.mjs --init-database');
+    expect(scripts['db:init']).toBe('node scripts/bootstrap.mjs --init-database');
+    expect(scripts).not.toHaveProperty('db:remote');
+    expect(scripts['db:verify']).toBe('node scripts/verify-database.mjs');
     expect(readFileSync('scripts/deploy.mjs', 'utf8')).not.toMatch(/d1['"],['"]migrations|d1\s+migrations/);
+  });
+});
+
+describe('website pages operation', () => {
+  it('adds only the two approved tables and enforces page organisation ownership', () => {
+    const raw = database().raw;
+    raw.exec(`PRAGMA foreign_keys=ON;
+      CREATE TABLE organisations(id TEXT PRIMARY KEY);
+      CREATE TABLE users(id TEXT PRIMARY KEY);
+      INSERT INTO organisations VALUES('org-a'),('org-b');
+      INSERT INTO users VALUES('alice'),('bob');`);
+    raw.exec(websitePagesOperation);
+    expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'estate_website_%' ORDER BY name").all())
+      .toEqual([{ name: 'estate_website_page_versions' }, { name: 'estate_website_pages' }]);
+    raw.exec(`INSERT INTO estate_website_pages(
+      id,organisation_id,site_id,page_type,slug,created_by,created_at,updated_by,updated_at
+    ) VALUES('page-a','org-a','site-a','about','about','alice',1,'alice',1)`);
+    expect(() => raw.exec(`INSERT INTO estate_website_page_versions(
+      id,organisation_id,page_id,version,content_json,created_by,created_at
+    ) VALUES('version-b','org-b','page-a',1,'{}','bob',1)`)).toThrow();
   });
 });

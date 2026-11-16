@@ -155,3 +155,14 @@ describe("frontend account navigation", () => {
     ).toBe("today");
   });
 });
+
+describe('Website destinations', () => {
+  it('opens canonical destinations only for elevated CRM users', () => {
+    expect(resolveAccountLocation('#website', access)).toEqual({ section: 'website', hash: '#website/pages', redirected: true });
+    for (const tab of ['pages', 'news', 'settings']) {
+      expect(resolveAccountLocation(`#website/${tab}`, access)).toEqual({ section: 'website', hash: `#website/${tab}`, redirected: false });
+    }
+    expect(resolveAccountLocation('#website/news', { ...access, settingsElevated: false }).section).toBe('today');
+    expect(resolveAccountLocation('#website/news', { ...access, crmScope: null }).section).toBe('today');
+  });
+});

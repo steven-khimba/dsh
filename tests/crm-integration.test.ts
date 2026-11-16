@@ -90,9 +90,7 @@ function releaseDirectory(db: Awaited<ReturnType<typeof environment>>['db']) {
     release_approved_at TEXT, release_approved_by TEXT
   );
   CREATE TABLE crm_full_release_approvals (
-    agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL, qualification_ref TEXT NOT NULL,
-    provider_evidence_ref TEXT NOT NULL, model_evidence_ref TEXT NOT NULL, accountant_name TEXT NOT NULL,
-    accountant_reviewed_at TEXT NOT NULL, accountant_review_ref TEXT NOT NULL
+    agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL
   );
   CREATE TABLE crm_people_release_approvals (
     agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL, qualification_ref TEXT NOT NULL
@@ -100,14 +98,24 @@ function releaseDirectory(db: Awaited<ReturnType<typeof environment>>['db']) {
 }
 
 function recordFullApproval(db: Awaited<ReturnType<typeof environment>>['db'], approvedAt: string, approvedBy: string) {
-  db.raw.prepare(`INSERT INTO crm_full_release_approvals VALUES(?,?,?,?,?,?,?,?,?)`).run(
-    'org-a', approvedAt, approvedBy, 'staging-workflow-qualification', 'provider-evidence', 'model-evidence',
-    'Synthetic Accountant', '2026-11-09T09:00:00.000Z', 'accountant-review',
-  );
+  db.raw.exec(`ALTER TABLE crm_agencies ADD COLUMN full_release_policy_version TEXT;
+    ALTER TABLE crm_agencies ADD COLUMN full_release_qualification_ref TEXT;
+    ALTER TABLE crm_agencies ADD COLUMN full_release_provider_evidence_ref TEXT;
+    ALTER TABLE crm_agencies ADD COLUMN full_release_model_evidence_ref TEXT;
+    ALTER TABLE crm_agencies ADD COLUMN full_release_v2_approved_at TEXT;
+    ALTER TABLE crm_agencies ADD COLUMN full_release_v2_approved_by TEXT;`);
+  db.raw.prepare(`UPDATE crm_agencies SET full_release_policy_version='provider_model_v2',
+      full_release_qualification_ref='staging-workflow-qualification',
+      full_release_provider_evidence_ref='provider-evidence', full_release_model_evidence_ref='model-evidence',
+      full_release_v2_approved_at=?, full_release_v2_approved_by=? WHERE agency_id='org-a'`)
+    .run(approvedAt, approvedBy);
 }
 
 const unsupportedAccess = () => Response.json({ error: { code: 'not_found', message: 'CRM operation not found.' } }, { status: 404 });
 const isAccess = (request: Request) => new URL(request.url).pathname.endsWith('/agency.access.get');
+const legacyFetch = (handler: (request: Request) => Response | Promise<Response>) => vi.fn(
+  async (request: Request) => isAccess(request) ? unsupportedAccess() : handler(request),
+);
 
 const principal = { organisationId: 'org-a', userId: 'alice' } as Principal;
 // Access lookups go to CRM once per actor; business-operation assertions
@@ -138,6 +146,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(await getCrmAccess(env, principal)).toEqual({
       crmScope: 'catalogue_demo', crmPeopleEnabled: false,
     });
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-availability'), env)).status).toBe(503);
     db.raw.prepare("UPDATE crm_agencies SET release_scope='full' WHERE agency_id='org-a'").run();
     expect(await getCrmAccess(env, principal)).toEqual({ crmScope: null, crmPeopleEnabled: false });
   });
@@ -210,6 +219,123 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect((await getCrmAccess(env, principal)).crmScope).toBe('catalogue_demo');
   });
 
+  it('keeps website intake behind dedicated tenant-scoped human workflows and same-origin checks', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.exec(`ALTER TABLE crm_agencies ADD COLUMN website_intake_approved_at TEXT;
+      ALTER TABLE crm_agencies ADD COLUMN website_intake_approved_by TEXT;
+      ALTER TABLE crm_agencies ADD COLUMN website_intake_qualification_ref TEXT;
+      ALTER TABLE crm_agencies ADD COLUMN website_intake_operation_key TEXT;
+      ALTER TABLE crm_agencies ADD COLUMN website_intake_revision INTEGER NOT NULL DEFAULT 0 CHECK(website_intake_revision>=0);`);
+    db.raw.prepare(`INSERT INTO crm_agencies(agency_id,enabled,release_scope,release_approved_at,release_approved_by,
+      website_intake_approved_at,website_intake_approved_by,website_intake_qualification_ref)
+      VALUES('org-a',1,'catalogue_demo',?,?,?,?,'owner approval')`)
+      .run('2026-11-10T10:00:00.000Z', 'fixture', '2026-11-16T10:00:00.000Z', 'alice');
+    const upstream = legacyFetch(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('capability.get') || path.endsWith('capability.set')) {
+        return Response.json({ result: { revision: 1, enabled: true, approvedAt: '2026-11-16T10:00:00.000Z', approvedBy: 'alice',
+          qualificationRef: 'owner approval', inheritedFromFullRelease: false, privacyReady: true } });
+      }
+      if (path.endsWith('website.intake.list')) return Response.json({ result: { items: [], next: null } });
+      return Response.json({ result: { id: 'enquiry-1', revision: 2 } });
+    });
+    env.CRM = { fetch: upstream } as unknown as Fetcher;
+
+    expect(await (await app.fetch(accountRequest('/api/crm/website-intake-availability'), env)).json())
+      .toEqual({ enabled: false });
+    const capabilityInput = {
+      confirmed: true, input: { enabled: true, expectedEnabled: false, expectedRevision: 0, qualificationRef: 'owner approval' },
+      idempotencyKey: 'website-intake-capability:test',
+    };
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-capability', 'PUT', capabilityInput), env)).status).toBe(403);
+    db.raw.prepare("INSERT INTO crm_people_release_approvals VALUES('org-a',?,'alice','website-privacy-workflow')")
+      .run('2026-11-16T09:00:00.000Z');
+    db.raw.prepare("UPDATE crm_agencies SET website_intake_revision=1 WHERE agency_id='org-a'").run();
+    expect(await (await app.fetch(accountRequest('/api/crm/website-intake-availability'), env)).json())
+      .toEqual({ enabled: true });
+    const capability = await app.fetch(accountRequest('/api/crm/website-intake-capability', 'PUT', capabilityInput), env);
+    expect(capability.status).toBe(200);
+    const capabilityRequest = upstream.mock.calls.at(-1)?.[0] as Request;
+    expect(capabilityRequest.headers.get('x-crm-human-confirmation')).toBe('1');
+    expect(capabilityRequest.headers.get('x-crm-agency-id')).toBe('org-a');
+
+    const list = await app.fetch(accountRequest('/api/crm/website-intake-submissions/list', 'POST', {
+      input: { status: 'new', limit: 25 },
+    }), env);
+    expect(list.status).toBe(200);
+    const transition = await app.fetch(accountRequest('/api/crm/website-intake-submissions/enquiry-1/status', 'POST', {
+      input: { id: 'enquiry-1', expectedRevision: 1, status: 'assigned' }, idempotencyKey: 'website-intake:transition-test',
+    }), env);
+    expect(transition.status).toBe(200);
+    expect((upstream.mock.calls.at(-1)?.[0] as Request).headers.get('x-crm-human-confirmation')).toBe('1');
+    const privacy = await app.fetch(accountRequest('/api/crm/website-intake-submissions/enquiry-1/privacy-proposals', 'POST', {
+      input: { id: 'enquiry-1', operation: 'export', reason: 'Customer access request' }, idempotencyKey: 'website-intake:privacy-propose',
+    }), env);
+    expect(privacy.status).toBe(200);
+    expect((upstream.mock.calls.at(-1)?.[0] as Request).headers.get('x-crm-human-confirmation')).toBe('1');
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-privacy/proposal-1/confirm', 'POST', {
+      input: { proposalId: 'proposal-1' }, idempotencyKey: 'website-intake:privacy-confirm',
+    }), env)).status).toBe(200);
+    expect((await app.fetch(accountRequest('/api/crm/operations/website.intake.list', 'POST', { input: {} }), env)).status).toBe(403);
+
+    for (const [path, body] of [
+      ['/api/crm/website-intake-capability', { confirmed: true, input: { enabled: false, expectedEnabled: true, expectedRevision: 1, qualificationRef: 'revoke' }, idempotencyKey: 'website-intake:revoke' }],
+      ['/api/crm/website-intake-submissions/list', { input: {} }],
+      ['/api/crm/website-intake-submissions/enquiry-1/status', { input: { id: 'enquiry-1', expectedRevision: 1, status: 'assigned' }, idempotencyKey: 'website-intake:status' }],
+    ] as const) {
+      const forged = accountRequest(path, path.endsWith('capability') ? 'PUT' : 'POST', body);
+      forged.headers.set('origin', 'https://attacker.example');
+      expect((await app.fetch(forged, env)).status).toBe(403);
+    }
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-capability'), env)).status).toBe(403);
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-submissions/list', 'POST', { input: { limit: 25 } }), env)).status).toBe(200);
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-submissions/enquiry-1/status', 'POST', {
+      input: { id: 'enquiry-1', expectedRevision: 1, status: 'assigned' }, idempotencyKey: 'website-intake:member-status',
+    }), env)).status).toBe(200);
+    expect((await app.fetch(accountRequest('/api/crm/website-intake-submissions/enquiry-1/privacy-proposals', 'POST', {
+      input: { id: 'enquiry-1', operation: 'export', reason: 'Customer request' }, idempotencyKey: 'website-intake:member-privacy',
+    }), env)).status).toBe(403);
+    db.raw.prepare("DELETE FROM crm_people_release_approvals WHERE agency_id='org-a'").run();
+    expect(await (await app.fetch(accountRequest('/api/crm/website-intake-availability'), env)).json())
+      .toEqual({ enabled: true });
+  });
+
+  it('projects only authorised submission assignees from the current agency for ordinary staff', async () => {
+    const { env, db } = await environment();
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    db.raw.prepare("UPDATE users SET name='Alice Agent' WHERE id='alice'").run();
+    db.raw.prepare("INSERT INTO users VALUES('former','former@example.com','Former Agent',0)").run();
+    db.raw.prepare("INSERT INTO memberships VALUES('org-a','former','member','inactive')").run();
+    const items = [
+      { id: 'first', assignedAgentId: 'alice' },
+      { id: 'second', assignedAgentId: 'former' },
+      { id: 'foreign', assignedAgentId: 'bob' },
+      { id: 'unknown', assignedAgentId: 'missing' },
+      { id: 'unassigned', assignedAgentId: null },
+    ];
+    const upstream = vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      return Response.json({ result: path.endsWith('website.intake.list') ? { items, next: null } : items[0] });
+    });
+    env.CRM = { fetch: upstream } as unknown as Fetcher;
+    const list = await app.fetch(accountRequest('/api/crm/website-intake-submissions/list', 'POST', { input: {} }), env);
+    expect(list.status).toBe(200);
+    const body = await list.json() as { result: { items: { assignedAgentName: string | null }[] } };
+    expect(body.result.items.map(value => value.assignedAgentName)).toEqual(['Alice Agent', 'Former Agent', null, null, null]);
+    expect(JSON.stringify(body)).not.toContain('example.com');
+    expect(JSON.stringify(body)).not.toContain('bob@example');
+    const transition = await app.fetch(accountRequest('/api/crm/website-intake-submissions/first/status', 'POST', {
+      input: { id: 'first', expectedRevision: 1, status: 'assigned' }, idempotencyKey: 'website-intake:assigned-test',
+    }), env);
+    expect(await transition.json()).toMatchObject({ result: { id: 'first', assignedAgentName: 'Alice Agent' } });
+    expect((upstream.mock.calls.at(-1)?.[0] as Request).headers.get('x-crm-agency-id')).toBe('org-a');
+    env.CRM = { fetch: vi.fn(async () => Response.json({ error: 'Unavailable' }, { status: 403 })) } as unknown as Fetcher;
+    const denied = await app.fetch(accountRequest('/api/crm/website-intake-submissions/list', 'POST', { input: {} }), env);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'Unavailable' });
+  });
+
   it('only returns active staff in the caller’s full CRM agency', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
     env.CRM = { fetch: vi.fn(async () => unsupportedAccess()) } as unknown as Fetcher;
@@ -260,6 +386,59 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBe('catalogue_demo');
     db.raw.prepare(`UPDATE crm_agencies SET release_scope='full' WHERE agency_id='org-a'`).run();
     expect(await getCrmScope({ ...env, ENVIRONMENT: 'staging' }, principal)).toBe('full');
+  });
+
+  it('accepts provider/model v2 evidence without an accountant approval and binds it to the current release decision', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    (env as any).CRM = { fetch: vi.fn(async () => unsupportedAccess()) };
+    const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
+    db.raw.prepare(`INSERT INTO crm_agencies VALUES(?,?,?,?,?)`).run('org-a', 1, 'full', approvedAt, approvedBy);
+    db.raw.exec('DROP TABLE crm_full_release_approvals');
+    recordFullApproval(db, approvedAt, approvedBy);
+
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBe('full');
+    db.raw.prepare("UPDATE crm_agencies SET full_release_v2_approved_at='not-a-timestamp', release_approved_at='not-a-timestamp'").run();
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBeNull();
+    db.raw.prepare('UPDATE crm_agencies SET full_release_v2_approved_at=?, release_approved_at=?').run(approvedAt, approvedAt);
+    db.raw.prepare("UPDATE crm_agencies SET full_release_model_evidence_ref=''").run();
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBeNull();
+    db.raw.prepare("UPDATE crm_agencies SET full_release_model_evidence_ref='model-evidence', release_approved_by='another-owner'").run();
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBeNull();
+  });
+
+  it('retains exact legacy approval compatibility during the provider/model v2 rollout', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    (env as any).CRM = { fetch: vi.fn(async () => unsupportedAccess()) };
+    const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
+    db.raw.prepare(`INSERT INTO crm_agencies VALUES(?,?,?,?,?)`).run('org-a', 1, 'full', approvedAt, approvedBy);
+    db.raw.prepare(`INSERT INTO crm_full_release_approvals VALUES(?,?,?)`).run('org-a', approvedAt, approvedBy);
+
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBe('full');
+    db.raw.prepare("UPDATE crm_agencies SET release_approved_by='another-owner'").run();
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBeNull();
+  });
+
+  it('does not resurrect cleared v2 or legacy evidence when an old release identity is re-enabled', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    (env as any).CRM = { fetch: vi.fn(async () => unsupportedAccess()) };
+    const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
+    db.raw.prepare(`INSERT INTO crm_agencies VALUES(?,?,?,?,?)`).run('org-a', 1, 'full', approvedAt, approvedBy);
+    recordFullApproval(db, approvedAt, approvedBy);
+    db.raw.prepare(`INSERT INTO crm_full_release_approvals VALUES(?,?,?)`).run('org-a', approvedAt, approvedBy);
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBe('full');
+
+    db.raw.exec(`BEGIN;
+      DELETE FROM crm_full_release_approvals WHERE agency_id='org-a';
+      UPDATE crm_agencies SET enabled=0, release_scope='catalogue_demo', release_approved_at=NULL, release_approved_by=NULL,
+        full_release_policy_version=NULL, full_release_qualification_ref=NULL,
+        full_release_provider_evidence_ref=NULL, full_release_model_evidence_ref=NULL,
+        full_release_v2_approved_at=NULL, full_release_v2_approved_by=NULL
+      WHERE agency_id='org-a';
+      COMMIT;`);
+    db.raw.prepare(`UPDATE crm_agencies SET enabled=1, release_scope='full', release_approved_at=?, release_approved_by=?
+      WHERE agency_id='org-a'`).run(approvedAt, approvedBy);
+
+    expect(await getCrmScope({ ...env, ENVIRONMENT: 'production' }, principal)).toBeNull();
   });
 
   it('derives CRM authority from the authenticated workspace and strips caller credentials', async () => {
@@ -349,6 +528,194 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(await response.json()).toEqual({ error: 'The CRM is not available in this Office environment.' });
   });
 
+  it('binds catalogue manifests to an authorised administrator and explicit human action', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
+    const fetch = legacyFetch(async (request: Request) => Response.json({ result: {
+      properties: 1, ber: 0, snapshotSha256: 'a'.repeat(64), reused: false,
+    }, forwarded: { path: new URL(request.url).pathname, human: request.headers.get('x-crm-human-confirmation'),
+      agency: request.headers.get('x-crm-agency-id'), body: await request.json() } }));
+    (env as any).CRM = { fetch };
+    const input = { version: 1, profile: 'recent_transactions_card_v1', source: 'https://coonan.com/recent-transactions/',
+      snapshotSha256: 'a'.repeat(64), capturedAt: '2026-11-15T14:11:57Z', entries: [{ sourceId: '700001',
+        sourceUrl: 'https://coonan.com/property/recent-card-1/', property: {}, ber: null }] };
+    const response = await app.fetch(accountRequest('/api/crm/catalogue-manifests/sync', 'POST', { input }), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ forwarded: {
+      path: '/crm/v1/operations/demo.catalogue.sync', human: '1', agency: 'org-a',
+      body: { input, idempotencyKey: `dsh.catalogue.sync.${'a'.repeat(64)}` },
+    } });
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await app.fetch(accountRequest('/api/crm/catalogue-manifests/sync', 'POST', { input }), env)).status).toBe(403);
+    expect(businessCalls(fetch)).toHaveLength(1);
+  });
+
+  it('allows guarded catalogue replacement only for catalogue-demo scope', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
+    db.raw.prepare("INSERT INTO crm_agencies VALUES('org-a',1,'full',?,?)").run(approvedAt, approvedBy);
+    recordFullApproval(db, approvedAt, approvedBy);
+    const fetch = legacyFetch(async () => Response.json({})); (env as any).CRM = { fetch };
+    const input = { version: 1, source: 'https://coonan.com/property-listings/', snapshotSha256: 'a'.repeat(64),
+      capturedAt: '2026-11-15T14:11:57Z', entries: [{ sourceId: '700001',
+        sourceUrl: 'https://coonan.com/property/active-card-1/', property: {}, ber: null }],
+      expectedPreviousSnapshotSha256: 'b'.repeat(64), expectedPreviousProperties: 1, maximumRemovedProperties: 0 };
+    const response = await app.fetch(accountRequest('/api/crm/catalogue-manifests/replace', 'POST', { input }), env);
+    expect(response.status).toBe(403);
+    expect(businessCalls(fetch)).toHaveLength(0);
+  });
+
+  it('inspects replacement agency use only for catalogue-demo owners and administrators without human confirmation', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
+    const result = { snapshotSha256: 'a'.repeat(64), activeProperties: 1, retainedProperties: 1,
+      removedProperties: 0, adoptedRecentProperties: 0,
+      conflicts: [{ propertyId: 'd9428888-122b-4b0d-9d17-631c3c8e086b', sourceId: '700001',
+        disposition: 'retained', reasons: ['brochure'] }] };
+    const fetch = legacyFetch(async (request: Request) => Response.json({ result,
+      forwarded: { path: new URL(request.url).pathname, human: request.headers.get('x-crm-human-confirmation'),
+        agency: request.headers.get('x-crm-agency-id'), body: await request.json() } }));
+    (env as any).CRM = { fetch };
+    const input = { version: 1, source: 'https://coonan.com/property-listings/', snapshotSha256: 'a'.repeat(64),
+      capturedAt: '2026-11-15T14:11:57Z', entries: [{ sourceId: '700001',
+        sourceUrl: 'https://coonan.com/property/active-card-1/', property: {}, ber: null }],
+      expectedPreviousSnapshotSha256: 'b'.repeat(64), expectedPreviousProperties: 1, maximumRemovedProperties: 0 };
+    const response = await app.fetch(accountRequest('/api/crm/catalogue-manifests/replace/usage', 'POST', { input }), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ result, forwarded: {
+      path: '/crm/v1/operations/demo.catalogue.replace.usage', human: null, agency: 'org-a', body: { input },
+    } });
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await app.fetch(accountRequest('/api/crm/catalogue-manifests/replace/usage', 'POST', { input }), env)).status).toBe(403);
+    expect(businessCalls(fetch)).toHaveLength(1);
+  });
+
+  it('binds public website configuration to an owner or administrator and explicit confirmation', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
+    const configuration = { name: 'Coonan Property', legalName: 'Coonan Property Limited', accent: '#006633',
+      offices: [{ id: 'maynooth', name: 'Maynooth', address: 'Main Street, Maynooth', telephone: '01 628 6128' }],
+      team: [{ id: 'public-team-will-coonan', name: 'Will Coonan', officeId: 'maynooth', telephone: '01 610 6053' }] };
+    const fetch = legacyFetch(async (request: Request) => Response.json({ result: {
+      siteId: 'coonan-public', configuration, configurationSha256: 'a'.repeat(64),
+    }, forwarded: { path: new URL(request.url).pathname, human: request.headers.get('x-crm-human-confirmation'),
+      agency: request.headers.get('x-crm-agency-id'), body: await request.json() } }));
+    (env as any).CRM = { fetch };
+    const loaded = await app.fetch(accountRequest('/api/crm/website-public-configuration'), env);
+    expect(loaded.status).toBe(200);
+    expect(await loaded.json()).toMatchObject({ forwarded: {
+      path: '/crm/v1/operations/website.site.configuration.get', human: null, agency: 'org-a', body: { input: {} },
+    } });
+    const input = { siteId: 'coonan-public', configuration, expectedConfigurationSha256: 'a'.repeat(64) };
+    const saved = await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', { confirmed: true, input }), env);
+    expect(saved.status).toBe(200);
+    const payload = await saved.json() as { forwarded: { path: string; human: string; body: { input: unknown; idempotencyKey: string } } };
+    expect(payload.forwarded).toMatchObject({
+      path: '/crm/v1/operations/website.site.configuration.set', human: '1', body: { input },
+    });
+    expect(payload.forwarded.body.idempotencyKey).toMatch(/^website-site-configuration:[a-f0-9]{64}$/u);
+    expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', { confirmed: false, input }), env)).status).toBe(400);
+    const invalidTelephone = { ...input, configuration: { ...configuration,
+      offices: [{ ...configuration.offices[0]!, telephone: 'Call reception' }] } };
+    expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', {
+      confirmed: true, input: invalidTelephone,
+    }), env)).status).toBe(400);
+    const invalidTeamOffice = { ...input, configuration: { ...configuration,
+      team: [{ ...configuration.team[0]!, officeId: 'private-membership-id' }] } };
+    expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', {
+      confirmed: true, input: invalidTeamOffice,
+    }), env)).status).toBe(400);
+    const privateMembershipReference = { ...input, configuration: { ...configuration,
+      team: [{ id: 'public-team-private-profile', name: 'Public profile', userId: 'private-membership-id' }] } };
+    expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', {
+      confirmed: true, input: privateMembershipReference,
+    }), env)).status).toBe(400);
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await app.fetch(accountRequest('/api/crm/website-public-configuration'), env)).status).toBe(403);
+    expect(businessCalls(fetch)).toHaveLength(2);
+  });
+
+  it('validates extended public settings and resolves only the configured website origin', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
+    env.WEBSITE_PUBLIC_ORIGINS = JSON.stringify({ 'site-a': 'https://example.ie', 'site-b': 'https://other.example' });
+    const configuration = { name: 'Agency', offices: [{ id: 'main', name: 'Main', address: 'Main Street',
+      openingHours: { week: [{ day: 0, open: '09:00', close: '17:30' }], note: 'By appointment on Sundays' } }],
+      socialLinks: [{ label: 'LinkedIn', url: 'https://example.ie/linkedin' }] };
+    const fetch = legacyFetch(async () => Response.json({ result: {
+      siteId: 'site-a', configuration, configurationSha256: 'a'.repeat(64),
+    } }));
+    env.CRM = { fetch } as unknown as Fetcher;
+    const loaded = await app.fetch(accountRequest('/api/crm/website-public-configuration'), env);
+    expect(await loaded.json()).toMatchObject({ result: { siteId: 'site-a', publicOrigin: 'https://example.ie' } });
+    const input = { siteId: 'site-a', configuration, expectedConfigurationSha256: 'a'.repeat(64) };
+    expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', { confirmed: true, input }), env)).status).toBe(200);
+    for (const invalidConfiguration of [
+      { ...configuration, socialLinks: [{ label: 'Bad', url: 'https://user:password@example.ie' }] },
+      { ...configuration, socialLinks: [{ label: 'Bad', url: 'http://example.ie' }] },
+      { ...configuration, offices: [{ ...configuration.offices[0], openingHours: {
+        week: [{ day: 0, open: '17:00', close: '09:00' }] } }] },
+      { ...configuration, offices: [{ ...configuration.offices[0], openingHours: {
+        week: [{ day: 0, open: '09:00', close: '17:00' }, { day: 0, open: '10:00', close: '18:00' }] } }] },
+    ]) {
+      expect((await app.fetch(accountRequest('/api/crm/website-public-configuration', 'PUT', {
+        confirmed: true, input: { ...input, configuration: invalidConfiguration },
+      }), env)).status).toBe(400);
+    }
+    for (const origin of ['https://user:pass@example.ie', 'https://example.ie/path', 'http://example.ie', 'ftp://example.ie']) {
+      env.WEBSITE_PUBLIC_ORIGINS = JSON.stringify({ 'site-a': origin });
+      const response = await app.fetch(accountRequest('/api/crm/website-public-configuration'), env);
+      expect((await response.json() as { result: { publicOrigin?: string } }).result.publicOrigin).toBeUndefined();
+    }
+    env.WEBSITE_PUBLIC_ORIGINS = JSON.stringify({ 'site-b': 'https://other.example' });
+    const otherSite = await app.fetch(accountRequest('/api/crm/website-public-configuration'), env);
+    expect((await otherSite.json() as { result: { publicOrigin?: string } }).result.publicOrigin).toBeUndefined();
+  });
+
+  it('restricts website routing to an agency administrator and forwards confirmed revision-bound mutations', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();
+    const fetch = legacyFetch(async (request: Request) => Response.json({ path: new URL(request.url).pathname,
+      agency: request.headers.get('x-crm-agency-id'), human: request.headers.get('x-crm-human-confirmation'),
+      body: await request.json() }));
+    env.CRM = { fetch } as unknown as Fetcher;
+    const response = await app.fetch(accountRequest('/api/crm/website-routing'), env);
+    expect(await response.json()).toMatchObject({ path: '/crm/v1/operations/website.site.routing.get', agency: 'org-a', human: null, body: { input: {} } });
+    const input = { siteId: 'site-a', expectedRevision: 0,
+      assignees: { enquiry: 'alice', valuation_request: null, viewing_request: null } };
+    const envelope = { confirmed: true, input, idempotencyKey: 'website-routing:test-123' };
+    const saved = await app.fetch(accountRequest('/api/crm/website-routing', 'PUT', envelope), env);
+    expect(await saved.json()).toMatchObject({ path: '/crm/v1/operations/website.site.routing.set', agency: 'org-a',
+      human: '1', body: { input, idempotencyKey: envelope.idempotencyKey } });
+    expect((await app.fetch(accountRequest('/api/crm/website-routing', 'PUT', { ...envelope, confirmed: false }), env)).status).toBe(400);
+    const forged = accountRequest('/api/crm/website-routing', 'PUT', envelope);
+    forged.headers.set('origin', 'https://attacker.example');
+    expect((await app.fetch(forged, env)).status).toBe(403);
+    db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await app.fetch(accountRequest('/api/crm/website-routing'), env)).status).toBe(403);
+    expect((await app.fetch(accountRequest('/api/crm/website-routing', 'PUT', envelope), env)).status).toBe(403);
+    expect(businessCalls(fetch)).toHaveLength(2);
+  });
+
+  it('publishes an exact viewing only through an owner or administrator human action', async () => {
+    const { env, db } = await environment(); releaseDirectory(db);
+    const approvedAt = '2026-11-10T10:00:00.000Z', approvedBy = 'release-owner';
+    db.raw.prepare("INSERT INTO crm_agencies VALUES('org-a',1,'full',?,?)").run(approvedAt, approvedBy);
+    recordFullApproval(db, approvedAt, approvedBy);
+    const fetch = legacyFetch(async (request: Request) => Response.json({ path: new URL(request.url).pathname,
+      human: request.headers.get('x-crm-human-confirmation'), body: await request.json() }));
+    (env as any).CRM = { fetch };
+    const envelope = { input: { id: 'viewing-1', expectedRevision: 4, published: true, confirmedOpenToPublic: true },
+      idempotencyKey: 'viewing-publication-1' };
+    const response = await app.fetch(accountRequest('/api/crm/viewings/viewing-1/publication', 'POST', envelope), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ path: '/crm/v1/operations/viewing.publication.set', human: '1', body: envelope });
+    expect((await app.fetch(accountRequest('/api/crm/viewings/viewing-1/publication', 'POST', {
+      input: { id: 'viewing-1', expectedRevision: 4, published: true }, idempotencyKey: 'viewing-publication-2',
+    }), env)).status).toBe(400);
+    expect(businessCalls(fetch)).toHaveLength(1);
+  });
+
   it('maps authenticated account routes to the private CRM contract and marks direct human actions', async () => {
     const { env } = await environment();
     const fetch = vi.fn(async (request: Request) => Response.json({ path: new URL(request.url).pathname, human: request.headers.get('x-crm-human-confirmation'), agency: request.headers.get('x-crm-agency-id'), user: request.headers.get('x-crm-user-id') }));
@@ -367,6 +734,11 @@ describe('standalone CRM DSH consumer boundary', () => {
       const blocked = await app.fetch(accountRequest(`/api/crm/operations/${operation}`, 'POST', { input: {} }), env);
       expect(blocked.status).toBe(403);
       expect(await blocked.json()).toEqual({ error: 'Use the property workflow for this operation.' });
+    }
+    for (const operation of ['website.site.configuration.get', 'website.site.configuration.set']) {
+      const blocked = await app.fetch(accountRequest(`/api/crm/operations/${operation}`, 'POST', { input: {} }), env);
+      expect(blocked.status).toBe(403);
+      expect(await blocked.json()).toEqual({ error: 'Use the website details workflow for this operation.' });
     }
     expect(fetch).toHaveBeenCalledTimes(callsBeforePropertyGuard);
     for (const operation of ['property.archive', 'person.archive', 'demo.catalogue.import', 'property.catalogue.edit', 'property.catalogue.assist', 'monitoring.status', 'retention_hold.list', 'ledger.reconciliation.create', 'recovery.integration.status', 'recovery.integration.retry', 'recovery.integration.acknowledge_conflict', 'recovery.pitr.restore.propose', 'recovery.pitr.restore.confirm', 'recovery.pitr.undo.propose', 'recovery.pitr.undo.confirm', 'recovery.pitr.takeover.propose', 'recovery.pitr.takeover.confirm', 'recovery.pitr.status']) {

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { hash, now } from './security.js';
 import type { Env, Principal } from './types.js';
 
-interface Receipt {
+export interface Receipt {
   key: string;
   fingerprint: string;
   userId: string;

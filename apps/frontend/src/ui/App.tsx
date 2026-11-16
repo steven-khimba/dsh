@@ -20,6 +20,7 @@ const CalendarPage = lazy(async () => ({ default: (await import('../features/cal
 const SettingsPage = lazy(async () => ({ default: (await import('../features/settings/index.js')).SettingsPage }));
 const PeoplePage = lazy(async () => ({ default: (await import('../features/people/index.js')).PeoplePage }));
 const PropertiesPage = lazy(async () => ({ default: (await import('../features/properties/index.js')).PropertiesPage }));
+const WebsitePage = lazy(async () => ({ default: (await import('../features/website/WebsitePage.js')).WebsitePage }));
 const MarketingPage = lazy(async () => ({ default: (await import('../features/marketing/MarketingPage.js')).MarketingPage }));
 const GuidedPropertiesPage = lazy(async () => ({ default: (await import('../features/marketing/GuidedPropertiesPage.js')).GuidedPropertiesPage }));
 const AgencyBrandPage = lazy(async () => ({ default: (await import('../features/marketing/AgencyBrandPage.js')).AgencyBrandPage }));
@@ -34,7 +35,7 @@ function profileFailureRequiresSuspension(error: unknown): boolean {
 
 const sectionTitles: Record<AccountSection, string> = {
   calendar: 'Calendar', today: 'Today', work: 'Your work', properties: 'Properties', people: 'People',
-  email: 'Email', scheduled: 'Scheduled tasks', settings: 'Settings', 'agency-brand': 'Agency brand',
+  email: 'Email', scheduled: 'Scheduled tasks', settings: 'Settings', 'agency-brand': 'Agency brand', website: 'Website',
 };
 
 function PageLoading({ section }: { readonly section: AccountSection }) {
@@ -124,6 +125,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
       case 'work': return <WorkPage {...props} filesOnly={route.hash === '#work/files'} />;
       case 'settings': return <SettingsPage {...props} onSignOut={signOut} signingOut={signingOut} />;
       case 'people': return <PeoplePage {...props} />;
+      case 'website': return <WebsitePage {...props} />;
       case 'agency-brand': return <AgencyBrandPage {...props} />;
       case 'properties': return profile.crmScope
         ? <PropertiesPage {...props} renderCreateProperty={() => <CreatePropertyPage {...props} />} renderMarketing={() => <MarketingPage {...props} contextual />} />

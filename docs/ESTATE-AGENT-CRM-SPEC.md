@@ -495,7 +495,7 @@ Build in dependency order, but enable the product for agencies only after the fu
 2. **CRM workflows:** people/relationships, property hierarchy, instructions, requirements, enquiries, viewings, offers, progression and matching.
 3. **Integrations:** generic Google/Microsoft intake, website submissions, confirmed calendar sync, Office tools and CRM-backed brochures.
 4. **Supporting accounting:** zero-balance activation, journals, reviewed bank extraction, controlled automatic allocation, reconciliation and exports.
-5. **Release qualification:** complete workflow testing, recovery drills, privacy tests, load tests and accountant review of supporting reports.
+5. **Release qualification:** complete workflow testing, recovery drills, privacy tests, load tests and recorded release-owner approval backed by provider and model evidence.
 
 The Office integration supplies schema-driven record views, review queues and confirmation payloads needed by the customised plugin. It does not introduce a standalone interface or an unrelated UI redesign.
 
@@ -553,7 +553,7 @@ The Office integration supplies schema-driven record views, review queues and co
 - Crash/retry tests cover extraction, document upload, posting and calendar operations.
 - Agency restore recovers records and supporting documents coherently.
 - Load tests use the agreed 20-agency dataset and concurrent users, with indexed searches and paginated results.
-- An Irish property-services accountant reviews the supporting ledger, reconciliation examples and export pack before production enablement.
+- The release owner reviews the supporting ledger, reconciliation examples and export pack before recording production enablement.
 - Existing DSH private workspaces and legacy brochure workflows continue to pass their regression checks.
 
 The finished system is a shared, structured agency memory and workflow backend: DSH provides the interaction, the CRM enforces business rules, and private conversations remain separate from shared business records.

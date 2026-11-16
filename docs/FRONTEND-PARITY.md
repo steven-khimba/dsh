@@ -12,6 +12,7 @@ Local implementation and fixture coverage do not establish signed-in staging par
 | Today | Agency attention, property work, private continued work and drafts, downloads, and upcoming/recent schedule summaries; sections refresh independently | `agencyExperience`; CRM owns shared records, runtime owns private conversations, Marketing owns derived work | `apps/frontend/src/features/today/` | Implemented; staging acceptance pending |
 | Work compatibility | General-workspace starters, recent conversations, generated files, new/resume task launches | Shown outside agency experience when no CRM/estate home supersedes it; runtime owns work | `apps/frontend/src/features/work/` | Implemented; staging acceptance pending |
 | Properties directory | Search, filters, pagination, creation where enabled, archive state and record deep links. Owners and administrators can locally review a prepared Coonan source manifest and explicitly confirm a recent-transaction sync or guarded demo-catalogue replacement; DSH retains no copy of the file | CRM scope uses CRM; guided estate experience uses the estate workflow. CRM owns property identity and facts, revalidates the manifest and applies the atomic mutation. Replacement remains limited to catalogue-demo scope | `apps/frontend/src/features/properties/` | Implemented; staging acceptance pending |
+| Website | Owner/admin Pages, News and Settings navigation; saved-version preview and revision-bound publication; bounded public details, social links, office hours and private request routing. The existing submissions inbox shows assignees | CRM scope, owner/admin membership and CRM-configured site identity. DSH owns editorial versions; CRM owns public site configuration, routing and property records | `apps/frontend/src/features/website/` and `apps/gateway/src/website-pages.ts` | Local contract and browser tests; signed-in production acceptance pending |
 | Property detail | Overview and editable facts, photos and order, source material, instructions, private-chat linking, tasks, enquiries, viewings, offers, transactions, documents, marketing review, brochures, shared notes/activity, record history and permitted archive actions. Staff can create a proposed group/open viewing for the selected instruction in Dublin time, then review and explicitly confirm its booking through a CRM-designated real provider calendar. Owners and administrators separately confirm publishing or removing an eligible scheduled open viewing on the consumer website; publishing attests that anyone may attend without a private invitation | Exact organisation/property authorisation; action gates depend on CRM scope, estate enablement and role. CRM owns records, calendar proposal/confirmation, history and the server-owned public-viewing marker, and revalidates provider authority and publication eligibility; Marketing owns derived outputs. This flow never writes the synthetic DSH Calendar | `apps/frontend/src/features/properties/` | Implemented; staging acceptance pending |
 | Guided marketing | Add material, existing voice-note flow when enabled, extraction and fact review, agency-brand analysis/review/activation, campaign composition, preview, retry, approval, download and history; the allowlisted social video tool (durations, curated music, narration, edit, regenerate, approval, download and version history) lives inside this surface | `agencyExperience` and estate settings; voice toggle is admin-only. CRM owns canonical facts; Marketing owns materials and outputs | `apps/frontend/src/features/marketing/` | Implemented; staging acceptance pending |
 | People | Person, Organisation and Group directories; search/pagination; create/edit; relationships; activity and record history; merge; archive; owner/admin privacy tools; direct record links | `crmPeopleEnabled` or full CRM scope, with role gates for management/privacy actions. CRM owns People and history | `apps/frontend/src/features/people/` | Implemented; staging acceptance pending |
@@ -25,7 +26,8 @@ Local implementation and fixture coverage do not establish signed-in staging par
 ## Routes and compatibility
 
 Canonical account destinations remain `#today`, `#properties`, `#people`,
-`#email`, `#calendar`, `#scheduled`, `#settings` and, for applicable non-agency accounts,
+`#email`, `#calendar`, `#scheduled`, `#settings`, `#website/pages`, `#website/news`,
+`#website/settings` and, for applicable non-agency accounts,
 `#work`. When opened at the account origin, these links enter the workspace and
 select the corresponding destination; the embedded account frame does not add a
 second application shell. Properties support:
@@ -69,7 +71,7 @@ It also does not expose plugin management,
 model/settings editors or any other latent plugin/backend operation merely
 because the installed package implements it.
 
-New navigation and record types beyond the explicitly authorised mock Calendar feature, voice capabilities beyond the existing gated flow, and new CRM or Marketing persistence are outside parity.
+New navigation and record types beyond the explicitly authorised Calendar and Website features, voice capabilities beyond the existing gated flow, and unapproved CRM or Marketing persistence are outside parity.
 
 ## Evidence required to change a status
 

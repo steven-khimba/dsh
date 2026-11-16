@@ -24,20 +24,43 @@ it('builds every deployable runtime image with browser enforcement', () => {
       ...publicSettings,
       environment,
       ...(environment === 'production' ? {
+        websitePublicOrigins: { 'site-a': 'https://agency.fixture.test' },
         estateSocialVideoOrganisations: ['pilot-agency'],
         estateSocialVideoDailyGenerations: 12,
         estateSocialVideoDailyNarrationCharacters: 60_000,
       } : {}),
     }));
     const moduleUrl = new URL('../scripts/config.mjs', import.meta.url).href;
-    const script = `process.chdir(${JSON.stringify(directory)}); const {configuration}=await import(${JSON.stringify(moduleUrl)}); for(const environment of ['staging','production']) {const {config}=await configuration(environment); console.log(JSON.stringify({environment,values:config.containers.map(container=>container.image_vars?.DSH_ENABLE_BROWSER_PRODUCT_POLICY??null),trace:config.r2_buckets.find(bucket=>bucket.binding==='TRACE_ARCHIVE'),socialVideo:{organisations:config.vars.ESTATE_SOCIAL_VIDEO_ORGS,music:config.vars.ESTATE_SOCIAL_VIDEO_MUSIC,dailyGenerations:config.vars.ESTATE_SOCIAL_VIDEO_DAILY_GENERATIONS,dailyNarrationCharacters:config.vars.ESTATE_SOCIAL_VIDEO_DAILY_NARRATION_CHARACTERS}}));}`;
-    const results = execFileSync(resolve('node_modules/node/bin/node'), ['--input-type=module', '-e', script], { encoding: 'utf8' }).trim().split('\n').map(line => JSON.parse(line) as { environment: string; values: (string | null)[]; trace: { binding: string; bucket_name: string; jurisdiction: string }; socialVideo: Record<string, string> });
+    const script = `process.chdir(${JSON.stringify(directory)}); const {configuration}=await import(${JSON.stringify(moduleUrl)}); for(const environment of ['staging','production']) {const {config}=await configuration(environment); console.log(JSON.stringify({environment,values:config.containers.map(container=>container.image_vars?.DSH_ENABLE_BROWSER_PRODUCT_POLICY??null),trace:config.r2_buckets.find(bucket=>bucket.binding==='TRACE_ARCHIVE'),websitePublicOrigins:config.vars.WEBSITE_PUBLIC_ORIGINS,socialVideo:{organisations:config.vars.ESTATE_SOCIAL_VIDEO_ORGS,music:config.vars.ESTATE_SOCIAL_VIDEO_MUSIC,dailyGenerations:config.vars.ESTATE_SOCIAL_VIDEO_DAILY_GENERATIONS,dailyNarrationCharacters:config.vars.ESTATE_SOCIAL_VIDEO_DAILY_NARRATION_CHARACTERS}}));}`;
+    const results = execFileSync(resolve('node_modules/node/bin/node'), ['--input-type=module', '-e', script], { encoding: 'utf8' }).trim().split('\n').map(line => JSON.parse(line) as { environment: string; values: (string | null)[]; trace: { binding: string; bucket_name: string; jurisdiction: string }; websitePublicOrigins: string; socialVideo: Record<string, string> });
     const socialVideo = { organisations: '', music: '{"schemaVersion":1,"tracks":[]}', dailyGenerations: '10', dailyNarrationCharacters: '50000' };
     expect(results).toEqual([
-      { environment: 'staging', values: ['1', '1'], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' }, socialVideo },
-      { environment: 'production', values: ['1', '1'], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' }, socialVideo: { ...socialVideo, organisations: 'pilot-agency', dailyGenerations: '12', dailyNarrationCharacters: '60000' } },
+      { environment: 'staging', values: ['1', '1'], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' }, websitePublicOrigins: '{}', socialVideo },
+      { environment: 'production', values: ['1', '1'], trace: { binding: 'TRACE_ARCHIVE', bucket_name: 'office-fixture-traces', jurisdiction: 'eu' }, websitePublicOrigins: '{"site-a":"https://agency.fixture.test"}', socialVideo: { ...socialVideo, organisations: 'pilot-agency', dailyGenerations: '12', dailyNarrationCharacters: '60000' } },
     ]);
     expect(readFileSync('runtime/Dockerfile', 'utf8')).toMatch(/RUN DSH_ENABLE_BROWSER_PRODUCT_POLICY=\$\{DSH_ENABLE_BROWSER_PRODUCT_POLICY\} node runtime\/prepare\.mjs/u);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+it('rejects untrusted or malformed website origin mappings during deployment configuration', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'office-website-origin-'));
+  try {
+    writeFileSync(join(directory, 'wrangler.jsonc'), readFileSync('wrangler.jsonc'));
+    const settings = { environment: 'production', cloudflareAccountId: 'a'.repeat(32), zoneName: 'fixture.test',
+      appOrigin: 'https://office.fixture.test', workspaceDomain: 'workspaces.fixture.test',
+      databaseId: '11111111-1111-4111-8111-111111111111', databaseName: 'office-fixture',
+      bucketName: 'office-fixture', googleLoginClientId: 'fixture-login' };
+    const moduleUrl = new URL('../scripts/config.mjs', import.meta.url).href;
+    const script = `process.chdir(${JSON.stringify(directory)}); const {configuration}=await import(${JSON.stringify(moduleUrl)}); try { await configuration('production'); process.exit(1); } catch { process.exit(0); }`;
+    for (const websitePublicOrigins of [
+      { 'bad/site': 'https://agency.fixture.test' },
+      { site: 'http://agency.fixture.test' },
+      { site: 'https://user:password@agency.fixture.test' },
+      { site: 'https://agency.fixture.test/path' },
+    ]) {
+      writeFileSync(join(directory, 'deployment.production.json'), JSON.stringify({ ...settings, websitePublicOrigins }));
+      execFileSync(resolve('node_modules/node/bin/node'), ['--input-type=module', '-e', script]);
+    }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 const allNames = new Set([

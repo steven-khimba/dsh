@@ -9,6 +9,7 @@ import { patchPresentedResults } from '../runtime/patch-presented-results.mjs';
 import { transformScheduleViewClient } from '../runtime/patch-schedule-view.mjs';
 import { buildFrontend } from './build-frontend.mjs';
 import { exportWorkspaceShell } from './export-workspace-shell.mjs';
+import { withFrontendBuildLock } from './build-lock.mjs';
 
 /** @param {import('node:child_process').SpawnSyncReturns<Buffer>} result @param {string} target */
 export function assertSuccessfulCompile(result, target) {
@@ -24,7 +25,7 @@ export function assertSuccessfulCompile(result, target) {
  * client load dist/ (see runtime/Dockerfile). Always rebuild through here
  * so the two can never silently diverge.
  */
-export async function buildPackages() {
+async function producePackages() {
   await patchClientLayout();
   await patchPanelPrefetch();
   await patchPresentedResults();
@@ -58,6 +59,10 @@ export async function buildPackages() {
   const client = await transform(assembled, { minify: true, platform: 'browser', target: 'es2023', legalComments: 'inline' });
   await writeFile(clientEntry, client.code);
   await exportWorkspaceShell();
+}
+
+export async function buildPackages() {
+  return withFrontendBuildLock(producePackages);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await buildPackages();

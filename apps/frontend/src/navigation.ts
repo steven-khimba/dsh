@@ -1,7 +1,7 @@
 import { isCalendarRoute } from './features/calendar/route.js';
 import { decodeEntityRouteSegment, encodeEntityRouteSegment } from './contracts/entity-route.js';
 
-export type AccountSection = 'today' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar';
+export type AccountSection = 'today' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar' | 'website';
 export interface AccountLocation { readonly section: AccountSection; readonly hash: string; readonly redirected: boolean }
 export interface AccountAccess { readonly agencyExperience: boolean; readonly peopleEnabled: boolean; readonly crmScope?: 'full' | 'catalogue_demo' | null; readonly estateEnabled?: boolean; readonly settingsElevated?: boolean }
 
@@ -62,6 +62,10 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
   if (hash === '#files') return { section: 'work', hash: '#work/files', redirected: true };
   if (hash === '#work/files') return { section: 'work', hash, redirected: false };
   if (hash === '#work' && !access.agencyExperience) return { section: 'work', hash, redirected: false };
+  if (hash === '#website' || /^#website\/(?:pages|news|settings)$/u.test(hash)) {
+    if (access.settingsElevated && access.crmScope) return { section: 'website', hash: hash === '#website' ? '#website/pages' : hash, redirected: hash === '#website' };
+    return { section: home, hash: `#${home}`, redirected: true };
+  }
   const propertyHash = canonicalPropertyHash(hash);
   if (propertyHash && (propertyHash === '#properties' || propertiesEnabled)) {
     return { section: 'properties', hash: propertyHash, redirected: propertyHash !== hash };

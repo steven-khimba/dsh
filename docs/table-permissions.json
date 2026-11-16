@@ -29,6 +29,18 @@
   "baselineDynamicDeclarations": [],
   "approvals": [
     {
+      "name": "estate_website_pages",
+      "purpose": "Store one agency and site scoped public page identity, type, slug, revision and current published version pointer for DSH staff publishing.",
+      "approvedAt": "2026-11-16",
+      "userApproval": "Yes, to the request naming the nine exact tables in /Users/stevenkearney/dev/re-web/TABLE-PROPOSAL.md"
+    },
+    {
+      "name": "estate_website_page_versions",
+      "purpose": "Store immutable structured drafts and published versions linked to one DSH owned public website page until staff delete that page and its history.",
+      "approvedAt": "2026-11-16",
+      "userApproval": "Yes, to the request naming the nine exact tables in /Users/stevenkearney/dev/re-web/TABLE-PROPOSAL.md"
+    },
+    {
       "name": "estate_campaigns_rebuild",
       "purpose": "Temporarily preserve DSH Marketing campaign records while rebuilding the production campaign version constraint; renamed to the existing estate_campaigns table before migration completion.",
       "approvedAt": "2026-11-14",

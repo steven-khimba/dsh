@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import type { Env, Principal } from './types.js';
-import { peopleReleaseApproval, releaseQualificationClause } from './crm-release-policy.js';
+import {
+  peopleReleaseApproval,
+  releaseQualificationClause,
+  type FullReleaseQualificationAvailability,
+} from './crm-release-policy.js';
 
 export interface CrmAccess {
   crmScope: 'full' | 'catalogue_demo' | null;
@@ -11,6 +15,14 @@ const disabled: CrmAccess = { crmScope: null, crmPeopleEnabled: false };
 const agencyDirectoryTable = 'crm_agencies';
 const fullApprovalTable = 'crm_full_release_approvals';
 const peopleApprovalTable = 'crm_people_release_approvals';
+const providerModelV2Columns = new Set([
+  'full_release_policy_version',
+  'full_release_qualification_ref',
+  'full_release_provider_evidence_ref',
+  'full_release_model_evidence_ref',
+  'full_release_v2_approved_at',
+  'full_release_v2_approved_by',
+]);
 
 const agencyAccessEnvelope = z.object({
   result: z.object({
@@ -31,6 +43,22 @@ function isMissingTable(error: unknown, tableName: string): boolean {
 async function tableExists(db: Pick<D1Database, 'prepare'>, tableName: string): Promise<boolean> {
   return await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=? LIMIT 1")
     .bind(tableName).first('name') === tableName;
+}
+
+async function fullReleaseQualificationAvailability(
+  db: Pick<D1Database, 'prepare'>,
+  environment: string | undefined,
+): Promise<FullReleaseQualificationAvailability> {
+  if (environment === 'local' || environment === 'staging') {
+    return { legacyApproval: false, providerModelV2: false };
+  }
+  const legacyApproval = await tableExists(db, fullApprovalTable);
+  const agencyColumns = await db.prepare("SELECT name FROM pragma_table_info('crm_agencies')").all<{ name: string }>();
+  const availableColumns = new Set(agencyColumns.results.map(column => column.name));
+  return {
+    legacyApproval,
+    providerModelV2: [...providerModelV2Columns].every(column => availableColumns.has(column)),
+  };
 }
 
 async function peopleReleaseApproved(db: Pick<D1Database, 'prepare'>, agencyId: string): Promise<boolean> {
@@ -92,14 +120,11 @@ async function legacyCrmAccess(env: Env, principal: Pick<Principal, 'userId' | '
   if (!principal.organisationId) return disabled;
   const db = env.DB.withSession('first-primary');
   if (!await tableExists(db, agencyDirectoryTable)) return disabled;
-  const requiresFullApproval = env.ENVIRONMENT !== 'local' && env.ENVIRONMENT !== 'staging';
-  const fullApprovalAvailable = !requiresFullApproval || await tableExists(db, fullApprovalTable);
+  const qualificationAvailability = await fullReleaseQualificationAvailability(db, env.ENVIRONMENT);
   // The legacy full-release approval table is not part of a fresh DSH schema.
   // Its absence must never grant full access, but catalogue access remains an
   // independently authorised release scope.
-  const qualification = fullApprovalAvailable
-    ? releaseQualificationClause(env.ENVIRONMENT)
-    : "AND a.release_scope = 'catalogue_demo'";
+  const qualification = releaseQualificationClause(env.ENVIRONMENT, qualificationAvailability);
   let agency: { release_scope: string } | null;
   try {
     agency = await db.prepare(`
@@ -113,7 +138,7 @@ async function legacyCrmAccess(env: Env, principal: Pick<Principal, 'userId' | '
     // A compatibility table can disappear between the catalogue check and the
     // gated read during a deployment. Only those exact absences fail closed.
     if (isMissingTable(error, agencyDirectoryTable)
-      || (fullApprovalAvailable && isMissingTable(error, fullApprovalTable))) return disabled;
+      || (qualificationAvailability.legacyApproval && isMissingTable(error, fullApprovalTable))) return disabled;
     throw error;
   }
   if (agency?.release_scope === 'full') return { crmScope: 'full', crmPeopleEnabled: true };

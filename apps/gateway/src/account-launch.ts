@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** Canonical account-launch destinations. Panel state only, never redirects. */
-export const accountLaunchSection = z.enum(['today', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand', 'calendar']);
+export const accountLaunchSection = z.enum(['today', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand', 'calendar', 'website']);
 export type AccountLaunchSection = z.infer<typeof accountLaunchSection>;
 const accountEntityId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
 function accountEntitySegment(value: string | undefined): string | undefined {
@@ -18,6 +18,9 @@ const marketingTabs = new Set(['sources', 'facts', 'campaign', 'video']);
 export function accountLaunchDestination(section: AccountLaunchSection, destination: string): { organisationId?: string } | null {
   if (section === 'today') return destination === '#today' ? {} : null;
   if (section === 'work') return destination === '#work' || destination === '#work/files' ? {} : null;
+  if (section === 'website') {
+    return ['#website', '#website/pages', '#website/news', '#website/settings'].includes(destination) ? {} : null;
+  }
   if (section === 'properties') {
     if (destination === '#properties' || destination === '#properties/new') return {};
     const parts = destination.split('/');

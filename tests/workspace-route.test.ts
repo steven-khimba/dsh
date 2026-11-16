@@ -100,3 +100,16 @@ describe('workspace screen URL', () => {
     expect(workspacePanelDestination('third-party-panel', destinations)).toBeUndefined();
   });
 });
+
+describe('Website workspace destinations', () => {
+  it('preserves authorised website deep links and rejects access without permission', () => {
+    const access = { properties: true, people: false, website: true };
+    for (const section of ['pages', 'news', 'settings']) {
+      expect(resolveExactAccountNavigation('website', `#website/${section}`, access)).toEqual({
+        panel: 'office-website', section: 'website', destination: `#website/${section}`,
+      });
+      expect(resolveExactAccountNavigation('website', `#website/${section}`, { ...access, website: false })).toBeNull();
+    }
+    expect(resolveExactAccountNavigation('website', '#website/invalid', access)).toBeNull();
+  });
+});

@@ -16,6 +16,7 @@ const APPROVED_SIDEBAR_IDS = new Set([
   'office-today',
   'estate-people',
   'office-calendar',
+  'office-website',
   'schedules',
   'dsh-email.workbench',
 ]);
@@ -32,6 +33,7 @@ const EXPECTED_SIDEBAR_IDS = new Map([
   ['office-calendar', 1],
   ['schedules', 1],
   ['office-today', 1],
+  ['office-website', 1],
   ['dsh-email.workbench', 1],
   ['panelId(address.id)', 1],
 ]);

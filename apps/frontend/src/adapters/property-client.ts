@@ -49,6 +49,15 @@ export interface PropertyInstruction {
   readonly data: JsonRecord;
 }
 
+export interface PropertyMapLocation {
+  readonly latitude: number;
+  readonly longitude: number;
+}
+
+export interface PublicPropertyMapLocation extends PropertyMapLocation {
+  readonly precision: "exact" | "approximate";
+}
+
 export interface PropertyEditorData {
   readonly internalReference: string;
   readonly address: PropertyAddress;
@@ -56,6 +65,13 @@ export interface PropertyEditorData {
   readonly saleMethod: string | null;
   readonly priceOverridden: boolean;
   readonly saleMethodOverridden: boolean;
+  /** Imported tour links are evidence only. Staff must explicitly select public tours. */
+  readonly sourceVirtualTours: readonly string[];
+  readonly agencyVirtualTours: readonly string[];
+  /** Canonical CRM coordinates are private evidence until staff explicitly review them. */
+  readonly sourceMapLocation: PropertyMapLocation | null;
+  /** The currently valid, explicitly reviewed public map claim. */
+  readonly publicMapLocation: PublicPropertyMapLocation | null;
   readonly instruction: PropertyInstruction | null;
 }
 
@@ -156,6 +172,91 @@ const strings = (value: unknown): readonly string[] =>
   Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : [];
+const boundedSourceUrls = (value: unknown): readonly string[] => {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 10)
+    throw new Error("The CRM returned invalid source virtual tours.");
+  const parsed = value.map((item) => {
+    if (typeof item !== "string" || item.length < 1 || item.length > 2_000)
+      throw new Error("The CRM returned invalid source virtual tours.");
+    try {
+      const url = new URL(item);
+      if (url.protocol !== "https:" || url.username || url.password)
+        throw new Error("The CRM returned invalid source virtual tours.");
+    } catch {
+      throw new Error("The CRM returned invalid source virtual tours.");
+    }
+    return item;
+  });
+  return [...new Set(parsed)];
+};
+const boundedPublicTourUrls = (value: unknown): readonly string[] => {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    value.length > 10 ||
+    value.some(
+      (item) =>
+        typeof item !== "string" ||
+        !/^https:\/\/www\.youtube\.com\/embed\/[A-Za-z0-9_-]{6,64}$/u.test(
+          item,
+        ),
+    )
+  )
+    throw new Error("The CRM returned invalid public virtual tours.");
+  return [...new Set(value as string[])];
+};
+const coordinate = (
+  value: unknown,
+  minimum: number,
+  maximum: number,
+  name: string,
+): number => {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value < minimum ||
+    value > maximum
+  )
+    throw new Error(`The CRM returned an invalid ${name}.`);
+  return value;
+};
+function parseMapLocation(
+  value: unknown,
+  visibility: "source",
+): PropertyMapLocation | null;
+function parseMapLocation(
+  value: unknown,
+  visibility: "public",
+): PublicPropertyMapLocation | null;
+function parseMapLocation(
+  value: unknown,
+  visibility: "source" | "public",
+): PropertyMapLocation | PublicPropertyMapLocation | null {
+  if (value === undefined || value === null) return null;
+  const location = object(value);
+  if (!location)
+    throw new Error(`The CRM returned an invalid ${visibility} map location.`);
+  const base = {
+    latitude: coordinate(
+      location["latitude"],
+      -90,
+      90,
+      `${visibility} map latitude`,
+    ),
+    longitude: coordinate(
+      location["longitude"],
+      -180,
+      180,
+      `${visibility} map longitude`,
+    ),
+  };
+  if (visibility === "source") return base;
+  const precision = location["precision"];
+  if (precision !== "exact" && precision !== "approximate")
+    throw new Error("The CRM returned an invalid public map precision.");
+  return { ...base, precision };
+}
 
 function parseInstruction(value: unknown): PropertyInstruction {
   const item = object(value);
@@ -244,6 +345,21 @@ export function parseCatalogueProperty(value: unknown): CatalogueProperty {
     editor?.["instruction"] === undefined || editor["instruction"] === null
       ? null
       : parseEditorInstruction(editor["instruction"]);
+  const sourceMapLocation = editor
+    ? parseMapLocation(editor["sourceMapLocation"], "source")
+    : null;
+  const publicMapLocation = editor
+    ? parseMapLocation(editor["publicMapLocation"], "public")
+    : null;
+  if (
+    publicMapLocation &&
+    (!sourceMapLocation ||
+      publicMapLocation.latitude !== sourceMapLocation.latitude ||
+      publicMapLocation.longitude !== sourceMapLocation.longitude)
+  )
+    throw new Error(
+      "The CRM returned a public map location that does not match its canonical source.",
+    );
   const photos = (
     source: unknown,
     archived: boolean,
@@ -295,6 +411,12 @@ export function parseCatalogueProperty(value: unknown): CatalogueProperty {
           saleMethod: text(editor["saleMethod"]),
           priceOverridden: editor["priceOverridden"] === true,
           saleMethodOverridden: editor["saleMethodOverridden"] === true,
+          sourceVirtualTours: boundedSourceUrls(editor["sourceVirtualTours"]),
+          agencyVirtualTours: boundedPublicTourUrls(
+            editor["agencyVirtualTours"],
+          ),
+          sourceMapLocation,
+          publicMapLocation,
           instruction,
         }
       : null,

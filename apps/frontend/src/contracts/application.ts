@@ -7,7 +7,7 @@ export interface WorkspaceLaunch {
   readonly prompt?: string;
   readonly propertyId?: string;
   readonly instructionId?: string;
-  readonly section?: 'today' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar';
+  readonly section?: 'today' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar' | 'website';
   readonly destination?: string;
 }
 

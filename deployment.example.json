@@ -21,6 +21,7 @@
   "setupOnly": false,
   "workspaceRoutingEnabled": false,
   "preserveRemoteSecrets": false,
+  "websitePublicOrigins": {},
   "estateGuidedOrganisations": [],
   "estateVoiceDailyMinutes": 120,
   "estateSocialVideoOrganisations": [],

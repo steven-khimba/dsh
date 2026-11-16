@@ -75,6 +75,12 @@ The frontend adds no canonical entity store, stale CRM fallback or address-based
 record matching. A CRM outage fails closed. No database table is part of this
 rewrite without the exact approval required by [`TABLE-APPROVALS.md`](TABLE-APPROVALS.md).
 
+Website is an owner/admin workspace destination with Pages, News and Settings.
+The existing DSH editorial endpoints own versioned content and CRM owns the
+public configuration and private request-routing preferences. Saved-version
+previews remain in the authenticated panel. Public origins are an operator-owned
+site-to-origin mapping; no editor-provided URL grants authority to a site.
+
 Property brochures preview the authenticated CRM PDF inline, using the same PDF
 for open and download. The office panel permits same-origin and blob frames for
 this viewer; blob previews retain the existing artefact metadata/size validation

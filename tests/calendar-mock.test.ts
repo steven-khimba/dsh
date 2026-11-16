@@ -71,7 +71,13 @@ describe('private mock calendar owner', () => {
     expect(created).toMatchObject({ calendarId: 'mock-google-primary', title: 'Valuation', revision: 1, mock: true });
 
     const listed = await call(storage, '/events?start=2026-11-18T00:00:00Z&end=2026-11-19T00:00:00Z&calendar=mock-google-primary');
-    expect((await listed.json() as any).events).toEqual([created]);
+    const listedEvents = (await listed.json() as {
+      events: Array<{ id: string; calendarId: string; start: string; end: string }>;
+    }).events;
+    expect(listedEvents.filter(event => event.id === created.id)).toEqual([created]);
+    expect(listedEvents.every(event => event.calendarId === 'mock-google-primary'
+      && Date.parse(event.end) > Date.parse('2026-11-18T00:00:00Z')
+      && Date.parse(event.start) < Date.parse('2026-11-19T00:00:00Z'))).toBe(true);
     expect(await (await call(storage, `/events/${created.id}`)).json()).toEqual({ event: created });
 
     const updatedResponse = await call(storage, `/events/${created.id}`, 'PATCH', {

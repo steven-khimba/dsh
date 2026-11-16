@@ -2,8 +2,9 @@ import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve, relative } from 'node:path';
 import { build } from 'esbuild';
 import { isDirectExecution } from './guard-filesystem.mjs';
+import { withFrontendBuildLock } from './build-lock.mjs';
 
-export async function buildFrontend() {
+async function produceFrontend() {
   const output = resolve('dist/frontend');
   const metadata = resolve('dist/frontend-build');
   await rm(output, { recursive: true, force: true });
@@ -29,6 +30,10 @@ export async function buildFrontend() {
   await build({ entryPoints: ['apps/frontend/src/appearance-bootstrap.ts'], outfile: `${output}/appearance.js`, bundle: true, minify: true, platform: 'browser', format: 'iife', target: 'es2023' });
   await writeFile(`${metadata}/metafile.json`, JSON.stringify({ account: account.metafile, workspace: workspace.metafile }, null, 2));
   await writeFile(`${metadata}/asset-manifest.json`, JSON.stringify({ script: assetPath(accountEntry[0]), stylesheet: assetPath(accountEntry[1].cssBundle), prefix: '/office-assets/' }, null, 2));
+}
+
+export async function buildFrontend() {
+  return withFrontendBuildLock(produceFrontend);
 }
 
 if (isDirectExecution(import.meta.url)) await buildFrontend();

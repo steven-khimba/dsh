@@ -60,6 +60,7 @@ interface OfficeContext {
   estateAgents?: { enabled: boolean; voiceEnabled?: boolean };
   crmScope?: 'full' | 'catalogue_demo' | null;
   crmPeopleEnabled?: boolean;
+  websiteEnabled?: boolean;
   capabilities?: { webSearch: boolean; webFetch: boolean };
   theme: {
     appearance: 'system' | 'light' | 'dark';
@@ -299,6 +300,7 @@ const ACCOUNT_PANELS = [
   { id: 'office-today', section: 'today', label: 'Today' },
   { id: 'estate-properties', section: 'properties', label: 'Properties' },
   { id: 'estate-people', section: 'people', label: 'People' },
+  { id: 'office-website', section: 'website', label: 'Website' },
   { id: 'office-settings', section: 'settings', label: 'Settings' },
   { id: 'office-agency-brand', section: 'agency-brand', label: 'Agency brand' },
   ...LEGACY_ACCOUNT_PANELS,
@@ -465,6 +467,7 @@ moduleWindow.__ModuleLoader__.load({
         today: current.agencyExperience === true,
         work: current.agencyExperience !== true,
         agencyBrand: current.agencyExperience === true || current.estateAgents?.enabled === true,
+        website: current.websiteEnabled === true,
         organisationId: current.organisationId,
       });
       if (!target) throw new Error('The account destination is unavailable.');
@@ -684,6 +687,7 @@ moduleWindow.__ModuleLoader__.load({
           } },
             h('div', { className: 'dsh-mobile-more__section' },
               h('button', { type: 'button', role: 'menuitem', onClick: () => { select('office-calendar'); } }, h(CalendarIcon, { size: 19 }), h('span', null, 'Calendar')),
+              context.websiteEnabled === true && h('button', { type: 'button', role: 'menuitem', onClick: () => { select('office-website'); } }, h(PropertiesIcon, { size: 19 }), h('span', null, 'Website')),
               h('button', { type: 'button', role: 'menuitem', onClick: () => { select('dsh-email.workbench'); } }, h(EmailIcon, { size: 19 }), h('span', null, 'Email')),
               h('button', { type: 'button', role: 'menuitem', onClick: () => { select('schedules'); } }, h(ScheduleIcon, { size: 19 }), h('span', null, 'Scheduled tasks')),
             ),
@@ -828,6 +832,7 @@ moduleWindow.__ModuleLoader__.load({
                 today: current?.agencyExperience === true,
                 work: current !== null && current.agencyExperience !== true,
                 agencyBrand: current?.agencyExperience === true || current?.estateAgents?.enabled === true,
+                website: current?.websiteEnabled === true,
                 organisationId: current?.organisationId,
               });
               if (target) {
@@ -1137,6 +1142,7 @@ moduleWindow.__ModuleLoader__.load({
           context.workspaceId,
           context.crmScope ?? null,
           context.crmPeopleEnabled === true,
+          context.websiteEnabled === true,
           context.estateAgents?.enabled === true,
           context.agencyExperience === true,
         ]);
@@ -2107,6 +2113,20 @@ moduleWindow.__ModuleLoader__.load({
           syncPeopleNavigation();
           return () => { unsubscribe(); removePeopleNavigation?.(); };
         }, 'hosted-office: CRM people navigation');
+
+        ctx.effect(() => {
+          let removeWebsite: (() => void) | undefined;
+          const sync = () => {
+            const enabled = contextStore.getSnapshot()?.websiteEnabled === true;
+            if (enabled && !removeWebsite) removeWebsite = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+              name: 'sidebar.panellist', id: 'office-website', order: -82, priority: -100, label: () => 'Website',
+            }, PropertiesIcon));
+            else if (!enabled && removeWebsite) { removeWebsite(); removeWebsite = undefined; }
+          };
+          const unsubscribe = contextStore.subscribe(sync);
+          sync();
+          return () => { unsubscribe(); removeWebsite?.(); };
+        }, 'hosted-office: Website navigation');
 
         const registerNavigation = (item: typeof navigation[number]) => ctx.slots.register({
             name: 'sidebar.panellist', id: item.id, order: item.order, priority: -100, label: () => item.label,

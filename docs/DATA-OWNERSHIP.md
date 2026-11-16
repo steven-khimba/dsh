@@ -94,6 +94,55 @@ connected. Active agency members may read the directory for navigation; only the
 agency owner may replace it. Provider connections and mailbox access remain under
 their existing owners and authorisation checks.
 
+Consumer website public configuration belongs to CRM's existing, credential-bound
+website source. It contains only bounded public identity, social links, office
+details and opening hours, and explicitly reviewed team profiles for that site;
+it does not derive from DSH users or
+memberships, the operational mailbox directory, CRM People, or CRM client
+organisations. A public team profile has a public-only identifier and may refer
+only to an office already present in the same public configuration. It never
+stores or exposes a private DSH user identifier. DSH provides the owner/admin
+review and explicit human-confirmation UI, while CRM applies agency isolation,
+compare-and-swap and audit metadata. Public reads use the same site credential as
+the catalogue and return only the validated public projection. DSH stores no copy
+and declares no CRM-owned schema column.
+
+Roll out new public fields to every strict reader before enabling writes. Once a
+new field is saved, rollback must retain compatible CRM, DSH gateway and consumer
+readers; older parsers reject the stored fields. Restoring code alone does not
+rewrite the JSON configuration held in the CRM directory.
+
+Website request-routing defaults are private agency/site-scoped CRM metadata.
+CRM verifies the selected user against active agency membership, applies the
+current default to new enquiries once, and retains the assignment on retries.
+DSH exposes owner/admin settings and shows assignments in the existing inbox.
+The values are included in validated CRM recovery exports and never appear in the
+public website configuration. Property records and status remain CRM-owned.
+
+Consumer website editorial pages belong to DSH Marketing. The
+`estate_website_pages` record owns only agency/site-scoped page identity, type,
+slug, revision and the current published-version pointer;
+`estate_website_page_versions` stores immutable structured content versions.
+Creating a draft appends a version and publishing moves the revision-guarded
+parent pointer after an explicit owner/admin confirmation. Public reads first
+validate the existing CRM site credential and then return only the pointed
+version for that exact site. Neither table stores property facts, consumer
+accounts, private DSH membership data or a fallback copy of CRM records.
+
+Consumer News articles use the same owner and version boundary with
+`page_type='standard'` and a dedicated strict News content shape. Drafts remain
+private until a revision-bound owner/admin publication moves the published
+pointer. Public index and detail reads validate the CRM site credential first
+and project only the selected published version. This first slice is plain text;
+it stores no external media URL or untracked editorial object.
+
+The two fixed legal pages may additionally store one reviewed contact email and
+a unique, bounded selection of the fixed `dpc-raise-concern`, `psra-register`
+and `psra-complaints` resource identifiers in their existing version
+`content_json`. The consumer website owns the corresponding official labels and
+destinations. DSH accepts no arbitrary legal-resource URL, label or HTML, and
+News and other fixed pages cannot carry this field.
+
 The private trace archive is a derived, immutable copy of new runtime activity.
 It carries the organisation, workspace and session identities of its source, but
 it does not make the conversation shared or create another editable conversation

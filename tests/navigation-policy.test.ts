@@ -41,9 +41,10 @@ describe('workspace navigation architecture guard', () => {
     const reviewed = inventory.sidebar.filter(entry => entry.id === 'item.id'
       || entry.id === 'panelId(address.id)'
       || entry.id === 'office-calendar'
-      || entry.id === 'office-today');
+      || entry.id === 'office-today'
+      || entry.id === 'office-website');
     expect(reviewed.map(entry => entry.id)).toEqual(expect.arrayContaining([
-      'item.id', 'panelId(address.id)', 'office-calendar', 'office-today',
+      'item.id', 'panelId(address.id)', 'office-calendar', 'office-today', 'office-website',
     ]));
     const errors = auditNavigationPolicy({ ...inventory, sidebar: reviewed });
     expect(errors).not.toContainEqual(expect.stringContaining('Unapproved sidebar destination'));

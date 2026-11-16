@@ -70,6 +70,7 @@ export function workspacePanelDestination(
     'estate-properties': 'properties',
     'estate-people': 'people',
     'office-settings': 'settings',
+    'office-website': 'website',
     'office-agency-brand': 'agency-brand',
   };
   const section = sections[panel];

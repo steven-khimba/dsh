@@ -40,6 +40,8 @@
     "model_usage": {"role": "snapshot", "sources": ["db/schema.sql"]},
     "audit_events": {"role": "snapshot", "sources": ["db/schema.sql"]},
     "estate_settings": {"role": "service", "sources": ["db/schema.sql"]},
+    "estate_website_pages": {"role": "service", "sources": ["db/schema.sql", "db/operations/add-estate-website-pages.sql"]},
+    "estate_website_page_versions": {"role": "child", "sources": ["db/schema.sql", "db/operations/add-estate-website-pages.sql"]},
     "estate_brand_versions": {"role": "snapshot", "sources": ["db/schema.sql"]},
     "estate_assets": {"role": "child", "sources": ["db/schema.sql"]},
     "estate_campaigns": {"role": "child", "sources": ["db/schema.sql"]},

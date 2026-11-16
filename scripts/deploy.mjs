@@ -3,6 +3,9 @@ import { verifyDatabaseSchema } from './database-schema.mjs';
 import { preflight } from './preflight.mjs';
 import { mkdir,writeFile,rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { buildPackages } from './build-packages.mjs';
+import { auditDist, auditFrontend } from './check-dist.mjs';
+import { withFrontendBuildLock } from './build-lock.mjs';
 const environment=process.argv[2]??'staging';
 /** @param {unknown} error */
 const errorMessage = error => error instanceof Error ? error.message : String(error);
@@ -23,7 +26,12 @@ try{
     await mkdir('.data',{recursive:true});secretUpload=`.data/deploy-${environment}-${process.pid}.secrets.json`;
     await writeFile(secretUpload,JSON.stringify(secret.values),{mode:0o600,flag:'wx'});deployArgs.push('--secrets-file',secretUpload);
   }
-  command(deployArgs);
+  await withFrontendBuildLock(async()=>{
+    await buildPackages();
+    const distErrors=[...await auditDist(process.cwd()),...await auditFrontend(process.cwd())];
+    if(distErrors.length)throw new Error(`Release asset audit failed:\n${distErrors.map(error=>`- ${error}`).join('\n')}`);
+    command(deployArgs);
+  });
   let healthError;
   for(let attempt=0;attempt<6;attempt++){
     try{

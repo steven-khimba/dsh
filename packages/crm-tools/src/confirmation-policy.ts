@@ -3,6 +3,7 @@ export const dshHumanConfirmationOperations: ReadonlySet<string> = new Set([
   'property.archive',
   'person.archive',
   'demo.catalogue.import',
+  'demo.catalogue.legacy.ber.lineage.confirm',
   'integration.connection.configure',
   'integration.connection.disconnect',
   'integration.mail.backfill',

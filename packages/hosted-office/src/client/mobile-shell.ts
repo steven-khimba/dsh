@@ -20,6 +20,7 @@ const panelLabels: Readonly<Record<string, string>> = {
   schedules: 'Scheduled tasks',
   'dsh-email.workbench': 'Email',
   'office-settings': 'Settings',
+  'office-website': 'Website',
 };
 
 export function mobileShellModel(
