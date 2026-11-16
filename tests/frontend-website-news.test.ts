@@ -7,6 +7,7 @@ import {
   publishWebsiteNews,
   saveWebsiteNewsDraft,
   unpublishWebsiteNews,
+  uploadWebsiteNewsMedia,
   type WebsiteNewsArticle,
 } from '../apps/frontend/src/adapters/website-news-client.js';
 import { WebsiteNewsPublicationControls } from '../apps/frontend/src/features/website/WebsiteNewsPanel.js';
@@ -77,6 +78,30 @@ describe('website News client', () => {
     await expect(loadWebsiteNews(client)).rejects.toThrow('website News response is invalid');
     request.mockResolvedValueOnce({ siteId: article.siteId, articles: [article], nextCursor: '***' });
     await expect(loadWebsiteNews(client)).rejects.toThrow('website News response is invalid');
+  });
+
+  it('uploads a bounded private hero image and accepts the strict saved reference', async () => {
+    const mediaId = '4e863eca-fadb-44aa-9242-84e20bc76878';
+    const withImage = { ...article, latestVersion: { ...article.latestVersion, content: {
+      ...article.latestVersion.content, heroImage: { mediaId, alt: 'Exterior view of a detached house in Kildare' },
+    } } };
+    const request = vi.fn()
+      .mockResolvedValueOnce({ media: { id: mediaId, kind: 'news_hero', contentType: 'image/png', bytes: 10,
+        width: 1, height: 1, state: 'ready', createdAt: 1_700_000_000 }, replayed: false })
+      .mockResolvedValueOnce({ siteId: article.siteId, articles: [withImage], nextCursor: null });
+    const client = { request, cancelPending: vi.fn(), dispose: vi.fn() } as unknown as OfficeClient;
+    const file = new File([new Uint8Array([1, 2, 3])], 'home.png', { type: 'image/png' });
+    const operationId = '9a24cadf-45fc-43dd-a7b3-a6bc6cdb27a5';
+    await expect(uploadWebsiteNewsMedia(client, article.siteId, file, operationId)).resolves.toMatchObject({ id: mediaId, state: 'ready' });
+    await expect(loadWebsiteNews(client)).resolves.toMatchObject({ articles: [{ latestVersion: {
+      content: { heroImage: { mediaId, alt: 'Exterior view of a detached house in Kildare' } },
+    } }] });
+    expect(request).toHaveBeenNthCalledWith(1, '/api/website-pages/news/media', expect.objectContaining({
+      method: 'POST', body: file, headers: expect.objectContaining({
+        'content-type': 'image/png', 'x-website-site-id': article.siteId,
+        'x-idempotency-key': operationId,
+      }),
+    }));
   });
 });
 

@@ -8,7 +8,10 @@ import {
   forwardWebsiteCatalogue, forwardWebsiteIntake, forwardWebsiteSite, websiteCataloguePaths,
   websiteIntakePath, websitePublicSitePath,
 } from './crm-website-intake.js';
-import { publicWebsiteNews, publicWebsiteNewsArticle, publicWebsitePage, websitePages } from './website-pages.js';
+import {
+  publicWebsiteNews, publicWebsiteNewsArticle, publicWebsiteNewsMedia, publicWebsitePage, websitePages,
+} from './website-pages.js';
+import { reconcileWebsiteMedia } from './website-media.js';
 export { CrmEstateBridge, CrmOfficeBridge } from './crm-integration.js';
 export { EstateJob } from './estate-agents.js';
 export { EstateContainer } from './estate-container.js';
@@ -199,6 +202,8 @@ app.use('*', async (c, next) => {
 app.all(websiteIntakePath, c => forwardWebsiteIntake(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 app.all(websitePublicSitePath, c => forwardWebsiteSite(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 app.get('/website/v1/public/news', c => publicWebsiteNews(c.req.raw, c.env));
+app.on(['GET', 'HEAD'], '/website/v1/public/news/:slug/media/:mediaId', c =>
+  publicWebsiteNewsMedia(c.req.raw, c.env, c.req.param('slug'), c.req.param('mediaId')));
 app.get('/website/v1/public/news/:slug', c => publicWebsiteNewsArticle(c.req.raw, c.env, c.req.param('slug')));
 app.get('/website/v1/public/pages/:slug', c => publicWebsitePage(c.req.raw, c.env, c.req.param('slug')));
 for (const path of websiteCataloguePaths) {
@@ -905,6 +910,7 @@ export default {
     ]), failures);
     await runMaintenancePhase('estate_jobs', () => processEstateJobs(env), failures);
     await runMaintenancePhase('crm_brochure_jobs', () => processCrmBrochureJobs(env), failures);
+    await runMaintenancePhase('website_media', () => reconcileWebsiteMedia(env), failures);
     await Promise.all([
       runMaintenancePhase('drafts', () => purgeExpiredDrafts(env), failures),
       runMaintenancePhase('voice_drafts', () => purgeEstateVoiceDrafts(env), failures),

@@ -29,6 +29,12 @@
   "baselineDynamicDeclarations": [],
   "approvals": [
     {
+      "name": "estate_website_media",
+      "purpose": "Track agency scoped private Consumer Website News hero image objects and their upload reservation, verification and retryable deletion lifecycle for DSH Marketing.",
+      "approvedAt": "2026-11-16",
+      "userApproval": "Approve this table, in response to the exact estate_website_media proposal"
+    },
+    {
       "name": "estate_website_pages",
       "purpose": "Store one agency and site scoped public page identity, type, slug, revision and current published version pointer for DSH staff publishing.",
       "approvedAt": "2026-11-16",

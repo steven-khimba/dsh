@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type SubmitEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type SubmitEvent } from 'react';
 import type { OfficeClient } from '../../adapters/office-client.js';
 import {
   loadWebsiteNews,
   publishWebsiteNews,
   saveWebsiteNewsDraft,
   unpublishWebsiteNews,
+  uploadWebsiteNewsMedia,
   type WebsiteNewsArticle,
   type WebsiteNewsBlock,
   type WebsiteNewsContent,
@@ -35,6 +36,14 @@ function replaceArticle(state: WebsiteNewsState, article: WebsiteNewsArticle): W
 function changedBlock(block: WebsiteNewsBlock, type: WebsiteNewsBlock['type']): WebsiteNewsBlock {
   if (type === 'paragraph') return { type, text: block.text };
   return { type, level: 2, text: block.text };
+}
+function withoutHeroImage(content: WebsiteNewsContent): WebsiteNewsContent {
+  return { kind: content.kind, title: content.title, summary: content.summary,
+    sourcePublishedAt: content.sourcePublishedAt, blocks: content.blocks };
+}
+async function fileDigest(file: File): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export function WebsiteNewsPublicationControls(props: {
@@ -85,9 +94,11 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
   const [message, setMessage] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const operation = useRef<{ signature: string; key: string } | undefined>(undefined);
+  const uploadOperations = useRef(new Map<string, string>());
   const [pendingSelection, setPendingSelection] = useState<string>();
   const [preview, setPreview] = useState(false);
   const article = state?.articles.find(candidate => candidate.slug === selectedSlug);
+  const heroImage = content.heroImage;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -108,6 +119,30 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
   };
   const patchBlock = (index: number, value: WebsiteNewsBlock) => {
     change({ ...content, blocks: content.blocks.map((block, position) => position === index ? value : block) });
+  };
+  const uploadImage = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!state || !file || busy) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size < 1 || file.size > 2 * 1024 * 1024) {
+      setFailure('Choose a JPEG, PNG or WebP image no larger than 2 MiB.');
+      return;
+    }
+    setBusy(true); setFailure(undefined); setMessage(undefined);
+    fileDigest(file).then(digest => {
+      const signature = JSON.stringify([state.siteId, file.type, file.size, digest]);
+      const uploadOperation = uploadOperations.current.get(signature) ?? crypto.randomUUID();
+      uploadOperations.current.set(signature, uploadOperation);
+      return uploadWebsiteNewsMedia(client, state.siteId, file, uploadOperation)
+        .then(media => ({ signature, media }));
+    })
+      .then(({ signature, media }) => {
+        uploadOperations.current.delete(signature);
+        change({ ...content, heroImage: { mediaId: media.id, alt: '' } });
+        setMessage('News image uploaded privately. Add meaningful alt text, then save the draft to attach it.');
+      })
+      .catch((error: unknown) => { setFailure(errorMessage(error)); })
+      .finally(() => { setBusy(false); });
   };
   const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -195,6 +230,23 @@ export function WebsiteNewsPanel({ client, publicOrigin }: { readonly client: Of
         <input required type="date" max={dateValue(todaySeconds())} value={dateValue(content.sourcePublishedAt)}
           onChange={event => { if (event.target.value) change({ ...content, sourcePublishedAt: dateSeconds(event.target.value) }); }} />
       </label>
+      <fieldset>
+        <legend>Hero image</legend>
+        <p>Optional. JPEG, PNG or WebP, no more than 2 MiB or 3,840 pixels in either direction.</p>
+        <label>Upload image
+          <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={uploadImage} />
+        </label>
+        {heroImage ? <>
+          <label>Image alt text
+            <input required maxLength={300} value={heroImage.alt} onChange={event => {
+              change({ ...content, heroImage: { mediaId: heroImage.mediaId, alt: event.target.value } });
+            }} />
+          </label>
+          <button type="button" className="text-button" disabled={busy} onClick={() => {
+            change(withoutHeroImage(content));
+          }}>Remove image from this draft</button>
+        </> : null}
+      </fieldset>
       <section className="property-website-pages__sections" aria-labelledby="website-news-blocks-title">
         <h3 id="website-news-blocks-title">Article content</h3>
         {content.blocks.map((block, index) => <fieldset key={String(index)}>

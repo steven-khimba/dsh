@@ -6,6 +6,9 @@ import { estateReceipt, replayEstateReceipt, writeEstateReceipt, type Receipt } 
 import { forwardWebsiteSite, websitePublicSitePath } from './crm-website-intake.js';
 import { base64url, boundedBody, boundedJson, now, unbase64url } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
+import {
+  publicWebsiteMediaResponse, requireReadyWebsiteMedia, uploadWebsiteMedia, websiteNewsHero,
+} from './website-media.js';
 
 const identifier = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u);
 const unsafeEditorialText = [
@@ -66,12 +69,14 @@ const newsBlock = z.discriminatedUnion('type', [
   z.object({ type: z.literal('heading'), level: z.union([z.literal(2), z.literal(3)]), text: editorialText(160) }).strict(),
   z.object({ type: z.literal('paragraph'), text: editorialText(2_000) }).strict(),
 ]);
+const newsHeroImage = websiteNewsHero.extend({ alt: editorialText(300) });
 const newsContent = z.object({
   kind: z.literal('news'),
   title: editorialText(160),
   summary: editorialText(320),
   sourcePublishedAt: z.number().int().positive().refine(value => value <= now(), 'Publication date cannot be in the future.'),
   blocks: z.array(newsBlock).min(1).max(100),
+  heroImage: newsHeroImage.optional(),
 }).strict().superRefine((value, context) => {
   let hasLevelTwo = false;
   for (const [index, block] of value.blocks.entries()) {
@@ -283,11 +288,24 @@ websitePages.get('/news', async c => {
     nextCursor: rows.results.length > limit && last ? encodeCursor({ v: 1, slug: last.slug }) : null });
 });
 
+websitePages.post('/news/media', async c => {
+  const principal = c.get('principal');
+  const siteId = identifier.parse(c.req.header('x-website-site-id'));
+  await requirePublishing(c.env, principal, siteId, c.req.raw.signal);
+  const result = await uploadWebsiteMedia(c.req.raw, c.env, principal, siteId,
+    () => requirePublishing(c.env, principal, siteId, c.req.raw.signal));
+  if (!result.replayed) await audit(c.env, 'website.news.media.uploaded', 'success', principal, result.media.id);
+  return c.json(result, result.replayed ? 200 : 201);
+});
+
 websitePages.put('/news/:slug/draft', async c => {
   const principal = c.get('principal');
   const slug = newsSlug.parse(c.req.param('slug'));
   const input = newsDraftInput.parse(await boundedJson(c.req.raw, maximumPageBytes));
   await requirePublishing(c.env, principal, input.siteId, c.req.raw.signal);
+  if (input.content.heroImage) {
+    await requireReadyWebsiteMedia(c.env, principal.organisationId!, input.content.heroImage.mediaId, false);
+  }
   const receipt = await estateReceipt(c.req.raw, principal, `website-news-draft:${slug}`, input);
   if (!receipt) throw new HTTPException(428, { message: 'An idempotency key is required.' });
   const replay = await replayEstateReceipt(c.env, receipt, id => newsPageByReceiptVersion(c.env, principal.organisationId!, id));
@@ -440,7 +458,12 @@ websitePages.post('/:pageId/publish', async c => {
     const candidate = await c.env.DB.prepare(`SELECT version.content_json FROM estate_website_page_versions version
       WHERE version.id=? AND version.page_id=? AND version.organisation_id=?`)
       .bind(input.versionId, pageId, principal.organisationId).first<{ content_json: string }>();
-    if (candidate) decodeNewsContent(candidate.content_json);
+    if (candidate) {
+      const candidateContent = decodeNewsContent(candidate.content_json);
+      if (candidateContent.heroImage) {
+        await requireReadyWebsiteMedia(c.env, principal.organisationId!, candidateContent.heroImage.mediaId, true);
+      }
+    }
   } else {
     const identity = decodePageIdentity(page.slug, page.page_type);
     const candidate = await c.env.DB.prepare(`SELECT version.content_json FROM estate_website_page_versions version
@@ -549,6 +572,7 @@ function publishedNews(row: PublishedNewsRow, detail: boolean) {
     sourcePublishedAt: parsed.sourcePublishedAt,
     title: parsed.title,
     summary: parsed.summary,
+    ...(parsed.heroImage ? { heroImage: parsed.heroImage } : {}),
     ...(detail ? { blocks: parsed.blocks } : {}),
   };
 }
@@ -598,4 +622,30 @@ export async function publicWebsiteNewsArticle(request: Request, env: Env, artic
     return Response.json({ error: 'Website News article not found.' }, { status: 404, headers: { 'cache-control': 'no-store' } });
   }
   return Response.json({ siteId: validated, article: publishedNews(row, true) }, { headers: { 'cache-control': 'no-store' } });
+}
+
+export async function publicWebsiteNewsMedia(
+  request: Request,
+  env: Env,
+  articleSlug: string,
+  mediaId: string,
+): Promise<Response> {
+  const parsedSlug = newsSlug.safeParse(articleSlug);
+  const parsedMedia = z.uuid().safeParse(mediaId);
+  if (!parsedSlug.success || !parsedMedia.success || !['GET', 'HEAD'].includes(request.method)
+    || new URL(request.url).search) {
+    return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
+  }
+  const validated = await validatedPublicSite(request, env);
+  if (validated instanceof Response) return validated;
+  const row = await env.DB.prepare(`SELECT page.organisation_id,version.content_json
+    FROM estate_website_pages page JOIN estate_website_page_versions version ON version.id=page.published_version_id
+    WHERE page.site_id=? AND page.page_type='standard' AND page.slug=?
+      AND page.published_version_id IS NOT NULL AND page.published_revision IS NOT NULL
+      AND page.published_at IS NOT NULL LIMIT 1`)
+    .bind(validated, parsedSlug.data).first<{ organisation_id: string; content_json: string }>();
+  if (!row || decodeNewsContent(row.content_json).heroImage?.mediaId !== parsedMedia.data) {
+    return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
+  }
+  return publicWebsiteMediaResponse(request, env, row.organisation_id, parsedMedia.data);
 }

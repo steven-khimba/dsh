@@ -24,6 +24,20 @@ new store. The ownership inventory cannot grant approval by itself.
 
 ## New approvals
 
+### 2026-11-16 — Consumer website News media
+
+Exact user approval: **“Approve this table”**, responding to the explicit
+question asking permission to add the DSH table `estate_website_media` described
+in `/Users/stevenkearney/dev/re-web/docs/NEWS-MEDIA-TABLE-PROPOSAL.md`.
+
+`estate_website_media` is the DSH Marketing-owned, agency-scoped inventory for
+private Consumer Website News hero-image objects and their upload reservation,
+verification and retryable deletion lifecycle. It may contain only the approved
+`news_hero` kind and introduces no page copy, consumer identity, external URL,
+gallery, public bucket or additional table. The existing
+`estate_website_pages` and `estate_website_page_versions` tables remain the
+editorial source of truth.
+
 ### 2026-11-16 — Consumer website accounts and editorial pages
 
 Exact user approval: **“Yes”**, responding to the two explicit questions that

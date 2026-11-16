@@ -9,6 +9,17 @@ export interface WebsiteNewsContent {
   readonly summary: string;
   readonly sourcePublishedAt: number;
   readonly blocks: readonly WebsiteNewsBlock[];
+  readonly heroImage?: { readonly mediaId: string; readonly alt: string };
+}
+export interface WebsiteNewsMedia {
+  readonly id: string;
+  readonly kind: 'news_hero';
+  readonly contentType: 'image/jpeg' | 'image/png' | 'image/webp';
+  readonly bytes: number;
+  readonly width: number;
+  readonly height: number;
+  readonly state: 'ready';
+  readonly createdAt: number;
 }
 export interface WebsiteNewsArticle {
   readonly id: string;
@@ -50,6 +61,11 @@ function editorialText(value: unknown, maximum: number): string | undefined {
 function positiveInteger(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
+function uuid(value: unknown): string | undefined {
+  const candidate = text(value, 36);
+  return candidate && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(candidate)
+    ? candidate : undefined;
+}
 function slug(value: unknown): string | undefined {
   const candidate = text(value, 80);
   return candidate && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(candidate) ? candidate : undefined;
@@ -59,6 +75,10 @@ function parseContent(value: unknown): WebsiteNewsContent {
   const title = editorialText(source?.['title'], 160), summary = editorialText(source?.['summary'], 320);
   const sourcePublishedAt = positiveInteger(source?.['sourcePublishedAt']);
   const blocksSource = Array.isArray(source?.['blocks']) ? source['blocks'] : [];
+  const heroSource = source?.['heroImage'] === undefined ? undefined : record(source['heroImage']);
+  const heroMediaId = heroSource ? uuid(heroSource['mediaId']) : undefined;
+  const heroAlt = heroSource ? editorialText(heroSource['alt'], 300) : undefined;
+  const heroImage = heroSource && heroMediaId && heroAlt ? { mediaId: heroMediaId, alt: heroAlt } : undefined;
   let hasLevelTwo = false;
   const blocks = blocksSource.map((candidate): WebsiteNewsBlock | undefined => {
     const block = record(candidate), blockText = editorialText(block?.['text'], block?.['type'] === 'heading' ? 160 : 2_000);
@@ -69,11 +89,13 @@ function parseContent(value: unknown): WebsiteNewsContent {
     if (!hasLevelTwo) return undefined;
     return { type: 'heading', level: block['level'], text: blockText };
   });
-  if (source?.['kind'] !== 'news' || Object.keys(source).length !== 5 || !title || !summary || !sourcePublishedAt
+  if (source?.['kind'] !== 'news' || Object.keys(source).length !== (heroSource ? 6 : 5) || !title || !summary || !sourcePublishedAt
+    || heroSource && (Object.keys(heroSource).length !== 2 || !heroImage)
     || sourcePublishedAt > Math.floor(Date.now() / 1_000) || blocks.length < 1 || blocks.length > 100 || blocks.some(block => !block)) {
     throw new Error('The website News response is invalid.');
   }
-  return { kind: 'news', title, summary, sourcePublishedAt, blocks: blocks as WebsiteNewsBlock[] };
+  return { kind: 'news', title, summary, sourcePublishedAt, blocks: blocks as WebsiteNewsBlock[],
+    ...(heroImage ? { heroImage } : {}) };
 }
 function parseArticle(value: unknown): WebsiteNewsArticle {
   const source = record(value), latest = record(source?.['latestVersion']);
@@ -121,6 +143,33 @@ export async function saveWebsiteNewsDraft(
     method: 'PUT', headers: { 'content-type': 'application/json', 'x-idempotency-key': idempotencyKey },
     body: JSON.stringify({ siteId, expectedRevision, content }),
   }));
+}
+
+export async function uploadWebsiteNewsMedia(
+  client: OfficeClient,
+  siteId: string,
+  file: File,
+  operationId: string,
+): Promise<WebsiteNewsMedia> {
+  const response = record(await client.request<unknown>('/api/website-pages/news/media', {
+    method: 'POST', headers: {
+      'content-type': file.type,
+      'x-idempotency-key': operationId,
+      'x-website-site-id': siteId,
+    }, body: file,
+  }));
+  const media = record(response?.['media']);
+  if (!media) throw new Error('The website News image response is invalid.');
+  const id = uuid(media['id']), contentType = media['contentType'];
+  const bytes = positiveInteger(media['bytes']), width = positiveInteger(media['width']);
+  const height = positiveInteger(media['height']), createdAt = positiveInteger(media['createdAt']);
+  if (!id || media['kind'] !== 'news_hero' || media['state'] !== 'ready'
+    || !['image/jpeg', 'image/png', 'image/webp'].includes(String(contentType))
+    || !bytes || bytes > 2 * 1024 * 1024 || !width || width > 3_840 || !height || height > 3_840 || !createdAt) {
+    throw new Error('The website News image response is invalid.');
+  }
+  return { id, kind: 'news_hero', state: 'ready', contentType: contentType as WebsiteNewsMedia['contentType'],
+    bytes, width, height, createdAt };
 }
 
 export async function publishWebsiteNews(client: OfficeClient, article: WebsiteNewsArticle, idempotencyKey: string): Promise<WebsiteNewsArticle> {
