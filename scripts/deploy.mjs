@@ -7,21 +7,25 @@ import { buildPackages } from './build-packages.mjs';
 import { auditDist, auditFrontend } from './check-dist.mjs';
 import { withFrontendBuildLock } from './build-lock.mjs';
 import { containerRolloutArguments, parseDeploymentArguments } from './deploy-options.mjs';
-const { environment, workerOnly } = parseDeploymentArguments(process.argv.slice(2));
+import { pathToFileURL } from 'node:url';
 /** @param {unknown} error */
 const errorMessage = error => error instanceof Error ? error.message : String(error);
 /** @param {unknown} error */
 const errorCauseCode = error => error instanceof Error && error.cause && typeof error.cause === 'object' && 'code' in error.cause ? error.cause.code : undefined;
 /** @param {unknown} value */
 const deploymentHealth = value => value && typeof value === 'object' ? value : {};
+/** @param {'staging' | 'production'} environment @param {boolean} workerOnly @param {boolean} runChecks */
+export async function deploy(environment, workerOnly, runChecks = true) {
 /** @type {string | undefined} */
 let secretUpload;
 try{
   const{settings,path,secret}=await preflight(environment);
   await verifyDatabaseSchema(path);
-  const checks = spawnSync('npm', ['run', 'check'], { stdio: 'inherit' });
-  if (checks.error) throw checks.error;
-  if (checks.status !== 0) throw new Error('Repository checks failed. Resolve the reported failures before deployment.');
+  if (runChecks) {
+    const checks = spawnSync('npm', ['run', 'check'], { stdio: 'inherit' });
+    if (checks.error) throw checks.error;
+    if (checks.status !== 0) throw new Error('Repository checks failed. Resolve the reported failures before deployment.');
+  }
   const deployArgs=['node_modules/wrangler/bin/wrangler.js','deploy',...containerRolloutArguments(workerOnly),'--config',path];
   if(Object.keys(secret.values).length){
     await mkdir('.data',{recursive:true});secretUpload=`.data/deploy-${environment}-${process.pid}.secrets.json`;
@@ -43,4 +47,15 @@ try{
   }
   if(healthError)throw new Error(`Deployment uploaded, but health verification is pending (${String(errorCauseCode(healthError)??errorMessage(healthError))}). Check DNS/TLS and the deployed version before repeating the upload.`);
   console.log(settings.setupOnly?`Published at ${settings.appOrigin} in setup-only mode. Sign-in and workspace access are disabled until provider and wildcard-domain setup is completed.`:`Worker health verified at ${settings.appOrigin}. Complete the signed-in acceptance checks in docs/OPERATIONS.md before inviting customers.`);
-}catch(e){console.error(errorMessage(e));process.exitCode=1;}finally{if(secretUpload)await rm(secretUpload,{force:true});}
+}finally{if(secretUpload)await rm(secretUpload,{force:true});}
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  try {
+    const { environment, workerOnly } = parseDeploymentArguments(process.argv.slice(2));
+    await deploy(environment, workerOnly);
+  } catch (error) {
+    console.error(errorMessage(error));
+    process.exitCode = 1;
+  }
+}
