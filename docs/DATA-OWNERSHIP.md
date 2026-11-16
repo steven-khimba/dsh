@@ -114,6 +114,16 @@ pair, republish the configuration without `team` through a compatible owner/admi
 editor and verify the credential-bound public-site response. Restoring code alone
 does not rewrite the JSON configuration held in the CRM directory.
 
+Consumer website editorial pages belong to DSH Marketing. The
+`estate_website_pages` record owns only agency/site-scoped page identity, type,
+slug, revision and the current published-version pointer;
+`estate_website_page_versions` stores immutable structured content versions.
+Creating a draft appends a version and publishing moves the revision-guarded
+parent pointer after an explicit owner/admin confirmation. Public reads first
+validate the existing CRM site credential and then return only the pointed
+version for that exact site. Neither table stores property facts, consumer
+accounts, private DSH membership data or a fallback copy of CRM records.
+
 The private trace archive is a derived, immutable copy of new runtime activity.
 It carries the organisation, workspace and session identities of its source, but
 it does not make the conversation shared or create another editable conversation

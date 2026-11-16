@@ -24,6 +24,28 @@ new store. The ownership inventory cannot grant approval by itself.
 
 ## New approvals
 
+### 2026-11-16 — Consumer website accounts and editorial pages
+
+Exact user approval: **“Yes”**, responding to the two explicit questions that
+named the nine tables in
+`/Users/stevenkearney/dev/re-web/TABLE-PROPOSAL.md` and asked permission to
+create them for buyer accounts, favourites, saved searches, submissions and
+staff-managed page versions.
+
+This DSH repository owns only the following two approved tables:
+
+- `estate_website_pages`: agency/site-scoped public page identity, page type,
+  slug, revision and current published-version pointer. DSH staff publishing
+  owns this record; it stores no CRM property facts or consumer credentials.
+- `estate_website_page_versions`: immutable structured draft versions linked to
+  one `estate_website_pages` record. Publishing moves the parent pointer; it
+  does not rewrite a saved version. Versions are retained until staff delete a
+  page and its history.
+
+The remaining seven approved `consumer_*` tables belong to the consumer website
+repository and are not authorised declarations in DSH. No helper, index-table,
+property-master or other table name is included in this approval.
+
 ### 2026-11-14 — Production campaign constraint migration
 
 Exact user approval: **“Approve the three migration tables”**, responding to the

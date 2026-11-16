@@ -8,6 +8,7 @@ import {
   forwardWebsiteCatalogue, forwardWebsiteIntake, forwardWebsiteSite, websiteCataloguePaths,
   websiteIntakePath, websitePublicSitePath,
 } from './crm-website-intake.js';
+import { publicWebsitePage, websitePages } from './website-pages.js';
 export { CrmEstateBridge, CrmOfficeBridge } from './crm-integration.js';
 export { EstateJob } from './estate-agents.js';
 export { EstateContainer } from './estate-container.js';
@@ -196,6 +197,7 @@ app.use('*', async (c, next) => {
 });
 app.all(websiteIntakePath, c => forwardWebsiteIntake(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 app.all(websitePublicSitePath, c => forwardWebsiteSite(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
+app.get('/website/v1/public/pages/:slug', c => publicWebsitePage(c.req.raw, c.env, c.req.param('slug')));
 for (const path of websiteCataloguePaths) {
   app.all(path, c => forwardWebsiteCatalogue(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 }
@@ -248,6 +250,7 @@ app.route('/api/property-files', propertyFiles);
 app.route('/api/document-previews', documentPreviews);
 app.route('/api/office-logo', officeLogo);
 app.route('/api/agency-email-addresses', agencyEmailAddresses);
+app.route('/api/website-pages', websitePages);
 app.post('/api/preferences/theme', async c => {
   const preference = z.object({ appearance: z.enum(['system', 'light', 'dark']) }).strict()
     .parse(await boundedJson(c.req.raw, accountJsonMaximumBytes));
@@ -495,6 +498,7 @@ const sharedAccountWorkspacePaths = new Set([
 
 function isSharedWorkspacePath(pathname: string): boolean {
   if (pathname === websitePublicSitePath) return false;
+  if (pathname.startsWith('/website/v1/public/pages/')) return false;
   if (sharedAccountWorkspacePaths.has(pathname)) return false;
   return !sharedAccountPaths.some(path => pathname === path || pathname.startsWith(`${path}/`));
 }
