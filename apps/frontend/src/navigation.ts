@@ -62,8 +62,11 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
   if (hash === '#files') return { section: 'work', hash: '#work/files', redirected: true };
   if (hash === '#work/files') return { section: 'work', hash, redirected: false };
   if (hash === '#work' && !access.agencyExperience) return { section: 'work', hash, redirected: false };
-  if (hash === '#website' || /^#website\/(?:pages|news|settings)$/u.test(hash)) {
-    if (access.settingsElevated && access.crmScope) return { section: 'website', hash: hash === '#website' ? '#website/pages' : hash, redirected: hash === '#website' };
+  if (hash === '#website' || /^#website\/(?:pages|news|settings|submissions)$/u.test(hash)) {
+    if (access.crmScope) {
+      const target = !access.settingsElevated ? '#website/submissions' : hash === '#website' ? '#website/pages' : hash;
+      return { section: 'website', hash: target, redirected: target !== hash };
+    }
     return { section: home, hash: `#${home}`, redirected: true };
   }
   const propertyHash = canonicalPropertyHash(hash);

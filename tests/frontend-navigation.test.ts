@@ -162,7 +162,8 @@ describe('Website destinations', () => {
     for (const tab of ['pages', 'news', 'settings']) {
       expect(resolveAccountLocation(`#website/${tab}`, access)).toEqual({ section: 'website', hash: `#website/${tab}`, redirected: false });
     }
-    expect(resolveAccountLocation('#website/news', { ...access, settingsElevated: false }).section).toBe('today');
+    expect(resolveAccountLocation('#website/news', { ...access, settingsElevated: false })).toEqual({ section: 'website', hash: '#website/submissions', redirected: true });
+    expect(resolveAccountLocation('#website/submissions', { ...access, settingsElevated: false })).toEqual({ section: 'website', hash: '#website/submissions', redirected: false });
     expect(resolveAccountLocation('#website/news', { ...access, crmScope: null }).section).toBe('today');
   });
 });

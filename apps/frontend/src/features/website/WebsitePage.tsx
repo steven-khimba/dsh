@@ -6,29 +6,40 @@ import { WebsitePagesPanel } from './WebsitePagesPanel.js';
 import { WebsiteNewsPanel } from './WebsiteNewsPanel.js';
 import { WebsiteConfigurationPanel } from './WebsiteConfigurationPanel.js';
 import { WebsiteRoutingPanel } from './WebsiteRoutingPanel.js';
+import { WebsiteIntakeCapabilityPanel, WebsiteSubmissionsPanel } from './WebsiteSubmissionsPanel.js';
 import './website.css';
 
-const pages = [{ id: 'pages', label: 'Pages' }, { id: 'news', label: 'News' }, { id: 'settings', label: 'Settings' }] as const;
+const pages = [{ id: 'pages', label: 'Pages' }, { id: 'news', label: 'News' }, { id: 'submissions', label: 'Submissions' }, { id: 'settings', label: 'Settings' }] as const;
 
 export function WebsitePage({ client, profile, hash, onNavigate }: FeatureProps) {
-  const section = hash === '#website/news' ? 'news' : hash === '#website/settings' ? 'settings' : 'pages';
+  const role = profile.organisations.find(item => item.id === profile.organisationId)?.role;
+  const elevated = role === 'owner' || role === 'admin';
+  const section = hash === '#website/submissions' || !elevated ? 'submissions' : hash === '#website/news' ? 'news' : hash === '#website/settings' ? 'settings' : 'pages';
+  const [intakeRevision, setIntakeRevision] = useState(0);
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set([section]));
   if (!visited.has(section)) setVisited(new Set([...visited, section]));
   const [origin, setOrigin] = useState<string | null>(null);
   useEffect(() => {
+    if (!elevated) return;
     let active = true;
     loadWebsiteConfiguration(client).then(value => { if (active) setOrigin(value.publicOrigin); }).catch(() => { if (active) setOrigin(null); });
     return () => { active = false; };
-  }, [client]);
+  }, [client, elevated]);
   if (!profile.organisationId) return <><PageHeader title="Website" /><p>Choose an organisation to manage its website.</p></>;
   return <div className="website-page"><PageHeader title="Website" description="Manage the information published on your website." />
-    <nav className="website-nav" aria-label="Website administration">{pages.map(page => <a key={page.id} href={`#website/${page.id}`}
+    <nav className="website-nav" aria-label="Website administration">{pages.filter(page => elevated || page.id === 'submissions').map(page => <a key={page.id} href={`#website/${page.id}`}
       aria-current={section === page.id ? 'page' : undefined} onClick={event => { event.preventDefault(); onNavigate(`#website/${page.id}`); }}>{page.label}</a>)}</nav>
-    {visited.has('pages') ? <div hidden={section !== 'pages'}><h2>Pages</h2><WebsitePagesPanel client={client} publicOrigin={origin} /></div> : null}
-    {visited.has('news') ? <div hidden={section !== 'news'}><h2>News</h2><WebsiteNewsPanel client={client} publicOrigin={origin} /></div> : null}
-    {visited.has('settings') ? <div hidden={section !== 'settings'}><h2>Website settings</h2><WebsiteConfigurationPanel client={client} />
+    {elevated && visited.has('pages') ? <div hidden={section !== 'pages'}><h2>Pages</h2><WebsitePagesPanel client={client} publicOrigin={origin} /></div> : null}
+    {elevated && visited.has('news') ? <div hidden={section !== 'news'}><h2>News</h2><WebsiteNewsPanel client={client} publicOrigin={origin} /></div> : null}
+    {visited.has('submissions') ? <div hidden={section !== 'submissions'}>
+      {elevated ? <WebsiteIntakeCapabilityPanel client={client} peopleEnabled={profile.crmScope === 'full' || profile.crmPeopleEnabled === true}
+        onChanged={() => { setIntakeRevision(value => value + 1); }} /> : null}
+      <WebsiteSubmissionsPanel client={client} organisationId={profile.organisationId} onNavigate={onNavigate}
+        refreshToken={intakeRevision} canManagePrivacy={elevated} />
+    </div> : null}
+    {elevated && visited.has('settings') ? <div hidden={section !== 'settings'}><h2>Website settings</h2><WebsiteConfigurationPanel client={client} />
       <WebsiteRoutingPanel client={client} organisationId={profile.organisationId} />
-      <p>Manage property status, website publication and submissions in <a href="#properties" onClick={event => { event.preventDefault(); onNavigate('#properties'); }}>Properties</a>.</p>
+      <p>Manage property status and website publication in <a href="#properties" onClick={event => { event.preventDefault(); onNavigate('#properties'); }}>Properties</a>.</p>
     </div> : null}
   </div>;
 }

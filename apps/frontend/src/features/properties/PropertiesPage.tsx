@@ -33,7 +33,6 @@ export function PropertiesPage(props: PropertiesPageProps) {
   const { client, identity: capabilityIdentity } = propertyAccess;
   const route = parsePropertyRoute(props.hash);
   const canCreate = canCreateProperty(props.profile);
-  const canManageCatalogue = organisationRole === "owner" || organisationRole === "admin";
   const [preview, setPreview] = useState<{
     readonly client: typeof client;
     readonly userId: string;
@@ -139,12 +138,6 @@ export function PropertiesPage(props: PropertiesPageProps) {
             props.onNavigate(href);
           }}
           canCreate={canCreate}
-          websiteSubmissions={{ client: props.client, canManagePrivacy: canManageCatalogue }}
-          {...(canManageCatalogue && props.profile.crmScope
-            ? { catalogueAdmin: { client: props.client, scope: props.profile.crmScope,
-              peopleEnabled: props.profile.crmScope === "full" || props.profile.crmPeopleEnabled === true },
-              onCatalogueChanged: clearCachedPropertyAccess }
-            : {})}
         />
       </div>
       {route ? (

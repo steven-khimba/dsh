@@ -179,8 +179,8 @@ export function resolveAccountNavigation(
     && validCalendarDestination(destination)) {
     canonicalDestination = destination;
   } else if (canonicalSection === 'website') {
-    canonicalDestination = typeof destination === 'string' && /^#website\/(?:pages|news|settings)$/u.test(destination)
-      ? destination : '#website/pages';
+    canonicalDestination = typeof destination === 'string' && /^#website\/(?:pages|news|settings|submissions)$/u.test(destination)
+      ? destination : '#website';
   }
 
   return { panel: PANELS[canonicalSection], section: canonicalSection, destination: canonicalDestination };
@@ -195,7 +195,7 @@ function canonicalCompatibilityDestination(requested: unknown, destination: stri
   }
   if (requested === 'calendar') return validCalendarDestination(destination) ? destination : undefined;
   if (requested === 'email') return emailDestination.test(destination) ? destination : undefined;
-  if (requested === 'website' && destination === '#website') return '#website/pages';
+  if (requested === 'website' && destination === '#website') return '#website';
   const legacy: Readonly<Record<string, string>> = {
     chats: '#today', connections: '#settings', files: '#work/files',
   };

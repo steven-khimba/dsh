@@ -135,3 +135,24 @@ test('opening News directly does not load unvisited Pages or request-routing set
   expect(counts.pages).toBeGreaterThan(0);
   expect(counts.routing).toBe(0);
 });
+
+test('Submissions is available on Website to staff and its controls fit a narrow screen', async ({ page }) => {
+  const headers = { 'x-office-organisation': organisationId };
+  await page.route('**/api/me', route => route.fulfill({ json: { authenticated: true, user: { id: 'proof-user', email: 'staff@example.test' },
+    organisationId, organisations: [{ id: organisationId, name: 'Proof agency', role: 'member' }], agencyExperience: true, crmScope: 'full', modelConfigured: true } }));
+  await page.route('**/api/crm/website-intake-availability', route => route.fulfill({ headers, json: { enabled: true } }));
+  await page.route('**/api/crm/website-intake-submissions/list', route => route.fulfill({ headers, json: { result: { items: [], next: null } } }));
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe'); frame.id = 'office-panel-proof'; frame.src = '/office-panel#website';
+    frame.style.width = '320px'; frame.style.height = '820px'; frame.style.border = '0'; document.body.replaceChildren(frame);
+    addEventListener('message', event => { if (event.source === frame.contentWindow && event.origin === location.origin
+      && (event.data as { type?: string } | null)?.type === 'dsh-office:panel-ready') frame.contentWindow?.postMessage({ type: 'dsh-office:panel-activity', active: true }, location.origin); });
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  await expect(office.getByRole('heading', { name: 'Website submissions' })).toBeVisible();
+  await expect(office.getByText('No website submissions found.')).toBeVisible();
+  await expect(office.getByRole('heading', { name: 'Online submissions' })).toHaveCount(0);
+  await expect(office.getByRole('link', { name: 'News', exact: true })).toHaveCount(0);
+  await expect.poll(() => office.locator('main').evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+});

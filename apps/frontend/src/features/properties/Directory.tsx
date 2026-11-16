@@ -16,9 +16,6 @@ import {
   safeHttpsUrl,
 } from "./model.js";
 import { errorMessage, Status } from "./internal.js";
-import { CatalogueAdminPanel } from "./CatalogueAdminPanel.js";
-import { WebsiteIntakeCapabilityPanel, WebsiteSubmissionsPanel } from "./WebsiteSubmissionsPanel.js";
-import type { OfficeClient } from "../../adapters/office-client.js";
 
 const PAGE_SIZE = 24;
 
@@ -118,9 +115,6 @@ export function Directory({
   onOpen,
   onPrefetch,
   onAccessLost,
-  catalogueAdmin,
-  onCatalogueChanged,
-  websiteSubmissions,
 }: {
   readonly client: PropertyClient;
   readonly organisationId: string;
@@ -131,9 +125,6 @@ export function Directory({
   readonly onOpen?: (property: CatalogueProperty, href: string) => void;
   readonly onPrefetch?: (property: CatalogueProperty) => void;
   readonly onAccessLost?: () => void;
-  readonly catalogueAdmin?: { readonly client: OfficeClient; readonly scope: "full" | "catalogue_demo"; readonly peopleEnabled: boolean };
-  readonly onCatalogueChanged?: () => void;
-  readonly websiteSubmissions?: { readonly client: OfficeClient; readonly canManagePrivacy: boolean };
 }) {
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
@@ -142,7 +133,6 @@ export function Directory({
   const [cursors, setCursors] = useState<readonly (string | undefined)[]>([]);
   const [after, setAfter] = useState<string>();
   const [refresh, setRefresh] = useState(0);
-  const [websiteIntakeRevision, setWebsiteIntakeRevision] = useState(0);
   const requestVersion = useRef(0);
   const completedLoad = useRef<{
     readonly client: PropertyClient;
@@ -271,14 +261,6 @@ export function Directory({
           }}
         />
       </form>
-      {catalogueAdmin ? <CatalogueAdminPanel client={catalogueAdmin.client} scope={catalogueAdmin.scope}
-        onApplied={() => { markRefreshing(); setRefresh(value => value + 1); onCatalogueChanged?.(); }} /> : null}
-      {catalogueAdmin ? <WebsiteIntakeCapabilityPanel client={catalogueAdmin.client}
-        peopleEnabled={catalogueAdmin.peopleEnabled}
-        onChanged={() => { setWebsiteIntakeRevision((value) => value + 1); }} /> : null}
-      {websiteSubmissions ? <WebsiteSubmissionsPanel client={websiteSubmissions.client}
-        organisationId={organisationId} onNavigate={onNavigate} refreshToken={websiteIntakeRevision}
-        canManagePrivacy={websiteSubmissions.canManagePrivacy} /> : null}
       <div className="property-directory__view" role="group" aria-label="Property view">
         <button type="button" className="text-button" aria-pressed={view === "list"} onClick={() => { setView("list"); }}>List</button>
         <button type="button" className="text-button" aria-pressed={view === "gallery"} onClick={() => { setView("gallery"); }}>Gallery</button>

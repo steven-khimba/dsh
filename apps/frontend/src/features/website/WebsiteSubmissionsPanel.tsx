@@ -12,8 +12,16 @@ import {
   type WebsiteIntakeStatus,
 } from "../../adapters/website-intake-client.js";
 import type { FeatureProps } from "../../contracts/application.js";
-import { errorMessage, Status } from "./internal.js";
-import { propertyHash } from "./model.js";
+import { errorMessage } from "../../shared/Status.js";
+import { encodeEntityRouteSegment } from "../../contracts/entity-route.js";
+
+function Status({ message, error = false }: { readonly message: string; readonly error?: boolean }) {
+  return <p role={error ? "alert" : "status"} className={error ? "property-status property-status--error" : "property-status"}>{message}</p>;
+}
+
+function propertyHash(organisationId: string, propertyId: string): string {
+  return `#properties/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(propertyId)}/overview`;
+}
 
 const requestKindLabels = {
   enquiry: "Enquiry",

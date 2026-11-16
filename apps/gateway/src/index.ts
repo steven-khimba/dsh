@@ -58,7 +58,7 @@ const propertyStages = new Set(['overview', 'work', 'documents', 'marketing', 'a
 function accountLaunchDestination(section: AccountLaunchSection, destination: string): { organisationId?: string } | null {
   if (section === 'today') return destination === '#today' ? {} : null;
   if (section === 'work') return destination === '#work' || destination === '#work/files' ? {} : null;
-  if (section === 'website') return ['#website', '#website/pages', '#website/news', '#website/settings'].includes(destination) ? {} : null;
+  if (section === 'website') return ['#website', '#website/pages', '#website/news', '#website/settings', '#website/submissions'].includes(destination) ? {} : null;
   if (section === 'properties') {
     if (destination === '#properties' || destination === '#properties/new') return {};
     const parts = destination.split('/');
@@ -343,7 +343,9 @@ app.post('/api/workspace/launch', async c => {
     const estateEnabled = estate?.enabled === 1;
     const agencyExperience = estateEnabled && agencyExperienceEnabled(c.env, w.organisation_id);
     const propertyRecords = crmAccess.crmScope != null || estateEnabled;
-    if (input.section === 'website') await membership(c.env, p, ['owner', 'admin']);
+    if (input.section === 'website' && input.destination !== '#website' && input.destination !== '#website/submissions') {
+      await membership(c.env, p, ['owner', 'admin']);
+    }
     if (input.section === 'properties' && input.destination !== '#properties' && !propertyRecords
       || input.section === 'people' && !crmAccess.crmPeopleEnabled
       || input.section === 'website' && !crmAccess.crmScope
@@ -661,19 +663,17 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     return workspaceDraftRequest(request, env, { userId: allowed.user_id, organisationId: allowed.organisation_id });
   }
   if (url.pathname === '/office-context' && request.method === 'GET') {
-    const [estate, profile, theme, crmAccess, agencyMembership] = await Promise.all([
+    const [estate, profile, theme, crmAccess] = await Promise.all([
       env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?').bind(allowed.organisation_id).first<{ enabled: number }>(),
       env.DB.prepare('SELECT name,email FROM users WHERE id=?').bind(allowed.user_id).first<{ name: string; email: string }>(),
       userTheme(env, allowed.user_id),
       getCrmAccess(env, { userId: allowed.user_id, organisationId: allowed.organisation_id }),
-      env.DB.prepare("SELECT role FROM memberships WHERE organisation_id=? AND user_id=? AND status='active'")
-        .bind(allowed.organisation_id, allowed.user_id).first<{ role: string }>(),
     ]);
     const webEnabled = modelConnection(env)?.provider === 'openrouter';
     const accountURL = env.WORKSPACE_ROUTING === 'shared' ? `${env.APP_ORIGIN}/account` : env.APP_ORIGIN;
     const agencyExperience = estate?.enabled === 1 && agencyExperienceEnabled(env, allowed.organisation_id);
     const voiceEnabled = agencyExperience && await estateVoiceEnabled(env, allowed.organisation_id);
-    const websiteEnabled = crmAccess.crmScope !== null && (agencyMembership?.role === 'owner' || agencyMembership?.role === 'admin');
+    const websiteEnabled = crmAccess.crmScope !== null;
     return Response.json({ accountURL, workspaceId, userId: allowed.user_id, organisationId: allowed.organisation_id, agencyExperience, websiteEnabled, accountName: profile?.name, accountEmail: profile?.email, theme, ...crmAccess, estateAgents: { enabled: estate?.enabled === 1, voiceEnabled }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
   }
   const propertyBindingPath = /^\/sessions\/([^/]+)\/property-binding$/u.exec(url.pathname);

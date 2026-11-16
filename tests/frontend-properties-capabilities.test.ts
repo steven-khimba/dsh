@@ -7,6 +7,7 @@ import { canCreateProperty } from "../apps/frontend/src/contracts/capabilities.j
 import type { AuthenticatedOfficeProfile } from "../apps/frontend/src/contracts/account.js";
 import { CreatePropertyPage } from "../apps/frontend/src/features/marketing/CreatePropertyPage.js";
 import { Directory } from "../apps/frontend/src/features/properties/Directory.js";
+import { WebsitePage } from "../apps/frontend/src/features/website/WebsitePage.js";
 import { PropertiesPage } from "../apps/frontend/src/features/properties/PropertiesPage.js";
 import { ViewingPublicationActions, viewingPublicationInput } from "../apps/frontend/src/features/properties/WorkCollectionPanel.js";
 
@@ -108,23 +109,33 @@ describe("property creation capability", () => {
     expect(denied).not.toContain("Add property");
   });
 
-  it("shows source catalogue administration only to the selected owner or administrator", () => {
-    const render = (role: "owner" | "admin" | "member") => renderToStaticMarkup(createElement(PropertiesPage, {
-      ...featureProps(profile({ organisations: [{ id: "org-1", name: "Agency", role }] })), hash: "#properties",
-    }));
-    expect(render("owner")).toContain("Manage source catalogue");
-    expect(render("admin")).toContain("Manage source catalogue");
-    expect(render("member")).not.toContain("Manage source catalogue");
-    expect(render("owner")).not.toContain("Manage public website details");
-    expect(render("admin")).not.toContain("Manage public website details");
-    expect(render("member")).not.toContain("Manage public website details");
-    expect(render("owner")).toContain("Online submissions");
-    expect(render("admin")).toContain("Online submissions");
-    expect(render("member")).not.toContain("Online submissions");
-    expect(render("owner")).toContain("Website submissions");
-    expect(render("owner")).toContain('<option value="all" selected="">All statuses</option>');
-    expect(render("admin")).toContain("Website submissions");
-    expect(render("member")).toContain("Website submissions");
+  it("does not show source catalogue administration in Properties", () => {
+    for (const role of ["owner", "admin", "member"] as const) {
+      const markup = renderToStaticMarkup(createElement(PropertiesPage, {
+        ...featureProps(profile({ organisations: [{ id: "org-1", name: "Agency", role }] })),
+        hash: "#properties",
+      }));
+      expect(markup).not.toContain("Manage source catalogue");
+      expect(markup).not.toContain("Catalogue manifest");
+    }
+  });
+
+  it("places submissions on Website and preserves staff and administrator access", () => {
+    const render = (role: "owner" | "admin" | "member", page: "website" | "properties") => renderToStaticMarkup(
+      createElement(page === "website" ? WebsitePage : PropertiesPage, {
+        ...featureProps(profile({ organisations: [{ id: "org-1", name: "Agency", role }] })),
+        hash: page === "website" ? "#website/submissions" : "#properties",
+      }),
+    );
+    for (const role of ["owner", "admin", "member"] as const) {
+      expect(render(role, "properties")).not.toContain("Website submissions");
+      expect(render(role, "properties")).not.toContain("Online submissions");
+      expect(render(role, "website")).toContain("Website submissions");
+    }
+    expect(render("owner", "website")).toContain("Online submissions");
+    expect(render("admin", "website")).toContain("Online submissions");
+    expect(render("member", "website")).not.toContain("Online submissions");
+    expect(render("member", "website")).not.toContain(">News</a>");
   });
 
   it("requires explicit confirmation for publication and permits removal", () => {
