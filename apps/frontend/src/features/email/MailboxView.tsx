@@ -162,7 +162,7 @@ export function MailboxView(props: { readonly controller: EmailController; reado
         </select>
       </label>
       {props.composeButton}
-      {currentAccount?.incoming === 'imap' ? <GhostIconButton icon="edit" label="Manage folders" onClick={() => { setManageFolders(true); }} /> : null}
+      {currentAccount?.incoming === 'imap' ? <GhostIconButton className="email-toolbar-labelled-action" icon="folder" label="Manage folders" onClick={() => { setManageFolders(true); }} /> : null}
       <form className={searchOpen || query ? 'email-search is-open' : 'email-search'} role="search" onSubmit={search}>
         {searchOpen || query ? <input autoFocus aria-label="Search current folder" placeholder="Search messages" value={queryInput} maxLength={500} onChange={event => { setQueryInput(event.target.value); }} /> : null}
         {searchOpen || query

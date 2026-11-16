@@ -19,13 +19,18 @@ test('mobile opens a message and returns to the inbox, including read errors', a
   await expect(page.getByRole('button', { name: /Viewing request/u })).toBeVisible();
 });
 
-test('mobile mailbox toolbar keeps the folder selector and compose action visible', async ({ page }, testInfo) => {
+test('mobile mailbox toolbar keeps distinct labelled compose and folder actions visible', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/email-proof?mailbox=1');
   const folder = page.getByRole('combobox', { name: 'Folder' });
   const compose = page.getByRole('button', { name: 'Compose' });
+  const manageFolders = page.getByRole('button', { name: 'Manage folders' });
   await expect(folder).toBeVisible();
   await expect(compose).toBeInViewport();
+  await expect(compose).toContainText('Compose');
+  await expect(manageFolders).toBeInViewport();
+  await expect(manageFolders).toContainText('Manage folders');
+  await expect(manageFolders).toHaveAttribute('data-icon', 'folder');
   const [folderBox, composeBox] = await Promise.all([folder.boundingBox(), compose.boundingBox()]);
   expect(folderBox!.y).toBe(composeBox!.y);
   expect(folderBox!.height).toBeGreaterThanOrEqual(44);
@@ -35,7 +40,7 @@ test('mobile mailbox toolbar keeps the folder selector and compose action visibl
 test('Email keeps its page structure visible while the runtime starts', async ({ page }) => {
   await page.goto('/email-proof?slow=1');
 
-  await expect(page.getByRole('heading', { name: 'Email' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Email' })).toBeVisible();
   await expect(page.getByText('Loading your email…')).toBeVisible();
   for (const name of ['Inbox', 'Drafts', 'Compose']) await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'No mailbox connected' })).toBeVisible();
@@ -79,14 +84,16 @@ test('a connected mailbox keeps drafts and compose reachable, including a reply 
   await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Compose', exact: true }).dblclick();
-  await expect(page.getByRole('heading', { name: 'Untitled draft', exact: true })).toBeVisible();
-  await expect(page.getByLabel('Sending account')).toHaveValue('proof');
+  await expect(page.getByRole('region', { name: 'Draft editor' })).toBeVisible();
+  await expect(page.getByLabel('Sending account')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.createdAccount)).toBe('proof');
+  await expect(page.getByRole('heading', { name: 'Untitled draft', exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.dataset.createCalls)).toBe('1');
 
   await page.getByRole('button', { name: 'Back to mailbox', exact: true }).click();
   await page.getByRole('button', { name: /Viewing request/u }).click();
   await page.getByRole('button', { name: 'Reply', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Re: Viewing request', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Subject')).toHaveValue('Re: Viewing request');
   await expect(page.getByText('This draft replies in the original thread. Its sending account and subject remain fixed.')).toBeVisible();
   await page.getByLabel('Message').fill('Keep this reply.');
   page.once('dialog', dialog => { expect(dialog.message()).toBe('Discard unsaved edits and create a new draft?'); dialog.dismiss().catch(() => undefined); });
@@ -112,8 +119,7 @@ test('mobile reader keeps Reply and AI draft reply together and opens an editabl
   expect(replyBox!.x + replyBox!.width).toBeLessThanOrEqual(aiBox!.x);
 
   await aiDraft.click();
-  await expect(page.getByRole('heading', { name: 'Re: Viewing request', exact: true })).toBeVisible();
-  await expect(page.getByText('Not sent', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Subject')).toHaveValue('Re: Viewing request');
   const message = page.getByLabel('Message');
   await expect(message).toHaveValue(/We would be happy to arrange a viewing\./u);
   await expect(message).toBeEditable();

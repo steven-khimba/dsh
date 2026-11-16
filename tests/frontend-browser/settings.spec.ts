@@ -93,7 +93,7 @@ for (const access of [
     await expect(page.getByRole('heading', { name: 'Connector setup' })).toHaveCount(access.elevated ? 1 : 0);
     if (!access.elevated) {
       await page.getByRole('link', { name: 'Connections', exact: true }).click();
-      await expect(page.getByText('Your administrator has not enabled this provider.', { exact: true })).toBeVisible();
+      await expect(page.getByText('Your administrator has not enabled this provider.')).toBeVisible();
     }
   });
 }
@@ -283,13 +283,15 @@ test('office logo upload and brochure style save preserve type, organisation and
   });
   await page.goto('/account-proof#/settings/agency');
 
-  await page.getByLabel('Choose logo').setInputFiles({ name: 'proof.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 78, 71]) });
+  await page.getByLabel('Choose office logo').setInputFiles({ name: 'proof.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 78, 71]) });
   await expect(page.getByRole('status').filter({ hasText: 'Office logo saved.' })).toBeVisible();
   expect(logoUploads).toBe(1);
   await expect(page.getByAltText('Proof agency office logo')).toHaveAttribute('src', officeLogoURL ?? '');
 
   await page.getByText('Brochure style', { exact: true }).click();
   await page.getByLabel('Brand name').fill('Proof updated');
+  await expect(page.getByLabel('Choose brochure logo')).toBeAttached();
+  await expect(page.getByText('No brochure logo is saved.')).toBeVisible();
   await page.getByRole('button', { name: 'Save brochure style' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Brochure style saved.' })).toBeVisible();
 });
@@ -407,7 +409,8 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
     await page.getByText('Brochure style', { exact: true }).click();
     await expect(page.getByAltText('Proof agency office logo')).toBeVisible();
     await expect(page.getByLabel('Brand name')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Remove logo' }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Remove office logo' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Remove brochure logo' })).toBeVisible();
     await expectNoHorizontalOverflow(page, `${String(width)}px agency settings`);
 
     await page.getByLabel('Settings section', { exact: true }).selectOption('connections');
@@ -421,6 +424,10 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
     await page.getByLabel('Settings section', { exact: true }).selectOption('advanced');
     const connectorSetup = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Connector setup' }) });
     await connectorSetup.getByText('Set up Google Workspace', { exact: true }).click();
+    const callbackURI = connectorSetup.locator('.settings-setup[open] .settings-callback-uri');
+    await expect(callbackURI).toBeVisible();
+    expect(await callbackURI.evaluate(element => element.getBoundingClientRect().right <= document.documentElement.clientWidth), `${String(width)}px callback URI stays within the viewport`).toBe(true);
+    await expectNoHorizontalOverflow(page, `${String(width)}px connector setup`);
     await page.getByLabel('Settings section', { exact: true }).selectOption('team');
     const roleSelect = page.getByLabel('Role');
     await expect(roleSelect).toBeVisible();

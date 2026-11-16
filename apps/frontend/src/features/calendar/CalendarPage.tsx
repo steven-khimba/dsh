@@ -5,7 +5,6 @@ import type { FeatureProps } from '../../contracts/application.js';
 import { usePanelActive } from '../../adapters/panel-activity.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { ConfirmDialog } from '../../shared/Dialog.js';
-import { PageHeader } from '../../shared/PageHeader.js';
 import { localDateTimeInputIso, localDateTimeInputValue } from '../../shared/date-time.js';
 import { calendarRouteHash, parseCalendarRoute, type CalendarView } from './route.js';
 import './calendar.css';
@@ -376,7 +375,7 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   const client = useMemo(() => owner ? createClient(officeClient) : undefined, [createClient, officeClient, owner]);
   const [initialState] = useState<{ readonly view: CalendarView; readonly date: Date }>(() => {
     const route = parseCalendarRoute(hash);
-    return { view: route?.view ?? 'month', date: route?.date ?? new Date() };
+    return { view: route?.view ?? 'week', date: route?.date ?? new Date() };
   });
   const [sources, setSources] = useState<readonly CalendarSource[]>([]);
   const [events, setEvents] = useState<readonly CalendarEvent[]>([]);
@@ -423,7 +422,7 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
-      const nextView = route?.view ?? 'month';
+      const nextView = route?.view ?? 'week';
       setView(nextView);
       setSelected(current => sameDay(current, nextDate) ? current : nextDate);
       setMonth(current => current.getFullYear() === nextDate.getFullYear() && current.getMonth() === nextDate.getMonth()
@@ -544,13 +543,7 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   const editorReadOnly = editor?.event ? sourceById.get(editor.event.calendarId)?.readOnly === true : false;
   const canWrite = writableSources.length > 0;
 
-  return <section className="calendar-page" aria-labelledby="calendar-title" aria-busy={owner ? loading : false}>
-    <PageHeader
-      id="calendar-title"
-      title="Calendar"
-      description="Private workspace · Mock data"
-      actions={<button type="button" className="calendar-button primary" onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }} disabled={!client || !canWrite}>Add event</button>}
-    />
+  return <section className="calendar-page" aria-label="Calendar" aria-busy={owner ? loading : false}>
     <div className="calendar-toolbar">
       <div className="calendar-toolbar__period"><GhostIconButton icon="left" label={`Previous ${periodName}`} onClick={() => { move(-1); }} /><button type="button" className="calendar-button ghost" onClick={today}>Today</button><GhostIconButton icon="right" label={`Next ${periodName}`} onClick={() => { move(1); }} /><h2>{periodTitle}</h2></div>
       <div className="calendar-toolbar__actions"><button type="button" className="calendar-button ghost calendar-panel-toggle" aria-expanded={sourcesOpen} aria-controls="calendar-sources" onClick={() => { sourcesChoiceMade.current = true; setSourcesOpen(value => !value); }}><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/></svg><span>Calendars</span></button><div className="calendar-view-switcher" role="group" aria-label="Calendar view">{(['month', 'week', 'day'] as const).map(option => <button type="button" key={option} aria-pressed={view === option} onClick={() => { changeView(option); }}>{option[0]?.toUpperCase()}{option.slice(1)}</button>)}</div><button type="button" className="calendar-button ghost calendar-panel-toggle" aria-expanded={agendaOpen} aria-controls="calendar-agenda" onClick={() => { agendaChoiceMade.current = true; setAgendaOpen(value => !value); }}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg><span>Day details</span></button><GhostIconButton icon="refresh" label="Refresh events" onClick={() => { refresh().catch(() => undefined); }} disabled={loading || !client} /></div>
@@ -565,7 +558,7 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
           return <button type="button" key={dateKey(day)} className={['calendar-day', day.getMonth() !== month.getMonth() && 'outside', sameDay(day, new Date()) && 'today', sameDay(day, selected) && 'selected'].filter(Boolean).join(' ')} aria-label={`${dayTitle(day)}, ${String(dayEvents.length)} events`} aria-pressed={sameDay(day, selected)} onClick={() => { setDate(day); }} onDoubleClick={mouseEvent => { if (canWrite) { setDate(day); openEditor({ date: day }, mouseEvent.currentTarget); } }}><time dateTime={dateKey(day)}>{day.getDate()}</time><span className="calendar-day__events">{dayEvents.slice(0, 2).map(item => <span key={item.id} style={{ '--calendar-color': sourceById.get(item.calendarId)?.color ?? 'var(--accent)' } as CSSProperties}>{eventTime(item)} {item.title}</span>)}{dayEvents.length > 2 ? <small>+{String(dayEvents.length - 2)} more</small> : null}</span></button>;
         })}</div>
       </div> : <TimelineView view={view} selected={selected} eventsByDay={eventsByDay} sourceById={sourceById} canWrite={canWrite} onSelect={setDate} onOpen={openEditor} />}
-      <aside id="calendar-agenda" className="calendar-agenda" aria-labelledby="calendar-agenda-title" hidden={!agendaOpen}><div><p>Selected day</p><h2 id="calendar-agenda-title">{dayTitle(selected)}</h2></div>{loading && selectedEvents.length === 0 ? <p role="status">Loading events…</p> : selectedEvents.length === 0 ? <div className="calendar-agenda__empty"><p>Nothing planned for this day.</p><button type="button" className="calendar-button ghost" disabled={!canWrite} onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }}>Add an event</button></div> : <ol>{selectedEvents.map(item => { const source = sourceById.get(item.calendarId); return <li key={item.id}><button type="button" onClick={clickEvent => { openEditor({ event: item, date: new Date(item.start) }, clickEvent.currentTarget); }}><span className="calendar-agenda__time">{eventTime(item)}</span><strong>{item.title}</strong>{item.location ? <small>{item.location}</small> : null}<span className="calendar-agenda__source" style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties}>{source?.name}{source?.readOnly ? ' · Read only' : ''}</span></button></li>; })}</ol>}</aside>
+      <aside id="calendar-agenda" className="calendar-agenda" aria-labelledby="calendar-agenda-title" hidden={!agendaOpen}><div className="calendar-agenda__header"><div><p>Selected day</p><h2 id="calendar-agenda-title">{dayTitle(selected)}</h2></div><button type="button" className="calendar-button ghost" disabled={!canWrite} onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }}>Add an event</button></div>{loading && selectedEvents.length === 0 ? <p role="status">Loading events…</p> : selectedEvents.length === 0 ? <div className="calendar-agenda__empty"><p>Nothing planned for this day.</p></div> : <ol>{selectedEvents.map(item => { const source = sourceById.get(item.calendarId); return <li key={item.id}><button type="button" onClick={clickEvent => { openEditor({ event: item, date: new Date(item.start) }, clickEvent.currentTarget); }}><span className="calendar-agenda__time">{eventTime(item)}</span><strong>{item.title}</strong>{item.location ? <small>{item.location}</small> : null}<span className="calendar-agenda__source" style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties}>{source?.name}{source?.readOnly ? ' · Read only' : ''}</span></button></li>; })}</ol>}</aside>
     </div>
     {editor ? <EventEditor state={editor} sources={editorReadOnly ? sources.filter(source => source.id === editor.event?.calendarId) : writableSources} timeZone={timeZone} busy={busy} readOnly={editorReadOnly} requestError={error} onClose={() => { if (!busy) closeEditor(); }} onSave={save} onDelete={editor.event && !editorReadOnly ? remove : undefined} /> : null}
   </section>;

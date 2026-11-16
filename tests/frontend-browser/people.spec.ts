@@ -398,8 +398,8 @@ test('returning from a record preserves the People directory state without refet
   await page.goto('/account-proof#people');
   await expect(page.getByText('Ada Lovelace', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'People', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Add person' })).toHaveAttribute('data-icon', 'add');
-  await expect(page.getByRole('button', { name: 'Show archived people' })).toHaveAttribute('data-icon', 'archive');
+  await expect(page.getByRole('button', { name: 'Add person' })).toHaveText('Add person');
+  await expect(page.getByRole('button', { name: 'Show archived people' })).toHaveText('Archived');
   await expect(page.getByRole('button', { name: 'Search', exact: true })).toHaveAttribute('data-icon', 'search');
   const initialDirectoryReads = directoryReads;
   await page.getByLabel('Search people').fill('Ada');
@@ -878,7 +878,8 @@ test('People overview exposes preferred contact actions and copies the record li
   await page.getByRole('button', { name: 'Copy link' }).click();
   await expect(page.getByText('Link copied.')).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as { copiedLink: string }).copiedLink)).toContain('/account#people/proof-org/person-1');
-  await expect(page.getByRole('button', { name: 'Archive person' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Merge a duplicate person' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Privacy and personal data' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Edit person' })).toHaveText('Edit');
+  await expect(page.getByRole('button', { name: 'Archive person' })).toHaveText('Archive');
+  await expect(page.getByRole('button', { name: 'Merge a duplicate person' })).toHaveText('Merge');
+  await expect(page.getByRole('button', { name: 'Privacy and personal data' })).toHaveText('Privacy');
 });

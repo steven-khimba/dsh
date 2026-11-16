@@ -641,14 +641,12 @@ try {
 
   await page.getByRole('button', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Email', exact: true }).click();
-  await page.getByRole('heading', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
+  await page.getByRole('region', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
   if (agencyShellEnabled) {
     await verifyAgencyMobileShellHeader(
       page,
       page.locator('.dsh-mobile-topbar').getByRole('heading', { name: 'Email', exact: true }),
     );
-  } else {
-    await verifyMobilePageHeader(page, page.getByRole('heading', { name: 'Email', exact: true }));
   }
 
   // Email shares the native workspace's selected appearance, even when it
@@ -721,7 +719,9 @@ try {
     await draftRow.waitFor({ state: 'visible' });
     await draftRow.click();
     const draftEditor = page.locator('section[aria-label="Draft editor"]');
-    await draftEditor.getByRole('heading', { name: draft.subject, exact: true }).waitFor({ state: 'visible' });
+    const expectedDraftSubject = draft.subject;
+    await draftEditor.getByLabel('Subject', { exact: true }).waitFor({ state: 'visible' });
+    await waitFor('selected draft subject', async () => (await draftEditor.getByLabel('Subject', { exact: true }).inputValue()) === expectedDraftSubject);
     if (emailScreenshots) {
       await page.evaluate(() => {
         const officeAppearance = /** @type {typeof globalThis & { officeAppearance?: { setPreference(value: string): void } }} */ (globalThis).officeAppearance;
@@ -1180,7 +1180,7 @@ try {
     };
     else if (body.action === 'folders') value = { account: body.account, folders: [{ name: 'Inbox', path: 'INBOX', specialUse: '\\Inbox', subscribed: true }, { name: 'Tenders', path: 'Tenders', specialUse: '', subscribed: true }] };
     else if (body.action === 'list') {
-      const subject = body.folder === 'Tenders' ? 'Tenders message' : 'Old account message';
+      const subject = body.folder === 'Tenders' ? 'Tenders message' : body.account === 'new-account' ? 'New account message' : 'Old account message';
       value = { account: body.account, folder: body.folder, count: 1, uidValidity: 77, messages: [{ uid: 42, date: '2026-11-12T10:00:00.000Z', from: [{ address: `${body.account}@example.test` }], subject, seen: false, flagged: false, size: 100, hasAttachments: false }], hasMore: false };
     } else if (body.action === 'trashPreview') {
       trashPreviewRequests.push(body);
@@ -1204,13 +1204,13 @@ try {
   });
   await scopePage.goto(runtimeBase, { waitUntil: 'domcontentloaded' });
   await scopePage.getByRole('button', { name: 'Email', exact: true }).click();
-  await scopePage.getByRole('heading', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
+  await scopePage.getByRole('region', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
   const folderSelect = scopePage.getByRole('combobox', { name: 'Folder', exact: true });
   await folderSelect.waitFor({ state: 'attached' });
   const accountSelect = scopePage.getByRole('combobox', { name: 'Account', exact: true });
   await accountSelect.waitFor({ state: 'visible' });
   assert.equal(await accountSelect.inputValue(), 'old-account', 'The configured default mailbox account was not selected');
-  assert.deepEqual(await accountSelect.locator('option').evaluateAll(options => options.map(option => ({ value: option.value, label: option.textContent }))), [
+  assert.deepEqual(await accountSelect.locator('option').evaluateAll(options => options.map(option => ({ value: option.getAttribute('value'), label: option.textContent }))), [
     { value: 'old-account', label: 'old@example.test' },
     { value: 'new-account', label: 'new@example.test' },
   ], 'The assembled workspace did not expose all configured mailbox accounts');
@@ -1272,6 +1272,10 @@ try {
   await trashDialog.getByText('Tenders message · UID 42', { exact: true }).waitFor({ state: 'visible' });
   assert.deepEqual(trashPreviewRequests, [{ action: 'trashPreview', account: 'old-account', folder: 'Tenders', uids: [42], uidValidity: 77 }]);
   await trashDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await accountSelect.selectOption('new-account');
+  await scopePage.getByLabel('Select New account message').waitFor({ state: 'visible' });
+  assert.equal(await folderSelect.inputValue(), 'folder:INBOX', 'Switching account did not reset the folder');
+  assert.equal(await moveSelected.isDisabled(), true, 'The old account selection survived an account switch');
   await scopePage.close();
 
   assert.deepEqual(pageErrors, [], `Browser page errors: ${pageErrors.join('\n')}`);

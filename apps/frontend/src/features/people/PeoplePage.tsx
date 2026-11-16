@@ -110,8 +110,8 @@ function Directory({ kind, setKind, client, organisationId, scopeIdentity, archi
         <input id="people-directory-query" type="search" maxLength={320} autoComplete="off" placeholder={`Search ${directory[kind].plural}`} value={query} onChange={event => { setQuery(event.currentTarget.value); }} />
         <GhostIconButton type="submit" icon="search" label="Search" disabled={loading} />
       </div>
-      <GhostIconButton type="button" className="people-directory-action" icon="add" label={`Add ${directory[kind].singular}`} onClick={onCreate} />
-      {kind === 'person' ? <GhostIconButton type="button" className="people-directory-action" icon="archive" label={archivedOnly ? 'Show current people' : 'Show archived people'} aria-pressed={archivedOnly} disabled={loading} onClick={() => { setArchivedOnly(!archivedOnly); }} /> : null}
+      <button type="button" className="people-directory-action people-directory-action--primary" onClick={onCreate}>Add {directory[kind].singular}</button>
+      {kind === 'person' ? <button type="button" className="people-directory-action" aria-label={archivedOnly ? 'Show current people' : 'Show archived people'} aria-pressed={archivedOnly} disabled={loading} onClick={() => { setArchivedOnly(!archivedOnly); }}>{archivedOnly ? 'Current' : 'Archived'}</button> : null}
     </form>
     <p className="people-status" role="status">{loading && records.length === 0 ? `Loading ${directory[kind].plural}…` : failure && records.length === 0 ? '' : appliedQuery ? `${String(records.length)} ${records.length === 1 ? directory[kind].singular : directory[kind].plural} shown.` : ''}</p>
     {failure ? <><p role="alert" className="people-error">{failure}</p><button type="button" className="people-secondary" disabled={loading} onClick={() => { load(cursor).catch(() => undefined); }}>Try again</button></> : null}
@@ -251,10 +251,10 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
   };
   return <>
     <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={<>
-      {!record.archivedAt ? <GhostIconButton icon="edit" label={`Edit ${typeName(record.kind)}`} onClick={onEdit} /> : null}
-      {canArchive ? <GhostIconButton icon="archive" label="Archive person" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }} /> : null}
-      {canMerge ? <GhostIconButton icon="merge" label="Merge a duplicate person" onClick={() => { setManageView('merge'); setMoreMounted(true); setMoreOpen(true); }} /> : null}
-      {management ? <GhostIconButton icon="privacy" label="Privacy and personal data" onClick={() => { setManageView('privacy'); setMoreMounted(true); setMoreOpen(true); }} /> : null}
+      {!record.archivedAt ? <button type="button" className="people-record-action" aria-label={`Edit ${typeName(record.kind)}`} onClick={onEdit}>Edit</button> : null}
+      {canArchive ? <button type="button" className="people-record-action" aria-label="Archive person" disabled={archiving || Boolean(detail.archiveBlockedReason)} onClick={() => { archive().catch(() => undefined); }}>Archive</button> : null}
+      {canMerge ? <button type="button" className="people-record-action" aria-label="Merge a duplicate person" onClick={() => { setManageView('merge'); setMoreMounted(true); setMoreOpen(true); }}>Merge</button> : null}
+      {management ? <button type="button" className="people-record-action" aria-label="Privacy and personal data" onClick={() => { setManageView('privacy'); setMoreMounted(true); setMoreOpen(true); }}>Privacy</button> : null}
     </>}>
       <button type="button" className="people-back" onClick={onBack}>← All {directory[record.kind].plural}</button>
     </PageHeader>

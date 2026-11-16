@@ -317,7 +317,7 @@ export function WorkCollectionPanel({
     }
   };
   return (
-    <section className="property-panel">
+    <section className={`property-panel property-work-collection${page?.items.length === 0 ? " is-empty" : ""}`}>
       <h2>{heading}</h2>
       {failure ? <Status message={failure} error /> : null}
       {!page ? (

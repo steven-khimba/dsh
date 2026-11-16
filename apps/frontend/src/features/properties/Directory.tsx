@@ -61,7 +61,7 @@ function PropertyCard({
   const href = propertyHash(organisationId, property.id);
   return (
     <a
-      className="property-card"
+      className={`property-card${image ? "" : " property-card--no-image"}`}
       href={href}
       onPointerEnter={() => {
         if (speculativeReadsAllowed()) onPrefetch(property);

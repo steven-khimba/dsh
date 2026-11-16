@@ -530,6 +530,12 @@ test("property directory keeps its structure and only preserves results for the 
   await expect(page.getByRole("heading", { name: "Properties", exact: true })).toBeVisible();
   await expect(page.getByLabel("Search properties")).toBeVisible();
   await expect(page.getByRole("link", { name: /Property A/ })).toBeVisible();
+  await page.getByRole("button", { name: "Gallery", exact: true }).click();
+  const emptyGalleryCard = page.getByRole("link", { name: /Property A/ });
+  await expect(emptyGalleryCard).toHaveClass(/property-card--no-image/u);
+  const emptyGalleryMedia = await emptyGalleryCard.locator(".property-card__image").boundingBox();
+  expect(emptyGalleryMedia?.height).toBeLessThanOrEqual(90);
+  await page.getByRole("button", { name: "List", exact: true }).click();
 
   stage = "refresh";
   await page.getByRole("button", { name: "Search" }).click();
@@ -863,6 +869,8 @@ test("catalogue-only property controls use the authorised projection without gen
     page.getByRole("heading", { name: "Catalogue property" }),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Edit property" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit property" })).toContainText("Edit");
+  await expect(page.locator(".property-overview-grid")).toHaveClass(/property-overview-grid--without-photos/u);
   await expect(page.getByRole("button", { name: "Open brochure" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Download brochure" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Regenerate brochure" })).toBeVisible();

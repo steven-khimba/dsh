@@ -196,6 +196,30 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
     background: var(--dsw-alias-state-error-primary, #b42318);
   }
 }
+@media (max-width: 480px) {
+  /* Native schedule menu rows put their label and selected value on one line.
+     Give the value its own line on a phone so long workspace and time-zone
+     names stay visible before the user saves the task. */
+  .office-schedule__detail-pane fieldset button[aria-haspopup="menu"]:has(> span + span) {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 2px;
+    padding-block: 8px;
+  }
+  .office-schedule__detail-pane fieldset button[aria-haspopup="menu"]:has(> span + span) > span:last-child {
+    flex: 1 1 auto;
+    justify-content: space-between;
+    width: 100%;
+    padding-inline: 0;
+  }
+  .office-schedule__detail-pane fieldset button[aria-haspopup="menu"]:has(> span + span) > span:last-child > span:first-child {
+    overflow: visible;
+    white-space: normal;
+    text-align: left;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+}
 @media (pointer: coarse) { .office-schedule :where(button, input) { min-height: 44px; } }
 @media (hover: hover) {
   .office-schedule__button:hover { background: var(--dsw-alias-interactive-bg-hover); transform: translateY(-1px); }

@@ -17,8 +17,6 @@
 .today-dashboard .work-list { margin:0; padding:0; list-style:none; }
 .today-dashboard .work-list > li { display:block; min-width:0; padding:0; border:0; }
 .today-dashboard .work-list > li + li { border-top:1px solid color-mix(in srgb,var(--line) 65%,transparent); }
-.today-dashboard .today-section--attention .work-list > li:first-child > a { padding-inline:16px 36px; border-radius:8px; background:var(--soft); }
-.today-dashboard .today-section--attention .work-list > li:first-child .today-row-arrow { right:16px; }
 .today-dashboard .work-list > li > a,
 .today-dashboard .work-list > li > .row-button { position:relative; display:grid; align-content:center; gap:5px; width:100%; min-width:0; min-height:72px; padding:14px 24px 14px 0; border:0; border-radius:0; background:transparent; color:var(--ink); font-size:15px; line-height:1.4; text-align:left; text-decoration:none; }
 .today-dashboard .work-list strong { font-weight:550; overflow-wrap:anywhere; }

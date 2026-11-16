@@ -8,7 +8,6 @@ import type {
   WorkCollection,
 } from "../../adapters/property-client.js";
 import { OfficeRequestError } from "../../adapters/office-client.js";
-import { GhostIconButton } from "../../shared/GhostIconButton.js";
 import { ConfirmDialog, Dialog } from "../../shared/Dialog.js";
 import {
   canLoadPropertySourceMaterials,
@@ -397,10 +396,15 @@ export function PropertyDetail({
     !sectionAvailable || route.section === "overview" || route.section === "marketing"
       ? []
       : collections[route.section];
-  const workContextOpen = route.section === "work" || selected !== null;
+  const workContextOpen = selected !== null;
   const canOpenSources = canLoadPropertySourceMaterials(
     property,
     props.profile.estateAgents?.enabled === true,
+  );
+  const hasPropertyPhotos = Boolean(
+    safeHttpsUrl(property.primaryImageUrl) ||
+    property.sourceMedia.length ||
+    property.archivedPhotos.length,
   );
   return (
     <article className="property-detail">
@@ -411,7 +415,10 @@ export function PropertyDetail({
           Properties
         </button>
         {!property.archivedAt && property.archiveBlockedReason !== undefined ? (
-          <GhostIconButton icon="archive" label="Archive property" onClick={() => { setArchiveError(""); setArchiveOpen(true); }} />
+          <button type="button" className="property-inline-action" aria-label="Archive property" onClick={() => { setArchiveError(""); setArchiveOpen(true); }}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 7h16M9 11h6M6 7l1 13h10l1-13M8 4h8l1 3H7l1-3Z" /></svg>
+            Archive
+          </button>
         ) : null}
       </div>
       {failure ? <Status message={failure} error /> : null}
@@ -480,16 +487,16 @@ export function PropertyDetail({
           catalogueOnly
         />
       ) : null}
-      {work ? (
+      {work && (route.section === "overview" || route.section === "work" || selected) ? (
         <details className="property-context" open={workContextOpen}>
-          <summary>{selected ? `${humanise(selected.serviceType)} instruction · ${humanise(selected.status)}` : "Property work & instructions"}</summary>
+          <summary>{selected ? `Instruction context: ${humanise(selected.serviceType)} · ${humanise(selected.status)}` : "Instruction context: all property work"}</summary>
           <div className="property-section-heading">
             <div>
-              <h2>{selected ? "Current instruction" : "Property work"}</h2>
+              <h2>Instruction context</h2>
               <p>
                 {selected
                   ? "Work, documents and conversations stay with this instruction."
-                  : "Choose an instruction or work across the property."}
+                  : "Choose an instruction or keep records across the whole property."}
               </p>
             </div>
             <button
@@ -605,20 +612,23 @@ export function PropertyDetail({
             />
           ) : (
             <>
-              <div className="property-overview-grid"><section className="property-panel property-overview-facts">
+              <div className={`property-overview-grid${hasPropertyPhotos ? "" : " property-overview-grid--without-photos"}`}><section className="property-panel property-overview-facts">
                 <div className="property-section-heading">
                   <h2>Property facts</h2>
                   {property.editor &&
                   !property.archivedAt &&
                   (!selected || validatedInstruction) ? (
-                    <GhostIconButton
+                    <button
                       type="button"
-                      icon="edit"
-                      label="Edit property"
+                      className="property-inline-action"
+                      aria-label="Edit property"
                       onClick={() => {
                         setEditing(true);
                       }}
-                    />
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z" /><path d="m14 7 3 3" /></svg>
+                      Edit
+                    </button>
                   ) : null}
                 </div>
                 <Facts property={property} />
@@ -713,20 +723,22 @@ export function PropertyDetail({
           />
         ) : null
       ) : null}
-      {activeCollections.map(([collection, heading]) => (
-        <WorkCollectionPanel
-          key={`${property.id}-${selected?.id ?? "all"}-${collection}-${String(refresh)}`}
-          client={client}
-          propertyId={property.id}
-          propertyTitle={property.title}
-          instructionId={selected?.id ?? null}
-          instruction={validatedInstruction}
-          collection={collection}
-          heading={heading}
-          onSaved={refreshData}
-          canPublishWebsite={canPublishWebsite}
-        />
-      ))}
+      {activeCollections.length ? <div className="property-work-collections">
+        {activeCollections.map(([collection, heading]) => (
+          <WorkCollectionPanel
+            key={`${property.id}-${selected?.id ?? "all"}-${collection}-${String(refresh)}`}
+            client={client}
+            propertyId={property.id}
+            propertyTitle={property.title}
+            instructionId={selected?.id ?? null}
+            instruction={validatedInstruction}
+            collection={collection}
+            heading={heading}
+            onSaved={refreshData}
+            canPublishWebsite={canPublishWebsite}
+          />
+        ))}
+      </div> : null}
       {sectionAvailable && route.section === "marketing" ? (
         <>
           {canLoadPropertySourceMaterials(

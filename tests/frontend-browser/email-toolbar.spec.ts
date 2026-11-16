@@ -52,5 +52,6 @@ test('multiple mailbox accounts can be selected without retaining the old accoun
   await account.selectOption('second');
   await expect.poll(() => page.evaluate(() => JSON.parse(document.documentElement.dataset.mailboxRequest ?? '{}'))).toMatchObject({ account: 'second', folder: 'INBOX', query: '', unreadOnly: false });
   await page.getByRole('button', { name: 'Compose', exact: true }).click();
-  await expect(page.getByLabel('Sending account')).toHaveValue('second');
+  await expect(page.getByLabel('Sending account')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.createdAccount)).toBe('second');
 });

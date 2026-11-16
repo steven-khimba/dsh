@@ -227,6 +227,10 @@ describe('Office schedule page', () => {
     expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('.office-schedule--detail > .office-schedule__toolbar { display: none; }');
     expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('.office-schedule__detail-pane :where(button) { min-height: 44px; }');
     expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('.office-schedule__detail-pane { display: flex; height: 100%; overflow: hidden; padding-bottom: 0; border-left: 0; }');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('@media (max-width: 480px)');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('fieldset button[aria-haspopup="menu"]:has(> span + span)');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('white-space: normal;');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('overflow-wrap: anywhere;');
   });
 
   it('uses simple divided rows instead of a stack of cards', () => {

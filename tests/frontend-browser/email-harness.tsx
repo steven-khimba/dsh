@@ -72,6 +72,7 @@ const controller = {
     };
     drafts = [...drafts, draft];
     document.documentElement.dataset.createCalls = String(createCalls);
+    document.documentElement.dataset.createdAccount = fields.account;
     return draft;
   },
   async replyDraft(account: string, folder: string, uid: number, replyAll: boolean) {

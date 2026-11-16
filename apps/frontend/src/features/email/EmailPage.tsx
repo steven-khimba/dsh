@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgencyEmailAddress } from '../../adapters/agency-email-client.js';
 import type { EmailAccount, EmailDraftList, EmailFolder } from '../../adapters/email-client.js';
-import { PageHeader } from '../../shared/PageHeader.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { createEmailController, type EmailController } from './controller.js';
 import { DraftsView } from './DraftsView.js';
@@ -165,10 +164,9 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
   const reportDraftDirty = useCallback((value: boolean) => { setDraftDirty(value); }, []);
   const reportDraftBusy = useCallback((value: boolean) => { setDraftBusy(value); }, []);
 
-  const composeButton = <GhostIconButton icon="compose" label="Compose" disabled={!controller || draftBusy} onClick={event => { if (event.detail > 1) return; compose().catch(() => undefined); }} />;
+  const composeButton = <GhostIconButton className="email-toolbar-labelled-action" icon="compose" label="Compose" disabled={!controller || draftBusy} onClick={event => { if (event.detail > 1) return; compose().catch(() => undefined); }} />;
 
-  return <section className="email-page" aria-labelledby="email-title" aria-busy={loading}>
-    <PageHeader id="email-title" title="Email" />
+  return <section className="email-page" aria-label="Email" aria-busy={loading}>
     {!loading && controller && tab === 'drafts' ? <div className="email-mailbox-toolbar" aria-label="Mailbox controls">
       <GhostIconButton icon="left" label="Back to mailbox" disabled={draftBusy} onClick={() => { openInbox(); }} />
       <label className="email-toolbar-select"><select aria-label="Folder" value="local-drafts" disabled={draftBusy} onChange={event => { if (event.target.value.startsWith('folder:')) openInbox(event.target.value.slice(7)); }}>
@@ -194,10 +192,10 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
 
 /** Agency addresses use the user's Microsoft grant; the fictional demo runtime is never opened for them. */
 export function EmailPage({ organisationId, addresses = [], selectedMailboxId, directoryLoading = false, directoryError = '', createController }: EmailPageProps) {
-  if (directoryLoading) return <section className="email-page" aria-labelledby="email-title" aria-busy="true"><PageHeader id="email-title" title="Email" /><div className="email-empty"><p role="status">Loading agency email addresses…</p></div></section>;
-  if (directoryError) return <section className="email-page" aria-labelledby="email-title"><PageHeader id="email-title" title="Email" /><p className="email-alert error" role="alert">{directoryError}</p></section>;
+  if (directoryLoading) return <section className="email-page" aria-label="Email" aria-busy="true"><div className="email-empty"><p role="status">Loading agency email addresses…</p></div></section>;
+  if (directoryError) return <section className="email-page" aria-label="Email"><p className="email-alert error" role="alert">{directoryError}</p></section>;
   if (addresses.length === 0) return <DemoEmailPage organisationId={organisationId} {...(createController ? { createController } : {})} />;
   const mailbox = selectedMailboxId ? addresses.find(item => item.id === selectedMailboxId) : addresses[0];
-  if (!mailbox) return <section className="email-page" aria-labelledby="email-title"><PageHeader id="email-title" title="Email" /><div className="email-empty"><h3>Mailbox unavailable</h3><p>This address is no longer configured for the agency.</p></div></section>;
+  if (!mailbox) return <section className="email-page" aria-label="Email"><div className="email-empty"><h3>Mailbox unavailable</h3><p>This address is no longer configured for the agency.</p></div></section>;
   return <SharedMailboxView key={`${organisationId}:${mailbox.id}`} organisationId={organisationId} mailbox={mailbox} />;
 }
