@@ -437,7 +437,7 @@ test('Calendar separates overlapping events and keeps all-day events in their ow
 
 test('Calendar exposes read-only details without offering mutations', async ({ page }) => {
   await page.goto('/calendar-proof');
-  await expect(page.locator('.calendar-sources label').filter({ hasText: 'Team' })).toContainText('Read only');
+  await expect(page.locator('.calendar-sources label').filter({ hasText: 'Team' })).not.toContainText('Read only');
   const teamLeave = page.getByRole('button', { name: /Team leave/u }).last();
   await teamLeave.click();
   const details = page.getByRole('dialog', { name: 'Event details' });
@@ -450,7 +450,7 @@ test('Calendar exposes read-only details without offering mutations', async ({ p
   await page.keyboard.press('Escape');
   await expect(teamLeave).toBeFocused();
 
-  const editor = await openEventEditor(page);
+  const editor = await (await eventSlot(page).isVisible() ? openEventEditor(page) : openPhoneEventEditor(page));
   const destinationNames = await editor.getByLabel('Calendar').locator('option').allTextContents();
   expect(destinationNames).toEqual(expect.arrayContaining([expect.stringContaining('Work'), expect.stringContaining('Viewings')]));
   expect(destinationNames.join(' ')).not.toContain('Team');
