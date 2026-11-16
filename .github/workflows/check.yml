@@ -66,6 +66,7 @@ jobs:
         with:
           python-version: '3.14.10'
       - run: npm ci
+      - run: npm run build:packages
       - run: npm run test:session-recovery
       - run: python3 -m pip install --requirement runtime/requirements.lock.txt
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fonts-liberation
