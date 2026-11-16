@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgencyEmailAddress } from '../../adapters/agency-email-client.js';
-import type { EmailAccount, EmailDraftList } from '../../adapters/email-client.js';
+import type { EmailAccount, EmailDraftList, EmailFolder } from '../../adapters/email-client.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { createEmailController, type EmailController } from './controller.js';
@@ -36,6 +36,8 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
   const [drafts, setDrafts] = useState<EmailDraftList>();
   const [requestedDraft, setRequestedDraft] = useState<string>();
   const [tab, setTab] = useState<'mailbox' | 'drafts'>('mailbox');
+  const [folders, setFolders] = useState<readonly EmailFolder[]>([]);
+  const [requestedFolder, setRequestedFolder] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [draftsError, setDraftsError] = useState('');
@@ -144,7 +146,7 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
       }
     }
   };
-  const openInbox = () => {
+  const openInbox = (folder = '') => {
     if (!confirmDraftDiscard(draftDirty, 'inbox')) return;
     draftsAbort.current?.abort();
     draftsAbort.current = undefined;
@@ -153,29 +155,34 @@ function DemoEmailPage({ organisationId, createController = createEmailControlle
     setDraftsError('');
     setRequestedDraft(undefined);
     setDraftDirty(false);
+    setRequestedFolder(folder);
     setTab('mailbox');
   };
   const reportDraftDirty = useCallback((value: boolean) => { setDraftDirty(value); }, []);
   const reportDraftBusy = useCallback((value: boolean) => { setDraftBusy(value); }, []);
 
-  const headerActions = <div className="email-page-actions">
-    {tab === 'drafts' ? <GhostIconButton icon="left" label="Back to mailbox" disabled={draftBusy} onClick={openInbox} /> : null}
-    <button type="button" disabled={!controller || draftBusy} onClick={showDrafts}>Drafts</button>
-    <button type="button" className="primary" disabled={!controller || draftBusy} onClick={event => { if (event.detail > 1) return; compose().catch(() => undefined); }}>Compose</button>
-  </div>;
+  const composeButton = <GhostIconButton icon="compose" label="Compose" disabled={!controller || draftBusy} onClick={event => { if (event.detail > 1) return; compose().catch(() => undefined); }} />;
 
   return <section className="email-page" aria-labelledby="email-title" aria-busy={loading}>
-    <PageHeader
-      id="email-title"
-      title="Email"
-      {...(!loading && controller ? { actions: headerActions } : {})}
-    />
+    <PageHeader id="email-title" title="Email" />
+    {!loading && controller && tab === 'drafts' ? <div className="email-mailbox-toolbar" aria-label="Mailbox controls">
+      <GhostIconButton icon="left" label="Back to mailbox" disabled={draftBusy} onClick={() => { openInbox(); }} />
+      <label className="email-toolbar-select"><select aria-label="Folder" value="local-drafts" disabled={draftBusy} onChange={event => { if (event.target.value.startsWith('folder:')) openInbox(event.target.value.slice(7)); }}>
+        {folders.length ? folders.map(item => <option key={item.path} value={`folder:${item.path}`}>{item.name}</option>) : <option value="folder:">Inbox</option>}
+        <option value="local-drafts">Local drafts</option>
+      </select></label>
+      <span className="email-toolbar-spacer" />{composeButton}
+    </div> : null}
+    {!loading && controller && tab === 'mailbox' && accounts.length === 0 ? <div className="email-mailbox-toolbar" aria-label="Mailbox controls">
+      <label className="email-toolbar-select"><select aria-label="Folder" value="inbox" onChange={event => { if (event.target.value === 'local-drafts') showDrafts(); }}><option value="inbox">Inbox</option><option value="local-drafts">Local drafts</option></select></label>
+      <span className="email-toolbar-spacer" />{composeButton}
+    </div> : null}
     {error ? <p className="email-alert error" role="alert">{error}</p> : null}
     {loading ? <div className="email-empty"><p role="status">Loading your email…</p></div>
       : !controller ? <div className="email-empty"><h3>Email unavailable</h3>{error ? null : <p>The email runtime is unavailable.</p>}<button type="button" onClick={retryStartup}>Try again</button></div>
       : tab === 'mailbox' ? accounts.length === 0
       ? <div className="email-empty"><h3>No mailbox connected</h3><p>Add and test an email account in the existing plugin configuration. Local drafts remain available.</p><button type="button" onClick={showDrafts}>Open local drafts</button></div>
-      : <MailboxView controller={controller} accounts={accounts} defaultAccount={defaultAccount} onDraft={openDraft} />
+      : <MailboxView controller={controller} accounts={accounts} defaultAccount={defaultAccount} onDraft={openDraft} onShowDrafts={showDrafts} onFoldersChange={setFolders} requestedFolder={requestedFolder} composeButton={composeButton} />
       : drafts ? <DraftsView controller={controller} initial={drafts} onDirtyChange={reportDraftDirty} onBusyChange={reportDraftBusy} {...(requestedDraft === undefined ? {} : { requestedDraft })} />
       : <div className="email-empty">{draftsError ? <><h3>Drafts unavailable</h3><p className="email-alert error" role="alert">{draftsError}</p><button type="button" onClick={showDrafts}>Try again</button></> : <p role="status">Loading drafts…</p>}</div>}
   </section>;

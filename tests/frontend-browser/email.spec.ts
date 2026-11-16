@@ -19,6 +19,19 @@ test('mobile opens a message and returns to the inbox, including read errors', a
   await expect(page.getByRole('button', { name: /Viewing request/u })).toBeVisible();
 });
 
+test('mobile mailbox toolbar keeps the folder selector and compose action visible', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/email-proof?mailbox=1');
+  const folder = page.getByRole('combobox', { name: 'Folder' });
+  const compose = page.getByRole('button', { name: 'Compose' });
+  await expect(folder).toBeVisible();
+  await expect(compose).toBeInViewport();
+  const [folderBox, composeBox] = await Promise.all([folder.boundingBox(), compose.boundingBox()]);
+  expect(folderBox!.y).toBe(composeBox!.y);
+  expect(folderBox!.height).toBeGreaterThanOrEqual(44);
+  await page.screenshot({ path: testInfo.outputPath('email-toolbar-mobile.png') });
+});
+
 test('Email keeps its page structure visible while the runtime starts', async ({ page }) => {
   await page.goto('/email-proof?slow=1');
 
@@ -55,7 +68,14 @@ test('Email startup can retry a failed account read without remounting the retai
 
 test('a connected mailbox keeps drafts and compose reachable, including a reply draft', async ({ page }) => {
   await page.goto('/email-proof?mailbox=1');
-  await expect(page.getByRole('button', { name: 'Drafts', exact: true })).toBeVisible();
+  const folder = page.getByRole('combobox', { name: 'Folder' });
+  await expect(folder).toHaveValue('folder:INBOX');
+  await folder.selectOption('folder:Archive');
+  await expect.poll(async () => page.evaluate(() => JSON.parse(document.documentElement.dataset.mailboxRequest ?? '{}').folder)).toBe('Archive');
+  await folder.selectOption('local-drafts');
+  await expect(page.getByRole('heading', { name: /Local drafts/u })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Folder' }).selectOption('folder:INBOX');
+  await expect(page.getByRole('combobox', { name: 'Folder' })).toHaveValue('folder:INBOX');
   await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Compose', exact: true }).dblclick();
@@ -130,8 +150,9 @@ async function openEditedDraft(page: Page): Promise<void> {
 test('Inbox requires confirmation before discarding unsaved draft edits', async ({ page }) => {
   await openEditedDraft(page);
   page.once('dialog', dialog => { expect(dialog.message()).toBe('Discard unsaved edits and open the inbox?'); dialog.dismiss().catch(() => undefined); });
-  await page.getByRole('button', { name: 'Back to mailbox' }).click();
+  await page.getByRole('combobox', { name: 'Folder' }).selectOption('folder:');
   await expect(page.getByLabel('Message')).toHaveValue('Unsaved changes');
+  await expect(page.getByRole('combobox', { name: 'Folder' })).toHaveValue('local-drafts');
 
   page.once('dialog', dialog => { dialog.accept().catch(() => undefined); });
   await page.getByRole('button', { name: 'Back to mailbox' }).click();

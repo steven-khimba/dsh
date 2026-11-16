@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type SubmitEvent } from 'react';
 import type { EmailAccount, EmailFolder, EmailMailboxPage, EmailMessage, EmailMoveResult, EmailTrashPreview, EmailUid } from '../../adapters/email-client.js';
 import { ConfirmDialog } from '../../shared/Dialog.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
@@ -10,7 +10,8 @@ import { sameMailboxScope, selectionMatchesPreview, toggleMailboxSelection, type
 const addresses = (values: readonly { readonly name?: string; readonly address?: string }[]) => values.map(value => value.name && value.address ? `${value.name} <${value.address}>` : value.address ?? value.name).filter(Boolean).join(', ');
 const date = (value: string) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('en-IE') : '';
 
-export function MailboxView(props: { readonly controller: EmailController; readonly accounts: readonly EmailAccount[]; readonly defaultAccount: string; readonly onDraft: (id: string) => void }) {
+export function MailboxView(props: { readonly controller: EmailController; readonly accounts: readonly EmailAccount[]; readonly defaultAccount: string; readonly onDraft: (id: string) => void; readonly onShowDrafts: () => void; readonly onFoldersChange: (folders: readonly EmailFolder[]) => void; readonly requestedFolder: string; readonly composeButton: ReactNode }) {
+  const { onFoldersChange, requestedFolder } = props;
   const [account] = useState(props.defaultAccount || props.accounts[0]?.name || '');
   const [folders, setFolders] = useState<readonly EmailFolder[]>([]);
   const [folder, setFolder] = useState('');
@@ -47,12 +48,12 @@ export function MailboxView(props: { readonly controller: EmailController; reado
     const abort = new AbortController();
     props.controller.folders(account, abort.signal).then(value => {
       if (abort.signal.aborted) return;
-      setFolders(value);
-      const nextFolder = value.find(item => item.specialUse === '\\Inbox')?.path ?? value.find(item => item.path === 'INBOX')?.path ?? value[0]?.path ?? '';
+      setFolders(value); onFoldersChange(value);
+      const nextFolder = value.find(item => item.path === requestedFolder)?.path ?? value.find(item => item.specialUse === '\\Inbox')?.path ?? value.find(item => item.path === 'INBOX')?.path ?? value[0]?.path ?? '';
       setLoading(Boolean(nextFolder)); setFolder(nextFolder);
     }).catch((reason: unknown) => { if (!abort.signal.aborted) { setLoading(false); setError(reason instanceof Error ? reason.message : 'Folders could not load.'); } });
     return () => { abort.abort(); };
-  }, [account, props.controller]);
+  }, [account, props.controller, onFoldersChange, requestedFolder]);
 
   useEffect(() => {
     if (!account || !folder) return;
@@ -130,7 +131,7 @@ export function MailboxView(props: { readonly controller: EmailController; reado
   }, [account, folder, props.controller, selected]);
   const refreshFolders = async () => {
     const value = await props.controller.folders(account);
-    setFolders(value);
+    setFolders(value); onFoldersChange(value);
     if (!value.some(item => item.path === folder)) {
       const nextFolder = value.find(item => item.specialUse === '\\Inbox')?.path ?? value.find(item => item.path === 'INBOX')?.path ?? value[0]?.path ?? '';
       invalidateSelection(true); setSelected(undefined); setDetail(undefined); setFolder(nextFolder); setOffset(0);
@@ -142,11 +143,12 @@ export function MailboxView(props: { readonly controller: EmailController; reado
   return <div className={`email-workbench${selected !== undefined ? ' has-open-message' : ''}`}>
     <div className="email-mailbox-toolbar" aria-label="Mailbox controls">
       <label className="email-toolbar-select">
-        <span className="visually-hidden">Folder</span>
-        <svg className="ghost-icon-button__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6.5h6l2 2h10v9.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6.5Z" /></svg>
-        <select aria-label="Folder" value={folder} onChange={event => { invalidateSelection(true); setLoading(true); setError(''); setPage(undefined); setSelected(undefined); setDetail(undefined); setFolder(event.target.value); setOffset(0); }} disabled={loading}>{folders.map(item => <option key={item.path} value={item.path}>{item.name}</option>)}</select>
+        <select aria-label="Folder" value={`folder:${folder}`} onChange={event => { if (event.target.value === 'local-drafts') { props.onShowDrafts(); return; } invalidateSelection(true); setLoading(true); setError(''); setPage(undefined); setSelected(undefined); setDetail(undefined); setFolder(event.target.value.slice(7)); setOffset(0); }} disabled={loading}>
+          {folders.map(item => <option key={item.path} value={`folder:${item.path}`}>{item.name}</option>)}
+          <option value="local-drafts">Local drafts</option>
+        </select>
       </label>
-      <strong className="email-folder-name">{folders.find(item => item.path === folder)?.name ?? folder}</strong>
+      {props.composeButton}
       {currentAccount?.incoming === 'imap' ? <GhostIconButton icon="edit" label="Manage folders" onClick={() => { setManageFolders(true); }} /> : null}
       <form className={searchOpen || query ? 'email-search is-open' : 'email-search'} role="search" onSubmit={search}>
         {searchOpen || query ? <input autoFocus aria-label="Search current folder" placeholder="Search messages" value={queryInput} maxLength={500} onChange={event => { setQueryInput(event.target.value); }} /> : null}
