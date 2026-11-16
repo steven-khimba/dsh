@@ -19,7 +19,7 @@ export function accountLaunchDestination(section: AccountLaunchSection, destinat
   if (section === 'today') return destination === '#today' ? {} : null;
   if (section === 'work') return destination === '#work' || destination === '#work/files' ? {} : null;
   if (section === 'website') {
-    return ['#website', '#website/pages', '#website/news', '#website/settings'].includes(destination) ? {} : null;
+    return ['#website', '#website/pages', '#website/news', '#website/settings', '#website/submissions'].includes(destination) ? {} : null;
   }
   if (section === 'properties') {
     if (destination === '#properties' || destination === '#properties/new') return {};

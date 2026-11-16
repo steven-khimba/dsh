@@ -34,7 +34,7 @@ describe('office launch destinations', () => {
     });
     db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
     expect(await (await app.fetch(new Request(`${origin}/office-context`, { headers: { cookie } }), env)).json())
-      .toMatchObject({ websiteEnabled: false });
+      .toMatchObject({ websiteEnabled: true });
   });
 
   it('accepts only canonical Website account destinations for CRM agency owners and admins', async () => {
@@ -52,7 +52,7 @@ describe('office launch destinations', () => {
     const launch = (destination: string) => app.fetch(accountRequest('/api/workspace/launch', 'POST', {
       intent: 'account', section: 'website', destination,
     }), env);
-    for (const destination of ['#website', '#website/pages', '#website/news', '#website/settings']) {
+    for (const destination of ['#website', '#website/pages', '#website/news', '#website/settings', '#website/submissions']) {
       expect((await launch(destination)).status).toBe(200);
     }
     for (const destination of ['#website/other', '#website/../settings', '#website/news/anything']) {
@@ -60,6 +60,8 @@ describe('office launch destinations', () => {
     }
     db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
     expect((await launch('#website/pages')).status).toBe(403);
+    expect((await launch('#website/submissions')).status).toBe(200);
+    expect((await launch('#website')).status).toBe(200);
     db.raw.prepare("UPDATE memberships SET role='owner' WHERE organisation_id='org-a' AND user_id='alice'").run();
     db.raw.prepare("UPDATE crm_agencies SET enabled=0 WHERE agency_id='org-a'").run();
     expect((await launch('#website/pages')).status).toBe(403);
