@@ -66,7 +66,7 @@
 .calendar-day__events small { color: var(--calendar-muted); font-size: 10px; line-height: 12px; }
 .calendar-timeline { --calendar-days: 7; display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; background: var(--paper); }
 .calendar-timeline__header, .calendar-timeline__body { display: grid; grid-template-columns: 54px repeat(var(--calendar-days), minmax(0, 1fr)); }
-.calendar-timeline__header { position: relative; z-index: 2; max-height: 158px; overflow-y: auto; border-bottom: 1px solid var(--calendar-line); background: var(--paper); }
+.calendar-timeline__header { position: relative; z-index: 2; max-height: 158px; overflow-y: auto; scrollbar-gutter: stable; border-bottom: 1px solid var(--calendar-line); background: var(--paper); }
 .calendar-timeline__header>span:first-child { min-height: 48px; border-right: 1px solid var(--calendar-line); }
 .calendar-timeline__header>button { display: flex; align-items: center; justify-content: center; gap: 7px; min-width: 0; padding: 8px 4px; border: 0; border-right: 1px solid var(--calendar-line); color: var(--calendar-muted); background: transparent; cursor: pointer; }
 .calendar-timeline__header>button.selected { color: var(--ink); background: color-mix(in srgb, var(--accent) 5%, var(--paper)); }

@@ -759,7 +759,11 @@ test("opening a prefetched property preserves directory search, results and scro
   await page.getByRole("button", { name: "Back to properties" }).click();
   await expect(page.getByLabel("Search properties")).toHaveValue("kept search");
   await expect(page.getByRole("link", { name: /Property 24/ })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(directoryScroll - 2);
+  await expect.poll(() => page.evaluate((savedScroll) => {
+    const scrollHeight = document.scrollingElement?.scrollHeight ?? document.documentElement.scrollHeight;
+    const reachableScroll = Math.min(savedScroll, Math.max(0, scrollHeight - window.innerHeight));
+    return Math.abs(window.scrollY - reachableScroll);
+  }, directoryScroll)).toBeLessThanOrEqual(2);
   expect(listReads).toBe(settledListReads);
   expect(workReads.get(opened.id)).toBe(1);
 });
