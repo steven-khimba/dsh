@@ -53,8 +53,9 @@ their owned contexts.
 
 Performance changes preserve the capabilities above: directories retain their
 state on record navigation; secondary record data is available through explicit
-expanders; archive, merge and private-chat linking remain reachable through More
-actions with their existing role and confirmation gates. Background refresh is
+expanders; People archive and merge actions appear directly in its record toolbar; property
+private-chat linking remains reachable through More actions. Existing role and
+confirmation gates still apply. Background refresh is
 limited to the selected account panel, and slow optional data must not block
 otherwise usable Inbox, Calendar or Settings content.
 

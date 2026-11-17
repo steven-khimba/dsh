@@ -149,8 +149,9 @@ adapter. Writes invalidate those reads. List summaries are read-only previews;
 failed CRM reads cannot turn them into an editable fallback. Selected instruction
 details retain their property, identity and revision validation before dependent
 work controls become available. People contact roles load with the record overview; relationships and shared
-notes/activity load when their tab is first opened. Advanced record actions
-remain available through More actions. Visited tabs retain their workflow state
+notes/activity load when their tab is first opened. Permitted People management actions appear directly as labelled ghost icons
+in the record toolbar. People details retain their own back chevron at every width
+instead of transferring that action to the shell. Visited tabs retain their workflow state
 while hidden so an in-flight mutation cannot lose its result or idempotency key. Privacy receipts remain record-scoped outside the detail view
 so clearing redacted personal data does not discard the operation outcome.
 People history loads when its record tab is first opened; property history loads

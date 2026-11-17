@@ -2,9 +2,7 @@ import { expect, type Page } from '@playwright/test';
 import { test } from './embedded-office.js';
 
 async function chooseRecordAction(page: Page, name: 'Archive person' | 'Merge a duplicate person' | 'Privacy and personal data') {
-  if (name === 'Archive person') { await page.getByRole('button', { name, exact: true }).click(); return; }
-  await page.getByRole('button', { name: 'More actions' }).click();
-  await page.getByRole('dialog', { name: 'More actions' }).getByRole('button', { name, exact: true }).click();
+  await page.getByRole('button', { name, exact: true }).click();
 }
 
 const editablePersonData = (displayName: string) => ({
@@ -65,6 +63,7 @@ test('record loading keeps navigation and the record structure available', async
   await page.goto('/account-proof#people/proof-org/person-1');
   expect(await page.evaluate(() => window.innerWidth)).toBe(page.viewportSize()?.width);
   await expect(page.getByRole('button', { name: 'All people' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'All people' })).toHaveAttribute('data-icon', 'left');
   await expect(page.getByRole('heading', { name: 'People record' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Contact details' })).toHaveCount(1);
   await expect(page.getByText('Retrieving the latest details…')).toBeVisible();
@@ -845,12 +844,9 @@ test('the flat People record stays usable without horizontal overflow at phone a
       expect(recentBounds!.y).toBeGreaterThanOrEqual(propertyBounds!.y + propertyBounds!.height);
     }
 
-    const manage = page.getByRole('button', { name: 'More actions', exact: true });
+    const manage = page.getByRole('button', { name: 'Privacy and personal data', exact: true });
     await manage.focus();
     await manage.press('Enter');
-    const actionMenu = page.getByRole('dialog', { name: 'More actions' });
-    await expect(actionMenu.getByRole('heading', { name: 'More actions' })).toBeFocused();
-    await actionMenu.getByRole('button', { name: 'Privacy and personal data' }).click();
     const dialog = page.getByRole('dialog', { name: 'Privacy and personal data' });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('heading', { name: 'Privacy and personal data' })).toBeFocused();
@@ -902,11 +898,11 @@ test('People overview exposes preferred contact actions and copies the record li
   const roles = page.getByLabel('Current roles');
   await expect(roles).toBeVisible();
   const roleBox = await roles.boundingBox();
-  const moreBox = await page.getByRole('button', { name: 'More actions' }).boundingBox();
+  const editBox = await page.getByRole('button', { name: 'Edit person' }).boundingBox();
   expect(roleBox).not.toBeNull();
-  expect(moreBox).not.toBeNull();
-  expect(Math.abs((roleBox!.y + roleBox!.height / 2) - (moreBox!.y + moreBox!.height / 2))).toBeLessThan(2);
-  expect(moreBox!.x + moreBox!.width).toBeLessThanOrEqual(320);
+  expect(editBox).not.toBeNull();
+  expect(Math.abs((roleBox!.y + roleBox!.height / 2) - (editBox!.y + editBox!.height / 2))).toBeLessThan(2);
+  expect(editBox!.x + editBox!.width).toBeLessThanOrEqual(320);
   await expect(page.getByText('Augusta Ada Lovelace', { exact: true })).toBeVisible();
   const addConnectionBox = await page.getByRole('button', { name: 'Add a connection' }).boundingBox();
   expect(addConnectionBox).not.toBeNull();
@@ -923,12 +919,10 @@ test('People overview exposes preferred contact actions and copies the record li
   await expect(page.getByText('Link copied.')).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as { copiedLink: string }).copiedLink)).toContain('/account#people/proof-org/person-1');
   await expect(page.getByRole('button', { name: 'Edit person' })).toHaveAttribute('data-icon', 'edit');
-  await expect(page.getByRole('button', { name: 'More actions' })).toHaveAttribute('data-icon', 'more');
+  await expect(page.getByRole('button', { name: 'More actions' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Archive person' })).toHaveAttribute('data-icon', 'archive');
-  await page.getByRole('button', { name: 'More actions' }).click();
-  const actions = page.getByRole('dialog', { name: 'More actions' });
-  await expect(actions.getByRole('button', { name: 'Merge a duplicate person' })).toBeVisible();
-  await expect(actions.getByRole('button', { name: 'Privacy and personal data' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Merge a duplicate person' })).toHaveAttribute('data-icon', 'merge');
+  await expect(page.getByRole('button', { name: 'Privacy and personal data' })).toHaveAttribute('data-icon', 'privacy');
 });
 
 test('blocked archive explains the reason only when the archive icon is selected', async ({ page }) => {
@@ -962,3 +956,33 @@ test('blocked archive explains the reason only when the archive icon is selected
   expect(archiveCalls).toBe(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });
+
+for (const scope of ['catalogue_demo', 'full'] as const) {
+  test(`People ${scope} member has no empty More actions modal`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route('**/api/me', route => route.fulfill({ json: {
+      authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
+      organisations: [{ id: 'proof-org', name: 'Proof agency', role: 'member' }], crmScope: scope, crmPeopleEnabled: true, agencyExperience: true,
+    } }));
+    await page.route('**/api/crm/operations/*', route => {
+      const operation = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1) ?? '');
+      const result = operation === 'party.detail.get' ? {
+        record: { id: 'person-1', kind: 'person', revision: 1, name: 'Adam Casey (Synthetic)', data: editablePersonData('Adam Casey (Synthetic)') },
+        linkedParties: [], archiveBlockedReason: null,
+      } : operation === 'role.badges' ? ['renter'] : operation === 'party.activity.list' ? { activities: [] } : { records: [], nextCursor: null };
+      return route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { result } });
+    });
+    await page.goto('/account-proof#people/proof-org/person-1');
+    await expect(page.getByRole('heading', { name: 'Adam Casey (Synthetic)' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'More actions' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Merge a duplicate person' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Privacy and personal data' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Edit person' })).toBeVisible();
+    const back = page.getByRole('button', { name: 'All people' });
+    await expect(back).toBeVisible();
+    await expect(back).toHaveAttribute('data-icon', 'left');
+    if (scope === 'catalogue_demo') await page.screenshot({ path: '/tmp/people-back-catalogue-mobile.png', fullPage: true });
+    await back.click();
+    await expect(page.getByRole('heading', { name: 'People', exact: true })).toBeVisible();
+  });
+}

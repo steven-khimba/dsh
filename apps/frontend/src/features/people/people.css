@@ -71,20 +71,13 @@
 .people-more-dialog>:last-child{padding-bottom:0}
 .people-more-dialog .people-section h2,.people-dialog-section h3{margin:0 0 8px;font-size:1rem}
 .people-more-dialog .people-archive{margin:0}
-.people-more-actions{display:grid}
-.people-more-actions>button{min-height:52px;padding:0;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font:inherit;font-weight:650;text-align:left;cursor:pointer}
-.people-more-actions>button:first-child{border-top:1px solid var(--line)}
-.people-more-actions>button:hover:not(:disabled){color:var(--blue)}
-.people-more-actions>button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
-.people-more-actions>p{margin:14px 0 0;font-size:.875rem;line-height:1.5}
-
 @media(max-width:720px){
   .people-record-header{position:relative;grid-template-columns:minmax(0,auto) 1fr;align-items:center;gap:4px 8px;margin-bottom:16px;padding-top:2px}
   .people-record-header .office-page-header__heading{display:contents}
   .people-record-header .office-page-header__heading>h1{grid-column:1/-1;grid-row:1;min-height:auto;margin-inline-start:44px;font-size:2rem;line-height:1.12}
   .embedded-account .people-record-header .office-page-header__heading>h1{margin-inline-start:44px}
-  .people-record-header .people-badges{grid-column:1;grid-row:2;margin:0}
-  .people-record-header .office-page-header__actions{grid-column:2;grid-row:2;display:flex;flex-wrap:nowrap;justify-content:flex-start;gap:0}
+  .people-record-header .people-badges{grid-column:1;grid-row:2;align-self:start;align-items:center;min-height:var(--control-min-size,44px);margin:0}
+  .people-record-header .office-page-header__actions{grid-column:2;grid-row:2;display:flex;flex-wrap:wrap;justify-content:flex-start;gap:0}
   .people-record-header .office-page-header__heading>.people-error,.people-record-header .office-page-header__heading>.people-secondary{grid-column:1/-1}
   .people-record-tabs{gap:22px}
   .people-record-content>[role=tabpanel]{padding-top:22px}
@@ -422,8 +415,4 @@
   .staff-directory dl{grid-template-columns:1fr}
   .staff-directory dl>div:last-child{grid-column:auto}
   .people-merge-review dl>div{grid-template-columns:1fr;gap:3px}
-}
-
-@media (max-width: 767px) {
-  html[data-office-shell-back] .people-record-header .office-page-header__heading>h1, html[data-office-shell-back] .embedded-account .people-record-header .office-page-header__heading>h1 { margin-inline-start: 0; }
 }

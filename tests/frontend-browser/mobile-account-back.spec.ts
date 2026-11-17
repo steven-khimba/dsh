@@ -34,12 +34,22 @@ test('mobile account Back follows the active marked page and rejects inactive re
   });
   const frame = page.frameLocator('#account');
   await expect(frame.getByRole('heading', { name: 'Ada' })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { backProof: { available: boolean } }).backProof.available)).toBe(true);
-  await expect(frame.locator('[data-office-back]')).toBeHidden();
+  const back = frame.getByRole('button', { name: 'All people' });
+  await expect(back).toBeVisible();
+  await expect(back).toHaveAttribute('data-icon', 'left');
+  await expect.poll(() => page.evaluate(() => (window as unknown as { backProof: { available: boolean } }).backProof.available)).toBe(false);
+  const bounds = await back.boundingBox();
+  const heading = await frame.getByRole('heading', { name: 'Ada', exact: true }).boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(heading).not.toBeNull();
+  expect(bounds!.width).toBeGreaterThanOrEqual(44);
+  expect(bounds!.height).toBeGreaterThanOrEqual(44);
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(heading!.x);
   await page.setViewportSize({ width: 1024, height: 844 });
-  await expect(frame.locator('[data-office-back]')).toBeVisible();
+  await expect(back).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(frame.locator('[data-office-back]')).toBeHidden();
+  await expect(back).toBeVisible();
   const send = async (data: object) => page.locator('#account').evaluate((element, message) => {
     (element as HTMLIFrameElement).contentWindow?.postMessage(message, location.origin);
   }, data);
@@ -48,7 +58,6 @@ test('mobile account Back follows the active marked page and rejects inactive re
   await send({ type: 'dsh-office:back' });
   await expect(frame.getByRole('heading', { name: 'Ada' })).toBeVisible();
   await send({ type: 'dsh-office:panel-activity', active: true });
-  await expect.poll(() => page.evaluate(() => (window as unknown as { backProof: { available: boolean } }).backProof.available)).toBe(true);
   await frame.getByRole('button', { name: 'Edit person' }).click();
   await expect(frame.getByRole('heading', { name: 'Edit Ada' })).toBeVisible();
   const cancel = frame.getByRole('button', { name: 'Cancel', exact: true });
@@ -61,7 +70,9 @@ test('mobile account Back follows the active marked page and rejects inactive re
   await expect.poll(() => page.evaluate(() => (window as unknown as { backProof: { available: boolean } }).backProof.available)).toBe(true);
   await send({ type: 'dsh-office:back' });
   await expect(frame.getByRole('heading', { name: 'Ada', exact: true })).toBeVisible();
-  await send({ type: 'dsh-office:back' });
+  await expect(back).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { backProof: { available: boolean } }).backProof.available)).toBe(false);
+  await back.click();
   await expect(frame.getByRole('heading', { name: 'People', exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as unknown as { backProof: { available: boolean } }).backProof.available)).toBe(false);
 });

@@ -220,14 +220,14 @@ function RecentContext({ client, record, active, onOpen }: { readonly client: Re
 
 function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onReload, onPrivacyReceipt, onPrivacyDone }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly privacyOutcome?: PrivacyOutcome; readonly onBack: () => void; readonly onEdit: () => void; readonly onReload: (committed?: PartyRecord) => Promise<void>; readonly onPrivacyReceipt: (outcome: PrivacyOutcome) => void; readonly onPrivacyDone: () => void }) {
   type RecordSection = 'overview' | 'relationships' | 'activity' | 'history';
-  type ManageView = 'menu' | 'merge' | 'privacy';
-  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [archiveBlockedOpen, setArchiveBlockedOpen] = useState(false); const [activeSection, setActiveSection] = useState<RecordSection>('overview'); const [visitedSections, setVisitedSections] = useState<ReadonlySet<RecordSection>>(() => new Set<RecordSection>(['overview'])); const [moreOpen, setMoreOpen] = useState(false); const [moreMounted, setMoreMounted] = useState(false); const [manageView, setManageView] = useState<ManageView>('menu'); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile); const sectionId = useId();
+  type ManageView = 'merge' | 'privacy';
+  const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [archiveBlockedOpen, setArchiveBlockedOpen] = useState(false); const [activeSection, setActiveSection] = useState<RecordSection>('overview'); const [visitedSections, setVisitedSections] = useState<ReadonlySet<RecordSection>>(() => new Set<RecordSection>(['overview'])); const [actionOpen, setActionOpen] = useState(false); const [actionMounted, setActionMounted] = useState(false); const [manageView, setManageView] = useState<ManageView>('merge'); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile); const sectionId = useId();
   const canArchive = record.kind === 'person' && !record.archivedAt && detail.archiveBlockedReason !== undefined;
   const canMerge = management && record.kind === 'person' && !record.archivedAt;
   const contactData = record.kind === 'party_group' ? undefined : record.data as PersonData | OrganisationData;
   const email = contactData ? preferredContactHref(contactData.emails, emailHref) : undefined;
   const telephone = contactData ? preferredContactHref(contactData.telephones, telephoneHref) : undefined;
-  const openMore = (view: ManageView) => { setManageView(view); setMoreMounted(true); setMoreOpen(true); };
+  const openAction = (view: ManageView) => { setManageView(view); setActionMounted(true); setActionOpen(true); };
   const selectSection = (section: RecordSection) => {
     setActiveSection(section);
     setVisitedSections(current => current.has(section) ? current : new Set([...current, section]));
@@ -246,7 +246,7 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
   const archive = async () => {
     if (record.kind !== 'person' || detail.archiveBlockedReason !== null || !window.confirm('Archive this person? The record moves to the archive and its history stays in CRM.')) return;
     setArchiving(true); setFailure(undefined); archiveKey.current ??= crypto.randomUUID();
-    try { const saved = await client.archivePerson(record.id, record.revision, archiveKey.current); await onReload(saved); setMoreOpen(false); } catch (error) { setFailure(errorMessage(error)); setArchiving(false); }
+    try { const saved = await client.archivePerson(record.id, record.revision, archiveKey.current); await onReload(saved); setActionOpen(false); } catch (error) { setFailure(errorMessage(error)); setArchiving(false); }
   };
   return <>
     <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={<>
@@ -258,9 +258,10 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
       }} /> : null}
       {email ? <GhostIconLink icon="unread" label="Email" href={email} /> : null}
       {telephone ? <GhostIconLink icon="call" label="Call" href={telephone} /> : null}
-      <GhostIconButton icon="more" label="More actions" onClick={() => { openMore('menu'); }} />
+      {canMerge ? <GhostIconButton icon="merge" label="Merge a duplicate person" onClick={() => { openAction('merge'); }} /> : null}
+      {management ? <GhostIconButton icon="privacy" label="Privacy and personal data" onClick={() => { openAction('privacy'); }} /> : null}
     </>}>
-      <GhostIconButton icon="left" data-office-back label={`All ${directory[record.kind].plural}`} className="people-back" onClick={onBack} />
+      <GhostIconButton icon="left" label={`All ${directory[record.kind].plural}`} className="people-back" onClick={onBack} />
       {record.kind === 'person' ? <ContactRoles client={client} record={record} compact /> : null}
     </PageHeader>
     {record.archivedAt && <p className="people-status">This {typeName(record.kind)} is archived.</p>}{failure && <p role="alert" className="people-error">{failure}</p>}
@@ -287,14 +288,10 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
       <div className="dialog-copy"><p>{detail.archiveBlockedReason}</p></div>
       <div className="people-actions"><button type="button" onClick={() => { setArchiveBlockedOpen(false); }}>OK</button></div>
     </Dialog>
-    {moreMounted ? <Dialog open={moreOpen} presentation="editor" title={manageView === 'menu' ? 'More actions' : manageView === 'merge' ? 'Merge a duplicate person' : 'Privacy and personal data'} onClose={() => { setMoreOpen(false); }}>
+    {actionMounted ? <Dialog open={actionOpen} presentation="editor" title={manageView === 'merge' ? 'Merge a duplicate person' : 'Privacy and personal data'} onClose={() => { setActionOpen(false); }}>
       <div className="people-more-dialog">
-        {manageView === 'menu' ? <div className="people-more-actions">
-          {canMerge ? <button type="button" aria-label="Merge a duplicate person" onClick={() => { setManageView('merge'); }}>Merge duplicate</button> : null}
-          {management ? <button type="button" aria-label="Privacy and personal data" onClick={() => { setManageView('privacy'); }}>Privacy and personal data</button> : null}
-        </div> : null}
         <div hidden={manageView !== 'merge'}><MergePanel key="merge" client={client} survivor={record} onMerged={async saved => { props.onNavigate(peopleRecordHash(organisationId, saved.id)); await onReload(saved); }} /></div>
-        <div hidden={manageView !== 'privacy'}>{privacyOutcome ? <><PrivacyOutcomePanel client={client} outcome={privacyOutcome} onUpdated={onPrivacyReceipt} /><div className="people-actions"><button type="button" onClick={() => { setMoreOpen(false); onPrivacyDone(); }}>Done</button></div></> : <PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} />}</div>
+        <div hidden={manageView !== 'privacy'}>{privacyOutcome ? <><PrivacyOutcomePanel client={client} outcome={privacyOutcome} onUpdated={onPrivacyReceipt} /><div className="people-actions"><button type="button" onClick={() => { setActionOpen(false); onPrivacyDone(); }}>Done</button></div></> : <PrivacyPanel key="privacy" client={client} record={record} onReceipt={onPrivacyReceipt} />}</div>
       </div>
     </Dialog> : null}
   </>;
@@ -396,7 +393,7 @@ export function PeoplePage(props: FeatureProps) {
     if (!currentDetail) {
       const previewDetail: PartyDetail | undefined = currentPreview && !recordFailure ? { record: currentPreview, linkedParties: [] } : undefined;
       recordContent = <>
-        <PageHeader title={previewDetail ? peopleRecordName(previewDetail.record) : 'People record'}><button type="button" data-office-back className="people-back" onClick={() => { props.onNavigate('#people'); }}>← All people</button></PageHeader>
+        <PageHeader className="people-record-header" title={previewDetail ? peopleRecordName(previewDetail.record) : 'People record'}><GhostIconButton icon="left" label="All people" className="people-back" onClick={() => { props.onNavigate('#people'); }} /></PageHeader>
         {recordFailure
           ? <><p role="alert" className="people-error">{recordFailure}</p><button type="button" className="people-secondary" onClick={() => { setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button></>
           : <>{previewDetail ? <Summary detail={previewDetail} organisationId={organisationId} /> : <section className="people-summary" aria-busy="true"><h2>Contact details</h2></section>}<p role="status" className="people-status">Retrieving the latest details…</p></>}
