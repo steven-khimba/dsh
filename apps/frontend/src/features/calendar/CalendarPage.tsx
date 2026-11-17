@@ -403,14 +403,14 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   const [editorReturnFocus, setEditorReturnFocus] = useState<HTMLElement>();
   const sourcesChoiceMade = useRef(false);
   const agendaChoiceMade = useRef(false);
-  const [sourcesOpen, setSourcesOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1_200);
+  const [sourcesOpen, setSourcesOpen] = useState(() => typeof window === 'undefined' || window.innerWidth < 768 || window.innerWidth >= 1_200);
   const [agendaOpen, setAgendaOpen] = useState(() => typeof window === 'undefined' || window.innerWidth < 768 || window.innerWidth >= 1_200);
   const eventsAbort = useRef<AbortController | undefined>(undefined);
   const sourcesInitialised = useRef(false);
   const sourcesRevoked = useRef(false);
   useEffect(() => {
     const applyResponsivePanels = () => {
-      if (!sourcesChoiceMade.current) setSourcesOpen(window.innerWidth >= 1_200);
+      if (!sourcesChoiceMade.current) setSourcesOpen(window.innerWidth < 768 || window.innerWidth >= 1_200);
       if (!agendaChoiceMade.current) setAgendaOpen(window.innerWidth < 768 || window.innerWidth >= 1_200);
     };
     window.addEventListener('resize', applyResponsivePanels);

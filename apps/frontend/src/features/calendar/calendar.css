@@ -168,12 +168,16 @@
   .calendar-view-switcher button { flex:1; min-width:0; min-height:var(--control-min-size,44px); padding-inline:2px }
   .calendar-toolbar .ghost-icon-button,.calendar-toolbar .calendar-button { min-height:var(--control-min-size,44px) }
   .calendar-layout { display: flex; flex-direction: column; overflow: visible; }
-  .calendar-sources { display: flex; gap: 8px; overflow-x: auto; padding: 12px 16px; border-right: 0; border-bottom: 1px solid var(--calendar-line); }
+  .calendar-sources { display: flex; gap: 16px; overflow-x: auto; padding: 0 16px; border-right: 0; border-bottom: 1px solid var(--calendar-line); }
+  .calendar-sources[hidden] { display: none; }
   .calendar-sources h2, .calendar-sources>p { display: none; }
-  .calendar-sources>label { flex: none; align-items: center; min-height:44px; padding:7px 10px; border:1px solid var(--calendar-line); border-radius:999px }
+  .calendar-sources>label { position: relative; display: flex; flex: none; align-items: center; gap: 7px; min-height: 44px; padding: 0; }
   .calendar-sources>label small { display: none; }
-  .calendar-sources input { margin-top: 0; }
-  .calendar-source-dot { margin-top: 0; }
+  .calendar-sources input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
+  .calendar-sources label:focus-within { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .calendar-sources .calendar-source-dot { flex: none; box-sizing: border-box; margin-top: 0; }
+  .calendar-sources input:not(:checked) + .calendar-source-dot { border: 2px solid var(--calendar-color); background: transparent; }
+  .calendar-sources input:not(:checked) ~ span strong { color: var(--calendar-muted); text-decoration: line-through; }
   .calendar-month { flex: none; grid-template-rows: 30px auto; overflow: visible; }
   .calendar-weekdays span { justify-content: center; padding-inline: 2px; }
   .calendar-grid { grid-template-rows:repeat(6,minmax(50px,auto)) }
