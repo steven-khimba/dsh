@@ -238,7 +238,8 @@ describe('Office schedule page', () => {
   it('uses the same guided details and schedule steps for creation and editing', () => {
     const snapshot = catalog();
     const facade = nativeFacade(snapshot);
-    const props = scheduleProps(snapshot);
+    const clearDraft = vi.fn();
+    const props = scheduleProps(snapshot, { actions: { setDraft: vi.fn(), clearDraft } });
     const hooks = new HookHarness();
     const Page = createOfficeSchedulePage(hooks.React, facade);
 
@@ -282,7 +283,7 @@ describe('Office schedule page', () => {
     click(button(detail?.props?.guidedFooter as TestElement, 'guided.discard'));
     page = hooks.render(Page, props);
     expect(elements(page).some(element => element.props?.className === 'office-schedule__guided')).toBe(false);
-    expect(props.actions.clearDraft).toHaveBeenCalledWith('new');
+    expect(clearDraft).toHaveBeenCalledWith('new');
 
     click(button(page, activeTask.title));
     page = hooks.render(Page, props);
