@@ -38,6 +38,10 @@ export interface CalendarEventFields {
 }
 
 export interface CalendarClient {
+  initial(input: { readonly start: string; readonly end: string }, signal?: AbortSignal): Promise<{
+    readonly sources: readonly CalendarSource[];
+    readonly events: readonly CalendarEvent[];
+  }>;
   sources(signal?: AbortSignal): Promise<readonly CalendarSource[]>;
   events(input: { readonly start: string; readonly end: string; readonly calendars?: readonly string[] }, signal?: AbortSignal): Promise<readonly CalendarEvent[]>;
   event(id: string, signal?: AbortSignal): Promise<CalendarEvent>;
@@ -103,6 +107,15 @@ export function createCalendarClient(office: Pick<OfficeClient, 'request'>): Cal
   });
 
   return {
+    async initial(input, signal) {
+      const query = new URLSearchParams({ start: input.start, end: input.end });
+      const body = await json(`/api/calendar-mock/initial?${query.toString()}`, undefined, signal);
+      if (!Array.isArray(body['sources']) || !body['sources'].every(isSource)
+        || !Array.isArray(body['events']) || !body['events'].every(isEvent)) {
+        throw new CalendarClientError('The calendar service returned an invalid initial view.', 502, 'invalid_response');
+      }
+      return { sources: body['sources'], events: body['events'] };
+    },
     async sources(signal) {
       const body = await json('/api/calendar-mock/sources', undefined, signal);
       if (!Array.isArray(body['sources']) || !body['sources'].every(isSource)) throw new CalendarClientError('The calendar service returned invalid sources.', 502, 'invalid_response');

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { OfficeRequestError } from '../adapters/office-client.js';
 import { useOfficeClient } from '../adapters/use-office-client.js';
@@ -22,21 +22,20 @@ import { WorkPage } from '../features/work/WorkPage.js';
 import { errorMessage } from '../shared/Status.js';
 import { DocumentPreviewProvider } from '../shared/DocumentPreviewPanel.js';
 import { officeTimingNow, recordOfficePerformance } from '../adapters/performance-timing.js';
+import { loadScreen } from '../shared/load-screen.js';
 
-const accountDocumentStartedAt = officeTimingNow();
-
-function timedFeature<P>(section: string, load: () => Promise<ComponentType<P>>) {
-  return lazy(async () => {
+function timedFeature<P extends object>(section: AccountSection, load: () => Promise<ComponentType<P>>, timingSection: string = section) {
+  return loadScreen(async () => {
     const startedAt = officeTimingNow();
     try {
       const component = await load();
-      recordOfficePerformance('feature-module', startedAt, { section, outcome: 'success' });
-      return { default: component };
+      recordOfficePerformance('feature-module', startedAt, { section: timingSection, outcome: 'success' });
+      return component;
     } catch (error) {
-      recordOfficePerformance('feature-module', startedAt, { section, outcome: 'failure' });
+      recordOfficePerformance('feature-module', startedAt, { section: timingSection, outcome: 'failure' });
       throw error;
     }
-  });
+  }, () => <PageLoading section={section} />);
 }
 
 const CalendarPage = timedFeature('calendar', async () => (await import('../features/calendar/index.js')).CalendarPage);
@@ -45,10 +44,10 @@ const SettingsPage = timedFeature('settings', async () => (await import('../feat
 const PeoplePage = timedFeature('people', async () => (await import('../features/people/index.js')).PeoplePage);
 const PropertiesPage = timedFeature('properties', async () => (await import('../features/properties/index.js')).PropertiesPage);
 const WebsitePage = timedFeature('website', async () => (await import('../features/website/WebsitePage.js')).WebsitePage);
-const MarketingPage = timedFeature('properties-marketing', async () => (await import('../features/marketing/MarketingPage.js')).MarketingPage);
-const GuidedPropertiesPage = timedFeature('properties-guided', async () => (await import('../features/marketing/GuidedPropertiesPage.js')).GuidedPropertiesPage);
+const MarketingPage = timedFeature('properties', async () => (await import('../features/marketing/MarketingPage.js')).MarketingPage, 'properties-marketing');
+const GuidedPropertiesPage = timedFeature('properties', async () => (await import('../features/marketing/GuidedPropertiesPage.js')).GuidedPropertiesPage, 'properties-guided');
 const AgencyBrandPage = timedFeature('agency-brand', async () => (await import('../features/marketing/AgencyBrandPage.js')).AgencyBrandPage);
-const CreatePropertyPage = timedFeature('property-create', async () => (await import('../features/marketing/CreatePropertyPage.js')).CreatePropertyPage);
+const CreatePropertyPage = timedFeature('properties', async () => (await import('../features/marketing/CreatePropertyPage.js')).CreatePropertyPage, 'property-create');
 
 type Host = ReturnType<typeof accountHost>;
 
@@ -63,7 +62,7 @@ const sectionTitles: Record<AccountSection, string> = {
 };
 
 function PageLoading({ section }: { readonly section: AccountSection }) {
-  return <section aria-busy="true"><PageHeader title={sectionTitles[section]} />
+  return <section aria-busy="true" data-office-screen-loading><PageHeader title={sectionTitles[section]} />
     <p role="status">Loading…</p>
   </section>;
 }
@@ -116,14 +115,26 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
   const consumeTodoPrepare = useCallback(() => { setTodoPrepare(undefined); }, []);
   const previousSection = useRef<AccountSection | undefined>(undefined);
   const firstContentRecorded = useRef(false);
+  const main = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (firstContentRecorded.current) return undefined;
-    const frame = requestAnimationFrame(() => {
-      firstContentRecorded.current = true;
-      recordOfficePerformance('shell-ready', accountDocumentStartedAt, { section: route.section, outcome: 'success' });
-    });
-    return () => { cancelAnimationFrame(frame); };
-  }, [route.section]);
+    const element = main.current;
+    if (!element || firstContentRecorded.current || route.redirected) return;
+    let frame = 0;
+    const queueReady = () => {
+      if (frame || element.querySelector('[data-office-screen-loading]')) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (element.querySelector('[data-office-screen-loading]')) return;
+        firstContentRecorded.current = true;
+        observer.disconnect();
+        recordOfficePerformance('shell-ready', 0, { section: route.section, outcome: 'success' });
+      });
+    };
+    const observer = new MutationObserver(queueReady);
+    observer.observe(element, { childList: true, subtree: true });
+    queueReady();
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  }, [route.redirected, route.section]);
   useEffect(() => {
     if (route.redirected) { Promise.resolve(navigate(route.hash.replace(/^#/u, '/'), { replace: true })).catch((error: unknown) => { setFailure(errorMessage(error)); }); return; }
     host.navigateSection(route.section, route.hash, previousSection.current !== undefined && previousSection.current !== route.section);
@@ -311,7 +322,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
   };
   return <DocumentPreviewProvider key={`${profile.user.id}:${profile.organisationId ?? ''}`} client={client} scopeKey={`${profile.user.id}:${profile.organisationId ?? ''}`} {...(props.onAddTodo ? { onAddTodo: props.onAddTodo } : {})}><div className="embedded-account">
     <a className="skip-link" href="#main" onClick={event => { event.preventDefault(); document.querySelector<HTMLElement>('#main')?.focus(); }}>Skip to content</a>
-    <main id="main" className={route.section === 'calendar' ? 'calendar-main' : undefined} tabIndex={-1} aria-busy={signingOut}>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}<Suspense fallback={<PageLoading section={route.section} />}>{page()}</Suspense></main>
+    <main ref={main} id="main" className={route.section === 'calendar' ? 'calendar-main' : undefined} tabIndex={-1} aria-busy={signingOut}>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}{page()}</main>
     {todoCapture?.scope === captureScope && todoCreateIdentity ? <TodoCaptureDialog key={JSON.stringify(todoCapture.input)} input={todoCapture.input} identity={todoCreateIdentity} client={client} onClose={() => { setTodoCapture(undefined); }} onReview={() => { setTodoCapture(undefined); onNavigate('#todo'); }} onSaved={() => { setTodoCapture(undefined); notifyTodoChanged(); }} /> : null}
   </div></DocumentPreviewProvider>;
 }

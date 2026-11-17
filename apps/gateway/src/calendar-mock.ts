@@ -243,6 +243,32 @@ function eventPath(pathname: string): { collection: true } | { collection: false
   return eventId.safeParse(id).success ? { collection: false, id } : undefined;
 }
 
+function calendarEvents(
+  url: URL,
+  sources: MockCalendarSource[],
+  events: readonly MockCalendarEvent[],
+): MockCalendarEvent[] {
+  const bounds = z.object({ start: instant, end: instant }).parse({
+    start: url.searchParams.get('start'), end: url.searchParams.get('end'),
+  });
+  const start = Date.parse(bounds.start), end = Date.parse(bounds.end);
+  if (end <= start) throw new CalendarRequestError(400, 'invalid_range', 'The calendar range must end after it starts.');
+  if (end - start > 93 * 24 * 60 * 60 * 1_000) {
+    throw new CalendarRequestError(400, 'range_too_large', 'Calendar ranges are limited to 93 days.');
+  }
+  const calendars = url.searchParams.getAll('calendar').map(value => sourceId.parse(value));
+  if (calendars.length > sourceId.options.length || new Set(calendars).size !== calendars.length) {
+    throw new CalendarRequestError(400, 'invalid_calendars', 'Choose each mock calendar source at most once.');
+  }
+  for (const calendar of calendars) readableSource(sources, calendar);
+  const selected = new Set(calendars);
+  const readable = new Set(sources.map(source => source.id));
+  return events
+    .filter(event => readable.has(event.calendarId) && Date.parse(event.end) > start && Date.parse(event.start) < end
+      && (!selected.size || selected.has(event.calendarId)))
+    .sort((left, right) => left.start.localeCompare(right.start) || left.id.localeCompare(right.id));
+}
+
 export async function handleMockCalendarRequest(
   request: Request,
   storage: CalendarStorage,
@@ -252,6 +278,11 @@ export async function handleMockCalendarRequest(
     const sources = presetSources(preset);
     const url = new URL(request.url);
     const relative = url.pathname.replace(/^\/(?:api\/)?calendar-mock/u, '') || '/';
+    if (relative === '/initial') {
+      if (request.method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET' } });
+      const state = await loadState(storage, sources);
+      return reply({ sources: state.sources, events: calendarEvents(url, sources, state.events) });
+    }
     if (relative === '/sources') {
       if (request.method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET' } });
       return reply({ sources: (await loadState(storage, sources)).sources });
@@ -259,21 +290,8 @@ export async function handleMockCalendarRequest(
     const target = eventPath(url.pathname);
     if (!target) throw new CalendarRequestError(404, 'not_found', 'Calendar operation not found.');
     if (target.collection && request.method === 'GET') {
-      const bounds = z.object({ start: instant, end: instant }).parse({ start: url.searchParams.get('start'), end: url.searchParams.get('end') });
-      const start = Date.parse(bounds.start), end = Date.parse(bounds.end);
-      if (end <= start) throw new CalendarRequestError(400, 'invalid_range', 'The calendar range must end after it starts.');
-      if (end - start > 93 * 24 * 60 * 60 * 1_000) throw new CalendarRequestError(400, 'range_too_large', 'Calendar ranges are limited to 93 days.');
-      const calendars = url.searchParams.getAll('calendar').map(value => sourceId.parse(value));
-      if (calendars.length > sourceId.options.length || new Set(calendars).size !== calendars.length) {
-        throw new CalendarRequestError(400, 'invalid_calendars', 'Choose each mock calendar source at most once.');
-      }
-      for (const calendar of calendars) readableSource(sources, calendar);
-      const selected = new Set(calendars);
-      const readable = new Set(sources.map(source => source.id));
-      const events = (await loadState(storage, sources)).events
-        .filter(event => readable.has(event.calendarId) && Date.parse(event.end) > start && Date.parse(event.start) < end && (!selected.size || selected.has(event.calendarId)))
-        .sort((left, right) => left.start.localeCompare(right.start) || left.id.localeCompare(right.id));
-      return reply({ events });
+      const state = await loadState(storage, sources);
+      return reply({ events: calendarEvents(url, sources, state.events) });
     }
     if (target.collection && request.method === 'POST') {
       const fields = eventFields.parse(await readJson(request));

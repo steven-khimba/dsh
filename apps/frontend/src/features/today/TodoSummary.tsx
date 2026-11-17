@@ -3,9 +3,9 @@ import type { FeatureProps } from '../../contracts/application.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
 import { usePanelActive } from '../../adapters/panel-activity.js';
 import { subscribeTodoInvalidation } from '../../adapters/todo-invalidation.js';
-import { dateInTimeZone } from '../../shared/date-time.js';
 import { createTodoClient } from '../../adapters/todo-client.js';
 import { errorMessage } from '../../shared/Status.js';
+import { GhostIconLink } from '../../shared/GhostIconButton.js';
 
 interface SummaryTask {
   readonly id: string;
@@ -16,15 +16,18 @@ interface SummaryTask {
   readonly revision: number;
 }
 
-function parseSummary(value: unknown): SummaryTask[] {
+function parseSummary(value: unknown): { tasks: SummaryTask[]; today: string } {
   if (!value || typeof value !== 'object' || !('tasks' in value) || !Array.isArray(value.tasks)) throw new Error('To-Do could not be read.');
-  return value.tasks.map((item: unknown) => {
+  const today = 'today' in value && typeof value.today === 'string' ? value.today : undefined;
+  if (!today || !/^\d{4}-\d{2}-\d{2}$/u.test(today)) throw new Error('To-Do could not be read.');
+  const tasks = value.tasks.map((item: unknown) => {
     if (!item || typeof item !== 'object') throw new Error('To-Do could not be read.');
     const task = item as Record<string, unknown>;
     if (typeof task['id'] !== 'string' || typeof task['title'] !== 'string' || typeof task['dueDate'] !== 'string'
       || typeof task['status'] !== 'string' || typeof task['archived'] !== 'boolean' || typeof task['revision'] !== 'number') throw new Error('To-Do could not be read.');
     return { id: task['id'], title: task['title'], dueDate: task['dueDate'], status: task['status'], archived: task['archived'], revision: task['revision'] };
   });
+  return { tasks, today };
 }
 
 /** An independently refreshed projection of due tasks, never an editable task owner. */
@@ -43,15 +46,7 @@ export function TodoSummary({ client, profile, onNavigate }: FeatureProps) {
     if (!active) return;
     const controller = new AbortController();
     const current = ++generation.current;
-    const fetchDue = async () => {
-      const preferences = await todoClient.preferences();
-      controller.signal.throwIfAborted();
-      const workspaceToday = dateInTimeZone(new Date(), preferences.timeZone);
-      const query = new URLSearchParams({ dueThrough: workspaceToday, limit: '3' });
-      const value = await client.request<unknown>(`/api/todo/tasks?${query.toString()}`, { signal: controller.signal });
-      return { tasks: parseSummary(value), workspaceToday };
-    };
-    fetchDue().then(({ tasks, workspaceToday }) => {
+    client.request<unknown>('/api/todo/tasks/due-summary', { signal: controller.signal }).then(parseSummary).then(({ tasks, today: workspaceToday }) => {
       if (!controller.signal.aborted && generation.current === current) {
         setSnapshot({ scope, tasks, today: workspaceToday }); setFailure(undefined);
       }
@@ -86,7 +81,7 @@ export function TodoSummary({ client, profile, onNavigate }: FeatureProps) {
 
   return <section className="today-section today-section--todo" aria-labelledby="today-todo">
     <header className="section-heading"><div><div className="today-section__title"><h2 id="today-todo">To-Do</h2></div><p className="muted">Due today and overdue</p></div>
-      <a className="today-section__action" href="#todo" onClick={event => { event.preventDefault(); onNavigate('#todo'); }}>View To-Do</a>
+      <GhostIconLink className="today-section__action" icon="right" label="View To-Do" href="#todo" onClick={event => { event.preventDefault(); onNavigate('#todo'); }} />
     </header>
     {message ? <p role="alert" className="error-panel">{message} <button type="button" className="text-button" onClick={() => { setRefresh(value => value + 1); }}>Try again</button></p> : null}
     {!tasks && !message ? <p className="today-empty" role="status">Loading to-dos…</p> : null}

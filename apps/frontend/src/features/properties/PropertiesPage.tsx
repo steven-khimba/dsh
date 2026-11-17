@@ -5,12 +5,39 @@ import {
   type CatalogueProperty,
 } from "../../adapters/property-client.js";
 import { canCreateProperty } from "../../contracts/capabilities.js";
+import { loadScreen } from "../../shared/load-screen.js";
 import { Directory } from "./Directory.js";
-import { PropertyDetail } from "./PropertyDetail.js";
 import { Status } from "./internal.js";
 import { parsePropertyRoute, propertyResourceKey } from "./model.js";
+import type { PropertyDetailProps } from "./PropertyDetail.js";
 import type { PropertiesPageProps } from "./types.js";
 import "./properties.css";
+
+const PropertyDetail = loadScreen<PropertyDetailProps>(
+  async () => (await import("./PropertyDetail.js")).PropertyDetail,
+  ({ preview }) => (
+    <section aria-busy="true" data-office-screen-loading>
+      <PageHeader title={preview?.title ?? "Property details"} />
+      <Status message="Opening property details…" />
+    </section>
+  ),
+  (error, retry, { preview }) => (
+    <section>
+      <PageHeader title={preview?.title ?? "Property details"} />
+      <Status
+        message={
+          error instanceof Error
+            ? error.message
+            : "Property details could not be opened."
+        }
+        error
+      />
+      <button type="button" onClick={retry}>
+        Try again
+      </button>
+    </section>
+  ),
+);
 
 export function PropertiesPage(props: PropertiesPageProps) {
   const organisationId = props.profile.organisationId;
@@ -136,10 +163,12 @@ export function PropertiesPage(props: PropertiesPageProps) {
           active={route === null}
           refreshToken={directoryRevision}
           onPrefetch={(property) => {
+            PropertyDetail.preload();
             client.prefetch(property.id, props.profile.crmScope === "full");
           }}
           onAccessLost={clearCachedPropertyAccess}
           onOpen={(property, href) => {
+            PropertyDetail.preload();
             directoryScroll.current = window.scrollY;
             window.scrollTo({ top: 0, behavior: "auto" });
             setPreview({

@@ -428,6 +428,7 @@ describe('native retained account panel actions', () => {
       organisationId: 'proof-org',
       crmScope: 'full',
       crmPeopleEnabled: true,
+      websiteEnabled: true,
       estateAgents: { enabled: true, voiceEnabled: true },
       agencyExperience: true,
       theme: { appearance: 'light' },
@@ -441,6 +442,7 @@ describe('native retained account panel actions', () => {
     })).toBe(authorisedKey);
     expect(iframeKey({ ...context, crmScope: 'catalogue_demo' })).not.toBe(authorisedKey);
     expect(iframeKey({ ...context, crmPeopleEnabled: false })).not.toBe(authorisedKey);
+    expect(iframeKey({ ...context, websiteEnabled: false })).not.toBe(authorisedKey);
     expect(iframeKey({ ...context, estateAgents: { enabled: false, voiceEnabled: true } })).not.toBe(authorisedKey);
     expect(iframeKey({ ...context, agencyExperience: false })).not.toBe(authorisedKey);
   });

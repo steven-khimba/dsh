@@ -41,33 +41,45 @@ const revokeMutation = (operation: 'create' | 'update' | 'delete') => {
   document.documentElement.dataset.calendarMutationRevoked = '1';
   throw new OfficeRequestError('Calendar access was revoked.', 403);
 };
+const readSources = () => {
+  document.documentElement.dataset.calendarSourceReads = String(Number(document.documentElement.dataset.calendarSourceReads ?? '0') + 1);
+  if (search.has('source-bootstrap-fails-once') && document.documentElement.dataset.calendarSourceReads === '1') {
+    throw new OfficeRequestError('Calendar sources are temporarily unavailable.', 503);
+  }
+  return sources;
+};
+const readEvents = async (url: URL) => {
+  document.documentElement.dataset.calendarReads = String(Number(document.documentElement.dataset.calendarReads ?? '0') + 1);
+  if (search.has('revoke-access') && Number(document.documentElement.dataset.calendarReads) > 1) {
+    throw new OfficeRequestError('Calendar access was revoked.', 403);
+  }
+  if (search.has('event-refresh-fails-once') && Number(document.documentElement.dataset.calendarReads) > 1
+    && document.documentElement.dataset.calendarEventRefreshFailed !== '1') {
+    document.documentElement.dataset.calendarEventRefreshFailed = '1';
+    throw new OfficeRequestError('Calendar events are temporarily unavailable.', 500);
+  }
+  if (search.has('slow-stale-read') && Number(document.documentElement.dataset.calendarReads) > 1) {
+    await new Promise(resolve => { window.setTimeout(resolve, 250); });
+  }
+  const selected = new Set(url.searchParams.getAll('calendar'));
+  const start = url.searchParams.get('start') ?? '';
+  const end = url.searchParams.get('end') ?? '';
+  document.documentElement.dataset.calendarLastQuery = JSON.stringify({ start, end });
+  return events.filter(event => (selected.size === 0 || selected.has(event.calendarId)) && event.start < end && event.end > start);
+};
 const officeClient: OfficeClient = {
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     init.signal?.throwIfAborted();
     const url = new URL(path, location.origin);
     const method = init.method ?? 'GET';
+    if (url.pathname === '/api/calendar-mock/initial' && method === 'GET') {
+      return { sources: readSources(), events: await readEvents(url) } as T;
+    }
     if (url.pathname === '/api/calendar-mock/sources' && method === 'GET') {
-      document.documentElement.dataset.calendarSourceReads = String(Number(document.documentElement.dataset.calendarSourceReads ?? '0') + 1);
-      if (search.has('source-bootstrap-fails-once') && document.documentElement.dataset.calendarSourceReads === '1')
-        throw new OfficeRequestError('Calendar sources are temporarily unavailable.', 503);
-      return { sources } as T;
+      return { sources: readSources() } as T;
     }
     if (url.pathname === '/api/calendar-mock/events' && method === 'GET') {
-      document.documentElement.dataset.calendarReads = String(Number(document.documentElement.dataset.calendarReads ?? '0') + 1);
-      if (search.has('revoke-access') && Number(document.documentElement.dataset.calendarReads) > 1)
-        throw new OfficeRequestError('Calendar access was revoked.', 403);
-      if (search.has('event-refresh-fails-once') && Number(document.documentElement.dataset.calendarReads) > 1
-        && document.documentElement.dataset.calendarEventRefreshFailed !== '1') {
-        document.documentElement.dataset.calendarEventRefreshFailed = '1';
-        throw new OfficeRequestError('Calendar events are temporarily unavailable.', 500);
-      }
-      if (search.has('slow-stale-read') && Number(document.documentElement.dataset.calendarReads) > 1)
-        await new Promise(resolve => { window.setTimeout(resolve, 250); });
-      const selected = new Set(url.searchParams.getAll('calendar'));
-      const start = url.searchParams.get('start') ?? '';
-      const end = url.searchParams.get('end') ?? '';
-      document.documentElement.dataset.calendarLastQuery = JSON.stringify({ start, end });
-      return { events: events.filter(event => (selected.size === 0 || selected.has(event.calendarId)) && event.start < end && event.end > start) } as T;
+      return { events: await readEvents(url) } as T;
     }
     if (url.pathname === '/api/calendar-mock/events' && method === 'POST') {
       revokeMutation('create');

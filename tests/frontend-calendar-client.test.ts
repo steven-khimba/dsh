@@ -19,21 +19,26 @@ const response = (body: unknown, init: ResponseInit = {}) => {
 };
 
 describe('frontend calendar client', () => {
-  it('uses the organisation-bound Office transport and exact calendar query shape', async () => {
+  it('uses one organisation-bound request for the initial view and exact refresh query shapes', async () => {
     const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(response({ sources: [source], events: [event] }))
       .mockResolvedValueOnce(response({ sources: [source] }))
       .mockResolvedValueOnce(response({ events: [event] }));
     const office = createOfficeClient({ fetchImpl, organisationId: 'org-a' });
     const calendar = createCalendarClient(office);
 
+    await expect(calendar.initial({
+      start: '2026-11-01T00:00:00.000Z', end: '2026-12-01T00:00:00.000Z',
+    })).resolves.toEqual({ sources: [source], events: [event] });
     await expect(calendar.sources()).resolves.toEqual([source]);
     await expect(calendar.events({
       start: '2026-11-01T00:00:00.000Z', end: '2026-12-01T00:00:00.000Z', calendars: ['google-work', 'outlook-home'],
     })).resolves.toEqual([event]);
 
-    expect(fetchImpl.mock.calls[0]?.[0]).toBe('/api/calendar-mock/sources');
-    expect(fetchImpl.mock.calls[1]?.[0]).toBe('/api/calendar-mock/events?start=2026-11-01T00%3A00%3A00.000Z&end=2026-12-01T00%3A00%3A00.000Z&calendar=google-work&calendar=outlook-home');
-    expect(new Headers(fetchImpl.mock.calls[1]?.[1]?.headers).get('x-office-organisation')).toBe('org-a');
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('/api/calendar-mock/initial?start=2026-11-01T00%3A00%3A00.000Z&end=2026-12-01T00%3A00%3A00.000Z');
+    expect(fetchImpl.mock.calls[1]?.[0]).toBe('/api/calendar-mock/sources');
+    expect(fetchImpl.mock.calls[2]?.[0]).toBe('/api/calendar-mock/events?start=2026-11-01T00%3A00%3A00.000Z&end=2026-12-01T00%3A00%3A00.000Z&calendar=google-work&calendar=outlook-home');
+    expect(new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('x-office-organisation')).toBe('org-a');
   });
 
   it('does not request all calendars when the explicit selection is empty', async () => {

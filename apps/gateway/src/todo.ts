@@ -36,6 +36,14 @@ async function readBody(request: Request): Promise<unknown> {
   catch { throw new TodoError(400, 'invalid_request', 'The request body is invalid or too large.'); }
 }
 const key = (id: string) => `task:${id}`;
+const workspaceDate = (instant: Date, timeZone: string): string => {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(instant);
+  const year = parts.find(part => part.type === 'year')?.value;
+  const month = parts.find(part => part.type === 'month')?.value;
+  const day = parts.find(part => part.type === 'day')?.value;
+  if (!year || !month || !day) throw new TodoError(500, 'date_unavailable', 'The workspace date could not be determined.');
+  return `${year}-${month}-${day}`;
+};
 /** Check a run lease inside the same synchronous transaction as every write. */
 export function guardedTodoStore(store: WorkspaceStore, valid: () => boolean): WorkspaceStore {
   return new Proxy(store, {
@@ -59,10 +67,20 @@ function requireLiveReceipt(raw: string): void {
   if (state !== 'live') throw new TodoError(409, 'request_receipt_invalid', 'This request cannot be retried. Refresh and review the task.');
 }
 
-export async function handleTodoRequest(request: Request, store: WorkspaceStore, validateSources?: (sources: readonly TodoSource[]) => Promise<void>): Promise<Response> {
+export async function handleTodoRequest(request: Request, store: WorkspaceStore, validateSources?: (sources: readonly TodoSource[]) => Promise<void>, now: Date = new Date()): Promise<Response> {
   try {
     const url = new URL(request.url);
     const path = url.pathname.replace(/^\/(?:api\/)?todo/u, '');
+    if (path === '/tasks/due-summary' && request.method === 'GET') {
+      return store.todoTransaction(records => {
+        const today = workspaceDate(now, records.get('preference:timeZone') ?? 'Europe/Dublin');
+        const tasks = records.list('task:')
+          .map(row => JSON.parse(row.value) as Task)
+          .filter(task => !task.archived && task.status !== 'done' && task.dueDate !== null && task.dueDate <= today)
+          .sort((left, right) => (left.dueDate ?? '').localeCompare(right.dueDate ?? '') || left.id.localeCompare(right.id));
+        return reply({ tasks: tasks.slice(0, 3), today, boardRevision: Number(records.get('boardRevision') ?? '0') });
+      });
+    }
     const match = /^\/tasks\/([0-9a-f-]+)$/iu.exec(path);
     const sourceMatch = /^\/tasks\/([0-9a-f-]+)\/sources\/(\d+)$/iu.exec(path);
     if (sourceMatch?.[1] && sourceMatch[2] && request.method === 'GET') {

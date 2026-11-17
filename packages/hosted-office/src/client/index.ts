@@ -1042,7 +1042,7 @@ moduleWindow.__ModuleLoader__.load({
         const frameLoadStartedAt = React.useRef(performanceNow());
         const frameWasPreloaded = React.useRef(!panelActive);
         const panelActivationStartedAt = React.useRef<number | undefined>(panelActive ? performanceNow() : undefined);
-        const panelContentReady = React.useRef(false);
+        const readyPanelWindow = React.useRef<Window | undefined>(undefined);
         const wasActive = React.useRef(panelActive);
         const [loadedFrameKey, setLoadedFrameKey] = React.useState('');
         const [externalDestination, setExternalDestination] = React.useState(() => panelDestinations.get(section) ?? section);
@@ -1077,7 +1077,8 @@ moduleWindow.__ModuleLoader__.load({
         };
         const measurePanelSelectionReady = () => {
           const startedAt = panelActivationStartedAt.current;
-          if (startedAt === undefined || !panelContentReady.current
+          if (startedAt === undefined || readyPanelWindow.current === undefined
+            || readyPanelWindow.current !== frame.current?.contentWindow
             || ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
           panelActivationStartedAt.current = undefined;
           const finishedAt = performanceNow();
@@ -1375,7 +1376,7 @@ moduleWindow.__ModuleLoader__.load({
               const route = value['route'];
               const measuredSection = value['section'];
               if (name === 'shell-ready') {
-                panelContentReady.current = true;
+                readyPanelWindow.current = panelWindow;
                 schedulePanelSelectionMeasure();
               }
               const detail = {

@@ -34,6 +34,8 @@ const diagnosticRoutes: readonly { readonly pattern: RegExp; readonly label: str
   { pattern: /^\/api\/crm\/(?:people|relationships|operations)(?:\/.*)?$/u, label: '/api/crm/people' },
   { pattern: /^\/api\/estate-agents(?:\/.*)?$/u, label: '/api/estate-agents' },
   { pattern: /^\/api\/calendar(?:\/.*)?$/u, label: '/api/calendar' },
+  { pattern: /^\/api\/calendar-mock\/initial$/u, label: '/api/calendar-mock/initial' },
+  { pattern: /^\/api\/todo\/tasks\/due-summary$/u, label: '/api/todo/tasks/due-summary' },
   { pattern: /^\/api\/website-pages(?:\/.*)?$/u, label: '/api/website-pages' },
   { pattern: /^\/api\/(?:members|invitations)(?:\/.*)?$/u, label: '/api/membership' },
   { pattern: /^\/api\/(?:agency-email-addresses|office-logo|preferences)(?:\/.*)?$/u, label: '/api/settings' },

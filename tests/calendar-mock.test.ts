@@ -64,6 +64,11 @@ describe('private mock calendar owner', () => {
   });
   it('shares a persistent source and event model across reads and revision-checked writes', async () => {
     const storage = memoryStorage();
+    const initialResponse = await call(storage, '/initial?start=2026-11-01T00:00:00Z&end=2026-12-01T00:00:00Z');
+    expect(initialResponse.status).toBe(200);
+    const initial = await initialResponse.json() as { sources: unknown[]; events: unknown[] };
+    expect(initial.sources).toHaveLength(2);
+    expect(initial.events).toHaveLength(4);
     const sourceResponse = await call(storage, '/sources');
     expect(sourceResponse.status).toBe(200);
     const sources = (await sourceResponse.json() as any).sources;

@@ -106,6 +106,22 @@ describe('private to-do storage', () => {
     expect((await api(store, `/tasks/${second.task.id}/move`, 'POST', { expectedRevision: 1, expectedBoardRevision: second.boardRevision, status: 'waiting', beforeId: null })).status).toBe(409);
   });
 
+  it('returns the due summary using the saved workspace time zone', async () => {
+    const store = new WorkspaceStore(database().storage as never);
+    store.todoTransaction(records => { records.put('preference:timeZone', 'Pacific/Honolulu'); });
+    await api(store, '/tasks', 'POST', { title: 'Due in Honolulu', dueDate: '2026-11-16' });
+    await api(store, '/tasks', 'POST', { title: 'Tomorrow in Honolulu', dueDate: '2026-11-17' });
+    const response = await handleTodoRequest(
+      new Request('http://office.internal/todo/tasks/due-summary'),
+      store,
+      undefined,
+      new Date('2026-11-17T08:00:00.000Z'),
+    );
+    const summary = await response.json() as { today: string; tasks: { title: string }[] };
+    expect(summary.today).toBe('2026-11-16');
+    expect(summary.tasks.map(task => task.title)).toEqual(['Due in Honolulu']);
+  });
+
   it('rejects source references when no owner validator is available', async () => {
     const store = new WorkspaceStore(database().storage as never);
     expect((await api(store, '/tasks', 'POST', { title: 'Follow up', sources: [{ type: 'property', id: 'property-1' }] })).status).toBe(503);

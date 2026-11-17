@@ -17,9 +17,10 @@ for (const appearance of ['light', 'dark']) {
       } });
     });
     let completed = false;
-    await page.route('**/api/todo/preferences', route => route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { proactive: true, view: 'board', timeZone: 'Europe/Dublin' } }));
-    await page.route('**/api/todo/tasks?*', route => route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: {
-      tasks: completed ? [] : [{ id: 'todo-one', title: 'Call the vendor', dueDate: '2000-01-01', status: 'todo', archived: false, revision: 1 }], boardRevision: 1, nextCursor: null,
+    let preferenceReads = 0;
+    await page.route('**/api/todo/preferences', route => { preferenceReads += 1; return route.abort(); });
+    await page.route('**/api/todo/tasks/due-summary', route => route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: {
+      tasks: completed ? [] : [{ id: 'todo-one', title: 'Call the vendor', dueDate: '2000-01-01', status: 'todo', archived: false, revision: 1 }], today: '2026-11-17', boardRevision: 1,
     } }));
     await page.route('**/api/todo/tasks/todo-one', async route => {
       expect(route.request().method()).toBe('PATCH');
@@ -38,6 +39,7 @@ for (const appearance of ['light', 'dark']) {
     await expect(page.getByRole('button', { name: /A brochure for Coach House Yard/u })).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    expect(preferenceReads).toBe(0);
     await page.getByRole('button', { name: 'Complete Call the vendor' }).click();
     await expect(page.getByText('Nothing due today.')).toBeVisible();
     const work = page.locator('.today-section--work');

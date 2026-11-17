@@ -16,6 +16,27 @@ async function routeToday(page: Page, item = 'Proof property'): Promise<void> {
   });
 }
 
+test('embedded readiness is reported after the selected feature replaces its placeholder', async ({ page }) => {
+  await page.route('**/api/me', route => route.fulfill({ json: profile() }));
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.id = 'office-panel-proof';
+    frame.src = '/office-panel#settings';
+    addEventListener('message', event => {
+      if (event.origin !== location.origin || event.source !== frame.contentWindow) return;
+      if (event.data?.type !== 'dsh-office:performance' || event.data.value?.name !== 'shell-ready') return;
+      const main = frame.contentDocument?.querySelector('main');
+      frame.dataset.ready = main?.querySelector('[data-office-screen-loading]') ? 'placeholder' : event.data.value.section;
+      frame.dataset.readyHeading = main?.querySelector('h1')?.textContent ?? '';
+    });
+    document.body.replaceChildren(frame);
+  });
+  const frame = page.locator('#office-panel-proof');
+  await expect(frame).toHaveAttribute('data-ready', 'settings');
+  await expect(frame).toHaveAttribute('data-ready-heading', 'Settings');
+});
+
 test('cross-tab links ask the shell to navigate while preserving the source screen', async ({ page }) => {
   await page.route('**/api/me', route => route.fulfill({ json: profile({ crmScope: 'full' }) }));
   await routeToday(page);

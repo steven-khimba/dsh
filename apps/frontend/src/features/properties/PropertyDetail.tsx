@@ -122,6 +122,15 @@ function Facts({ property }: { readonly property: CatalogueProperty }) {
   );
 }
 
+export interface PropertyDetailProps {
+  readonly props: PropertiesPageProps;
+  readonly route: PropertyRoute;
+  readonly client: PropertyClient;
+  readonly preview?: CatalogueProperty;
+  readonly onDataChanged: () => void;
+  readonly onAccessLost: () => void;
+}
+
 export function PropertyDetail({
   props,
   route,
@@ -129,14 +138,7 @@ export function PropertyDetail({
   preview,
   onDataChanged,
   onAccessLost,
-}: {
-  readonly props: PropertiesPageProps;
-  readonly route: PropertyRoute;
-  readonly client: PropertyClient;
-  readonly preview?: CatalogueProperty;
-  readonly onDataChanged: () => void;
-  readonly onAccessLost: () => void;
-}) {
+}: PropertyDetailProps) {
   const brochureRef = useRef<HTMLDivElement>(null);
   const organisationRole = props.profile.organisations.find(item => item.id === route.organisationId)?.role;
   const canPublishWebsite = props.profile.crmScope === "full"

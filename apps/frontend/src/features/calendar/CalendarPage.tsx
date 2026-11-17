@@ -145,6 +145,9 @@ export function calendarFetchRange(range: CalendarRange): CalendarRange {
   };
 }
 
+const calendarViewRequestKey = (range: CalendarRange, calendarIds: Iterable<string>) =>
+  JSON.stringify([range.start, range.end, [...calendarIds]]);
+
 export function calendarEventsInRange(events: readonly CalendarEvent[], range: CalendarRange): readonly CalendarEvent[] {
   const instantStart = Date.parse(range.start), instantEnd = Date.parse(range.end);
   const firstDay = startOfDay(new Date(range.start)), exclusiveLastDay = startOfDay(new Date(range.end));
@@ -409,6 +412,7 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   const eventsAbort = useRef<AbortController | undefined>(undefined);
   const sourcesInitialised = useRef(false);
   const sourcesRevoked = useRef(false);
+  const automaticViewRequest = useRef('');
   useEffect(() => {
     const applyResponsivePanels = () => {
       if (!sourcesChoiceMade.current) setSourcesOpen(window.innerWidth < 768 || window.innerWidth >= 1_200);
@@ -430,6 +434,7 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   // Selecting another day inside the loaded month/week changes the agenda,
   // not the queried interval. Keep the request identity tied to that interval.
   const range = useMemo(() => ({ start: rangeStart, end: rangeEnd }), [rangeStart, rangeEnd]);
+  const initialRange = useRef(range);
 
   useEffect(() => {
     const id = calendarEventId(hash);
@@ -464,8 +469,17 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
     if (!client) return;
     sourcesInitialised.current = false;
     const abort = new AbortController();
-    Promise.resolve().then(() => { if (!abort.signal.aborted) { setLoading(true); setError(''); } return client.sources(abort.signal); })
-      .then(value => { if (!abort.signal.aborted) { sourcesInitialised.current = true; sourcesRevoked.current = false; setSources(value); setVisible(new Set(value.map(source => source.id))); } })
+    const visibleRange = initialRange.current;
+    Promise.resolve().then(() => {
+      if (!abort.signal.aborted) { setLoading(true); setError(''); }
+      return client.initial(calendarFetchRange(visibleRange), abort.signal);
+    })
+      .then(value => { if (!abort.signal.aborted) {
+        sourcesInitialised.current = true; sourcesRevoked.current = false;
+        setSources(value.sources); setVisible(new Set(value.sources.map(source => source.id)));
+        setEvents(calendarEventsInRange(value.events, visibleRange));
+        automaticViewRequest.current = calendarViewRequestKey(visibleRange, value.sources.map(source => source.id));
+      } })
       .catch((reason: unknown) => { if (!abort.signal.aborted) { clearRevokedAccess(reason); setError(reason instanceof Error ? reason.message : 'Calendars could not load.'); } })
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => { abort.abort(); eventsAbort.current?.abort(); };
@@ -479,11 +493,13 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
     setLoading(true); setError('');
     try {
       if (!sourcesInitialised.current || sourcesRevoked.current) {
-        const allowedSources = await client.sources(abort.signal);
+        const initial = await client.initial(calendarFetchRange(range), abort.signal);
         if (!abort.signal.aborted) {
           sourcesInitialised.current = true;
           sourcesRevoked.current = false;
-          setSources(allowedSources); setVisible(new Set(allowedSources.map(source => source.id)));
+          setSources(initial.sources); setVisible(new Set(initial.sources.map(source => source.id)));
+          setEvents(calendarEventsInRange(initial.events, range));
+          automaticViewRequest.current = calendarViewRequestKey(range, initial.sources.map(source => source.id));
         }
         return;
       }
@@ -493,7 +509,13 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
     catch (reason) { if (!abort.signal.aborted) { clearRevokedAccess(reason); setError(reason instanceof Error ? reason.message : 'Events could not load.'); } }
     finally { if (!abort.signal.aborted) setLoading(false); }
   }, [clearRevokedAccess, client, range, visible]);
-  useEffect(() => { if (client && sources.length > 0) Promise.resolve().then(refresh).catch(() => undefined); }, [client, refresh, sources.length]);
+  useEffect(() => {
+    if (!client || !sourcesInitialised.current) return;
+    const requestKey = calendarViewRequestKey(range, visible);
+    if (automaticViewRequest.current === requestKey) return;
+    automaticViewRequest.current = requestKey;
+    refresh().catch(() => undefined);
+  }, [client, range, refresh, visible]);
   useEffect(() => {
     if (!panelActive) return;
     const onFocus = () => { if (!document.hidden) refresh().catch(() => undefined); };
