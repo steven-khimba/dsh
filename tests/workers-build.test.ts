@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { executeWorkersRelease, pinQualifiedContainerImage, productionSettings, qualifiedImageReference, releaseImageTag } from '../scripts/workers-build.mjs';
+import { executeWorkersRelease, pinQualifiedContainerImage, productionSettings, provisionRuntimeBase, qualifiedImageReference, releaseImageTag, runtimeBaseReferences } from '../scripts/workers-build.mjs';
 
 describe('Workers Builds production settings', () => {
   it('rejects missing, malformed and non-production configuration', () => {
@@ -22,9 +22,43 @@ describe('Workers Builds production settings', () => {
     expect(releaseImageTag(sha)).toBe(`dsh-office:${sha}`);
     expect(() => releaseImageTag('main')).toThrow('exact commit SHA');
   });
+
+  it('uses the dependency fingerprint as the immutable runtime base tag', () => {
+    const accountId = 'a'.repeat(32);
+    const fingerprint = 'b'.repeat(64);
+    expect(runtimeBaseReferences(accountId, fingerprint)).toEqual({
+      localTag: `dsh-office-runtime-base:${fingerprint}`,
+      repository: `registry.cloudflare.com/${accountId}/dsh-office-runtime-base`,
+      registryTag: `registry.cloudflare.com/${accountId}/dsh-office-runtime-base:${fingerprint}`,
+    });
+    expect(() => runtimeBaseReferences('invalid', fingerprint)).toThrow('valid Cloudflare account');
+  });
 });
 
 describe('Workers Builds release artefacts', () => {
+  it('pulls an existing base or builds only a confirmed missing base', async () => {
+    for (const exists of [true, false]) {
+      const events: string[] = [];
+      const result = await provisionRuntimeBase(exists, {
+        pull: async () => { events.push('pull'); },
+        buildAndPush: async () => { events.push('build-push'); },
+        inspect: async () => { events.push('inspect'); return 'digest'; },
+      });
+      expect(result).toBe('digest');
+      expect(events).toEqual(exists ? ['pull', 'inspect'] : ['build-push', 'inspect']);
+    }
+  });
+
+  it('does not rebuild when pulling a known base fails', async () => {
+    let built = false;
+    await expect(provisionRuntimeBase(true, {
+      pull: async () => { throw new Error('registry unavailable'); },
+      buildAndPush: async () => { built = true; },
+      inspect: async () => 'unexpected',
+    })).rejects.toThrow('registry unavailable');
+    expect(built).toBe(false);
+  });
+
   it('builds once inside deployment and uploads only after qualification', async () => {
     const events: string[] = [];
     const buildArtifacts = vi.fn(async () => { events.push('build'); });

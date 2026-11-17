@@ -5,6 +5,7 @@ import { deploy } from './deploy.mjs';
 import { buildPackages } from './build-packages.mjs';
 import { withFrontendBuildLock } from './build-lock.mjs';
 import { verifyCurrentReleaseChecks } from './release-checks.mjs';
+import { ensureLocalRuntimeBase, registryCredentials, registryHasImage, runtimeBaseFingerprint, runtimeBaseTag } from './runtime-base.mjs';
 
 const qualificationImage = 'dsh-office:qualification';
 
@@ -35,6 +36,27 @@ function run(executable, args, extraEnvironment = {}) {
   if (result.status !== 0) throw new Error(`${executable} failed (${String(result.signal ?? result.status)}).`);
 }
 
+/** @param {string} executable @param {string[]} args */
+function capture(executable, args) {
+  const result = spawnSync(executable, args, {
+    encoding: 'utf8',
+    env: { ...process.env, WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST: '1' },
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${executable} failed (${String(result.signal ?? result.status)}).`);
+  return result.stdout;
+}
+
+/** @param {string} source @param {string} username */
+function dockerLogin(source, username) {
+  const result = spawnSync('docker', ['login', '--password-stdin', '--username', username, 'registry.cloudflare.com'], {
+    input: source,
+    stdio: ['pipe', 'inherit', 'inherit'],
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`Docker registry login failed (${String(result.signal ?? result.status)}).`);
+}
+
 /** @param {string} inspectOutput @param {string} repository */
 export function qualifiedImageReference(inspectOutput, repository) {
   let digests;
@@ -43,6 +65,51 @@ export function qualifiedImageReference(inspectOutput, repository) {
   const matches = Array.isArray(digests) ? digests.filter(value => typeof value === 'string' && value.startsWith(prefix) && /^.+@sha256:[a-f0-9]{64}$/u.test(value)) : [];
   if (matches.length !== 1) throw new Error('Could not prove the digest of the qualified image in the Cloudflare registry.');
   return matches[0];
+}
+
+/** @param {string} accountId @param {string} fingerprint */
+export function runtimeBaseReferences(accountId, fingerprint) {
+  if (!/^[a-f0-9]{32}$/u.test(accountId)) throw new Error('Generated release configuration has no valid Cloudflare account.');
+  const localTag = runtimeBaseTag(fingerprint);
+  const repository = `registry.cloudflare.com/${accountId}/dsh-office-runtime-base`;
+  return { localTag, repository, registryTag: `${repository}:${fingerprint}` };
+}
+
+/**
+ * @param {boolean} exists
+ * @param {{ pull: () => Promise<void>, buildAndPush: () => Promise<void>, inspect: () => Promise<string> }} operations
+ */
+export async function provisionRuntimeBase(exists, operations) {
+  if (exists) await operations.pull();
+  else await operations.buildAndPush();
+  return operations.inspect();
+}
+
+/**
+ * Resolve the dependency image to an immutable registry digest. Registry or
+ * pull failures stop the release; only a confirmed absent tag triggers a build.
+ *
+ * @param {string} configPath
+ */
+export async function resolveRuntimeBase(configPath) {
+  const releaseConfig = JSON.parse(await readFile(configPath, 'utf8'));
+  const fingerprint = await runtimeBaseFingerprint();
+  const references = runtimeBaseReferences(releaseConfig.account_id, fingerprint);
+  const wrangler = ['node_modules/wrangler/bin/wrangler.js', 'containers'];
+  const images = capture('node_modules/node/bin/node', [...wrangler, 'images', 'list', '--filter', '^dsh-office-runtime-base$', '--json', '--config', configPath]);
+  const inspected = await provisionRuntimeBase(registryHasImage(images, 'dsh-office-runtime-base', fingerprint), {
+    pull: async () => {
+      const credentials = registryCredentials(capture('node_modules/node/bin/node', [...wrangler, 'registries', 'credentials', 'registry.cloudflare.com', '--pull', '--json', '--config', configPath]));
+      dockerLogin(credentials.password, credentials.username);
+      run('docker', ['pull', '--platform', 'linux/amd64', references.registryTag]);
+    },
+    buildAndPush: async () => {
+      ensureLocalRuntimeBase(references.localTag, { networkHost: true });
+      run('node_modules/node/bin/node', [...wrangler, 'push', references.localTag, '--config', configPath]);
+    },
+    inspect: async () => capture('docker', ['image', 'inspect', '--format', '{{json .RepoDigests}}', references.registryTag]),
+  });
+  return qualifiedImageReference(inspected, references.repository);
 }
 
 /** @param {string} configPath @param {string} imageReference */
@@ -100,8 +167,12 @@ export async function workersBuild(qualificationOnly = false) {
       buildArtifacts: buildPackages,
       withBuildLock: withFrontendBuildLock,
       qualifyArtifacts: async configPath => {
+        const baseImage = configPath
+          ? await resolveRuntimeBase(configPath)
+          : runtimeBaseTag(await runtimeBaseFingerprint());
+        if (!configPath) ensureLocalRuntimeBase(baseImage, { networkHost: true });
         // Workers Builds runs Docker inside a container without bridge networking.
-        run('docker', ['build', '--network', 'host', '--platform', 'linux/amd64', '--provenance=false', '--build-arg', 'DSH_ENABLE_BROWSER_PRODUCT_POLICY=1', '-f', 'runtime/Dockerfile', '-t', imageTag, '.']);
+        run('docker', ['build', '--network', 'host', '--platform', 'linux/amd64', '--provenance=false', '--build-arg', `DSH_RUNTIME_BASE_IMAGE=${baseImage}`, '--build-arg', 'DSH_ENABLE_BROWSER_PRODUCT_POLICY=1', '-f', 'runtime/Dockerfile', '-t', imageTag, '.']);
         run('docker', ['run', '--network', 'host', '--rm', '--platform', 'linux/amd64', imageTag, 'python3', 'runtime/verify-office.py']);
         if (!configPath) return;
         // Push the verified local image, then pin the generated deploy config to

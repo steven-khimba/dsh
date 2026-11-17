@@ -4,6 +4,7 @@ import { preflight } from './preflight.mjs';
 import { mkdir,writeFile,rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { buildPackages } from './build-packages.mjs';
+import { ensureLocalRuntimeBase } from './runtime-base.mjs';
 import { auditDist, auditFrontend } from './check-dist.mjs';
 import { withFrontendBuildLock } from './build-lock.mjs';
 import { containerRolloutArguments, parseDeploymentArguments } from './deploy-options.mjs';
@@ -18,9 +19,9 @@ const deploymentHealth = value => value && typeof value === 'object' ? value : {
  * @param {'staging' | 'production'} environment
  * @param {boolean} workerOnly
  * @param {boolean} runChecks
- * @param {(configPath: string) => Promise<void>} prepareRelease
+ * @param {(configPath: string) => Promise<void>} [prepareRelease]
  */
-export async function deploy(environment, workerOnly, runChecks = true, prepareRelease = async () => { await buildPackages(); }) {
+export async function deploy(environment, workerOnly, runChecks = true, prepareRelease) {
 /** @type {string | undefined} */
 let secretUpload;
 try{
@@ -37,7 +38,11 @@ try{
     await writeFile(secretUpload,JSON.stringify(secret.values),{mode:0o600,flag:'wx'});deployArgs.push('--secrets-file',secretUpload);
   }
   await withFrontendBuildLock(async()=>{
-    await prepareRelease(path);
+    const prepare = prepareRelease ?? (async () => {
+      await buildPackages();
+      if (!workerOnly) ensureLocalRuntimeBase();
+    });
+    await prepare(path);
     const distErrors=[...await auditDist(process.cwd()),...await auditFrontend(process.cwd())];
     if(distErrors.length)throw new Error(`Release asset audit failed:\n${distErrors.map(error=>`- ${error}`).join('\n')}`);
     command(deployArgs);

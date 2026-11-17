@@ -267,6 +267,7 @@ python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install --requirement requirements-lint.txt
 npm run check
+docker build --platform linux/amd64 -f runtime/Dockerfile.base -t dsh-office-runtime-base:local .
 docker build --platform linux/amd64 -f runtime/Dockerfile -t dsh-office:beta .
 docker run --rm --platform linux/amd64 dsh-office:beta python3 runtime/verify-office.py
 npm run db:verify -- staging
@@ -366,7 +367,9 @@ Workers Builds can build the Linux image away from the developer's Mac. Run the 
 
 The browser suite runs as four file-level Playwright shards on isolated runners, retaining Chromium, WebKit and iPhone coverage with one test worker per runner. Browser-policy and workspace acceptance checks run once, on the first shard. The stable `browser` job aggregates all four shards and fails if any shard fails, is cancelled or is skipped; branch protection and the exact-commit release gate continue to require `browser`.
 
-The runtime image installs locked Python dependencies before copying application bundles, so package and UI changes do not invalidate the Python installation layer. This helps when Docker layers are available in the builder cache; it does not eliminate dependency installation on a cold builder.
+`runtime/Dockerfile.base` contains Node, Python, system tools, fonts and the locked production npm and Python dependencies. Workers Builds fingerprints that recipe, the dependency lockfiles and workspace manifests, then reuses the matching versioned image from the Cloudflare registry. A missing version is built and published automatically; registry or authentication errors stop the release. The application image uses the resolved immutable base digest and adds application bundles, skills and runtime patches. Fresh builders download the base instead of reinstalling its dependencies.
+
+Dependency or toolchain changes create a new base fingerprint. To refresh operating-system packages without a lockfile change, update the refresh comment in `runtime/Dockerfile.base` and release normally. Local full deployments prepare the local base before building the application image; Worker-only releases need no base image.
 
 Workers Builds installs npm dependencies automatically. `.node-version` and `.python-version` pin the same Node and Python versions as repository CI. Set the build command to empty and the deploy command to `node scripts/release-checks.mjs && node scripts/workers-build.mjs`. The separate first command prevents a build of an older commit without the gate from deploying. Deployment does not install browser test dependencies or repeat the full repository checks.
 
