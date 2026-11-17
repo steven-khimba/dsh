@@ -21,7 +21,7 @@
 .settings-row>div { min-width:0 }
 .settings-row p { margin:5px 0 0; font-size:.875rem }
 .settings-separated { margin-top:20px; padding-top:20px; border-top:1px solid var(--line) }
-.settings-button { min-height:44px; padding:0 16px; border:1px solid transparent; border-radius:8px; background:var(--blue); color:var(--accent-label); font:inherit; font-weight:650; cursor:pointer }
+.settings-button { min-height:var(--control-min-size,44px); padding:0 16px; border:1px solid transparent; border-radius:var(--control-radius,8px); background:var(--blue); color:var(--accent-label); font:inherit; font-weight:650; cursor:pointer }
 .settings-button:hover:not(:disabled) { translate:0 -1px }
 .settings-button:active:not(:disabled) { translate:0 1px }
 .settings-button:disabled { cursor:not-allowed; opacity:.55 }
@@ -31,8 +31,8 @@
 .settings-button.danger-text,.danger-text { color:light-dark(#982626,#ff8585) }
 .settings-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:16px }
 .settings-select { display:grid; gap:7px }
-.settings-select select,.settings-row select,.settings-form input,.settings-invite input,.settings-invite select,.settings-email-addresses input { min-height:44px; padding:9px 12px; border:1px solid var(--line); border-radius:6px; background:var(--paper); color:var(--ink); font:inherit }
-.settings-select select,.settings-row select,.settings-invite select { height:44px }
+.settings-select select,.settings-row select,.settings-form input,.settings-invite input,.settings-invite select,.settings-email-addresses input { min-height:var(--control-min-size,44px); padding:9px 12px; border:1px solid var(--line); border-radius:var(--control-radius,8px); background:var(--paper); color:var(--ink); font:inherit }
+.settings-select select,.settings-row select,.settings-invite select { height:var(--control-min-size,44px) }
 .settings-connection-list { display:grid; border-block:1px solid var(--line) }
 .settings-connection { min-width:0; display:grid; grid-template-columns:minmax(220px,1fr) minmax(180px,.75fr) auto; align-items:center; gap:24px; padding:20px 0 }
 .settings-connection+.settings-connection { border-top:1px solid var(--line) }
@@ -128,9 +128,11 @@
   .settings-layout { display:block; max-width:100% }
   .settings-navigation { display:none }
   .settings-mobile-section { display:grid; gap:7px; margin-bottom:10px; padding-bottom:18px; border-bottom:1px solid var(--line); color:var(--muted); font-size:.78rem; font-weight:700 }
-  .settings-mobile-section select { width:100%; height:48px; min-height:48px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--ink); font:inherit; font-size:1rem; font-weight:680 }
+  .settings-mobile-section select { width:100%; height:48px; min-height:48px; padding:10px 12px; border:1px solid var(--line); border-radius:var(--control-radius,8px); background:var(--surface); color:var(--ink); font:inherit; font-size:var(--mobile-field-font-size,16px); font-weight:680 }
+  .settings-select select,.settings-row select,.settings-form input,.settings-invite input,.settings-invite select,.settings-email-addresses input { font-size:var(--mobile-field-font-size,16px) }
   .settings-fields { grid-template-columns:1fr }
   .settings-connection { grid-template-columns:1fr; gap:14px; padding:20px 0 }
+  .settings-connection details summary { min-height:var(--control-min-size,44px) }
   .settings-connection .settings-actions { justify-content:flex-start; flex-wrap:wrap }
   .settings-fields label:first-child,.settings-fields .wide { grid-column:auto }
   .settings-row { align-items:stretch; flex-direction:column }
@@ -140,7 +142,7 @@
   .settings-email-address-list .settings-button { justify-self:start }
   .settings-invite .settings-button,.settings-actions .settings-button { width:100% }
   .settings-member-list .settings-button { flex:none }
-  .settings-toast { bottom:86px }
+  .settings-toast { right:max(20px,env(safe-area-inset-right,0px)); bottom:max(86px,calc(12px + env(safe-area-inset-bottom,0px))); left:max(20px,env(safe-area-inset-left,0px)); max-width:none }
   .settings-audit-list dl>div { grid-template-columns:1fr; gap:3px }
   .settings-logo-preview { align-items:flex-start }
   .settings-logo-preview>div { flex:1 1 160px }

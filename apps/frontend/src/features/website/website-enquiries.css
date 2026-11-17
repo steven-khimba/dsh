@@ -34,6 +34,13 @@
 .website-page .website-submissions__actions>a{min-height:44px;align-content:center}
 .website-page .website-submissions__actions select{min-height:44px}
 .website-page .website-submissions__pagination{align-items:center}
+.website-submission-privacy{width:100%;border-top:1px solid var(--line);padding-top:6px}
+.website-submission-privacy>summary{min-height:44px;align-content:center;color:var(--blue);cursor:pointer;font-weight:650}
+.website-submission-privacy form,.website-submission-privacy__review,.website-submission-privacy__receipt{display:grid;gap:10px;padding-top:8px}
+.website-submission-privacy form button,.website-submission-privacy__review button,.website-submission-privacy__receipt button{justify-self:start}
+.website-submission-privacy__review p{margin:0}
+.website-submission-privacy__review small{color:var(--muted)}
+.website-submission-privacy__review>div{display:flex;flex-wrap:wrap;gap:8px}
 
 @media(max-width:700px){
   .website-page .website-routing__row{grid-template-columns:1fr;gap:10px;padding:16px 0}

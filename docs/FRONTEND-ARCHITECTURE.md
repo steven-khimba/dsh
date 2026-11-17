@@ -251,6 +251,21 @@ day boundary. An explicit date edit writes the canonical UTC form.
 
 ## Enforcement and release gates
 
+Shared control geometry lives in `apps/frontend/src/styles.css`:
+`--control-min-size` (44px), `--control-radius` (8px), and
+`--mobile-field-font-size` (16px). Feature styles should use these tokens with
+fallbacks when they also render in isolated previews. Compact desktop controls
+may differ; mobile actions must retain their touch targets. Checkbox, radio,
+range and file inputs are not text fields and do not use the shared field sizing.
+
+`npm run lint:styles` runs with `npm run lint` and therefore `npm run check`.
+It checks feature CSS for unscoped generic controls, viewport heights without
+dynamic viewport fallbacks, shared token drift and explicitly undersized mobile
+buttons. Keep global defaults in the shared stylesheet and scope feature
+overrides to their owning component. These static checks do not calculate the
+CSS cascade or prove a usable hit area; responsive browser and iOS checks still
+cover clipping, keyboard behaviour and safe areas.
+
 Standard TypeScript, ESLint and React Hooks rules enforce code correctness.
 DSH-specific lint also detects common event-handler reads of `currentTarget`
 after an await; capture the element or values first. This conservative check is

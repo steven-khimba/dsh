@@ -181,7 +181,12 @@
 .email-dialog > div { width: min(460px, 100%); padding: 22px; border: 1px solid var(--email-line); border-radius: 10px; background: var(--email-surface); box-shadow: var(--dsw-elevation-panel, 0 12px 36px #0003); }
 .email-toast { position: fixed; right: 20px; bottom: 20px; max-width: 420px; padding: 12px 14px; border: 1px solid var(--email-line); border-radius: 8px; background: var(--email-surface); box-shadow: var(--dsw-elevation-panel, 0 8px 28px #0003); }
 
-.email-folder-dialog { width: min(680px, 100%) !important; max-height: min(780px, calc(100vh - 40px)); overflow: auto; }
+.email-folder-dialog {
+  width: min(680px, 100%) !important;
+  max-height: min(780px, calc(100vh - 40px));
+  max-height: min(780px, calc(100dvh - 40px));
+  overflow: auto;
+}
 .email-folder-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .email-folder-dialog > label { display: grid; gap: 6px; margin: 18px 0; font-weight: 600; }
 .email-inline { display: flex; gap: 8px; }
@@ -267,8 +272,14 @@
   .email-rows li > button { padding: 10px; }
 }
 @media (max-width: 760px) {
-  .email-page { font-size: 16px; }
-  .email-page button, .email-page input, .email-page select, .email-page textarea { min-height: 44px; }
+  .email-page { font-size: var(--mobile-field-font-size, 16px); }
+  .email-page button, .email-page input, .email-page select, .email-page textarea { min-height: var(--control-min-size, 44px); }
+  .email-page input, .email-page select, .email-page textarea { font-size: var(--mobile-field-font-size, 16px); }
+  .email-files a { display: inline-flex; align-items: center; min-height: var(--control-min-size, 44px); }
+  .email-dialog {
+    padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  }
+  .email-folder-dialog { max-height: 100%; }
   .email-rows li > button span, .email-rows li > button time, .email-reader article > header p, .email-reader article > header time { font-size: 14px; }
   .email-actions > .primary { flex: 0 1 auto; min-width: 110px; }
   .email-more > summary { justify-content: center; }

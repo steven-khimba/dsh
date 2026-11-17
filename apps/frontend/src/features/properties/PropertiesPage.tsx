@@ -74,17 +74,43 @@ export function PropertiesPage(props: PropertiesPageProps) {
   }, [route]);
   if (!organisationId)
     return (
-      <Status message="Choose an organisation to open Properties." error />
+      <div className="properties-page">
+        <Status message="Choose an organisation to open Properties." error />
+      </div>
     );
   if (props.hash === "#properties/new") {
     if (!canCreate)
       return (
+        <div className="properties-page">
+          <section>
+            <PageHeader title="Property creation unavailable" />
+            <p role="alert">Property creation is not enabled for this agency.</p>
+            <button
+              type="button"
+              data-office-back
+              onClick={() => {
+                props.onNavigate("#properties");
+              }}
+            >
+              Back to properties
+            </button>
+          </section>
+        </div>
+      );
+    return (
+      <div className="properties-page">
+        {props.renderCreateProperty?.() ?? null}
+      </div>
+    );
+  }
+  if (route && route.organisationId !== organisationId)
+    return (
+      <div className="properties-page">
         <section>
-          <PageHeader title="Property creation unavailable" />
-          <p role="alert">Property creation is not enabled for this agency.</p>
+          <PageHeader title="Property unavailable" />
+          <p>This link belongs to another organisation.</p>
           <button
             type="button"
-            data-office-back
             onClick={() => {
               props.onNavigate("#properties");
             }}
@@ -92,26 +118,10 @@ export function PropertiesPage(props: PropertiesPageProps) {
             Back to properties
           </button>
         </section>
-      );
-    return props.renderCreateProperty?.() ?? null;
-  }
-  if (route && route.organisationId !== organisationId)
-    return (
-      <section>
-        <PageHeader title="Property unavailable" />
-        <p>This link belongs to another organisation.</p>
-        <button
-          type="button"
-          onClick={() => {
-            props.onNavigate("#properties");
-          }}
-        >
-          Back to properties
-        </button>
-      </section>
+      </div>
     );
   return (
-    <>
+    <div className="properties-page">
       <div hidden={route !== null}>
         <Directory
           key={JSON.stringify([
@@ -168,6 +178,6 @@ export function PropertiesPage(props: PropertiesPageProps) {
           onAccessLost={invalidateDirectoryAccess}
         />
       ) : null}
-    </>
+    </div>
   );
 }

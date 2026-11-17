@@ -908,11 +908,18 @@ test('People overview exposes preferred contact actions and copies the record li
   expect(Math.abs((roleBox!.y + roleBox!.height / 2) - (moreBox!.y + moreBox!.height / 2))).toBeLessThan(2);
   expect(moreBox!.x + moreBox!.width).toBeLessThanOrEqual(320);
   await expect(page.getByText('Augusta Ada Lovelace', { exact: true })).toBeVisible();
+  const addConnectionBox = await page.getByRole('button', { name: 'Add a connection' }).boundingBox();
+  expect(addConnectionBox).not.toBeNull();
+  expect(addConnectionBox!.height).toBeGreaterThanOrEqual(44);
   await page.evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { (window as unknown as { copiedLink: string }).copiedLink = value; } } });
   });
   await page.getByText('Record details', { exact: true }).click();
-  await page.getByRole('button', { name: 'Copy link' }).click();
+  const copyLink = page.getByRole('button', { name: 'Copy link' });
+  const copyLinkBox = await copyLink.boundingBox();
+  expect(copyLinkBox).not.toBeNull();
+  expect(copyLinkBox!.height).toBeGreaterThanOrEqual(44);
+  await copyLink.click();
   await expect(page.getByText('Link copied.')).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as { copiedLink: string }).copiedLink)).toContain('/account#people/proof-org/person-1');
   await expect(page.getByRole('button', { name: 'Edit person' })).toHaveAttribute('data-icon', 'edit');

@@ -38,6 +38,13 @@ test('mobile mailbox toolbar keeps distinct labelled compose and folder actions 
   expect(folderBox!.y).toBe(composeBox!.y);
   expect(folderBox!.height).toBeGreaterThanOrEqual(44);
   await page.screenshot({ path: testInfo.outputPath('email-toolbar-mobile.png') });
+  await manageFolders.click();
+  const folderDialog = page.getByRole('dialog', { name: 'Manage folders' });
+  await expect(folderDialog).toBeVisible();
+  const dialogBox = await folderDialog.boundingBox();
+  expect(dialogBox).not.toBeNull();
+  expect(dialogBox!.y).toBeGreaterThanOrEqual(0);
+  expect(dialogBox!.y + dialogBox!.height).toBeLessThanOrEqual(844);
 });
 
 test('Email keeps its page structure visible while the runtime starts', async ({ page }) => {

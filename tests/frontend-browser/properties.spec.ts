@@ -1304,6 +1304,7 @@ test("guided property directory preserves search, workflow filters and cursor pa
       const fields = [...document.querySelectorAll<HTMLElement>(".mk-directory-search input,.mk-guided-property-filters select")]
         .map(element => ({ height: element.getBoundingClientRect().height, left: element.getBoundingClientRect().left, right: element.getBoundingClientRect().right }));
       const card = document.querySelector<HTMLElement>(".mk-list > li > a")?.getBoundingClientRect();
+      const filterPanel = document.querySelector<HTMLElement>(".mk-guided-property-filters")?.getBoundingClientRect();
       const pagerButtons = [...document.querySelectorAll<HTMLElement>('nav[aria-label="Property pages"] button')]
         .map(element => element.getBoundingClientRect().height);
       const offenders = [...document.querySelectorAll<HTMLElement>("main *")].filter(element => {
@@ -1315,6 +1316,7 @@ test("guided property directory preserves search, workflow filters and cursor pa
         documentWidth: document.documentElement.scrollWidth,
         fields,
         card: card ? { left: card.left, right: card.right, width: card.width } : null,
+        filterPanel: filterPanel ? { top: filterPanel.top, bottom: filterPanel.bottom } : null,
         pagerButtons,
         offenders,
       };
@@ -1323,6 +1325,9 @@ test("guided property directory preserves search, workflow filters and cursor pa
     expect(geometry.offenders).toEqual([]);
     expect(geometry.fields).toHaveLength(4);
     expect(geometry.fields.every(field => field.height >= 44 && field.left >= 0 && field.right <= geometry.viewport)).toBe(true);
+    expect(geometry.filterPanel).not.toBeNull();
+    expect(geometry.filterPanel?.top).toBeGreaterThanOrEqual(0);
+    expect(geometry.filterPanel?.bottom).toBeLessThanOrEqual(844);
     expect(geometry.card).not.toBeNull();
     expect(geometry.card?.left).toBeGreaterThanOrEqual(0);
     expect(geometry.card?.right).toBeLessThanOrEqual(geometry.viewport);
