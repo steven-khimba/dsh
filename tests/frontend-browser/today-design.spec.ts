@@ -2,7 +2,7 @@ import { expect } from '@playwright/test';
 import { test } from './embedded-office.js';
 
 for (const appearance of ['light', 'dark']) {
-  test(`Today is an open personal briefing in ${appearance}`, async ({ page }, info) => {
+  test(`Today is a friendly dashboard in ${appearance}`, async ({ page }, info) => {
     await page.route('**/api/me', route => route.fulfill({ json: {
       authenticated: true, user: { id: 'proof-user', email: 'proof@example.test', name: 'Alex Morgan' }, organisationId: 'proof-org',
       organisations: [{ id: 'proof-org', name: 'Oak & Field', role: 'owner' }], agencyExperience: true, modelConfigured: true,
@@ -36,8 +36,8 @@ for (const appearance of ['light', 'dark']) {
     for (const width of [1440, 1024, 768, 430, 390, 320]) {
       await page.setViewportSize({ width, height: width < 768 ? 740 : 900 });
       await expect.poll(() => page.locator('html').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
-      await expect(attention).toHaveCSS('border-top-width', '0px');
-      await expect(attention).toHaveCSS('border-radius', '0px');
+      await expect(attention).toHaveCSS('border-top-width', '3px');
+      await expect(attention).toHaveCSS('border-radius', '16px');
       if ([1440, 390].includes(width)) await page.screenshot({ path: `.data/friendly-today-${appearance}-${String(width)}-${info.project.name}.png` });
     }
     await page.route('**/api/today?section=work', route => route.fulfill({ status: 503, headers: { 'x-office-organisation': 'proof-org' }, json: { error: 'Recent work is temporarily unavailable.' } }));

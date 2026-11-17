@@ -6,7 +6,6 @@ import { propertyDraftInstruction } from '../../contracts/property-drafts.js';
 import { OfficeRequestError, type OfficeClient } from '../../adapters/office-client.js';
 import { usePanelActive } from '../../adapters/panel-activity.js';
 import { errorMessage } from '../../shared/Status.js';
-import { PageHeader } from '../../shared/PageHeader.js';
 import { encodeEntityRouteSegment } from '../../contracts/entity-route.js';
 import './today.css';
 
@@ -112,7 +111,7 @@ export function continuedWork(response: TodayResponse, organisationId: string): 
   return [...chats.values(), ...drafts].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 5);
 }
 
-function Section({ id, refreshToken = 0, ...props }: FeatureProps & { readonly id: TodaySectionId; readonly refreshToken?: number }) {
+function Section({ id, refreshToken = 0, compact = true, ...props }: FeatureProps & { readonly id: TodaySectionId; readonly refreshToken?: number; readonly compact?: boolean }) {
   const scope = cacheScope(props);
   const sectionElement = useRef<HTMLElement>(null);
   const focusedBeforeUpdate = useRef<HTMLElement | null>(null);
@@ -183,13 +182,13 @@ function Section({ id, refreshToken = 0, ...props }: FeatureProps & { readonly i
       {item.href ? <a href={item.href} onClick={event => { event.preventDefault(); if (item.href) onNavigate(item.href); }}><strong>{item.title}</strong><span>Draft · {displayRecentTime(item.updatedAt)}</span></a>
         : <button type="button" className="text-button row-button" disabled={!profile.modelConfigured || launching} onClick={() => { launch({ sessionId: item.id }); }}><strong>{item.title}</strong><span>{item.hasDraft ? 'Draft · ' : ''}{displayRecentTime(item.updatedAt)}</span></button>}
       {item.files?.length ? <div className="file-links">{item.files.map(file => <a key={file.id} href={`/api/files/${encodeURIComponent(file.id)}`} download>{file.filename}</a>)}</div> : null}
-    </li>) : (expanded || id === 'schedule' ? snapshot?.items : snapshot?.items.slice(0, 3))?.map(item => <li key={'propertyId' in item ? item.propertyId : item.id}>
+    </li>) : (expanded || !compact ? snapshot?.items : snapshot?.items.slice(0, 3))?.map(item => <li key={'propertyId' in item ? item.propertyId : item.id}>
       {'propertyId' in item ? <a href={attentionDestination(profile.organisationId ?? '', item.propertyId, item.stage)} onClick={event => { event.preventDefault(); onNavigate(attentionDestination(profile.organisationId ?? '', item.propertyId, item.stage)); }}><strong className="today-property-address" title={item.address}>{item.address.split(',').slice(0, 2).join(',')}</strong><span>{item.action}</span><span className="today-row-arrow" aria-hidden="true">→</span></a>
         : 'timezone' in item ? <><strong>{item.title}</strong><span>{item.running ? 'Delivery in progress' : item.scheduledAt && Date.parse(item.scheduledAt) < Date.parse(snapshot?.updatedAt ?? '') ? 'Waiting to deliver' : item.scheduledAt ? `Next: ${displayTime(item.scheduledAt, item.timezone)} (${item.timezone})` : 'Delivered to chat'}</span>
           {item.lastDelivery && item.scheduledAt ? <span>Last delivered {displayTime(item.lastDelivery.deliveredAt, item.timezone)}</span> : null}
           {item.lastDelivery?.targetSessionId ? <button type="button" className="text-button" disabled={!profile.modelConfigured || launching} onClick={() => { if (item.lastDelivery?.targetSessionId) launch({ sessionId: item.lastDelivery.targetSessionId }); }}>Open chat</button> : null}</> : null}
     </li>)}</ul>
-    {id !== 'schedule' && itemCount !== undefined && itemCount > 3 ? <button type="button" className="text-button today-show-more" aria-expanded={expanded} onClick={() => { setExpandedScope(expanded ? undefined : scope); }}>{expanded ? 'Show less' : `Show all ${String(itemCount)}`}</button> : null}
+    {compact && itemCount !== undefined && itemCount > 3 ? <button type="button" className="text-button today-show-more" aria-expanded={expanded} onClick={() => { setExpandedScope(expanded ? undefined : scope); }}>{expanded ? 'Show less' : `Show all ${String(itemCount)}`}</button> : null}
   </section>;
 }
 
@@ -228,9 +227,13 @@ export function TodayPage(props: FeatureProps) {
   const now = new Date();
   const date = new Intl.DateTimeFormat('en-IE', { weekday: 'long', day: 'numeric', month: 'long' }).format(now);
 
-  return <div ref={dashboard} className="today-dashboard"><PageHeader className="today-heading" title="Today" description={`${date}${organisation?.name ? ` · ${organisation.name}` : ''}`} />
+  const firstName = props.profile.user.name?.trim().split(/\s+/)[0];
+  const hour = now.getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+
+  return <div ref={dashboard} className="today-dashboard"><header className="today-welcome"><div><p className="today-welcome__date">{date}{organisation?.name ? ` · ${organisation.name}` : ''}</p><h1>Today</h1><p>{greeting}{firstName ? `, ${firstName}` : ''}. Here’s what’s happening in your workspace.</p></div><a href="#properties" onClick={event => { event.preventDefault(); props.onNavigate('#properties'); }}>Explore properties <span aria-hidden="true">→</span></a></header>
     <div className="today-grid"><Section {...props} id="attention" refreshToken={refreshTokens.attention} /><div className="today-secondary"><Section {...props} id="schedule" refreshToken={refreshTokens.schedule} /><Section {...props} id="work" refreshToken={refreshTokens.work} /></div></div>
   </div>;
 }
 
-export function ScheduleSummary(props: FeatureProps) { return <Section {...props} id="schedule" />; }
+export function ScheduleSummary(props: FeatureProps) { return <Section {...props} id="schedule" compact={false} />; }

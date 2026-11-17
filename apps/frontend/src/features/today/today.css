@@ -51,3 +51,29 @@
 @media(max-width:350px) {
  .today-dashboard .section-heading { flex-wrap:wrap; gap:0; }
 }
+
+/* A calm overview, with each area contained and easy to scan. */
+.today-dashboard { max-width:1120px; }
+.today-welcome { display:flex; align-items:end; justify-content:space-between; gap:24px; margin:8px 0 32px; }
+.today-welcome__date { margin:0 0 10px; color:var(--muted); font-size:13px; font-weight:500; }
+.today-welcome h1 { margin:0; color:var(--ink); font-size:clamp(27px,3vw,36px); line-height:1.15; letter-spacing:-.035em; }
+.today-welcome h1 + p { margin:9px 0 0; color:var(--muted); font-size:15px; }
+.today-welcome > a { display:inline-flex; align-items:center; gap:12px; min-height:44px; color:var(--blue); font-size:14px; font-weight:600; text-decoration:none; white-space:nowrap; }
+.today-welcome > a:hover { text-decoration:underline; }
+.today-dashboard .today-grid { gap:20px; }
+.today-dashboard .today-secondary { gap:20px; }
+.today-dashboard .today-section { padding:24px; border:1px solid var(--line); border-radius:16px; background:var(--surface, var(--canvas)); }
+.today-dashboard .today-section--attention { border-top:3px solid var(--blue); }
+.today-dashboard .section-heading { margin-bottom:16px; }
+.today-dashboard .today-section h2 { font-size:17px; }
+.today-section__count { display:inline-flex; align-items:center; justify-content:center; min-width:24px; height:24px; padding:0 7px; border-radius:12px; background:var(--soft); color:var(--ink); font-size:12px; font-weight:600; }
+.today-dashboard .work-list > li > a,
+.today-dashboard .work-list > li > .row-button { min-height:68px; }
+@media(min-width:900px) {
+ .today-dashboard .today-grid { grid-template-columns:minmax(0,1.2fr) minmax(300px,.8fr); gap:20px; }
+}
+@media(max-width:767px) {
+ .today-welcome { align-items:start; flex-direction:column; gap:8px; margin:8px 0 24px; }
+ .today-dashboard .today-grid, .today-dashboard .today-secondary { gap:14px; }
+ .today-dashboard .today-section { padding:20px; }
+}
