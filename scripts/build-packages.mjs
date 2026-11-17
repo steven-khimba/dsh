@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build, transform } from 'esbuild';
 import { patchClientLayout } from '../runtime/patch-client-layout.mjs';
+import { patchChatMessageNavigation } from '../runtime/patch-chat-message-navigation.mjs';
 import { patchPanelPrefetch } from '../runtime/patch-panel-prefetch.mjs';
 import { patchPresentedResults } from '../runtime/patch-presented-results.mjs';
 import { transformScheduleViewClient } from '../runtime/patch-schedule-view.mjs';
@@ -27,6 +28,7 @@ export function assertSuccessfulCompile(result, target) {
  */
 async function producePackages() {
   await patchClientLayout();
+  await patchChatMessageNavigation();
   await patchPanelPrefetch();
   await patchPresentedResults();
   await buildFrontend();

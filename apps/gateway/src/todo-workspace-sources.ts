@@ -2,6 +2,27 @@ import { estateDemoMail } from './email-mock.js';
 import type { TodoSource } from './todo-sources.js';
 import type { WorkspaceStore } from './workspace-store.js';
 
+/** A durable, human-visible text message that may be linked from To-Do. */
+export function todoCaptureMessage(event: unknown): { sequence: number; label: string } | undefined {
+  if (!event || typeof event !== 'object' || Array.isArray(event)) return undefined;
+  const value = event as { seq?: unknown; type?: unknown; surfaceOp?: unknown; data?: unknown };
+  if (!Number.isSafeInteger(value.seq) || (value.seq as number) < 0 || value.surfaceOp !== 'append'
+    || (value.type !== 'user/message' && value.type !== 'assistant/message')
+    || !value.data || typeof value.data !== 'object' || Array.isArray(value.data)) return undefined;
+  const data = value.data as { source?: { kind?: unknown }; content?: unknown; message?: { content?: unknown } };
+  if (value.type === 'user/message' && data.source?.kind !== 'user') return undefined;
+  const blocks = value.type === 'user/message' ? data.content : data.message?.content;
+  if (!Array.isArray(blocks)) return undefined;
+  let text = '';
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object' || (block as { type?: unknown }).type !== 'text' || typeof (block as { text?: unknown }).text !== 'string') continue;
+    text += ` ${(block as { text: string }).text.slice(0, 140)}`;
+    if (text.length >= 280) break;
+  }
+  text = text.replace(/\s+/gu, ' ').trim().slice(0, 140);
+  return text ? { sequence: value.seq as number, label: `${value.type === 'user/message' ? 'You' : 'Assistant'}: ${text}` } : undefined;
+}
+
 /** Check private workspace identities through their existing owners. */
 export async function resolveTodoWorkspaceSource(source: TodoSource, owner: {
   readonly calendarRequest: (request: Request) => Promise<Response>;
@@ -25,8 +46,7 @@ export async function resolveTodoWorkspaceSource(source: TodoSource, owner: {
     try {
       const events = owner.store.readEvents(source.parentId, sequence, 1);
       const event = events[0];
-      return typeof event === 'object' && event !== null && 'seq' in event && event.seq === sequence
-        && 'type' in event && (event.type === 'user/message' || event.type === 'assistant/message');
+      return todoCaptureMessage(event)?.sequence === sequence;
     } catch { return false; }
   }
   if (source.type === 'email' && source.parentId === 'inbox@estate-demo.example.com') {

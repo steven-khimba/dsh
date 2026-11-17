@@ -1,4 +1,4 @@
-import type { OfficeClient } from './office-client.js';
+import { OfficeRequestError, type OfficeClient } from './office-client.js';
 import { notifyTodoChanged } from './todo-invalidation.js';
 
 export type TodoStatus = 'todo' | 'in_progress' | 'waiting' | 'done';
@@ -33,26 +33,83 @@ export function createTodoClient(office: Pick<OfficeClient, 'request'>) {
     return value;
   }
   const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  // A retry of an uncertain mutation reuses the exact receipt key until the
+  // server confirms it or returns a definitive client error.
+  const pending = new Map<string, { readonly id: string; readonly startedAt: number; readonly expired?: boolean }>();
+  const retryWindowMs = 30 * 24 * 60 * 60 * 1000;
+  let pendingCreate: string | undefined;
+  let creating = false;
+  async function mutate(path: string, method: string, body: unknown, requestId?: string): Promise<Record<string, unknown>> {
+    const fingerprint = `${method}:${path}:${JSON.stringify(body)}`;
+    const isCreate = path === '/tasks' && method === 'POST';
+    if (isCreate && (creating || pendingCreate !== undefined && pendingCreate !== fingerprint)) throw new OfficeRequestError('An earlier to-do may already have been saved. Review your to-dos before starting a new attempt.', 0, 'todo_uncertain');
+    const previous = pending.get(fingerprint);
+    if (previous && requestId && previous.id !== requestId) throw new OfficeRequestError('An earlier attempt for this change is still unconfirmed. Refresh and review your to-dos before making a new change.', 0, 'todo_uncertain');
+    if (previous && (!requestId || previous.id === requestId)) {
+      const age = Date.now() - previous.startedAt;
+      // Once the server's receipt window has passed, retrying the same key
+      // could create a second mutation after its old receipt was reclaimed.
+      if (previous.expired || age < 0 || age >= retryWindowMs) throw new OfficeRequestError('This change could not be confirmed and its retry window has expired. Refresh and review your to-dos before making a new change.', 0, 'todo_retry_expired');
+    }
+    const id = requestId ?? previous?.id ?? crypto.randomUUID();
+    if (!previous || previous.id !== id) pending.set(fingerprint, { id, startedAt: Date.now() });
+    const init = json(method, body);
+    init.headers = { 'content-type': 'application/json', 'idempotency-key': id };
+    if (isCreate) init.signal = AbortSignal.timeout(30_000);
+    if (isCreate) { creating = true; pendingCreate = fingerprint; }
+    try {
+      const value = await request(path, init);
+      if (isCreate && !isTodoTask(value['task'])) throw new Error('To-Do returned an invalid task.');
+      pending.delete(fingerprint);
+      if (isCreate) pendingCreate = undefined;
+      return value;
+    } catch (error) {
+      if (error instanceof OfficeRequestError && (error.code === 'request_expired' || error.code === 'request_receipt_invalid')) {
+        const record = pending.get(fingerprint);
+        if (record?.id === id) pending.set(fingerprint, { ...record, expired: true });
+        throw new OfficeRequestError('This change could not be confirmed and its retry window has expired. Refresh and review your to-dos before making a new change.', error.status, 'todo_retry_expired');
+      }
+      // organisation_changed can be raised locally after the server committed
+      // but before its response passed the identity fence. Keep that receipt.
+      if (error instanceof OfficeRequestError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429
+        && error.code !== 'organisation_changed' && error.code !== 'request_conflict') {
+        pending.delete(fingerprint);
+        if (isCreate) pendingCreate = undefined;
+        throw error;
+      }
+      throw new OfficeRequestError('Could not confirm the change. Refresh to check its status, or retry the same action.', error instanceof OfficeRequestError ? error.status : 0, 'todo_uncertain');
+    } finally { if (isCreate) creating = false; }
+  }
   const taskResponse = (value: Record<string, unknown>) => {
     if (!isTodoTask(value['task'])) throw new Error('To-Do returned an invalid task.');
     return value['task'];
   };
   return {
-    async list(archived: boolean, cursor?: string, filters?: { query?: string; priority?: 'high'; dueOn?: string; dueBefore?: string }): Promise<TodoList> {
-      const query = new URLSearchParams({ limit: '100', ...(archived ? { archived: 'true' } : {}), ...(cursor ? { cursor } : {}), ...(filters?.query ? { q: filters.query } : {}), ...(filters?.priority ? { priority: filters.priority } : {}), ...(filters?.dueOn ? { dueOn: filters.dueOn } : {}), ...(filters?.dueBefore ? { dueBefore: filters.dueBefore } : {}) });
+    async get(id: string) { return taskResponse(await request(`/tasks/${encodeURIComponent(id)}`)); },
+    async list(archived: boolean, cursor?: string, filters?: { query?: string; priority?: TodoPriority; status?: TodoStatus; dueOn?: string; dueBefore?: string }): Promise<TodoList> {
+      const query = new URLSearchParams({ limit: '100', ...(archived ? { archived: 'true' } : {}), ...(cursor ? { cursor } : {}), ...(filters?.query ? { q: filters.query } : {}), ...(filters?.priority ? { priority: filters.priority } : {}), ...(filters?.status ? { status: filters.status } : {}), ...(filters?.dueOn ? { dueOn: filters.dueOn } : {}), ...(filters?.dueBefore ? { dueBefore: filters.dueBefore } : {}) });
       const result = await request(`/tasks?${query.toString()}`);
       if (!Array.isArray(result['tasks']) || !result['tasks'].every(isTodoTask) || typeof result['boardRevision'] !== 'number') throw new Error('To-Do returned an invalid list.');
       return { tasks: result['tasks'], boardRevision: result['boardRevision'], ...(typeof result['nextCursor'] === 'string' ? { nextCursor: result['nextCursor'] } : {}) };
     },
     async create(title: string, sources?: readonly TodoSource[], requestId?: string) {
-      const init = json('POST', { title, ...(sources ? { sources } : {}) });
-      if (requestId) init.headers = { 'content-type': 'application/json', 'idempotency-key': requestId };
-      const task = taskResponse(await request('/tasks', init)); notifyTodoChanged(); return task;
+      const task = taskResponse(await mutate('/tasks', 'POST', { title, ...(sources ? { sources } : {}) }, requestId)); notifyTodoChanged(); return task;
     },
-    async recent(): Promise<readonly TodoChange[]> {
-      const result = await request('/proactive/recent');
+    discardUncertainCreate(title: string, sources?: readonly TodoSource[], requestId?: string): boolean {
+      const fingerprint = `POST:/tasks:${JSON.stringify({ title, ...(sources ? { sources } : {}) })}`;
+      const previous = pending.get(fingerprint);
+      // A remounted surface has no process-local entry; its durable receipt is
+      // still authoritative and can be discarded by the recovery adapter.
+      if (creating) return false;
+      if (pendingCreate === undefined && previous === undefined) return true;
+      if (pendingCreate !== fingerprint || !previous || requestId && previous.id !== requestId) return false;
+      pending.delete(fingerprint); pendingCreate = undefined; return true;
+    },
+    async recent(cursor?: string): Promise<{ changes: readonly TodoChange[]; nextCursor?: string }> {
+      const result = await request(`/proactive/recent${cursor ? `?${new URLSearchParams({ cursor }).toString()}` : ''}`);
       if (!Array.isArray(result['changes']) || !result['changes'].every((value: unknown) => object(value) && typeof value['receiptId'] === 'string' && typeof value['taskId'] === 'string' && typeof value['title'] === 'string' && typeof value['createdAt'] === 'string' && typeof value['undoable'] === 'boolean' && typeof value['sessionId'] === 'string' && typeof value['rootSessionId'] === 'string')) throw new Error('To-Do returned invalid recent changes.');
-      return result['changes'] as TodoChange[];
+      if (result['nextCursor'] !== undefined && result['nextCursor'] !== null && typeof result['nextCursor'] !== 'string') throw new Error('To-Do returned an invalid history cursor.');
+      return { changes: result['changes'] as TodoChange[], ...(typeof result['nextCursor'] === 'string' ? { nextCursor: result['nextCursor'] } : {}) };
     },
     async undo(receiptId: string) {
       await request(`/proactive/${encodeURIComponent(receiptId)}/undo`, json('POST', {})); notifyTodoChanged();
@@ -63,7 +120,7 @@ export function createTodoClient(office: Pick<OfficeClient, 'request'>) {
       const query = new URLSearchParams({ revision: String(task.revision), type: source.type, id: source.id, ...(typeof source['parentId'] === 'string' ? { parentId: source['parentId'] } : {}) });
       const result = await request(`/tasks/${encodeURIComponent(task.id)}/sources/${String(index)}?${query.toString()}`);
       const value = result['source'];
-      if (!object(value) || typeof value['type'] !== 'string' || typeof value['id'] !== 'string') throw new Error('This linked item is unavailable.');
+      if (!object(value) || value['type'] !== source.type || value['id'] !== source.id || value['parentId'] !== source['parentId']) throw new Error('This linked item is unavailable.');
       return value as TodoSource;
     },
     async preferences(): Promise<{ proactive: boolean; view: 'board' | 'list'; timeZone: string }> {
@@ -78,12 +135,13 @@ export function createTodoClient(office: Pick<OfficeClient, 'request'>) {
       return { proactive: result['proactive'], view: result['view'], timeZone: result['timeZone'] };
     },
     async move(task: TodoTask, boardRevision: number, status: TodoStatus, beforeId: string | null) {
-      const result = await request(`/tasks/${encodeURIComponent(task.id)}/move`, json('POST', { expectedRevision: task.revision, expectedBoardRevision: boardRevision, status, beforeId }));
+      const result = await mutate(`/tasks/${encodeURIComponent(task.id)}/move`, 'POST', { expectedRevision: task.revision, expectedBoardRevision: boardRevision, status, beforeId });
       if (typeof result['boardRevision'] !== 'number') throw new Error('To-Do returned an invalid board revision.');
       const moved = taskResponse(result); notifyTodoChanged(); return { task: moved, boardRevision: result['boardRevision'] };
     },
-    async update(task: TodoTask, fields: TodoFields) { const result = taskResponse(await request(`/tasks/${encodeURIComponent(task.id)}`, json('PATCH', { expectedRevision: task.revision, ...fields }))); notifyTodoChanged(); return result; },
-    async remove(task: TodoTask) { await request(`/tasks/${encodeURIComponent(task.id)}`, json('DELETE', { expectedRevision: task.revision })); notifyTodoChanged(); },
+    async update(task: TodoTask, fields: TodoFields) { const result = taskResponse(await mutate(`/tasks/${encodeURIComponent(task.id)}`, 'PATCH', { expectedRevision: task.revision, ...fields })); notifyTodoChanged(); return result; },
+    async complete(id: string, revision: number) { await mutate(`/tasks/${encodeURIComponent(id)}`, 'PATCH', { expectedRevision: revision, status: 'done' }); notifyTodoChanged(); },
+    async remove(task: TodoTask) { await mutate(`/tasks/${encodeURIComponent(task.id)}`, 'DELETE', { expectedRevision: task.revision }); notifyTodoChanged(); },
   };
 }
 export type TodoClient = ReturnType<typeof createTodoClient>;

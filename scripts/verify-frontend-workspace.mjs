@@ -278,6 +278,16 @@ try {
   });
   if (!webkitBrowser) await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: runtimeBase });
   const page = await context.newPage();
+  if (process.env.DSH_VERIFY_TODO_NAVIGATION === '1') await page.addInitScript(() => {
+    globalThis.addEventListener('dsh-office:open-chat-message', event => {
+      const value = /** @type {CustomEvent<{requestId?: string; sessionId?: string; sequence?: number}>} */ (event).detail;
+      const proof = (/** @type {Window & {__dshHeldTodoJump?: {requestId: string; opened: boolean; result?: string}}} */ (/** @type {unknown} */ (globalThis))).__dshHeldTodoJump;
+      if (!proof || value?.requestId !== proof.requestId) return;
+      event.stopImmediatePropagation();
+      proof.opened = true;
+      globalThis.dispatchEvent(new CustomEvent('dsh-office:open-chat-message-result', { detail: { ...value, status: proof.result ?? 'opening' } }));
+    }, { capture: true });
+  });
   /** @type {string[]} */
   const consoleMessages = [];
   /** @type {string[]} */
@@ -310,16 +320,14 @@ try {
   // The production gateway supplies this authenticated endpoint. The local
   // smoke bridge intentionally does not, so fulfil only that host-owned
   // identity contract while leaving the assembled client and all feature APIs real.
+  let fixtureIdentity = { workspaceId: 'frontend-proof-workspace', userId: 'frontend-proof-user', organisationId: 'frontend-proof-org', accountName: 'Frontend verifier' };
   await context.route('**/office-context', route => route.fulfill({
     status: 200,
     contentType: 'application/json',
     body: JSON.stringify({
       accountURL: `${runtimeBase}/account`,
-      accountName: 'Frontend verifier',
       accountEmail: 'verifier@example.test',
-      workspaceId: 'frontend-proof-workspace',
-      userId: 'frontend-proof-user',
-      organisationId: 'frontend-proof-org',
+      ...fixtureIdentity,
       agencyExperience: agencyShellEnabled,
       crmPeopleEnabled: true,
       capabilities: { webSearch: false, webFetch: false },
@@ -343,13 +351,35 @@ try {
   await context.route('**/office-panel*', route => route.fulfill({
     status: 200,
     contentType: 'text/html',
-    body: '<!doctype html><html><body><main><h1>Account destination</h1><output id="destination"></output><button id="offer-back">Offer back</button><output id="back-count">0</output></main><script>document.querySelector("#destination").textContent=location.hash;addEventListener("message",e=>{if(e.source!==parent||e.origin!==location.origin)return;if(e.data?.type==="dsh-office:back"){document.querySelector("#back-count").textContent="1";parent.postMessage({type:"dsh-office:back-state",available:false},location.origin)}if(e.data?.type==="dsh-office:signout-ping")parent.postMessage({type:"dsh-office:signout-ready"},location.origin);if(e.data?.type==="dsh-office:request-signout")parent.postMessage({type:"test:signout-request"},location.origin)});document.querySelector("#offer-back").onclick=()=>parent.postMessage({type:"dsh-office:back-state",available:true},location.origin);parent.postMessage({type:"dsh-office:panel-ready"},location.origin);parent.postMessage({type:"dsh-office:signout-ready"},location.origin);</script></body></html>',
+    body: '<!doctype html><html><body><main><h1>Account destination</h1><output id="destination"></output><button id="offer-back">Offer back</button><output id="back-count">0</output></main><script>document.querySelector("#destination").textContent=location.hash;addEventListener("message",e=>{if(e.source!==parent||e.origin!==location.origin)return;if(e.data?.type==="dsh-office:todo-prepare-request")document.body.dataset.todoPrepare=JSON.stringify(e.data);if(e.data?.type==="dsh-office:back"){document.querySelector("#back-count").textContent="1";parent.postMessage({type:"dsh-office:back-state",available:false},location.origin)}if(e.data?.type==="dsh-office:signout-ping")parent.postMessage({type:"dsh-office:signout-ready"},location.origin);if(e.data?.type==="dsh-office:request-signout")parent.postMessage({type:"test:signout-request"},location.origin)});document.querySelector("#offer-back").onclick=()=>parent.postMessage({type:"dsh-office:back-state",available:true},location.origin);parent.postMessage({type:"dsh-office:panel-ready"},location.origin);parent.postMessage({type:"dsh-office:todo-prepare-ready"},location.origin);parent.postMessage({type:"dsh-office:signout-ready"},location.origin);</script></body></html>',
   }));
   await context.route('**/api/agency-email-addresses', route => route.fulfill({
     status: 200,
     contentType: 'application/json',
     body: JSON.stringify({ organisationId: 'frontend-proof-org', addresses: [] }),
   }));
+  /** @type {Array<{ title: string; key: string | undefined; organisation: string | undefined; sources?: Array<{type: string; id: string; parentId: string}> }>} */
+  const capturedTodos = [];
+  let failNextTodoCapture = false;
+  let holdNextTodoCapture = false;
+  /** @type {() => void} */
+  let releaseTodoCapture = () => {};
+  await context.route('**/office-todo/tasks', async route => {
+    const request = route.request();
+    const body = request.postDataJSON();
+    capturedTodos.push({ title: body.title, key: request.headers()['idempotency-key'], organisation: request.headers()['x-office-organisation'], ...(body.sources ? { sources: body.sources } : {}) });
+    if (holdNextTodoCapture) { holdNextTodoCapture = false; await new Promise(resolve => { releaseTodoCapture = () => { resolve(undefined); }; }); }
+    if (failNextTodoCapture) { failNextTodoCapture = false; return route.abort('failed').catch(() => undefined); }
+    return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ task: { id: 'fixture-task' } }) });
+  });
+  /** @type {Array<string | null>} */
+  const historyPages = [];
+  if (process.env.DSH_VERIFY_TODO_HISTORY === '1') await context.route('**/office-todo/messages?*', async route => {
+    const url = new URL(route.request().url());
+    historyPages.push(url.searchParams.get('before'));
+    const response = await fetch(`http://127.0.0.1:${fixturePort}/fixture/todo-messages${url.search}`);
+    await route.fulfill({ status: response.status, contentType: 'application/json', body: await response.text() });
+  });
 
   await page.goto(runtimeBase, { waitUntil: 'domcontentloaded' });
   await page.getByRole('treeitem').filter({ hasText: 'My workspace' }).waitFor({ state: 'visible' });
@@ -374,6 +404,148 @@ try {
   // HTML rewriter. Load the same Paper assets that production injects.
   await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
   await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
+  // Exercise the native shell modal, not a replica inside the account fixture.
+  const captureButton = page.getByRole('button', { name: 'Add to-do', exact: true });
+  await captureButton.click();
+  const captureDialog = page.getByRole('dialog', { name: 'Add to To-Do' });
+  await captureDialog.waitFor({ state: 'visible' });
+  const captureInput = captureDialog.getByRole('textbox', { name: 'To-do' });
+  await captureInput.fill('Call the vendor');
+  const captureScreenshots = process.env.DSH_TODO_SCREENSHOT_DIR;
+  if (captureScreenshots) {
+    await mkdir(captureScreenshots, { recursive: true });
+    await page.screenshot({ path: resolve(captureScreenshots, 'todo-capture-desktop.png'), animations: 'disabled' });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  const modalGeometry = await captureDialog.evaluate(element => ({ left: element.getBoundingClientRect().left, right: element.getBoundingClientRect().right, width: globalThis.innerWidth }));
+  assert.ok(modalGeometry.left >= 0 && modalGeometry.right <= modalGeometry.width, `To-Do modal overflows mobile viewport: ${JSON.stringify(modalGeometry)}`);
+  if (captureScreenshots) await page.screenshot({ path: resolve(captureScreenshots, 'todo-capture-mobile.png'), animations: 'disabled' });
+  holdNextTodoCapture = true;
+  await captureDialog.getByRole('button', { name: 'Add to-do', exact: true }).click();
+  await waitFor('held plain capture', () => capturedTodos.length === 1);
+  assert.equal(await captureInput.isDisabled(), true, 'The capture title remained editable during a pending successful request');
+  releaseTodoCapture();
+  await captureDialog.waitFor({ state: 'hidden' });
+  assert.equal(capturedTodos.length, 1, 'To-Do capture did not submit exactly once');
+  assert.equal(capturedTodos[0]?.title, 'Call the vendor');
+  assert.equal(capturedTodos[0]?.organisation, 'frontend-proof-org');
+  assert.match(capturedTodos[0]?.key ?? '', /^[0-9a-f-]{36}$/u, 'To-Do capture did not include an idempotency key');
+  await page.setViewportSize({ width: 1440, height: 960 });
+  const messageCapture = { title: 'You: Call the seller', source: { type: 'message', id: '42', parentId: 'conversation-one' } };
+  await page.evaluate(input => globalThis.dispatchEvent(new globalThis.CustomEvent('dsh-office:open-todo-capture', { detail: input })), messageCapture);
+  await captureDialog.waitFor({ state: 'visible' });
+  await captureDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await captureButton.click();
+  await captureDialog.waitFor({ state: 'visible' });
+  assert.equal(await captureInput.inputValue(), '', 'A generic capture inherited the cancelled message title');
+  assert.equal(await captureDialog.getByText('Linked to the selected conversation message.').count(), 0, 'A generic capture retained the cancelled message source');
+  await captureInput.fill('A separate to-do');
+  await captureDialog.getByRole('button', { name: 'Add to-do', exact: true }).click();
+  await captureDialog.waitFor({ state: 'hidden' });
+  assert.equal(capturedTodos[1]?.title, 'A separate to-do');
+  assert.equal(capturedTodos[1]?.sources, undefined, 'A generic task acquired a previous message source');
+  await page.evaluate(input => globalThis.dispatchEvent(new globalThis.CustomEvent('dsh-office:open-todo-capture', { detail: input })), messageCapture);
+  await captureDialog.waitFor({ state: 'visible' });
+  await captureInput.fill('Follow up on the seller message');
+  failNextTodoCapture = true;
+  holdNextTodoCapture = true;
+  await captureDialog.getByRole('button', { name: 'Add to-do', exact: true }).click();
+  await waitFor('held message capture', () => capturedTodos.length === 3);
+  assert.equal(await captureInput.isDisabled(), true, 'The capture title remained editable while its request was pending');
+  assert.equal(await captureDialog.getByRole('button', { name: 'Cancel', exact: true }).isDisabled(), true, 'The capture could be cancelled while its request was pending');
+  releaseTodoCapture();
+  await captureDialog.getByRole('alert').waitFor({ state: 'visible' });
+  await captureDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.evaluate(input => globalThis.dispatchEvent(new globalThis.CustomEvent('dsh-office:open-todo-capture', { detail: input })), messageCapture);
+  await captureDialog.waitFor({ state: 'visible' });
+  assert.equal(await captureInput.inputValue(), 'Follow up on the seller message', 'Reopening a message discarded the uncertain draft');
+  await page.evaluate(() => {
+    const original = Date.now; const stamp = original();
+    Object.defineProperty(globalThis, '__todoCaptureTestClock', { configurable: true, value: {
+      expired: () => { Date.now = () => stamp + 30 * 24 * 60 * 60 * 1000; },
+      backwards: () => { Date.now = () => stamp - 5000; },
+      valid: () => { Date.now = () => stamp + 27 * 24 * 60 * 60 * 1000; },
+      restore: () => { Date.now = original; },
+    } });
+    Reflect.get(globalThis, '__todoCaptureTestClock').backwards();
+  });
+  await captureDialog.getByRole('button', { name: 'Retry same to-do', exact: true }).click();
+  await captureDialog.getByRole('alert').waitFor({ state: 'visible' });
+  assert.equal(capturedTodos.length, 3, 'A capture was retried after the clock moved backwards');
+  await page.evaluate(() => { Reflect.get(globalThis, '__todoCaptureTestClock').valid(); });
+  await captureDialog.getByRole('button', { name: 'Retry same to-do', exact: true }).click();
+  await waitFor('valid uncertain capture retry', () => capturedTodos.length === 4);
+  await captureDialog.waitFor({ state: 'hidden' });
+  await page.evaluate(() => { Reflect.get(globalThis, '__todoCaptureTestClock').restore(); Reflect.deleteProperty(globalThis, '__todoCaptureTestClock'); });
+  assert.deepEqual(capturedTodos[2], capturedTodos[3], 'An uncertain message capture retry changed its request identity or payload');
+  assert.deepEqual(capturedTodos[3]?.sources, [messageCapture.source]);
+  await page.evaluate(input => globalThis.dispatchEvent(new globalThis.CustomEvent('dsh-office:open-todo-capture', { detail: input })), messageCapture);
+  await captureDialog.waitFor({ state: 'visible' });
+  await captureInput.fill('A request whose outcome is unknown');
+  failNextTodoCapture = true;
+  await captureDialog.getByRole('button', { name: 'Add to-do', exact: true }).click();
+  await captureDialog.getByRole('alert').waitFor({ state: 'visible' });
+  assert.equal(await captureInput.isDisabled(), true, 'An uncertain request allowed its title to change');
+  await captureDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await captureButton.click();
+  await captureDialog.waitFor({ state: 'visible' });
+  assert.equal(await captureInput.inputValue(), 'A request whose outcome is unknown', 'A new capture silently discarded an uncertain request');
+  assert.equal(await captureInput.isDisabled(), true, 'Reopening allowed an uncertain request to change');
+  await captureDialog.getByText(/may already have been saved/u).waitFor({ state: 'visible' });
+  assert.equal(capturedTodos.length, 5, 'Reopening an uncertain capture sent a new request');
+  await page.evaluate(() => {
+    for (let index = 0; index < sessionStorage.length; index += 1) {
+      const key = sessionStorage.key(index);
+      if (!key?.startsWith('dsh.todo.create.v1.')) continue;
+      const raw = sessionStorage.getItem(key);
+      if (raw === null) continue;
+      const value = JSON.parse(raw); value.leaseUntil = Date.now() - 1;
+      sessionStorage.setItem(key, JSON.stringify(value));
+    }
+  });
+  await captureDialog.getByRole('button', { name: 'Discard pending request', exact: true }).click();
+  assert.equal(await captureInput.inputValue(), '', 'Discard did not open the requested plain capture');
+  assert.equal(await captureInput.isDisabled(), false, 'Discard did not enable the new capture');
+  assert.equal(await captureDialog.getByText('Linked to the selected conversation message.').count(), 0, 'Discard retained the previous message source');
+  await captureInput.fill('A reviewed new to-do');
+  await captureDialog.getByRole('button', { name: 'Add to-do', exact: true }).click();
+  await captureDialog.waitFor({ state: 'hidden' });
+  assert.equal(capturedTodos[5]?.title, 'A reviewed new to-do');
+  assert.equal(capturedTodos[5]?.sources, undefined);
+  assert.notEqual(capturedTodos[4]?.key, capturedTodos[5]?.key, 'Discard did not create a new request identity');
+  await page.evaluate(input => globalThis.dispatchEvent(new globalThis.CustomEvent('dsh-office:open-todo-capture', { detail: input })), messageCapture);
+  await captureDialog.waitFor({ state: 'visible' });
+  await captureInput.fill('A request with a delayed response');
+  await page.evaluate(() => {
+    const original = globalThis.AbortSignal.timeout; const timeout = new globalThis.AbortController();
+    Object.defineProperty(globalThis, '__todoCaptureTestTimeout', { configurable: true, value: {
+      fire: () => { timeout.abort(new globalThis.DOMException('Timed out', 'TimeoutError')); },
+      restore: () => { globalThis.AbortSignal.timeout = original; },
+    } });
+    globalThis.AbortSignal.timeout = () => timeout.signal;
+  });
+  holdNextTodoCapture = true; failNextTodoCapture = true;
+  await captureDialog.getByRole('button', { name: 'Add to-do', exact: true }).click();
+  await waitFor('held timeout capture', () => capturedTodos.length === 7);
+  await page.evaluate(() => { Reflect.get(globalThis, '__todoCaptureTestTimeout').fire(); });
+  await captureDialog.getByRole('alert').getByText(/could not be confirmed/u).waitFor({ state: 'visible' });
+  assert.equal(await captureInput.isDisabled(), true, 'A timed-out capture allowed the uncertain title to change');
+  releaseTodoCapture();
+  await waitFor('timed-out fixture request released', () => !failNextTodoCapture);
+  await page.evaluate(() => { Reflect.get(globalThis, '__todoCaptureTestTimeout').restore(); Reflect.deleteProperty(globalThis, '__todoCaptureTestTimeout'); });
+  await page.evaluate(() => {
+    for (let index = 0; index < sessionStorage.length; index += 1) {
+      const key = sessionStorage.key(index);
+      if (!key?.startsWith('dsh.todo.create.v1.')) continue;
+      const raw = sessionStorage.getItem(key);
+      if (raw === null) continue;
+      const value = JSON.parse(raw); value.leaseUntil = Date.now() - 1;
+      sessionStorage.setItem(key, JSON.stringify(value));
+    }
+  });
+  await captureDialog.getByRole('button', { name: 'Retry same to-do', exact: true }).click();
+  await captureDialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(capturedTodos[6], capturedTodos[7], 'A timed-out capture retry changed its request identity or payload');
   assert.equal(await page.getByRole('navigation', { name: 'Global panels' }).getByRole('button', { name: 'Settings', exact: true }).count(), 0,
     'Settings must only be available through the account menu');
   const firstTab = await accountFrame.elementHandle();
@@ -588,10 +760,16 @@ try {
     await nav.getByRole('button', { name: 'More', exact: true }).click();
     const more = page.getByRole('menu', { name: 'More', exact: true });
     await more.waitFor({ state: 'visible' });
-    assert.deepEqual(await more.getByRole('menuitem').allTextContents(), ['Calendar', 'Email', 'Scheduled tasks', 'Frontend verifier']);
+    assert.deepEqual(await more.getByRole('menuitem').allTextContents(), ['Add to-do', 'Calendar', 'To-Do', 'Email', 'Scheduled tasks', 'Frontend verifier']);
     if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'mobile-shell.png') });
-    await page.keyboard.press('Escape');
+    await more.getByRole('menuitem', { name: 'Add to-do', exact: true }).click();
     await more.waitFor({ state: 'hidden' });
+    await captureDialog.waitFor({ state: 'visible' });
+    await captureInput.fill('A mobile follow-up');
+    if (captureScreenshots) await page.screenshot({ path: resolve(captureScreenshots, 'todo-capture-agency-mobile.png'), animations: 'disabled' });
+    await captureDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await captureDialog.waitFor({ state: 'hidden' });
+    assert.equal(capturedTodos.length, 8, 'Cancelling mobile capture sent a task');
   } else {
     if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-mobile-before.png') });
     const mobileAvatar = await accountSettings.count() ? await accountSettings.boundingBox() : null;
@@ -1122,6 +1300,381 @@ try {
     await waitFor('completed reorderable workspace session', async () => row.getAttribute('draggable').then(value => value === 'true'));
     return { key: /** @type {string} */ (key), row };
   };
+  // Exercise the real native tool/result projection, card and parent-to-panel
+  // intent. The model is a local fixture and the task is created and read via
+  // the real To-Do owner on a temporary store; no customer data is involved.
+  // The account iframe intentionally remains a
+  // minimal host fixture, so its receipt is not proof of task linking.
+  const todoProofResponse = await fetch(`http://127.0.0.1:${fixturePort}/fixture/todo-proof`);
+  assert(todoProofResponse.ok, 'The local To-Do owner fixture was unavailable');
+  const todoProof = /** @type {{ taskId: string }} */ (await todoProofResponse.json());
+  const preparedSession = await createCompletedWorkspaceSession('TODO_PREPARE_NATIVE_PROOF');
+  const prepareAction = page.getByRole('button', { name: 'Prepare conversation', exact: true });
+  await prepareAction.waitFor({ state: 'visible', timeout: 30_000 });
+  const promptsBeforePrepare = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/prompt').length;
+  await prepareAction.click();
+  const todoFrame = page.locator('iframe.dsh-office-account-panel[data-office-section="todo"]');
+  await todoFrame.waitFor({ state: 'visible' });
+  await waitFor('To-Do prepare intent in account panel', async () => {
+    const raw = await todoFrame.contentFrame().locator('body').getAttribute('data-todo-prepare');
+    if (!raw) return false;
+    const intent = JSON.parse(raw);
+    assert.equal(intent.taskId, todoProof.taskId);
+    assert.match(intent.requestId, /^[0-9a-f-]{36}$/u);
+    return true;
+  });
+  assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/prompt').length,
+    promptsBeforePrepare, 'Preparing a To-Do conversation sent a prompt');
+  if (process.env.DSH_VERIFY_TODO_NAVIGATION === '1' && !agencyShellEnabled) {
+    const panels = page.getByRole('navigation', { name: 'Global panels' });
+    const todoPanel = panels.getByRole('button', { name: 'To-Do', exact: true });
+    const calendarPanel = panels.getByRole('button', { name: 'Calendar', exact: true });
+    const targetSession = preparedSession.key.slice('session:'.length);
+    // Reserve and commit a real native draft, then simulate navigation away
+    // between commit and open. A rejected open must acknowledge the same
+    // identity and retain the reservation for an exact retry.
+    const openRetry = await todoFrame.contentFrame().locator('body').evaluate(async () => {
+      const value = { requestId: crypto.randomUUID(), sessionId: crypto.randomUUID() };
+      /** @param {string} type @param {string} expected @param {object} payload */
+      const request = (type, expected, payload) => new Promise((resolvePromise, reject) => {
+        const timer = setTimeout(() => { globalThis.removeEventListener('message', receive); reject(new Error(`${expected} timed out`)); }, 10000);
+        /** @param {MessageEvent} event */
+        const receive = event => {
+          if (event.source !== globalThis.parent || event.origin !== globalThis.location.origin || event.data?.type !== expected
+            || event.data?.requestId !== value.requestId || event.data?.sessionId !== value.sessionId) return;
+          clearTimeout(timer); globalThis.removeEventListener('message', receive); resolvePromise(event.data);
+        };
+        globalThis.addEventListener('message', receive);
+        globalThis.parent.postMessage({ type, value: payload }, globalThis.location.origin);
+      });
+      const prepared = await request('dsh-office:prepare-todo-chat', 'dsh-office:todo-chat-prepared', value);
+      if (/** @type {{error?: string}} */ (prepared).error) throw new Error('Native To-Do reservation failed');
+      const committed = await request('dsh-office:commit-todo-chat', 'dsh-office:todo-chat-committed', { ...value, prompt: 'Review the prepared task.' });
+      if (/** @type {{error?: string}} */ (committed).error) throw new Error('Native To-Do draft commit failed');
+      return value;
+    });
+    // Let the native reservation lease expire, then reacquire the same durable
+    // session and recreate its draft using the original request identity.
+    await page.waitForTimeout(31_000);
+    await todoFrame.contentFrame().locator('body').evaluate(async (_body, value) => {
+      /** @param {string} type @param {string} expected @param {object} payload */
+      const request = (type, expected, payload) => new Promise((resolvePromise, reject) => {
+        const timer = setTimeout(() => { globalThis.removeEventListener('message', receive); reject(new Error(`${expected} timed out`)); }, 10000);
+        /** @param {MessageEvent} event */
+        const receive = event => {
+          if (event.source !== globalThis.parent || event.origin !== globalThis.location.origin || event.data?.type !== expected
+            || event.data?.requestId !== value.requestId || event.data?.sessionId !== value.sessionId) return;
+          clearTimeout(timer); globalThis.removeEventListener('message', receive); resolvePromise(event.data);
+        };
+        globalThis.addEventListener('message', receive);
+        globalThis.parent.postMessage({ type, value: payload }, globalThis.location.origin);
+      });
+      const expired = await request('dsh-office:open-todo-chat', 'dsh-office:todo-chat-opened', value);
+      if (!/** @type {{error?: string}} */ (expired).error) throw new Error('Idle native reservation did not expire');
+      const prepared = await request('dsh-office:prepare-todo-chat', 'dsh-office:todo-chat-prepared', value);
+      if (/** @type {{error?: string}} */ (prepared).error) throw new Error('Expired reservation could not be reacquired');
+      const committed = await request('dsh-office:commit-todo-chat', 'dsh-office:todo-chat-committed', { ...value, prompt: 'Review the prepared task.' });
+      if (/** @type {{error?: string}} */ (committed).error) throw new Error('Reacquired draft could not be committed');
+    }, openRetry);
+    await calendarPanel.click();
+    await page.locator('iframe.dsh-office-account-panel[data-office-section="calendar"]:visible').waitFor();
+    const openInactive = await todoFrame.contentFrame().locator('body').evaluate(async (_body, value) => new Promise(resolvePromise => {
+      const timer = setTimeout(() => { globalThis.removeEventListener('message', receive); resolvePromise({ error: 'timeout' }); }, 5000);
+      /** @param {MessageEvent} event */
+      const receive = event => {
+        if (event.source !== globalThis.parent || event.origin !== globalThis.location.origin || event.data?.type !== 'dsh-office:todo-chat-opened'
+          || event.data?.requestId !== value.requestId || event.data?.sessionId !== value.sessionId) return;
+        clearTimeout(timer); globalThis.removeEventListener('message', receive); resolvePromise(event.data);
+      };
+      globalThis.addEventListener('message', receive);
+      globalThis.parent.postMessage({ type: 'dsh-office:open-todo-chat', value }, globalThis.location.origin);
+    }), openRetry);
+    assert.match(String(/** @type {{ error?: string }} */ (openInactive).error), /could not be opened/iu, 'Inactive To-Do must receive a prompt open failure');
+    await todoPanel.click();
+    await todoFrame.waitFor({ state: 'visible' });
+    const openAcknowledgement = await todoFrame.contentFrame().locator('body').evaluate(async (_body, value) => new Promise(resolvePromise => {
+      const timer = setTimeout(() => { globalThis.removeEventListener('message', receive); resolvePromise({ error: 'timeout' }); }, 10000);
+      /** @param {MessageEvent} event */
+      const receive = event => {
+        if (event.source !== globalThis.parent || event.origin !== globalThis.location.origin || event.data?.type !== 'dsh-office:todo-chat-opened'
+          || event.data?.requestId !== value.requestId || event.data?.sessionId !== value.sessionId) return;
+        clearTimeout(timer); globalThis.removeEventListener('message', receive); resolvePromise(event.data);
+      };
+      globalThis.addEventListener('message', receive);
+      globalThis.parent.postMessage({ type: 'dsh-office:open-todo-chat', value }, globalThis.location.origin);
+    }), openRetry);
+    assert.equal(/** @type {{ error?: string }} */ (openAcknowledgement).error, undefined, 'Retry did not acknowledge the same reserved conversation');
+    await page.locator('[contenteditable="true"]').filter({ hasText: 'Review the prepared task.' }).waitFor({ state: 'visible', timeout: 10000 });
+    await todoPanel.click();
+    await todoFrame.waitFor({ state: 'visible' });
+    const alreadyOpened = await todoFrame.contentFrame().locator('body').evaluate(async (_body, value) => new Promise(resolvePromise => {
+      const timer = setTimeout(() => { globalThis.removeEventListener('message', receive); resolvePromise({ error: 'timeout' }); }, 5000);
+      /** @param {MessageEvent} event */
+      const receive = event => {
+        if (event.source !== globalThis.parent || event.origin !== globalThis.location.origin || event.data?.type !== 'dsh-office:todo-chat-opened'
+          || event.data?.requestId !== value.requestId || event.data?.sessionId !== value.sessionId) return;
+        clearTimeout(timer); globalThis.removeEventListener('message', receive); resolvePromise(event.data);
+      };
+      globalThis.addEventListener('message', receive);
+      globalThis.parent.postMessage({ type: 'dsh-office:open-todo-chat', value }, globalThis.location.origin);
+    }), openRetry);
+    assert.match(String(/** @type {{ error?: string }} */ (alreadyOpened).error), /could not be opened/iu, 'A completed conversation reservation remained active');
+    const abandonedRetry = await todoFrame.contentFrame().locator('body').evaluate(async () => {
+      const value = { requestId: crypto.randomUUID(), sessionId: crypto.randomUUID() };
+      return new Promise((resolvePromise, reject) => {
+        const timer = setTimeout(() => { globalThis.removeEventListener('message', receive); reject(new Error('To-Do reservation timed out')); }, 10000);
+        /** @param {MessageEvent} event */
+        const receive = event => {
+          if (event.source !== globalThis.parent || event.origin !== globalThis.location.origin || event.data?.type !== 'dsh-office:todo-chat-prepared'
+            || event.data?.requestId !== value.requestId || event.data?.sessionId !== value.sessionId) return;
+          clearTimeout(timer); globalThis.removeEventListener('message', receive);
+          if (event.data.error) reject(new Error('To-Do reservation failed')); else resolvePromise(value);
+        };
+        globalThis.addEventListener('message', receive);
+        globalThis.parent.postMessage({ type: 'dsh-office:prepare-todo-chat', value }, globalThis.location.origin);
+      });
+    });
+    await calendarPanel.click();
+    await page.locator('iframe.dsh-office-account-panel[data-office-section="calendar"]:visible').waitFor();
+    await todoFrame.contentFrame().locator('body').evaluate(async (_body, value) => new Promise(resolvePromise => {
+      const timer = setTimeout(() => { globalThis.removeEventListener('message', receive); resolvePromise(undefined); }, 5000);
+      /** @param {MessageEvent} event */
+      const receive = event => {
+        if (event.source !== globalThis.parent || event.origin !== globalThis.location.origin || event.data?.type !== 'dsh-office:todo-chat-opened'
+          || event.data?.requestId !== value.requestId || event.data?.sessionId !== value.sessionId) return;
+        clearTimeout(timer); globalThis.removeEventListener('message', receive); resolvePromise(undefined);
+      };
+      globalThis.addEventListener('message', receive);
+      globalThis.parent.postMessage({ type: 'dsh-office:abandon-todo-chat', value }, globalThis.location.origin);
+      globalThis.parent.postMessage({ type: 'dsh-office:open-todo-chat', value }, globalThis.location.origin);
+    }), abandonedRetry);
+    await todoPanel.click();
+    await todoFrame.waitFor({ state: 'visible' });
+    const abandonedOpen = await todoFrame.contentFrame().locator('body').evaluate(async (_body, value) => new Promise(resolvePromise => {
+      const timer = setTimeout(() => { globalThis.removeEventListener('message', receive); resolvePromise({ error: 'timeout' }); }, 5000);
+      /** @param {MessageEvent} event */
+      const receive = event => {
+        if (event.source !== globalThis.parent || event.origin !== globalThis.location.origin || event.data?.type !== 'dsh-office:todo-chat-opened'
+          || event.data?.requestId !== value.requestId || event.data?.sessionId !== value.sessionId) return;
+        clearTimeout(timer); globalThis.removeEventListener('message', receive); resolvePromise(event.data);
+      };
+      globalThis.addEventListener('message', receive);
+      globalThis.parent.postMessage({ type: 'dsh-office:open-todo-chat', value }, globalThis.location.origin);
+    }), abandonedRetry);
+    assert.match(String(/** @type {{ error?: string }} */ (abandonedOpen).error), /could not be opened/iu, 'An inactive panel failed to abandon its exact reservation');
+    await calendarPanel.click();
+    await page.locator('iframe.dsh-office-account-panel[data-office-section="calendar"]:visible').waitFor();
+    const inactive = await todoFrame.contentFrame().locator('body').evaluate(async (_body, sessionId) => new Promise(resolvePromise => {
+      const requestId = crypto.randomUUID();
+      const timer = setTimeout(() => { globalThis.removeEventListener('message', receive); resolvePromise('timeout'); }, 5000);
+      /** @param {MessageEvent} event */
+      const receive = event => {
+        if (event.source !== globalThis.parent || event.origin !== globalThis.location.origin || event.data?.type !== 'dsh-office:todo-message-opened' || event.data?.requestId !== requestId) return;
+        clearTimeout(timer); globalThis.removeEventListener('message', receive); resolvePromise(event.data.error ?? 'success');
+      };
+      globalThis.addEventListener('message', receive);
+      globalThis.parent.postMessage({ type: 'dsh-office:open-todo-message', value: { requestId, sessionId, sequence: 0 } }, globalThis.location.origin);
+    }), targetSession);
+    assert.match(String(inactive), /interrupted/u, 'An inactive To-Do panel must get an immediate interrupted response');
+    await todoPanel.click();
+    await todoFrame.waitFor({ state: 'visible' });
+
+    // Hold one native request after its opening acknowledgement so that the
+    // shell's expected and later navigation transitions can be observed.
+    const held = await page.evaluate(() => {
+      const requestId = crypto.randomUUID();
+      const proof = { requestId, opened: false, cancelled: false, statuses: /** @type {string[]} */ ([]) };
+      /** @param {Event} event */
+      const cancel = event => {
+        if ((/** @type {CustomEvent<{requestId?: string}>} */ (event)).detail?.requestId === requestId) proof.cancelled = true;
+      };
+      globalThis.addEventListener('dsh-office:cancel-chat-message', cancel);
+      globalThis.addEventListener('dsh-office:open-chat-message-result', event => {
+        const value = /** @type {CustomEvent<{requestId?: string; status?: string}>} */ (event).detail;
+        if (value?.requestId === requestId && value.status) proof.statuses.push(value.status);
+      });
+      Object.assign(globalThis, { __dshHeldTodoJump: proof });
+      return requestId;
+    });
+    await todoFrame.contentFrame().locator('body').evaluate((_body, input) => {
+      globalThis.parent.postMessage({ type: 'dsh-office:open-todo-message', value: { requestId: input.requestId, sessionId: input.sessionId, sequence: 0 } }, globalThis.location.origin);
+    }, { requestId: held, sessionId: targetSession });
+    await waitFor('held message jump opening', () => page.evaluate(() => Boolean((/** @type {Window & {__dshHeldTodoJump?: {opened: boolean}}} */ (/** @type {unknown} */ (globalThis))).__dshHeldTodoJump?.opened)));
+    await preparedSession.row.click();
+    await todoFrame.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => Boolean((/** @type {Window & {__dshHeldTodoJump?: {cancelled: boolean}}} */ (/** @type {unknown} */ (globalThis))).__dshHeldTodoJump?.cancelled)), false,
+      'The expected switch to the requested conversation cancelled the jump');
+    await calendarPanel.click();
+    await waitFor('message jump cancellation after later panel navigation', () => page.evaluate(() => Boolean((/** @type {Window & {__dshHeldTodoJump?: {cancelled: boolean}}} */ (/** @type {unknown} */ (globalThis))).__dshHeldTodoJump?.cancelled))).catch(async error => {
+      throw new Error(`${String(error)}\nJump proof: ${JSON.stringify(await page.evaluate(() => (/** @type {Window & {__dshHeldTodoJump?: unknown}} */ (/** @type {unknown} */ (globalThis))).__dshHeldTodoJump))}\nVisible frames: ${JSON.stringify(await page.locator('iframe.dsh-office-account-panel:visible').allTextContents())}\nConsole: ${consoleMessages.slice(-20).join(' | ')}`);
+    });
+
+    await todoPanel.click();
+    await todoFrame.waitFor({ state: 'visible' });
+    const switched = await page.evaluate(() => {
+      const requestId = crypto.randomUUID();
+      const proof = { requestId, opened: false, cancelled: false };
+      globalThis.addEventListener('dsh-office:cancel-chat-message', event => {
+        if ((/** @type {CustomEvent<{requestId?: string}>} */ (event)).detail?.requestId === requestId) proof.cancelled = true;
+      });
+      Object.assign(globalThis, { __dshHeldTodoJump: proof });
+      return requestId;
+    });
+    await todoFrame.contentFrame().locator('body').evaluate((_body, input) => {
+      globalThis.parent.postMessage({ type: 'dsh-office:open-todo-message', value: { requestId: input.requestId, sessionId: input.sessionId, sequence: 0 } }, globalThis.location.origin);
+    }, { requestId: switched, sessionId: targetSession });
+    await waitFor('second held message jump opening', () => page.evaluate(() => Boolean((/** @type {Window & {__dshHeldTodoJump?: {opened: boolean}}} */ (/** @type {unknown} */ (globalThis))).__dshHeldTodoJump?.opened)));
+    await preparedSession.row.click();
+    await todoFrame.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => Boolean((/** @type {Window & {__dshHeldTodoJump?: {cancelled: boolean}}} */ (/** @type {unknown} */ (globalThis))).__dshHeldTodoJump?.cancelled)), false,
+      'Selecting the requested conversation cancelled the jump');
+    await page.locator(`[role="treeitem"][data-row-key="${exportedSessionKey}"]`).click();
+    await waitFor('message jump cancellation after a different conversation', () => page.evaluate(() => Boolean((/** @type {Window & {__dshHeldTodoJump?: {cancelled: boolean}}} */ (/** @type {unknown} */ (globalThis))).__dshHeldTodoJump?.cancelled)));
+
+    await todoPanel.click();
+    await todoFrame.waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      const requestId = crypto.randomUUID();
+      Object.assign(globalThis, { __dshAnnouncedTodoJump: requestId });
+      Object.assign(globalThis, { __dshHeldTodoJump: { requestId, opened: false, result: 'landed' } });
+    });
+    const announcedId = await page.evaluate(() => /** @type {Window & {__dshAnnouncedTodoJump: string}} */ (/** @type {unknown} */ (globalThis)).__dshAnnouncedTodoJump);
+    await todoFrame.contentFrame().locator('body').evaluate((_body, input) => {
+      globalThis.parent.postMessage({ type: 'dsh-office:open-todo-message', value: { requestId: input.requestId, sessionId: input.sessionId, sequence: 0 } }, globalThis.location.origin);
+    }, { requestId: announcedId, sessionId: targetSession });
+    await waitFor('linked message screen-reader announcement', async () => await page.locator('[data-office-message-announcement][role="status"][aria-live="polite"]').textContent() === 'Linked conversation message opened.');
+  }
+  await preparedSession.row.click();
+  if (process.env.DSH_VERIFY_TODO_HISTORY === '1') {
+    // Generate genuine native turns against the local fake model, then reload
+    // the shell so the picker must request older persisted session history.
+    const sessionId = preparedSession.key.slice('session:'.length);
+    const historyPath = `http://127.0.0.1:${fixturePort}/sessions/${encodeURIComponent(sessionId)}/events?offset=0&limit=1000`;
+    for (let index = 0; index < 55; index += 1) {
+      const marker = `To-Do history proof ${String(index).padStart(2, '0')}`;
+      const input = page.getByRole('textbox').last();
+      await input.fill(marker);
+      const send = page.getByRole('button', { name: 'Send message', exact: true });
+      await waitFor('history proof composer ready', async () => send.isEnabled());
+      await send.click();
+      await waitFor(`persisted history turn ${index}`, async () => {
+        const response = await fetch(historyPath);
+        if (!response.ok) return false;
+        const events = /** @type {Array<{seq: number; type: string; data?: unknown}>} */ (await response.json());
+        const message = events.find(event => event.type === 'user/message' && JSON.stringify(event.data).includes(marker));
+        return Boolean(message && events.some(event => event.type === 'turn/end' && event.seq > message.seq));
+      }, 30_000);
+    }
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const historySession = page.locator(`[role="treeitem"][data-row-key="${preparedSession.key}"]`);
+    await historySession.waitFor({ state: 'visible' });
+    await historySession.click();
+    const chatScroll = page.locator('[data-conversation-scroll]').last();
+    await chatScroll.waitFor({ state: 'visible' });
+    const scrollBefore = await chatScroll.evaluate(element => { element.scrollTop = Math.floor(element.scrollHeight / 2); return element.scrollTop; });
+    await page.getByRole('button', { name: 'Add a message to To-Do', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Choose a conversation message' });
+    await picker.waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Add a message to To-Do', exact: true }).click();
+    await picker.waitFor({ state: 'visible' });
+    const oldest = picker.getByRole('button', { name: 'You: To-Do history proof 00', exact: true });
+    let pages = 0;
+    while (!await oldest.isVisible()) {
+      assert.ok(pages++ < 50, 'The oldest message could not be reached in the native picker');
+      const older = picker.getByRole('button', { name: 'Older messages', exact: true });
+      await older.waitFor({ state: 'visible' });
+      await waitFor('older message page ready', async () => older.isEnabled());
+      await older.click();
+      await waitFor('older message page settled', async () => (await picker.getByText('Loading messages…', { exact: true }).count()) === 0);
+    }
+    assert.ok(pages > 0, 'The native proof did not navigate beyond the first message page');
+    assert.ok(historyPages.some(before => before !== null), 'The native picker did not request an older owner page');
+    assert.equal(await chatScroll.evaluate(element => element.scrollTop), scrollBefore, 'Paging To-Do messages changed the native chat scroll position');
+    await oldest.click();
+    const capture = page.getByRole('dialog', { name: 'Add to To-Do' });
+    await capture.getByRole('button', { name: 'Add to-do', exact: true }).click();
+    await capture.waitFor({ state: 'hidden' });
+    const latest = capturedTodos.at(-1);
+    assert.equal(latest?.title, 'You: To-Do history proof 00');
+    assert.equal(latest?.sources?.[0]?.type, 'message');
+    assert.equal(latest?.sources?.[0]?.parentId, sessionId);
+    assert.match(latest?.sources?.[0]?.id ?? '', /^\d+$/u);
+    const savedEvents = /** @type {Array<{seq: number; type: string; data?: unknown}>} */ (await (await fetch(historyPath)).json());
+    const capturedEvent = savedEvents.find(event => String(event.seq) === latest?.sources?.[0]?.id);
+    assert.ok(capturedEvent && capturedEvent.type === 'user/message');
+    assert.ok(JSON.stringify(capturedEvent.data).includes('To-Do history proof 00'), 'The captured sequence does not identify the selected message');
+    const assistantEvent = savedEvents.find(event => event.seq > capturedEvent.seq && event.type === 'assistant/message');
+    assert.ok(assistantEvent, 'The oldest test turn did not contain an assistant message');
+    const interimAssistant = savedEvents.find(event => event.type === 'assistant/message' && JSON.stringify(event.data).includes('First assistant note before tool call.'));
+    assert.ok(interimAssistant, 'The tool-use turn did not persist its interim assistant message');
+    // Exercise native Chat's own older-history action before the exact jump.
+    const loadEarlier = page.getByRole('button', { name: 'Load earlier', exact: true });
+    await loadEarlier.click();
+    /** @param {number} sequence */
+    const navigateMessage = sequence => page.evaluate(async ({ requestedSession, requestedSequence }) => {
+      return new Promise(resolvePromise => {
+        const requestId = crypto.randomUUID();
+        const timeout = setTimeout(() => { globalThis.removeEventListener('dsh-office:open-chat-message-result', receive); resolvePromise({ status: 'timeout' }); }, 15_000);
+        /** @param {Event} event */
+        const receive = event => {
+          const value = /** @type {CustomEvent<{requestId?: string; status?: string}>} */ (event).detail;
+          if (value?.requestId !== requestId || value.status === 'opening') return;
+          clearTimeout(timeout); globalThis.removeEventListener('dsh-office:open-chat-message-result', receive); resolvePromise(value);
+        };
+        globalThis.addEventListener('dsh-office:open-chat-message-result', receive);
+        globalThis.dispatchEvent(new CustomEvent('dsh-office:open-chat-message', { detail: { requestId, sessionId: requestedSession, sequence: requestedSequence } }));
+      });
+    }, { requestedSession: sessionId, requestedSequence: sequence });
+    assert.equal((/** @type {{status: string}} */ (await navigateMessage(capturedEvent.seq))).status, 'landed', 'The old user message did not open');
+    const target = page.locator('[data-chat-node-key][data-dsh-office-message-target]');
+    await target.waitFor({ state: 'visible' });
+    assert.match(await target.innerText(), /To-Do history proof 00/u, 'The user message marker selected the wrong chat node');
+    assert.equal((/** @type {{status: string}} */ (await navigateMessage(assistantEvent.seq))).status, 'landed', 'The old assistant message did not open');
+    await target.waitFor({ state: 'visible' });
+    assert.match(await target.innerText(), /The local integration test completed successfully/u, 'The assistant marker selected the wrong chat node');
+    assert.equal((/** @type {{status: string}} */ (await navigateMessage(interimAssistant.seq))).status, 'landed', 'The interim assistant message did not open');
+    await target.waitFor({ state: 'visible' });
+    assert.match(await target.innerText(), /First assistant note before tool call/u, 'The interim assistant marker selected the wrong chat node');
+    assert.equal((/** @type {{status: string}} */ (await navigateMessage(49_999))).status, 'unavailable', 'A missing message must not resolve to another chat node');
+    const cancelled = await page.evaluate(async ({ requestedSession, sequence }) => {
+      return new Promise(resolvePromise => {
+        const requestId = crypto.randomUUID();
+        /** @type {string[]} */
+        const statuses = [];
+        /** @param {Event} event */
+        const receive = event => {
+          const value = /** @type {CustomEvent<{requestId?: string; status?: string}>} */ (event).detail;
+          if (value?.requestId === requestId && value.status && value.status !== 'opening') statuses.push(value.status);
+        };
+        globalThis.addEventListener('dsh-office:open-chat-message-result', receive);
+        globalThis.dispatchEvent(new CustomEvent('dsh-office:open-chat-message', { detail: { requestId, sessionId: requestedSession, sequence } }));
+        globalThis.dispatchEvent(new CustomEvent('dsh-office:cancel-chat-message', { detail: { requestId } }));
+        setTimeout(() => { globalThis.removeEventListener('dsh-office:open-chat-message-result', receive); resolvePromise(statuses); }, 300);
+      });
+    }, { requestedSession: sessionId, sequence: capturedEvent.seq });
+    assert.deepEqual(cancelled, ['interrupted'], 'A cancelled jump must not land or issue another terminal result');
+    const superseded = await page.evaluate(async ({ requestedSession, firstSequence, secondSequence }) => {
+      return new Promise(resolvePromise => {
+        const firstId = crypto.randomUUID(); const secondId = crypto.randomUUID();
+        /** @type {Record<string, string>} */
+        const statuses = {};
+        const timeout = setTimeout(() => { globalThis.removeEventListener('dsh-office:open-chat-message-result', receive); resolvePromise(statuses); }, 15_000);
+        /** @param {Event} event */
+        const receive = event => {
+          const value = /** @type {CustomEvent<{requestId?: string; status?: string}>} */ (event).detail;
+          if (!value.requestId || !value.status || value.status === 'opening' || (value.requestId !== firstId && value.requestId !== secondId)) return;
+          statuses[value.requestId === firstId ? 'first' : 'second'] = value.status;
+          if (statuses.first && statuses.second) { clearTimeout(timeout); globalThis.removeEventListener('dsh-office:open-chat-message-result', receive); resolvePromise(statuses); }
+        };
+        globalThis.addEventListener('dsh-office:open-chat-message-result', receive);
+        globalThis.dispatchEvent(new CustomEvent('dsh-office:open-chat-message', { detail: { requestId: firstId, sessionId: requestedSession, sequence: firstSequence } }));
+        globalThis.dispatchEvent(new CustomEvent('dsh-office:open-chat-message', { detail: { requestId: secondId, sessionId: requestedSession, sequence: secondSequence } }));
+      });
+    }, { requestedSession: sessionId, firstSequence: capturedEvent.seq, secondSequence: assistantEvent.seq });
+    assert.deepEqual(superseded, { first: 'superseded', second: 'landed' }, 'A newer jump must safely supersede the earlier one');
+  }
   const reorderFirst = await createCompletedWorkspaceSession('Create the first local session for the native reorder proof.');
   const reorderSecond = await createCompletedWorkspaceSession('Create the second local session for the native reorder proof.');
   const renderedReorderFacts = await page.evaluate(([firstKey, secondKey]) => {
@@ -1342,6 +1895,29 @@ try {
   assert.equal(await moveSelected.isDisabled(), true, 'The old account selection survived an account switch');
   await scopePage.close();
 
+  // A retained contextual capture must not survive a workspace identity
+  // change, including when the next account happens to use the same source ID.
+  const identityPage = await context.newPage();
+  await identityPage.setViewportSize({ width: 1440, height: 960 });
+  await identityPage.goto(runtimeBase, { waitUntil: 'domcontentloaded' });
+  await identityPage.getByText('Frontend verifier', { exact: true }).first().waitFor({ state: 'visible' });
+  const identityCapture = identityPage.getByRole('dialog', { name: 'Add to To-Do' });
+  const identityInput = identityCapture.getByRole('textbox', { name: 'To-do' });
+  await identityPage.evaluate(input => globalThis.dispatchEvent(new globalThis.CustomEvent('dsh-office:open-todo-capture', { detail: input })), messageCapture);
+  await identityCapture.waitFor({ state: 'visible' });
+  await identityInput.fill('Private draft from the first workspace');
+  await identityCapture.getByRole('button', { name: 'Cancel', exact: true }).click();
+  fixtureIdentity = { workspaceId: 'frontend-proof-workspace-2', userId: 'frontend-proof-user-2', organisationId: 'frontend-proof-org-2', accountName: 'Frontend verifier 2' };
+  const identityReload = identityPage.waitForEvent('load');
+  await identityPage.evaluate(() => globalThis.dispatchEvent(new globalThis.Event('dsh-office:refresh-context')));
+  await identityReload;
+  await identityPage.getByText('Frontend verifier 2', { exact: true }).first().waitFor({ state: 'visible' });
+  await identityPage.evaluate(input => globalThis.dispatchEvent(new globalThis.CustomEvent('dsh-office:open-todo-capture', { detail: input })), messageCapture);
+  await identityCapture.waitFor({ state: 'visible' });
+  assert.equal(await identityInput.inputValue(), messageCapture.title, 'A contextual capture draft crossed a workspace identity change');
+  await identityPage.close();
+  fixtureIdentity = { workspaceId: 'frontend-proof-workspace', userId: 'frontend-proof-user', organisationId: 'frontend-proof-org', accountName: 'Frontend verifier' };
+
   assert.deepEqual(pageErrors, [], `Browser page errors: ${pageErrors.join('\n')}`);
   const moduleErrors = consoleMessages.filter(message => /(?:jsx-runtime|invalid hook|react|module not found|cannot find module|referenceerror|typeerror)/iu.test(message));
   assert.deepEqual(moduleErrors, [], `React/module errors: ${moduleErrors.join('\n')}`);
@@ -1382,7 +1958,7 @@ try {
       conversationCreated: false,
       modelRequested: false,
     },
-    views: { email: true, schedules: true, nativeChat: true },
+    views: { email: true, schedules: true, nativeChat: true, todoGlobalCapture: true },
     schedule: { created: true, edited: true, runLocally: true, historyRead: true, deleted: true },
     email: {
       account,
@@ -1404,6 +1980,8 @@ try {
     chat: {
       nativeSessionSelected: true,
       fakeModelCompleted: true,
+      todoPrepareAction: true,
+      ...(process.env.DSH_VERIFY_TODO_HISTORY === '1' ? { todoHistoryPagingAndMessageJumps: true } : {}),
       firstUseWorkspaceInitialised: true,
       messageFeedbackAddedAndRetracted: true,
       attachmentUploaded: true,

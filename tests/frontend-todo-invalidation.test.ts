@@ -16,7 +16,7 @@ describe('To-Do invalidation', () => {
       expect(request.mock.calls[0]![1].headers['idempotency-key']).toBe('c96a2bec-2f85-4219-bbd2-8be28932300c');
       expect(local).toHaveBeenCalledTimes(1);
       expect(forward).toHaveBeenCalledTimes(1);
-      await expect(client.create('Call')).rejects.toThrow('unavailable');
+      await expect(client.create('Call')).rejects.toThrow('Could not confirm the change');
       expect(forward).toHaveBeenCalledTimes(1);
       receiveTodoInvalidation();
       expect(local).toHaveBeenCalledTimes(2);

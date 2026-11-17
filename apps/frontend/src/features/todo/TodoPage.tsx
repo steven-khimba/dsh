@@ -8,59 +8,128 @@ import { Dialog, ConfirmDialog } from '../../shared/Dialog.js';
 import { encodeEntityRouteSegment } from '../../contracts/entity-route.js';
 import { dateInTimeZone } from '../../shared/date-time.js';
 import { PageHeader } from '../../shared/PageHeader.js';
+import { GhostIconButton } from '../../shared/GhostIconButton.js';
+import { editableChecklist, todoPropertyIds } from './model.js';
+import { TodoLaunchReviewRequired } from '../../adapters/todo-launch-receipts.js';
+import { loadTodoSourceDetail, type TodoSourceDetail } from '../../adapters/todo-source-detail.js';
+import { resolveTodoMarketingSources } from '../../adapters/todo-property-context.js';
+import { TodoSourceDetailView } from './TodoSourceDetail.js';
+import { openDocumentPreview } from '../../shared/document-preview.js';
+import {
+  createTodoCreateRecovery,
+  TodoCreateRecoveryError,
+  type TodoCreateInspection,
+  type TodoCreatePayload,
+  type TodoCreateReceipt,
+} from '../../adapters/todo-create-recovery.js';
 import './todo.css';
 
 const columns: readonly { id: TodoStatus; label: string }[] = [
   { id: 'todo', label: 'To do' }, { id: 'in_progress', label: 'In progress' },
   { id: 'waiting', label: 'Waiting' }, { id: 'done', label: 'Done' },
 ];
-const errorText = (error: unknown) => error instanceof OfficeRequestError && error.status === 409
+const errorText = (error: unknown) => error instanceof OfficeRequestError && error.status === 409 && (error.code === 'revision_conflict' || error.code === undefined)
   ? 'This task changed elsewhere. The latest version has been loaded.' : error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 
-type Filter = 'all' | 'today' | 'overdue' | 'high';
+type Filter = 'all' | 'today' | 'overdue';
 type Editor = { task: TodoTask; title: string; notes: string; dueDate: string; priority: TodoPriority; checklist: TodoChecklistItem[]; sources: TodoSource[]; newCheck: string };
-const editorFor = (task: TodoTask): Editor => ({ task, title: task.title, notes: task.notes, dueDate: task.dueDate ?? '', priority: task.priority, checklist: [...task.checklist], sources: [...task.sources], newCheck: '' });
+const editorFor = (task: TodoTask): Editor => ({ task, title: task.title, notes: task.notes, dueDate: task.dueDate ?? '', priority: task.priority, checklist: editableChecklist(task.checklist), sources: [...task.sources], newCheck: '' });
+type CreateRecoveryView = { readonly inspection: TodoCreateInspection; readonly receipt?: TodoCreateReceipt; readonly storageError?: string };
+const inspectCreateRecovery = (recovery: ReturnType<typeof createTodoCreateRecovery> | undefined): CreateRecoveryView => {
+  if (!recovery) return { inspection: { state: 'review', reason: 'invalid' }, storageError: 'The private workspace identity is unavailable. No to-do can be sent safely.' };
+  try {
+    const inspection = recovery.inspect();
+    return { inspection, ...(inspection.state !== 'none' && inspection.receipt ? { receipt: inspection.receipt } : {}) };
+  } catch (error) {
+    return { inspection: { state: 'review', reason: 'invalid' }, storageError: error instanceof Error ? error.message : 'This tab cannot read the earlier request.' };
+  }
+};
 
-export function TodoPage(props: FeatureProps & { readonly onStartConversation?: (task: TodoTask, propertyId?: string) => Promise<void> }) {
+export function TodoPage(props: FeatureProps & { readonly onStartConversation?: (task: TodoTask, propertyId?: string) => Promise<void>; readonly onCheckConversationRetry?: (taskId: string) => { readonly sessionId: string; readonly attempted: boolean; readonly propertyId?: string } | undefined; readonly onDiscardConversationRetry?: (taskId: string) => void; readonly prepareTask?: { readonly taskId: string; readonly requestId: string }; readonly onPrepareConsumed?: () => void }) {
   const client = useMemo(() => createTodoClient(props.client), [props.client]);
+  const createRecovery = useMemo(() => props.profile.organisationId && props.workspaceId ? createTodoCreateRecovery({
+    userId: props.profile.user.id, organisationId: props.profile.organisationId, workspaceId: props.workspaceId,
+  }) : undefined, [props.profile.organisationId, props.profile.user.id, props.workspaceId]);
+  const initialCreateRecovery = useMemo(() => inspectCreateRecovery(createRecovery), [createRecovery]);
   const active = usePanelActive();
   const loadGeneration = useRef(0);
-  const createRequest = useRef<string | undefined>(undefined);
+  const historyGeneration = useRef(0);
   const [changes, setChanges] = useState<readonly TodoChange[]>([]);
+  const [historyCursor, setHistoryCursor] = useState<string>();
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [tasks, setTasks] = useState<readonly TodoTask[]>([]);
   const [next, setNext] = useState<string>();
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const conversationPending = useRef(false);
   const [boardRevision, setBoardRevision] = useState(0);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
+  const [statusFilter, setStatusFilter] = useState<TodoStatus | 'all'>('all');
+  const [priorityFilter, setPriorityFilter] = useState<TodoPriority | 'all'>('all');
   const [archived, setArchived] = useState(false);
   const [view, setView] = useState<'board' | 'list'>('board');
   const [proactive, setProactive] = useState(true);
   const [timeZone, setTimeZone] = useState('Europe/Dublin');
   const [zoneDraft, setZoneDraft] = useState('Europe/Dublin');
-  const [title, setTitle] = useState('');
+  const [title, setTitle] = useState(initialCreateRecovery.receipt?.payload.title ?? '');
+  const [createView, setCreateView] = useState(initialCreateRecovery);
   const [editor, setEditor] = useState<Editor>();
+  const [sourceDetail, setSourceDetail] = useState<TodoSourceDetail>();
+  const [sourceLoading, setSourceLoading] = useState(false);
+  const sourceGeneration = useRef(0);
+  const sourceRequest = useRef<AbortController | undefined>(undefined);
   const [removing, setRemoving] = useState<TodoTask>();
   const [dragged, setDragged] = useState<string>();
+  const [orderAnnouncement, setOrderAnnouncement] = useState('');
   const [conversationTask, setConversationTask] = useState<TodoTask>();
+  const [conversationProperties, setConversationProperties] = useState<readonly string[]>([]);
   const [conversationProperty, setConversationProperty] = useState('');
+  const [reviewLaunch, setReviewLaunch] = useState<{ task: TodoTask; message: string; reason: TodoLaunchReviewRequired['reason']; propertyId?: string; sessionId?: string }>();
+  const closeEditor = () => { sourceGeneration.current += 1; sourceRequest.current?.abort(); sourceRequest.current = undefined; setSourceLoading(false); setSourceDetail(undefined); setEditor(undefined); };
+  useEffect(() => () => { sourceRequest.current?.abort(); }, []);
 
   const load = useCallback(async (cursor?: string) => {
     const generation = ++loadGeneration.current;
     setLoading(true); setError('');
     try {
       const today = dateInTimeZone(new Date(), timeZone);
-      const result = await client.list(archived, cursor, { query: query.trim(), ...(filter === 'high' ? { priority: 'high' as const } : {}), ...(filter === 'today' ? { dueOn: today } : {}), ...(filter === 'overdue' ? { dueBefore: today } : {}) });
+      const filters = { query: query.trim(), ...(priorityFilter !== 'all' ? { priority: priorityFilter } : {}), ...(statusFilter !== 'all' ? { status: statusFilter } : {}), ...(filter === 'today' ? { dueOn: today } : {}), ...(filter === 'overdue' ? { dueBefore: today } : {}) };
+      let restarted = false;
+      let result;
+      try { result = await client.list(archived, cursor, filters); }
+      catch (reason) {
+        if (!cursor || !(reason instanceof OfficeRequestError) || reason.status !== 409 || reason.code !== 'pagination_stale') throw reason;
+        if (generation !== loadGeneration.current) return;
+        result = await client.list(archived, undefined, filters);
+        restarted = true;
+      }
       if (generation !== loadGeneration.current) return;
-      setTasks(current => cursor ? [...current, ...result.tasks] : result.tasks);
+      setTasks(current => cursor && !restarted ? [...current, ...result.tasks] : result.tasks);
       setNext(result.nextCursor ?? undefined); setBoardRevision(result.boardRevision);
-      client.recent().then(items => { if (generation === loadGeneration.current) setChanges(items); }).catch((reason: unknown) => { if (generation === loadGeneration.current) setError(errorText(reason)); });
+      if (restarted) setError('Your to-dos changed. The list has been refreshed.');
+      if (!cursor || restarted) {
+        const historyRequest = ++historyGeneration.current;
+        setHistoryLoading(false);
+        client.recent().then(page => { if (historyRequest === historyGeneration.current) { setChanges(page.changes); setHistoryCursor(page.nextCursor); } }).catch((reason: unknown) => { if (historyRequest === historyGeneration.current) setError(errorText(reason)); });
+      }
     } catch (reason) { if (generation === loadGeneration.current) setError(errorText(reason)); }
     finally { if (generation === loadGeneration.current) setLoading(false); }
-  }, [archived, client, filter, query, timeZone]);
-  useEffect(() => { if (!active) return; let cancelled = false; queueMicrotask(() => { if (!cancelled) load().catch((reason: unknown) => { setError(errorText(reason)); }); }); return () => { cancelled = true; loadGeneration.current += 1; }; }, [active, load]);
+  }, [archived, client, filter, priorityFilter, query, statusFilter, timeZone]);
+  const loadMoreHistory = async () => {
+    if (!historyCursor || historyLoading) return;
+    const generation = ++historyGeneration.current;
+    setHistoryLoading(true);
+    try {
+      const page = await client.recent(historyCursor);
+      if (generation !== historyGeneration.current) return;
+      setChanges(current => [...current, ...page.changes.filter(change => !current.some(item => item.receiptId === change.receiptId))]);
+      setHistoryCursor(page.nextCursor);
+    } catch (reason) { if (generation === historyGeneration.current) setError(errorText(reason)); }
+    finally { if (generation === historyGeneration.current) setHistoryLoading(false); }
+  };
+  useEffect(() => { if (!active) return; let cancelled = false; queueMicrotask(() => { if (!cancelled) load().catch((reason: unknown) => { setError(errorText(reason)); }); }); return () => { cancelled = true; loadGeneration.current += 1; historyGeneration.current += 1; }; }, [active, load]);
   useEffect(() => { let cancelled = false; client.preferences().then(result => { if (!cancelled) { setView(result.view); setProactive(result.proactive); setTimeZone(result.timeZone); setZoneDraft(result.timeZone); } }).catch((reason: unknown) => { if (!cancelled) setError(errorText(reason)); }); return () => { cancelled = true; }; }, [client]);
   useEffect(() => subscribeTodoInvalidation(() => { if (active) load().catch((reason: unknown) => { setError(errorText(reason)); }); }), [active, load]);
   const replace = (task: TodoTask) => {
@@ -74,66 +143,192 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
   };
   const move = async (task: TodoTask, status: TodoStatus, beforeId: string | null) => {
     if (task.id === beforeId) return;
-    loadGeneration.current += 1; setBusy(true); setError('');
-    try { const result = await client.move(task, boardRevision, status, beforeId); setBoardRevision(result.boardRevision); await load(); }
+    loadGeneration.current += 1; setBusy(true); setError(''); setOrderAnnouncement('');
+    try { const result = await client.move(task, boardRevision, status, beforeId); setBoardRevision(result.boardRevision); await load(); setOrderAnnouncement(`${task.title} moved.`); }
     catch (reason) { if (reason instanceof OfficeRequestError && reason.status === 409) await load(); setError(errorText(reason)); }
     finally { setBusy(false); }
   };
+  const createUncertain = createView.inspection.state !== 'none' || createView.storageError !== undefined;
+  const createRetryable = createView.inspection.state === 'retryable' && createView.receipt !== undefined && !createView.storageError;
+  const createExpired = createView.inspection.state === 'review';
+  const refreshCreateRecovery = (fallback?: string, allowSettled = false, staleReceipt?: TodoCreateReceipt) => {
+    const next = inspectCreateRecovery(createRecovery);
+    const prior = staleReceipt ?? createView.receipt;
+    setCreateView(next.inspection.state === 'none' && (createUncertain || prior) && !allowSettled
+      ? { inspection: { state: 'review', reason: 'invalid' }, ...(prior ? { receipt: prior } : {}) }
+      : next);
+    if (next.receipt) setTitle(next.receipt.payload.title);
+    if (next.storageError) setError(next.storageError);
+    else if (fallback) setError(fallback);
+  };
   const add = async (event: SyntheticEvent<HTMLFormElement>) => {
-    event.preventDefault(); const submitted = title; const value = submitted.trim(); if (!value || busy) return;
-    const requestId = createRequest.current ??= crypto.randomUUID();
+    event.preventDefault(); const submitted = title; const value = submitted.trim();
+    if (!value || busy || archived || !createRecovery || createUncertain && !createRetryable) return;
     loadGeneration.current += 1; setBusy(true); setError('');
-    try { const task = await client.create(value, undefined, requestId); setTasks(current => [task, ...current]); if (createRequest.current === requestId) createRequest.current = undefined; setTitle(current => current === submitted ? '' : current); }
-    catch (reason) { setError(errorText(reason)); }
+    let receipt: TodoCreateReceipt | undefined;
+    let definitiveCleared = false;
+    try {
+      const payload: TodoCreatePayload = createView.receipt?.payload ?? { title: value };
+      receipt = createRecovery.reserve(payload, createView.receipt?.requestId ?? null);
+      receipt = createRecovery.beginAttempt(receipt.requestId);
+      setCreateView({ inspection: { state: 'retryable', receipt }, receipt }); setTitle(receipt.payload.title);
+      const task = await client.create(receipt.payload.title, receipt.payload.sources, receipt.requestId);
+      createRecovery.confirm(receipt.requestId);
+      setTasks(current => task.archived === archived ? [task, ...current.filter(item => item.id !== task.id)] : current);
+      setCreateView({ inspection: { state: 'none' } });
+      setTitle(current => current === submitted || current === receipt?.payload.title ? '' : current);
+    }
+    catch (reason) {
+      if (receipt && reason instanceof OfficeRequestError && reason.code === 'todo_retry_expired') {
+        try { createRecovery.markExpired(receipt.requestId); } catch { /* The refresh below keeps the request blocked. */ }
+      } else if (receipt && reason instanceof OfficeRequestError && reason.status >= 400 && reason.status < 500
+        && reason.status !== 408 && reason.status !== 429 && reason.code !== 'todo_uncertain'
+        && reason.code !== 'organisation_changed' && reason.code !== 'request_conflict') {
+        client.discardUncertainCreate(receipt.payload.title, receipt.payload.sources, receipt.requestId);
+        try { if (receipt.leaseId) { createRecovery.failDefinitive(receipt.requestId, receipt.leaseId); definitiveCleared = true; } } catch { /* A retained receipt remains safe to review. */ }
+      }
+      refreshCreateRecovery(errorText(reason), definitiveCleared, receipt);
+    }
     finally { setBusy(false); }
   };
   const save = async (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault(); if (!editor || !editor.title.trim()) return;
     const updated = await mutate(editor.task, { title: editor.title.trim(), notes: editor.notes, dueDate: editor.dueDate || null, priority: editor.priority, checklist: editor.checklist, ...(editor.sources.length !== editor.task.sources.length ? { sources: editor.sources } : {}) });
-    if (updated) setEditor(undefined);
+    if (updated) closeEditor();
   };
-  const visible = tasks.filter(task => {
+  const visible = tasks.filter(task => task.archived === archived).filter(task => {
     const text = query.trim().toLocaleLowerCase();
     if (text && !`${task.title} ${task.notes}`.toLocaleLowerCase().includes(text)) return false;
-    if (filter === 'high' && task.priority !== 'high') return false;
+    if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
+    if (statusFilter !== 'all' && task.status !== statusFilter) return false;
     if (filter === 'today' && (task.dueDate !== dateInTimeZone(new Date(), timeZone) || task.status === 'done')) return false;
     if (filter === 'overdue' && (!task.dueDate || task.dueDate >= dateInTimeZone(new Date(), timeZone) || task.status === 'done')) return false;
     return true;
   });
+  const canReorder = !archived && !query.trim() && filter === 'all' && priorityFilter === 'all';
+  const neighbours = new Map<string, { previous: TodoTask | undefined; next: TodoTask | undefined; afterNext: TodoTask | undefined }>();
+  for (const column of columns) {
+    const items = visible.filter(task => task.status === column.id);
+    items.forEach((task, index) => { neighbours.set(task.id, { previous: items[index - 1], next: items[index + 1], afterNext: items[index + 2] }); });
+  }
   const openSource = async (task: TodoTask, index: number) => {
+    const requestGeneration = ++sourceGeneration.current;
+    sourceRequest.current?.abort();
+    const controller = new AbortController(); sourceRequest.current = controller;
+    setSourceLoading(true);
+    try {
     const source = await client.source(task, index);
+    if (sourceGeneration.current !== requestGeneration) return;
     const org = props.profile.organisationId;
-    if (source.type === 'message' && typeof source['parentId'] === 'string') { await props.onLaunch({ sessionId: source['parentId'] }); return; }
+    if (source.type === 'message' && typeof source['parentId'] === 'string') {
+      const sequence = Number(source.id);
+      if (!props.onOpenTodoMessage || !Number.isSafeInteger(sequence) || sequence < 0) throw new Error('This linked conversation message is unavailable.');
+      await props.onOpenTodoMessage(sequence, source['parentId'], controller.signal); return;
+    }
     if (source.type === 'calendar') { props.onNavigate(`#calendar/event/${encodeURIComponent(source.id)}`); return; }
-    if (source.type === 'email') { props.onNavigate('#email'); return; }
-    if (source.type === 'file' && !(typeof source['parentId'] === 'string' && source['parentId'].startsWith('crm:'))) { downloadTodoFile(source.id); return; }
+    if (source.type === 'email' && typeof source['parentId'] === 'string' && props.onOpenTodoEmail) { props.onOpenTodoEmail(source.id, source['parentId']); return; }
+    if (source.type === 'file') {
+      if (typeof source['parentId'] === 'string' && source['parentId'].startsWith('crm:')) openDocumentPreview({ source: { owner: 'crm', documentId: source.id } });
+      else downloadTodoFile(source.id);
+      return;
+    }
     if (!org) throw new Error('The selected organisation is unavailable.');
     const orgPart = encodeEntityRouteSegment(org);
     if (source.type === 'person') { props.onNavigate(`#people/${orgPart}/${encodeEntityRouteSegment(source.id)}`); return; }
+    if (source.type === 'crm_task' || source.type === 'enquiry' || source.type === 'marketing') {
+      const detail = await loadTodoSourceDetail(props.client, source);
+      await client.source(task, index);
+      if (sourceGeneration.current === requestGeneration) setSourceDetail(detail);
+      return;
+    }
     const propertyId = source.type === 'property' ? source.id : source.type === 'file' && typeof source['parentId'] === 'string' && source['parentId'].startsWith('crm:') ? source['parentId'].slice(4) : typeof source['parentId'] === 'string' ? source['parentId'] : undefined;
     if (propertyId && ['property', 'crm_task', 'enquiry', 'marketing', 'file'].includes(source.type)) {
       const tab = source.type === 'file' ? 'documents' : source.type === 'marketing' ? 'marketing' : source.type === 'property' ? 'overview' : 'work';
       props.onNavigate(`#properties/${orgPart}/${encodeEntityRouteSegment(propertyId)}/${tab}`); return;
     }
     throw new Error('This linked item cannot be opened from To-Do yet.');
+    } finally { if (sourceRequest.current === controller) sourceRequest.current = undefined; if (sourceGeneration.current === requestGeneration) setSourceLoading(false); }
   };
-  const propertyIds = (task: TodoTask) => [...new Set(task.sources.flatMap(source => {
-    if (source.type === 'property') return [source.id];
-    if (['crm_task', 'enquiry', 'marketing'].includes(source.type) && typeof source['parentId'] === 'string') return [source['parentId']];
-    return [];
-  }))];
-  const startConversation = (task: TodoTask) => {
-    const ids = propertyIds(task);
-    if (ids.length > 1) { setConversationTask(task); setConversationProperty(ids[0] ?? ''); return; }
-    if (props.onStartConversation) props.onStartConversation(task, ids[0]).catch((reason: unknown) => { setError(errorText(reason)); });
+  const onStartConversation = props.onStartConversation;
+  const checkConversationRetry = props.onCheckConversationRetry;
+  const launchConversation = useCallback(async (task: TodoTask, propertyId?: string) => {
+    if (!onStartConversation || conversationPending.current) return;
+    conversationPending.current = true;
+    setBusy(true); setError('');
+    try {
+      await onStartConversation(task, propertyId);
+    }
+    catch (reason) {
+      await load();
+      if (reason instanceof TodoLaunchReviewRequired) setReviewLaunch({ task, message: reason.message, reason: reason.reason, ...(propertyId ? { propertyId } : {}), ...(reason.sessionId ? { sessionId: reason.sessionId } : {}) });
+      else setError(errorText(reason));
+    } finally { conversationPending.current = false; setBusy(false); }
+  }, [load, onStartConversation]);
+  const startConversation = useCallback(async (task: TodoTask) => {
+    if (conversationPending.current) return;
+    conversationPending.current = true;
+    setBusy(true); setError('');
+    try {
+      // Recovery must remain reachable even if a linked source is now offline.
+      const recovery = checkConversationRetry?.(task.id);
+      if (recovery?.attempted) {
+        const review = new TodoLaunchReviewRequired(recovery.sessionId, 'uncertain');
+        setReviewLaunch({ task, message: review.message, reason: review.reason, sessionId: recovery.sessionId, ...(recovery.propertyId ? { propertyId: recovery.propertyId } : {}) });
+        return;
+      }
+      const resolved = await resolveTodoMarketingSources(task, client, props.client);
+      const ids = todoPropertyIds({ sources: task.sources.map((source, index) => resolved.get(index) ?? source) });
+      if (ids.length > 1) { setConversationProperties(ids); setConversationTask(task); setConversationProperty(ids[0] ?? ''); return; }
+      conversationPending.current = false;
+      await launchConversation(task, ids[0]);
+    } catch (reason) {
+      if (reason instanceof OfficeRequestError && reason.status === 409) await load();
+      if (reason instanceof TodoLaunchReviewRequired) setReviewLaunch({ task, message: reason.message, reason: reason.reason, ...(reason.sessionId ? { sessionId: reason.sessionId } : {}) });
+      else setError(errorText(reason));
+    } finally { conversationPending.current = false; setBusy(false); }
+  }, [checkConversationRetry, client, launchConversation, load, props.client]);
+  const startNewReviewedConversation = async (task: TodoTask) => {
+    if (conversationPending.current) return;
+    conversationPending.current = true; setBusy(true); setError('');
+    try {
+      const current = await client.get(task.id);
+      props.onDiscardConversationRetry?.(task.id);
+      conversationPending.current = false;
+      await startConversation(current);
+    } catch (reason) { setError(errorText(reason)); }
+    finally { conversationPending.current = false; setBusy(false); }
   };
+  const prepareId = props.prepareTask?.taskId;
+  const prepareRequest = props.prepareTask?.requestId;
+  const prepareConversation = props.onStartConversation;
+  const consumePrepare = props.onPrepareConsumed;
+  const handledPrepare = useRef(new Set<string>());
+  useEffect(() => {
+    const handled = handledPrepare.current;
+    if (!prepareId || !prepareRequest || !prepareConversation || handled.has(prepareRequest)) return undefined;
+    if (busy || conversationPending.current) return undefined;
+    conversationPending.current = true;
+    const controller = new AbortController();
+    Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return client.get(prepareId);
+    }).then(async task => {
+      controller.signal.throwIfAborted();
+      if (task.archived) throw new Error('Restore this to-do before starting a conversation.');
+      handled.add(prepareRequest);
+      consumePrepare?.();
+      conversationPending.current = false;
+      await startConversation(task);
+    }).catch((reason: unknown) => { if (!controller.signal.aborted) { conversationPending.current = false; setBusy(false); handled.add(prepareRequest); consumePrepare?.(); setError(errorText(reason)); } });
+    return () => { controller.abort(); if (!handled.has(prepareRequest)) conversationPending.current = false; };
+  }, [busy, client, prepareConversation, prepareId, prepareRequest, consumePrepare, startConversation]);
   const changeView = (value: 'board' | 'list') => {
     client.setPreferences({ view: value }).then(result => { setView(result.view); }).catch((reason: unknown) => { setError(errorText(reason)); });
   };
-  const card = (task: TodoTask) => <article className="todo-card" key={task.id} draggable={!archived && !busy}
+  const card = (task: TodoTask) => <article className="todo-card" key={task.id} draggable={canReorder && !busy && !loading}
     onDragStart={() => { setDragged(task.id); }} onDragEnd={() => { setDragged(undefined); }}
-    onDragOver={event => { if (!archived) event.preventDefault(); }} onDrop={event => { event.preventDefault(); event.stopPropagation(); const moving = tasks.find(item => item.id === dragged); setDragged(undefined); if (moving) move(moving, task.status, task.id).catch((reason: unknown) => { setError(errorText(reason)); }); }}>
-    <div className="todo-card__top"><button type="button" className="todo-card__title" onClick={() => { setEditor(editorFor(task)); }}>{task.title}</button>
+    onDragOver={event => { if (canReorder && !busy && !loading) event.preventDefault(); }} onDrop={event => { event.preventDefault(); event.stopPropagation(); const moving = tasks.find(item => item.id === dragged); setDragged(undefined); if (canReorder && !busy && !loading && moving) move(moving, task.status, task.id).catch((reason: unknown) => { setError(errorText(reason)); }); }}>
+    <div className="todo-card__top"><button type="button" className="todo-card__title" onClick={() => { sourceGeneration.current += 1; setSourceLoading(false); setSourceDetail(undefined); setEditor(editorFor(task)); }}>{task.title}</button>
       {!archived ? <label className="todo-card__check"><input type="checkbox" aria-label={`Complete ${task.title}`} checked={task.status === 'done'} disabled={busy}
         onChange={event => { mutate(task, { status: event.target.checked ? 'done' : 'todo' }).catch((reason: unknown) => { setError(errorText(reason)); }); }} /></label> : null}</div>
     {task.notes ? <p className="todo-card__notes">{task.notes}</p> : null}
@@ -141,42 +336,71 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
       {task.priority === 'high' ? <span className="todo-card__priority">High priority</span> : null}
       {task.checklist.length ? <span>{task.checklist.filter(item => item.done).length}/{task.checklist.length} steps</span> : null}
       {task.sources.length ? <span>{task.sources.length} linked</span> : null}</div>
+    {!archived ? <div className="todo-card__order" role="group" aria-label={`Reorder ${task.title}`}>
+      <GhostIconButton icon="up" label={`Move ${task.title} earlier`} disabled={!canReorder || busy || loading || !neighbours.get(task.id)?.previous} onClick={() => { const previous = neighbours.get(task.id)?.previous; if (previous) move(task, task.status, previous.id).catch((reason: unknown) => { setError(errorText(reason)); }); }} />
+      <GhostIconButton icon="down" label={`Move ${task.title} later`} disabled={!canReorder || busy || loading || !neighbours.get(task.id)?.next || Boolean(next && !neighbours.get(task.id)?.afterNext)} onClick={() => { const sibling = neighbours.get(task.id); if (sibling?.next && (!next || sibling.afterNext)) move(task, task.status, sibling.afterNext?.id ?? null).catch((reason: unknown) => { setError(errorText(reason)); }); }} />
+    </div> : null}
     <div className="todo-card__actions">{!archived ? <label><span className="todo-sr-only">Move {task.title}</span><select aria-label={`Move ${task.title}`} value={task.status} disabled={busy} onChange={event => { mutate(task, { status: event.target.value as TodoStatus }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>{columns.map(column => <option key={column.id} value={column.id}>{column.label}</option>)}</select></label> : null}
-      {props.onStartConversation && !archived ? <button type="button" disabled={busy} onClick={() => { startConversation(task); }}>Start conversation</button> : null}
+      {props.onStartConversation && !archived ? <button type="button" disabled={busy} onClick={() => { startConversation(task).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Start conversation</button> : null}
       {archived ? <><button type="button" disabled={busy} onClick={() => { mutate(task, { archived: false }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Restore</button><button type="button" disabled={busy} onClick={() => { setRemoving(task); }}>Delete</button></> : <button type="button" disabled={busy} onClick={() => { mutate(task, { archived: true }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Archive</button>}</div>
   </article>;
 
   return <main className="todo-page">
     <PageHeader title="To-Do" description="A clear view of what needs your attention." />
-    <form className="todo-quick" onSubmit={event => { add(event).catch((reason: unknown) => { setError(errorText(reason)); }); }}><label className="todo-sr-only" htmlFor="todo-quick-title">New to-do</label><input id="todo-quick-title" maxLength={200} value={title} onChange={event => { createRequest.current = undefined; setTitle(event.target.value); }} placeholder="Add a to-do…" /><button type="submit" disabled={busy || !title.trim()}>Add to-do</button></form>
+    {!archived ? <form className="todo-quick" onSubmit={event => { add(event).catch((reason: unknown) => { setError(errorText(reason)); }); }}><label className="todo-sr-only" htmlFor="todo-quick-title">New to-do</label><input id="todo-quick-title" maxLength={200} disabled={busy || createUncertain} value={title} onChange={event => { setTitle(event.target.value); }} placeholder="Add a to-do…" /><button type="submit" disabled={busy || createExpired || !title.trim()}>{createRetryable ? 'Retry same to-do' : 'Add to-do'}</button></form> : null}
+    {createUncertain ? <p className="todo-error" role="status">{createView.inspection.state === 'review'
+      ? 'This earlier request cannot be retried safely. Check the board, then explicitly discard it before starting another.'
+      : 'This to-do may already have been saved. Check the board before retrying or discarding the exact request.'} <button type="button" disabled={busy || createView.storageError !== undefined} onClick={() => {
+      if (!createRecovery) return;
+      try {
+        const receipt = createView.receipt;
+        if (receipt && !client.discardUncertainCreate(receipt.payload.title, receipt.payload.sources, receipt.requestId)) { setError('The previous attempt is still being sent. Wait before discarding it.'); return; }
+        if (!createRecovery.discard(receipt?.requestId)) {
+          const current = createRecovery.inspect();
+          if (current.state !== 'none') { refreshCreateRecovery('The previous attempt is still active in another view.'); return; }
+        }
+        setCreateView({ inspection: { state: 'none' } }); setTitle(''); setError('');
+      } catch (reason) { setError(reason instanceof TodoCreateRecoveryError ? reason.message : 'The previous attempt could not be cleared.'); }
+    }}>Discard unconfirmed attempt</button></p> : null}
     <div className="todo-toolbar"><div className="todo-toolbar__views" role="group" aria-label="To-Do view"><button type="button" aria-pressed={view === 'board'} onClick={() => { changeView('board'); }}>Board</button><button type="button" aria-pressed={view === 'list'} onClick={() => { changeView('list'); }}>List</button></div>
       <label><span className="todo-sr-only">Search to-dos</span><input type="search" value={query} onChange={event => { setQuery(event.target.value); }} placeholder="Search to-dos" /></label>
-      <label><span className="todo-sr-only">Filter to-dos</span><select value={filter} onChange={event => { setFilter(event.target.value as Filter); }}><option value="all">All tasks</option><option value="today">Due today</option><option value="overdue">Overdue</option><option value="high">High priority</option></select></label>
-      <button type="button" className="todo-archive-toggle" aria-pressed={archived} onClick={() => { setArchived(value => !value); }}>{archived ? 'Back to tasks' : 'Archive'}</button></div>
+      <label><span className="todo-sr-only">Filter by due date</span><select value={filter} onChange={event => { setFilter(event.target.value as Filter); }}><option value="all">All dates</option><option value="today">Due today</option><option value="overdue">Overdue</option></select></label>
+      <label><span className="todo-sr-only">Filter by status</span><select value={statusFilter} onChange={event => { setStatusFilter(event.target.value as TodoStatus | 'all'); }}><option value="all">All statuses</option>{columns.map(column => <option key={column.id} value={column.id}>{column.label}</option>)}</select></label>
+      <label><span className="todo-sr-only">Filter by priority</span><select value={priorityFilter} onChange={event => { setPriorityFilter(event.target.value as TodoPriority | 'all'); }}><option value="all">All priorities</option><option value="low">Low priority</option><option value="normal">Normal priority</option><option value="high">High priority</option></select></label>
+      <button type="button" className="todo-archive-toggle" disabled={busy} aria-pressed={archived} onClick={() => { setArchived(value => !value); }}>{archived ? 'Back to tasks' : 'Archive'}</button></div>
     <label className="todo-proactive"><input type="checkbox" checked={proactive} onChange={event => { const value = event.target.checked; client.setPreferences({ proactive: value }).then(result => { setProactive(result.proactive); }).catch((reason: unknown) => { setError(errorText(reason)); }); }} /> Let the assistant maintain to-dos during conversations</label>
     <details className="todo-zone"><summary>Time zone · {timeZone}</summary><form onSubmit={event => { event.preventDefault(); const zone = zoneDraft.trim(); try { dateInTimeZone(new Date(), zone); } catch { setError('Enter a valid time zone, such as Europe/Dublin.'); return; } client.setPreferences({ timeZone: zone }).then(result => { setTimeZone(result.timeZone); setZoneDraft(result.timeZone); }).catch((reason: unknown) => { setError(errorText(reason)); }); }}><label>Workspace time zone<input value={zoneDraft} onChange={event => { setZoneDraft(event.target.value); }} /></label><button type="submit">Save time zone</button></form></details>
     {error ? <p className="todo-error" role="alert">{error}</p> : null}
+    <p className="todo-sr-only" role="status">{orderAnnouncement}</p>
+    {!archived && !canReorder ? <p className="todo-reorder-hint">Clear search, date and priority filters to reorder.</p> : null}
     {loading && !tasks.length ? <p className="todo-message" role="status">Loading your to-dos…</p> : null}
-    {!loading && !visible.length ? <p className="todo-message">{query || filter !== 'all' ? 'No to-dos match these filters.' : archived ? 'No archived to-dos.' : 'Your board is clear. Add a to-do to get started.'}</p> : null}
-    {view === 'board' && !archived ? <><p className="todo-board-hint">Swipe to see all columns</p><div className="todo-board" role="region" aria-label="To-do board" tabIndex={0}>{columns.map(column => {
+    {!loading && !visible.length ? <p className="todo-message">{query || filter !== 'all' || statusFilter !== 'all' || priorityFilter !== 'all' ? 'No to-dos match these filters.' : archived ? 'No archived to-dos.' : 'Your board is clear. Add a to-do to get started.'}</p> : null}
+    {view === 'board' && !archived ? <>{statusFilter === 'all' ? <p className="todo-board-hint">Swipe to see all columns</p> : null}<div className={`todo-board${statusFilter === 'all' ? '' : ' todo-board--filtered'}`} role="region" aria-label="To-do board" tabIndex={0}>{columns.filter(column => statusFilter === 'all' || column.id === statusFilter).map(column => {
       const items = visible.filter(task => task.status === column.id);
-      return <section className="todo-column" key={column.id} onDragOver={event => { event.preventDefault(); }} onDrop={event => { event.preventDefault(); const task = tasks.find(item => item.id === dragged); setDragged(undefined); if (task) move(task, column.id, null).catch((reason: unknown) => { setError(errorText(reason)); }); }}>
+      return <section className={`todo-column todo-column--${column.id}`} key={column.id} onDragOver={event => { if (canReorder && !busy && !loading && !next) event.preventDefault(); }} onDrop={event => { event.preventDefault(); const task = tasks.find(item => item.id === dragged); setDragged(undefined); if (canReorder && !busy && !loading && !next && task) move(task, column.id, null).catch((reason: unknown) => { setError(errorText(reason)); }); }}>
         <header><h2>{column.label}</h2><span aria-label={`${String(items.length)} shown`}>{items.length}{next ? ' shown' : ''}</span></header><div className="todo-column__items">{items.map(card)}</div></section>;
     })}</div></> : <div className="todo-list">{visible.map(card)}</div>}
-    {changes.length ? <details className="todo-changes"><summary>Recent assistant changes</summary><ul>{changes.map(change => <li key={change.receiptId}><span>{change.title} <button type="button" onClick={() => { props.onLaunch({ sessionId: change.rootSessionId }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>From conversation</button></span><time dateTime={change.createdAt}>{new Date(change.createdAt).toLocaleDateString('en-IE')}</time>{change.undoable ? <button type="button" disabled={busy} onClick={() => { setBusy(true); client.undo(change.receiptId).then(() => load()).catch((reason: unknown) => { setError(errorText(reason)); }).finally(() => { setBusy(false); }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Undo</button> : null}</li>)}</ul></details> : null}
+    {changes.length ? <details className="todo-changes"><summary>Recent assistant changes</summary><ul>{changes.map(change => <li key={change.receiptId}><span>{change.title} <button type="button" onClick={() => { props.onLaunch({ sessionId: change.rootSessionId }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>From conversation</button></span><time dateTime={change.createdAt}>{new Date(change.createdAt).toLocaleDateString('en-IE')}</time>{change.undoable ? <button type="button" disabled={busy} onClick={() => { setBusy(true); client.undo(change.receiptId).then(() => load()).catch((reason: unknown) => { setError(errorText(reason)); }).finally(() => { setBusy(false); }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Undo</button> : null}</li>)}</ul>{historyCursor ? <button type="button" disabled={historyLoading} onClick={() => { loadMoreHistory().catch((reason: unknown) => { setError(errorText(reason)); }); }}>{historyLoading ? 'Loading…' : 'Load more changes'}</button> : null}</details> : null}
     {next ? <button type="button" className="todo-more" disabled={loading} onClick={() => { load(next).catch((reason: unknown) => { setError(errorText(reason)); }); }}>{loading ? 'Loading…' : 'Load more'}</button> : null}
-    <Dialog open={editor !== undefined} title="Edit to-do" onClose={() => { setEditor(undefined); }} busy={busy} presentation="editor">{editor ? <form className="todo-editor" onSubmit={event => { save(event).catch((reason: unknown) => { setError(errorText(reason)); }); }}>
+    <Dialog open={editor !== undefined} title={sourceDetail ? 'Linked item' : 'Edit to-do'} onClose={closeEditor} busy={busy} presentation="editor">{editor && sourceDetail ? <TodoSourceDetailView detail={sourceDetail} onBack={() => { setSourceDetail(undefined); }} onProperty={() => {
+      const org = props.profile.organisationId;
+      if (!org) { setError('The selected organisation is unavailable.'); return; }
+      const tab = sourceDetail.type === 'marketing' ? 'marketing' : sourceDetail.record.kind === 'document' ? 'documents' : 'work';
+      closeEditor();
+      props.onNavigate(`#properties/${encodeEntityRouteSegment(org)}/${encodeEntityRouteSegment(sourceDetail.propertyId)}/${tab}`);
+    }} /> : editor ? <form className="todo-editor" onSubmit={event => { save(event).catch((reason: unknown) => { setError(errorText(reason)); }); }}>
       {error ? <p className="todo-error" role="alert">{error}</p> : null}
       <label>Title<input required maxLength={200} value={editor.title} onChange={event => { setEditor({ ...editor, title: event.target.value }); }} /></label>
       <label>Notes<textarea rows={4} maxLength={10000} value={editor.notes} onChange={event => { setEditor({ ...editor, notes: event.target.value }); }} /></label>
       <div className="todo-editor__row"><label>Due date<input type="date" value={editor.dueDate} onChange={event => { setEditor({ ...editor, dueDate: event.target.value }); }} /></label><label>Priority<select value={editor.priority} onChange={event => { setEditor({ ...editor, priority: event.target.value as TodoPriority }); }}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label></div>
       {editor.task.conversations.length ? <fieldset><legend>Conversations</legend>{editor.task.conversations.map((sessionId, index) => <button type="button" className="todo-source" key={sessionId} onClick={() => { props.onLaunch({ sessionId }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Open conversation {index + 1}</button>)}</fieldset> : null}
-      {editor.sources.length ? <fieldset><legend>Linked items</legend>{editor.sources.map(source => <div className="todo-source-row" key={`${source.type}:${source.id}`}><button type="button" className="todo-source" onClick={() => { const index = editor.task.sources.indexOf(source); if (index >= 0) openSource(editor.task, index).catch((reason: unknown) => { setError(errorText(reason)); }); }}>{source.type.replaceAll('_', ' ')} · {source.id}</button><button type="button" aria-label={`Unlink ${source.type} ${source.id}`} onClick={() => { setEditor({ ...editor, sources: editor.sources.filter(item => item !== source) }); }}>Unlink</button></div>)}</fieldset> : null}
+      {editor.sources.length ? <fieldset><legend>Linked items</legend>{sourceLoading ? <p role="status">Opening linked item…</p> : null}{editor.sources.map(source => <div className="todo-source-row" key={`${source.type}:${source.id}`}><button type="button" className="todo-source" disabled={sourceLoading} onClick={() => { const index = editor.task.sources.indexOf(source); if (index >= 0) openSource(editor.task, index).catch((reason: unknown) => { if (!(reason instanceof DOMException && reason.name === 'AbortError')) setError(errorText(reason)); }); }}>{source.type === 'message' ? 'Open message' : `${source.type.replaceAll('_', ' ')} · ${source.id}`}</button><button type="button" disabled={sourceLoading} aria-label={`Unlink ${source.type} ${source.id}`} onClick={() => { setEditor({ ...editor, sources: editor.sources.filter(item => item !== source) }); }}>Unlink</button></div>)}</fieldset> : null}
       <fieldset><legend>Checklist</legend>{editor.checklist.map(item => <div className="todo-check" key={item.id}><input type="checkbox" aria-label={`Complete ${item.title}`} checked={item.done} onChange={event => { setEditor({ ...editor, checklist: editor.checklist.map(entry => entry.id === item.id ? { ...entry, done: event.target.checked } : entry) }); }} /><span>{item.title}</span><button type="button" onClick={() => { setEditor({ ...editor, checklist: editor.checklist.filter(entry => entry.id !== item.id) }); }} aria-label={`Remove ${item.title}`}>Remove</button></div>)}
         <div className="todo-check-add"><label className="todo-sr-only" htmlFor="todo-check-new">New checklist item</label><input id="todo-check-new" maxLength={200} value={editor.newCheck} onChange={event => { setEditor({ ...editor, newCheck: event.target.value }); }} placeholder="Add a step" /><button type="button" disabled={!editor.newCheck.trim() || editor.checklist.length >= 100} onClick={() => { setEditor({ ...editor, newCheck: '', checklist: [...editor.checklist, { id: crypto.randomUUID(), title: editor.newCheck.trim(), done: false }] }); }}>Add step</button></div></fieldset>
-      <div className="todo-editor__actions"><button type="button" onClick={() => { setEditor(undefined); }} disabled={busy}>Cancel</button><button type="submit" disabled={busy || !editor.title.trim()}>Save changes</button></div>
+      <div className="todo-editor__actions"><button type="button" onClick={closeEditor} disabled={busy}>Cancel</button><button type="submit" disabled={busy || !editor.title.trim()}>Save changes</button></div>
     </form> : null}</Dialog>
-    <Dialog open={conversationTask !== undefined} title="Choose property context" onClose={() => { setConversationTask(undefined); }} presentation="editor">{conversationTask ? <div className="todo-editor"><p>Choose which property this conversation should work on.</p><label>Property<select value={conversationProperty} onChange={event => { setConversationProperty(event.target.value); }}>{propertyIds(conversationTask).map(id => <option key={id} value={id}>{id}</option>)}</select></label><div className="todo-editor__actions"><button type="button" onClick={() => { setConversationTask(undefined); }}>Cancel</button><button type="button" onClick={() => { const task = conversationTask; const property = conversationProperty; setConversationTask(undefined); if (props.onStartConversation) props.onStartConversation(task, property).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Continue</button></div></div> : null}</Dialog>
+    <Dialog open={conversationTask !== undefined} title="Choose property context" onClose={() => { setConversationTask(undefined); }} presentation="editor">{conversationTask ? <div className="todo-editor"><p>Choose which property this conversation should work on.</p><label>Property<select value={conversationProperty} onChange={event => { setConversationProperty(event.target.value); }}>{conversationProperties.map(id => <option key={id} value={id}>{id}</option>)}</select></label><div className="todo-editor__actions"><button type="button" onClick={() => { setConversationTask(undefined); }}>Cancel</button><button type="button" onClick={() => { const task = conversationTask; const property = conversationProperty; setConversationTask(undefined); launchConversation(task, property).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Continue</button></div></div> : null}</Dialog>
+    <Dialog open={reviewLaunch !== undefined} title="Review previous conversation" onClose={() => { setReviewLaunch(undefined); }} presentation="editor">{reviewLaunch ? <div className="todo-editor"><p>{reviewLaunch.message}</p>{reviewLaunch.sessionId ? <button type="button" onClick={() => { if (reviewLaunch.sessionId) props.onLaunch({ sessionId: reviewLaunch.sessionId }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Open previous conversation</button> : <p>Review this to-do’s linked conversations before continuing.</p>}<div className="todo-editor__actions"><button type="button" onClick={() => { setReviewLaunch(undefined); }}>Cancel</button>{reviewLaunch.reason === 'expired' ? <button type="button" onClick={() => { const { task } = reviewLaunch; setReviewLaunch(undefined); startNewReviewedConversation(task).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Start a new conversation</button> : reviewLaunch.reason === 'uncertain' ? <button type="button" onClick={() => { const { task, propertyId } = reviewLaunch; setReviewLaunch(undefined); launchConversation(task, propertyId).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Retry conversation</button> : null}</div></div> : null}</Dialog>
     <ConfirmDialog open={removing !== undefined} title="Delete to-do" onClose={() => { setRemoving(undefined); }} busy={busy} confirmLabel="Delete" destructive onConfirm={() => {
       if (!removing) return; const target = removing; setBusy(true); setError('');
       client.remove(target).then(() => { setTasks(current => current.filter(task => task.id !== target.id)); setRemoving(undefined); }).finally(() => { setBusy(false); }).catch((reason: unknown) => { setError(errorText(reason)); });

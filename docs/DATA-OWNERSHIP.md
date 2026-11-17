@@ -26,6 +26,17 @@ follow-up does not change a CRM task. Workspace deletion removes these records;
 conversation deletion removes its references. UI and agent operations use the
 same owner and revision checks.
 
+To-Do mutation and conversation receipts have a 30-day retry window; proactive
+change receipts have a seven-day window, and prompt-grant references expire
+after one day. The existing workspace scheduler performs bounded cleanup even
+when the workspace is idle, with continuation for larger inventories. Session
+and workspace deletion remove their associated records. Once a receipt has
+been removed, an old UUID cannot be distinguished from a new one; clients must
+not automatically retry an uncertain operation beyond its retry window.
+The private Workspace Durable Object maintains partial receipt indexes on its
+existing `office_records` table for this cleanup; they are not new entities or
+database tables, and the upgrade validates their definitions.
+
 CRM is the sole mutable store for property and People records. Property identity,
 address, category, price, room counts, confirmed facts and fact proposals belong
 to CRM. The plugin calls CRM with the signed-in or persisted job actor and fails

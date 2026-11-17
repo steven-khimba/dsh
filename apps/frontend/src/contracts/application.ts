@@ -15,10 +15,14 @@ export interface WorkspaceLaunch {
 export interface FeatureProps {
   readonly client: OfficeClient;
   readonly profile: AuthenticatedOfficeProfile;
+  /** Exact private workspace owner supplied by the embedding shell. */
+  readonly workspaceId?: string;
   readonly hash: string;
   readonly onNavigate: (hash: string) => void;
   readonly onLaunch: (input: WorkspaceLaunch) => Promise<void>;
   readonly onProfileChange: () => Promise<void>;
   readonly onLinkChat: (context: { readonly propertyId: string; readonly instructionId?: string }) => Promise<void>;
   readonly onAddTodo?: (input: { readonly title: string; readonly source: { readonly type: 'property' | 'person' | 'email' | 'calendar' | 'file' | 'message' | 'marketing' | 'enquiry' | 'crm_task'; readonly id: string; readonly parentId?: string } }) => void;
+  readonly onOpenTodoEmail?: (id: string, parentId: string) => void;
+  readonly onOpenTodoMessage?: (sequence: number, sessionId: string, signal?: AbortSignal) => Promise<void>;
 }

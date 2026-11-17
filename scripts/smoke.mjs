@@ -15,6 +15,7 @@ const { WorkspaceStore } = /** @type {{ WorkspaceStore: new (storage: object) =>
  * createSession(input: unknown): unknown, listSessions(): unknown, claimPrompt(input: unknown): unknown,
  * completePrompt(input: unknown): unknown, releasePrompt(input: unknown): unknown, append(id: string, input: unknown): unknown,
  * readEvents(id: string, offset: number, limit: number): unknown, session(id: string): unknown,
+ * todoMessageEvents(id: string, before?: number): { events: unknown[], nextBefore: number | null },
  * openUnit(input: unknown): unknown, mutateUnit(name: string, input: unknown): unknown, loadUnit(name: string): unknown
  * } }} */ (await import(storeModulePath));
 await build({ entryPoints: ['apps/gateway/src/email-mock.ts'], outfile: '.data/smoke/email-mock.mjs', bundle: true, platform: 'node', format: 'esm' });
@@ -30,6 +31,20 @@ const storage = { sql: { exec: executeSql },
 // Durable Object exec runs immediately, even if the caller doesn't inspect its cursor.
 storage.sql.exec = executeSql;
 const store = new WorkspaceStore(storage);
+// Use the real To-Do domain and the same metered WorkspaceStore for the local
+// prepare-card proof. The smoke host remains an unauthenticated fixture; this
+// is not a substitute for testing the production authorisation boundary.
+await build({ entryPoints: ['apps/gateway/src/todo.ts'], outfile: '.data/smoke/todo-domain.mjs', bundle: true, platform: 'node', format: 'esm' });
+const todoModulePath = '../.data/smoke/todo-domain.mjs';
+const { handleTodoRequest } = /** @type {{ handleTodoRequest(request: Request, store: unknown): Promise<Response> }} */ (await import(todoModulePath));
+const todoFixtureResponse = await handleTodoRequest(new Request('http://office.internal/todo/tasks', {
+  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Local prepare proof' }),
+}), store);
+if (!todoFixtureResponse.ok) throw new Error('Could not seed the local To-Do owner fixture.');
+const todoFixture = /** @type {{ task: { id: string } }} */ (await todoFixtureResponse.json());
+await build({ entryPoints: ['apps/gateway/src/todo-workspace-sources.ts'], outfile: '.data/smoke/todo-sources.mjs', bundle: true, platform: 'node', format: 'esm' });
+const todoSourcesPath = '../.data/smoke/todo-sources.mjs';
+const { todoCaptureMessage } = /** @type {{ todoCaptureMessage(event: unknown): { sequence: number, label: string } | undefined }} */ (await import(todoSourcesPath));
 /** @typedef {{ id: string, filename: string, bytes: number, digest: string, contentType: string, kind?: string, version: number, body: Buffer }} FixtureFile */
 /** @type {Map<string, FixtureFile>} */
 const files = new Map();
@@ -144,9 +159,25 @@ const handleFixtureRequest = async (req, res) => {
     else if (url.pathname === '/prompt-receipts/claim') result = store.claimPrompt(body);
     else if (url.pathname === '/prompt-receipts/complete') result = store.completePrompt(body);
     else if (url.pathname === '/prompt-receipts/release') result = store.releasePrompt(body);
-    else if (url.pathname.startsWith('/sessions/')) { const [, , id, operation] = url.pathname.split('/'); if (!id) throw new Error('Session fixture requires an id.'); result = operation === 'append' ? store.append(id, body) : operation === 'events' ? store.readEvents(id, Number(url.searchParams.get('offset')), Number(url.searchParams.get('limit'))) : store.session(id); }
+    else if (url.pathname.startsWith('/sessions/')) {
+      const [, , id, operation] = url.pathname.split('/'); if (!id) throw new Error('Session fixture requires an id.');
+      result = operation === 'append' ? store.append(id, body) : operation === 'events' ? store.readEvents(id, Number(url.searchParams.get('offset')), Number(url.searchParams.get('limit'))) : store.session(id);
+    }
     else if (url.pathname === '/units/open') result = store.openUnit(body);
     else if (url.pathname.startsWith('/units/')) result = req.method === 'POST' ? store.mutateUnit(url.pathname.slice(7), body) : store.loadUnit(url.pathname.slice(7));
+    else if (url.pathname === '/fixture/todo-proof' && req.method === 'GET') result = { taskId: todoFixture.task.id };
+    else if (url.pathname === '/fixture/todo-messages' && req.method === 'GET') {
+      const sessionId = url.searchParams.get('sessionId');
+      if (!sessionId) throw new Error('A session ID is required.');
+      const before = url.searchParams.get('before');
+      const page = store.todoMessageEvents(sessionId, before === null ? undefined : Number(before));
+      result = { messages: page.events.flatMap(event => { const item = todoCaptureMessage(event); return item ? [item] : []; }), nextBefore: page.nextBefore };
+    }
+    else if (url.pathname === `/todo/tasks/${todoFixture.task.id}` && req.method === 'GET') {
+      const response = await handleTodoRequest(new Request(`http://office.internal${req.url}`, { method: 'GET' }), store);
+      res.writeHead(response.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(await response.text()); return;
+    }
     else if (url.pathname === '/models') result = { data: [{ id: 'deepseek-flash' }] };
     else if (url.pathname === '/fixture/recovery-state' && recoveryEnabled) result = recoveryState;
     else if (url.pathname === '/fixture/run-leases' && recoveryEnabled) result = [...runLeases];
@@ -252,6 +283,21 @@ const handleFixtureRequest = async (req, res) => {
         const marker = automatic ? 'auto-once' : 'steer-once';
         const markerPath = automatic ? recoveryMarkers.automatic : recoveryMarkers[rateLimited ? 'rateLimit' : transcript.includes('EARLY_STEER_RECOVERY') ? 'early' : 'steered'];
         toolResponse(res, 'Create the recovery marker once', `printf '${marker}\\n' >> ${JSON.stringify(markerPath)}`);
+        return;
+      }
+      if (messages.includes('TODO_PREPARE_NATIVE_PROOF')) {
+        if (messages.includes('tool_result')) textResponse(res, 'The local integration test completed successfully.');
+        else {
+          startResponse(res, { type: 'text', text: '' });
+          sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'First assistant note before tool call.' } });
+          sse(res, 'content_block_stop', { type: 'content_block_stop', index: 0 });
+          sse(res, 'content_block_start', { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: `toolu_${crypto.randomUUID()}`, name: 'todo_prepare_conversation', input: {} } });
+          sse(res, 'content_block_delta', { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ task_id: todoFixture.task.id }) } });
+          sse(res, 'content_block_stop', { type: 'content_block_stop', index: 1 });
+          sse(res, 'message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 8 } });
+          sse(res, 'message_stop', { type: 'message_stop' });
+          res.end();
+        }
         return;
       }
       if (messages.includes('VISUALIZE_PLUGIN_UPDATE')) {

@@ -10,6 +10,7 @@ import { DocumentPreviewProvider } from './shared/DocumentPreviewPanel.js';
 import { createOfficeClient } from './adapters/office-client.js';
 import { notifyTodoChanged } from './adapters/todo-invalidation.js';
 import { TodoCaptureDialog, type TodoCaptureInput } from './features/todo-capture/TodoCaptureDialog.js';
+import type { TodoCreateIdentity } from './adapters/todo-create-recovery.js';
 
 const EMAIL_PANEL_ID = 'dsh-email.workbench';
 const SHARED_EMAIL_PANEL_PREFIX = 'dsh-email.shared.';
@@ -67,6 +68,22 @@ export function createEmailDirectory(source: WorkspaceProfileSource) {
 /** Called by the existing hosted-office plugin with its authenticated context source. */
 export function mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceProfileSource, css: string): void {
   const directory = createEmailDirectory(source);
+  let emailTarget: { id: string; parentId: string; organisationId: string; userId: string; workspaceId: string } | undefined;
+  const emailTargetListeners = new Set<() => void>();
+  const emailTargetSnapshot = () => emailTarget;
+  const subscribeEmailTarget = (listener: () => void) => { emailTargetListeners.add(listener); return () => { emailTargetListeners.delete(listener); }; };
+  ctx.effect(() => {
+    const receive = (event: Event) => {
+      const value = (event as CustomEvent<unknown>).detail;
+      if (!value || typeof value !== 'object') return;
+      const target = value as { id?: unknown; parentId?: unknown; organisationId?: unknown; userId?: unknown; workspaceId?: unknown };
+      if (typeof target.id !== 'string' || !target.id || target.id.length > 1024 || typeof target.parentId !== 'string' || typeof target.organisationId !== 'string' || typeof target.userId !== 'string' || typeof target.workspaceId !== 'string') return;
+      emailTarget = { id: target.id, parentId: target.parentId, organisationId: target.organisationId, userId: target.userId, workspaceId: target.workspaceId };
+      for (const listener of emailTargetListeners) listener();
+    };
+    window.addEventListener('dsh-office:open-email-message', receive);
+    return () => { window.removeEventListener('dsh-office:open-email-message', receive); emailTarget = undefined; };
+  }, 'office: To-Do email navigation');
   const panelId = (mailboxId: string) => `${SHARED_EMAIL_PANEL_PREFIX}${mailboxId}`;
   const initialScreen = new URL(window.location.href).searchParams.get('screen');
   const initialMailboxId = /^email\/([a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?)$/u.exec(initialScreen ?? '')?.[1];
@@ -74,28 +91,41 @@ export function mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceP
     const profile = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
     const emailDirectory = useSyncExternalStore(directory.subscribe, directory.getSnapshot, directory.getSnapshot);
     const panelInfo = useSyncExternalStore(ctx.layout.panelInfo.subscribe, ctx.layout.panelInfo.getSnapshot, ctx.layout.panelInfo.getSnapshot);
+    const target = useSyncExternalStore(subscribeEmailTarget, emailTargetSnapshot, emailTargetSnapshot);
     const organisationId = profile?.organisationId;
     const scope = `${profile?.userId ?? ''}:${organisationId ?? ''}:${profile?.workspaceId ?? ''}`;
+    const todoCreateIdentity: TodoCreateIdentity | undefined = profile?.userId && organisationId && profile.workspaceId
+      ? { userId: profile.userId, organisationId, workspaceId: profile.workspaceId } : undefined;
     const [capture, setCapture] = useState<{ readonly scope: string; readonly input: TodoCaptureInput }>();
     const client = useMemo(() => createOfficeClient({ ...(organisationId ? { organisationId } : {}), validateOrganisationResponse: true }), [organisationId]);
     useEffect(() => () => { client.cancelPending(); }, [client, scope]);
     useEffect(() => () => { client.dispose(); }, [client]);
     const ownPanelId = selectedMailboxId ? panelId(selectedMailboxId) : EMAIL_PANEL_ID;
+    const [requestedMessage, setRequestedMessage] = useState<{ id: string; scope: string; key: string; demo: boolean }>();
+    useEffect(() => {
+      if (!target || !profile || target.organisationId !== organisationId || target.userId !== profile.userId || target.workspaceId !== profile.workspaceId || panelInfo.activePanelId !== ownPanelId) return;
+      const expectedParent = selectedMailboxId ? `shared:${selectedMailboxId}` : 'inbox@estate-demo.example.com';
+      if (target.parentId !== expectedParent) return;
+      setRequestedMessage({ id: target.id, scope, key: crypto.randomUUID(), demo: !selectedMailboxId }); emailTarget = undefined;
+      for (const listener of emailTargetListeners) listener();
+    }, [target, organisationId, panelInfo.activePanelId, ownPanelId, scope, profile]);
     return <DialogActivityProvider active={panelInfo.activePanelId === ownPanelId}>
       {profile?.organisationId ? <EmailPage key={`${profile.organisationId}:${selectedMailboxId ?? ''}`} organisationId={profile.organisationId}
         addresses={emailDirectory.addresses} directoryLoading={emailDirectory.loading} directoryError={emailDirectory.error}
-        {...(selectedMailboxId ? { selectedMailboxId } : {})} onAddTodo={input => { setCapture({ scope, input }); }} /> : <p role="status">Opening email…</p>}
-      {capture?.scope === scope ? <TodoCaptureDialog key={JSON.stringify(capture.input)} input={capture.input} client={client} onClose={() => { setCapture(undefined); }} onSaved={() => { setCapture(undefined); notifyTodoChanged(); }} /> : null}
+        {...(selectedMailboxId ? { selectedMailboxId } : {})} {...(requestedMessage?.scope === scope ? { requestedMessageId: requestedMessage.id, requestedMessageKey: requestedMessage.key, forceDemo: requestedMessage.demo } : {})} onAddTodo={input => { setCapture({ scope, input }); }} /> : <p role="status">Opening email…</p>}
+      {capture?.scope === scope && todoCreateIdentity ? <TodoCaptureDialog key={JSON.stringify(capture.input)} input={capture.input} identity={todoCreateIdentity} client={client} onClose={() => { setCapture(undefined); }} onSaved={() => { setCapture(undefined); notifyTodoChanged(); }} /> : null}
     </DialogActivityProvider>;
   };
   function WorkspaceDocumentPreview() {
     const profile = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
     const organisationId = profile?.organisationId;
     const scopeKey = `workspace:${profile?.userId ?? ''}:${organisationId ?? ''}:${profile?.workspaceId ?? ''}`;
+    const todoCreateIdentity: TodoCreateIdentity | undefined = profile?.userId && organisationId && profile.workspaceId
+      ? { userId: profile.userId, organisationId, workspaceId: profile.workspaceId } : undefined;
     const client = useMemo(() => createOfficeClient({ ...(organisationId ? { organisationId } : {}), validateOrganisationResponse: true }), [organisationId]);
     const [capture, setCapture] = useState<{ readonly scope: string; readonly input: TodoCaptureInput }>();
     useEffect(() => () => { client.dispose(); }, [client]);
-    return organisationId ? <><DocumentPreviewProvider key={scopeKey} client={client} scopeKey={scopeKey} onAddTodo={input => { setCapture({ scope: scopeKey, input }); }}>{null}</DocumentPreviewProvider>{capture?.scope === scopeKey ? <TodoCaptureDialog key={JSON.stringify(capture.input)} input={capture.input} client={client} onClose={() => { setCapture(undefined); }} onSaved={() => { setCapture(undefined); notifyTodoChanged(); }} /> : null}</> : null;
+    return organisationId ? <><DocumentPreviewProvider key={scopeKey} client={client} scopeKey={scopeKey} onAddTodo={input => { setCapture({ scope: scopeKey, input }); }}>{null}</DocumentPreviewProvider>{capture?.scope === scopeKey && todoCreateIdentity ? <TodoCaptureDialog key={JSON.stringify(capture.input)} input={capture.input} identity={todoCreateIdentity} client={client} onClose={() => { setCapture(undefined); }} onSaved={() => { setCapture(undefined); notifyTodoChanged(); }} /> : null}</> : null;
   }
   function EmailIcon(props: Record<string, unknown>) {
     const size = typeof props['size'] === 'number' ? props['size'] : 20;

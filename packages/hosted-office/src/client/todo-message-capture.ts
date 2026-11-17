@@ -1,19 +1,25 @@
 export interface TodoMessageChoice { readonly sequence: number; readonly label: string }
+export interface TodoMessagePage { readonly messages: readonly TodoMessageChoice[]; readonly nextBefore: number | null }
 
-/** Extract only native user/assistant messages, never arbitrary tool results. */
-export function todoMessageChoices(snapshot: unknown): TodoMessageChoice[] {
-  if (!snapshot || typeof snapshot !== 'object' || !Array.isArray((snapshot as { entries?: unknown }).entries)) return [];
-  const choices: TodoMessageChoice[] = [];
-  for (const entry of (snapshot as { entries: unknown[] }).entries) {
-    if (!entry || typeof entry !== 'object' || (entry as { type?: unknown }).type !== 'event') continue;
-    const event = (entry as { event?: unknown }).event;
-    if (!event || typeof event !== 'object') continue;
-    const value = event as { type?: unknown; seq?: unknown; data?: unknown };
-    if ((value.type !== 'user/message' && value.type !== 'assistant/message') || !Number.isSafeInteger(value.seq) || (value.seq as number) < 0 || !value.data || typeof value.data !== 'object') continue;
-    const data = value.data as { content?: unknown; message?: { content?: unknown } };
-    const blocks = Array.isArray(data.content) ? data.content : Array.isArray(data.message?.content) ? data.message.content : [];
-    const text = blocks.flatMap(block => block && typeof block === 'object' && (block as { type?: unknown }).type === 'text' && typeof (block as { text?: unknown }).text === 'string' ? [(block as { text: string }).text] : []).join(' ').replace(/\s+/gu, ' ').trim();
-    if (text) choices.push({ sequence: value.seq as number, label: `${value.type === 'user/message' ? 'You' : 'Assistant'}: ${text.slice(0, 140)}` });
-  }
-  return choices.slice(-50).reverse();
+/** Fetch one bounded, owner-filtered history page without mutating native chat state. */
+export async function todoMessagePage(sessionId: string, before: number | undefined, signal: AbortSignal): Promise<TodoMessagePage> {
+  const query = new URLSearchParams({ sessionId, ...(before === undefined ? {} : { before: String(before) }) });
+  const response = await fetch(`/office-todo/messages?${query.toString()}`, { credentials: 'same-origin', headers: { accept: 'application/json' }, signal });
+  if (!response.ok) throw new Error('Messages are unavailable.');
+  const result: unknown = await response.json();
+  if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Messages are unavailable.');
+  const page = result as { messages?: unknown; nextBefore?: unknown };
+  if (!Array.isArray(page.messages) || page.messages.length > 20
+    || !(page.nextBefore === null || (Number.isSafeInteger(page.nextBefore) && (page.nextBefore as number) >= 0 && (page.nextBefore as number) <= 50000))) throw new Error('Messages are unavailable.');
+  if (before !== undefined && page.nextBefore !== null && (page.nextBefore as number) >= before) throw new Error('Messages are unavailable.');
+  let previous = before ?? 50001;
+  const messages = page.messages.map((item: unknown) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Messages are unavailable.');
+    const value = item as { sequence?: unknown; label?: unknown };
+    if (!Number.isSafeInteger(value.sequence) || (value.sequence as number) < 0 || (value.sequence as number) >= previous
+      || typeof value.label !== 'string' || !value.label || value.label.length > 151) throw new Error('Messages are unavailable.');
+    previous = value.sequence as number;
+    return { sequence: value.sequence as number, label: value.label };
+  });
+  return { messages, nextBefore: page.nextBefore as number | null };
 }

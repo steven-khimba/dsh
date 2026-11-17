@@ -11,6 +11,35 @@ function api(store: WorkspaceStore, path: string, method = 'GET', body?: unknown
 }
 
 describe('private to-do storage', () => {
+  it('binds pagination to a board snapshot and the complete query', async () => {
+    const store = new WorkspaceStore(database().storage as never);
+    const a = await (await api(store, '/tasks', 'POST', { title: 'A', priority: 'high' })).json() as { task: { id: string; revision: number } };
+    const b = await (await api(store, '/tasks', 'POST', { title: 'B', priority: 'high' })).json() as { task: { id: string; revision: number }; boardRevision: number };
+    const first = await (await api(store, '/tasks?limit=1&priority=high')).json() as { tasks: { id: string }[]; nextCursor: string; boardRevision: number };
+    expect(first.nextCursor).toBeTruthy();
+    const next = `/tasks?limit=1&priority=high&cursor=${encodeURIComponent(first.nextCursor)}`;
+    const page = await (await api(store, next)).json() as { tasks: { id: string }[] };
+    expect(page.tasks).toHaveLength(1);
+    expect(page.tasks[0]?.id).not.toBe(first.tasks[0]?.id);
+    expect((await api(store, next)).status).toBe(200); // Read retries remain safe.
+    expect((await api(store, `/tasks?limit=1&priority=low&cursor=${encodeURIComponent(first.nextCursor)}`)).status).toBe(400);
+    expect((await api(store, '/tasks?limit=1&cursor=1')).status).toBe(409); // Legacy offset requires a refresh.
+
+    expect((await api(store, `/tasks/${a.task.id}/move`, 'POST', { expectedRevision: 1, expectedBoardRevision: b.boardRevision, status: 'waiting', beforeId: null })).status).toBe(200);
+    expect((await api(store, next)).status).toBe(409);
+
+    const beforeCreate = await (await api(store, '/tasks?limit=1')).json() as { nextCursor: string };
+    await api(store, '/tasks', 'POST', { title: 'C' });
+    expect((await api(store, `/tasks?limit=1&cursor=${encodeURIComponent(beforeCreate.nextCursor)}`)).status).toBe(409);
+
+    const current = await (await api(store, `/tasks/${b.task.id}`)).json() as { task: { revision: number } };
+    await api(store, `/tasks/${b.task.id}`, 'PATCH', { expectedRevision: current.task.revision, archived: true });
+    const archivedSecond = await (await api(store, '/tasks', 'POST', { title: 'Archived too' })).json() as { task: { id: string } };
+    await api(store, `/tasks/${archivedSecond.task.id}`, 'PATCH', { expectedRevision: 1, archived: true });
+    const beforeDelete = await (await api(store, '/tasks?archived=true&limit=1')).json() as { nextCursor: string };
+    expect((await api(store, `/tasks/${b.task.id}`, 'DELETE', { expectedRevision: current.task.revision + 1 })).status).toBe(200);
+    expect((await api(store, `/tasks?archived=true&limit=1&cursor=${encodeURIComponent(beforeDelete.nextCursor)}`)).status).toBe(409);
+  });
   it('rejects source substitution before and during owner validation', async () => {
     const store = new WorkspaceStore(database().storage as never);
     const make = new Request('http://office.internal/todo/tasks', { method: 'POST', body: JSON.stringify({ title: 'Follow up', sources: [{ type: 'property', id: 'one' }] }) });
@@ -36,6 +65,32 @@ describe('private to-do storage', () => {
     expect((await retry.json() as { task: { id: string } }).task.id).toBe(created.task.id);
     expect((await api(store, '/tasks', 'POST', { title: 'Different' }, requestId)).status).toBe(409);
     expect((await api(new WorkspaceStore(database().storage as never), `/tasks/${created.task.id}`)).status).toBe(404);
+  });
+
+  it('rejects an expired retry and reclaims expired receipts on ordinary low-volume writes', async () => {
+    const store = new WorkspaceStore(database().storage as never);
+    const requestId = crypto.randomUUID();
+    const first = await (await api(store, '/tasks', 'POST', { title: 'Call vendor' }, requestId)).json() as { task: { id: string } };
+    store.todoTransaction(records => {
+      const raw = JSON.parse(records.get(`receipt:${requestId}`)!) as Record<string, unknown>;
+      records.put(`receipt:${requestId}`, JSON.stringify({ ...raw, createdAt: 1 }));
+      records.put('conversation-receipt:expired', JSON.stringify({ createdAt: 1 }));
+      records.put('conversation-unlink:expired', JSON.stringify({ createdAt: 1 }));
+      records.put('conversation-unlink:recent', JSON.stringify({ createdAt: Date.now() }));
+    });
+    const retry = await api(store, '/tasks', 'POST', { title: 'Call vendor' }, requestId);
+    expect(retry.status).toBe(409);
+    expect((await retry.json() as { error: { code: string } }).error.code).toBe('request_expired');
+    expect((await (await api(store, `/tasks/${first.task.id}`)).json() as { task: { id: string } }).task.id).toBe(first.task.id);
+    expect((await api(store, '/tasks', 'POST', { title: 'Another task' })).status).toBe(201);
+    store.todoTransaction(records => {
+      expect(records.get('conversation-receipt:expired')).toBeUndefined();
+      expect(records.get('conversation-unlink:expired')).toBeUndefined();
+      expect(records.get('conversation-unlink:recent')).toBeDefined();
+      expect(records.get(`receipt:${requestId}`)).toBeUndefined();
+    });
+    const all = await (await api(store, '/tasks')).json() as { tasks: unknown[] };
+    expect(all.tasks).toHaveLength(2);
   });
 
   it('protects task and board revisions and returns due work before pagination', async () => {

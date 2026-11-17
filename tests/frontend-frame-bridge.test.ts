@@ -64,4 +64,13 @@ describe('frontend frame bridge', () => {
       data: { type: 'dsh-office:generic-rpc', method: 'fetch' }, origin: options.origin, source,
     } as MessageEvent, options)).toBeUndefined();
   });
+
+  it('accepts a To-Do prepare intent only from the trusted shell with valid UUIDs', () => {
+    const source = {} as Window;
+    const options = { source, origin: 'https://workspace.example' };
+    const data = { type: 'dsh-office:todo-prepare-request', taskId: 'd14db951-6de7-42ec-b854-1f748d246a92', requestId: 'ab0db951-6de7-42ec-b854-1f748d246a92' };
+    expect(trustedOfficeParentMessage({ data, origin: options.origin, source } as MessageEvent, options)).toEqual(data);
+    expect(trustedOfficeParentMessage({ data, origin: 'https://attacker.example', source } as MessageEvent, options)).toBeUndefined();
+    expect(trustedOfficeParentMessage({ data: { ...data, taskId: 'bad' }, origin: options.origin, source } as MessageEvent, options)).toBeUndefined();
+  });
 });

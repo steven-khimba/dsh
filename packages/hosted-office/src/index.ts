@@ -70,7 +70,7 @@ export async function apply(ctx: Context) {
     };
     installExactPresent(ctx, flushPersistence);
     installMockCalendar(ctx);
-    installTodoTools(ctx);
+    installTodoTools(ctx, flushPersistence);
     ctx.effect(() => installDocumentPreviewRuntime(ctx));
     const queueRunOperation = (sessionId: string, operation: (signal: AbortSignal) => Promise<void>) => {
       const signal = runtimeOperations.signal;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deleteTodoSessionReferences, handleTodoConversationRequest } from '../apps/gateway/src/todo-conversations.js';
+import { deleteTodoSessionReferences, handleTodoConversationRequest, handleTodoConversationReservation, handleTodoConversationReservationCancel, handleTodoConversationUnlink } from '../apps/gateway/src/todo-conversations.js';
 import type { WorkspaceStore } from '../apps/gateway/src/workspace-store.js';
 
 const sessionId = 'aab9af0d-a615-4cf8-a19c-a6014ce6cc41';
@@ -7,8 +7,9 @@ const requestId = '1f179a73-98a6-4e0d-a13f-85766c5a1761';
 const taskId = 'b1d2fb75-c248-4ad3-bf08-01999bb55c55';
 function fixture() {
   const values = new Map<string, string>([[`task:${taskId}`, JSON.stringify({ id: taskId, revision: 1, archived: false, conversations: [], updatedAt: '' })]]);
+  const sessions = new Set([sessionId]);
   const records = { get: (key: string) => values.get(key), put: (key: string, value: string) => { values.set(key, value); }, remove: (key: string) => { values.delete(key); }, list: (prefix: string) => [...values].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })) };
-  return { values, store: { session: (id: string) => id === sessionId ? { header: { id } } : null, todoTransaction: (callback: (value: typeof records) => unknown) => callback(records) } as unknown as WorkspaceStore };
+  return { values, sessions, store: { session: (id: string) => sessions.has(id) ? { header: { id } } : null, todoTransaction: (callback: (value: typeof records) => unknown) => callback(records) } as unknown as WorkspaceStore };
 }
 function request(overrides: Record<string, unknown> = {}) {
   return new Request(`http://test/todo/tasks/${taskId}/conversations`, { method: 'POST', body: JSON.stringify({ requestId, sessionId, expectedRevision: 1, ...overrides }) });
@@ -20,18 +21,101 @@ describe('To-Do conversation links', () => {
     expect((await handleTodoConversationRequest(request(), store, taskId)).status).toBe(200);
     expect((await handleTodoConversationRequest(request({ expectedRevision: 2 }), store, taskId)).status).toBe(409);
     expect(JSON.parse(values.get(`task:${taskId}`)!).conversations).toEqual([sessionId]);
+    values.set('prompt-grant:linked', JSON.stringify({ sessionId }));
+    values.set('prompt-grant:other', JSON.stringify({ sessionId: 'another-session' }));
+    values.set('conversation-unlink:broken', '{broken');
+    values.set('prompt-grant:broken', '{broken');
     deleteTodoSessionReferences(store, sessionId);
     expect(JSON.parse(values.get(`task:${taskId}`)!).conversations).toEqual([]);
+    expect(values.has('prompt-grant:linked')).toBe(false);
+    expect(values.has('prompt-grant:other')).toBe(true);
+    expect(values.has('conversation-unlink:broken')).toBe(false);
+    expect(values.has('prompt-grant:broken')).toBe(false);
   });
   it('rejects missing sessions and stale task revisions', async () => {
     const { store } = fixture();
     expect((await handleTodoConversationRequest(request({ sessionId: '8504019e-64ee-4653-b7d2-8dfdf611b49e' }), store, taskId)).status).toBe(404);
     expect((await handleTodoConversationRequest(request({ expectedRevision: 2 }), store, taskId)).status).toBe(409);
   });
-  it('prunes expired conversation receipts at the capacity limit', async () => {
+  it('requires the real root session after the exact owner reservation', async () => {
+    const { store, values, sessions } = fixture();
+    const absentSessionId = '8504019e-64ee-4653-b7d2-8dfdf611b49e';
+    const reserved = request({ sessionId: absentSessionId });
+    expect((await handleTodoConversationReservation(reserved, store, taskId)).status).toBe(200);
+    expect(JSON.parse(values.get(`conversation-receipt:${requestId}`)!).state).toBe('reserved');
+    expect((await handleTodoConversationRequest(request({ sessionId: absentSessionId }), store, taskId)).status).toBe(404);
+    expect(JSON.parse(values.get(`task:${taskId}`)!).conversations).toEqual([]);
+    sessions.add(absentSessionId);
+    expect((await handleTodoConversationRequest(request({ sessionId: absentSessionId }), store, taskId)).status).toBe(200);
+    expect(JSON.parse(values.get(`task:${taskId}`)!).conversations).toEqual([absentSessionId]);
+    expect(JSON.parse(values.get(`conversation-receipt:${requestId}`)!).state).toBe('linked');
+  });
+  it('does not reserve a conversation for a stale, archived or full task', async () => {
+    const { store, values } = fixture();
+    expect((await handleTodoConversationReservation(request({ expectedRevision: 2 }), store, taskId)).status).toBe(409);
+    const task = JSON.parse(values.get(`task:${taskId}`)!);
+    values.set(`task:${taskId}`, JSON.stringify({ ...task, archived: true }));
+    expect((await handleTodoConversationReservation(request(), store, taskId)).status).toBe(409);
+    values.set(`task:${taskId}`, JSON.stringify({ ...task, conversations: Array.from({ length: 20 }, () => crypto.randomUUID()) }));
+    expect((await handleTodoConversationReservation(request(), store, taskId)).status).toBe(409);
+    expect(values.has(`conversation-receipt:${requestId}`)).toBe(false);
+  });
+  it('bounds concurrent reservations by the remaining task link capacity and releases exact unused reservations', async () => {
+    const { store, values } = fixture();
+    const task = JSON.parse(values.get(`task:${taskId}`)!);
+    values.set(`task:${taskId}`, JSON.stringify({ ...task, conversations: Array.from({ length: 19 }, () => crypto.randomUUID()) }));
+    const secondRequestId = crypto.randomUUID(); const secondSessionId = crypto.randomUUID();
+    expect((await handleTodoConversationReservation(request(), store, taskId)).status).toBe(200);
+    expect((await handleTodoConversationReservation(request({ requestId: secondRequestId, sessionId: secondSessionId }), store, taskId)).status).toBe(409);
+    expect((await handleTodoConversationReservationCancel(request(), store, taskId)).status).toBe(200);
+    expect(values.has(`conversation-receipt:${requestId}`)).toBe(false);
+    expect((await handleTodoConversationReservation(request({ requestId: secondRequestId, sessionId: secondSessionId }), store, taskId)).status).toBe(200);
+  });
+  it('prunes a bounded page of expired receipts at the capacity limit', async () => {
     const { values, store } = fixture();
     for (let index = 0; index < 10000; index += 1) values.set(`conversation-receipt:${index}`, JSON.stringify({ createdAt: 1 }));
     expect((await handleTodoConversationRequest(request(), store, taskId)).status).toBe(200);
-    expect([...values.keys()].filter(key => key.startsWith('conversation-receipt:'))).toEqual([`conversation-receipt:${requestId}`]);
+    expect([...values.keys()].filter(key => key.startsWith('conversation-receipt:'))).toHaveLength(9901);
+    expect(values.has(`conversation-receipt:${requestId}`)).toBe(true);
+  });
+  it('prunes expired receipt categories on low-volume link and unlink writes', async () => {
+    const { values, store } = fixture();
+    values.set('receipt:old', JSON.stringify({ createdAt: 1 }));
+    values.set('conversation-receipt:old', JSON.stringify({ createdAt: 1 }));
+    values.set('conversation-unlink:old', JSON.stringify({ createdAt: 1 }));
+    values.set('receipt:recent', JSON.stringify({ createdAt: Date.now() }));
+    expect((await handleTodoConversationRequest(request(), store, taskId)).status).toBe(200);
+    expect(values.has('receipt:old')).toBe(false);
+    expect(values.has('conversation-receipt:old')).toBe(false);
+    expect(values.has('conversation-unlink:old')).toBe(false);
+    expect(values.has('receipt:recent')).toBe(true);
+    values.set('receipt:expired-again', JSON.stringify({ createdAt: 1 }));
+    const unlink = new Request('http://test/unlink', { method: 'POST', body: JSON.stringify({ requestId: crypto.randomUUID(), expectedRevision: 2 }) });
+    expect((await handleTodoConversationUnlink(unlink, store, taskId, sessionId)).status).toBe(200);
+    expect(values.has('receipt:expired-again')).toBe(false);
+    expect(values.has(`conversation-receipt:${requestId}`)).toBe(true);
+  });
+  it('unlinks only the expected revision and leaves concurrent task edits and the session intact', async () => {
+    const { store, values } = fixture();
+    expect((await handleTodoConversationRequest(request(), store, taskId)).status).toBe(200);
+    const unlink = (revision: number) => new Request('http://test/unlink', { method: 'POST', body: JSON.stringify({ requestId: crypto.randomUUID(), expectedRevision: revision }) });
+    expect((await handleTodoConversationUnlink(unlink(1), store, taskId, sessionId)).status).toBe(409);
+    expect(JSON.parse(values.get(`task:${taskId}`)!).conversations).toEqual([sessionId]);
+    expect((await handleTodoConversationUnlink(unlink(2), store, taskId, sessionId)).status).toBe(200);
+    expect(JSON.parse(values.get(`task:${taskId}`)!).conversations).toEqual([]);
+    expect(store.session(sessionId)).not.toBeNull();
+  });
+  it('records a no-op unlink and rejects reused or expired requests without mutating', async () => {
+    const { store, values } = fixture();
+    const unlinkId = crypto.randomUUID();
+    const unlink = (revision: number) => new Request('http://test/unlink', { method: 'POST', body: JSON.stringify({ requestId: unlinkId, expectedRevision: revision }) });
+    expect((await handleTodoConversationUnlink(unlink(1), store, taskId, sessionId)).status).toBe(200);
+    expect(values.has(`conversation-unlink:${unlinkId}`)).toBe(true);
+    expect((await handleTodoConversationUnlink(unlink(1), store, taskId, sessionId)).status).toBe(200);
+    expect((await handleTodoConversationUnlink(unlink(2), store, taskId, sessionId)).status).toBe(409);
+    const raw = JSON.parse(values.get(`conversation-unlink:${unlinkId}`)!) as Record<string, unknown>;
+    values.set(`conversation-unlink:${unlinkId}`, JSON.stringify({ ...raw, createdAt: 1 }));
+    expect((await handleTodoConversationUnlink(unlink(1), store, taskId, sessionId)).status).toBe(409);
+    expect(JSON.parse(values.get(`task:${taskId}`)!).revision).toBe(1);
   });
 });

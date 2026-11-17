@@ -13,9 +13,11 @@ import { destinationOrganisation, resolveAccountLocation, type AccountSection } 
 import { PageHeader } from '../shared/PageHeader.js';
 import { TodayPage } from '../features/today/TodayPage.js';
 import { TodoCaptureDialog, type TodoCaptureInput } from '../features/todo-capture/TodoCaptureDialog.js';
-import { createTodoClient, type TodoTask } from '../adapters/todo-client.js';
+import { createTodoClient, isTodoTask, type TodoTask } from '../adapters/todo-client.js';
+import { resolveTodoMarketingSources } from '../adapters/todo-property-context.js';
 import { notifyTodoChanged } from '../adapters/todo-invalidation.js';
-import { clearTodoLaunchReceipts, createTodoLaunchReceipts } from '../adapters/todo-launch-receipts.js';
+import { clearTodoLaunchReceipts, createTodoLaunchReceipts, requireSettledSourceReads, reserveTodoLaunch, todoConversationPrompt, todoPromptFingerprint, TodoLaunchReviewRequired } from '../adapters/todo-launch-receipts.js';
+import { clearTodoCreateRecoveries, type TodoCreateIdentity } from '../adapters/todo-create-recovery.js';
 import { WorkPage } from '../features/work/WorkPage.js';
 import { errorMessage } from '../shared/Status.js';
 import { DocumentPreviewProvider } from '../shared/DocumentPreviewPanel.js';
@@ -97,15 +99,21 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
   readonly profile: AuthenticatedOfficeProfile; readonly host: Host;
   readonly reloadProfile: () => Promise<void>; readonly signOut: () => void; readonly signingOut: boolean;
 }) {
+  const workspaceId = new URLSearchParams(window.location.search).get('workspace') || undefined;
+  const todoCreateIdentity: TodoCreateIdentity | undefined = profile.organisationId && workspaceId
+    ? { userId: profile.user.id, organisationId: profile.organisationId, workspaceId } : undefined;
   const location = useLocation(), navigate = useNavigate();
   const [failure, setFailure] = useState<string>();
   const [todoCapture, setTodoCapture] = useState<{ input: TodoCaptureInput; scope: string }>();
+  const [todoPrepare, setTodoPrepare] = useState<{ taskId: string; requestId: string }>();
   const todoConversations = useMemo(() => createTodoLaunchReceipts(profile.user.id, profile.organisationId), [profile.user.id, profile.organisationId]);
   const unauthorized = useCallback(() => { reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); }, [reloadProfile]);
   const client = useOfficeClient(profile.organisationId ?? undefined, unauthorized);
   const activeOrganisation = profile.organisations.find(item => item.id === profile.organisationId);
   const access = { agencyExperience: profile.agencyExperience === true, peopleEnabled: profile.crmPeopleEnabled === true || profile.crmScope === 'full', ...(profile.crmScope === undefined ? {} : { crmScope: profile.crmScope }), estateEnabled: profile.estateAgents?.enabled === true, settingsElevated: activeOrganisation?.role === 'owner' || activeOrganisation?.role === 'admin' };
   const route = resolveAccountLocation(`#${location.pathname.replace(/^\//u, '')}`, access);
+  useEffect(() => route.section === 'todo' ? host.onTodoPrepare((taskId, requestId) => { setTodoPrepare({ taskId, requestId }); }) : undefined, [host, route.section]);
+  const consumeTodoPrepare = useCallback(() => { setTodoPrepare(undefined); }, []);
   const previousSection = useRef<AccountSection | undefined>(undefined);
   const firstContentRecorded = useRef(false);
   useEffect(() => {
@@ -142,41 +150,136 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
     if (!host.linkChat(context.propertyId, context.instructionId)) await host.launch(client, { intent: 'property', ...context });
   }, [client, host]);
   const onProfileChange = useCallback(async () => { await reloadProfile(); host.profileChanged(); }, [host, reloadProfile]);
+  const checkTodoConversationRetry = useCallback((taskId: string) => {
+    const receipt = todoConversations.get(taskId);
+    return receipt ? { sessionId: receipt.sessionId, attempted: receipt.linkAttempted === true, ...(receipt.propertyId ? { propertyId: receipt.propertyId } : {}) } : undefined;
+  }, [todoConversations]);
+  const discardTodoConversationRetry = useCallback((taskId: string) => {
+    const identity = todoConversations.recoveryIdentity(taskId);
+    if (identity) host.abandonTodoConversation(identity.requestId, identity.sessionId);
+    todoConversations.remove(taskId);
+  }, [host, todoConversations]);
   const onStartTodoConversation = useCallback(async (task: TodoTask, propertyId?: string) => {
-    const sourceResults = await Promise.allSettled(task.sources.map((_, index) => createTodoClient(client).source(task, index)));
+    // Expired or corrupt receipts must never be silently replaced by a new
+    // session. Only the user's explicit review action may discard one.
+    todoConversations.get(task.id);
+    const retire = (rollbackConfirmed = false) => {
+      const receipt = todoConversations.get(task.id);
+      if (receipt?.linkAttempted && !rollbackConfirmed) throw new TodoLaunchReviewRequired(receipt.sessionId, 'changed');
+      if (receipt) host.abandonTodoConversation(receipt.requestId, receipt.sessionId);
+      todoConversations.remove(task.id);
+    };
+    const todo = createTodoClient(client);
+    const resolvedMarketing = await resolveTodoMarketingSources(task, todo, client);
+    const sourceResults = await Promise.allSettled(task.sources.map((_, index) => todo.source(task, index)));
+    requireSettledSourceReads(sourceResults);
     const stale = sourceResults.find(result => result.status === 'rejected' && result.reason instanceof OfficeRequestError && result.reason.status === 409);
-    if (stale?.status === 'rejected') throw stale.reason as unknown;
-    const sources = sourceResults.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    if (stale?.status === 'rejected') { retire(); throw stale.reason as unknown; }
+    const sources = sourceResults.flatMap((result, index) => result.status === 'fulfilled' ? [resolvedMarketing.get(index) ?? result.value] : []);
     const unavailable = sourceResults.length - sources.length;
     const propertyAllowed = !propertyId || sources.some(source => source.type === 'property' && source.id === propertyId
       || ['crm_task', 'enquiry', 'marketing'].includes(source.type) && source['parentId'] === propertyId
       || source.type === 'file' && source['parentId'] === `crm:${propertyId}`);
-    if (!propertyAllowed) throw new Error('The selected property is unavailable or you no longer have access.');
-    let pending = todoConversations.get(task.id);
-    if (!pending) {
-      pending = { requestId: crypto.randomUUID(), sessionId: crypto.randomUUID(), expectedRevision: task.revision, savedAt: Date.now(), ...(propertyId ? { propertyId } : {}) };
-      todoConversations.put(task.id, pending);
+    if (!propertyAllowed) { retire(); throw new Error('The selected property is unavailable or you no longer have access.'); }
+    const prompt = todoConversationPrompt(task, sources, unavailable);
+    const pending = reserveTodoLaunch(todoConversations, task.id, task.revision, await todoPromptFingerprint(prompt), propertyId,
+      receipt => { host.abandonTodoConversation(receipt.requestId, receipt.sessionId); });
+    const confirmedMarketing = await resolveTodoMarketingSources(task, todo, client);
+    const confirmed = await Promise.allSettled(task.sources.map((_, index) => todo.source(task, index)));
+    requireSettledSourceReads(confirmed);
+    const confirmedSources = confirmed.flatMap((result, index) => result.status === 'fulfilled' ? [confirmedMarketing.get(index) ?? result.value] : []);
+    const confirmedPrompt = todoConversationPrompt(task, confirmedSources, confirmed.length - confirmedSources.length);
+    if (confirmedPrompt !== prompt || confirmed.some(result => result.status === 'rejected' && result.reason instanceof OfficeRequestError && result.reason.status === 409)) {
+      retire();
+      throw new OfficeRequestError('Linked items changed. Refresh and try again.', 409, 'revision_conflict');
     }
-    if (pending.expectedRevision === 0) { pending.requestId = crypto.randomUUID(); pending.expectedRevision = task.revision; todoConversations.put(task.id, pending); }
-    if (pending.propertyId !== propertyId) throw new Error('Finish preparing the earlier property conversation before choosing another property.');
-    const draft = `Help me with this to-do: ${task.title}${task.notes ? `\n\n${task.notes}` : ''}${task.checklist.length ? `\n\nChecklist:\n${task.checklist.map(item => `- [${item.done ? 'x' : ' '}] ${item.title}`).join('\n')}` : ''}${sources.length ? `\n\nLinked items:\n${sources.map(source => `- ${source.type}: ${source.id}`).join('\n')}` : ''}${unavailable ? `\n\n${String(unavailable)} linked ${unavailable === 1 ? 'item is' : 'items are'} unavailable or access has changed.` : ''}`;
-    const omitted = '\n\n[Some task details were omitted. Open To-Do to review them.]';
-    const prompt = draft.length > 4000 ? `${draft.slice(0, 4000 - omitted.length)}${omitted}` : draft;
-    await host.prepareTodoConversation({ requestId: pending.requestId, sessionId: pending.sessionId, ...(pending.propertyId ? { propertyId: pending.propertyId } : {}), prompt });
+    let reservationState: unknown;
     try {
-      await client.request(`/api/todo/tasks/${encodeURIComponent(task.id)}/conversations`, {
+      const reservation = await client.request<{ state?: unknown }>(`/api/todo/tasks/${encodeURIComponent(task.id)}/conversations/reserve`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId: pending.requestId, sessionId: pending.sessionId, expectedRevision: pending.expectedRevision }),
+      });
+      reservationState = reservation.state;
+    } catch (error) {
+      if (error instanceof OfficeRequestError && (error.code === 'request_expired' || error.code === 'request_conflict')) {
+        if (pending.linkAttempted) throw new TodoLaunchReviewRequired(pending.sessionId, 'uncertain');
+        retire(true);
+      }
+      throw error;
+    }
+    const cancelReservation = async () => {
+      await client.request(`/api/todo/tasks/${encodeURIComponent(task.id)}/conversations/reserve/cancel`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId: pending.requestId, sessionId: pending.sessionId, expectedRevision: pending.expectedRevision }),
+      });
+    };
+    try { await host.prepareTodoConversation({ requestId: pending.requestId, sessionId: pending.sessionId }); }
+    catch (error) {
+      await cancelReservation().catch(() => undefined);
+      host.abandonTodoConversation(pending.requestId, pending.sessionId);
+      throw error;
+    }
+    const validatePrompt = async (candidate: TodoTask, expectedRevision: number) => {
+      if (candidate.revision !== expectedRevision) throw new OfficeRequestError('The task changed. Refresh and try again.', 409, 'revision_conflict');
+      const marketing = await resolveTodoMarketingSources(candidate, todo, client);
+      const checks = await Promise.allSettled(candidate.sources.map((_, index) => todo.source(candidate, index)));
+      requireSettledSourceReads(checks);
+      const valid = checks.flatMap((result, index) => result.status === 'fulfilled' ? [marketing.get(index) ?? result.value] : []);
+      if (todoConversationPrompt(candidate, valid, checks.length - valid.length) !== prompt
+        || checks.some(result => result.status === 'rejected' && result.reason instanceof OfficeRequestError && result.reason.status === 409)
+        || (await todo.get(candidate.id)).revision !== expectedRevision) {
+        throw new OfficeRequestError('Linked items changed. Refresh and try again.', 409, 'revision_conflict');
+      }
+    };
+    // The reservation authorises an attempt, not a task link. Recheck the
+    // owner and every source immediately before materialising user work.
+    try {
+      const beforeCommit = await todo.get(task.id);
+      await validatePrompt(beforeCommit, reservationState === 'linked' ? beforeCommit.revision : pending.expectedRevision);
+    }
+    catch (error) {
+      await cancelReservation().catch(() => undefined);
+      host.abandonTodoConversation(pending.requestId, pending.sessionId);
+      throw error;
+    }
+    // Persist the crash boundary before native commit dispatch. The process
+    // can disappear after the Host writes the draft but before it replies.
+    todoConversations.put(task.id, { ...pending, linkAttempted: true });
+    try {
+      await host.commitTodoConversation({ requestId: pending.requestId, sessionId: pending.sessionId, ...(pending.propertyId ? { propertyId: pending.propertyId } : {}), prompt });
+    } catch (error) {
+      // These DOM failures are emitted only when the bridge knows durable
+      // creation did not begin. Every other failure may have committed.
+      if (!(error instanceof DOMException) || !['AbortError', 'OperationError'].includes(error.name)) {
+        todoConversations.put(task.id, { ...pending, linkAttempted: true });
+        throw new TodoLaunchReviewRequired(pending.sessionId, 'uncertain');
+      }
+      await cancelReservation().catch(() => undefined);
+      host.abandonTodoConversation(pending.requestId, pending.sessionId);
+      todoConversations.put(task.id, { ...pending, linkAttempted: false });
+      throw error;
+    }
+    // The exact Session and draft now belong to the user. Preserve their
+    // recovery receipt across every final-link or post-link failure.
+    let linked: TodoTask;
+    try {
+      const value = await client.request<{ task?: unknown }>(`/api/todo/tasks/${encodeURIComponent(task.id)}/conversations`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requestId: pending.requestId, sessionId: pending.sessionId, expectedRevision: pending.expectedRevision }),
       });
-    } catch (error) {
-      if (error instanceof OfficeRequestError && error.code === 'revision_conflict') { pending.expectedRevision = 0; todoConversations.put(task.id, pending); }
+      if (!isTodoTask(value.task)) throw new Error('The linked task could not be verified.');
+      linked = value.task;
+    } catch { throw new TodoLaunchReviewRequired(pending.sessionId, 'uncertain'); }
+    try { await validatePrompt(linked, linked.revision); }
+    catch (error) {
+      if (error instanceof OfficeRequestError && [403, 404, 409].includes(error.status)) throw new TodoLaunchReviewRequired(pending.sessionId, 'changed');
       throw error;
     }
     notifyTodoChanged();
-    host.openTodoConversation(pending.requestId, pending.sessionId);
+    await host.openTodoConversation(pending.requestId, pending.sessionId);
     todoConversations.remove(task.id);
   }, [client, host, todoConversations]);
   const captureScope = JSON.stringify([profile.user.id, profile.organisationId]);
-  const props: FeatureProps = { client, profile, hash: route.hash, onNavigate, onLaunch, onLinkChat, onProfileChange, onAddTodo: input => { setTodoCapture({ input, scope: captureScope }); } };
+  const props: FeatureProps = { client, profile, ...(workspaceId ? { workspaceId } : {}), hash: route.hash, onNavigate, onLaunch, onLinkChat, onProfileChange, onOpenTodoEmail: (id, parentId) => { host.openTodoEmail(id, parentId); }, onOpenTodoMessage: (sequence, sessionId, signal) => host.openTodoMessage(sequence, sessionId, signal), onAddTodo: input => { setTodoCapture({ input, scope: captureScope }); } };
   const organisation = profile.organisations.find(item => item.id === profile.organisationId);
   const selectOrganisation = (id: string) => {
     setFailure(undefined);
@@ -188,7 +291,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
       {profile.organisations.length ? <ul className="work-list">{profile.organisations.map(item => <li key={item.id}><button type="button" onClick={() => { selectOrganisation(item.id); }}>{item.name}</button></li>)}</ul> : <p>Open the invitation from your organisation to join its workspace.</p>}</>;
     switch (route.section) {
       case 'calendar': return <CalendarPage {...props} />;
-      case 'todo': return <TodoPage {...props} onStartConversation={onStartTodoConversation} />;
+      case 'todo': return <TodoPage {...props} onStartConversation={onStartTodoConversation} onCheckConversationRetry={checkTodoConversationRetry} onDiscardConversationRetry={discardTodoConversationRetry} {...(todoPrepare ? { prepareTask: todoPrepare } : {})} onPrepareConsumed={consumeTodoPrepare} />;
       case 'today': return <TodayPage {...props} />;
       case 'work': return <WorkPage {...props} filesOnly={route.hash === '#work/files'} />;
       case 'settings': return <SettingsPage {...props} onSignOut={signOut} signingOut={signingOut} />;
@@ -209,7 +312,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
   return <DocumentPreviewProvider key={`${profile.user.id}:${profile.organisationId ?? ''}`} client={client} scopeKey={`${profile.user.id}:${profile.organisationId ?? ''}`} {...(props.onAddTodo ? { onAddTodo: props.onAddTodo } : {})}><div className="embedded-account">
     <a className="skip-link" href="#main" onClick={event => { event.preventDefault(); document.querySelector<HTMLElement>('#main')?.focus(); }}>Skip to content</a>
     <main id="main" className={route.section === 'calendar' ? 'calendar-main' : undefined} tabIndex={-1} aria-busy={signingOut}>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}<Suspense fallback={<PageLoading section={route.section} />}>{page()}</Suspense></main>
-    {todoCapture?.scope === captureScope ? <TodoCaptureDialog key={JSON.stringify(todoCapture.input)} input={todoCapture.input} client={client} onClose={() => { setTodoCapture(undefined); }} onSaved={() => { setTodoCapture(undefined); notifyTodoChanged(); }} /> : null}
+    {todoCapture?.scope === captureScope && todoCreateIdentity ? <TodoCaptureDialog key={JSON.stringify(todoCapture.input)} input={todoCapture.input} identity={todoCreateIdentity} client={client} onClose={() => { setTodoCapture(undefined); }} onReview={() => { setTodoCapture(undefined); onNavigate('#todo'); }} onSaved={() => { setTodoCapture(undefined); notifyTodoChanged(); }} /> : null}
   </div></DocumentPreviewProvider>;
 }
 
@@ -318,7 +421,7 @@ export function App() {
     const wrongFrameIdentity = value.authenticated && host.expectedUserId !== undefined && host.expectedUserId !== value.user.id;
     if (host.embedded && (!value.authenticated || identityChanged || wrongFrameIdentity)) {
       setProfile({ authenticated: false }); clearNativeComposerDrafts();
-      if (previousUserId) clearTodoLaunchReceipts(previousUserId);
+      if (previousUserId) { clearTodoLaunchReceipts(previousUserId); clearTodoCreateRecoveries(previousUserId); }
       Promise.allSettled([...(previousUserId ? [clearLocalDrafts({ userId: previousUserId }), clearEstateVoiceLocal(undefined, previousUserId)] : []), host.clearParent()]).then(() => { host.redirect('/account'); }).catch(() => { host.redirect('/account'); });
       return;
     }
@@ -327,6 +430,7 @@ export function App() {
     if (previousUserId && (!value.authenticated || identityChanged)) {
       clearNativeComposerDrafts();
       clearTodoLaunchReceipts(previousUserId);
+      clearTodoCreateRecoveries(previousUserId);
       Promise.allSettled([clearLocalDrafts({ userId: previousUserId }), clearEstateVoiceLocal(undefined, previousUserId)]).catch(() => undefined);
     }
     setProfile(current => current && JSON.stringify(current) === JSON.stringify(value) ? current : value); setFailure(undefined);
@@ -381,7 +485,7 @@ export function App() {
     const userId = profile?.authenticated ? profile.user.id : undefined;
     client.request<{ url?: string }>('/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(async result => {
       requestVersion.current += 1; client.cancelPending(); setProfile({ authenticated: false }); clearNativeComposerDrafts();
-      if (userId) clearTodoLaunchReceipts(userId);
+      if (userId) { clearTodoLaunchReceipts(userId); clearTodoCreateRecoveries(userId); }
       await Promise.allSettled([...(userId ? [clearLocalDrafts({ userId }), clearEstateVoiceLocal(undefined, userId)] : []), host.clearParent()]);
       host.redirect(typeof result.url === 'string' ? result.url : '/account');
     }).catch((error: unknown) => { setFailure(errorMessage(error)); setSigningOut(false); });

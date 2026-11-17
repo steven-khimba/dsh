@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FeatureProps } from '../../contracts/application.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
 import { usePanelActive } from '../../adapters/panel-activity.js';
-import { notifyTodoChanged, subscribeTodoInvalidation } from '../../adapters/todo-invalidation.js';
+import { subscribeTodoInvalidation } from '../../adapters/todo-invalidation.js';
 import { dateInTimeZone } from '../../shared/date-time.js';
 import { createTodoClient } from '../../adapters/todo-client.js';
 import { errorMessage } from '../../shared/Status.js';
@@ -30,6 +30,7 @@ function parseSummary(value: unknown): SummaryTask[] {
 /** An independently refreshed projection of due tasks, never an editable task owner. */
 export function TodoSummary({ client, profile, onNavigate }: FeatureProps) {
   const active = usePanelActive();
+  const todoClient = useMemo(() => createTodoClient(client), [client]);
   const scope = JSON.stringify([profile.user.id, profile.organisationId]);
   const [snapshot, setSnapshot] = useState<{ scope: string; tasks: SummaryTask[]; today: string }>();
   const [failure, setFailure] = useState<{ scope: string; message: string }>();
@@ -43,7 +44,7 @@ export function TodoSummary({ client, profile, onNavigate }: FeatureProps) {
     const controller = new AbortController();
     const current = ++generation.current;
     const fetchDue = async () => {
-      const preferences = await createTodoClient(client).preferences();
+      const preferences = await todoClient.preferences();
       controller.signal.throwIfAborted();
       const workspaceToday = dateInTimeZone(new Date(), preferences.timeZone);
       const query = new URLSearchParams({ dueThrough: workspaceToday, limit: '3' });
@@ -60,7 +61,7 @@ export function TodoSummary({ client, profile, onNavigate }: FeatureProps) {
       setFailure({ scope, message: errorMessage(error) });
     });
     return () => { controller.abort(); };
-  }, [active, client, refresh, scope]);
+  }, [active, client, refresh, scope, todoClient]);
 
   useEffect(() => {
     if (!active) return;
@@ -76,11 +77,7 @@ export function TodoSummary({ client, profile, onNavigate }: FeatureProps) {
     ++generation.current;
     setPending(task.id); setFailure(undefined);
     try {
-      await client.request<unknown>(`/api/todo/tasks/${encodeURIComponent(task.id)}`, {
-        method: 'PATCH', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ expectedRevision: task.revision, status: 'done' }),
-      });
-      notifyTodoChanged();
+      await todoClient.complete(task.id, task.revision);
       setSnapshot(current => current?.scope === scope ? { ...current, tasks: current.tasks.filter(item => item.id !== task.id) } : current);
     } catch (error: unknown) {
       setFailure({ scope, message: error instanceof OfficeRequestError && error.status === 409 ? 'This to-do changed. The list has been refreshed.' : errorMessage(error) });

@@ -53,6 +53,15 @@ const dealActionsBuild = await build({
 const dealActionsScript = dealActionsBuild.outputFiles.find(file => file.path.endsWith('.js'))?.text;
 const dealActionsStyle = dealActionsBuild.outputFiles.find(file => file.path.endsWith('.css'))?.text;
 if (!dealActionsScript || !dealActionsStyle) throw new Error('Deal actions browser proof output is incomplete.');
+const todoCaptureBuild = await build({
+  entryPoints: [fileURLToPath(new URL('./todo-capture-harness.tsx', import.meta.url))],
+  bundle: true, platform: 'browser', format: 'esm', target: 'es2022',
+  outfile: 'todo-capture-proof.js', write: false,
+  define: { 'process.env.NODE_ENV': '"development"' },
+});
+const todoCaptureScript = todoCaptureBuild.outputFiles.find(file => file.path.endsWith('.js'))?.text;
+const todoCaptureStyle = todoCaptureBuild.outputFiles.find(file => file.path.endsWith('.css'))?.text;
+if (!todoCaptureScript || !todoCaptureStyle) throw new Error('To-Do capture browser proof output is incomplete.');
 
 const harness = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Frame bridge proof</title></head>
@@ -116,6 +125,16 @@ const server = createServer((request, response) => {
   if (pathname === '/health') {
     response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
     response.end('ok');
+    return;
+  }
+  if (pathname === '/todo-capture-proof') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>To-Do capture proof</title><link rel="stylesheet" href="/todo-capture-proof.css"></head><body><div id="root"></div><script type="module" src="/todo-capture-proof.js"></script></body></html>');
+    return;
+  }
+  if (pathname === '/todo-capture-proof.js' || pathname === '/todo-capture-proof.css') {
+    response.writeHead(200, { 'content-type': pathname.endsWith('.js') ? 'text/javascript' : 'text/css' });
+    response.end(pathname.endsWith('.js') ? todoCaptureScript : todoCaptureStyle);
     return;
   }
   if (pathname === '/bridge-harness.js') {

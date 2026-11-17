@@ -12,7 +12,7 @@ import { sameMailboxScope, selectionMatchesPreview, toggleMailboxSelection, type
 const addresses = (values: readonly { readonly name?: string; readonly address?: string }[]) => values.map(value => value.name && value.address ? `${value.name} <${value.address}>` : value.address ?? value.name).filter(Boolean).join(', ');
 const date = (value: string) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('en-IE') : '';
 
-export function MailboxView(props: { readonly controller: EmailController; readonly accounts: readonly EmailAccount[]; readonly account: string; readonly onAccountChange: (account: string) => void; readonly onDraft: (id: string) => void; readonly onShowDrafts: () => void; readonly onFoldersChange: (folders: readonly EmailFolder[]) => void; readonly requestedFolder: string; readonly composeButton: ReactNode; readonly onAddTodo?: (input: TodoCaptureInput) => void }) {
+export function MailboxView(props: { readonly controller: EmailController; readonly accounts: readonly EmailAccount[]; readonly account: string; readonly onAccountChange: (account: string) => void; readonly onDraft: (id: string) => void; readonly onShowDrafts: () => void; readonly onFoldersChange: (folders: readonly EmailFolder[]) => void; readonly requestedFolder: string; readonly composeButton: ReactNode; readonly requestedMessageId?: string; readonly requestedMessageKey?: string; readonly onAddTodo?: (input: TodoCaptureInput) => void }) {
   const { onFoldersChange, requestedFolder } = props;
   const account = props.account;
   const [folders, setFolders] = useState<readonly EmailFolder[]>([]);
@@ -35,6 +35,13 @@ export function MailboxView(props: { readonly controller: EmailController; reado
   const [aiDraftBusy, setAiDraftBusy] = useState(false);
   const [error, setError] = useState('');
   const actionRef = useRef(false);
+  useEffect(() => {
+    const id = props.requestedMessageId;
+    if (!id || !folder) return undefined;
+    let active = true;
+    queueMicrotask(() => { if (active) { setSelected(/^\d+$/u.test(id) ? Number(id) : id); setDetail(undefined); setError(''); } });
+    return () => { active = false; };
+  }, [props.requestedMessageId, props.requestedMessageKey, folder]);
   const readerRef = useRef<HTMLElement>(null);
   const selectionGeneration = useRef(0);
   const currentAccount = useMemo(() => props.accounts.find(item => item.name === account), [account, props.accounts]);

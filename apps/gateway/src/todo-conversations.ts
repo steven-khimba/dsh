@@ -1,10 +1,93 @@
 import { z } from 'zod';
 import { boundedBody } from './security.js';
 import type { WorkspaceStore } from './workspace-store.js';
+import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptReferencesOrInvalid, todoReceiptState, TODO_RECEIPT_RETENTION } from './todo-receipts.js';
 
 const inputSchema = z.object({ sessionId: z.uuid(), requestId: z.uuid(), expectedRevision: z.number().int().positive() }).strict();
 type TodoLinkTask = { id: string; revision: number; archived: boolean; conversations: string[]; updatedAt: string };
+type TodoRecords = Parameters<Parameters<WorkspaceStore['todoTransaction']>[0]>[0];
+const reservationRetention = 5 * 60 * 1000;
+const storedReceiptSchema = z.object({
+  taskId: z.uuid(), sessionId: z.uuid(), expectedRevision: z.number().int().positive(), createdAt: z.number(),
+  state: z.enum(['reserved', 'linked']).optional(),
+}).strict();
 const response = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'private, no-store' } });
+
+function unavailableTask(task: TodoLinkTask, expectedRevision: number): Response | undefined {
+  if (task.revision !== expectedRevision) return response({ error: { code: 'revision_conflict', message: 'The task changed. Refresh and try again.', current: task } }, 409);
+  if (task.archived || task.conversations.length >= 20) return response({ error: { code: 'link_unavailable', message: 'This task cannot accept another conversation.' } }, 409);
+  return undefined;
+}
+
+function liveReservationCount(records: TodoRecords, taskId: string, expectedRevision: number): number {
+  let count = 0;
+  for (const row of records.list('conversation-receipt:')) {
+    if (todoReceiptState(row.value, TODO_RECEIPT_RETENTION) !== 'live') continue;
+    let receipt: z.infer<typeof storedReceiptSchema>;
+    try { receipt = storedReceiptSchema.parse(JSON.parse(row.value) as unknown); } catch { continue; }
+    if (receipt.state === 'reserved' && receipt.taskId === taskId && receipt.expectedRevision === expectedRevision) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Reserve an exact owner-approved task/request/session tuple before the native
+ * shell creates the Session. This is stored in the existing bounded receipt
+ * domain and does not weaken the normal requirement for a real root Session.
+ */
+export async function handleTodoConversationReservation(request: Request, store: WorkspaceStore, taskId: string): Promise<Response> {
+  let input: z.infer<typeof inputSchema>;
+  try { input = inputSchema.parse(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4096)))); }
+  catch { return response({ error: { code: 'invalid_request', message: 'Invalid conversation reservation.' } }, 400); }
+  return store.todoTransaction(records => {
+    const receiptKey = `conversation-receipt:${input.requestId}`;
+    pruneExpiredTodoReceipts(records, receiptKey);
+    const saved = records.get(receiptKey);
+    if (saved) {
+      if (todoReceiptState(saved, TODO_RECEIPT_RETENTION) !== 'live') return response({ error: { code: 'request_expired', message: 'This request can no longer be retried. Refresh and review the task.' } }, 409);
+      let receipt: z.infer<typeof storedReceiptSchema>;
+      try { receipt = storedReceiptSchema.parse(JSON.parse(saved) as unknown); }
+      catch { return response({ error: { code: 'request_conflict', message: 'Conversation request conflicts with an earlier request.' } }, 409); }
+      return receipt.taskId === taskId && receipt.sessionId === input.sessionId && receipt.expectedRevision === input.expectedRevision
+        ? response({ ok: true, sessionId: input.sessionId, state: receipt.state ?? 'linked' })
+        : response({ error: { code: 'request_conflict', message: 'Conversation request conflicts with an earlier request.' } }, 409);
+    }
+    const raw = records.get(`task:${taskId}`);
+    if (!raw) return response({ error: { code: 'not_found', message: 'Task not found.' } }, 404);
+    const task = JSON.parse(raw) as TodoLinkTask;
+    const unavailable = unavailableTask(task, input.expectedRevision);
+    if (unavailable) return unavailable;
+    if (task.conversations.length + liveReservationCount(records, taskId, input.expectedRevision) >= 20) {
+      return response({ error: { code: 'link_unavailable', message: 'This task cannot accept another conversation.' } }, 409);
+    }
+    if (todoReceiptCount(records, 'conversation-receipt:') >= 10000) return response({ error: { code: 'receipt_limit', message: 'The conversation request history is full.' } }, 409);
+    // Use the existing 30-day receipt index while giving an unmaterialised
+    // reservation a five-minute lease. Promotion to `linked` resets the clock.
+    const createdAt = Date.now() - (TODO_RECEIPT_RETENTION - reservationRetention);
+    records.put(receiptKey, JSON.stringify({ taskId, sessionId: input.sessionId, expectedRevision: input.expectedRevision, state: 'reserved', createdAt }));
+    return response({ ok: true, sessionId: input.sessionId, state: 'reserved' });
+  });
+}
+
+/** Release only an exact reservation that has not materialised or linked. */
+export async function handleTodoConversationReservationCancel(request: Request, store: WorkspaceStore, taskId: string): Promise<Response> {
+  let input: z.infer<typeof inputSchema>;
+  try { input = inputSchema.parse(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4096)))); }
+  catch { return response({ error: { code: 'invalid_request', message: 'Invalid conversation reservation.' } }, 400); }
+  return store.todoTransaction(records => {
+    const key = `conversation-receipt:${input.requestId}`;
+    const raw = records.get(key);
+    if (!raw) return response({ ok: true });
+    let receipt: z.infer<typeof storedReceiptSchema>;
+    try { receipt = storedReceiptSchema.parse(JSON.parse(raw) as unknown); }
+    catch { return response({ error: { code: 'request_conflict', message: 'Conversation request conflicts with an earlier request.' } }, 409); }
+    if (receipt.taskId !== taskId || receipt.sessionId !== input.sessionId || receipt.expectedRevision !== input.expectedRevision || receipt.state !== 'reserved') {
+      return response({ error: { code: 'request_conflict', message: 'Conversation request conflicts with an earlier request.' } }, 409);
+    }
+    records.remove(key);
+    return response({ ok: true });
+  });
+}
 
 /** Associate only a real root session in this private workspace. */
 export async function handleTodoConversationRequest(request: Request, store: WorkspaceStore, taskId: string): Promise<Response> {
@@ -15,33 +98,83 @@ export async function handleTodoConversationRequest(request: Request, store: Wor
   if (!session || session.header['origin'] === 'subagent' || session.header['parentSession']) return response({ error: { code: 'session_unavailable', message: 'The private conversation is unavailable.' } }, 404);
   return store.todoTransaction(records => {
     const receiptKey = `conversation-receipt:${input.requestId}`;
+    pruneExpiredTodoReceipts(records, receiptKey);
     const receipt = records.get(receiptKey);
     if (receipt) {
-      const previous = JSON.parse(receipt) as { taskId: string; sessionId: string; expectedRevision: number };
+      if (todoReceiptState(receipt, TODO_RECEIPT_RETENTION) !== 'live') return response({ error: { code: 'request_expired', message: 'This request can no longer be retried. Refresh and review the task.' } }, 409);
+      let previous: z.infer<typeof storedReceiptSchema>;
+      try { previous = storedReceiptSchema.parse(JSON.parse(receipt) as unknown); }
+      catch { return response({ error: { code: 'request_conflict', message: 'Conversation request conflicts with an earlier request.' } }, 409); }
       if (previous.taskId !== taskId || previous.sessionId !== input.sessionId || previous.expectedRevision !== input.expectedRevision) return response({ error: { code: 'request_conflict', message: 'Conversation request conflicts with an earlier request.' } }, 409);
       const raw = records.get(`task:${taskId}`);
-      return raw ? response({ task: JSON.parse(raw) as unknown, sessionId: input.sessionId }) : response({ error: { code: 'not_found', message: 'Task not found.' } }, 404);
+      if (!raw) return response({ error: { code: 'not_found', message: 'Task not found.' } }, 404);
+      const task = JSON.parse(raw) as TodoLinkTask;
+      if ((previous.state ?? 'linked') === 'linked') {
+        if (!task.conversations.includes(input.sessionId)) {
+          return response({ error: { code: 'session_unavailable', message: 'The private conversation is unavailable.' } }, 404);
+        }
+        return response({ task, sessionId: input.sessionId });
+      }
+      const unavailable = unavailableTask(task, input.expectedRevision);
+      if (unavailable) return unavailable;
+      const updated = { ...task, conversations: task.conversations.includes(input.sessionId) ? task.conversations : [...task.conversations, input.sessionId], revision: task.revision + 1, updatedAt: new Date().toISOString() };
+      records.put(`task:${taskId}`, JSON.stringify(updated));
+      records.put(receiptKey, JSON.stringify({ ...previous, state: 'linked', createdAt: Date.now() }));
+      return response({ task: updated, sessionId: input.sessionId });
     }
     const key = `task:${taskId}`;
     const raw = records.get(key);
     if (!raw) return response({ error: { code: 'not_found', message: 'Task not found.' } }, 404);
     const task = JSON.parse(raw) as TodoLinkTask;
-    if (task.revision !== input.expectedRevision) return response({ error: { code: 'revision_conflict', message: 'The task changed. Refresh and try again.', current: task } }, 409);
-    if (task.archived || task.conversations.length >= 20) return response({ error: { code: 'link_unavailable', message: 'This task cannot accept another conversation.' } }, 409);
-    const receipts = records.list('conversation-receipt:');
-    if (receipts.length >= 10000) {
-      const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
-      for (const row of receipts) {
-        const previous = JSON.parse(row.value) as { createdAt?: number };
-        if (previous.createdAt === undefined || previous.createdAt < cutoff) records.remove(row.key);
-      }
-      if (records.list('conversation-receipt:').length >= 10000) return response({ error: { code: 'receipt_limit', message: 'The conversation request history is full.' } }, 409);
-    }
+    const unavailable = unavailableTask(task, input.expectedRevision);
+    if (unavailable) return unavailable;
+    if (todoReceiptCount(records, 'conversation-receipt:') >= 10000) return response({ error: { code: 'receipt_limit', message: 'The conversation request history is full.' } }, 409);
     const updated = { ...task, conversations: task.conversations.includes(input.sessionId) ? task.conversations : [...task.conversations, input.sessionId], revision: task.revision + 1, updatedAt: new Date().toISOString() };
     records.put(key, JSON.stringify(updated));
-    records.put(receiptKey, JSON.stringify({ taskId, sessionId: input.sessionId, expectedRevision: input.expectedRevision, createdAt: Date.now() }));
+    records.put(receiptKey, JSON.stringify({ taskId, sessionId: input.sessionId, expectedRevision: input.expectedRevision, state: 'linked', createdAt: Date.now() }));
     return response({ task: updated, sessionId: input.sessionId });
   });
+}
+
+/** Undo only the expected association; never remove or alter its conversation. */
+export async function handleTodoConversationUnlink(request: Request, store: WorkspaceStore, taskId: string, sessionId: string): Promise<Response> {
+  let input: { expectedRevision: number; requestId: string };
+  try { input = z.object({ expectedRevision: z.number().int().positive(), requestId: z.uuid() }).strict().parse(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4096)))); }
+  catch { return response({ error: { code: 'invalid_request', message: 'Invalid conversation unlink.' } }, 400); }
+  return store.todoTransaction(records => {
+    const receiptKey = `conversation-unlink:${input.requestId}`;
+    pruneExpiredTodoReceipts(records, receiptKey);
+    const saved = records.get(receiptKey);
+    if (saved) {
+      if (todoReceiptState(saved, TODO_RECEIPT_RETENTION) !== 'live') return response({ error: { code: 'request_expired', message: 'This request can no longer be retried. Refresh and review the task.' } }, 409);
+      const receipt = JSON.parse(saved) as { taskId: string; sessionId: string; expectedRevision: number };
+      return receipt.taskId === taskId && receipt.sessionId === sessionId && receipt.expectedRevision === input.expectedRevision
+        ? response({ ok: true }) : response({ error: { code: 'request_conflict', message: 'Unlink request conflicts with an earlier request.' } }, 409);
+    }
+    const raw = records.get(`task:${taskId}`);
+    if (!raw) return response({ error: { code: 'not_found', message: 'Task not found.' } }, 404);
+    const task = JSON.parse(raw) as TodoLinkTask;
+    if (task.revision !== input.expectedRevision) return response({ error: { code: 'revision_conflict', message: 'The task changed. Refresh and try again.' } }, 409);
+    if (todoReceiptCount(records, 'conversation-unlink:') >= 10000) return response({ error: { code: 'receipt_limit', message: 'The conversation request history is full.' } }, 409);
+    if (task.conversations.includes(sessionId)) records.put(`task:${taskId}`, JSON.stringify({ ...task, conversations: task.conversations.filter(id => id !== sessionId), revision: task.revision + 1, updatedAt: new Date().toISOString() }));
+    records.put(receiptKey, JSON.stringify({ taskId, sessionId, expectedRevision: input.expectedRevision, createdAt: Date.now() }));
+    return response({ ok: true });
+  });
+}
+
+function proactiveReferencesSessionOrInvalid(raw: string, sessionId: string): boolean {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return true;
+    const receipt = value as Record<string, unknown>;
+    if (typeof receipt['sessionId'] !== 'string' || typeof receipt['rootSessionId'] !== 'string'
+      || receipt['sessionId'] === sessionId || receipt['rootSessionId'] === sessionId) return true;
+    const before = receipt['before'];
+    if (before === null) return false;
+    if (!before || typeof before !== 'object' || Array.isArray(before)) return true;
+    const conversations: unknown = (before as Record<string, unknown>)['conversations'];
+    return !Array.isArray(conversations) || conversations.some(id => typeof id !== 'string' || id === sessionId);
+  } catch { return true; }
 }
 
 /** Remove declared links when their private session is deleted. */
@@ -53,7 +186,18 @@ export function deleteTodoSessionReferences(store: WorkspaceStore, sessionId: st
       records.put(row.key, JSON.stringify({ ...task, conversations: task.conversations.filter(id => id !== sessionId), revision: task.revision + 1, updatedAt: new Date().toISOString() }));
     }
     for (const row of records.list('conversation-receipt:')) {
-      if ((JSON.parse(row.value) as { sessionId: string }).sessionId === sessionId) records.remove(row.key);
+      if (todoReceiptReferencesOrInvalid(row.value, 'sessionId', sessionId)) records.remove(row.key);
+    }
+    for (const row of records.list('conversation-unlink:')) {
+      if (todoReceiptReferencesOrInvalid(row.value, 'sessionId', sessionId)) records.remove(row.key);
+    }
+    for (const row of records.list('prompt-grant:')) {
+      if (todoReceiptReferencesOrInvalid(row.value, 'sessionId', sessionId)) records.remove(row.key);
+    }
+    // Proactive receipts include private before snapshots and may refer to a
+    // delegated session as well as its root. Drop either exact match.
+    for (const row of records.list('proactive:receipt:')) {
+      if (proactiveReferencesSessionOrInvalid(row.value, sessionId)) records.remove(row.key);
     }
   });
 }

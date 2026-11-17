@@ -13,12 +13,14 @@ import { attachmentDigestsInEvent } from './workspace-attachments.js';
 import { handleEstateRuntimeRequest } from './estate-runtime-bridge.js';
 import { CurrentPropertyWorkUnavailable, currentPropertyWorkModelContext, handleCrmRuntimeRequest } from './crm-integration.js';
 import { estateDemoMail } from './email-mock.js';
+import { validateRuntimeSharedTodoEmail } from './email.js';
 import { DEFAULT_MOCK_CALENDAR_PRESET, handleMockCalendarRequest, MOCK_CALENDAR_STORAGE_KEY } from './calendar-mock.js';
 import { guardedTodoStore, handleTodoRequest } from './todo.js';
 import { validateTodoSources, type TodoSource } from './todo-sources.js';
-import { resolveTodoWorkspaceSource } from './todo-workspace-sources.js';
+import { resolveTodoWorkspaceSource, todoCaptureMessage } from './todo-workspace-sources.js';
 import { handleTodoProactiveRequest, type TodoActor } from './todo-proactive.js';
-import { handleTodoConversationRequest, deleteTodoSessionReferences } from './todo-conversations.js';
+import { handleTodoConversationRequest, handleTodoConversationReservation, handleTodoConversationReservationCancel, handleTodoConversationUnlink, deleteTodoSessionReferences } from './todo-conversations.js';
+import { hasTodoReceipts, pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptState, TODO_PROMPT_GRANT_RETENTION } from './todo-receipts.js';
 export { ContainerProxy };
 
 interface Artifact extends Record<string, SqlStorageValue> { id: string; filename: string; key: string; bytes: number; content_type: string; digest: string; status: string; kind: string; created_at: number; created_at_ms: number | null; }
@@ -191,6 +193,9 @@ function observeAnthropicSse(source: ReadableStream<Uint8Array>, onDiagnostic: (
 }
 
 export class Workspace extends Container<Env> {
+  // The container SDK consumes a callback even when it throws. Preserve an
+  // independent durable intent so the outer alarm can recover a lost wake.
+  private static readonly todoMaintenanceKey = 'todoReceiptMaintenanceNeeded';
   defaultPort = 8080;
   sleepAfter = '5m';
   enableInternet = false;
@@ -209,6 +214,9 @@ export class Workspace extends Container<Env> {
   private proxyRequests = 0;
   private proxyDrainWaiters = new Set<() => void>();
   private scheduleWakeQueue: Promise<void> = Promise.resolve();
+  private todoReceiptQueue: Promise<void> = Promise.resolve();
+  private todoReceiptMaintenanceBootstrapped = false;
+  private todoReceiptWrites = 0;
   private prewarmVersion = 0;
   private artifactWrites = new Map<string, Promise<SavedArtifact>>();
   private bindingSessions = new Set<string>();
@@ -404,6 +412,10 @@ export class Workspace extends Container<Env> {
     await this.record();
     await this.reconcileScheduleWake();
     await this.scheduleTraceDrain();
+    if (!this.todoReceiptMaintenanceBootstrapped) {
+      if (this.store.todoTransaction(records => hasTodoReceipts(records))) await this.ensureTodoReceiptMaintenance();
+      this.todoReceiptMaintenanceBootstrapped = true;
+    }
   }
 
   /** Keep one Durable Object alarm aligned with the native Schedule store. */
@@ -926,6 +938,32 @@ export class Workspace extends Container<Env> {
       if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
       if (!await sessionLive()) return new Response('Session expired', { status: 401 });
       if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
+      if (request.method === 'POST' && new URL(request.url).pathname === '/api/session/prompt') {
+        let parsed: unknown;
+        try { parsed = JSON.parse(new TextDecoder().decode(await boundedBody(request.clone(), 72 * 1024 * 1024))) as unknown; }
+        catch { return new Response('Invalid prompt request', { status: 400 }); }
+        const prompt = z.object({ payload: z.object({ args: z.object({ request: z.object({ sessionId: z.string().min(1).max(256), requestId: z.string().min(1).max(256) }).loose() }).loose() }).loose() }).loose().safeParse(parsed);
+        if (!prompt.success) return new Response('Invalid prompt request', { status: 400 });
+        const { sessionId, requestId } = prompt.data.payload.args.request;
+        const grantKey = `prompt-grant:${await hash(`${sessionId}\u0000${requestId}`)}`;
+        const accepted = await this.withTodoReceiptMaintenance(async () => {
+          if (!await sessionLive() || this.stopping || this.maintenanceOperations || await this.todoReceiptUnavailable()) return null;
+          return this.store.todoTransaction(records => {
+            pruneExpiredTodoReceipts(records, grantKey);
+            const saved = records.get(grantKey);
+            if (saved) {
+              if (todoReceiptState(saved, TODO_PROMPT_GRANT_RETENTION) !== 'live') return false;
+              const existing = JSON.parse(saved) as { sessionHash: string; workspaceGrantHash: string };
+              return existing.sessionHash === sessionHash && existing.workspaceGrantHash === workspaceGrantHash;
+            }
+            if (todoReceiptCount(records, 'prompt-grant:') >= 10000) return false;
+            records.put(grantKey, JSON.stringify({ sessionId, sessionHash, workspaceGrantHash, createdAt: Date.now() }));
+            return true;
+          });
+        });
+        if (accepted === null) return new Response('Session expired', { status: 401 });
+        if (!accepted) return new Response('Prompt authority could not be bound', { status: 409 });
+      }
       const response = await this.containerFetch(request, 8080);
       if (!await sessionLive()) {
         if (response.webSocket) { response.webSocket.accept(); response.webSocket.close(1008, 'Session expired'); }
@@ -1176,12 +1214,78 @@ export class Workspace extends Container<Env> {
     // Source visibility and write access are selected here, on the trusted server side.
     return handleMockCalendarRequest(request, this.ctx.storage, DEFAULT_MOCK_CALENDAR_PRESET);
   }
+  private async todoReceiptUnavailable(): Promise<boolean> {
+    if (this.deleting || this.deletionCleanup) return true;
+    const [deleted, pending] = await Promise.all([this.ctx.storage.get('deleted'), this.ctx.storage.get('deletionPending')]);
+    return Boolean(deleted || pending || this.deleting || this.deletionCleanup);
+  }
+  /** Serialize scheduling with cleanup, and keep a write fence until its
+   * transaction settles so a wake-up cannot conclude before the write lands. */
+  private ensureTodoReceiptMaintenance(): Promise<void> {
+    const next = this.todoReceiptQueue.then(async () => {
+      if (await this.todoReceiptUnavailable()) { await this.ctx.storage.delete(Workspace.todoMaintenanceKey); return; }
+      await this.ctx.storage.put(Workspace.todoMaintenanceKey, true);
+      if (await this.todoReceiptUnavailable()) { await this.ctx.storage.delete(Workspace.todoMaintenanceKey); return; }
+      const schedules = await this.listSchedules('maintainTodoReceipts');
+      if (!schedules.length) await this.schedule(24 * 60 * 60, 'maintainTodoReceipts');
+      else {
+        // A prior schedule may have been persisted even if setAlarm failed.
+        // Re-arm it if no platform alarm exists or it would run too late.
+        const alarm = typeof this.ctx.storage.getAlarm === 'function' ? await this.ctx.storage.getAlarm() : null;
+        if (alarm === null || alarm > schedules[0]!.time * 1000) await this.scheduleNextAlarm();
+      }
+      if (await this.todoReceiptUnavailable()) { this.deleteSchedules('maintainTodoReceipts'); await this.ctx.storage.delete(Workspace.todoMaintenanceKey); }
+    });
+    this.todoReceiptQueue = next.catch(() => {});
+    return next;
+  }
+  private async withTodoReceiptMaintenance<T>(operation: () => Promise<T>): Promise<T> {
+    this.todoReceiptWrites += 1;
+    try { await this.ensureTodoReceiptMaintenance(); return await operation(); }
+    finally { this.todoReceiptWrites -= 1; }
+  }
+  /** Reclaim one bounded page without starting the workspace container. */
+  async maintainTodoReceipts(): Promise<void> {
+    const next = this.todoReceiptQueue.then(async () => {
+      this.deleteSchedules('maintainTodoReceipts');
+      if (await this.todoReceiptUnavailable()) { await this.ctx.storage.delete(Workspace.todoMaintenanceKey); return; }
+      try {
+        if (this.todoReceiptWrites > 0) { await this.schedule(60, 'maintainTodoReceipts'); return; }
+        const result = this.store.todoTransaction(records => pruneExpiredTodoReceipts(records));
+        if (await this.todoReceiptUnavailable()) return;
+        if (result.more) await this.schedule(1, 'maintainTodoReceipts');
+        else if (result.retained || this.todoReceiptWrites > 0) await this.schedule(24 * 60 * 60, 'maintainTodoReceipts');
+        else await this.ctx.storage.delete(Workspace.todoMaintenanceKey);
+      } catch (error) {
+        if (!await this.todoReceiptUnavailable()) await this.schedule(60, 'maintainTodoReceipts');
+        throw error;
+      }
+    });
+    this.todoReceiptQueue = next.catch(() => {});
+    return next;
+  }
+  async alarm(alarmProps?: Parameters<Container<Env>['alarm']>[0]): Promise<void> {
+    await super.alarm(alarmProps);
+    if (await this.ctx.storage.get(Workspace.todoMaintenanceKey)) await this.ensureTodoReceiptMaintenance();
+  }
+  /** Read a small independent history page; never advance the native chat window. */
+  async todoMessagePage(sessionId: string, before?: number): Promise<Response> {
+    await this.record();
+    if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is unavailable', { status: 409 });
+    try {
+      const page = this.store.todoMessageEvents(sessionId, before);
+      return Response.json({ messages: page.events.flatMap(event => { const item = todoCaptureMessage(event); return item ? [item] : []; }), nextBefore: page.nextBefore }, { headers: { 'cache-control': 'private, no-store' } });
+    } catch { return Response.json({ error: 'Conversation is unavailable.' }, { status: 404, headers: { 'cache-control': 'private, no-store' } }); }
+  }
   async todoRequest(request: Request, actor?: TodoActor, runVersion?: number, verifiedSources: TodoSource[] = []): Promise<Response> {
     const workspace = await this.record();
     if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is unavailable', { status: 409 });
-    const store = runVersion === undefined ? this.store : guardedTodoStore(this.store,
-      () => runVersion === this.todoRunVersion && !this.stopping && !this.deleting);
+    const dispatch = async (): Promise<Response> => {
+    if (this.stopping || this.maintenanceOperations || await this.todoReceiptUnavailable()) return new Response('Workspace is unavailable', { status: 409 });
     const path = new URL(request.url).pathname;
+    const proactiveWrite = path === '/todo/proactive' && request.method === 'POST';
+    const store = runVersion === undefined ? this.store : guardedTodoStore(this.store,
+      () => runVersion === this.todoRunVersion && !this.stopping && !this.deleting && (!proactiveWrite || Boolean(actor?.callId && actor.rootCallId && actor.turnStartSeq !== undefined && this.store.attestTodoCall(actor.sessionId, actor.turnStartSeq, actor.callId, actor.rootCallId))));
     if (path === '/todo/preferences' || path === '/todo/proactive' || path === '/todo/proactive/recent' || /^\/todo\/proactive\/[0-9a-f-]+\/undo$/iu.test(path)) return handleTodoProactiveRequest(request, store, actor);
     const currentConversation = /^\/todo\/tasks\/([0-9a-f-]+)\/current-conversation$/iu.exec(path);
     if (currentConversation?.[1] && request.method === 'POST') {
@@ -1197,12 +1301,37 @@ export class Workspace extends Container<Env> {
       if (actor) return new Response('Use the active conversation', { status: 403 });
       return handleTodoConversationRequest(request, store, conversation[1]);
     }
+    const reservation = /^\/todo\/tasks\/([0-9a-f-]+)\/conversations\/reserve$/iu.exec(path);
+    if (reservation?.[1] && request.method === 'POST' && !actor) return handleTodoConversationReservation(request, store, reservation[1]);
+    const reservationCancel = /^\/todo\/tasks\/([0-9a-f-]+)\/conversations\/reserve\/cancel$/iu.exec(path);
+    if (reservationCancel?.[1] && request.method === 'POST' && !actor) return handleTodoConversationReservationCancel(request, store, reservationCancel[1]);
+    const unlink = /^\/todo\/tasks\/([0-9a-f-]+)\/conversations\/([0-9a-f-]+)\/unlink$/iu.exec(path);
+    if (unlink?.[1] && unlink[2] && request.method === 'POST' && !actor) return handleTodoConversationUnlink(request, store, unlink[1], unlink[2]);
     return handleTodoRequest(request, store, sources => validateTodoSources(this.env, { userId: workspace.user_id, organisationId: workspace.organisation_id }, sources, source => {
       if (!actor && source.type === 'email' && verifiedSources.some(item => item.type === source.type && item.id === source.id && item.parentId === source.parentId)) return Promise.resolve(true);
+      if (actor && source.type === 'email' && source.parentId?.startsWith('shared:')) return this.validateRuntimeTodoSharedEmail(workspace, actor, source, runVersion);
       return resolveTodoWorkspaceSource(source, {
       calendarRequest: input => this.calendarRequest(input), artifact: id => this.artifact(id), store: this.store,
       });
     }));
+    };
+    return ['GET', 'HEAD'].includes(request.method) ? dispatch() : this.withTodoReceiptMaintenance(dispatch);
+  }
+  private async validateRuntimeTodoSharedEmail(workspace: WorkspaceRecord, actor: TodoActor, source: TodoSource, runVersion: number | undefined): Promise<boolean> {
+    const promptId = this.store.currentTurnPromptId(actor.rootSessionId);
+    if (!promptId || !source.parentId?.startsWith('shared:')) return false;
+    const grantKey = `prompt-grant:${await hash(`${actor.rootSessionId}\u0000${promptId}`)}`;
+    const raw = this.store.todoTransaction(records => records.get(grantKey));
+    if (!raw) return false;
+    if (todoReceiptState(raw, TODO_PROMPT_GRANT_RETENTION) !== 'live') return false;
+    const binding = z.object({ sessionId: z.string().max(256), sessionHash: z.string().regex(/^[A-Za-z0-9_-]{43}$/), workspaceGrantHash: z.string().regex(/^[A-Za-z0-9_-]{43}$/), createdAt: z.number() }).strict().safeParse(JSON.parse(raw) as unknown);
+    if (!binding.success || binding.data.sessionId !== actor.rootSessionId) return false;
+    const { sessionHash, workspaceGrantHash } = binding.data;
+    if (!await this.browserAuthorised(sessionHash, workspaceGrantHash) || runVersion === undefined || runVersion !== this.todoRunVersion || this.stopping || this.deleting
+      || this.store.currentTurnPromptId(actor.rootSessionId) !== promptId) return false;
+    await validateRuntimeSharedTodoEmail(this.env, { userId: workspace.user_id, organisationId: workspace.organisation_id, sessionHash, email: '', name: '' }, source.parentId.slice('shared:'.length), source.id);
+    const stillAuthorised = await this.browserAuthorised(sessionHash, workspaceGrantHash);
+    return stillAuthorised && runVersion === this.todoRunVersion && !this.stopping && !this.deleting && this.store.currentTurnPromptId(actor.rootSessionId) === promptId;
   }
   async deleteArtifact(id: string, version: number): Promise<boolean> {
     return this.withMaintenance(async () => {
@@ -1322,6 +1451,8 @@ export class Workspace extends Container<Env> {
     // barrier and cleared the runtime epoch.
     this.deleteSchedules('wakeScheduledTask');
     this.deleteSchedules('drainTraceArchive');
+    this.deleteSchedules('maintainTodoReceipts');
+    await this.ctx.storage.delete(Workspace.todoMaintenanceKey);
     const owner = await this.env.DB.prepare('SELECT organisation_id FROM workspaces WHERE id=?').bind(workspaceId).first<{ organisation_id: string }>();
     if (!owner) throw new Error('Workspace deletion owner is unavailable');
     const archive = this.traceArchive ?? new TraceArchive(this.ctx.storage, this.env.TRACE_ARCHIVE, { organisationId: owner.organisation_id, workspaceId });
@@ -1386,8 +1517,18 @@ export class Workspace extends Container<Env> {
       if (path === '/todo/proactive' && request.method === 'POST' && active.scheduled !== false) {
         return new Response('Proactive To-Do changes require an interactive conversation', { status: 403 });
       }
+      let provenance: Pick<TodoActor, 'callId' | 'rootCallId' | 'turnStartSeq'> = {};
+      if (path === '/todo/proactive' && request.method === 'POST') {
+        const callId = request.headers.get('x-office-todo-call-id');
+        const rootCallId = request.headers.get('x-office-todo-root-call-id');
+        const start = request.headers.get('x-office-todo-turn-start');
+        if (!callId || callId.length > 256 || !rootCallId || rootCallId.length > 256 || !start || !/^(?:0|[1-9]\d*)$/u.test(start)) return new Response('A live conversation tool call is required', { status: 403 });
+        const turnStartSeq = Number(start);
+        if (!Number.isSafeInteger(turnStartSeq) || !this.store.attestTodoCall(sessionId, turnStartSeq, callId, rootCallId)) return new Response('A live conversation tool call is required', { status: 403 });
+        provenance = { callId, rootCallId, turnStartSeq };
+      }
       if (runVersion !== this.todoRunVersion) return new Response('To-Do run lease expired', { status: 403 });
-      return this.todoRequest(request, { sessionId, rootSessionId: active.sessionId }, runVersion);
+      return this.todoRequest(request, { sessionId, rootSessionId: active.sessionId, ...provenance }, runVersion);
     }
     if (this.stopping && (path === '/run/start' || path.startsWith('/mcp/') || path.startsWith('/estate-agents/') || path.startsWith('/crm/v1/') || path.endsWith('/messages'))) return new Response('Workspace is stopping', { status: 409 });
     // Actual task activity keeps the runtime alive; account status polling does not.

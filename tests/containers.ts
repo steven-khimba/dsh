@@ -22,6 +22,14 @@ export class Container<T> {
   constructor(protected ctx: any, protected env: T) {}
   async fetch(_request: Request) { return new Response('Container fetch is not implemented by this test double', { status: 501 }); }
   async getState() { return { status: 'stopped' }; }
+  async alarm(_alarmProps?: unknown) {
+    for (const row of [...this.schedules.values()].filter(item => item.time * 1000 <= Date.now())) {
+      try { await (this as any)[row.callback](row.payload); } catch { /* SDK consumes callback errors */ }
+      this.schedules.delete(row.taskId);
+    }
+    if (this.schedules.size) await this.scheduleNextAlarm();
+    else await this.ctx.storage.deleteAlarm?.();
+  }
   async stop() {
     if (this.container.running) this.container.running = false;
     if (this.testPendingStop) {
@@ -39,7 +47,13 @@ export class Container<T> {
       type: delayed ? 'delayed' as const : 'scheduled' as const,
       ...(delayed ? { delayInSeconds: when } : {}),
     };
-    this.schedules.set(taskId, row); return row;
+    this.schedules.set(taskId, row);
+    await this.scheduleNextAlarm();
+    return row;
+  }
+  async scheduleNextAlarm(ms = 1000) {
+    await this.ctx.storage.setAlarm?.(Date.now() + ms);
+    await this.ctx.storage.sync?.();
   }
   deleteSchedules(callback: string) {
     for (const [id, row] of this.schedules) if (row.callback === callback) this.schedules.delete(id);

@@ -43,12 +43,17 @@ describe('native workspace mobile navigation', () => {
       expect(bundle).not.toContain('const drawer = drawerBreakpoint && (darwin || !sidebarCollapsed);');
       expect(bundle).toContain('"data-center-col": true');
       expect(bundle).toContain('const DSH_RETAINED_MAIN_PANELS=new Set');
-      expect(bundle).toContain('`office-today`,`estate-properties`,`estate-people`,`office-calendar`,`office-settings`,`office-agency-brand`,`dsh-email.workbench`,`schedules`');
+      expect(bundle).toContain('`office-today`,`office-todo`,`estate-properties`,`estate-people`,`office-calendar`,`office-settings`,`office-agency-brand`,`dsh-email.workbench`,`schedules`');
       expect(bundle).toContain('DSH_WARM_MAIN_PANELS=new Set([`office-today`,`estate-properties`,`estate-people`,`office-calendar`])');
       expect(bundle).toContain('window.addEventListener(`dsh-office:preload-panel`,warm)');
       expect(bundle).toContain('hidden:id!==panelId,inert:id===panelId?void 0:``');
       expect(bundle).toContain('style:id===panelId?{display:`flex`,flex:1,minWidth:0,minHeight:0}:{display:`none`}');
       expect(bundle).toContain('entryKey:panelId??`conversation`');
+      // Existing installed runtimes may already have the earlier retained-panel
+      // patch. Upgrade it without discarding the rest of that patched bundle.
+      await writeFile(path, bundle.replace('`office-today`,`office-todo`,`estate-properties`', '`office-today`,`estate-properties`'));
+      await patchClientLayout(path);
+      expect(await readFile(path, 'utf8')).toBe(bundle);
     } finally {
       await rm(directory, { recursive: true });
     }

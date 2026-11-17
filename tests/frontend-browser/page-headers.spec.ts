@@ -85,7 +85,7 @@ test('mobile directories avoid repeating the persistent shell title', async ({ p
       await expect(page.getByText(destination.settled, { exact: true }).first()).toBeVisible();
       if (destination.hash === 'today') {
         await expect(page.getByRole('heading', { name: 'Today', exact: true, level: 1 })).toHaveCount(1);
-        await expect(page.locator('.today-heading')).toBeVisible();
+        await expect(page.locator('.today-welcome')).toBeVisible();
         expect(await page.locator('html').evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(width);
       } else if (destination.hash === 'people' || destination.hash === 'properties') {
         const header = page.locator('.office-page-header--mobile-shell-title');

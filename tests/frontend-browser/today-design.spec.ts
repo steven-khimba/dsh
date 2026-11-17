@@ -17,6 +17,7 @@ for (const appearance of ['light', 'dark']) {
       } });
     });
     let completed = false;
+    await page.route('**/api/todo/preferences', route => route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { proactive: true, view: 'board', timeZone: 'Europe/Dublin' } }));
     await page.route('**/api/todo/tasks?*', route => route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: {
       tasks: completed ? [] : [{ id: 'todo-one', title: 'Call the vendor', dueDate: '2000-01-01', status: 'todo', archived: false, revision: 1 }], boardRevision: 1, nextCursor: null,
     } }));

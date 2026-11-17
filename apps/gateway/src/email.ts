@@ -15,7 +15,7 @@ import { mockEmail } from './email-mock.js';
 import { modelConnection } from './model.js';
 import { hasScope } from './providers.js';
 import { boundedBody, now, seal, unseal } from './security.js';
-import type { AppBindings, ConnectionRecord, Provider } from './types.js';
+import type { AppBindings, ConnectionRecord, Env, Principal, Provider } from './types.js';
 
 const googleMailScope = 'https://www.googleapis.com/auth/gmail.readonly';
 const messageId = z.string().min(1).max(1024).regex(/^[A-Za-z0-9_!=@.-]+$/);
@@ -316,6 +316,18 @@ async function readSharedMessage(c: EmailContext, mailbox: string, message: stri
 /** Recheck the same signed-in user's live shared-mailbox grant for a To-Do reference. */
 export async function validateSharedTodoEmail(c: EmailContext, mailboxId: string, id: string): Promise<void> {
   await readSharedMessage(c, mailboxId, id);
+}
+
+/** Internal runtime path using the exact account session selected for the active workspace. */
+export async function validateRuntimeSharedTodoEmail(env: Env, principal: Principal, mailboxId: string, id: string): Promise<void> {
+  const internal = new Hono<AppBindings>();
+  internal.onError(error => { throw error; });
+  internal.get('/', async c => {
+    c.set('principal', principal);
+    await readSharedMessage(c, mailboxId, id);
+    return new Response(null, { status: 204 });
+  });
+  await internal.fetch(new Request('https://office.internal/'), env);
 }
 
 async function sharedDetail(c: EmailContext) {

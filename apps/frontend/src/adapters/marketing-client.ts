@@ -470,6 +470,14 @@ const withSignal = (init: RequestInit = {}, signal?: AbortSignal): RequestInit =
 const encode = (value: string): string => encodeURIComponent(value);
 const sha256 = async (part: Blob): Promise<string> => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await part.arrayBuffer()))).map(byte => byte.toString(16).padStart(2, '0')).join('');
 
+/** Fetch one exact campaign through the existing permission-checked owner. */
+export async function loadMarketingCampaign(client: OfficeClient, id: string, signal?: AbortSignal): Promise<EstateCampaign> {
+  const result = object(await client.request<unknown>(`/api/estate-agents/campaigns/${encode(id)}`, withSignal({}, signal)));
+  const value = campaign(result['campaign']);
+  if (value.id !== id) throw new MarketingClientError('The campaign response did not match the requested item.');
+  return value;
+}
+
 export function createMarketingClient(client: OfficeClient): MarketingClient {
   const request = (path: string, init?: RequestInit) => client.request<unknown>(`/api/estate-agents${path}`, init);
   return {

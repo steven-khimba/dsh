@@ -1,5 +1,34 @@
 import { expect, test } from '@playwright/test';
 
+test('an authorised linked message opens directly in the mailbox reader', async ({ page }) => {
+  await page.goto('/email-proof?mailbox=1&requested-message=1');
+  await expect(page.getByRole('heading', { name: 'Viewing request' })).toBeVisible();
+  await expect(page.getByText('Can I arrange a viewing?')).toBeVisible();
+});
+
+test('reopening a linked message restores it after the user selected another', async ({ page }) => {
+  await page.goto('/email-proof?mailbox=1&requested-message=1&reopen-proof=1');
+  await expect(page.getByText('Can I arrange a viewing?')).toBeVisible();
+  await page.getByRole('button', { name: /Second message/u }).click();
+  await expect(page.getByText('Second message body')).toBeVisible();
+  await page.getByRole('button', { name: 'Open linked A' }).click();
+  await expect(page.getByText('Can I arrange a viewing?')).toBeVisible();
+});
+
+test('a linked shared mailbox message is read from the selected mailbox', async ({ page }) => {
+  const message = { id: `opaque-${'a'.repeat(600)}`, subject: 'Shared enquiry', from: 'Aoife', date: '2026-11-17T12:00:00Z', snippet: 'Please call', unread: false, text: 'Please call me.' };
+  await page.route('**/api/email/microsoft/shared/sales/inbox', route => route.fulfill({ json: { messages: [] } }));
+  let exactRead = false;
+  await page.route('**/api/email/microsoft/shared/sales/messages/**', route => {
+    exactRead = decodeURIComponent(route.request().url().split('/').at(-1) ?? '') === message.id;
+    return route.fulfill({ json: { message } });
+  });
+  await page.goto(`/email-proof?shared=1&requested-message=${encodeURIComponent(message.id)}`);
+  await expect(page.getByRole('heading', { name: 'Shared enquiry' })).toBeVisible();
+  await expect(page.getByText('Please call me.')).toBeVisible();
+  expect(exactRead).toBe(true);
+});
+
 test('mailbox controls form one compact row and retain folder, search and unread behaviour', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 844 });
   await page.goto('/email-proof?mailbox=1');

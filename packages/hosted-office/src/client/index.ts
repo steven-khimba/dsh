@@ -2,6 +2,8 @@
 import { applyNativeScheduleBridge } from './schedule-ux-bridge.js';
 import { createOfficeSchedulePage } from './schedule-page.js';
 import type { OfficeWorkspaceContext, WorkspaceProfileSource } from '../../../../apps/frontend/src/contracts/workspace-host.js';
+import { createTodoCreateRecovery, type TodoCreateReceipt } from '../../../../apps/frontend/src/adapters/todo-create-recovery.js';
+import type { TodoSource } from '../../../../apps/frontend/src/adapters/todo-client.js';
 import { applyDeliverableUx } from './deliverable-ux.js';
 import {
   LEGACY_ACCOUNT_PANELS,
@@ -31,7 +33,10 @@ import {
 } from './property-file-review.js';
 import { observePresentedResults, resultsAfterPresentation } from './property-result-refresh.js';
 import { observeRunningToolResults } from './todo-agent-refresh.js';
-import { todoMessageChoices, type TodoMessageChoice } from './todo-message-capture.js';
+import { acquireReservedTodoSession, openReservedTodoSession, todoDraftAccepted, todoReservationLease } from './todo-draft.js';
+import { todoMessagePage, type TodoMessageChoice } from './todo-message-capture.js';
+import { createTodoMessageNavigationGuard, observeTodoMessageNavigation, todoMessageNavigationOutcome } from './todo-message-navigation.js';
+import { latestTodoPrepareAction } from './todo-prepare-action.js';
 import {
   propertyWorkBinding,
   removeUnsupportedPropertyWork,
@@ -122,7 +127,9 @@ const STYLE_ID = '@dsh-office/hosted-office/client';
 const OFFICE_CSS = `
 .dsh-todo-global{border:1px solid var(--dsw-alias-border-l3);border-radius:12px;padding:24px;width:min(430px,calc(100vw - 32px));box-sizing:border-box;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:14px/1.5 var(--dsh-font-family-text,system-ui)}
 .dsh-todo-global::backdrop{background:rgb(0 0 0 / .48)}.dsh-todo-global h2{margin:0 0 16px;font-size:20px}.dsh-todo-global label{display:grid;gap:6px}.dsh-todo-global input{box-sizing:border-box;width:100%;min-height:44px;padding:8px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:transparent;color:inherit;font:inherit}.dsh-todo-global__actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}.dsh-todo-global button,.dsh-todo-global-trigger{min-height:44px;padding:0 14px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-button-elevated-fill);color:inherit;font:inherit;cursor:pointer}
-.dsh-todo-message-picker{position:fixed;z-index:10000;inset:15% max(16px,calc((100% - 480px)/2)) auto;max-height:65vh;overflow:auto;padding:16px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l3);border-radius:8px;box-shadow:0 8px 32px #0004}.dsh-todo-message-picker button{display:block;width:100%;min-height:44px;text-align:left;white-space:normal}
+.dsh-todo-message-picker{box-sizing:border-box;max-width:calc(100vw - 32px);width:480px;max-height:65vh;overflow:auto;padding:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l3);border-radius:8px;box-shadow:0 8px 32px #0004}.dsh-todo-message-picker::backdrop{background:rgb(0 0 0 / .48)}.dsh-todo-message-picker button{display:block;width:100%;min-height:44px;text-align:left;white-space:normal}
+.dsh-todo-prepare-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px}.dsh-todo-prepare-card button{min-height:44px;padding:0 12px}
+[data-chat-node-key][data-dsh-office-message-target]{outline:2px solid var(--office-accent,var(--dsw-focus-ring-color));outline-offset:4px;border-radius:6px}
 .dsh-office-mark{box-sizing:border-box;display:inline-grid;place-items:center;flex:none;border-radius:6px;background:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--accent-label,#fff);font:700 9px/1 var(--dsh-font-family-text,system-ui);letter-spacing:-.04em}
 .dsh-office-wordmark{color:var(--dsw-alias-label-primary);font:600 15px/20px var(--dsh-font-family-text,system-ui);letter-spacing:-.015em;white-space:nowrap}
 span:has(>[data-slot="conversation.hero.brand.mark"]){width:auto!important;height:auto!important;color:var(--dsw-alias-label-primary)!important;pointer-events:none}
@@ -388,25 +395,129 @@ moduleWindow.__ModuleLoader__.load({
     const contextListeners = new Set<() => void>();
     const profileRefreshListeners = new Set<() => void>();
     const todoInvalidationListeners = new Set<() => void>();
-    const todoChatRequests = new Map<string, { sessionId: string; promise: Promise<void> }>();
+    const todoChatRequests = new Map<string, {
+      sessionId: string;
+      promise: Promise<void>;
+      signal: AbortSignal;
+      workspace?: Awaited<ReturnType<typeof resolvePrivateWorkspace>>;
+      reference?: { release(): void };
+      commit?: Promise<void>;
+      durableMayExist: boolean;
+      refresh(): void;
+      release(): void;
+    }>();
+    const clearTodoChatRequests = () => {
+      for (const pending of todoChatRequests.values()) pending.release();
+      todoChatRequests.clear();
+    };
+    const todoMessageRequests = new Map<string, { panelId: string; panelWindow: Window; cancel(error: string, force?: boolean): void }>();
+    let todoMessageAnnouncement: HTMLElement | undefined;
+    let todoMessageAnnouncementTimer: number | undefined;
+    const announceTodoMessage = () => {
+      const status = todoMessageAnnouncement;
+      if (!status) return;
+      window.clearTimeout(todoMessageAnnouncementTimer);
+      status.textContent = '';
+      todoMessageAnnouncementTimer = window.setTimeout(() => {
+        if (todoMessageAnnouncement === status) status.textContent = 'Linked conversation message opened.';
+      }, 0);
+    };
+    const bridgeRequestId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+    let pendingTodoPrepare: { taskId: string; requestId: string; userId: string; organisationId: string; workspaceId: string } | undefined;
+    const todoCaptureScope = (owner: OfficeContext | null): string => JSON.stringify([owner?.userId ?? null, owner?.organisationId ?? null, owner?.workspaceId ?? null]);
     const GlobalTodoCapture = () => {
       const [open, setOpen] = React.useState(false);
       const [title, setTitle] = React.useState('');
-      const [source, setSource] = React.useState<{ type: 'message'; id: string; parentId: string } | undefined>(undefined);
+      const [sources, setSources] = React.useState<readonly TodoSource[]>([]);
       const [busy, setBusy] = React.useState(false);
       const [error, setError] = React.useState('');
+      const [uncertain, setUncertain] = React.useState(false);
+      const [replacementWaiting, setReplacementWaiting] = React.useState(false);
       const dialog = React.useRef<HTMLDialogElement | null>(null);
       const submitting = React.useRef(false);
-      const requestId = React.useRef(crypto.randomUUID());
+      const uncertainRequest = React.useRef(false);
+      const requestId = React.useRef<string>(crypto.randomUUID());
+      const firstSentAt = React.useRef<number | undefined>(undefined);
+      const scope = React.useRef(todoCaptureScope(contextStore.getSnapshot()));
+      const recovery = React.useRef<ReturnType<typeof createTodoCreateRecovery> | undefined>(undefined);
+      const request = React.useRef<AbortController | undefined>(undefined);
+      const generation = React.useRef(0);
+      // Keep the whole draft together when reopening the same message after an
+      // uncertain response. A new capture must never inherit only its title.
+      const draft = React.useRef<{ title: string; sources?: readonly TodoSource[] }>({ title: '' });
+      // null means a new plain capture; undefined means no replacement queued.
+      const replacement = React.useRef<{ title: string; sources: readonly TodoSource[] } | null | undefined>(undefined);
+      const synchroniseRecovery = (fallback = '') => {
+        if (!recovery.current) return;
+        try {
+          const current = recovery.current.inspect();
+          if (current.state !== 'none' && current.receipt) {
+            requestId.current = current.receipt.requestId; firstSentAt.current = current.receipt.firstSentAt;
+            draft.current = current.receipt.payload; uncertainRequest.current = true;
+            setTitle(draft.current.title); setSources(draft.current.sources ?? []); setUncertain(true);
+          } else if (current.state === 'review') {
+            requestId.current = ''; uncertainRequest.current = true; setUncertain(true);
+          } else if (uncertainRequest.current) {
+            // Another surface settled or discarded the receipt. Keep this
+            // stale draft blocked until the user explicitly acknowledges it.
+            requestId.current = ''; firstSentAt.current = undefined; setUncertain(true);
+          }
+          if (fallback) setError(fallback);
+        } catch (reason) {
+          requestId.current = ''; uncertainRequest.current = true; setUncertain(true);
+          setError(reason instanceof Error ? reason.message : fallback || 'This tab cannot read the earlier to-do request.');
+        }
+      };
+      React.useEffect(() => {
+        const onContext = () => {
+          const owner = contextStore.getSnapshot();
+          const next = todoCaptureScope(owner);
+          if (next === scope.current && recovery.current !== undefined) return;
+          scope.current = next; generation.current += 1; request.current?.abort(); request.current = undefined;
+          submitting.current = false; requestId.current = crypto.randomUUID(); firstSentAt.current = undefined; draft.current = { title: '' };
+          uncertainRequest.current = false; replacement.current = undefined;
+          recovery.current = owner?.userId && owner.organisationId && owner.workspaceId
+            ? createTodoCreateRecovery({ userId: owner.userId, organisationId: owner.organisationId, workspaceId: owner.workspaceId }) : undefined;
+          let recoveryError = '';
+          if (recovery.current) {
+            try {
+              const existing = recovery.current.inspect();
+              if (existing.state !== 'none' && existing.receipt) {
+                requestId.current = existing.receipt.requestId; firstSentAt.current = existing.receipt.firstSentAt;
+                draft.current = existing.receipt.payload; uncertainRequest.current = true;
+              } else if (existing.state === 'review') { requestId.current = ''; uncertainRequest.current = true; }
+            } catch (reason) {
+              requestId.current = ''; uncertainRequest.current = true;
+              recoveryError = reason instanceof Error ? reason.message : 'This tab cannot read the earlier to-do request.';
+            }
+          }
+          setOpen(false); setBusy(false); setTitle(draft.current.title); setSources(draft.current.sources ?? []); setError(recoveryError); setUncertain(uncertainRequest.current); setReplacementWaiting(false);
+        };
+        const unsubscribe = contextStore.subscribe(onContext);
+        onContext();
+        return () => { unsubscribe(); generation.current += 1; request.current?.abort(); };
+      }, []);
       React.useEffect(() => {
         const show = (event: Event) => {
+          if (submitting.current) return;
+          synchroniseRecovery();
           const value = (event as CustomEvent<unknown>).detail;
+          let incoming: { title: string; sources: readonly TodoSource[] } | null = null;
           if (value && typeof value === 'object') {
             const input = value as { title?: unknown; source?: { type?: unknown; id?: unknown; parentId?: unknown } };
-            if (typeof input.title === 'string' && input.source?.type === 'message' && typeof input.source.id === 'string' && typeof input.source.parentId === 'string') {
-              setTitle(input.title); setSource({ type: 'message', id: input.source.id, parentId: input.source.parentId }); requestId.current = crypto.randomUUID();
-            }
-          } else { setSource(undefined); }
+            if (typeof input.title !== 'string' || input.source?.type !== 'message' || typeof input.source.id !== 'string' || typeof input.source.parentId !== 'string') return;
+            incoming = { title: input.title, sources: [{ type: 'message', id: input.source.id, parentId: input.source.parentId }] };
+          }
+          const sameSource = incoming === null ? draft.current.sources === undefined
+            : JSON.stringify(draft.current.sources ?? []) === JSON.stringify(incoming.sources);
+          if (uncertainRequest.current) {
+            replacement.current = sameSource ? undefined : incoming;
+            setReplacementWaiting(!sameSource);
+          } else if (incoming === null || !sameSource) {
+            draft.current = incoming ?? { title: '' };
+            requestId.current = crypto.randomUUID(); firstSentAt.current = undefined;
+          }
+          setTitle(draft.current.title); setSources(draft.current.sources ?? []);
           setError(''); setOpen(true);
         };
         window.addEventListener('dsh-office:open-todo-capture', show);
@@ -422,52 +533,157 @@ moduleWindow.__ModuleLoader__.load({
         const current = contextStore.getSnapshot();
         const value = title.trim();
         if (submitting.current || !value) return;
-        if (!current?.organisationId) { setError('Choose an organisation before adding a to-do.'); return; }
+        if (uncertainRequest.current && !bridgeRequestId.test(requestId.current)) {
+          setError('This earlier request changed in another view. Review To-Do, then explicitly discard this local attempt before sending another.'); return;
+        }
+        if (!current?.userId || !current.organisationId || !current.workspaceId || scope.current !== todoCaptureScope(current) || !recovery.current) { setError('Choose an organisation before adding a to-do.'); return; }
+        let receipt: TodoCreateReceipt;
+        try {
+          const payload = uncertainRequest.current ? draft.current : { title: value, ...(sources.length ? { sources } : {}) };
+          receipt = recovery.current.reserve(payload, uncertainRequest.current ? requestId.current : null);
+          receipt = recovery.current.beginAttempt(receipt.requestId);
+          requestId.current = receipt.requestId; firstSentAt.current = receipt.firstSentAt; draft.current = receipt.payload;
+          setTitle(receipt.payload.title); setSources(receipt.payload.sources ?? []);
+        } catch (reason) {
+          uncertainRequest.current = true; setUncertain(true);
+          synchroniseRecovery(reason instanceof Error ? reason.message : 'The earlier to-do request must be reviewed first.');
+          return;
+        }
+        const operation = generation.current;
+        const controller = new AbortController(); request.current = controller;
         submitting.current = true;
         setBusy(true); setError('');
+        let definitiveFailure = false;
         fetch('/office-todo/tasks', {
-          method: 'POST', credentials: 'same-origin',
+          method: 'POST', credentials: 'same-origin', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
           headers: { 'content-type': 'application/json', 'x-office-organisation': current.organisationId, 'idempotency-key': requestId.current },
-          body: JSON.stringify({ title: value, ...(source ? { sources: [source] } : {}) }),
+          body: JSON.stringify(receipt.payload),
         }).then(async response => {
+          if (generation.current !== operation) return;
           if (!response.ok) {
-            const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
+            const body = await response.json().catch(() => null) as { error?: { message?: string; code?: string } } | null;
+            if (generation.current !== operation) return;
+            const code = body?.error?.code;
+            if (code === 'request_expired' || code === 'request_receipt_invalid') recovery.current?.markExpired(receipt.requestId);
+            definitiveFailure = response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)
+              && code !== 'request_conflict' && code !== 'request_expired' && code !== 'request_receipt_invalid';
+            if (definitiveFailure && receipt.leaseId) recovery.current?.failDefinitive(receipt.requestId, receipt.leaseId);
             throw new Error(body?.error?.message ?? 'Could not add this to-do.');
           }
-          setTitle(''); setSource(undefined); setOpen(false); requestId.current = crypto.randomUUID();
+          recovery.current?.confirm(receipt.requestId);
+          uncertainRequest.current = false; replacement.current = undefined; setUncertain(false); setReplacementWaiting(false);
+          draft.current = { title: '' }; setTitle(''); setSources([]); setOpen(false); requestId.current = crypto.randomUUID(); firstSentAt.current = undefined;
           for (const listener of todoInvalidationListeners) listener();
-        }).catch((reason: unknown) => { setError(reason instanceof Error ? reason.message : 'Could not add this to-do.'); })
-          .finally(() => { submitting.current = false; setBusy(false); });
+        }).catch((reason: unknown) => {
+          if (generation.current !== operation) return;
+          if (!definitiveFailure || uncertainRequest.current) { uncertainRequest.current = true; setUncertain(true); }
+          else firstSentAt.current = undefined;
+          setError(reason instanceof DOMException && reason.name === 'TimeoutError'
+            ? 'The request could not be confirmed. You can retry it or check To-Do first.'
+            : reason instanceof Error ? reason.message : 'Could not add this to-do.');
+        })
+          .finally(() => { if (generation.current === operation) { request.current = undefined; submitting.current = false; setBusy(false); } });
+      };
+      const discardPending = () => {
+        if (submitting.current || !uncertainRequest.current) return;
+        try {
+          if (!recovery.current?.discard(bridgeRequestId.test(requestId.current) ? requestId.current : undefined)) {
+            const current = recovery.current?.inspect();
+            if (current?.state !== 'none') {
+              synchroniseRecovery('The pending request is still active in another view. Wait, then review To-Do before discarding it.'); return;
+            }
+          }
+        } catch (reason) {
+          setError(reason instanceof Error ? reason.message : 'The pending request could not be cleared.'); return;
+        }
+        const next = replacement.current === undefined ? draft.current : replacement.current ?? { title: '' };
+        draft.current = next; replacement.current = undefined; uncertainRequest.current = false;
+        requestId.current = crypto.randomUUID(); firstSentAt.current = undefined;
+        setTitle(next.title); setSources(next.sources ?? []); setUncertain(false); setReplacementWaiting(false); setError('');
       };
       return h('dialog', { ref: dialog, className: 'dsh-todo-global', 'aria-labelledby': 'dsh-todo-global-title', onCancel: (event: Event) => { event.preventDefault(); if (!busy) setOpen(false); } },
         h('h2', { id: 'dsh-todo-global-title' }, 'Add to To-Do'),
-        h('form', { onSubmit: submit }, h('label', null, 'To-do', h('input', { required: true, maxLength: 200, value: title, onChange: (event: Event) => { requestId.current = crypto.randomUUID(); setTitle((event.target as HTMLInputElement).value); } })),
-          source ? h('p', null, 'Linked to the selected conversation message.') : null,
+        h('form', { onSubmit: submit }, h('label', null, 'To-do', h('input', { required: true, disabled: busy || uncertain, maxLength: 200, value: title, onChange: (event: Event) => { if (submitting.current || uncertainRequest.current) return; const value = (event.target as HTMLInputElement).value; requestId.current = crypto.randomUUID(); firstSentAt.current = undefined; draft.current = { ...draft.current, title: value }; setTitle(value); } })),
+          sources.length ? h('p', null, sources.length === 1 && sources[0]?.type === 'message' ? 'Linked to the selected conversation message.' : `Linked to ${String(sources.length)} selected ${sources.length === 1 ? 'item' : 'items'}.`) : null,
           error ? h('p', { role: 'alert' }, error) : null,
-          h('div', { className: 'dsh-todo-global__actions' }, h('button', { type: 'button', disabled: busy, onClick: () => { setOpen(false); } }, 'Cancel'), h('button', { type: 'submit', disabled: busy || !title.trim() }, busy ? 'Adding…' : 'Add to-do'))));
+          uncertain ? h('p', { role: 'status' }, replacementWaiting ? 'Your earlier request may already have been saved. Check To-Do before discarding it to start another.' : 'This request may already have been saved. Check To-Do before discarding it or starting another.') : null,
+          uncertain ? h('button', { type: 'button', disabled: busy, onClick: discardPending }, 'Discard pending request') : null,
+          h('div', { className: 'dsh-todo-global__actions' }, h('button', { type: 'button', disabled: busy, onClick: () => { setOpen(false); } }, 'Cancel'), h('button', { type: 'submit', disabled: busy || !title.trim() || uncertain && !bridgeRequestId.test(requestId.current) }, busy ? 'Adding…' : uncertain ? 'Retry same to-do' : 'Add to-do'))));
     };
-    const ConversationTodoCapture = (ctx: ClientContext) => (props: Record<string, unknown>) => {
+    const ConversationTodoCapture = () => (props: Record<string, unknown>) => {
       const sessionId = typeof props.sessionId === 'string' ? props.sessionId : '';
-      const [choices, setChoices] = React.useState<TodoMessageChoice[] | undefined>(undefined);
+      const [picker, setPicker] = React.useState<{ sessionId: string; messages: readonly TodoMessageChoice[]; before?: number; previous: readonly (number | undefined)[]; nextBefore: number | null } | undefined>(undefined);
+      const [loading, setLoading] = React.useState(false);
       const [error, setError] = React.useState('');
+      const generation = React.useRef(0);
+      const pending = React.useRef(false);
+      const request = React.useRef<AbortController | undefined>(undefined);
+      const dialog = React.useRef<HTMLDialogElement | null>(null);
+      const close = () => {
+        generation.current += 1;
+        request.current?.abort(); request.current = undefined;
+        pending.current = false; setLoading(false); setPicker(undefined); setError('');
+      };
+      React.useEffect(() => () => { generation.current += 1; request.current?.abort(); request.current = undefined; pending.current = false; }, [sessionId]);
+      const showingPicker = picker?.sessionId === sessionId;
+      React.useEffect(() => {
+        const node = dialog.current;
+        if (showingPicker && node && !node.open) node.showModal();
+        else if (!showingPicker && node?.open) node.close();
+      }, [showingPicker]);
       const load = () => {
-        if (!sessionId) return;
-        const sessions = ctx.sessions as unknown as { retain(id: string, options: { source: 'controllerOperation' }): { ready: Promise<{ eventSource: { getSnapshot(): unknown } }>; release(): void } };
-        let reference: ReturnType<typeof sessions.retain>;
-        try { reference = sessions.retain(sessionId, { source: 'controllerOperation' }); }
-        catch { setError('Messages are unavailable.'); return; }
-        setError('');
-        void reference.ready.then(({ eventSource }) => { setChoices(todoMessageChoices(eventSource.getSnapshot())); }).catch(() => { setError('Messages are unavailable.'); }).finally(() => { reference.release(); });
+        if (!sessionId || pending.current) return;
+        generation.current += 1; setPicker({ sessionId, messages: [], previous: [], nextBefore: null });
+        page(undefined, []);
+      };
+      const page = (before: number | undefined, previous: readonly (number | undefined)[]) => {
+        if (pending.current) return;
+        const current = generation.current;
+        const controller = new AbortController(); request.current = controller;
+        pending.current = true; setLoading(true); setError('');
+        void todoMessagePage(sessionId, before, controller.signal).then(result => {
+          if (current === generation.current) setPicker({ ...result, sessionId, before, previous });
+        }).catch((reason: unknown) => { if (current === generation.current) setError(reason instanceof Error ? reason.message : 'Older messages could not be loaded.'); })
+          .finally(() => { if (current === generation.current) { request.current = undefined; pending.current = false; setLoading(false); } });
       };
       return h('div', null,
-        h('button', { type: 'button', onClick: load, 'aria-label': 'Add a message to To-Do' }, 'Add message to To-Do'),
-        error ? h('span', { role: 'alert' }, error) : null,
-        choices ? h('div', { role: 'dialog', 'aria-label': 'Choose a conversation message', className: 'dsh-todo-message-picker' },
-          h('p', null, choices.length ? 'Choose a message' : 'No messages are available.'),
-          ...choices.map(choice => h('button', { type: 'button', key: choice.sequence, onClick: () => {
-            setChoices(undefined);
+        h('button', { type: 'button', onClick: load, disabled: loading && showingPicker, 'aria-label': 'Add a message to To-Do' }, 'Add message to To-Do'),
+        h('dialog', { ref: dialog, 'aria-label': 'Choose a conversation message', className: 'dsh-todo-message-picker', onCancel: (event: Event) => { event.preventDefault(); close(); } },
+          showingPicker && picker ? h('p', null, loading ? 'Loading messages…' : picker.messages.length ? 'Choose a message' : picker.nextBefore !== null ? 'No messages on this page.' : 'No messages are available.') : null,
+          error ? h('p', { role: 'alert' }, error) : null,
+          ...(showingPicker && picker ? picker.messages : []).map(choice => h('button', { type: 'button', key: choice.sequence, disabled: loading, onClick: () => {
+            close();
             window.dispatchEvent(new CustomEvent('dsh-office:open-todo-capture', { detail: { title: choice.label.slice(0, 200), source: { type: 'message', id: String(choice.sequence), parentId: sessionId } } }));
-          } }, choice.label)), h('button', { type: 'button', onClick: () => { setChoices(undefined); } }, 'Cancel')) : null);
+          } }, choice.label)),
+          showingPicker && picker?.previous.length ? h('button', { type: 'button', disabled: loading, onClick: () => { page(picker.previous.at(-1), picker.previous.slice(0, -1)); } }, 'Newer messages') : null,
+          showingPicker && picker?.nextBefore !== null && picker?.nextBefore !== undefined ? h('button', { type: 'button', disabled: loading, onClick: () => { page(picker.nextBefore ?? undefined, [...picker.previous, picker.before]); } }, loading ? 'Loading…' : 'Older messages') : null,
+          h('button', { type: 'button', onClick: close }, 'Cancel')));
+    };
+    const ConversationTodoPrepareCard = (ctx: ClientContext) => (props: Record<string, unknown>) => {
+      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : '';
+      const [action, setAction] = React.useState<{ sessionId: string; taskId: string; sequence: number } | undefined>(undefined);
+      const [dismissed, setDismissed] = React.useState<{ sessionId: string; sequence: number } | undefined>(undefined);
+      React.useEffect(() => {
+        if (!sessionId) return undefined;
+        const sessions = ctx.sessions as unknown as { retain(id: string, options: { source: 'controllerOperation' }): { ready: Promise<{ eventSource: { getSnapshot(): unknown; subscribe(listener: () => void): () => void } }>; release(): void } };
+        let reference: ReturnType<typeof sessions.retain>;
+        try { reference = sessions.retain(sessionId, { source: 'controllerOperation' }); } catch { return undefined; }
+        let closed = false; let unsubscribe: (() => void) | undefined;
+        void reference.ready.then(({ eventSource }) => {
+          if (closed) return;
+          const update = () => { const next = latestTodoPrepareAction(eventSource.getSnapshot()); setAction(next ? { ...next, sessionId } : undefined); };
+          unsubscribe = eventSource.subscribe(update); update();
+        }).catch(() => undefined);
+        return () => { closed = true; unsubscribe?.(); reference.release(); };
+      }, [sessionId]);
+      if (!action || action.sessionId !== sessionId || dismissed?.sessionId === sessionId && action.sequence <= dismissed.sequence) return null;
+      return h('div', { className: 'dsh-todo-prepare-card' }, h('span', null, 'Your assistant prepared a To-Do conversation action.'),
+        h('button', { type: 'button', onClick: () => {
+          const owner = contextStore.getSnapshot();
+          if (!owner?.userId || !owner.organisationId || !owner.workspaceId) return;
+          pendingTodoPrepare = { taskId: action.taskId, requestId: crypto.randomUUID(), userId: owner.userId, organisationId: owner.organisationId, workspaceId: owner.workspaceId };
+          setDismissed({ sessionId, sequence: action.sequence }); ctx.layout.selectPanel('office-todo');
+        } }, 'Prepare conversation'));
     };
     let routeDestinationChanged: ((destination: string) => void) | undefined;
 
@@ -480,6 +696,7 @@ moduleWindow.__ModuleLoader__.load({
     };
 
     function publishContext(next: OfficeContext): void {
+      if (officeContext && (officeContext.userId !== next.userId || officeContext.organisationId !== next.organisationId)) clearTodoChatRequests();
       officeContext = next;
       if (!panelDestinations.has('today')) panelDestinations.set('today', next.agencyExperience === true ? '#today' : '#work');
       document.documentElement.dataset.officeTheme = 'dsh';
@@ -852,6 +1069,12 @@ moduleWindow.__ModuleLoader__.load({
           watchSessions ? ctx.sessions.list.getSnapshot : getEmptyAccountSessions,
         );
         const accountOrigin = context?.accountURL;
+        const sendTodoPrepare = () => {
+          const pending = pendingTodoPrepare, owner = contextStore.getSnapshot();
+          if (section !== 'todo' || !accountOrigin || !pending || ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId || !owner
+            || pending.userId !== owner.userId || pending.organisationId !== owner.organisationId || pending.workspaceId !== owner.workspaceId) return;
+          frame.current?.contentWindow?.postMessage({ type: 'dsh-office:todo-prepare-request', taskId: pending.taskId, requestId: pending.requestId }, new URL(accountOrigin).origin);
+        };
         const measurePanelSelectionReady = () => {
           const startedAt = panelActivationStartedAt.current;
           if (startedAt === undefined || !panelContentReady.current
@@ -884,6 +1107,7 @@ moduleWindow.__ModuleLoader__.load({
             panelActivationStartedAt.current = performanceNow();
             schedulePanelSelectionMeasure();
             panelWindow?.postMessage({ type: 'dsh-office:refresh-profile' }, origin);
+            sendTodoPrepare();
           }
           wasActive.current = panelActive;
         }, [accountOrigin, panelActive]);
@@ -920,55 +1144,204 @@ moduleWindow.__ModuleLoader__.load({
             const panelWindow = frame.current?.contentWindow;
             if (event.origin !== origin || !panelWindow || event.source !== panelWindow) return;
             const data = event.data as { type?: unknown; value?: unknown; destination?: unknown } | null;
+            if (data?.type === 'dsh-office:todo-prepare-ready' && section === 'todo') { sendTodoPrepare(); return; }
+            if (data?.type === 'dsh-office:todo-prepare-received' && section === 'todo') {
+              const value = data.value as { requestId?: unknown } | null;
+              if (value?.requestId === pendingTodoPrepare?.requestId) pendingTodoPrepare = undefined;
+              return;
+            }
             if (data?.type === 'dsh-office:prepare-todo-chat' && section === 'todo' && ctx.layout.panelInfo.getSnapshot().activePanelId === panelId) {
-              const value = data.value as { requestId?: unknown; sessionId?: unknown; prompt?: unknown; propertyId?: unknown } | null;
+              const value = data.value as { requestId?: unknown; sessionId?: unknown } | null;
               if (!value || typeof value.requestId !== 'string' || !/^[0-9a-f-]{36}$/iu.test(value.requestId)
-                || typeof value.sessionId !== 'string' || !/^[0-9a-f-]{36}$/iu.test(value.sessionId)
-                || typeof value.prompt !== 'string' || value.prompt.length > 4000
-                || value.propertyId !== undefined && !isEntityId(value.propertyId)) return;
-              const requestId = value.requestId, sessionId = value.sessionId, prompt = value.prompt;
-              const propertyId = value.propertyId;
+                || typeof value.sessionId !== 'string' || !/^[0-9a-f-]{36}$/iu.test(value.sessionId)) return;
+              const requestId = value.requestId, sessionId = value.sessionId;
               let pending = todoChatRequests.get(requestId);
               if (pending && pending.sessionId !== sessionId) return;
               if (!pending) {
+                const controller = new AbortController();
+                const lease = todoReservationLease(() => {
+                  if (todoChatRequests.get(requestId) === entry) { entry.release(); todoChatRequests.delete(requestId); }
+                });
+                const entry = {
+                  sessionId, promise: Promise.resolve(), signal: controller.signal,
+                  workspace: undefined as Awaited<ReturnType<typeof resolvePrivateWorkspace>> | undefined,
+                  reference: undefined as { release(): void } | undefined,
+                  commit: undefined as Promise<void> | undefined,
+                  durableMayExist: false,
+                  refresh: lease.refresh,
+                  release: () => { lease.cancel(); controller.abort(); entry.reference?.release(); entry.reference = undefined; },
+                };
                 const promise = (async () => {
-                  const workspace = await resolvePrivateWorkspace(ctx, new AbortController().signal);
-                  if (!ctx.sessions.list.getSnapshot().byId[sessionId]) {
-                    await ctx.sessions.refresh();
-                    if (!ctx.sessions.list.getSnapshot().byId[sessionId]) {
-                      const created = await ctx.sessions.create({ workspaceId: workspace.workspaceId, sessionId });
-                      if (created !== sessionId) throw new Error('The conversation could not be created.');
-                    }
-                  }
-                  if (propertyId) {
-                    const path = `/sessions/${encodeURIComponent(sessionId)}/property-binding`;
-                    const existing = await fetch(path, { credentials: 'same-origin', headers: { accept: 'application/json' } });
-                    if (!existing.ok) throw new Error('The property context could not be authorised.');
-                    let bound = await existing.json() as Partial<PropertySessionBinding> | null;
-                    if (!bound) {
-                      const response = await fetch(path, {
-                        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', accept: 'application/json' },
-                        body: JSON.stringify({ propertyId, bindingMode: 'manual', confirmed: true }),
-                      });
-                      if (!response.ok) throw new Error('The property context could not be authorised.');
-                      bound = await response.json() as Partial<PropertySessionBinding>;
-                    }
-                    if (bound.sessionId !== sessionId || bound.propertyId !== propertyId || !hasNativePropertyBootstrapBoundary(bound)) throw new Error('The property context could not be verified.');
-                  }
-                  const binding = ctx.sessions.binding(sessionId);
-                  if (!binding || ctx.conversation.input.requestDraftInitialization(binding, { prompt, whenDraftExists: 'keep' }) === 'blocked') throw new Error('The conversation draft could not be prepared.');
+                  // Preflight only. Creating here would leak one durable blank
+                  // Session whenever the task or its linked sources changed
+                  // during the owner's second validation pass.
+                  entry.workspace = await resolvePrivateWorkspace(ctx, controller.signal);
+                  controller.signal.throwIfAborted();
                 })();
-                pending = { sessionId, promise }; todoChatRequests.set(requestId, pending);
-                promise.catch(() => { if (todoChatRequests.get(requestId)?.promise === promise) todoChatRequests.delete(requestId); });
+                entry.promise = promise; pending = entry; todoChatRequests.set(requestId, entry);
+                promise.catch(() => { entry.release(); if (todoChatRequests.get(requestId) === entry) todoChatRequests.delete(requestId); });
               }
+              pending.refresh();
               pending.promise.then(() => panelWindow.postMessage({ type: 'dsh-office:todo-chat-prepared', requestId, sessionId }, origin))
                 .catch(() => panelWindow.postMessage({ type: 'dsh-office:todo-chat-prepared', requestId, sessionId, error: 'The conversation could not be prepared. Try again.' }, origin));
               return;
             }
-            if (data?.type === 'dsh-office:open-todo-chat' && section === 'todo' && ctx.layout.panelInfo.getSnapshot().activePanelId === panelId) {
+            if (data?.type === 'dsh-office:commit-todo-chat' && section === 'todo' && ctx.layout.panelInfo.getSnapshot().activePanelId === panelId) {
+              const value = data.value as { requestId?: unknown; sessionId?: unknown; prompt?: unknown; propertyId?: unknown } | null;
+              if (!value || typeof value.requestId !== 'string' || typeof value.sessionId !== 'string' || typeof value.prompt !== 'string' || value.prompt.length > 4000
+                || value.propertyId !== undefined && !isEntityId(value.propertyId)) return;
+              const requestId = value.requestId, sessionId = value.sessionId, prompt = value.prompt, propertyId = value.propertyId;
+              const pending = todoChatRequests.get(requestId);
+              if (!pending || pending.sessionId !== sessionId) return;
+              pending.refresh();
+              const commit = async () => {
+                await pending.promise;
+                if (todoChatRequests.get(requestId) !== pending) throw new Error('The conversation reservation was retired.');
+                const workspace = pending.workspace;
+                if (!workspace) throw new Error('The private workspace is unavailable.');
+                const sessions = ctx.sessions as unknown as { retain(id: string, options: { source: 'controllerOperation' }): { release(): void; ready: Promise<unknown> } };
+                if (!pending.reference) {
+                  pending.reference = await acquireReservedTodoSession({
+                    sessionId,
+                    exists: () => Boolean(ctx.sessions.list.getSnapshot().byId[sessionId]),
+                    refresh: () => ctx.sessions.refresh(),
+                    create: () => ctx.sessions.create({ workspaceId: workspace.workspaceId, sessionId }),
+                    retain: () => sessions.retain(sessionId, { source: 'controllerOperation' }),
+                    checkpoint: () => {
+                      pending.signal.throwIfAborted();
+                      if (todoChatRequests.get(requestId) !== pending) throw new Error('The conversation reservation was retired.');
+                    },
+                    markDurable: () => { pending.durableMayExist = true; },
+                  });
+                }
+                if (propertyId) {
+                  const path = `/sessions/${encodeURIComponent(sessionId)}/property-binding`;
+                  const existing = await fetch(path, { credentials: 'same-origin', signal: pending.signal, headers: { accept: 'application/json' } });
+                  if (!existing.ok) throw new Error('The property context could not be authorised.');
+                  let bound = await existing.json() as Partial<PropertySessionBinding> | null;
+                  if (!bound) {
+                    pending.signal.throwIfAborted();
+                    const result = await fetch(path, { method: 'POST', credentials: 'same-origin', signal: pending.signal, headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ propertyId, bindingMode: 'manual', confirmed: true }) });
+                    if (!result.ok) throw new Error('The property context could not be authorised.');
+                    bound = await result.json() as Partial<PropertySessionBinding>;
+                  }
+                  if (bound.sessionId !== sessionId || bound.propertyId !== propertyId || !hasNativePropertyBootstrapBoundary(bound)) throw new Error('The property context could not be verified.');
+                }
+                if (todoChatRequests.get(requestId) !== pending) throw new Error('The conversation reservation was retired.');
+                const binding = ctx.sessions.binding(sessionId);
+                if (!binding) throw new Error('The conversation draft is unavailable.');
+                const result = ctx.conversation.input.requestDraftInitialization(binding, { prompt, whenDraftExists: 'keep' });
+                const scope = (binding as { ctx?: unknown }).ctx;
+                const resolver = ctx.conversation.input as unknown as { for?(scope: unknown): { state: { getSnapshot(): { draft?: unknown; phase?: unknown; attachmentIds?: unknown } } } };
+                const state = result === 'preserved' && scope && typeof resolver.for === 'function' ? resolver.for(scope).state.getSnapshot() : undefined;
+                if (!todoDraftAccepted(result, state, prompt)) throw new Error('A draft is already present. Open it before starting another conversation.');
+              };
+              let operation = pending.commit;
+              if (!operation) {
+                operation = commit(); pending.commit = operation;
+                void operation.finally(() => { if (pending.commit === operation) pending.commit = undefined; }).catch(() => undefined);
+              }
+              operation.then(() => panelWindow.postMessage({ type: 'dsh-office:todo-chat-committed', requestId, sessionId }, origin))
+                .catch(() => panelWindow.postMessage({
+                  type: 'dsh-office:todo-chat-committed', requestId, sessionId,
+                  error: 'The conversation could not be prepared. Try again.',
+                  // Once creation starts, neither a lost acknowledgement nor a
+                  // local "empty" composer proves that another tab has no draft.
+                  // Preserve the exact Session and receipt for owner-side retry.
+                  uncertain: pending.durableMayExist,
+                }, origin));
+              return;
+            }
+            if (data?.type === 'dsh-office:open-todo-chat' && section === 'todo') {
+              const value = data.value as { requestId?: unknown; sessionId?: unknown } | null;
+              if (!value || typeof value.requestId !== 'string' || !/^[0-9a-f-]{36}$/iu.test(value.requestId)
+                || typeof value.sessionId !== 'string' || !/^[0-9a-f-]{36}$/iu.test(value.sessionId)) return;
+              const requestId = value.requestId, sessionId = value.sessionId;
+              const pending = todoChatRequests.get(requestId);
+              if (pending?.sessionId === sessionId) pending.refresh();
+              try {
+                if (ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId
+                  || !openReservedTodoSession(todoChatRequests, requestId, sessionId, id => { ctx.uiWorkspace.openSession(id); })) {
+                  panelWindow.postMessage({ type: 'dsh-office:todo-chat-opened', requestId, sessionId, error: 'The conversation could not be opened. Return to To-Do and try again.' }, origin);
+                } else panelWindow.postMessage({ type: 'dsh-office:todo-chat-opened', requestId, sessionId }, origin);
+              } catch {
+                panelWindow.postMessage({ type: 'dsh-office:todo-chat-opened', requestId, sessionId, error: 'The conversation could not be opened. Return to To-Do and try again.' }, origin);
+              }
+              return;
+            }
+            // A trusted panel may leave immediately after explicitly retiring
+            // its receipt; cleanup still applies to that exact reservation.
+            if (data?.type === 'dsh-office:abandon-todo-chat' && section === 'todo') {
               const value = data.value as { requestId?: unknown; sessionId?: unknown } | null;
               if (value && typeof value.requestId === 'string' && typeof value.sessionId === 'string'
-                && todoChatRequests.get(value.requestId)?.sessionId === value.sessionId) ctx.uiWorkspace.openSession(value.sessionId);
+                && todoChatRequests.get(value.requestId)?.sessionId === value.sessionId) {
+                todoChatRequests.get(value.requestId)?.release();
+                todoChatRequests.delete(value.requestId);
+              }
+              return;
+            }
+            if (data?.type === 'dsh-office:cancel-todo-message' && section === 'todo') {
+              const value = data.value as { requestId?: unknown; sessionId?: unknown; sequence?: unknown } | null;
+              if (!value || typeof value.requestId !== 'string' || !bridgeRequestId.test(value.requestId)) return;
+              const pending = todoMessageRequests.get(value.requestId);
+              if (pending?.panelId === panelId && pending.panelWindow === panelWindow) pending.cancel('Opening the linked message was interrupted. Try again.', true);
+              return;
+            }
+            if (data?.type === 'dsh-office:open-todo-message' && section === 'todo') {
+              const value = data.value as { requestId?: unknown; sessionId?: unknown; sequence?: unknown } | null;
+              if (!value || typeof value.requestId !== 'string' || !bridgeRequestId.test(value.requestId)
+                || typeof value.sessionId !== 'string' || value.sessionId.length < 1 || value.sessionId.length > 256
+                || !Number.isSafeInteger(value.sequence) || (value.sequence as number) < 0) return;
+              const requestId = value.requestId, sessionId = value.sessionId, sequence = value.sequence as number;
+              if (ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) {
+                panelWindow.postMessage({ type: 'dsh-office:todo-message-opened', requestId, sessionId, sequence, error: 'Opening the linked message was interrupted. Try again.' }, origin);
+                return;
+              }
+              let settled = false;
+              let committed = false;
+              let stopObserving: () => void = () => undefined;
+              const navigationGuard = createTodoMessageNavigationGuard(panelId, sessionId);
+              const finish = (error?: string) => {
+                if (settled) return;
+                settled = true;
+                window.clearTimeout(timer);
+                stopObserving();
+                window.removeEventListener('dsh-office:open-chat-message-result', receiveResult);
+                if (todoMessageRequests.get(requestId)?.panelWindow === panelWindow) todoMessageRequests.delete(requestId);
+                panelWindow.postMessage({ type: 'dsh-office:todo-message-opened', requestId, sessionId, sequence, ...(error ? { error } : {}) }, origin);
+              };
+              const cancel = (error: string, force = false) => {
+                if (committed && !force) return;
+                window.dispatchEvent(new CustomEvent('dsh-office:cancel-chat-message', { detail: { requestId, sessionId, sequence } }));
+                finish(error);
+              };
+              const receiveResult = (resultEvent: Event) => {
+                const result = (resultEvent as CustomEvent<unknown>).detail as { requestId?: unknown; sessionId?: unknown; sequence?: unknown; status?: unknown } | null;
+                if (!result || result.requestId !== requestId || result.sessionId !== sessionId || result.sequence !== sequence) return;
+                const outcome = todoMessageNavigationOutcome(result.status);
+                if (outcome === 'opening') { committed = true; navigationGuard.opening(); }
+                else if (outcome === 'landed') { announceTodoMessage(); finish(); }
+                else if (outcome === 'interrupted') finish('Opening the linked message was interrupted. Try again.');
+                else if (outcome === 'retryable') finish('The linked conversation message could not be opened. Try again.');
+                else { finish('This linked conversation message is no longer available.'); ctx.layout.selectPanel(panelId); }
+              };
+              todoMessageRequests.get(requestId)?.cancel('Opening the linked message was interrupted. Try again.', true);
+              todoMessageRequests.set(requestId, { panelId, panelWindow, cancel });
+              stopObserving = observeTodoMessageNavigation(navigationGuard, ctx.layout.panelInfo, ctx.sessions.list,
+                () => { cancel('Opening the linked message was interrupted. Try again.', true); });
+              const timer = window.setTimeout(() => { cancel('The linked conversation message could not be opened. Try again.', true); }, 30_000);
+              window.addEventListener('dsh-office:open-chat-message-result', receiveResult);
+              window.dispatchEvent(new CustomEvent('dsh-office:open-chat-message', { detail: { requestId, sessionId, sequence } }));
+              return;
+            }
+            if (data?.type === 'dsh-office:open-todo-email' && section === 'todo' && ctx.layout.panelInfo.getSnapshot().activePanelId === panelId) {
+              const value = data.value as { id?: unknown; parentId?: unknown } | null;
+              const owner = contextStore.getSnapshot();
+              if (!owner?.organisationId || !owner.userId || !owner.workspaceId || !value || typeof value.id !== 'string' || !value.id || value.id.length > 1024 || typeof value.parentId !== 'string') return;
+              const shared = /^shared:([a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?)$/u.exec(value.parentId);
+              if (!shared && value.parentId !== 'inbox@estate-demo.example.com') return;
+              window.dispatchEvent(new CustomEvent('dsh-office:open-email-message', { detail: { id: value.id, parentId: value.parentId, organisationId: owner.organisationId, userId: owner.userId, workspaceId: owner.workspaceId } }));
+              ctx.layout.selectPanel(shared ? `dsh-email.shared.${shared[1]!}` : 'dsh-email.workbench');
               return;
             }
             if (data?.type === 'dsh-office:todo-invalidated' && ctx.layout.panelInfo.getSnapshot().activePanelId === panelId) {
@@ -1104,7 +1477,13 @@ moduleWindow.__ModuleLoader__.load({
             }
           };
           window.addEventListener('message', receive);
-          return () => { window.removeEventListener('message', receive); mobileBack.set(panelId, undefined); };
+          return () => {
+            window.removeEventListener('message', receive);
+            for (const pending of todoMessageRequests.values()) {
+              if (pending.panelId === panelId) pending.cancel('Opening the linked message was interrupted. Try again.', true);
+            }
+            mobileBack.set(panelId, undefined);
+          };
         }, [accountOrigin, context?.userId]);
         React.useEffect(() => {
           if (!assistantRequest) return;
@@ -2111,6 +2490,22 @@ moduleWindow.__ModuleLoader__.load({
         visualize.apply(ctx);
         frontend.mountOfficeViews(ctx, contextStore, frontend.style);
         ctx.effect(installStyles, 'hosted-office: client styles');
+        ctx.effect(() => () => clearTodoChatRequests(), 'hosted-office: To-Do conversation reservations');
+        ctx.effect(() => {
+          const status = document.createElement('div');
+          status.setAttribute('role', 'status');
+          status.setAttribute('aria-live', 'polite');
+          status.setAttribute('aria-atomic', 'true');
+          status.setAttribute('data-office-message-announcement', '');
+          status.style.cssText = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0';
+          document.body.append(status);
+          todoMessageAnnouncement = status;
+          return () => {
+            window.clearTimeout(todoMessageAnnouncementTimer);
+            if (todoMessageAnnouncement === status) todoMessageAnnouncement = undefined;
+            status.remove();
+          };
+        }, 'hosted-office: linked message announcements');
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
         ctx.effect(() => observeRunningToolResults(
@@ -2127,7 +2522,10 @@ moduleWindow.__ModuleLoader__.load({
           { name: 'shell.overlay', id: 'office-todo-capture' }, GlobalTodoCapture,
         ));
         ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
-          { name: 'conversation.session.header.actions', id: 'office-todo-message', order: 30 }, ConversationTodoCapture(ctx),
+          { name: 'conversation.session.header.actions', id: 'office-todo-message', order: 30 }, ConversationTodoCapture(),
+        ));
+        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
+          { name: 'conversation.input.dock', id: 'office-todo-prepare', order: 30 }, ConversationTodoPrepareCard(ctx),
         ));
         ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register(
           { name: 'sidebar.footer.action', id: 'office-todo-add' },

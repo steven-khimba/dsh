@@ -50,12 +50,12 @@ const controller = {
     document.documentElement.dataset.mailboxRequest = JSON.stringify({ account, folder, query: options.query ?? '', unreadOnly: options.unreadOnly === true });
     return {
       account, folder, uidValidity: 1, count: 1, hasMore: false,
-      messages: [{ uid: 1, subject: options.query ? `Result for ${options.query}` : 'Viewing request', from: [{ name: 'Aoife', address: 'aoife@example.test' }], to: [], date: timestamp, seen: !options.unreadOnly, flagged: false, flagsSupported: true }],
+      messages: [{ uid: 1, subject: options.query ? `Result for ${options.query}` : 'Viewing request', from: [{ name: 'Aoife', address: 'aoife@example.test' }], to: [], date: timestamp, seen: !options.unreadOnly, flagged: false, flagsSupported: true }, ...(parameters.has('reopen-proof') ? [{ uid: 2, subject: 'Second message', from: [], to: [], date: timestamp, seen: true, flagged: false, flagsSupported: true }] : [])],
     };
   },
-  async read() {
+  async read(_account: string, _folder: string, uid: number) {
     if (parameters.has('read-fail')) throw new Error('Message unavailable.');
-    return { uid: 1, subject: 'Viewing request', from: [{ name: 'Aoife', address: 'aoife@example.test' }], to: [], date: timestamp, text: 'Can I arrange a viewing?', attachments: [] };
+    return { uid, subject: uid === 2 ? 'Second message' : 'Viewing request', from: [{ name: 'Aoife', address: 'aoife@example.test' }], to: [], date: timestamp, text: uid === 2 ? 'Second message body' : 'Can I arrange a viewing?', attachments: [] };
   },
   async getDraft(id: string) {
     const draft = drafts.find(value => value.id === id);
@@ -133,6 +133,11 @@ function RetainedDialogProof() {
   </DialogActivityProvider>;
 }
 
+function EmailProof() {
+  const [requestKey, setRequestKey] = useState(0);
+  return <>{parameters.has('reopen-proof') ? <button type="button" onClick={() => { setRequestKey(value => value + 1); }}>Open linked A</button> : null}<EmailPage organisationId="proof-org" createController={factory} {...(parameters.has('shared') ? { addresses: [{ id: 'sales', label: 'Sales', address: 'sales@example.test' }], selectedMailboxId: 'sales' } : {})} {...(parameters.get('requested-message') ? { requestedMessageId: parameters.get('requested-message')!, requestedMessageKey: String(requestKey) } : {})} /></>;
+}
+
 createRoot(root).render(<StrictMode>{parameters.has('retained-dialog')
   ? <RetainedDialogProof />
-  : <EmailPage organisationId="proof-org" createController={factory} />}</StrictMode>);
+  : <EmailProof />}</StrictMode>);

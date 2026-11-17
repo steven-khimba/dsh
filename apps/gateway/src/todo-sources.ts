@@ -6,7 +6,7 @@ import type { Env } from './types.js';
 
 export const todoSourceSchema = z.object({
   type: z.enum(['property', 'person', 'email', 'calendar', 'file', 'message', 'marketing', 'enquiry', 'crm_task']),
-  id: z.string().min(1).max(512), parentId: z.string().min(1).max(512).optional(),
+  id: z.string().min(1).max(1024), parentId: z.string().min(1).max(512).optional(),
 }).strict();
 export type TodoSource = z.infer<typeof todoSourceSchema>;
 type Actor = { readonly userId: string; readonly organisationId: string };

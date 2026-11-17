@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TODO_RECEIPT_CREATED_INDEX_SQL, TODO_RECEIPT_CREATED_SQL, TODO_RECEIPT_DOMAIN_SQL, TODO_RECEIPT_EXPIRY_SQL, TODO_RECEIPT_INDEX_SQL } from './todo-receipts.js';
 
 export interface SqlExecutor { exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[] }; }
 export interface SqlDatabase { sql: SqlExecutor; transactionSync<T>(callback: () => T): T; }
@@ -169,12 +170,27 @@ export class WorkspaceStore {
   todoTransaction<T>(callback: (records: {
     get: (key: string) => string | undefined;
     list: (prefix: string) => Array<{ key: string; value: string }>;
+    listPage: (prefix: string, after: string, limit: number) => Array<{ key: string; value: string }>;
+    count: (prefix: string) => number;
+    expiredReceipts: (now: number, limit: number, except?: string) => Array<{ key: string; value: string }>;
     put: (key: string, value: string) => void;
     remove: (key: string) => void;
   }) => T): T {
     return this.db.transactionSync(() => callback({
       get: key => this.db.sql.exec<{ value: string }>("SELECT value FROM office_records WHERE unit='todo' AND table_name='data' AND record_key=?", key).toArray()[0]?.value,
       list: prefix => this.db.sql.exec<{ key: string; value: string }>("SELECT record_key AS key,value FROM office_records WHERE unit='todo' AND table_name='data' AND record_key>=? AND record_key<? ORDER BY record_key", prefix, `${prefix}\uffff`).toArray(),
+      listPage: (prefix, after, limit) => this.db.sql.exec<{ key: string; value: string }>("SELECT record_key AS key,value FROM office_records WHERE unit='todo' AND table_name='data' AND record_key>=? AND record_key<? AND record_key>? ORDER BY record_key LIMIT ?", prefix, `${prefix}\uffff`, after, limit).toArray(),
+      count: prefix => this.db.sql.exec<{ total: number }>("SELECT COUNT(*) AS total FROM office_records WHERE unit='todo' AND table_name='data' AND record_key>=? AND record_key<?", prefix, `${prefix}\uffff`).toArray()[0]!.total,
+      expiredReceipts: (now, limit, except) => {
+        const select = `SELECT record_key AS key,value FROM office_records INDEXED BY office_todo_receipt_expiry WHERE unit='todo' AND table_name='data' AND (${TODO_RECEIPT_DOMAIN_SQL}) AND (${TODO_RECEIPT_EXPIRY_SQL})`;
+        const expired = this.db.sql.exec<{ key: string; value: string }>(`${select}<=? AND record_key<>? ORDER BY (${TODO_RECEIPT_EXPIRY_SQL}),record_key LIMIT ?`, now, except ?? '', limit).toArray();
+        if (expired.length === limit) return expired;
+        // All receipt timestamps originate in this DO. A future timestamp is
+        // invalid regardless of the kind's retention; use its own index so
+        // this range remains bounded even with many live long-lived receipts.
+        const future = this.db.sql.exec<{ key: string; value: string }>(`SELECT record_key AS key,value FROM office_records INDEXED BY office_todo_receipt_created WHERE unit='todo' AND table_name='data' AND (${TODO_RECEIPT_DOMAIN_SQL}) AND (${TODO_RECEIPT_CREATED_SQL})>? AND record_key<>? ORDER BY (${TODO_RECEIPT_CREATED_SQL}) DESC,record_key DESC LIMIT ?`, now, except ?? '', limit - expired.length).toArray();
+        return [...expired, ...future];
+      },
       put: (key, value) => {
         const previous = this.db.sql.exec<{ value: string }>("SELECT value FROM office_records WHERE unit='todo' AND table_name='data' AND record_key=?", key).toArray()[0]?.value;
         this.reserveMetadata(utf8Bytes(value) - utf8Bytes(previous));
@@ -218,6 +234,15 @@ export class WorkspaceStore {
     if (!receiptColumns.has('claimed_at')) this.db.sql.exec('ALTER TABLE office_prompt_receipts ADD COLUMN claimed_at INTEGER');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_units (name TEXT PRIMARY KEY,descriptor TEXT NOT NULL)');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_records (unit TEXT NOT NULL,table_name TEXT NOT NULL,record_key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(unit,table_name,record_key))');
+    // Additively index only existing To-Do receipt records. A guarded JSON
+    // expression permits historical malformed values and supports bounded GC
+    // even when the workspace metadata quota is completely full.
+    const normaliseIndex = (value: string) => value.replace(/\bIF\s+NOT\s+EXISTS\b/iu, '').replace(/\s+/gu, ' ').trim().toLowerCase();
+    for (const [name, declaration] of [['office_todo_receipt_expiry', TODO_RECEIPT_INDEX_SQL], ['office_todo_receipt_created', TODO_RECEIPT_CREATED_INDEX_SQL]] as const) {
+      db.sql.exec(declaration);
+      const storedIndex = db.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", name).toArray()[0]?.sql;
+      if (storedIndex === undefined || normaliseIndex(storedIndex) !== normaliseIndex(declaration)) throw new Error('Workspace To-Do receipt index is incompatible.');
+    }
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_tombstones (kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id))');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_metadata_quota (id INTEGER PRIMARY KEY CHECK(id=1),bytes INTEGER NOT NULL)');
     db.sql.exec('INSERT OR IGNORE INTO office_metadata_quota VALUES(1,0)');
@@ -335,6 +360,60 @@ export class WorkspaceStore {
       currentId = child.parentSession;
     }
     throw new Error('Invalid subagent session lineage');
+  }
+  /** Prove the call belongs to the current persisted, unsettled turn. */
+  attestTodoCall(sessionId: string, turnStartSeq: number, callId: string, rootCallId: string): boolean {
+    const session = this.session(sessionId);
+    if (!session || !Number.isSafeInteger(turnStartSeq) || turnStartSeq < 0 || turnStartSeq >= session.eventCount) return false;
+    let turn: unknown;
+    let matchingCall = false;
+    let settled = false;
+    let closed = false;
+    for (let offset = turnStartSeq; offset < session.eventCount; offset += 1000) {
+      for (const raw of this.readEvents(sessionId, offset, Math.min(1000, session.eventCount - offset))) {
+        const item = object(raw);
+        const data = object(item?.data);
+        if (!item || !data) return false;
+        if (item.seq === turnStartSeq) {
+          if (item.type !== 'turn/start' || !Number.isSafeInteger(data.turn)) return false;
+          turn = data.turn;
+          continue;
+        }
+        if (item.type === 'turn/start' || item.type === 'turn/end') closed = true;
+        if (item.type === 'tool/call' && data.callId === rootCallId) {
+          if (matchingCall || data.turn !== turn) return false;
+          const allowed = callId === rootCallId ? data.name === 'todo_capture' || data.name === 'todo_proactive_update' : data.name === 'run_code';
+          if (!allowed) return false;
+          matchingCall = true;
+        }
+        if (item.type === 'tool/result' && object(object(data.message)?.source)?.callId === rootCallId) settled = true;
+      }
+    }
+    return matchingCall && !settled && !closed;
+  }
+  /** Resolve only a user prompt actually admitted to the current open root turn. */
+  currentTurnPromptId(sessionId: string): string | undefined {
+    const session = this.session(sessionId);
+    if (!session) return undefined;
+    let latest: string | undefined;
+    for (let end = session.eventCount; end > 0;) {
+      const start = Math.max(0, end - 1000);
+      const events = this.readEvents(sessionId, start, end - start);
+      for (const raw of events.reverse()) {
+        const event = object(raw);
+        const data = object(event?.data);
+        if (!event || !data) return undefined;
+        if (event.type === 'turn/end') return undefined;
+        if (event.type === 'turn/start') return latest;
+        if (event.type !== 'user/message') continue;
+        const source = object(data.source);
+        if (!source) return undefined;
+        if (source.kind === 'schedule') return undefined;
+        if (latest === undefined && (source.kind === 'user' || source.kind === 'retry') && typeof source.rpcId === 'string' && source.rpcId.length > 0 && source.rpcId.length <= 256) latest = source.rpcId;
+      }
+      end = start;
+    }
+    return undefined;
   }
   listPropertySessions(propertyId: string, instructionId?: string): Array<PropertySessionBinding & { title: string; updatedAt: number }> {
     const property = propertyIdentifier.parse(propertyId);
@@ -489,6 +568,17 @@ export class WorkspaceStore {
     if (!this.session(id)) throw new Error('Session not found');
     z.number().int().nonnegative().parse(offset); z.number().int().min(1).max(1000).parse(length);
     return this.db.sql.exec<{ event: string }>('SELECT event FROM office_events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?', id, offset, length).toArray().map(r => parseJson(r.event));
+  }
+  /** Independently read one bounded backwards page without changing native chat history. */
+  todoMessageEvents(id: string, before?: number): { events: unknown[]; nextBefore: number | null } {
+    const session = this.session(id);
+    if (!session) throw new Error('Session not found');
+    const cursor = before === undefined ? session.eventCount : z.number().int().nonnegative().max(50000).parse(before);
+    const rows = this.db.sql.exec<{ seq: number; event: string }>(
+      'SELECT seq,event FROM office_events WHERE session_id=? AND seq<? ORDER BY seq DESC LIMIT 21', id, cursor,
+    ).toArray();
+    const page = rows.slice(0, 20);
+    return { events: page.map(row => parseJson(row.event)), nextBefore: rows.length > 20 ? page[page.length - 1]!.seq : null };
   }
   append(id: string, input: unknown) {
     const events = z.array(event).max(1000).parse(input);

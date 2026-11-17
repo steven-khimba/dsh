@@ -1,8 +1,15 @@
 import type { OfficePerformanceSample } from './performance-timing.js';
 
 export type OfficeFrameMessage =
-  | { readonly type: 'dsh-office:prepare-todo-chat'; readonly value: { readonly requestId: string; readonly sessionId: string; readonly prompt: string; readonly propertyId?: string } }
+  | { readonly type: 'dsh-office:todo-prepare-ready' }
+  | { readonly type: 'dsh-office:todo-prepare-received'; readonly value: { readonly requestId: string } }
+  | { readonly type: 'dsh-office:open-todo-email'; readonly value: { readonly id: string; readonly parentId: string } }
+  | { readonly type: 'dsh-office:open-todo-message'; readonly value: { readonly requestId: string; readonly sessionId: string; readonly sequence: number } }
+  | { readonly type: 'dsh-office:cancel-todo-message'; readonly value: { readonly requestId: string; readonly sessionId: string; readonly sequence: number } }
+  | { readonly type: 'dsh-office:prepare-todo-chat'; readonly value: { readonly requestId: string; readonly sessionId: string } }
+  | { readonly type: 'dsh-office:commit-todo-chat'; readonly value: { readonly requestId: string; readonly sessionId: string; readonly prompt: string; readonly propertyId?: string } }
   | { readonly type: 'dsh-office:open-todo-chat'; readonly value: { readonly requestId: string; readonly sessionId: string } }
+  | { readonly type: 'dsh-office:abandon-todo-chat'; readonly value: { readonly requestId: string; readonly sessionId: string } }
   | { readonly type: 'dsh-office:todo-invalidated' }
   | { readonly type: 'dsh-office:signout-ready' }
   | { readonly type: 'dsh-office:panel-ready' }
@@ -16,6 +23,7 @@ export type OfficeFrameMessage =
   | { readonly type: 'dsh-office:link-private-chat'; readonly value: { readonly propertyId: string; readonly instructionId?: string; readonly requestId: string } };
 
 export type OfficeParentMessage =
+  | { readonly type: 'dsh-office:todo-prepare-request'; readonly taskId: string; readonly requestId: string }
   | { readonly type: 'dsh-office:todo-invalidated' }
   | { readonly type: 'dsh-office:panel-activity'; readonly active: boolean }
   | { readonly type: 'dsh-office:refresh-profile' }
@@ -31,6 +39,12 @@ export function trustedOfficeParentMessage(
   if (event.source !== options.source || event.origin !== options.origin) return undefined;
   if (typeof event.data !== 'object' || event.data === null || Array.isArray(event.data)) return undefined;
   const data = event.data as { readonly type?: unknown; readonly active?: unknown };
+  if (data.type === 'dsh-office:todo-prepare-request') {
+    const value = event.data as { readonly taskId?: unknown; readonly requestId?: unknown };
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+    return typeof value.taskId === 'string' && uuid.test(value.taskId) && typeof value.requestId === 'string' && uuid.test(value.requestId)
+      ? { type: data.type, taskId: value.taskId, requestId: value.requestId } : undefined;
+  }
   if (data.type === 'dsh-office:panel-activity') {
     return typeof data.active === 'boolean' ? { type: data.type, active: data.active } : undefined;
   }

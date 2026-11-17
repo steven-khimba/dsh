@@ -652,6 +652,13 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     target.pathname = '/todo/tasks';
     return env.WORKSPACES.getByName(workspaceId).todoRequest(new Request(target, request));
   }
+  if (url.pathname === '/office-todo/messages') {
+    if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
+    const query = z.object({ sessionId: z.string().min(1).max(256), before: z.string().regex(/^(0|[1-9][0-9]{0,4})$/u).optional() }).strict()
+      .safeParse(Object.fromEntries(url.searchParams));
+    if (!query.success || (query.data.before !== undefined && Number(query.data.before) > 50000)) return Response.json({ error: 'Invalid message request.' }, { status: 400 });
+    return env.WORKSPACES.getByName(workspaceId).todoMessagePage(query.data.sessionId, query.data.before === undefined ? undefined : Number(query.data.before));
+  }
   if (url.pathname === '/office-context' && request.method === 'GET') {
     const [estate, profile, theme, crmAccess] = await Promise.all([
       env.DB.prepare('SELECT enabled FROM estate_settings WHERE organisation_id=?').bind(allowed.organisation_id).first<{ enabled: number }>(),

@@ -36,12 +36,28 @@ describe('To-Do source ownership', () => {
     const owner = {
       calendarRequest: async () => Response.json({ event: { id: 'event-1', calendarId: 'calendar-1' } }),
       artifact: async () => new Response(null, { status: 404 }),
-      store: { readEvents: (_id: string, offset: number) => [{ seq: offset, type: offset === 3 ? 'tool/result' : 'user/message' }] } as unknown as WorkspaceStore,
+      store: { readEvents: (_id: string, offset: number) => [{ seq: offset, type: offset === 3 ? 'tool/result' : 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] } }] } as unknown as WorkspaceStore,
     };
     await expect(resolveTodoWorkspaceSource({ type: 'calendar', id: 'event-1', parentId: 'calendar-1' }, owner)).resolves.toBe(true);
     await expect(resolveTodoWorkspaceSource({ type: 'calendar', id: 'event-1', parentId: 'other' }, owner)).resolves.toBe(false);
     await expect(resolveTodoWorkspaceSource({ type: 'message', id: '2', parentId: 'session-1' }, owner)).resolves.toBe(true);
     await expect(resolveTodoWorkspaceSource({ type: 'message', id: '3', parentId: 'session-1' }, owner)).resolves.toBe(false);
     await expect(resolveTodoWorkspaceSource({ type: 'message', id: '-1', parentId: 'session-1' }, owner)).resolves.toBe(false);
+  });
+  it('only accepts append-surface human and assistant text messages', async () => {
+    const cases: unknown[] = [
+      { seq: 0, type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Please call' }] } },
+      { seq: 1, type: 'assistant/message', surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: 'I will call' }] } } },
+      { seq: 2, type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'inject' }, content: [{ type: 'text', text: 'Secret injection' }] } },
+      { seq: 3, type: 'user/message', surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 }, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Replacement' }] } },
+      { seq: 4, type: 'assistant/message', surfaceOp: 'append', data: { message: { content: [{ type: 'tool-call', text: 'Hidden' }] } } },
+      { seq: 5, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Missing surface op' }] } },
+    ];
+    const owner = {
+      calendarRequest: async () => new Response(null, { status: 404 }), artifact: async () => new Response(null, { status: 404 }),
+      store: { readEvents: (_id: string, offset: number) => [cases[offset]] } as unknown as WorkspaceStore,
+    };
+    for (const seq of [0, 1]) await expect(resolveTodoWorkspaceSource({ type: 'message', id: String(seq), parentId: 'session-1' }, owner)).resolves.toBe(true);
+    for (const seq of [2, 3, 4, 5]) await expect(resolveTodoWorkspaceSource({ type: 'message', id: String(seq), parentId: 'session-1' }, owner)).resolves.toBe(false);
   });
 });

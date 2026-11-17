@@ -15,11 +15,13 @@ const displayDate = (value: string) => Number.isFinite(Date.parse(value))
   ? new Date(value).toLocaleString('en-IE')
   : '';
 
-export function SharedMailboxView({ organisationId, mailbox, onAddTodo, createClient = createSharedMailboxClient }: {
+export function SharedMailboxView({ organisationId, mailbox, onAddTodo, requestedMessageId, requestedMessageKey, createClient = createSharedMailboxClient }: {
   readonly organisationId: string;
   readonly mailbox: AgencyEmailAddress;
   readonly createClient?: (organisationId: string) => SharedMailboxClient;
   readonly onAddTodo?: (input: TodoCaptureInput) => void;
+  readonly requestedMessageId?: string;
+  readonly requestedMessageKey?: string;
 }) {
   const client = useMemo(() => createClient(organisationId), [createClient, organisationId]);
   const [page, setPage] = useState<SharedMailboxPage>();
@@ -30,6 +32,13 @@ export function SharedMailboxView({ organisationId, mailbox, onAddTodo, createCl
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    if (!requestedMessageId) return undefined;
+    let active = true;
+    queueMicrotask(() => { if (active) { setSelected(requestedMessageId); setDetail(undefined); setError(''); } });
+    return () => { active = false; };
+  }, [requestedMessageId, requestedMessageKey]);
 
   useEffect(() => {
     const abort = new AbortController();

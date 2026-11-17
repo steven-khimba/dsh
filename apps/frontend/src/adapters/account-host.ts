@@ -33,6 +33,27 @@ export function accountHost() {
     else if (replace) location.replace(url.href);
     else location.assign(url.href);
   };
+  const todoChatRequest = async (input: { readonly requestId: string; readonly sessionId: string; readonly prompt?: string; readonly propertyId?: string }, phase: 'prepare' | 'commit' | 'open'): Promise<void> => {
+    if (!embedded || !bridge || !trustedParentOrigin) throw new Error('Open To-Do in your workspace to start a conversation.');
+    if (!isPanelActive()) throw new DOMException('To-Do is no longer active. Try again when you return.', 'AbortError');
+    const activityVersion = panelActivityVersion();
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => { window.removeEventListener('message', receive); reject(new Error('The conversation is still being prepared. Try again.')); }, 30000);
+      const receive = (event: MessageEvent<unknown>) => {
+        if (event.source !== window.parent || event.origin !== trustedParentOrigin || typeof event.data !== 'object' || event.data === null) return;
+        const data = event.data as { type?: unknown; requestId?: unknown; sessionId?: unknown; error?: unknown; uncertain?: unknown };
+        const expectedType = phase === 'prepare' ? 'dsh-office:todo-chat-prepared' : phase === 'commit' ? 'dsh-office:todo-chat-committed' : 'dsh-office:todo-chat-opened';
+        if (data.type !== expectedType || data.requestId !== input.requestId || data.sessionId !== input.sessionId) return;
+        window.clearTimeout(timer); window.removeEventListener('message', receive);
+        if (phase === 'prepare' && (!isPanelActive() || panelActivityVersion() !== activityVersion)) reject(new DOMException('To-Do is no longer active. Try again when you return.', 'AbortError'));
+        else if (typeof data.error === 'string') reject(phase === 'commit' && data.uncertain !== true ? new DOMException(data.error, 'OperationError') : new Error(data.error)); else resolve();
+      };
+      window.addEventListener('message', receive);
+      if (phase === 'prepare') bridge.post({ type: 'dsh-office:prepare-todo-chat', value: { requestId: input.requestId, sessionId: input.sessionId } });
+      else if (phase === 'open') bridge.post({ type: 'dsh-office:open-todo-chat', value: { requestId: input.requestId, sessionId: input.sessionId } });
+      else if (input.prompt !== undefined) bridge.post({ type: 'dsh-office:commit-todo-chat', value: { requestId: input.requestId, sessionId: input.sessionId, prompt: input.prompt, ...(input.propertyId ? { propertyId: input.propertyId } : {}) } });
+    });
+  };
   return {
     embedded,
     invitation: initialURL.searchParams.get('invite'),
@@ -44,22 +65,61 @@ export function accountHost() {
       bridge?.post({ type: changePanel ? 'dsh-office:section' : 'dsh-office:destination', value: section, destination: hash });
     },
     profileChanged() { bridge?.post({ type: 'dsh-office:profile-changed', value: 'updated' }); },
-    async prepareTodoConversation(input: { readonly requestId: string; readonly sessionId: string; readonly prompt: string; readonly propertyId?: string }): Promise<void> {
-      if (!embedded || !bridge || !trustedParentOrigin) throw new Error('Open To-Do in your workspace to start a conversation.');
-      await new Promise<void>((resolve, reject) => {
-        const timer = window.setTimeout(() => { window.removeEventListener('message', receive); reject(new Error('The conversation is still being prepared. Try again.')); }, 30000);
+    prepareTodoConversation(input: { readonly requestId: string; readonly sessionId: string }): Promise<void> { return todoChatRequest(input, 'prepare'); },
+    commitTodoConversation(input: { readonly requestId: string; readonly sessionId: string; readonly prompt: string; readonly propertyId?: string }): Promise<void> { return todoChatRequest(input, 'commit'); },
+    openTodoConversation(requestId: string, sessionId: string): Promise<void> { return todoChatRequest({ requestId, sessionId }, 'open'); },
+    abandonTodoConversation(requestId: string, sessionId: string) { bridge?.post({ type: 'dsh-office:abandon-todo-chat', value: { requestId, sessionId } }); },
+    onTodoPrepare(listener: (taskId: string, requestId: string) => void): () => void {
+      if (!bridge || !trustedParentOrigin) return () => undefined;
+      const received = new Set<string>();
+      const receive = (event: MessageEvent<unknown>) => {
+        const message = trustedOfficeParentMessage(event, { source: window.parent, origin: trustedParentOrigin });
+        if (message?.type !== 'dsh-office:todo-prepare-request' || !isPanelActive()) return;
+        bridge.post({ type: 'dsh-office:todo-prepare-received', value: { requestId: message.requestId } });
+        if (received.has(message.requestId)) return;
+        received.add(message.requestId); listener(message.taskId, message.requestId);
+      };
+      window.addEventListener('message', receive);
+      bridge.post({ type: 'dsh-office:todo-prepare-ready' });
+      return () => { window.removeEventListener('message', receive); };
+    },
+    openTodoEmail(id: string, parentId: string) {
+      if (!bridge) throw new Error('Open this email from your workspace.');
+      bridge.post({ type: 'dsh-office:open-todo-email', value: { id, parentId } });
+    },
+    openTodoMessage(sequence: number, sessionId: string, signal?: AbortSignal): Promise<void> {
+      if (!embedded || !bridge || !trustedParentOrigin) return Promise.reject(new Error('Open this message from To-Do in your workspace.'));
+      if (!Number.isSafeInteger(sequence) || sequence < 0 || !sessionId) return Promise.reject(new Error('This linked conversation message is unavailable.'));
+      if (!isPanelActive()) return Promise.reject(new DOMException('To-Do is no longer active. Try again when you return.', 'AbortError'));
+      const requestId = crypto.randomUUID();
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const cancel = () => { bridge.post({ type: 'dsh-office:cancel-todo-message', value: { requestId, sessionId, sequence } }); };
+        const finish = (error?: string, aborted = false) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          window.removeEventListener('message', receive);
+          signal?.removeEventListener('abort', abort);
+          if (error) reject(aborted ? new DOMException(error, 'AbortError') : new Error(error)); else resolve();
+        };
+        const abort = () => { cancel(); finish('Opening the linked message was interrupted.', true); };
         const receive = (event: MessageEvent<unknown>) => {
           if (event.source !== window.parent || event.origin !== trustedParentOrigin || typeof event.data !== 'object' || event.data === null) return;
-          const data = event.data as { type?: unknown; requestId?: unknown; sessionId?: unknown; error?: unknown };
-          if (data.type !== 'dsh-office:todo-chat-prepared' || data.requestId !== input.requestId || data.sessionId !== input.sessionId) return;
-          window.clearTimeout(timer); window.removeEventListener('message', receive);
-          if (typeof data.error === 'string') reject(new Error(data.error)); else resolve();
+          const data = event.data as { type?: unknown; requestId?: unknown; sessionId?: unknown; sequence?: unknown; error?: unknown };
+          if (data.type !== 'dsh-office:todo-message-opened' || data.requestId !== requestId
+            || data.sessionId !== sessionId || data.sequence !== sequence) return;
+          finish(typeof data.error === 'string' ? data.error : undefined);
         };
+        const timer = window.setTimeout(() => { cancel(); finish('The linked conversation message could not be opened. Try again.'); }, 30_000);
         window.addEventListener('message', receive);
-        bridge.post({ type: 'dsh-office:prepare-todo-chat', value: input });
+        if (signal?.aborted) abort();
+        else {
+          signal?.addEventListener('abort', abort, { once: true });
+          bridge.post({ type: 'dsh-office:open-todo-message', value: { requestId, sessionId, sequence } });
+        }
       });
     },
-    openTodoConversation(requestId: string, sessionId: string) { bridge?.post({ type: 'dsh-office:open-todo-chat', value: { requestId, sessionId } }); },
     onProfileRefresh(listener: () => void): () => void {
       if (!embedded || !bridge || !trustedParentOrigin) return () => undefined;
       let backSupported = false;

@@ -8,18 +8,27 @@ import type { WorkspaceStore } from './workspace-store.js';
 import type { TodoSource } from './todo-sources.js';
 import { todoSourceSchema } from './todo-sources.js';
 import { validateSharedTodoEmail } from './email.js';
+import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptReferencesOrInvalid, todoReceiptState, TODO_RECEIPT_RETENTION } from './todo-receipts.js';
+import { todoChecklist } from './todo-checklist.js';
 
 const identifier = z.string().min(1).max(512);
 const status = z.enum(['todo', 'in_progress', 'waiting', 'done']);
-const checklist = z.array(z.object({ id: identifier, title: z.string().trim().min(1).max(300), done: z.boolean() }).strict()).max(100);
-const source = z.object({ type: z.enum(['property', 'person', 'email', 'calendar', 'file', 'message', 'marketing', 'enquiry', 'crm_task']), id: identifier, parentId: identifier.optional() }).strict();
+const source = z.object({ type: z.enum(['property', 'person', 'email', 'calendar', 'file', 'message', 'marketing', 'enquiry', 'crm_task']), id: z.string().min(1).max(1024), parentId: identifier.optional() }).strict();
 const fields = z.object({
-  title: z.string().trim().min(1).max(200), notes: z.string().max(10000).default(''),
-  dueDate: z.iso.date().nullable().default(null), priority: z.enum(['low', 'normal', 'high']).default('normal'),
-  status: status.default('todo'), checklist: checklist.default([]), sources: z.array(source).max(20).default([]),
+  title: z.string().trim().min(1).max(200), notes: z.string().max(10000),
+  dueDate: z.iso.date().nullable(), priority: z.enum(['low', 'normal', 'high']),
+  status, checklist: todoChecklist, sources: z.array(source).max(20),
 }).strict();
-const changes = fields.partial().extend({ expectedRevision: z.number().int().positive(), archived: z.boolean().optional() }).strict();
-type Task = z.infer<typeof fields> & { id: string; conversations: string[]; archived: boolean; revision: number; createdAt: string; updatedAt: string; order: number };
+// Zod applies defaults even inside partial objects. Keep them exclusively on
+// creates so an unrelated PATCH never clears omitted task fields.
+const createFields = fields.extend({
+  notes: fields.shape.notes.default(''), dueDate: fields.shape.dueDate.default(null),
+  priority: fields.shape.priority.default('normal'), status: fields.shape.status.default('todo'),
+  checklist: fields.shape.checklist.default([]), sources: fields.shape.sources.default([]),
+});
+const changeBase = fields.partial().extend({ expectedRevision: z.number().int().positive(), archived: z.boolean().optional() }).strict();
+const changes = changeBase.refine(value => Object.keys(value).some(key => key !== 'expectedRevision'), 'At least one task field is required.');
+type Task = z.infer<typeof createFields> & { id: string; conversations: string[]; archived: boolean; revision: number; createdAt: string; updatedAt: string; order: number };
 class TodoError extends Error { constructor(readonly status: number, readonly code: string, message: string, readonly current?: unknown) { super(message); } }
 const reply = (body: unknown, statusCode = 200) => Response.json(body, { status: statusCode, headers: { 'cache-control': 'private, no-store' } });
 async function readBody(request: Request): Promise<unknown> {
@@ -42,14 +51,12 @@ export function guardedTodoStore(store: WorkspaceStore, valid: () => boolean): W
 }
 type TodoRecords = Parameters<Parameters<WorkspaceStore['todoTransaction']>[0]>[0];
 function reserveReceipt(records: TodoRecords): void {
-  const rows = records.list('receipt:');
-  if (rows.length < 10000) return;
-  const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
-  for (const row of rows) {
-    const receipt = JSON.parse(row.value) as { createdAt?: number };
-    if (receipt.createdAt !== undefined && receipt.createdAt < cutoff) records.remove(row.key);
-  }
-  if (records.list('receipt:').length >= 10000) throw new TodoError(409, 'receipt_limit', 'To-Do has reached its request history limit.');
+  if (todoReceiptCount(records, 'receipt:') >= 10000) throw new TodoError(409, 'receipt_limit', 'To-Do has reached its request history limit.');
+}
+function requireLiveReceipt(raw: string): void {
+  const state = todoReceiptState(raw, TODO_RECEIPT_RETENTION);
+  if (state === 'expired') throw new TodoError(409, 'request_expired', 'This request is too old to retry. Refresh and start a new action.');
+  if (state !== 'live') throw new TodoError(409, 'request_receipt_invalid', 'This request cannot be retried. Refresh and review the task.');
 }
 
 export async function handleTodoRequest(request: Request, store: WorkspaceStore, validateSources?: (sources: readonly TodoSource[]) => Promise<void>): Promise<Response> {
@@ -85,9 +92,11 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
       if (requestId !== null && !z.uuid().safeParse(requestId).success) throw new TodoError(400, 'invalid_request_id', 'The request ID is invalid.');
       const fingerprint = requestId ? await hash(`move:${id}:${JSON.stringify(input)}`) : undefined;
       return store.todoTransaction(records => {
+        pruneExpiredTodoReceipts(records, requestId ? `receipt:${requestId}` : undefined);
         if (requestId) {
           const saved = records.get(`receipt:${requestId}`);
           if (saved) {
+            requireLiveReceipt(saved);
             const receipt = JSON.parse(saved) as { fingerprint: string; taskId: string; boardRevision: number };
             if (receipt.fingerprint !== fingerprint) throw new TodoError(409, 'request_conflict', 'This request ID was already used.');
             const task = records.get(key(receipt.taskId));
@@ -115,7 +124,7 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
     }
     if (path === '/tasks' && request.method === 'GET') {
       const limit = z.coerce.number().int().min(1).max(100).default(100).parse(url.searchParams.get('limit') ?? undefined);
-      const cursor = z.coerce.number().int().min(0).max(10000).default(0).parse(url.searchParams.get('cursor') ?? undefined);
+      const cursorValue = url.searchParams.get('cursor');
       const dueThrough = url.searchParams.get('dueThrough');
       const dueBefore = url.searchParams.get('dueBefore');
       const dueOn = url.searchParams.get('dueOn');
@@ -128,7 +137,25 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
       if (filterStatus) status.parse(filterStatus);
       const archived = url.searchParams.get('archived') === 'true';
       const query = (url.searchParams.get('q') ?? '').trim().toLocaleLowerCase();
+      // A cursor is valid only for the same result set and board revision. An
+      // offset alone silently skips or duplicates records if a task changes
+      // between pages. The digest binds all filters and the requested page size.
+      const scope = await hash(JSON.stringify([archived, query, filterStatus, priority, dueThrough, dueBefore, dueOn, limit]));
+      let cursor = 0;
+      let expectedBoardRevision: number | undefined;
+      if (cursorValue !== null) {
+        // Older clients may still hold an offset-only cursor during rollout.
+        // It cannot be used safely, so ask them to restart from the first page.
+        if (/^\d+$/u.test(cursorValue)) throw new TodoError(409, 'pagination_stale', 'The task list changed. Refresh it before loading more.');
+        const parsed = /^v1\.(\d{1,5})\.(\d+)\.([A-Za-z0-9_-]{43})$/u.exec(cursorValue);
+        if (!parsed || parsed[3] !== scope) throw new TodoError(400, 'invalid_cursor', 'The To-Do page cursor is invalid.');
+        cursor = Number(parsed[1]);
+        expectedBoardRevision = Number(parsed[2]);
+        if (cursor < 1 || cursor > 10000 || !Number.isSafeInteger(expectedBoardRevision)) throw new TodoError(400, 'invalid_cursor', 'The To-Do page cursor is invalid.');
+      }
       return store.todoTransaction(records => {
+        const boardRevision = Number(records.get('boardRevision') ?? '0');
+        if (expectedBoardRevision !== undefined && boardRevision !== expectedBoardRevision) throw new TodoError(409, 'pagination_stale', 'The task list changed. Refresh it before loading more.');
         let tasks = records.list('task:').map(row => JSON.parse(row.value) as Task).filter(task => task.archived === archived);
         if (filterStatus) tasks = tasks.filter(task => task.status === filterStatus);
         if (priority) tasks = tasks.filter(task => task.priority === priority);
@@ -138,12 +165,11 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
         if (query) tasks = tasks.filter(task => `${task.title} ${task.notes}`.toLocaleLowerCase().includes(query));
         tasks.sort(dueThrough ? (a, b) => (a.dueDate ?? '').localeCompare(b.dueDate ?? '') || a.id.localeCompare(b.id) : (a, b) => a.order - b.order || a.id.localeCompare(b.id));
         const total = tasks.length;
-        const boardRevision = Number(records.get('boardRevision') ?? '0');
-        return reply({ tasks: tasks.slice(cursor, cursor + limit), total, boardRevision, nextCursor: cursor + limit < total ? String(cursor + limit) : null });
+        return reply({ tasks: tasks.slice(cursor, cursor + limit), total, boardRevision, nextCursor: cursor + limit < total ? `v1.${cursor + limit}.${boardRevision}.${scope}` : null });
       });
     }
     if (path === '/tasks' && request.method === 'POST') {
-      const input = fields.parse(await readBody(request));
+      const input = createFields.parse(await readBody(request));
       if (input.sources.length) {
         if (!validateSources) throw new TodoError(503, 'source_validation_unavailable', 'Source linking is temporarily unavailable.');
         await validateSources(input.sources);
@@ -152,9 +178,11 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
       if (requestId !== null && !z.uuid().safeParse(requestId).success) throw new TodoError(400, 'invalid_request_id', 'The request ID is invalid.');
       const fingerprint = requestId ? await hash(JSON.stringify(input)) : undefined;
       return store.todoTransaction(records => {
+        pruneExpiredTodoReceipts(records, requestId ? `receipt:${requestId}` : undefined);
         if (requestId) {
           const rawReceipt = records.get(`receipt:${requestId}`);
           if (rawReceipt) {
+            requireLiveReceipt(rawReceipt);
             const receipt = JSON.parse(rawReceipt) as { fingerprint: string; taskId: string };
             if (receipt.fingerprint !== fingerprint) throw new TodoError(409, 'request_conflict', 'This request ID was already used for different task details.');
             const saved = records.get(key(receipt.taskId));
@@ -184,7 +212,7 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
       if (request.method === 'PATCH' || request.method === 'DELETE') {
         const body = await readBody(request);
         if (request.method === 'DELETE') z.object({ expectedRevision: z.number().int().positive() }).strict().parse(body);
-        const input = changes.parse(body);
+        const input = (request.method === 'DELETE' ? changeBase : changes).parse(body);
         if (input.sources?.length) {
           if (!validateSources) throw new TodoError(503, 'source_validation_unavailable', 'Source linking is temporarily unavailable.');
           await validateSources(input.sources);
@@ -193,9 +221,11 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
         if (requestId !== null && !z.uuid().safeParse(requestId).success) throw new TodoError(400, 'invalid_request_id', 'The request ID is invalid.');
         const fingerprint = requestId ? await hash(`${request.method}:${id}:${JSON.stringify(input)}`) : undefined;
         return store.todoTransaction(records => {
+          pruneExpiredTodoReceipts(records, requestId ? `receipt:${requestId}` : undefined);
           if (requestId) {
             const saved = records.get(`receipt:${requestId}`);
             if (saved) {
+              requireLiveReceipt(saved);
               const receipt = JSON.parse(saved) as { fingerprint: string; taskId: string; boardRevision: number; deleted?: boolean };
               if (receipt.fingerprint !== fingerprint) throw new TodoError(409, 'request_conflict', 'This request ID was already used.');
               if (receipt.deleted) return reply({ boardRevision: receipt.boardRevision });
@@ -212,8 +242,9 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
           if (request.method === 'DELETE') {
             if (!current.archived) throw new TodoError(409, 'not_archived', 'Archive the task before deleting it.');
             records.remove(key(id));
-            for (const row of records.list('proactive:receipt:')) if ((JSON.parse(row.value) as { taskId: string }).taskId === id) records.remove(row.key);
-            for (const row of records.list('conversation-receipt:')) if ((JSON.parse(row.value) as { taskId: string }).taskId === id) records.remove(row.key);
+            for (const prefix of ['proactive:receipt:', 'conversation-receipt:', 'conversation-unlink:']) {
+              for (const row of records.list(prefix)) if (todoReceiptReferencesOrInvalid(row.value, 'taskId', id)) records.remove(row.key);
+            }
           } else {
             const { expectedRevision: _expectedRevision, ...values } = input;
             if (current.archived && values.archived === false && records.list('task:').filter(row => !(JSON.parse(row.value) as Task).archived).length >= 2000) throw new TodoError(409, 'todo_full', 'Your To-Do list is full. Archive another task before restoring this one.');
