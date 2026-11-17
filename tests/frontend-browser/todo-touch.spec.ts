@@ -8,15 +8,16 @@ test('short task titles have usable touch targets in board and list views', asyn
   } }));
   const headers = { 'x-office-organisation': 'proof-org' };
   const task = { id: '11111111-1111-4111-8111-111111111111', title: 'Go', notes: '', dueDate: null, priority: 'normal', status: 'todo', checklist: [], sources: [], conversations: [], archived: false, revision: 1, createdAt: '2026-11-17T09:00:00.000Z', updatedAt: '2026-11-17T09:00:00.000Z' };
-  let view = 'board';
+  const tasks = [task, ...['Send brochure', 'Confirm viewing', 'Call solicitor', 'Review photographs', 'Follow up enquiry', 'Check offer details', 'Prepare valuation'].map((title, index) => ({ ...task, id: `compact-${String(index)}`, title }))];
+  let preferences = { proactive: true, view: 'board', timeZone: 'Europe/Dublin' };
   await page.route('**/api/todo/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/preferences')) {
-      if (route.request().method() === 'PATCH') view = (route.request().postDataJSON() as { view?: string }).view ?? view;
-      return route.fulfill({ headers, json: { proactive: true, view, timeZone: 'Europe/Dublin' } });
+      if (route.request().method() === 'PATCH') preferences = { ...preferences, ...route.request().postDataJSON() as Partial<typeof preferences> };
+      return route.fulfill({ headers, json: preferences });
     }
     if (path.endsWith('/recent')) return route.fulfill({ headers, json: { changes: [] } });
-    if (path.endsWith('/tasks')) return route.fulfill({ headers, json: { tasks: [task], boardRevision: 1, nextCursor: null } });
+    if (path.endsWith('/tasks')) return route.fulfill({ headers, json: { tasks, boardRevision: 1, nextCursor: null } });
     return route.fulfill({ status: 404, headers, json: { error: 'Not found' } });
   });
   await page.goto('/account-proof#todo');
@@ -31,6 +32,14 @@ test('short task titles have usable touch targets in board and list views', asyn
       expect(box).not.toBeNull();
       expect(box!.width).toBeGreaterThanOrEqual(44);
       expect(box!.height).toBeGreaterThanOrEqual(44);
+      if (mode === 'List') {
+        expect(box!.y).toBeLessThan(240);
+        const row = await page.locator('.todo-list .todo-card').first().boundingBox();
+        expect(row!.height).toBeLessThanOrEqual(80);
+        await expect(page.getByLabel('Filter by due date')).not.toBeVisible();
+        await expect(page.getByLabel('Workspace time zone')).not.toBeVisible();
+        await expect.poll(() => page.locator('html').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+      }
       await title.focus();
       await expect(title).toBeFocused();
       await page.keyboard.press('Enter');
@@ -38,4 +47,31 @@ test('short task titles have usable touch targets in board and list views', asyn
       await page.getByRole('button', { name: 'Cancel', exact: true }).click();
     }
   }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('heading', { name: 'To-Do', exact: true }).click();
+  await page.screenshot({ path: 'output/playwright/todo-compact-mobile.png' });
+  for (const name of ['Search', 'Filters', 'To-Do settings', 'Board', 'List', 'Archive']) {
+    const box = await page.getByRole('button', { name, exact: true }).boundingBox();
+    expect(box!.width).toBeGreaterThanOrEqual(44);
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  }
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await page.getByLabel('Search to-dos').fill('brochure');
+  await expect(page.locator('.todo-list .todo-card')).toHaveCount(1);
+  await page.getByLabel('Search to-dos').fill('');
+  await page.getByRole('button', { name: 'To-Do settings', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: 'To-Do settings' });
+  await settings.getByRole('checkbox').click();
+  await expect(settings.getByRole('checkbox')).not.toBeChecked();
+  await expect.poll(() => preferences.proactive).toBe(false);
+  await settings.getByLabel('Workspace time zone').fill('not-a-time-zone');
+  await settings.getByRole('button', { name: 'Save time zone' }).click();
+  await expect(settings.getByRole('alert')).toContainText('Enter a valid time zone');
+  expect(preferences.timeZone).toBe('Europe/Dublin');
+  await settings.getByLabel('Workspace time zone').fill('Europe/London');
+  await settings.getByRole('button', { name: 'Save time zone' }).click();
+  await expect.poll(() => preferences.timeZone).toBe('Europe/London');
+  await page.getByRole('button', { name: 'Close To-Do settings' }).click();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.screenshot({ path: 'output/playwright/todo-compact-desktop.png' });
 });

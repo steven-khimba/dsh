@@ -15,9 +15,13 @@ test('status and priority filters combine in board and list views', async ({ pag
     createdAt: '2026-11-17T09:00:00.000Z', updatedAt: '2026-11-17T09:00:00.000Z',
   })));
   const requests: string[] = [];
+  let view = 'board';
   await page.route('**/api/todo/**', async route => {
     const url = new URL(route.request().url());
-    if (url.pathname.endsWith('/preferences')) return route.fulfill({ headers, json: { proactive: true, view: 'board', timeZone: 'Europe/Dublin' } });
+    if (url.pathname.endsWith('/preferences')) {
+      if (route.request().method() === 'PATCH') view = (route.request().postDataJSON() as { view?: string }).view ?? view;
+      return route.fulfill({ headers, json: { proactive: true, view, timeZone: 'Europe/Dublin' } });
+    }
     if (url.pathname.endsWith('/recent')) return route.fulfill({ headers, json: { changes: [] } });
     if (url.pathname.endsWith('/tasks')) {
       requests.push(url.search);
@@ -32,7 +36,9 @@ test('status and priority filters combine in board and list views', async ({ pag
   const board = page.getByRole('region', { name: 'To-do board' });
   for (const width of [1440, 320, 390]) {
     await page.setViewportSize({ width, height: 900 });
+    await page.getByRole('button', { name: 'Filters', exact: true }).click();
     await page.getByLabel('Filter by status').selectOption('done');
+    await page.getByRole('button', { name: 'Close Filter to-dos' }).click();
     await expect(board.getByRole('heading')).toHaveCount(1);
     await expect(board.getByRole('heading', { name: 'Done' })).toBeVisible();
     const done = board.getByRole('button', { name: 'done normal', exact: true });
@@ -42,32 +48,34 @@ test('status and priority filters combine in board and list views', async ({ pag
     expect(bounds!.x).toBeGreaterThanOrEqual(0);
     expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
     await expect(page.getByText('Swipe to see all columns')).toHaveCount(0);
-    if (width < 700) {
-      const search = await page.getByLabel('Search to-dos').boundingBox();
-      const due = await page.getByLabel('Filter by due date').boundingBox();
-      const archive = await page.locator('.todo-toolbar').getByRole('button', { name: 'Archive', exact: true }).boundingBox();
-      expect(search).not.toBeNull(); expect(due).not.toBeNull(); expect(archive).not.toBeNull();
-      expect(search!.y + search!.height).toBeLessThanOrEqual(due!.y);
-      expect(search!.y + search!.height).toBeLessThanOrEqual(archive!.y);
-    }
+    await page.getByRole('button', { name: 'Filters', exact: true }).click();
     await page.getByLabel('Filter by status').selectOption('all');
+    await page.getByRole('button', { name: 'Close Filter to-dos' }).click();
     await expect(board.getByRole('heading')).toHaveCount(4);
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   for (const status of statuses) {
+    await page.getByRole('button', { name: 'Filters', exact: true }).click();
     await page.getByLabel('Filter by status').selectOption(status);
+    await page.getByRole('button', { name: 'Close Filter to-dos' }).click();
     await expect(page.getByRole('button', { name: `${status} normal`, exact: true })).toBeVisible();
     await expect.poll(() => requests.some(value => new URLSearchParams(value).get('status') === status)).toBe(true);
   }
   await page.getByRole('button', { name: 'List', exact: true }).click();
   for (const priority of priorities) {
+    await page.getByRole('button', { name: 'Filters', exact: true }).click();
     await page.getByLabel('Filter by priority').selectOption(priority);
+    await page.getByRole('button', { name: 'Close Filter to-dos' }).click();
     await expect(page.getByRole('button', { name: `done ${priority}`, exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: `todo ${priority}`, exact: true })).toHaveCount(0);
     await expect.poll(() => requests.some(value => { const query = new URLSearchParams(value); return query.get('status') === 'done' && query.get('priority') === priority; })).toBe(true);
   }
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
   await page.getByLabel('Filter by status').selectOption('all');
+  await page.getByRole('button', { name: 'Close Filter to-dos' }).click();
   await expect(page.getByRole('button', { name: 'todo high', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
   await page.getByLabel('Filter by priority').selectOption('all');
+  await page.getByRole('button', { name: 'Close Filter to-dos' }).click();
   await expect(page.getByRole('button', { name: 'waiting low', exact: true })).toBeVisible();
 });

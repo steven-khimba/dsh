@@ -39,8 +39,15 @@ test('To-Do supports board, list, editing and archived tasks on desktop and mobi
   await page.getByLabel('Notes').fill('Ask about the viewing.');
   await page.getByLabel('New checklist item').fill('Confirm time');
   await page.getByRole('button', { name: 'Add step' }).click();
+  await expect(page.getByRole('dialog', { name: 'Edit to-do' }).getByRole('button', { name: 'Archive', exact: true })).toBeDisabled();
+  await expect(page.getByRole('dialog', { name: 'Edit to-do' }).getByRole('button', { name: 'Start conversation', exact: true })).toBeDisabled();
+  await page.getByLabel('Move Call the vendor', { exact: true }).selectOption('waiting');
+  await expect.poll(() => task.status).toBe('waiting');
   await page.getByRole('button', { name: 'Save changes' }).click();
-  await expect(page.getByText('Ask about the viewing.')).toBeVisible();
+  await page.getByRole('button', { name: 'Call the vendor', exact: true }).click();
+  await expect(page.getByLabel('Notes')).toHaveValue('Ask about the viewing.');
+  await expect(page.getByLabel('Move Call the vendor', { exact: true })).toHaveValue('waiting');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByText('0/1 steps')).toBeVisible();
   await page.getByRole('button', { name: 'List', exact: true }).click();
   await expect(page.getByRole('button', { name: 'List', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -48,8 +55,10 @@ test('To-Do supports board, list, editing and archived tasks on desktop and mobi
     await page.setViewportSize({ width, height: width < 768 ? 740 : 900 });
     await expect.poll(() => page.locator('html').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
   }
-  await page.getByRole('button', { name: 'Archive', exact: true }).last().click();
-  await page.getByRole('button', { name: 'Archive', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Call the vendor', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Edit to-do' }).getByRole('button', { name: 'Archive', exact: true }).click();
+  await page.getByRole('button', { name: 'Archive', exact: true }).click();
+  await page.getByRole('button', { name: 'Call the vendor', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Restore' })).toBeVisible();
   await page.getByRole('button', { name: 'Restore' }).click();
   await page.getByRole('button', { name: 'Back to tasks' }).click();
