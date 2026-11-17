@@ -12,7 +12,7 @@ async function produceFrontend() {
   await mkdir(output, { recursive: true });
   await mkdir(metadata, { recursive: true });
   await cp('apps/frontend/public', output, { recursive: true });
-  const define = { __FRONTEND_BUILD_TIME__: JSON.stringify(new Date().toISOString()) };
+  const define = { DSH_FRONTEND_BUILD_TIME: JSON.stringify(new Date().toISOString()) };
   const account = await build({ entryPoints: ['apps/frontend/src/account.tsx'], outdir: `${output}/office-assets`, entryNames: '[name]-[hash]', chunkNames: '[name]-[hash]', assetNames: '[name]-[hash]', splitting: true, bundle: true, minify: true, platform: 'browser', format: 'esm', target: 'es2023', metafile: true, define });
   const workspace = await build({ entryPoints: ['apps/frontend/src/workspace.tsx'], outfile: `${metadata}/workspace.cjs`, bundle: true, minify: true, platform: 'browser', format: 'cjs', target: 'es2023', external: ['react', 'react-dom', 'react/jsx-runtime'], metafile: true, define });
   const inputs = Object.keys(workspace.metafile.inputs);

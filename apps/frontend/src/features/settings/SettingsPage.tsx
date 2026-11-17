@@ -12,8 +12,8 @@ import type { AuditCursor, AuditEvent, AuditSearchFilters, AuditValue } from '..
 import { canRemoveMember, connectionCapabilities, grantedConnectionCapabilities } from './model.js';
 import './settings.css';
 
-declare const __FRONTEND_BUILD_TIME__: string | undefined;
-const buildTime = typeof __FRONTEND_BUILD_TIME__ === 'undefined' ? undefined : __FRONTEND_BUILD_TIME__;
+declare const DSH_FRONTEND_BUILD_TIME: string | undefined;
+const buildTime = typeof DSH_FRONTEND_BUILD_TIME === 'undefined' ? undefined : DSH_FRONTEND_BUILD_TIME;
 
 interface Confirmation { readonly title: string; readonly body: string; readonly action: string; readonly resolve: (accepted: boolean) => void }
 interface InviteResult { readonly url: string; readonly expiresInDays: number }
