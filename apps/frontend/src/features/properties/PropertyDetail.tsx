@@ -156,6 +156,7 @@ export function PropertyDetail({
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [archiveError, setArchiveError] = useState("");
+  const [failedHeroImage, setFailedHeroImage] = useState<string>();
   const [refresh, setRefresh] = useState(0);
   const [instructionState, setInstructionState] = useState<{
     readonly key: string;
@@ -403,24 +404,29 @@ export function PropertyDetail({
     property.sourceMedia.length ||
     property.archivedPhotos.length,
   );
+  const heroCandidate = safeHttpsUrl(property.primaryImageUrl);
+  const heroImage = heroCandidate === failedHeroImage ? null : heroCandidate;
+  const toolbar = <div className={`property-toolbar${heroImage ? " property-toolbar--overlay" : ""}`}>
+    <button type="button" data-office-back className="text-button property-back" aria-label="Back to properties" onClick={() => { props.onNavigate("#properties"); }}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
+      Properties
+    </button>
+    {!property.archivedAt && property.archiveBlockedReason !== undefined ? (
+      <button type="button" className="property-inline-action" aria-label="Archive property" onClick={() => { setArchiveError(""); setArchiveOpen(true); }}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 7h16M9 11h6M6 7l1 13h10l1-13M8 4h8l1 3H7l1-3Z" /></svg>
+        Archive
+      </button>
+    ) : null}
+  </div>;
   return (
     <article className="property-detail">
+      {heroImage ? <div className="property-hero__media">
+        <img className="property-hero__photo" src={heroImage} alt="" onError={() => { setFailedHeroImage(heroImage); }} />
+        {toolbar}
+      </div> : toolbar}
       <PageHeader title={summary.title} />
-      <div className="property-toolbar">
-        <button type="button" data-office-back className="text-button property-back" aria-label="Back to properties" onClick={() => { props.onNavigate("#properties"); }}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
-          Properties
-        </button>
-        {!property.archivedAt && property.archiveBlockedReason !== undefined ? (
-          <button type="button" className="property-inline-action" aria-label="Archive property" onClick={() => { setArchiveError(""); setArchiveOpen(true); }}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 7h16M9 11h6M6 7l1 13h10l1-13M8 4h8l1 3H7l1-3Z" /></svg>
-            Archive
-          </button>
-        ) : null}
-      </div>
       {failure ? <Status message={failure} error /> : null}
-      <header className="property-hero property-hero--compact">
-        {safeHttpsUrl(property.primaryImageUrl) ? <img className="property-hero__photo" src={safeHttpsUrl(property.primaryImageUrl) ?? undefined} alt="" /> : null}
+      <header className="property-hero property-hero--field-notes">
         <div className="property-hero__identity">
           {summary.location ? <p className="property-hero__location">{summary.location}</p> : null}
           <p className="property-hero__metadata">{[summary.postalCode, humanise(property.subtype ?? property.category ?? "Property")].filter(Boolean).join(" · ")}</p>

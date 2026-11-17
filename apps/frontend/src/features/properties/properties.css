@@ -231,6 +231,11 @@ label {
 }
 .property-detail { display: grid; gap: 20px; min-width: 0; }
 .property-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.property-hero__media { position:relative; min-height:clamp(220px,35vw,390px); overflow:hidden; border-radius:10px; background:var(--surface); }
+.property-hero__media > .property-hero__photo { width:100%; height:100%; position:absolute; inset:0; object-fit:cover; border-radius:0; }
+.property-toolbar--overlay { position:absolute; inset:0 0 auto; z-index:1; padding:18px; background:linear-gradient(to bottom,color-mix(in srgb,#000 52%,transparent),transparent); }
+.property-toolbar--overlay :is(.property-back,.property-inline-action) { min-height:46px; padding-inline:14px; border:1px solid color-mix(in srgb,#fff 15%,transparent); border-radius:10px; background:color-mix(in srgb,#080a0d 88%,transparent); color:#fff; box-shadow:0 5px 20px color-mix(in srgb,#000 25%,transparent); }
+.property-toolbar--overlay :is(.property-back,.property-inline-action):hover { background:color-mix(in srgb,#111722 94%,transparent); color:#fff; }
 .property-inline-action { display:inline-flex; align-items:center; gap:7px; min-height:44px; padding:0 10px; border:1px solid var(--line); border-radius:8px; background:transparent; color:var(--blue); font:inherit; font-weight:650; }
 .property-inline-action:hover { background:color-mix(in srgb,var(--blue) 7%,transparent); }
 .property-inline-action svg { width:18px; height:18px; flex:none; stroke-linecap:round; stroke-linejoin:round; }
@@ -239,13 +244,19 @@ label {
 .property-hero { padding: 0 0 20px; border-bottom:1px solid var(--line); }
 .property-hero--compact { display: flex; align-items: flex-start; gap: 16px; }
 .property-hero__photo { width: 132px; height: 88px; flex: none; object-fit: cover; border-radius: 9px; background: var(--surface); }
+.property-hero--field-notes { display:block; }
 .property-hero__identity { flex: 1; min-width: 0; }
 .property-hero h1 { margin: 0; font-size: clamp(1.35rem, 2.6vw, 2rem); line-height: 1.2; letter-spacing: -.03em; overflow-wrap: anywhere; }
 .property-hero p { margin: 5px 0 0; font-size: .9rem; line-height: 1.4; overflow-wrap: anywhere; }
+.property-hero--field-notes .property-hero__location { max-width:62rem; margin-top:0; font-size:clamp(1rem,1.7vw,1.25rem); line-height:1.45; }
 .property-hero .property-hero__metadata { font-size: .8rem; color:color-mix(in srgb,var(--muted) 78%,transparent); }
+.property-hero--field-notes .property-hero__metadata { margin-top:6px; font-size:.92rem; }
 .property-hero__pricing { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.property-hero--field-notes .property-hero__pricing { margin-top:20px; gap:14px; }
 .property-hero__pricing > span { font-size: 1.15rem; font-weight: 700; }
+.property-hero--field-notes .property-hero__pricing > span { font-size:clamp(1.25rem,2.4vw,1.65rem); letter-spacing:-.02em; }
 .property-hero__pricing > strong { padding: 4px 9px; border-radius: 999px; background: color-mix(in srgb, var(--blue) 10%, var(--surface)); color: var(--blue); font-size: .75rem; font-weight: 650; }
+.property-hero--field-notes .property-hero__pricing > strong { padding:6px 12px; font-size:.86rem; }
 .property-context > summary { min-height: 44px; align-content: center; cursor: pointer; font-size: .9rem; font-weight: 650; }
 .property-context[open] > summary { margin-bottom: 16px; }
 .property-context:not([open]) { padding-block: 0; }
@@ -771,10 +782,20 @@ label {
     grid-template-columns: 1fr;
   }
   main:has(> .property-detail) { padding: 8px 16px 24px; }
+  .property-detail { gap:18px; }
+  .property-detail > .property-hero__media { min-height:clamp(240px,72vw,320px); margin:-8px -16px 2px; border-radius:0; }
+  .property-toolbar--overlay { padding:calc(12px + env(safe-area-inset-top,0px)) 12px 12px max(12px,var(--dsh-frame-leading-clearance,0px)); }
+  .property-toolbar--overlay :is(.property-back,.property-inline-action) { min-height:44px; padding-inline:11px; border-radius:9px; }
+  .property-detail > .office-page-header .office-page-header__heading > h1 { margin-inline-start:0; font-size:clamp(2rem,10vw,2.8rem); line-height:1.06; letter-spacing:-.045em; }
   .property-hero--compact { gap: 12px; }
   .property-hero__photo { width: 80px; height: 64px; border-radius: 8px; }
+  .property-hero--field-notes { padding-bottom:24px; }
+  .property-hero--field-notes .property-hero__location { font-size:1rem; }
+  .property-hero--field-notes .property-hero__metadata { font-size:.88rem; }
   .property-hero__pricing { margin-top: 10px; gap: 8px; }
+  .property-hero--field-notes .property-hero__pricing { margin-top:18px; gap:12px; }
   .property-hero__pricing > span { font-size: 1.05rem; }
+  .property-hero--field-notes .property-hero__pricing > span { font-size:1.35rem; }
   .property-card {
     grid-template-rows: 160px 1fr;
   }

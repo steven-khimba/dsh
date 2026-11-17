@@ -1146,7 +1146,7 @@ test("photo drag order and brochure selection are saved together", async ({ page
     includeInBrochure: index !== 1, brochureEligible: true, archived: false,
   }));
   const archived = { url: "https://photos.example.test/old.svg", roomLabel: "Old", includeInBrochure: false, brochureEligible: true, archived: true };
-  const detail = { ...property("property-photos", "Photo property", 4), sourceMedia: photos, archivedPhotos: [archived] };
+  const detail = { ...property("property-photos", "Photo property", 4), primaryImageUrl: imageUrls[0], sourceMedia: photos, archivedPhotos: [archived] };
   let saved: Record<string, unknown> | undefined;
   await page.route("https://photos.example.test/**", route => route.fulfill({
     contentType: "image/svg+xml",
@@ -1163,6 +1163,16 @@ test("photo drag order and brochure selection are saved together", async ({ page
     return fulfilOperation(route, {});
   });
   await page.goto("/account-proof#properties/proof-org/property-photos/overview");
+  await page.setViewportSize({ width: 320, height: 844 });
+  await expect(page.locator(".property-hero__media > img")).toHaveAttribute("src", imageUrls[0] ?? "");
+  await expect(page.getByLabel("Property section")).toBeVisible();
+  await expect(page.locator(".property-tabs")).toBeHidden();
+  expect(await page.locator("html").evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(320);
+  if (process.env.DSH_PHOTO_SCREENSHOT) await page.screenshot({ path: process.env.DSH_PHOTO_SCREENSHOT, fullPage: true });
+  await page.locator(".property-hero__media > img").dispatchEvent("error");
+  await expect(page.locator(".property-hero__media")).toHaveCount(0);
+  await expect(page.locator(".property-toolbar")).not.toHaveClass(/property-toolbar--overlay/u);
+  await page.setViewportSize({ width: 1280, height: 900 });
   const cards = page.locator(".property-photos").first().locator(".property-photo");
   await expect(cards).toHaveCount(3);
   const front = cards.filter({ has: page.getByAltText("Front") });
@@ -1202,7 +1212,6 @@ test("photo drag order and brochure selection are saved together", async ({ page
   await page.mouse.up();
   await expect(cards.nth(1)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
   await expect(cards.nth(2)).toHaveAttribute("data-photo-url", imageUrls[2] ?? "");
-  if (process.env.DSH_PHOTO_SCREENSHOT) await page.screenshot({ path: process.env.DSH_PHOTO_SCREENSHOT });
   await page.getByRole("button", { name: "Save photo settings" }).click();
   await expect.poll(() => saved).toBeDefined();
   expect(saved).toMatchObject({ id: "property-photos", expectedRevision: 4, photos: [
