@@ -59,6 +59,14 @@ interface MarkerElement {
   removeAttribute(name: string): void;
 }
 
+interface GuidedInputElement extends FocusTarget {
+  readonly value?: string;
+}
+
+interface GuidedEditorElement {
+  querySelectorAll(selector: string): ArrayLike<GuidedInputElement>;
+}
+
 interface BrowserDocument {
   readonly body: unknown;
   querySelectorAll(selector: string): ArrayLike<MarkerElement>;
@@ -137,6 +145,24 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 .office-schedule__body--detail { grid-template-columns: minmax(360px, 1fr) minmax(420px, 46%); }
 .office-schedule__list-pane { min-width: 0; min-height: 0; overflow: auto; }
 .office-schedule__detail-pane { min-width: 0; min-height: 0; overflow: auto; border-left: 1px solid var(--dsw-alias-border-l2); overscroll-behavior: contain; }
+.office-schedule__guided { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
+.office-schedule__guided-native { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
+.office-schedule__guided-native > aside { flex: 1 1 auto; min-width: 0; min-height: 0; }
+.office-schedule__guided-progress { display: grid; gap: 14px; padding: 18px 24px; border-bottom: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); }
+.office-schedule__guided-kicker { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.4; }
+.office-schedule__guided-steps { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); max-width: 390px; }
+.office-schedule__guided-step { position: relative; display: flex; align-items: center; gap: 9px; min-height: 36px; padding: 0; border: 0; color: var(--dsw-alias-label-secondary); background: transparent; font: inherit; font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
+.office-schedule__guided-step::after { content: ''; flex: 1 1 auto; min-width: 8px; height: 1px; margin-right: 12px; background: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); }
+.office-schedule__guided-step:last-child::after { display: none; }
+.office-schedule__guided-number { position: relative; z-index: 1; display: grid; place-items: center; flex: none; width: 30px; height: 30px; border: 1px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); border-radius: 50%; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); font-size: 12px; }
+.office-schedule__guided-step[aria-current="step"] { color: var(--office-accent, var(--dsw-alias-state-business-primary)); }
+.office-schedule__guided-step[aria-current="step"] .office-schedule__guided-number { border-color: var(--office-accent, var(--dsw-alias-state-business-primary)); color: var(--accent-label, #fff); background: var(--office-accent, var(--dsw-alias-state-business-primary)); }
+.office-schedule__guided-error { margin: 0; color: var(--dsw-alias-state-error-primary, #b42318); font-size: 12px; line-height: 1.45; }
+.office-schedule__guided[data-guided-step="details"] .office-schedule__guided-native fieldset > section[aria-label],
+.office-schedule__guided[data-guided-step="details"] .office-schedule__guided-native fieldset > section[aria-label] ~ * { display: none; }
+.office-schedule__guided[data-guided-step="schedule"] .office-schedule__guided-native fieldset > :nth-child(-n + 3) { display: none; }
+.office-schedule__guided[data-guided-step="details"] .office-schedule__guided-native aside > footer:last-child { display: none; }
+.office-schedule__guided-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 64px; padding: 10px 24px; border-top: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); }
 .office-schedule__list-inner { padding: 24px 40px 48px; }
 .office-schedule__feedback { display: grid; justify-items: center; text-align: center; gap: 10px; padding: clamp(54px, 11vh, 110px) 20px; color: var(--dsw-alias-label-secondary); }
 .office-schedule__feedback p { margin: 0; }
@@ -188,6 +214,10 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
   .office-schedule--detail .office-schedule__body { flex: 1 1 auto; min-height: 0; }
   .office-schedule__detail-pane { display: flex; height: 100%; overflow: hidden; padding-bottom: 0; border-left: 0; }
   .office-schedule__detail-pane > aside { flex: 1 1 auto; width: 100%; min-height: 0; }
+  .office-schedule__guided-progress { gap: 10px; padding: 14px 20px 12px; }
+  .office-schedule__guided-steps { max-width: none; }
+  .office-schedule__guided-footer { min-height: 68px; padding: 10px 20px; }
+  .office-schedule__guided-footer .office-schedule__button { min-width: 104px; }
   .office-schedule__detail-pane :where(button) { min-height: 44px; }
   .office-schedule__dialog-backdrop { align-items: end; padding: 12px; }
   .office-schedule__dialog { padding: 20px; border-radius: 16px; }
@@ -271,11 +301,14 @@ export function createOfficeSchedulePage(
     const [filter, setFilter] = React.useState<ScheduleStatusFilter>('active');
     const [selectedId, setSelectedId] = React.useState<string | null>(null);
     const [manualOpen, setManualOpen] = React.useState(false);
+    const [guidedStep, setGuidedStep] = React.useState<'details' | 'schedule'>('details');
+    const [guidedError, setGuidedError] = React.useState(false);
     const [clearConfirm, setClearConfirm] = React.useState(false);
     const [clearing, setClearing] = React.useState(false);
     const returnFocus = React.useRef<FocusTarget | null>(null);
     const heading = React.useRef<FocusTarget | null>(null);
     const clearCancel = React.useRef<FocusTarget | null>(null);
+    const guidedEditor = React.useRef<GuidedEditorElement | null>(null);
     const now = nativeView.useRelativeClock();
     const detail = nativeView.useTaskDetail(props, catalog, selectedId ?? undefined);
     const detailVisible = manualOpen || detail.task !== undefined;
@@ -338,12 +371,32 @@ export function createOfficeSchedulePage(
     const closeDetails = (): void => {
       setSelectedId(null);
       setManualOpen(false);
+      setGuidedStep('details');
+      setGuidedError(false);
     };
     const openManual = (target: FocusTarget): void => {
       returnFocus.current = target;
       setSelectedId(null);
       setManualOpen(true);
+      setGuidedStep('details');
+      setGuidedError(false);
       detail.props.onTabChange('rule');
+    };
+    const openGuidedSchedule = (): void => {
+      const required = Array.from(guidedEditor.current?.querySelectorAll('[aria-required="true"]') ?? []);
+      const missing = required.find(control => (control.value ?? '').trim() === '');
+      if (missing !== undefined) {
+        setGuidedError(true);
+        missing.focus({ preventScroll: false });
+        return;
+      }
+      setGuidedError(false);
+      setGuidedStep('schedule');
+    };
+    const discardGuidedDraft = (task: ScheduleRecord | undefined): void => {
+      const clearDraft = props.actions.clearDraft as unknown as (key: string) => void;
+      clearDraft(task === undefined ? 'new' : `task:${task.id}`);
+      closeDetails();
     };
     const confirmClear = (): void => {
       if (clearing) return;
@@ -358,6 +411,64 @@ export function createOfficeSchedulePage(
     const frequencyZone = {
       system: Intl.DateTimeFormat().resolvedOptions().timeZone,
       label: (zone: string) => nativeView.zoneLabel(zone, t),
+    };
+    const renderTaskDetail = (
+      task: ScheduleRecord | undefined,
+      nativeProps: Readonly<Record<string, unknown>>,
+    ): unknown => {
+      if (task !== undefined && detail.props.tab === 'records') {
+        return React.createElement(nativeView.TaskDetail, nativeProps);
+      }
+      const guidedHeader = React.createElement('div', { className: 'office-schedule__guided-progress' },
+        React.createElement('p', { className: 'office-schedule__guided-kicker' }, t('guided.intro')),
+        React.createElement('nav', {
+          className: 'office-schedule__guided-steps',
+          'aria-label': t('guided.progress'),
+        },
+        React.createElement('button', {
+          className: 'office-schedule__guided-step',
+          type: 'button',
+          'aria-label': t('guided.details'),
+          'aria-current': guidedStep === 'details' ? 'step' : undefined,
+          onClick: () => {
+            setGuidedStep('details');
+            setGuidedError(false);
+          },
+        }, React.createElement('span', { className: 'office-schedule__guided-number', 'aria-hidden': 'true' }, '1'), t('guided.details')),
+        React.createElement('button', {
+          className: 'office-schedule__guided-step',
+          type: 'button',
+          'aria-label': t('guided.schedule'),
+          'aria-current': guidedStep === 'schedule' ? 'step' : undefined,
+          onClick: openGuidedSchedule,
+        }, React.createElement('span', { className: 'office-schedule__guided-number', 'aria-hidden': 'true' }, '2'), t('guided.schedule'))),
+        guidedError ? React.createElement('p', {
+          className: 'office-schedule__guided-error',
+          role: 'alert',
+        }, t('guided.required')) : null,
+      );
+      const guidedFooter = guidedStep === 'details' ? React.createElement('footer', {
+        className: 'office-schedule__guided-footer',
+      },
+      React.createElement('button', {
+        className: 'office-schedule__button office-schedule__button--ghost',
+        type: 'button',
+        onClick: () => discardGuidedDraft(task),
+      }, t('guided.discard')),
+      React.createElement('button', {
+        className: 'office-schedule__button office-schedule__button--primary',
+        type: 'button',
+        onClick: openGuidedSchedule,
+      }, t('guided.next'))) : null;
+      return React.createElement('div', {
+        className: 'office-schedule__guided',
+        'data-guided-step': guidedStep,
+        ref: guidedEditor,
+      }, React.createElement('div', { className: 'office-schedule__guided-native' }, React.createElement(nativeView.TaskDetail, {
+        ...nativeProps,
+        guidedHeader,
+        guidedFooter,
+      })));
     };
     return React.createElement('section', {
       className: `office-schedule${detailVisible ? ' office-schedule--detail' : ''}`,
@@ -470,6 +581,8 @@ export function createOfficeSchedulePage(
                   returnFocus.current = event.currentTarget;
                   setManualOpen(false);
                   setSelectedId(record.id);
+                  setGuidedStep('details');
+                  setGuidedError(false);
                   detail.props.onTabChange('rule');
                 },
               },
@@ -492,7 +605,7 @@ export function createOfficeSchedulePage(
           })),
         ),
       ),
-      manualOpen ? React.createElement('div', { className: 'office-schedule__detail-pane' }, React.createElement(nativeView.TaskDetail, {
+      manualOpen ? React.createElement('div', { className: 'office-schedule__detail-pane' }, renderTaskDetail(undefined, {
         ...detail.props,
         onCreateTask: props.onCreateTask,
         onClose: closeDetails,
@@ -502,9 +615,11 @@ export function createOfficeSchedulePage(
           setSearch('');
           setFilter('all');
           setSelectedId(task.id);
+          setGuidedStep('details');
+          setGuidedError(false);
           detail.props.onTabChange('rule');
         },
-      })) : detail.task === undefined ? null : React.createElement('div', { className: 'office-schedule__detail-pane' }, React.createElement(nativeView.TaskDetail, {
+      })) : detail.task === undefined ? null : React.createElement('div', { className: 'office-schedule__detail-pane' }, renderTaskDetail(detail.task, {
         ...detail.props,
         task: detail.task,
         authoritative: detail.record !== undefined,

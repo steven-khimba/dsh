@@ -26,6 +26,9 @@ describe('native schedule registration bridge', () => {
     expect(OFFICE_SCHEDULE_COPY['host.targetNewOnce']).toBe('One chat');
     expect(OFFICE_SCHEDULE_COPY['host.targetNew']).toBe('A new chat each time');
     expect(OFFICE_SCHEDULE_COPY['rule.title']).toBe('Schedule');
+    expect(OFFICE_SCHEDULE_COPY['guided.details']).toBe('Details');
+    expect(OFFICE_SCHEDULE_COPY['guided.schedule']).toBe('Schedule');
+    expect(OFFICE_SCHEDULE_COPY['guided.next']).toBe('Next');
   });
 
   it('wraps only main:schedules and preserves service receivers and callback props', () => {

@@ -922,14 +922,21 @@ try {
   await page.getByTestId('office-schedule-page').getByRole('button', { name: 'New task', exact: true }).click();
   const createTaskPanel = page.locator('aside[aria-label="New scheduled task"]');
   await createTaskPanel.getByText('Send results to', { exact: true }).waitFor({ state: 'visible' });
-  await createTaskPanel.getByRole('heading', { name: 'Schedule', exact: true }).waitFor({ state: 'visible' });
   await createTaskPanel.getByRole('textbox', { name: 'Name', exact: true }).fill('Frontend schedule proof');
   await createTaskPanel.getByRole('textbox', { name: 'Instructions', exact: true }).fill('Return one brief local fixture response for the assembled schedule proof.');
+  if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'schedule-details.png') });
+  await createTaskPanel.getByRole('button', { name: 'Next', exact: true }).click();
+  await createTaskPanel.getByRole('heading', { name: 'Schedule', exact: true }).waitFor({ state: 'visible' });
+  if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'schedule-schedule.png') });
+  await createTaskPanel.getByRole('button', { name: 'Details', exact: true }).click();
+  assert.equal(await createTaskPanel.getByRole('textbox', { name: 'Name', exact: true }).inputValue(), 'Frontend schedule proof');
+  await createTaskPanel.getByRole('button', { name: 'Next', exact: true }).click();
   await createTaskPanel.getByRole('button', { name: 'Create a task', exact: true }).click();
   const taskDetail = page.locator('aside[aria-label="Task details"]');
   await taskDetail.getByRole('heading', { name: 'Frontend schedule proof', exact: true }).waitFor({ state: 'visible' });
   await taskDetail.getByRole('textbox', { name: 'Name', exact: true }).fill('Frontend schedule proof edited');
   await taskDetail.getByRole('textbox', { name: 'Instructions', exact: true }).fill('Return the edited brief local fixture response for the assembled schedule proof.');
+  await taskDetail.getByRole('button', { name: 'Next', exact: true }).click();
   const saveSchedule = taskDetail.getByRole('button', { name: 'Save changes', exact: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await waitFor('phone schedule editor to fill the workspace', async () => {

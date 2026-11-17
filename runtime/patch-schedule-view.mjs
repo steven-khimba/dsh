@@ -6,8 +6,10 @@ import { Script } from 'node:vm';
 // Expose the presentation pieces already used by TaskManagerPage so Office can
 // replace that one page without forking any schedule behaviour.
 const upstreamHash = 'b8dda300c8f835d825c8cbc23e56d66ffb4167d9c072f30468897611a9f34379';
-const marker = '/* DSH Office schedule presentation facade v2 rc.3 */';
+const marker = '/* DSH Office schedule presentation facade v3 rc.3 */';
 const exportAnchor = 'exports.apply=apply;exports.inject=inject;';
+const guidedHeaderAnchor = ']})]}),(0,react_jsx_runtime.jsxs)(`div`,{ref:scrollRef';
+const guidedFooterAnchor = '}),(tab===`rule`||dirty)&&(0,react_jsx_runtime.jsxs)(`footer`';
 const facade = [
   'exports.__officeScheduleView=Object.freeze({',
   'TaskDetail,',
@@ -32,7 +34,13 @@ export function transformScheduleViewClient(source) {
   if (source.split(exportAnchor).length !== 2) {
     throw new Error('Harness schedule export anchor must occur exactly once.');
   }
-  const result = source.replace(exportAnchor, facade);
+  if (source.split(guidedHeaderAnchor).length !== 2 || source.split(guidedFooterAnchor).length !== 2) {
+    throw new Error('Harness schedule detail layout changed from pinned 0.2.2-rc.3. Review the guided editor slots before building.');
+  }
+  const result = source
+    .replace(guidedHeaderAnchor, `]})]}),props.guidedHeader,(0,react_jsx_runtime.jsxs)(\`div\`,{ref:scrollRef`)
+    .replace(guidedFooterAnchor, `}),props.guidedFooter,(tab===\`rule\`||dirty)&&(0,react_jsx_runtime.jsxs)(\`footer\``)
+    .replace(exportAnchor, facade);
   new Script(result, { filename: 'dsh-office-schedule-client.js' });
   return `${marker}\n${result}`;
 }

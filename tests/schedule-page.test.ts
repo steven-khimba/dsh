@@ -235,6 +235,67 @@ describe('Office schedule page', () => {
     expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('overflow-wrap: anywhere;');
   });
 
+  it('uses the same guided details and schedule steps for creation and editing', () => {
+    const snapshot = catalog();
+    const facade = nativeFacade(snapshot);
+    const props = scheduleProps(snapshot);
+    const hooks = new HookHarness();
+    const Page = createOfficeSchedulePage(hooks.React, facade);
+
+    click(button(hooks.render(Page, props), 'new.action'));
+    let page = hooks.render(Page, props);
+    let guided = elements(page).find(element => element.props?.className === 'office-schedule__guided');
+    let detail = elements(page).find(element => element.type === facade.TaskDetail);
+    expect(guided?.props?.['data-guided-step']).toBe('details');
+    expect(detail?.props?.guidedHeader).toBeDefined();
+    expect(detail?.props?.guidedFooter).toBeDefined();
+
+    const focusMissing = vi.fn();
+    const guidedRef = hooks.refs.at(-1);
+    if (guidedRef === undefined) throw new Error('Guided editor ref was not created');
+    guidedRef.current = {
+      querySelectorAll: () => [{ value: '', focus: focusMissing }, { value: 'Instructions', focus: vi.fn() }],
+    };
+    click(button(detail?.props?.guidedFooter as TestElement, 'guided.next'));
+    page = hooks.render(Page, props);
+    guided = elements(page).find(element => element.props?.className === 'office-schedule__guided');
+    detail = elements(page).find(element => element.type === facade.TaskDetail);
+    expect(guided?.props?.['data-guided-step']).toBe('details');
+    expect(focusMissing).toHaveBeenCalledOnce();
+    expect(textContent(detail?.props?.guidedHeader)).toContain('guided.required');
+
+    guidedRef.current = {
+      querySelectorAll: () => [{ value: 'Daily brief', focus: vi.fn() }, { value: 'Instructions', focus: vi.fn() }],
+    };
+    click(button(detail?.props?.guidedFooter as TestElement, 'guided.next'));
+    page = hooks.render(Page, props);
+    guided = elements(page).find(element => element.props?.className === 'office-schedule__guided');
+    detail = elements(page).find(element => element.type === facade.TaskDetail);
+    expect(guided?.props?.['data-guided-step']).toBe('schedule');
+    expect(detail?.props?.guidedFooter).toBeNull();
+
+    click(button(detail?.props?.guidedHeader as TestElement, 'guided.details'));
+    page = hooks.render(Page, props);
+    expect(elements(page).find(element => element.props?.className === 'office-schedule__guided')?.props?.['data-guided-step']).toBe('details');
+
+    detail = elements(page).find(element => element.type === facade.TaskDetail);
+    click(button(detail?.props?.guidedFooter as TestElement, 'guided.discard'));
+    page = hooks.render(Page, props);
+    expect(elements(page).some(element => element.props?.className === 'office-schedule__guided')).toBe(false);
+    expect(props.actions.clearDraft).toHaveBeenCalledWith('new');
+
+    click(button(page, activeTask.title));
+    page = hooks.render(Page, props);
+    expect(elements(page).find(element => element.props?.className === 'office-schedule__guided')?.props?.['data-guided-step']).toBe('details');
+    expect(elements(page).find(element => element.type === facade.TaskDetail)?.props?.task).toBe(activeTask);
+  });
+
+  it('keeps hidden editor fields mounted while excluding them from focus and layout', () => {
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('[data-guided-step="details"] .office-schedule__guided-native fieldset > section[aria-label]');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('[data-guided-step="schedule"] .office-schedule__guided-native fieldset > :nth-child(-n + 3)');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('aside > footer:last-child { display: none; }');
+  });
+
   it('uses simple divided rows instead of a stack of cards', () => {
     expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('border-bottom: 1px solid var(--dsw-alias-border-l2); border-radius: 0;');
     expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('background: transparent; cursor: pointer;');
@@ -324,6 +385,8 @@ describe('Pinned schedule presentation facade patch', () => {
     const transformed = transformScheduleViewClient(source);
 
     expect(transformed).toContain('exports.__officeScheduleView=Object.freeze({');
+    expect(transformed).toContain('props.guidedHeader');
+    expect(transformed).toContain('props.guidedFooter');
     expect(transformed).toContain('TaskDetail,');
     expect(transformed).toContain('useTaskDetail,');
     expect(transformed).toContain('exports.apply=apply;');
