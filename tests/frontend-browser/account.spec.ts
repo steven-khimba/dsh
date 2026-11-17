@@ -316,9 +316,8 @@ test('embedded account shows its destination while checking access', async ({ pa
   await expect(office.locator('main')).not.toHaveAttribute('aria-busy', 'true');
 });
 
-test('a verified embedded profile renders content before its background refresh completes', async ({ page }) => {
-  let releaseProfile: (() => void) | undefined;
-  const profileReady = new Promise<void>(resolve => { releaseProfile = resolve; });
+test('a verified embedded profile skips the duplicate initial read and still handles an explicit refresh', async ({ page }) => {
+  let profileReads = 0;
   const encoded = Buffer.from(JSON.stringify(profile())).toString('base64url');
   await page.route('**/office-panel*', async route => {
     const response = await route.fetch();
@@ -326,7 +325,7 @@ test('a verified embedded profile renders content before its background refresh 
     await route.fulfill({ response, body: html });
   });
   await page.route('**/api/me', async route => {
-    await profileReady;
+    profileReads += 1;
     await route.fulfill({ json: profile({ organisations: [{ id: 'proof-org', name: 'Updated agency', role: 'owner' }] }) });
   });
   await routeToday(page, 'Embedded property');
@@ -346,8 +345,12 @@ test('a verified embedded profile renders content before its background refresh 
   const office = page.frameLocator('#office-panel-proof');
   await expect(office.getByText('Embedded property')).toBeVisible();
   await expect(office.getByText('Proof agency')).toBeVisible();
-  releaseProfile?.();
+  expect(profileReads).toBe(0);
+  await page.locator('#office-panel-proof').evaluate((frame: HTMLIFrameElement) => {
+    frame.contentWindow?.postMessage({ type: 'dsh-office:refresh-profile' }, location.origin);
+  });
   await expect(office.getByText('Updated agency')).toBeVisible();
+  expect(profileReads).toBe(1);
 });
 
 test('a successful profile downgrade removes privileged controls and disabled destinations from a retained panel', async ({ page }) => {

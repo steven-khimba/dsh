@@ -2,6 +2,7 @@ import type { EstateJob } from './estate-agents.js';
 import type { EstateContainer } from './estate-container.js';
 import type { Workspace } from './workspace.js';
 import type { GrantVault } from './vault.js';
+import type { ServerTiming } from './server-timing.js';
 
 export interface Env {
   ESTATE_JOBS: DurableObjectNamespace<EstateJob>;
@@ -50,4 +51,6 @@ export interface Grant {
   accessToken: string; refreshToken: string; expiresAt: number; scopes: string[];
   provider: Provider; connectionId: string; generation: number;
 }
-export type AppBindings = { Bindings: Env; Variables: { principal: Principal; officePanelAncestor?: string } };
+export type AppBindings = { Bindings: Env; Variables: {
+  principal: Principal; officePanelAncestor?: string; serverTiming?: ServerTiming;
+} };

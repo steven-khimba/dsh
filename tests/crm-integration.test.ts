@@ -718,12 +718,17 @@ describe('standalone CRM DSH consumer boundary', () => {
 
   it('maps authenticated account routes to the private CRM contract and marks direct human actions', async () => {
     const { env } = await environment();
-    const fetch = vi.fn(async (request: Request) => Response.json({ path: new URL(request.url).pathname, human: request.headers.get('x-crm-human-confirmation'), agency: request.headers.get('x-crm-agency-id'), user: request.headers.get('x-crm-user-id') }));
+    const fetch = vi.fn(async (request: Request) => Response.json({ path: new URL(request.url).pathname, human: request.headers.get('x-crm-human-confirmation'), agency: request.headers.get('x-crm-agency-id'), user: request.headers.get('x-crm-user-id') }, {
+      headers: { 'server-timing': 'crm_service_route;dur=12.3, private;desc="secret", crm_operation;dur=4.5' },
+    }));
     (env as any).CRM = { fetch };
     const schema = await app.fetch(accountRequest('/api/crm/openapi.json'), env);
     expect(schema.headers.get('x-office-organisation')).toBe('org-a');
     expect(await schema.json()).toEqual({ path: '/crm/v1/openapi.json', human: null, agency: 'org-a', user: 'alice' });
     const proposal = await app.fetch(accountRequest('/api/crm/operations/proposal.list', 'POST', { input: {} }), env);
+    expect(proposal.headers.get('server-timing')).toMatch(
+      /^crm_auth;dur=\d+\.\d, crm_auth_attempts;desc="1", crm_binding;dur=\d+\.\d, total;dur=\d+\.\d, crm_service_route;dur=12\.3, crm_operation;dur=4\.5$/u,
+    );
     expect(await proposal.json()).toEqual({ path: '/crm/v1/operations/proposal.list', human: '1', agency: 'org-a', user: 'alice' });
     const callsBeforePropertyGuard = fetch.mock.calls.length;
     for (const operation of [

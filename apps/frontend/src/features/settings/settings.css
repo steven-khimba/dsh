@@ -11,6 +11,7 @@
 .settings-card { min-width:0; padding:24px 0; border:0; border-top:1px solid var(--line); background:transparent }
 .settings-section>.settings-card:first-child { padding-top:0; border-top:0 }
 .settings-page>.office-page-header { padding-bottom:24px }
+.settings-build { margin:-16px 0 24px; color:var(--muted); font-size:.78rem }
 .settings-card>header { margin-bottom:18px }
 .settings-card h2,.settings-card h3 { margin:0 }
 .settings-card h2 { font-size:1rem }

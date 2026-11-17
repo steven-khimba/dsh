@@ -464,6 +464,16 @@ describe('gateway authorisation', () => {
     expect(selected.status).toBe(200);
     expect(await (await app.fetch(accountRequest('/api/me'), env)).json()).toMatchObject({ organisationId: 'org-b' });
   });
+  it('reports coarse account-profile stages without response data in Server-Timing', async () => {
+    const { env } = await environment();
+    const response = await app.fetch(accountRequest('/api/me'), env);
+    const header = response.headers.get('server-timing');
+    for (const stage of ['profile_session', 'profile_orgs', 'profile_theme', 'profile_crm', 'total']) {
+      expect(header).toMatch(new RegExp(`(?:^|, )${stage};dur=\\d+\\.\\d(?:, |$)`, 'u'));
+    }
+    expect(header).not.toContain('alice');
+    expect(header).not.toContain('org-a');
+  });
   it('refuses unauthenticated file and workspace access', async () => {
     const { env, stub } = await environment(); expect((await app.fetch(new Request(`${env.APP_ORIGIN}/api/files/secret`),env)).status).toBe(401); expect(stub.artifact).not.toHaveBeenCalled();
   });
@@ -475,6 +485,13 @@ describe('gateway authorisation', () => {
     const path = `/office-panel?workspace=${workspace}`;
     const panel = await app.fetch(accountRequest(path), env);
     const panelHTML = await panel.text();
+    const timing = panel.headers.get('server-timing');
+    for (const stage of [
+      'panel_session', 'panel_membership', 'panel_workspace', 'profile_orgs',
+      'profile_theme', 'profile_crm', 'panel_document', 'total',
+    ]) {
+      expect(timing).toMatch(new RegExp(`(?:^|, )${stage};dur=\\d+\\.\\d(?:, |$)`, 'u'));
+    }
     expect(panelHTML).toContain('data-office-user-id="alice" data-office-organisation-id="org-a"');
     const encodedProfile = /data-office-profile="([A-Za-z0-9_-]+)"/u.exec(panelHTML)?.[1];
     expect(parseOfficeProfileBootstrap(encodedProfile, 'alice', 'org-a')).toMatchObject({

@@ -715,6 +715,7 @@ moduleWindow.__ModuleLoader__.load({
 
     function AccountPanel(ctx: ClientContext, panelId: string, section: string, label: string): () => unknown {
       return function OfficeAccountPanel(): unknown {
+        const performanceNow = () => typeof performance === 'undefined' ? Date.now() : performance.now();
         const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
         const panelSelectionGeneration = React.useRef(0);
         const observedActivePanelId = React.useRef<string | null | undefined>(undefined);
@@ -730,6 +731,10 @@ moduleWindow.__ModuleLoader__.load({
         const panelInfo = React.useSyncExternalStore(subscribePanelInfo, ctx.layout.panelInfo.getSnapshot, ctx.layout.panelInfo.getSnapshot);
         const panelActive = panelInfo.activePanelId === panelId;
         const frame = React.useRef<HTMLIFrameElement | null>(null);
+        const frameLoadStartedAt = React.useRef(performanceNow());
+        const frameWasPreloaded = React.useRef(!panelActive);
+        const panelActivationStartedAt = React.useRef<number | undefined>(panelActive ? performanceNow() : undefined);
+        const panelContentReady = React.useRef(false);
         const wasActive = React.useRef(panelActive);
         const [loadedFrameKey, setLoadedFrameKey] = React.useState('');
         const [externalDestination, setExternalDestination] = React.useState(() => panelDestinations.get(section) ?? section);
@@ -756,12 +761,37 @@ moduleWindow.__ModuleLoader__.load({
           watchSessions ? ctx.sessions.list.getSnapshot : getEmptyAccountSessions,
         );
         const accountOrigin = context?.accountURL;
+        const measurePanelSelectionReady = () => {
+          const startedAt = panelActivationStartedAt.current;
+          if (startedAt === undefined || !panelContentReady.current
+            || ctx.layout.panelInfo.getSnapshot().activePanelId !== panelId) return;
+          panelActivationStartedAt.current = undefined;
+          const finishedAt = performanceNow();
+          const detail = { source: 'workspace-shell', name: 'panel-selection-shell-ready', section,
+            preloaded: frameWasPreloaded.current, durationMs: Math.round(Math.max(0, finishedAt - startedAt) * 10) / 10 };
+          try {
+            if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('dsh-office:performance', { detail }));
+            if (typeof performance === 'undefined') return;
+            const measureName = `dsh:panel-selection-shell-ready:${section}`;
+            performance.clearMeasures(measureName);
+            performance.measure(measureName, { start: startedAt, end: finishedAt, detail });
+          } catch { /* diagnostics only */ }
+        };
+        const schedulePanelSelectionMeasure = () => {
+          const measure = () => { try { measurePanelSelectionReady(); } catch { /* diagnostics only */ } };
+          try {
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(measure);
+            else measure();
+          } catch { /* diagnostics only */ }
+        };
         React.useEffect(() => {
           if (accountOrigin === undefined) return;
           const origin = new URL(accountOrigin).origin;
           const panelWindow = frame.current?.contentWindow;
           panelWindow?.postMessage({ type: 'dsh-office:panel-activity', active: panelActive }, origin);
           if (panelActive && !wasActive.current) {
+            panelActivationStartedAt.current = performanceNow();
+            schedulePanelSelectionMeasure();
             panelWindow?.postMessage({ type: 'dsh-office:refresh-profile' }, origin);
           }
           wasActive.current = panelActive;
@@ -808,6 +838,36 @@ moduleWindow.__ModuleLoader__.load({
                 type: 'dsh-office:panel-activity',
                 active: ctx.layout.panelInfo.getSnapshot().activePanelId === panelId,
               }, origin);
+              return;
+            }
+            if (data?.type === 'dsh-office:performance' && typeof data.value === 'object' && data.value !== null) {
+              const value = data.value as Record<string, unknown>;
+              const durationMs = value['durationMs'];
+              const name = value['name'];
+              if (typeof name !== 'string' || !['request', 'feature-module', 'shell-ready'].includes(name)
+                || typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0 || durationMs > 120_000) return;
+              const route = value['route'];
+              const measuredSection = value['section'];
+              if (name === 'shell-ready') {
+                panelContentReady.current = true;
+                schedulePanelSelectionMeasure();
+              }
+              const detail = {
+                source: 'account-panel', panel: section, name, durationMs,
+                ...(typeof route === 'string' && route.length <= 200 && route.startsWith('/') && !route.includes('=') ? { route } : {}),
+                ...(typeof measuredSection === 'string' && measuredSection.length <= 40 ? { section: measuredSection } : {}),
+                ...(typeof value['method'] === 'string' && value['method'].length <= 10 ? { method: value['method'] } : {}),
+                ...(typeof value['outcome'] === 'string' && ['success', 'failure', 'aborted'].includes(value['outcome']) ? { outcome: value['outcome'] } : {}),
+                ...(typeof value['status'] === 'number' && Number.isInteger(value['status']) ? { status: value['status'] } : {}),
+              };
+              try {
+                if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('dsh-office:performance', { detail }));
+                if (typeof performance === 'undefined') return;
+                const suffix = typeof route === 'string' ? route : typeof measuredSection === 'string' ? measuredSection : section;
+                const measureName = `dsh:account-${name}:${suffix}`;
+                performance.clearMeasures(measureName);
+                performance.measure(measureName, { start: Math.max(0, performanceNow() - durationMs), detail });
+              } catch { /* diagnostics only */ }
               return;
             }
             if (data?.type === 'dsh-office:signout-ready' && pendingSignOut && section === 'settings') {
@@ -1177,6 +1237,17 @@ moduleWindow.__ModuleLoader__.load({
             'data-office-section': section,
             onLoad: () => {
               setLoadedFrameKey(frameKey);
+              const finishedAt = performanceNow();
+              const detail = { source: 'workspace-shell', name: 'account-frame-load', section, preloaded: frameWasPreloaded.current,
+                durationMs: Math.round(Math.max(0, finishedAt - frameLoadStartedAt.current) * 10) / 10 };
+              try {
+                if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('dsh-office:performance', { detail }));
+                if (typeof performance !== 'undefined') {
+                  const measureName = `dsh:account-frame-load:${section}`;
+                  performance.clearMeasures(measureName);
+                  performance.measure(measureName, { start: frameLoadStartedAt.current, end: finishedAt, detail });
+                }
+              } catch { /* diagnostics only */ }
               const expected = pendingExternalDestinations.get(section);
               if (expected !== undefined && frame.current && new URL(frame.current.src).hash === expected) {
                 pendingExternalDestinations.delete(section);

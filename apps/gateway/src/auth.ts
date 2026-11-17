@@ -8,6 +8,7 @@ import type { AppBindings, Env, Principal } from './types.js';
 import { boundedBody, hash, now, randomToken, seal, unseal, requireSameOrigin } from './security.js';
 import { audit, privateWorkspace } from './db.js';
 import { loginConfig, loginConfigured, verifyLoginToken, type LoginIdentity } from './oidc.js';
+import { ServerTiming } from './server-timing.js';
 
 export const cookieOptions = (env: Env) => ({ httpOnly: true, secure: env.ENVIRONMENT !== 'local', sameSite: 'Lax' as const, path: '/' });
 export const sessionCookie = (env: Env) => env.ENVIRONMENT === 'local' ? 'office_session' : '__Host-office_session';
@@ -60,12 +61,21 @@ export const authenticated: MiddlewareHandler<AppBindings> = async (c, next) => 
   // historical prefixes cannot silently skip (or break) the actor() check.
   const checkCrmMembership = path.startsWith('/api/crm/') || path.startsWith('/api/document-previews');
   const readSession = () => readPrincipal(c.env, getCookie(c, sessionCookie(c.env)), checkCrmMembership);
-  const principal = path.startsWith('/api/crm/') ? await readDirectory(readSession).catch((error: unknown) => {
+  const operationTiming = path.startsWith('/api/crm/operations/') ? new ServerTiming() : undefined;
+  let directoryAttempts = 0;
+  const readCrmSession = () => readDirectory(readSession, () => { directoryAttempts += 1; });
+  const principal = path.startsWith('/api/crm/') ? await (operationTiming
+    ? operationTiming.measure('crm_auth', readCrmSession)
+    : readCrmSession()).catch((error: unknown) => {
     if (transientDirectoryFailure(error)) throw new HTTPException(503, { message: 'The account directory is temporarily unavailable.' });
     throw error;
   }) : await readSession();
   if (!principal) throw new HTTPException(401, { message: 'Sign in to continue' });
   c.set('principal', principal);
+  if (operationTiming) {
+    operationTiming.describe('crm_auth_attempts', String(directoryAttempts));
+    c.set('serverTiming', operationTiming);
+  }
   if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
   await next();
 };

@@ -1,3 +1,5 @@
+import { officeRouteLabel, officeTimingNow, recordOfficePerformance, type OfficePerformanceOutcome } from './performance-timing.js';
+
 export class OfficeRequestError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string, readonly current?: unknown, readonly details?: unknown) {
     super(message);
@@ -46,11 +48,16 @@ export function createOfficeClient(options: {
       else externalSignal?.addEventListener('abort', externalAbort, { once: true });
       active.add(controller);
       const headers = new Headers(init.headers);
+      const timingStartedAt = officeTimingNow();
+      const timingMethod = (init.method ?? 'GET').toUpperCase();
+      let timingOutcome: OfficePerformanceOutcome = 'failure';
+      let timingStatus: number | undefined;
       headers.set('accept', 'application/json');
       if (scoped && requestOrganisation) headers.set('x-office-organisation', requestOrganisation);
       else headers.delete('x-office-organisation');
       try {
         const response = await fetchImpl(path, { ...init, credentials: 'same-origin', headers, signal: controller.signal });
+        timingStatus = response.status;
         const body: unknown = await response.json().catch(() => ({}));
         if (requestGeneration !== generation || requestOrganisation !== organisationId) throw new OfficeRequestError('The organisation changed while this request was running.', 409, 'organisation_changed');
         controller.signal.throwIfAborted();
@@ -65,8 +72,14 @@ export function createOfficeClient(options: {
             Object.hasOwn(error, 'current') ? error['current'] : nested['current'], error['details'] ?? nested['details']);
         }
         if (scoped && requestOrganisation && options.validateOrganisationResponse !== false && response.headers.get('x-office-organisation') !== requestOrganisation) throw new OfficeRequestError('The response belongs to a different organisation.', 409, 'organisation_changed');
+        timingOutcome = 'success';
         return body as T;
       } finally {
+        if (controller.signal.aborted) timingOutcome = 'aborted';
+        recordOfficePerformance('request', timingStartedAt, {
+          route: officeRouteLabel(path), method: timingMethod, outcome: timingOutcome,
+          ...(timingStatus === undefined ? {} : { status: timingStatus }),
+        });
         active.delete(controller);
         externalSignal?.removeEventListener('abort', externalAbort);
       }

@@ -24,6 +24,7 @@ import { boundedBody, integerLimit, requireSameOrigin, sha256Hex, bytesToBase64 
 import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 import { getCrmAccess, getCrmScope } from './crm-access.js';
 import { bridgeCallerAuthorised } from './crm-bridge.js';
+import { safeCrmServerTiming, ServerTiming } from './server-timing.js';
 export { CrmOfficeBridge } from './crm-bridge.js';
 export { getCrmAccess, getCrmScope } from './crm-access.js';
 
@@ -990,7 +991,14 @@ crmAccountRoutes.post('/operations/:operation', async c => {
   // The CRM checks current membership and release scope against its primary directory.
   const human = ['property.catalogue.edit', 'property.catalogue.assist', 'property.catalogue.photos.save', 'record.history', 'audit.search'].includes(name)
     || dshHumanConfirmationOperations.has(name);
-  return accountResponse(await crmFetch(c.env, crmRequest(c.req.raw, current, human, `/crm/v1/operations/${name}`)), current.agencyId);
+  const timing = c.get('serverTiming') ?? new ServerTiming();
+  const upstream = await timing.measure('crm_binding', () => crmFetch(
+    c.env, crmRequest(c.req.raw, current, human, `/crm/v1/operations/${name}`),
+  ));
+  const response = accountResponse(upstream, current.agencyId);
+  const crmTiming = safeCrmServerTiming(upstream.headers.get('server-timing'));
+  response.headers.set('server-timing', [timing.header(), crmTiming].filter(Boolean).join(', '));
+  return response;
 });
 function actor(principal: Principal, requireActiveMembership = false) {
   if (!principal.organisationId) throw new HTTPException(409, { message: 'Choose an organisation first' });

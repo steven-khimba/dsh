@@ -1,6 +1,7 @@
 import { crmPropertyList, type CrmPropertyRow } from './crm-property-store.js';
 import { socialVideoFamilySql } from './social-video.js';
 import type { Env } from './types.js';
+import type { ServerTiming } from './server-timing.js';
 
 type LocalCampaign = {
   id: string; property_id: string; brand_version_id: string; property_revision: number;
@@ -118,7 +119,7 @@ export async function estateWorkflowRows(env: Env, organisationId: string, prope
   const latest = new Map(campaigns.results.map(campaign => [campaign.property_id, campaign]));
   const campaignIds = [...latest.values()].map(campaign => campaign.id);
   const extractionTargets = JSON.stringify(properties.map(property => ({ id: property.id, revision: property.revision })));
-  const jobs = await env.DB.prepare(`
+  const jobsQuery = env.DB.prepare(`
     SELECT job.id,job.type,job.target_id,job.status,job.snapshot_json FROM json_each(?) target
     JOIN estate_jobs job ON job.target_id=json_extract(target.value,'$.id')
     WHERE job.organisation_id=? AND job.type='property_extraction'
@@ -133,13 +134,18 @@ export async function estateWorkflowRows(env: Env, organisationId: string, prope
       AND job.rowid=(SELECT newer.rowid FROM estate_jobs newer
         WHERE newer.organisation_id=job.organisation_id AND newer.type=job.type AND newer.target_id=job.target_id
         ORDER BY newer.created_at DESC,newer.rowid DESC LIMIT 1)
-  `).bind(extractionTargets, organisationId, organisationId, JSON.stringify(campaignIds)).all<LocalJob>();
-  const activeBrand = await env.DB.prepare("SELECT id FROM estate_brand_versions WHERE organisation_id=? AND status='active'")
-    .bind(organisationId).first<{ id: string }>();
-  const assets = await env.DB.prepare(`SELECT property_id FROM estate_assets
+  `).bind(extractionTargets, organisationId, organisationId, JSON.stringify(campaignIds));
+  const activeBrandQuery = env.DB.prepare("SELECT id FROM estate_brand_versions WHERE organisation_id=? AND status='active'")
+    .bind(organisationId);
+  const assetsQuery = env.DB.prepare(`SELECT property_id FROM estate_assets
     WHERE organisation_id=? AND property_id IN (SELECT value FROM json_each(?))
       AND deleted_at IS NULL AND delete_requested_at IS NULL GROUP BY property_id`)
-    .bind(organisationId, ids).all<{ property_id: string }>();
+    .bind(organisationId, ids);
+  const [jobs, activeBrand, assets] = await Promise.all([
+    jobsQuery.all<LocalJob>(),
+    activeBrandQuery.first<{ id: string }>(),
+    assetsQuery.all<{ property_id: string }>(),
+  ]);
   const withAssets = new Set(assets.results.map(asset => asset.property_id));
   const marketingByCampaign = new Map(jobs.results.filter(job => job.type === 'campaign_render').map(job => [job.target_id, job]));
   const extractionByProperty = new Map(jobs.results.filter(job => job.type === 'property_extraction').map(job => [job.target_id, job]));
@@ -168,13 +174,16 @@ export async function estateWorkflowRows(env: Env, organisationId: string, prope
 
 export const estateTodayAttentionCatalogueLimit = 200;
 
-export async function estateTodayAttention(env: Env, organisationId: string, userId: string) {
+export async function estateTodayAttention(env: Env, organisationId: string, userId: string, timing?: ServerTiming) {
   // The exact priority is a join between CRM-owned property facts and Marketing-owned
   // workflow state. Until that join has an owning server-side projection, one bounded
   // catalogue page is an explicitly partial preview rather than a falsely global rank.
-  const page = await crmPropertyList(env, { organisationId, userId }, { limit: estateTodayAttentionCatalogueLimit });
+  const measure = <T>(name: string, operation: () => Promise<T>) => timing?.measure(name, operation) ?? operation();
+  const page = await measure('today_crm', () => crmPropertyList(
+    env, { organisationId, userId }, { limit: estateTodayAttentionCatalogueLimit },
+  ));
   const properties = page.properties;
-  const rows = await estateWorkflowRows(env, organisationId, properties);
+  const rows = await measure('today_workflow', () => estateWorkflowRows(env, organisationId, properties));
   const items = properties.flatMap(property => {
     const workflow = estateWorkflow(rows.get(property.id)!);
     return workflow.priority === null ? [] : [{

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { OfficeRequestError } from '../adapters/office-client.js';
 import { useOfficeClient } from '../adapters/use-office-client.js';
@@ -15,16 +15,33 @@ import { TodayPage } from '../features/today/TodayPage.js';
 import { WorkPage } from '../features/work/WorkPage.js';
 import { errorMessage } from '../shared/Status.js';
 import { DocumentPreviewProvider } from '../shared/DocumentPreviewPanel.js';
+import { officeTimingNow, recordOfficePerformance } from '../adapters/performance-timing.js';
 
-const CalendarPage = lazy(async () => ({ default: (await import('../features/calendar/index.js')).CalendarPage }));
-const SettingsPage = lazy(async () => ({ default: (await import('../features/settings/index.js')).SettingsPage }));
-const PeoplePage = lazy(async () => ({ default: (await import('../features/people/index.js')).PeoplePage }));
-const PropertiesPage = lazy(async () => ({ default: (await import('../features/properties/index.js')).PropertiesPage }));
-const WebsitePage = lazy(async () => ({ default: (await import('../features/website/WebsitePage.js')).WebsitePage }));
-const MarketingPage = lazy(async () => ({ default: (await import('../features/marketing/MarketingPage.js')).MarketingPage }));
-const GuidedPropertiesPage = lazy(async () => ({ default: (await import('../features/marketing/GuidedPropertiesPage.js')).GuidedPropertiesPage }));
-const AgencyBrandPage = lazy(async () => ({ default: (await import('../features/marketing/AgencyBrandPage.js')).AgencyBrandPage }));
-const CreatePropertyPage = lazy(async () => ({ default: (await import('../features/marketing/CreatePropertyPage.js')).CreatePropertyPage }));
+const accountDocumentStartedAt = officeTimingNow();
+
+function timedFeature<P>(section: string, load: () => Promise<ComponentType<P>>) {
+  return lazy(async () => {
+    const startedAt = officeTimingNow();
+    try {
+      const component = await load();
+      recordOfficePerformance('feature-module', startedAt, { section, outcome: 'success' });
+      return { default: component };
+    } catch (error) {
+      recordOfficePerformance('feature-module', startedAt, { section, outcome: 'failure' });
+      throw error;
+    }
+  });
+}
+
+const CalendarPage = timedFeature('calendar', async () => (await import('../features/calendar/index.js')).CalendarPage);
+const SettingsPage = timedFeature('settings', async () => (await import('../features/settings/index.js')).SettingsPage);
+const PeoplePage = timedFeature('people', async () => (await import('../features/people/index.js')).PeoplePage);
+const PropertiesPage = timedFeature('properties', async () => (await import('../features/properties/index.js')).PropertiesPage);
+const WebsitePage = timedFeature('website', async () => (await import('../features/website/WebsitePage.js')).WebsitePage);
+const MarketingPage = timedFeature('properties-marketing', async () => (await import('../features/marketing/MarketingPage.js')).MarketingPage);
+const GuidedPropertiesPage = timedFeature('properties-guided', async () => (await import('../features/marketing/GuidedPropertiesPage.js')).GuidedPropertiesPage);
+const AgencyBrandPage = timedFeature('agency-brand', async () => (await import('../features/marketing/AgencyBrandPage.js')).AgencyBrandPage);
+const CreatePropertyPage = timedFeature('property-create', async () => (await import('../features/marketing/CreatePropertyPage.js')).CreatePropertyPage);
 
 type Host = ReturnType<typeof accountHost>;
 
@@ -83,6 +100,15 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
   const access = { agencyExperience: profile.agencyExperience === true, peopleEnabled: profile.crmPeopleEnabled === true || profile.crmScope === 'full', ...(profile.crmScope === undefined ? {} : { crmScope: profile.crmScope }), estateEnabled: profile.estateAgents?.enabled === true, settingsElevated: activeOrganisation?.role === 'owner' || activeOrganisation?.role === 'admin' };
   const route = resolveAccountLocation(`#${location.pathname.replace(/^\//u, '')}`, access);
   const previousSection = useRef<AccountSection | undefined>(undefined);
+  const firstContentRecorded = useRef(false);
+  useEffect(() => {
+    if (firstContentRecorded.current) return undefined;
+    const frame = requestAnimationFrame(() => {
+      firstContentRecorded.current = true;
+      recordOfficePerformance('shell-ready', accountDocumentStartedAt, { section: route.section, outcome: 'success' });
+    });
+    return () => { cancelAnimationFrame(frame); };
+  }, [route.section]);
   useEffect(() => {
     if (route.redirected) { Promise.resolve(navigate(route.hash.replace(/^#/u, '/'), { replace: true })).catch((error: unknown) => { setFailure(errorMessage(error)); }); return; }
     host.navigateSection(route.section, route.hash, previousSection.current !== undefined && previousSection.current !== route.section);
@@ -197,7 +223,13 @@ function WorkspaceEntry({ profile, host, reloadProfile }: {
 
 export function App() {
   const host = useMemo(() => accountHost(), []), client = useOfficeClient();
-  const [profile, setProfile] = useState<OfficeProfile | null>(() => host.embedded ? readOfficeProfileBootstrap() : null), [failure, setFailure] = useState<string>(), [signingOut, setSigningOut] = useState(false), [selectingOrganisation, setSelectingOrganisation] = useState<string>();
+  const embeddedProfileBootstrap = useMemo(() => host.embedded ? readOfficeProfileBootstrap() : null, [host]);
+  const [profile, setProfile] = useState<OfficeProfile | null>(embeddedProfileBootstrap), [failure, setFailure] = useState<string>(), [signingOut, setSigningOut] = useState(false), [selectingOrganisation, setSelectingOrganisation] = useState<string>();
+  // The embedded profile was generated in the same authenticated /office-panel
+  // response and is fenced to that document's user and organisation. Keep it for
+  // the initial render instead of immediately repeating the complete /api/me read.
+  // Explicit parent/profile-change refreshes below still revalidate it normally.
+  const hasEmbeddedProfileBootstrap = embeddedProfileBootstrap !== null;
   const routeLocation = useLocation();
   // Embedded routes stay in the organisation already bound to this frame.
   // A record URL must not recreate its profile loader and account transport,
@@ -280,10 +312,11 @@ export function App() {
     }
   }, [client, reloadProfile, selectingOrganisation]);
   useEffect(() => {
+    if (hasEmbeddedProfileBootstrap) return undefined;
     let active = true;
     readProfile().then(value => { if (active && value) applyProfile(value); }).catch((error: unknown) => { if (active) handleProfileReadFailure(error); });
     return () => { active = false; profileRead.current?.abort(); };
-  }, [readProfile, applyProfile, handleProfileReadFailure]);
+  }, [readProfile, applyProfile, handleProfileReadFailure, hasEmbeddedProfileBootstrap]);
   useEffect(() => {
     if (!host.embedded) {
       const refresh = () => { if (!signingOut && document.visibilityState === 'visible') reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); };

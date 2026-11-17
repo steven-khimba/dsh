@@ -12,6 +12,9 @@ import type { AuditCursor, AuditEvent, AuditSearchFilters, AuditValue } from '..
 import { canRemoveMember, connectionCapabilities, grantedConnectionCapabilities } from './model.js';
 import './settings.css';
 
+declare const __FRONTEND_BUILD_TIME__: string | undefined;
+const buildTime = typeof __FRONTEND_BUILD_TIME__ === 'undefined' ? undefined : __FRONTEND_BUILD_TIME__;
+
 interface Confirmation { readonly title: string; readonly body: string; readonly action: string; readonly resolve: (accepted: boolean) => void }
 interface InviteResult { readonly url: string; readonly expiresInDays: number }
 interface SectionState<T> { readonly organisationId: string; readonly value?: T; readonly error?: string }
@@ -326,6 +329,7 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
   </section> : null}<div ref={page} className="settings-page" aria-busy={busy.has('organisation')}
     style={committedOrganisationSwitch ? { display: 'none' } : undefined}>
     <PageHeader title="Settings" description="Manage your organisation, team and saved data." />
+    <p className="settings-build">Frontend build: {buildTime ? <time dateTime={buildTime}>{new Date(buildTime).toLocaleString('en-IE', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' })} UTC</time> : 'Development'}</p>
     <div className="settings-layout">
     <nav className="settings-navigation" aria-label="Settings sections">{settingsSections.map(([section, label]) => <a id={`settings-nav-${section}`} key={section} href={`#settings/${section}`} aria-current={activeSection === section ? 'page' : undefined} onClick={event => { event.preventDefault(); onNavigate(`#settings/${section}`); }}>{label}</a>)}</nav>
     <div className="settings-mobile-section"><label htmlFor="settings-section-select">Settings section</label><select id="settings-section-select" value={activeSection} onChange={event => { onNavigate(`#settings/${event.target.value}`); }}>{settingsSections.map(([section, label]) => <option key={section} value={section}>{label}</option>)}</select></div>

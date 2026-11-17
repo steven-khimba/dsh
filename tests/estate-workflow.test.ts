@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
-import { estateWorkflow, type EstateWorkflowRow } from '../apps/gateway/src/estate-workflow.js';
+import { estateWorkflow, estateWorkflowRows, type EstateWorkflowRow } from '../apps/gateway/src/estate-workflow.js';
+import type { CrmPropertyRow } from '../apps/gateway/src/crm-property-store.js';
+import type { Env } from '../apps/gateway/src/types.js';
 import { accountRequest as baseAccountRequest, environment } from './helpers.js';
 
 const properties = '/api/estate-agents/properties';
@@ -63,6 +65,48 @@ function attachPropertyCrm(env: Awaited<ReturnType<typeof environment>>['env']) 
 }
 
 describe('guided agency workflow', () => {
+  it('reads independent local workflow projections concurrently after campaigns resolve', async () => {
+    let releaseJobs!: () => void;
+    const jobsBlocked = new Promise<void>(resolve => { releaseJobs = resolve; });
+    const started = new Set<string>();
+    const statement = (sql: string) => ({
+      bind: (..._values: unknown[]) => ({
+        async all<T>() {
+          if (sql.includes('FROM estate_campaigns campaign')) return { results: [] as T[] };
+          if (sql.includes('FROM json_each(?) target')) {
+            started.add('jobs');
+            await jobsBlocked;
+            return { results: [] as T[] };
+          }
+          if (sql.includes('FROM estate_assets')) {
+            started.add('assets');
+            return { results: [] as T[] };
+          }
+          throw new Error(`Unexpected all query: ${sql}`);
+        },
+        async first<T>() {
+          if (sql.includes('FROM estate_brand_versions')) {
+            started.add('brand');
+            return null as T | null;
+          }
+          throw new Error(`Unexpected first query: ${sql}`);
+        },
+      }),
+    });
+    const env = { DB: { prepare: statement } } as unknown as Env;
+    const property = {
+      id: 'property-1', status: 'draft', facts_status: 'unconfirmed', revision: 1,
+      fact_suggestions_job_id: null,
+    } as CrmPropertyRow;
+
+    const rows = estateWorkflowRows(env, 'org-a', [property]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(started).toEqual(new Set(['jobs', 'brand', 'assets']));
+    releaseJobs();
+    await expect(rows).resolves.toMatchObject(new Map([['property-1', { workflow_has_assets: false }]]));
+  });
+
   it('returns the job that belongs to the selected workflow state', () => {
     const base: EstateWorkflowRow = {
       status: 'draft', facts_status: 'unconfirmed', revision: 2, fact_suggestions_job_id: null,
@@ -122,6 +166,9 @@ describe('guided agency workflow', () => {
     const response = await app.fetch(accountRequest('/api/today?section=attention'), env);
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('server-timing')).toMatch(
+      /^today_membership;dur=\d+\.\d, today_config;dur=\d+\.\d, today_crm;dur=\d+\.\d, today_workflow;dur=\d+\.\d, total;dur=\d+\.\d$/u,
+    );
     expect(await response.json()).toMatchObject({ attentionIncomplete: false, attentionScanned: 1, items: [{
       propertyId: 'property-1', address: '18 Main Street, Dublin',
       action: 'Review marketing pack', stage: 'campaign',

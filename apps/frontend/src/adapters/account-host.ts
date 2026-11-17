@@ -2,6 +2,7 @@ import { createOfficeFrameBridge, trustedOfficeParentMessage } from './frame-bri
 import type { WorkspaceLaunch } from '../contracts/application.js';
 import type { OfficeClient } from './office-client.js';
 import { isPanelActive, panelActivityVersion, setPanelActive } from './panel-activity.js';
+import { isOfficePerformanceSample } from './performance-timing.js';
 
 const initialURL = new URL(location.href);
 
@@ -65,6 +66,10 @@ export function accountHost() {
       };
       const observer = new MutationObserver(updateBack);
       observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'inert', 'disabled', 'open', 'style', 'class'] });
+      const forwardPerformance = (event: Event) => {
+        const value: unknown = (event as CustomEvent<unknown>).detail;
+        if (isOfficePerformanceSample(value)) bridge.post({ type: 'dsh-office:performance', value });
+      };
       const receive = (event: MessageEvent<unknown>) => {
         const message = trustedOfficeParentMessage(event, { source: window.parent, origin: trustedParentOrigin });
         if (message?.type === 'dsh-office:panel-activity') { setPanelActive(message.active); updateBack(); }
@@ -76,8 +81,13 @@ export function accountHost() {
         else if (message?.type === 'dsh-office:refresh-profile' && isPanelActive()) listener();
       };
       window.addEventListener('message', receive);
+      window.addEventListener('dsh-office:performance', forwardPerformance);
       bridge.post({ type: 'dsh-office:panel-ready' });
-      return () => { observer.disconnect(); delete document.documentElement.dataset['officeShellBack']; window.removeEventListener('message', receive); };
+      return () => {
+        observer.disconnect(); delete document.documentElement.dataset['officeShellBack'];
+        window.removeEventListener('message', receive);
+        window.removeEventListener('dsh-office:performance', forwardPerformance);
+      };
     },
     onSignOutRequest(listener: () => void): () => void {
       if (!embedded || !bridge || !trustedParentOrigin) return () => undefined;

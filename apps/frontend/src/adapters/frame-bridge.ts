@@ -1,3 +1,5 @@
+import type { OfficePerformanceSample } from './performance-timing.js';
+
 export type OfficeFrameMessage =
   | { readonly type: 'dsh-office:signout-ready' }
   | { readonly type: 'dsh-office:panel-ready' }
@@ -7,6 +9,7 @@ export type OfficeFrameMessage =
   | { readonly type: 'dsh-office:new-task'; readonly value: string }
   | { readonly type: 'dsh-office:signed-out'; readonly value: string }
   | { readonly type: 'dsh-office:profile-changed' | 'dsh-office:appearance-changed'; readonly value: string }
+  | { readonly type: 'dsh-office:performance'; readonly value: OfficePerformanceSample }
   | { readonly type: 'dsh-office:link-private-chat'; readonly value: { readonly propertyId: string; readonly instructionId?: string; readonly requestId: string } };
 
 export type OfficeParentMessage =
