@@ -85,6 +85,11 @@ export async function provisionRuntimeBase(exists, operations) {
   return operations.inspect();
 }
 
+/** @param {string} configPath */
+export function runtimeBaseListArguments(configPath) {
+  return ['node_modules/wrangler/bin/wrangler.js', 'containers', 'images', 'list', '--json', '--config', configPath];
+}
+
 /**
  * Resolve the dependency image to an immutable registry digest. Registry or
  * pull failures stop the release; only a confirmed absent tag triggers a build.
@@ -96,7 +101,9 @@ export async function resolveRuntimeBase(configPath) {
   const fingerprint = await runtimeBaseFingerprint();
   const references = runtimeBaseReferences(releaseConfig.account_id, fingerprint);
   const wrangler = ['node_modules/wrangler/bin/wrangler.js', 'containers'];
-  const images = capture('node_modules/node/bin/node', [...wrangler, 'images', 'list', '--filter', '^dsh-office-runtime-base$', '--json', '--config', configPath]);
+  // Wrangler's server-side image filter can return an empty list for an exact
+  // repository name. Fetch the small registry inventory and match it locally.
+  const images = capture('node_modules/node/bin/node', runtimeBaseListArguments(configPath));
   const inspected = await provisionRuntimeBase(registryHasImage(images, 'dsh-office-runtime-base', fingerprint), {
     pull: async () => {
       const credentials = registryCredentials(capture('node_modules/node/bin/node', [...wrangler, 'registries', 'credentials', 'registry.cloudflare.com', '--pull', '--json', '--config', configPath]));

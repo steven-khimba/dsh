@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { executeWorkersRelease, pinQualifiedContainerImage, productionSettings, provisionRuntimeBase, qualifiedImageReference, releaseImageTag, runtimeBaseReferences } from '../scripts/workers-build.mjs';
+import { executeWorkersRelease, pinQualifiedContainerImage, productionSettings, provisionRuntimeBase, qualifiedImageReference, releaseImageTag, runtimeBaseListArguments, runtimeBaseReferences } from '../scripts/workers-build.mjs';
 
 describe('Workers Builds production settings', () => {
   it('rejects missing, malformed and non-production configuration', () => {
@@ -32,6 +32,15 @@ describe('Workers Builds production settings', () => {
       registryTag: `registry.cloudflare.com/${accountId}/dsh-office-runtime-base:${fingerprint}`,
     });
     expect(() => runtimeBaseReferences('invalid', fingerprint)).toThrow('valid Cloudflare account');
+  });
+
+  it('lists the registry without Wrangler server-side filtering', () => {
+    const args = runtimeBaseListArguments('/tmp/release.json');
+    expect(args).toEqual([
+      'node_modules/wrangler/bin/wrangler.js', 'containers', 'images', 'list',
+      '--json', '--config', '/tmp/release.json',
+    ]);
+    expect(args).not.toContain('--filter');
   });
 });
 
