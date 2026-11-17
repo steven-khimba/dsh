@@ -297,19 +297,30 @@ async function sharedInbox(c: EmailContext) {
   return c.json({ messages, ...(nextCursor ? { nextCursor } : {}) });
 }
 
-async function sharedDetail(c: EmailContext) {
-  const mailboxId = sharedMailboxId.parse(c.req.param('mailboxId'));
-  const id = messageId.parse(c.req.param('id'));
+async function readSharedMessage(c: EmailContext, mailbox: string, message: string) {
+  const mailboxId = sharedMailboxId.parse(mailbox);
+  const id = messageId.parse(message);
   const connection = await requireSharedMicrosoftConnection(c);
-  const mailbox = await configuredSharedMailbox(c, mailboxId);
-  const url = new URL(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox.address)}/messages/${encodeURIComponent(id)}`);
+  const configured = await configuredSharedMailbox(c, mailboxId);
+  const url = new URL(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(configured.address)}/messages/${encodeURIComponent(id)}`);
   url.searchParams.set('$select', 'id,subject,from,toRecipients,receivedDateTime,body,bodyPreview,isRead');
   const source = record(await providerJSON(c, connection, url.toString(), { Prefer: 'outlook.body-content-type="text"' }, 'Mail.Read.Shared'));
-  await checkSharedMailboxLive(c, mailbox);
+  await checkSharedMailboxLive(c, configured);
   await checkLive(c, connection, 'Mail.Read.Shared');
+  if (source.id !== id) throw new HTTPException(502, { message: 'Email provider returned a different message.' });
   const bodyValue = record(source.body).content;
   const body = typeof bodyValue === 'string' ? bodyValue : undefined;
-  return c.json({ message: { ...microsoftMessage(source), ...(body ? { text: body } : {}) } satisfies MessageDetail });
+  return { ...microsoftMessage(source), ...(body ? { text: body } : {}) } satisfies MessageDetail;
+}
+
+/** Recheck the same signed-in user's live shared-mailbox grant for a To-Do reference. */
+export async function validateSharedTodoEmail(c: EmailContext, mailboxId: string, id: string): Promise<void> {
+  await readSharedMessage(c, mailboxId, id);
+}
+
+async function sharedDetail(c: EmailContext) {
+  const message = await readSharedMessage(c, c.req.param('mailboxId') ?? '', c.req.param('id') ?? '');
+  return c.json({ message });
 }
 
 async function inbox(c: EmailContext, provider: Provider) {

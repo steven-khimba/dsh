@@ -1,5 +1,5 @@
 // Navigation glyphs adapted from Lucide (ISC): /office-assets/lucide-license.txt
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { loadAgencyEmailAddresses, type AgencyEmailAddress } from './adapters/agency-email-client.js';
 import { EmailPage } from './features/email/EmailPage.js';
@@ -8,6 +8,8 @@ import type { OfficeWorkspaceContext, WorkspaceProfileSource } from './contracts
 import { DialogActivityProvider } from './shared/Dialog.js';
 import { DocumentPreviewProvider } from './shared/DocumentPreviewPanel.js';
 import { createOfficeClient } from './adapters/office-client.js';
+import { notifyTodoChanged } from './adapters/todo-invalidation.js';
+import { TodoCaptureDialog, type TodoCaptureInput } from './features/todo-capture/TodoCaptureDialog.js';
 
 const EMAIL_PANEL_ID = 'dsh-email.workbench';
 const SHARED_EMAIL_PANEL_PREFIX = 'dsh-email.shared.';
@@ -72,11 +74,18 @@ export function mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceP
     const profile = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
     const emailDirectory = useSyncExternalStore(directory.subscribe, directory.getSnapshot, directory.getSnapshot);
     const panelInfo = useSyncExternalStore(ctx.layout.panelInfo.subscribe, ctx.layout.panelInfo.getSnapshot, ctx.layout.panelInfo.getSnapshot);
+    const organisationId = profile?.organisationId;
+    const scope = `${profile?.userId ?? ''}:${organisationId ?? ''}:${profile?.workspaceId ?? ''}`;
+    const [capture, setCapture] = useState<{ readonly scope: string; readonly input: TodoCaptureInput }>();
+    const client = useMemo(() => createOfficeClient({ ...(organisationId ? { organisationId } : {}), validateOrganisationResponse: true }), [organisationId]);
+    useEffect(() => () => { client.cancelPending(); }, [client, scope]);
+    useEffect(() => () => { client.dispose(); }, [client]);
     const ownPanelId = selectedMailboxId ? panelId(selectedMailboxId) : EMAIL_PANEL_ID;
     return <DialogActivityProvider active={panelInfo.activePanelId === ownPanelId}>
       {profile?.organisationId ? <EmailPage key={`${profile.organisationId}:${selectedMailboxId ?? ''}`} organisationId={profile.organisationId}
         addresses={emailDirectory.addresses} directoryLoading={emailDirectory.loading} directoryError={emailDirectory.error}
-        {...(selectedMailboxId ? { selectedMailboxId } : {})} /> : <p role="status">Opening email…</p>}
+        {...(selectedMailboxId ? { selectedMailboxId } : {})} onAddTodo={input => { setCapture({ scope, input }); }} /> : <p role="status">Opening email…</p>}
+      {capture?.scope === scope ? <TodoCaptureDialog key={JSON.stringify(capture.input)} input={capture.input} client={client} onClose={() => { setCapture(undefined); }} onSaved={() => { setCapture(undefined); notifyTodoChanged(); }} /> : null}
     </DialogActivityProvider>;
   };
   function WorkspaceDocumentPreview() {
@@ -84,8 +93,9 @@ export function mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceP
     const organisationId = profile?.organisationId;
     const scopeKey = `workspace:${profile?.userId ?? ''}:${organisationId ?? ''}:${profile?.workspaceId ?? ''}`;
     const client = useMemo(() => createOfficeClient({ ...(organisationId ? { organisationId } : {}), validateOrganisationResponse: true }), [organisationId]);
+    const [capture, setCapture] = useState<{ readonly scope: string; readonly input: TodoCaptureInput }>();
     useEffect(() => () => { client.dispose(); }, [client]);
-    return organisationId ? <DocumentPreviewProvider key={scopeKey} client={client} scopeKey={scopeKey}>{null}</DocumentPreviewProvider> : null;
+    return organisationId ? <><DocumentPreviewProvider key={scopeKey} client={client} scopeKey={scopeKey} onAddTodo={input => { setCapture({ scope: scopeKey, input }); }}>{null}</DocumentPreviewProvider>{capture?.scope === scopeKey ? <TodoCaptureDialog key={JSON.stringify(capture.input)} input={capture.input} client={client} onClose={() => { setCapture(undefined); }} onSaved={() => { setCapture(undefined); notifyTodoChanged(); }} /> : null}</> : null;
   }
   function EmailIcon(props: Record<string, unknown>) {
     const size = typeof props['size'] === 'number' ? props['size'] : 20;

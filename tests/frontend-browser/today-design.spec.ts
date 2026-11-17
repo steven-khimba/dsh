@@ -16,6 +16,16 @@ for (const appearance of ['light', 'dark']) {
           : section === 'work' ? ['A brochure for Coach House Yard', 'Preparing for tomorrow’s viewings', 'The photos for Willow Park', 'A note for the vendor', 'Next week’s appointments'].map((title, index) => ({ id: `chat-${String(index)}`, title, updatedAt: 1_794_657_600_000 - index * 3_600_000, files: [] })) : [],
       } });
     });
+    let completed = false;
+    await page.route('**/api/todo/tasks?*', route => route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: {
+      tasks: completed ? [] : [{ id: 'todo-one', title: 'Call the vendor', dueDate: '2000-01-01', status: 'todo', archived: false, revision: 1 }], boardRevision: 1, nextCursor: null,
+    } }));
+    await page.route('**/api/todo/tasks/todo-one', async route => {
+      expect(route.request().method()).toBe('PATCH');
+      expect(route.request().postDataJSON()).toMatchObject({ expectedRevision: 1, status: 'done' });
+      completed = true;
+      await route.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { task: { id: 'todo-one', status: 'done', revision: 2 }, boardRevision: 2 } });
+    });
     await page.goto('/account-proof#today');
     const attention = page.locator('.today-section--attention');
     await expect(attention.getByRole('link', { name: /Willow Park/u })).toBeVisible();
@@ -27,6 +37,8 @@ for (const appearance of ['light', 'dark']) {
     await expect(page.getByRole('button', { name: /A brochure for Coach House Yard/u })).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Complete Call the vendor' }).click();
+    await expect(page.getByText('Nothing due today.')).toBeVisible();
     const work = page.locator('.today-section--work');
     await expect(work.locator('.work-list > li')).toHaveCount(3);
     await work.getByRole('button', { name: 'Show all 5' }).click();

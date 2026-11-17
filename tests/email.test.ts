@@ -189,6 +189,24 @@ describe('read-only inbox API', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('validates shared email task links with the current account grant before forwarding them', async () => {
+    const { env, db, stub } = await environment();
+    connection(db, 'microsoft', ['Mail.Read.Shared']);
+    sharedMailboxes(db);
+    const todoRequest = vi.fn(async (_request: Request, _actor: unknown, _run: unknown, _verified: unknown) => Response.json({ task: { id: 'task-1' } }, { status: 201 }));
+    Object.assign(stub, { todoRequest });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ id: 'AAMk-shared=', body: { content: 'Private mail' } })));
+    const source = { type: 'email', id: 'AAMk-shared=', parentId: 'shared:info' };
+    const response = await app.fetch(accountRequest('/api/todo/tasks', 'POST', { title: 'Follow up', sources: [source] }), env);
+    expect(response.status).toBe(201);
+    expect(todoRequest).toHaveBeenCalledOnce();
+    expect(todoRequest.mock.calls[0]?.[3]).toEqual([source]);
+    db.raw.prepare("UPDATE connections SET status='disconnected' WHERE id='microsoft-connection'").run();
+    const rejected = await app.fetch(accountRequest('/api/todo/tasks', 'POST', { title: 'Follow up', sources: [source] }), env);
+    expect(rejected.status).toBe(403);
+    expect(todoRequest).toHaveBeenCalledOnce();
+  });
+
   it('binds shared mailbox pagination cursors to the configured mailbox', async () => {
     const { env, db } = await environment();
     connection(db, 'microsoft', ['Mail.Read.Shared']);

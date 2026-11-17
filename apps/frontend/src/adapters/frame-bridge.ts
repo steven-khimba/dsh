@@ -1,6 +1,9 @@
 import type { OfficePerformanceSample } from './performance-timing.js';
 
 export type OfficeFrameMessage =
+  | { readonly type: 'dsh-office:prepare-todo-chat'; readonly value: { readonly requestId: string; readonly sessionId: string; readonly prompt: string; readonly propertyId?: string } }
+  | { readonly type: 'dsh-office:open-todo-chat'; readonly value: { readonly requestId: string; readonly sessionId: string } }
+  | { readonly type: 'dsh-office:todo-invalidated' }
   | { readonly type: 'dsh-office:signout-ready' }
   | { readonly type: 'dsh-office:panel-ready' }
   | { readonly type: 'dsh-office:back-state'; readonly available: boolean }
@@ -13,6 +16,7 @@ export type OfficeFrameMessage =
   | { readonly type: 'dsh-office:link-private-chat'; readonly value: { readonly propertyId: string; readonly instructionId?: string; readonly requestId: string } };
 
 export type OfficeParentMessage =
+  | { readonly type: 'dsh-office:todo-invalidated' }
   | { readonly type: 'dsh-office:panel-activity'; readonly active: boolean }
   | { readonly type: 'dsh-office:refresh-profile' }
   | { readonly type: 'dsh-office:back-support' | 'dsh-office:back' }
@@ -30,7 +34,8 @@ export function trustedOfficeParentMessage(
   if (data.type === 'dsh-office:panel-activity') {
     return typeof data.active === 'boolean' ? { type: data.type, active: data.active } : undefined;
   }
-  if (data.type === 'dsh-office:refresh-profile'
+  if (data.type === 'dsh-office:todo-invalidated'
+    || data.type === 'dsh-office:refresh-profile'
     || data.type === 'dsh-office:signout-ping'
     || data.type === 'dsh-office:request-signout'
     || data.type === 'dsh-office:back-support'

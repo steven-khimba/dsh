@@ -165,6 +165,28 @@ export type ExactPresentedArtifact = z.infer<typeof exactPresentedArtifact>;
 
 /** The same ordered SQL store is exercised by tests and the Durable Object. */
 export class WorkspaceStore {
+  /** Private domain records use the existing quota and transaction boundary. */
+  todoTransaction<T>(callback: (records: {
+    get: (key: string) => string | undefined;
+    list: (prefix: string) => Array<{ key: string; value: string }>;
+    put: (key: string, value: string) => void;
+    remove: (key: string) => void;
+  }) => T): T {
+    return this.db.transactionSync(() => callback({
+      get: key => this.db.sql.exec<{ value: string }>("SELECT value FROM office_records WHERE unit='todo' AND table_name='data' AND record_key=?", key).toArray()[0]?.value,
+      list: prefix => this.db.sql.exec<{ key: string; value: string }>("SELECT record_key AS key,value FROM office_records WHERE unit='todo' AND table_name='data' AND record_key>=? AND record_key<? ORDER BY record_key", prefix, `${prefix}\uffff`).toArray(),
+      put: (key, value) => {
+        const previous = this.db.sql.exec<{ value: string }>("SELECT value FROM office_records WHERE unit='todo' AND table_name='data' AND record_key=?", key).toArray()[0]?.value;
+        this.reserveMetadata(utf8Bytes(value) - utf8Bytes(previous));
+        this.db.sql.exec("INSERT INTO office_records VALUES('todo','data',?,?) ON CONFLICT(unit,table_name,record_key) DO UPDATE SET value=excluded.value", key, value);
+      },
+      remove: key => {
+        const previous = this.db.sql.exec<{ value: string }>("SELECT value FROM office_records WHERE unit='todo' AND table_name='data' AND record_key=?", key).toArray()[0]?.value;
+        this.reserveMetadata(-utf8Bytes(previous));
+        this.db.sql.exec("DELETE FROM office_records WHERE unit='todo' AND table_name='data' AND record_key=?", key);
+      },
+    }));
+  }
   constructor(private db: SqlDatabase) {
     db.sql.exec(`CREATE TABLE IF NOT EXISTS office_sessions (
       id TEXT PRIMARY KEY,header TEXT NOT NULL,inherited INTEGER NOT NULL,next_seq INTEGER NOT NULL DEFAULT 0,

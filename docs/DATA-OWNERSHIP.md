@@ -16,6 +16,16 @@ retained business document or persistent preview index is introduced.
 
 ## Authority
 
+Personal To-Do items belong to the individual user's organisation-scoped
+workspace. They use the existing metered `office_records` storage and do not
+introduce a database table. The To-Do domain owns task identity, ordering,
+checklists, private notes, preferences and mutation receipts. Links to CRM,
+mail, calendar, files and conversations are references, not copies of their
+owners or grants of access; their owners must authorise use. A personal
+follow-up does not change a CRM task. Workspace deletion removes these records;
+conversation deletion removes its references. UI and agent operations use the
+same owner and revision checks.
+
 CRM is the sole mutable store for property and People records. Property identity,
 address, category, price, room counts, confirmed facts and fact proposals belong
 to CRM. The plugin calls CRM with the signed-in or persisted job actor and fails

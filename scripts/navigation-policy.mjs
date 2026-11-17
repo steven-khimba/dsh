@@ -13,6 +13,7 @@ const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs']);
 const IGNORED_DIRECTORIES = new Set(['node_modules', 'dist', 'coverage']);
 
 const APPROVED_SIDEBAR_IDS = new Set([
+  'office-todo',
   'office-today',
   'estate-people',
   'office-calendar',
@@ -28,6 +29,7 @@ const APPROVED_DYNAMIC_SIDEBAR_IDS = new Map([
   [`${EMAIL_SOURCE}|panelId(address.id)`, 'Shared mailboxes are children of the audited Email destination.'],
 ]);
 const EXPECTED_SIDEBAR_IDS = new Map([
+  ['office-todo', 1],
   ['estate-people', 1],
   ['item.id', 1],
   ['office-calendar', 1],

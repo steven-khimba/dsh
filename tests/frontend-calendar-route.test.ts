@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { calendarRouteHash, isCalendarRoute, parseCalendarRoute } from '../apps/frontend/src/features/calendar/route.js';
+import { calendarEventId, calendarRouteHash, isCalendarRoute, parseCalendarRoute } from '../apps/frontend/src/features/calendar/route.js';
 
 describe('calendar routes', () => {
+  it('accepts an exact event reference and rejects malformed identifiers', () => {
+    const id = 'd14db951-6de7-42ec-b854-1f748d246a92';
+    expect(calendarEventId(`#calendar/event/${id}`)).toBe(id);
+    expect(isCalendarRoute(`#calendar/event/${id}`)).toBe(true);
+    expect(isCalendarRoute('#calendar/event/not-an-event')).toBe(false);
+  });
   it('round-trips each calendar view using a local calendar date', () => {
     const date = new Date(2026, 10, 13);
     for (const view of ['month', 'week', 'day'] as const) {

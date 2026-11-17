@@ -12,6 +12,10 @@ import type { FeatureProps, WorkspaceLaunch } from '../contracts/application.js'
 import { destinationOrganisation, resolveAccountLocation, type AccountSection } from '../navigation.js';
 import { PageHeader } from '../shared/PageHeader.js';
 import { TodayPage } from '../features/today/TodayPage.js';
+import { TodoCaptureDialog, type TodoCaptureInput } from '../features/todo-capture/TodoCaptureDialog.js';
+import { createTodoClient, type TodoTask } from '../adapters/todo-client.js';
+import { notifyTodoChanged } from '../adapters/todo-invalidation.js';
+import { clearTodoLaunchReceipts, createTodoLaunchReceipts } from '../adapters/todo-launch-receipts.js';
 import { WorkPage } from '../features/work/WorkPage.js';
 import { errorMessage } from '../shared/Status.js';
 import { DocumentPreviewProvider } from '../shared/DocumentPreviewPanel.js';
@@ -34,6 +38,7 @@ function timedFeature<P>(section: string, load: () => Promise<ComponentType<P>>)
 }
 
 const CalendarPage = timedFeature('calendar', async () => (await import('../features/calendar/index.js')).CalendarPage);
+const TodoPage = timedFeature('todo', async () => (await import('../features/todo/index.js')).TodoPage);
 const SettingsPage = timedFeature('settings', async () => (await import('../features/settings/index.js')).SettingsPage);
 const PeoplePage = timedFeature('people', async () => (await import('../features/people/index.js')).PeoplePage);
 const PropertiesPage = timedFeature('properties', async () => (await import('../features/properties/index.js')).PropertiesPage);
@@ -51,7 +56,7 @@ function profileFailureRequiresSuspension(error: unknown): boolean {
 }
 
 const sectionTitles: Record<AccountSection, string> = {
-  calendar: 'Calendar', today: 'Today', work: 'Your work', properties: 'Properties', people: 'People',
+  calendar: 'Calendar', todo: 'To-Do', today: 'Today', work: 'Your work', properties: 'Properties', people: 'People',
   email: 'Email', scheduled: 'Scheduled tasks', settings: 'Settings', 'agency-brand': 'Agency brand', website: 'Website',
 };
 
@@ -94,6 +99,8 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
 }) {
   const location = useLocation(), navigate = useNavigate();
   const [failure, setFailure] = useState<string>();
+  const [todoCapture, setTodoCapture] = useState<{ input: TodoCaptureInput; scope: string }>();
+  const todoConversations = useMemo(() => createTodoLaunchReceipts(profile.user.id, profile.organisationId), [profile.user.id, profile.organisationId]);
   const unauthorized = useCallback(() => { reloadProfile().catch((error: unknown) => { setFailure(errorMessage(error)); }); }, [reloadProfile]);
   const client = useOfficeClient(profile.organisationId ?? undefined, unauthorized);
   const activeOrganisation = profile.organisations.find(item => item.id === profile.organisationId);
@@ -135,7 +142,41 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
     if (!host.linkChat(context.propertyId, context.instructionId)) await host.launch(client, { intent: 'property', ...context });
   }, [client, host]);
   const onProfileChange = useCallback(async () => { await reloadProfile(); host.profileChanged(); }, [host, reloadProfile]);
-  const props: FeatureProps = { client, profile, hash: route.hash, onNavigate, onLaunch, onLinkChat, onProfileChange };
+  const onStartTodoConversation = useCallback(async (task: TodoTask, propertyId?: string) => {
+    const sourceResults = await Promise.allSettled(task.sources.map((_, index) => createTodoClient(client).source(task, index)));
+    const stale = sourceResults.find(result => result.status === 'rejected' && result.reason instanceof OfficeRequestError && result.reason.status === 409);
+    if (stale?.status === 'rejected') throw stale.reason as unknown;
+    const sources = sourceResults.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    const unavailable = sourceResults.length - sources.length;
+    const propertyAllowed = !propertyId || sources.some(source => source.type === 'property' && source.id === propertyId
+      || ['crm_task', 'enquiry', 'marketing'].includes(source.type) && source['parentId'] === propertyId
+      || source.type === 'file' && source['parentId'] === `crm:${propertyId}`);
+    if (!propertyAllowed) throw new Error('The selected property is unavailable or you no longer have access.');
+    let pending = todoConversations.get(task.id);
+    if (!pending) {
+      pending = { requestId: crypto.randomUUID(), sessionId: crypto.randomUUID(), expectedRevision: task.revision, savedAt: Date.now(), ...(propertyId ? { propertyId } : {}) };
+      todoConversations.put(task.id, pending);
+    }
+    if (pending.expectedRevision === 0) { pending.requestId = crypto.randomUUID(); pending.expectedRevision = task.revision; todoConversations.put(task.id, pending); }
+    if (pending.propertyId !== propertyId) throw new Error('Finish preparing the earlier property conversation before choosing another property.');
+    const draft = `Help me with this to-do: ${task.title}${task.notes ? `\n\n${task.notes}` : ''}${task.checklist.length ? `\n\nChecklist:\n${task.checklist.map(item => `- [${item.done ? 'x' : ' '}] ${item.title}`).join('\n')}` : ''}${sources.length ? `\n\nLinked items:\n${sources.map(source => `- ${source.type}: ${source.id}`).join('\n')}` : ''}${unavailable ? `\n\n${String(unavailable)} linked ${unavailable === 1 ? 'item is' : 'items are'} unavailable or access has changed.` : ''}`;
+    const omitted = '\n\n[Some task details were omitted. Open To-Do to review them.]';
+    const prompt = draft.length > 4000 ? `${draft.slice(0, 4000 - omitted.length)}${omitted}` : draft;
+    await host.prepareTodoConversation({ requestId: pending.requestId, sessionId: pending.sessionId, ...(pending.propertyId ? { propertyId: pending.propertyId } : {}), prompt });
+    try {
+      await client.request(`/api/todo/tasks/${encodeURIComponent(task.id)}/conversations`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requestId: pending.requestId, sessionId: pending.sessionId, expectedRevision: pending.expectedRevision }),
+      });
+    } catch (error) {
+      if (error instanceof OfficeRequestError && error.code === 'revision_conflict') { pending.expectedRevision = 0; todoConversations.put(task.id, pending); }
+      throw error;
+    }
+    notifyTodoChanged();
+    host.openTodoConversation(pending.requestId, pending.sessionId);
+    todoConversations.remove(task.id);
+  }, [client, host, todoConversations]);
+  const captureScope = JSON.stringify([profile.user.id, profile.organisationId]);
+  const props: FeatureProps = { client, profile, hash: route.hash, onNavigate, onLaunch, onLinkChat, onProfileChange, onAddTodo: input => { setTodoCapture({ input, scope: captureScope }); } };
   const organisation = profile.organisations.find(item => item.id === profile.organisationId);
   const selectOrganisation = (id: string) => {
     setFailure(undefined);
@@ -147,6 +188,7 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
       {profile.organisations.length ? <ul className="work-list">{profile.organisations.map(item => <li key={item.id}><button type="button" onClick={() => { selectOrganisation(item.id); }}>{item.name}</button></li>)}</ul> : <p>Open the invitation from your organisation to join its workspace.</p>}</>;
     switch (route.section) {
       case 'calendar': return <CalendarPage {...props} />;
+      case 'todo': return <TodoPage {...props} onStartConversation={onStartTodoConversation} />;
       case 'today': return <TodayPage {...props} />;
       case 'work': return <WorkPage {...props} filesOnly={route.hash === '#work/files'} />;
       case 'settings': return <SettingsPage {...props} onSignOut={signOut} signingOut={signingOut} />;
@@ -164,9 +206,10 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
       case 'scheduled': return <NativeDestination key="schedule" {...props} intent="schedule" />;
     }
   };
-  return <DocumentPreviewProvider key={`${profile.user.id}:${profile.organisationId ?? ''}`} client={client} scopeKey={`${profile.user.id}:${profile.organisationId ?? ''}`}><div className="embedded-account">
+  return <DocumentPreviewProvider key={`${profile.user.id}:${profile.organisationId ?? ''}`} client={client} scopeKey={`${profile.user.id}:${profile.organisationId ?? ''}`} {...(props.onAddTodo ? { onAddTodo: props.onAddTodo } : {})}><div className="embedded-account">
     <a className="skip-link" href="#main" onClick={event => { event.preventDefault(); document.querySelector<HTMLElement>('#main')?.focus(); }}>Skip to content</a>
     <main id="main" className={route.section === 'calendar' ? 'calendar-main' : undefined} tabIndex={-1} aria-busy={signingOut}>{failure ? <p role="alert" className="error-panel">{failure}</p> : null}<Suspense fallback={<PageLoading section={route.section} />}>{page()}</Suspense></main>
+    {todoCapture?.scope === captureScope ? <TodoCaptureDialog key={JSON.stringify(todoCapture.input)} input={todoCapture.input} client={client} onClose={() => { setTodoCapture(undefined); }} onSaved={() => { setTodoCapture(undefined); notifyTodoChanged(); }} /> : null}
   </div></DocumentPreviewProvider>;
 }
 
@@ -275,6 +318,7 @@ export function App() {
     const wrongFrameIdentity = value.authenticated && host.expectedUserId !== undefined && host.expectedUserId !== value.user.id;
     if (host.embedded && (!value.authenticated || identityChanged || wrongFrameIdentity)) {
       setProfile({ authenticated: false }); clearNativeComposerDrafts();
+      if (previousUserId) clearTodoLaunchReceipts(previousUserId);
       Promise.allSettled([...(previousUserId ? [clearLocalDrafts({ userId: previousUserId }), clearEstateVoiceLocal(undefined, previousUserId)] : []), host.clearParent()]).then(() => { host.redirect('/account'); }).catch(() => { host.redirect('/account'); });
       return;
     }
@@ -282,6 +326,7 @@ export function App() {
     lastUserId.current = value.authenticated ? value.user.id : undefined;
     if (previousUserId && (!value.authenticated || identityChanged)) {
       clearNativeComposerDrafts();
+      clearTodoLaunchReceipts(previousUserId);
       Promise.allSettled([clearLocalDrafts({ userId: previousUserId }), clearEstateVoiceLocal(undefined, previousUserId)]).catch(() => undefined);
     }
     setProfile(current => current && JSON.stringify(current) === JSON.stringify(value) ? current : value); setFailure(undefined);
@@ -336,6 +381,7 @@ export function App() {
     const userId = profile?.authenticated ? profile.user.id : undefined;
     client.request<{ url?: string }>('/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(async result => {
       requestVersion.current += 1; client.cancelPending(); setProfile({ authenticated: false }); clearNativeComposerDrafts();
+      if (userId) clearTodoLaunchReceipts(userId);
       await Promise.allSettled([...(userId ? [clearLocalDrafts({ userId }), clearEstateVoiceLocal(undefined, userId)] : []), host.clearParent()]);
       host.redirect(typeof result.url === 'string' ? result.url : '/account');
     }).catch((error: unknown) => { setFailure(errorMessage(error)); setSigningOut(false); });

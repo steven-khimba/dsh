@@ -10,6 +10,10 @@ import {
 const allAccess = { properties: true, people: true };
 
 describe('native account navigation consolidation', () => {
+  it('opens To-Do in its own account panel and rejects extra paths', () => {
+    expect(resolveExactAccountNavigation('todo', '#todo', allAccess)).toEqual({ panel: 'office-todo', section: 'todo', destination: '#todo' });
+    expect(resolveExactAccountNavigation('todo', '#todo/other', allAccess)).toBeNull();
+  });
   it('accepts only replay-resistant property link requests without a session identity', () => {
     const requestId = 'aab9af0d-a615-4cf8-a19c-a6014ce6cc41';
     expect(parsePropertyBridgeRequest({ propertyId: 'property-1', instructionId: 'instruction-1', requestId }, []))

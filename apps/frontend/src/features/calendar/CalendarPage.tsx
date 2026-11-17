@@ -6,7 +6,7 @@ import { usePanelActive } from '../../adapters/panel-activity.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { ConfirmDialog } from '../../shared/Dialog.js';
 import { localDateTimeInputIso, localDateTimeInputValue } from '../../shared/date-time.js';
-import { calendarRouteHash, parseCalendarRoute, type CalendarView } from './route.js';
+import { calendarEventId, calendarRouteHash, parseCalendarRoute, type CalendarView } from './route.js';
 import './calendar.css';
 
 export type CalendarPageProps = FeatureProps & {
@@ -204,10 +204,11 @@ export function layoutTimedEvents(day: Date, events: readonly CalendarEvent[]): 
   });
 }
 
-function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, onClose, onSave, onDelete }: {
+function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, onClose, onSave, onDelete, onAddTodo }: {
   readonly state: EditorState; readonly sources: readonly CalendarSource[]; readonly timeZone: string; readonly busy: boolean; readonly readOnly: boolean;
   readonly requestError: string;
   readonly onClose: () => void; readonly onSave: (fields: CalendarEventFields) => Promise<void>; readonly onDelete: (() => Promise<void>) | undefined;
+  readonly onAddTodo?: FeatureProps['onAddTodo'];
 }) {
   const event = state.event;
   const dialogRef = useRef<HTMLElement>(null);
@@ -307,7 +308,7 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
         <label>Location<input name="location" disabled={readOnly} defaultValue={event?.location ?? ''} /></label>
         <label>Notes<textarea name="notes" rows={3} disabled={readOnly} defaultValue={event?.notes ?? ''} /></label>
         {validation || requestError ? <p id="calendar-editor-error" className="calendar-dialog__error" role="alert">{validation || requestError}</p> : null}
-        <footer>{!readOnly && onDelete ? <button type="button" className="calendar-button danger ghost" disabled={busy} onClick={() => { setConfirmDelete(true); }}>Delete event</button> : <span />}
+        <footer><div>{!readOnly && onDelete ? <button type="button" className="calendar-button danger ghost" disabled={busy} onClick={() => { setConfirmDelete(true); }}>Delete event</button> : null}{event && onAddTodo ? <button type="button" className="calendar-button ghost" disabled={busy} onClick={() => { onAddTodo({ title: `Follow up on ${event.title}`, source: { type: 'calendar', id: event.id, parentId: event.calendarId } }); }}>Add to To-Do</button> : null}</div>
           <div>{readOnly ? <button type="button" className="calendar-button primary" onClick={onClose}>Close</button> : <><button type="button" className="calendar-button ghost" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="calendar-button primary" disabled={busy}>{busy ? 'Saving…' : 'Save event'}</button></>}</div></footer>
       </form>
       {confirmDelete ? <ConfirmDialog open title="Delete calendar event?" confirmLabel="Delete event" destructive busy={busy}
@@ -384,7 +385,7 @@ function TimelineView({ view, selected, eventsByDay, sourceById, canWrite, onSel
   </div>;
 }
 
-export function CalendarPage({ client: officeClient, profile, hash, onNavigate, createClient = createCalendarClient }: CalendarPageProps) {
+export function CalendarPage({ client: officeClient, profile, hash, onNavigate, onAddTodo, createClient = createCalendarClient }: CalendarPageProps) {
   const panelActive = usePanelActive();
   const owner = profile.organisationId;
   const client = useMemo(() => owner ? createClient(officeClient) : undefined, [createClient, officeClient, owner]);
@@ -429,6 +430,19 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   // Selecting another day inside the loaded month/week changes the agenda,
   // not the queried interval. Keep the request identity tied to that interval.
   const range = useMemo(() => ({ start: rangeStart, end: rangeEnd }), [rangeStart, rangeEnd]);
+
+  useEffect(() => {
+    const id = calendarEventId(hash);
+    if (!client || !id) return undefined;
+    const abort = new AbortController();
+    client.event(id, abort.signal).then(event => {
+      if (abort.signal.aborted) return;
+      const date = new Date(event.start);
+      setSelected(date); setMonth(new Date(date.getFullYear(), date.getMonth(), 1)); setView('day');
+      setError(''); setEditor({ event, date });
+    }).catch((reason: unknown) => { if (!abort.signal.aborted) { clearRevokedAccess(reason); setError(reason instanceof Error ? reason.message : 'The event is unavailable.'); } });
+    return () => { abort.abort(); };
+  }, [client, hash, clearRevokedAccess]);
 
   useEffect(() => {
     const route = parseCalendarRoute(hash);
@@ -539,6 +553,7 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
   const closeEditor = () => {
     const returnTarget = editorReturnFocus;
     setEditor(undefined);
+    if (calendarEventId(hash)) onNavigate(calendarRouteHash('day', selected));
     window.requestAnimationFrame(() => { if (returnTarget?.isConnected) returnTarget.focus(); });
   };
   const save = async (fields: CalendarEventFields) => {
@@ -575,6 +590,6 @@ export function CalendarPage({ client: officeClient, profile, hash, onNavigate, 
       </div> : <TimelineView view={view} selected={selected} eventsByDay={eventsByDay} sourceById={sourceById} canWrite={canWrite} onSelect={setDate} onOpen={openEditor} />}
       <aside id="calendar-agenda" className="calendar-agenda" aria-labelledby="calendar-agenda-title" hidden={!agendaOpen}><div className="calendar-agenda__header"><div><p>Selected day</p><h2 id="calendar-agenda-title">{dayTitle(selected)}</h2></div><button type="button" className="calendar-button ghost" disabled={!canWrite} onClick={clickEvent => { openEditor({ date: selected }, clickEvent.currentTarget); }}>Add an event</button></div>{loading && selectedEvents.length === 0 ? <p role="status">Loading events…</p> : selectedEvents.length === 0 ? <div className="calendar-agenda__empty"><p>Nothing planned for this day.</p></div> : <ol>{selectedEvents.map(item => { const source = sourceById.get(item.calendarId); return <li key={item.id}><button type="button" onClick={clickEvent => { openEditor({ event: item, date: new Date(item.start) }, clickEvent.currentTarget); }}><span className="calendar-agenda__time">{eventTime(item)}</span><strong>{item.title}</strong>{item.location ? <small>{item.location}</small> : null}<span className="calendar-agenda__source" style={{ '--calendar-color': source?.color ?? 'var(--accent)' } as CSSProperties}>{source?.name}{source?.readOnly ? ' · Read only' : ''}</span></button></li>; })}</ol>}</aside>
     </div>
-    {editor ? <EventEditor state={editor} sources={editorReadOnly ? sources.filter(source => source.id === editor.event?.calendarId) : writableSources} timeZone={timeZone} busy={busy} readOnly={editorReadOnly} requestError={error} onClose={() => { if (!busy) closeEditor(); }} onSave={save} onDelete={editor.event && !editorReadOnly ? remove : undefined} /> : null}
+    {editor ? <EventEditor state={editor} sources={editorReadOnly ? sources.filter(source => source.id === editor.event?.calendarId) : writableSources} timeZone={timeZone} busy={busy} readOnly={editorReadOnly} requestError={error} onClose={() => { if (!busy) closeEditor(); }} onSave={save} onDelete={editor.event && !editorReadOnly ? remove : undefined} {...onAddTodo ? { onAddTodo } : {}} /> : null}
   </section>;
 }

@@ -3,6 +3,8 @@ import type { EmailAccount, EmailFolder, EmailMailboxPage, EmailMessage, EmailMo
 import { ConfirmDialog } from '../../shared/Dialog.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import type { EmailController } from './controller.js';
+import type { FeatureProps } from '../../contracts/application.js';
+type TodoCaptureInput = Parameters<NonNullable<FeatureProps['onAddTodo']>>[0];
 import { MailFoldersDialog } from './MailFoldersDialog.js';
 import { EmailMessageBody } from './RichEmailBody.js';
 import { sameMailboxScope, selectionMatchesPreview, toggleMailboxSelection, type MailboxSelection } from './mailbox-selection.js';
@@ -10,7 +12,7 @@ import { sameMailboxScope, selectionMatchesPreview, toggleMailboxSelection, type
 const addresses = (values: readonly { readonly name?: string; readonly address?: string }[]) => values.map(value => value.name && value.address ? `${value.name} <${value.address}>` : value.address ?? value.name).filter(Boolean).join(', ');
 const date = (value: string) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('en-IE') : '';
 
-export function MailboxView(props: { readonly controller: EmailController; readonly accounts: readonly EmailAccount[]; readonly account: string; readonly onAccountChange: (account: string) => void; readonly onDraft: (id: string) => void; readonly onShowDrafts: () => void; readonly onFoldersChange: (folders: readonly EmailFolder[]) => void; readonly requestedFolder: string; readonly composeButton: ReactNode }) {
+export function MailboxView(props: { readonly controller: EmailController; readonly accounts: readonly EmailAccount[]; readonly account: string; readonly onAccountChange: (account: string) => void; readonly onDraft: (id: string) => void; readonly onShowDrafts: () => void; readonly onFoldersChange: (folders: readonly EmailFolder[]) => void; readonly requestedFolder: string; readonly composeButton: ReactNode; readonly onAddTodo?: (input: TodoCaptureInput) => void }) {
   const { onFoldersChange, requestedFolder } = props;
   const account = props.account;
   const [folders, setFolders] = useState<readonly EmailFolder[]>([]);
@@ -187,6 +189,7 @@ export function MailboxView(props: { readonly controller: EmailController; reado
           <span>Email</span>
         </button>
         <div className="email-reader-tools">
+          {props.onAddTodo && account === 'inbox@estate-demo.example.com' ? <GhostIconButton icon="add" label="Add to To-Do" onClick={() => { props.onAddTodo?.({ title: `Follow up: ${detail.subject || 'Email'}`, source: { type: 'email', id: String(selected), parentId: account } }); }} /> : null}
           {selectedRow?.flagsSupported !== false ? <button type="button" className="email-icon-action" aria-label={selectedRow?.flagged ? 'Unstar' : 'Star'} disabled={actionBusy} onClick={() => { run(() => mark(selectedRow?.flagged ? 'unstar' : 'star')).catch(() => undefined); }}>
             <svg viewBox="0 0 24 24" fill={selectedRow?.flagged ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z" /></svg>
           </button> : null}

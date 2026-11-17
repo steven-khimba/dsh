@@ -19,6 +19,7 @@ import { installHostedEmail } from './hosted-email.js';
 import { installExactPresent } from './present.js';
 import { TraceCorrelation } from './trace-correlation.js';
 import { installMockCalendar } from './mock-calendar.js';
+import { installTodoTools } from './todo-tools.js';
 import { apply as applyVisualize } from '@nagi-ovo/dsh-visualize';
 import { installDocumentPreviewRuntime } from './document-preview-runtime.js';
 export const name = 'hosted-office';
@@ -69,6 +70,7 @@ export async function apply(ctx: Context) {
     };
     installExactPresent(ctx, flushPersistence);
     installMockCalendar(ctx);
+    installTodoTools(ctx);
     ctx.effect(() => installDocumentPreviewRuntime(ctx));
     const queueRunOperation = (sessionId: string, operation: (signal: AbortSignal) => Promise<void>) => {
       const signal = runtimeOperations.signal;
@@ -87,13 +89,17 @@ export async function apply(ctx: Context) {
       runRetryTimers.clear();
       runRetryAttempts.clear();
     };
-    ctx.on('agent/pre-step', async ({ agent }, next) => {
+    ctx.on('agent/pre-step', async ({ agent, messages }, next) => {
       // A settled background job can wake its owner. Once stop begins, reject
       // those wakes before another model step can launch more detached work.
       if (quiescing) return { kind: 'reject' };
       clearRunRetry(agent.session.id);
       runGenerations.set(agent.session.id, (runGenerations.get(agent.session.id) ?? 0) + 1);
-      await queueRunOperation(agent.session.id, signal => rpc('/run/start', { sessionId: agent.session.id }, signal));
+      // Schedule deliveries use a typed source, set by the scheduler rather than
+      // the model. Once a scheduled message enters a run, the gateway keeps the
+      // whole run ineligible for proactive To-Do changes.
+      const scheduled = messages.some(message => (message.source as { kind: string }).kind === 'schedule');
+      await queueRunOperation(agent.session.id, signal => rpc('/run/start', { sessionId: agent.session.id, scheduled }, signal));
       if (!timers.has(agent.session.id)) timers.set(agent.session.id, setTimeout(() => {
         agent.cancel({ kind: 'hook', reason: 'The 15 minute task limit was reached.' });
         for (const job of liveJobs()) {

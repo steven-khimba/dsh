@@ -55,7 +55,7 @@ describe('frontend frame bridge', () => {
     expect(trustedOfficeParentMessage({
       data: { type: 'dsh-office:refresh-profile' }, origin: options.origin, source: {} as Window,
     } as MessageEvent, options)).toBeUndefined();
-    for (const type of ['dsh-office:back-support', 'dsh-office:back'] as const) {
+    for (const type of ['dsh-office:back-support', 'dsh-office:back', 'dsh-office:todo-invalidated'] as const) {
       expect(trustedOfficeParentMessage({ data: { type }, origin: options.origin, source } as MessageEvent, options)).toEqual({ type });
       expect(trustedOfficeParentMessage({ data: { type }, origin: 'https://attacker.example', source } as MessageEvent, options)).toBeUndefined();
       expect(trustedOfficeParentMessage({ data: { type }, origin: options.origin, source: {} as Window } as MessageEvent, options)).toBeUndefined();

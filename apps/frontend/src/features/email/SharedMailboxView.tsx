@@ -8,15 +8,18 @@ import {
 } from '../../adapters/agency-email-client.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { PageHeader } from '../../shared/PageHeader.js';
+import type { FeatureProps } from '../../contracts/application.js';
+type TodoCaptureInput = Parameters<NonNullable<FeatureProps['onAddTodo']>>[0];
 
 const displayDate = (value: string) => Number.isFinite(Date.parse(value))
   ? new Date(value).toLocaleString('en-IE')
   : '';
 
-export function SharedMailboxView({ organisationId, mailbox, createClient = createSharedMailboxClient }: {
+export function SharedMailboxView({ organisationId, mailbox, onAddTodo, createClient = createSharedMailboxClient }: {
   readonly organisationId: string;
   readonly mailbox: AgencyEmailAddress;
   readonly createClient?: (organisationId: string) => SharedMailboxClient;
+  readonly onAddTodo?: (input: TodoCaptureInput) => void;
 }) {
   const client = useMemo(() => createClient(organisationId), [createClient, organisationId]);
   const [page, setPage] = useState<SharedMailboxPage>();
@@ -83,7 +86,7 @@ export function SharedMailboxView({ organisationId, mailbox, createClient = crea
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg>
             <span>Email</span>
           </button>
-          <span>Read only</span>
+          {onAddTodo ? <GhostIconButton icon="add" label="Add to To-Do" onClick={() => { onAddTodo({ title: `Follow up: ${detail.subject || 'Email'}`, source: { type: 'email', id: selected, parentId: `shared:${mailbox.id}` } }); }} /> : null}<span>Read only</span>
         </div> : <button type="button" className="email-reader-back" data-office-native-back={selected ? '' : undefined} onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>}
         {error && selected ? <p className="email-alert error" role="alert">{error}</p> : null}
         {detail && selected ? <article><header><h3>{detail.subject || '(No subject)'}</h3><div className="email-message-meta"><p title={detail.from}><strong>From</strong> {detail.from}</p><time dateTime={detail.date}>{displayDate(detail.date)}</time></div></header><pre className="email-body">{detail.text || detail.snippet || '(Empty message)'}</pre></article>

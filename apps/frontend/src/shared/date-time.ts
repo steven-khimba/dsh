@@ -41,3 +41,13 @@ export function localDateTimeInputIso(
     throw new RangeError("Choose a valid local date and time.");
   return instant.toISOString();
 }
+
+/** Calendar date at an instant in a workspace's configured IANA time zone. */
+export function dateInTimeZone(date: Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+  const year = parts.find(part => part.type === 'year')?.value;
+  const month = parts.find(part => part.type === 'month')?.value;
+  const day = parts.find(part => part.type === 'day')?.value;
+  if (!year || !month || !day) throw new RangeError('Could not determine the workspace date.');
+  return `${year}-${month}-${day}`;
+}

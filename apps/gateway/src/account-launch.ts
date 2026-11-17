@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** Canonical account-launch destinations. Panel state only, never redirects. */
-export const accountLaunchSection = z.enum(['today', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand', 'calendar', 'website']);
+export const accountLaunchSection = z.enum(['today', 'todo', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand', 'calendar', 'website']);
 export type AccountLaunchSection = z.infer<typeof accountLaunchSection>;
 const accountEntityId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
 function accountEntitySegment(value: string | undefined): string | undefined {
@@ -42,13 +42,14 @@ export function accountLaunchDestination(section: AccountLaunchSection, destinat
   }
   if (section === 'calendar') {
     if (destination === '#calendar') return {};
+    if (/^#calendar\/event\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(destination)) return {};
     const match = /^#calendar\/(?:month|week|day)\/(\d{4}-\d{2}-\d{2})$/u.exec(destination);
     if (!match?.[1]) return null;
     const date = new Date(`${match[1]}T00:00:00Z`);
     return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === match[1] ? {} : null;
   }
   const exact: Partial<Record<AccountLaunchSection, string>> = {
-    email: '#email', scheduled: '#scheduled', settings: '#settings', 'agency-brand': '#agency-brand',
+    todo: '#todo', email: '#email', scheduled: '#scheduled', settings: '#settings', 'agency-brand': '#agency-brand',
   };
   return destination === exact[section] ? {} : null;
 }

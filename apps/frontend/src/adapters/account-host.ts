@@ -3,6 +3,7 @@ import type { WorkspaceLaunch } from '../contracts/application.js';
 import type { OfficeClient } from './office-client.js';
 import { isPanelActive, panelActivityVersion, setPanelActive } from './panel-activity.js';
 import { isOfficePerformanceSample } from './performance-timing.js';
+import { installTodoInvalidationForwarder, receiveTodoInvalidation } from './todo-invalidation.js';
 
 const initialURL = new URL(location.href);
 
@@ -43,6 +44,22 @@ export function accountHost() {
       bridge?.post({ type: changePanel ? 'dsh-office:section' : 'dsh-office:destination', value: section, destination: hash });
     },
     profileChanged() { bridge?.post({ type: 'dsh-office:profile-changed', value: 'updated' }); },
+    async prepareTodoConversation(input: { readonly requestId: string; readonly sessionId: string; readonly prompt: string; readonly propertyId?: string }): Promise<void> {
+      if (!embedded || !bridge || !trustedParentOrigin) throw new Error('Open To-Do in your workspace to start a conversation.');
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => { window.removeEventListener('message', receive); reject(new Error('The conversation is still being prepared. Try again.')); }, 30000);
+        const receive = (event: MessageEvent<unknown>) => {
+          if (event.source !== window.parent || event.origin !== trustedParentOrigin || typeof event.data !== 'object' || event.data === null) return;
+          const data = event.data as { type?: unknown; requestId?: unknown; sessionId?: unknown; error?: unknown };
+          if (data.type !== 'dsh-office:todo-chat-prepared' || data.requestId !== input.requestId || data.sessionId !== input.sessionId) return;
+          window.clearTimeout(timer); window.removeEventListener('message', receive);
+          if (typeof data.error === 'string') reject(new Error(data.error)); else resolve();
+        };
+        window.addEventListener('message', receive);
+        bridge.post({ type: 'dsh-office:prepare-todo-chat', value: input });
+      });
+    },
+    openTodoConversation(requestId: string, sessionId: string) { bridge?.post({ type: 'dsh-office:open-todo-chat', value: { requestId, sessionId } }); },
     onProfileRefresh(listener: () => void): () => void {
       if (!embedded || !bridge || !trustedParentOrigin) return () => undefined;
       let backSupported = false;
@@ -65,6 +82,7 @@ export function accountHost() {
         if (available !== lastAvailable) { lastAvailable = available; bridge.post({ type: 'dsh-office:back-state', available }); }
       };
       const observer = new MutationObserver(updateBack);
+      const stopTodoForwarding = installTodoInvalidationForwarder(() => { bridge.post({ type: 'dsh-office:todo-invalidated' }); });
       observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'inert', 'disabled', 'open', 'style', 'class'] });
       const forwardPerformance = (event: Event) => {
         const value: unknown = (event as CustomEvent<unknown>).detail;
@@ -72,7 +90,8 @@ export function accountHost() {
       };
       const receive = (event: MessageEvent<unknown>) => {
         const message = trustedOfficeParentMessage(event, { source: window.parent, origin: trustedParentOrigin });
-        if (message?.type === 'dsh-office:panel-activity') { setPanelActive(message.active); updateBack(); }
+        if (message?.type === 'dsh-office:todo-invalidated') receiveTodoInvalidation();
+        else if (message?.type === 'dsh-office:panel-activity') { setPanelActive(message.active); updateBack(); }
         else if (message?.type === 'dsh-office:back-support') {
           backSupported = true;
           document.documentElement.dataset['officeShellBack'] = '';
@@ -84,7 +103,7 @@ export function accountHost() {
       window.addEventListener('dsh-office:performance', forwardPerformance);
       bridge.post({ type: 'dsh-office:panel-ready' });
       return () => {
-        observer.disconnect(); delete document.documentElement.dataset['officeShellBack'];
+        stopTodoForwarding(); observer.disconnect(); delete document.documentElement.dataset['officeShellBack'];
         window.removeEventListener('message', receive);
         window.removeEventListener('dsh-office:performance', forwardPerformance);
       };

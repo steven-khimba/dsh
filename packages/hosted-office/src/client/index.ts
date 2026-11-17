@@ -30,6 +30,8 @@ import {
   type PropertyResultReference,
 } from './property-file-review.js';
 import { observePresentedResults, resultsAfterPresentation } from './property-result-refresh.js';
+import { observeRunningToolResults } from './todo-agent-refresh.js';
+import { todoMessageChoices, type TodoMessageChoice } from './todo-message-capture.js';
 import {
   propertyWorkBinding,
   removeUnsupportedPropertyWork,
@@ -118,6 +120,9 @@ interface ReactModule {
 
 const STYLE_ID = '@dsh-office/hosted-office/client';
 const OFFICE_CSS = `
+.dsh-todo-global{border:1px solid var(--dsw-alias-border-l3);border-radius:12px;padding:24px;width:min(430px,calc(100vw - 32px));box-sizing:border-box;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:14px/1.5 var(--dsh-font-family-text,system-ui)}
+.dsh-todo-global::backdrop{background:rgb(0 0 0 / .48)}.dsh-todo-global h2{margin:0 0 16px;font-size:20px}.dsh-todo-global label{display:grid;gap:6px}.dsh-todo-global input{box-sizing:border-box;width:100%;min-height:44px;padding:8px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:transparent;color:inherit;font:inherit}.dsh-todo-global__actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}.dsh-todo-global button,.dsh-todo-global-trigger{min-height:44px;padding:0 14px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-button-elevated-fill);color:inherit;font:inherit;cursor:pointer}
+.dsh-todo-message-picker{position:fixed;z-index:10000;inset:15% max(16px,calc((100% - 480px)/2)) auto;max-height:65vh;overflow:auto;padding:16px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l3);border-radius:8px;box-shadow:0 8px 32px #0004}.dsh-todo-message-picker button{display:block;width:100%;min-height:44px;text-align:left;white-space:normal}
 .dsh-office-mark{box-sizing:border-box;display:inline-grid;place-items:center;flex:none;border-radius:6px;background:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--accent-label,#fff);font:700 9px/1 var(--dsh-font-family-text,system-ui);letter-spacing:-.04em}
 .dsh-office-wordmark{color:var(--dsw-alias-label-primary);font:600 15px/20px var(--dsh-font-family-text,system-ui);letter-spacing:-.015em;white-space:nowrap}
 span:has(>[data-slot="conversation.hero.brand.mark"]){width:auto!important;height:auto!important;color:var(--dsw-alias-label-primary)!important;pointer-events:none}
@@ -300,6 +305,7 @@ const STARTERS = [
 ] as const;
 
 const ACCOUNT_PANELS = [
+  { id: 'office-todo', section: 'todo', label: 'To-Do' },
   { id: 'office-calendar', section: 'calendar', label: 'Calendar' },
   { id: 'office-today', section: 'today', label: 'Today' },
   { id: 'estate-properties', section: 'properties', label: 'Properties' },
@@ -381,6 +387,88 @@ moduleWindow.__ModuleLoader__.load({
     const accountPanelRegistrationListeners = new Set<() => void>();
     const contextListeners = new Set<() => void>();
     const profileRefreshListeners = new Set<() => void>();
+    const todoInvalidationListeners = new Set<() => void>();
+    const todoChatRequests = new Map<string, { sessionId: string; promise: Promise<void> }>();
+    const GlobalTodoCapture = () => {
+      const [open, setOpen] = React.useState(false);
+      const [title, setTitle] = React.useState('');
+      const [source, setSource] = React.useState<{ type: 'message'; id: string; parentId: string } | undefined>(undefined);
+      const [busy, setBusy] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const dialog = React.useRef<HTMLDialogElement | null>(null);
+      const submitting = React.useRef(false);
+      const requestId = React.useRef(crypto.randomUUID());
+      React.useEffect(() => {
+        const show = (event: Event) => {
+          const value = (event as CustomEvent<unknown>).detail;
+          if (value && typeof value === 'object') {
+            const input = value as { title?: unknown; source?: { type?: unknown; id?: unknown; parentId?: unknown } };
+            if (typeof input.title === 'string' && input.source?.type === 'message' && typeof input.source.id === 'string' && typeof input.source.parentId === 'string') {
+              setTitle(input.title); setSource({ type: 'message', id: input.source.id, parentId: input.source.parentId }); requestId.current = crypto.randomUUID();
+            }
+          } else { setSource(undefined); }
+          setError(''); setOpen(true);
+        };
+        window.addEventListener('dsh-office:open-todo-capture', show);
+        return () => { window.removeEventListener('dsh-office:open-todo-capture', show); };
+      }, []);
+      React.useEffect(() => {
+        const node = dialog.current;
+        if (open && node && !node.open) node.showModal();
+        else if (!open && node?.open) node.close();
+      }, [open]);
+      const submit = (event: Event) => {
+        event.preventDefault();
+        const current = contextStore.getSnapshot();
+        const value = title.trim();
+        if (submitting.current || !value) return;
+        if (!current?.organisationId) { setError('Choose an organisation before adding a to-do.'); return; }
+        submitting.current = true;
+        setBusy(true); setError('');
+        fetch('/office-todo/tasks', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'content-type': 'application/json', 'x-office-organisation': current.organisationId, 'idempotency-key': requestId.current },
+          body: JSON.stringify({ title: value, ...(source ? { sources: [source] } : {}) }),
+        }).then(async response => {
+          if (!response.ok) {
+            const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
+            throw new Error(body?.error?.message ?? 'Could not add this to-do.');
+          }
+          setTitle(''); setSource(undefined); setOpen(false); requestId.current = crypto.randomUUID();
+          for (const listener of todoInvalidationListeners) listener();
+        }).catch((reason: unknown) => { setError(reason instanceof Error ? reason.message : 'Could not add this to-do.'); })
+          .finally(() => { submitting.current = false; setBusy(false); });
+      };
+      return h('dialog', { ref: dialog, className: 'dsh-todo-global', 'aria-labelledby': 'dsh-todo-global-title', onCancel: (event: Event) => { event.preventDefault(); if (!busy) setOpen(false); } },
+        h('h2', { id: 'dsh-todo-global-title' }, 'Add to To-Do'),
+        h('form', { onSubmit: submit }, h('label', null, 'To-do', h('input', { required: true, maxLength: 200, value: title, onChange: (event: Event) => { requestId.current = crypto.randomUUID(); setTitle((event.target as HTMLInputElement).value); } })),
+          source ? h('p', null, 'Linked to the selected conversation message.') : null,
+          error ? h('p', { role: 'alert' }, error) : null,
+          h('div', { className: 'dsh-todo-global__actions' }, h('button', { type: 'button', disabled: busy, onClick: () => { setOpen(false); } }, 'Cancel'), h('button', { type: 'submit', disabled: busy || !title.trim() }, busy ? 'Adding…' : 'Add to-do'))));
+    };
+    const ConversationTodoCapture = (ctx: ClientContext) => (props: Record<string, unknown>) => {
+      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : '';
+      const [choices, setChoices] = React.useState<TodoMessageChoice[] | undefined>(undefined);
+      const [error, setError] = React.useState('');
+      const load = () => {
+        if (!sessionId) return;
+        const sessions = ctx.sessions as unknown as { retain(id: string, options: { source: 'controllerOperation' }): { ready: Promise<{ eventSource: { getSnapshot(): unknown } }>; release(): void } };
+        let reference: ReturnType<typeof sessions.retain>;
+        try { reference = sessions.retain(sessionId, { source: 'controllerOperation' }); }
+        catch { setError('Messages are unavailable.'); return; }
+        setError('');
+        void reference.ready.then(({ eventSource }) => { setChoices(todoMessageChoices(eventSource.getSnapshot())); }).catch(() => { setError('Messages are unavailable.'); }).finally(() => { reference.release(); });
+      };
+      return h('div', null,
+        h('button', { type: 'button', onClick: load, 'aria-label': 'Add a message to To-Do' }, 'Add message to To-Do'),
+        error ? h('span', { role: 'alert' }, error) : null,
+        choices ? h('div', { role: 'dialog', 'aria-label': 'Choose a conversation message', className: 'dsh-todo-message-picker' },
+          h('p', null, choices.length ? 'Choose a message' : 'No messages are available.'),
+          ...choices.map(choice => h('button', { type: 'button', key: choice.sequence, onClick: () => {
+            setChoices(undefined);
+            window.dispatchEvent(new CustomEvent('dsh-office:open-todo-capture', { detail: { title: choice.label.slice(0, 200), source: { type: 'message', id: String(choice.sequence), parentId: sessionId } } }));
+          } }, choice.label)), h('button', { type: 'button', onClick: () => { setChoices(undefined); } }, 'Cancel')) : null);
+    };
     let routeDestinationChanged: ((destination: string) => void) | undefined;
 
     const contextStore: SnapshotStore<OfficeContext | null> = {
@@ -535,6 +623,7 @@ moduleWindow.__ModuleLoader__.load({
     }
 
     const CalendarIcon = createIcon('M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M3 10h18 M8 14h.01 M12 14h.01 M16 14h.01 M8 18h.01 M12 18h.01 M16 18h.01');
+    const TodoIcon = createIcon('M4 6l2 2 3-3 M12 7h8 M4 13l2 2 3-3 M12 14h8 M12 20h8');
     const ScheduleIcon = createIcon('M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z M12 6v6l4 2');
     const SettingsIcon = createIcon('M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M19 13.8l1.5 1.2-2 3.5-1.9-.7a8 8 0 0 1-2.1 1.2l-.3 2h-4l-.3-2a8 8 0 0 1-2.1-1.2l-1.9.7-2-3.5 1.5-1.2a8 8 0 0 1 0-2.5L4 10.1l2-3.5 1.9.7A8 8 0 0 1 10 6.1l.3-2h4l.3 2a8 8 0 0 1 2.1 1.2l1.9-.7 2 3.5-1.5 1.2a8 8 0 0 1 0 2.5z');
     const ProfileIcon = createIcon('M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z M4.5 20a7.5 7.5 0 0 1 15 0');
@@ -696,7 +785,9 @@ moduleWindow.__ModuleLoader__.load({
             items[index]?.focus();
           } },
             h('div', { className: 'dsh-mobile-more__section' },
+              h('button', { type: 'button', role: 'menuitem', onClick: () => { setMoreOpen(false); window.dispatchEvent(new Event('dsh-office:open-todo-capture')); } }, h(TodoIcon, { size: 19 }), h('span', null, 'Add to-do')),
               h('button', { type: 'button', role: 'menuitem', onClick: () => { select('office-calendar'); } }, h(CalendarIcon, { size: 19 }), h('span', null, 'Calendar')),
+              h('button', { type: 'button', role: 'menuitem', onClick: () => { select('office-todo'); } }, h(TodoIcon, { size: 19 }), h('span', null, 'To-Do')),
               context.websiteEnabled === true && h('button', { type: 'button', role: 'menuitem', onClick: () => { select('office-website'); } }, h(PropertiesIcon, { size: 19 }), h('span', null, 'Website')),
               h('button', { type: 'button', role: 'menuitem', onClick: () => { select('dsh-email.workbench'); } }, h(EmailIcon, { size: 19 }), h('span', null, 'Email')),
               h('button', { type: 'button', role: 'menuitem', onClick: () => { select('schedules'); } }, h(ScheduleIcon, { size: 19 }), h('span', null, 'Scheduled tasks')),
@@ -818,10 +909,72 @@ moduleWindow.__ModuleLoader__.load({
         React.useEffect(() => {
           if (accountOrigin === undefined) return;
           const origin = new URL(accountOrigin).origin;
+          const refreshTodo = () => { frame.current?.contentWindow?.postMessage({ type: 'dsh-office:todo-invalidated' }, origin); };
+          todoInvalidationListeners.add(refreshTodo);
+          return () => { todoInvalidationListeners.delete(refreshTodo); };
+        }, [accountOrigin]);
+        React.useEffect(() => {
+          if (accountOrigin === undefined) return;
+          const origin = new URL(accountOrigin).origin;
           const receive = (event: MessageEvent<unknown>) => {
             const panelWindow = frame.current?.contentWindow;
             if (event.origin !== origin || !panelWindow || event.source !== panelWindow) return;
             const data = event.data as { type?: unknown; value?: unknown; destination?: unknown } | null;
+            if (data?.type === 'dsh-office:prepare-todo-chat' && section === 'todo' && ctx.layout.panelInfo.getSnapshot().activePanelId === panelId) {
+              const value = data.value as { requestId?: unknown; sessionId?: unknown; prompt?: unknown; propertyId?: unknown } | null;
+              if (!value || typeof value.requestId !== 'string' || !/^[0-9a-f-]{36}$/iu.test(value.requestId)
+                || typeof value.sessionId !== 'string' || !/^[0-9a-f-]{36}$/iu.test(value.sessionId)
+                || typeof value.prompt !== 'string' || value.prompt.length > 4000
+                || value.propertyId !== undefined && !isEntityId(value.propertyId)) return;
+              const requestId = value.requestId, sessionId = value.sessionId, prompt = value.prompt;
+              const propertyId = value.propertyId;
+              let pending = todoChatRequests.get(requestId);
+              if (pending && pending.sessionId !== sessionId) return;
+              if (!pending) {
+                const promise = (async () => {
+                  const workspace = await resolvePrivateWorkspace(ctx, new AbortController().signal);
+                  if (!ctx.sessions.list.getSnapshot().byId[sessionId]) {
+                    await ctx.sessions.refresh();
+                    if (!ctx.sessions.list.getSnapshot().byId[sessionId]) {
+                      const created = await ctx.sessions.create({ workspaceId: workspace.workspaceId, sessionId });
+                      if (created !== sessionId) throw new Error('The conversation could not be created.');
+                    }
+                  }
+                  if (propertyId) {
+                    const path = `/sessions/${encodeURIComponent(sessionId)}/property-binding`;
+                    const existing = await fetch(path, { credentials: 'same-origin', headers: { accept: 'application/json' } });
+                    if (!existing.ok) throw new Error('The property context could not be authorised.');
+                    let bound = await existing.json() as Partial<PropertySessionBinding> | null;
+                    if (!bound) {
+                      const response = await fetch(path, {
+                        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', accept: 'application/json' },
+                        body: JSON.stringify({ propertyId, bindingMode: 'manual', confirmed: true }),
+                      });
+                      if (!response.ok) throw new Error('The property context could not be authorised.');
+                      bound = await response.json() as Partial<PropertySessionBinding>;
+                    }
+                    if (bound.sessionId !== sessionId || bound.propertyId !== propertyId || !hasNativePropertyBootstrapBoundary(bound)) throw new Error('The property context could not be verified.');
+                  }
+                  const binding = ctx.sessions.binding(sessionId);
+                  if (!binding || ctx.conversation.input.requestDraftInitialization(binding, { prompt, whenDraftExists: 'keep' }) === 'blocked') throw new Error('The conversation draft could not be prepared.');
+                })();
+                pending = { sessionId, promise }; todoChatRequests.set(requestId, pending);
+                promise.catch(() => { if (todoChatRequests.get(requestId)?.promise === promise) todoChatRequests.delete(requestId); });
+              }
+              pending.promise.then(() => panelWindow.postMessage({ type: 'dsh-office:todo-chat-prepared', requestId, sessionId }, origin))
+                .catch(() => panelWindow.postMessage({ type: 'dsh-office:todo-chat-prepared', requestId, sessionId, error: 'The conversation could not be prepared. Try again.' }, origin));
+              return;
+            }
+            if (data?.type === 'dsh-office:open-todo-chat' && section === 'todo' && ctx.layout.panelInfo.getSnapshot().activePanelId === panelId) {
+              const value = data.value as { requestId?: unknown; sessionId?: unknown } | null;
+              if (value && typeof value.requestId === 'string' && typeof value.sessionId === 'string'
+                && todoChatRequests.get(value.requestId)?.sessionId === value.sessionId) ctx.uiWorkspace.openSession(value.sessionId);
+              return;
+            }
+            if (data?.type === 'dsh-office:todo-invalidated' && ctx.layout.panelInfo.getSnapshot().activePanelId === panelId) {
+              for (const listener of todoInvalidationListeners) listener();
+              return;
+            }
             if (data?.type === 'dsh-office:back-state' && typeof (data as { available?: unknown }).available === 'boolean') {
               const available = (data as { available: boolean }).available;
               mobileBack.set(panelId, available ? () => {
@@ -1960,11 +2113,25 @@ moduleWindow.__ModuleLoader__.load({
         ctx.effect(installStyles, 'hosted-office: client styles');
         ctx.effect(installAccessibleOfficeCopy, 'hosted-office: accessible office copy');
         ctx.effect(installOfficeTitle, 'hosted-office: document title');
+        ctx.effect(() => observeRunningToolResults(
+          ctx.sessions as unknown as Parameters<typeof observeRunningToolResults>[0],
+          () => { for (const listener of todoInvalidationListeners) listener(); },
+        ), 'hosted-office: refresh To-Do after agent tools');
         ctx.effect(() => installMobileGuideGuard(ctx), 'hosted-office: mobile guide');
         ctx.effect(() => installNativeMobileBack(ctx), 'hosted-office: mobile back');
         ctx.slots.inject('shell.bottom', () => ctx.slots.register(
           { name: 'shell.bottom' },
           MobileShell(ctx),
+        ));
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register(
+          { name: 'shell.overlay', id: 'office-todo-capture' }, GlobalTodoCapture,
+        ));
+        ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
+          { name: 'conversation.session.header.actions', id: 'office-todo-message', order: 30 }, ConversationTodoCapture(ctx),
+        ));
+        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register(
+          { name: 'sidebar.footer.action', id: 'office-todo-add' },
+          () => h('button', { type: 'button', className: 'dsh-todo-global-trigger', onClick: () => { window.dispatchEvent(new Event('dsh-office:open-todo-capture')); } }, 'Add to-do'),
         ));
         ctx.effect(() => installNativeDraftRecovery(ctx, () => draftIdentity(officeContext), contextStore.subscribe), 'hosted-office: private drafts');
         ctx.effect(() => installNativeAppearanceBridge({
@@ -2238,6 +2405,7 @@ moduleWindow.__ModuleLoader__.load({
           name: 'conversation.composer.dock', id: 'usage', order: 1, priority: -100,
         }, Empty));
         const navigation = [
+          { id: 'office-todo', order: -82, label: 'To-Do', component: TodoIcon },
           { id: 'office-calendar', order: -81, label: 'Calendar', component: CalendarIcon },
           { id: 'schedules', order: -80, label: 'Scheduled tasks', component: ScheduleIcon },
         ];

@@ -3,6 +3,9 @@ import { destinationOrganisation, resolveAccountLocation } from "../apps/fronten
 
 const access = { agencyExperience: true, peopleEnabled: true, crmScope: "full" as const, settingsElevated: true };
 describe("frontend account navigation", () => {
+  it("opens To-Do as a private workspace destination", () => {
+    expect(resolveAccountLocation('#todo', access)).toEqual({ section: 'todo', hash: '#todo', redirected: false });
+  });
   it("opens the authorised private calendar for agency and general workspaces", () => {
     for (const value of [access, { agencyExperience: false, peopleEnabled: false }]) {
       expect(resolveAccountLocation("#calendar", value)).toEqual({ section: "calendar", hash: "#calendar", redirected: false });

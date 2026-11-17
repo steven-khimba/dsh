@@ -6,6 +6,9 @@ export interface CalendarRoute {
 }
 
 const calendarRoute = /^#calendar\/(month|week|day)\/(\d{4})-(\d{2})-(\d{2})$/u;
+const calendarEventRoute = /^#calendar\/event\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/iu;
+
+export function calendarEventId(hash: string): string | undefined { return calendarEventRoute.exec(hash)?.[1]; }
 
 export function parseCalendarRoute(hash: string): CalendarRoute | undefined {
   const match = calendarRoute.exec(hash);
@@ -28,5 +31,5 @@ export function calendarRouteHash(view: CalendarView, date: Date): string {
 }
 
 export function isCalendarRoute(hash: string): boolean {
-  return hash === '#calendar' || parseCalendarRoute(hash) !== undefined;
+  return hash === '#calendar' || parseCalendarRoute(hash) !== undefined || calendarEventId(hash) !== undefined;
 }

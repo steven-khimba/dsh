@@ -7,7 +7,7 @@ export interface WorkspaceLaunch {
   readonly prompt?: string;
   readonly propertyId?: string;
   readonly instructionId?: string;
-  readonly section?: 'today' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar' | 'website';
+  readonly section?: 'today' | 'todo' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar' | 'website';
   readonly destination?: string;
 }
 
@@ -20,4 +20,5 @@ export interface FeatureProps {
   readonly onLaunch: (input: WorkspaceLaunch) => Promise<void>;
   readonly onProfileChange: () => Promise<void>;
   readonly onLinkChat: (context: { readonly propertyId: string; readonly instructionId?: string }) => Promise<void>;
+  readonly onAddTodo?: (input: { readonly title: string; readonly source: { readonly type: 'property' | 'person' | 'email' | 'calendar' | 'file' | 'message' | 'marketing' | 'enquiry' | 'crm_task'; readonly id: string; readonly parentId?: string } }) => void;
 }

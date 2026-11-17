@@ -222,7 +222,7 @@ export interface LaunchContext {
   };
   conversation: {
     input: {
-      requestDraftInitialization(binding: unknown, options: { prompt: string; whenDraftExists: 'replace' }): 'applied' | 'preserved' | 'blocked';
+      requestDraftInitialization(binding: unknown, options: { prompt: string; whenDraftExists: 'replace' | 'keep' }): 'applied' | 'preserved' | 'blocked';
     };
   };
   accountNavigation?: {

@@ -13,6 +13,7 @@ export interface MobileShellModel {
 }
 
 const panelLabels: Readonly<Record<string, string>> = {
+  'office-todo': 'To-Do',
   'office-today': 'Today',
   'estate-properties': 'Properties',
   'estate-people': 'People',

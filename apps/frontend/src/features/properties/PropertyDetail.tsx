@@ -1,4 +1,5 @@
 import { PageHeader } from '../../shared/PageHeader.js';
+import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   CatalogueProperty,
@@ -424,7 +425,7 @@ export function PropertyDetail({
         <img className="property-hero__photo" src={heroImage} alt="" onError={() => { setFailedHeroImage(heroImage); }} />
         {toolbar}
       </div> : toolbar}
-      <PageHeader title={summary.title} />
+      <PageHeader title={summary.title} actions={props.onAddTodo ? <GhostIconButton icon="add" label="Add to To-Do" onClick={() => { props.onAddTodo?.({ title: `Follow up on ${summary.title}`, source: { type: 'property', id: property.id } }); }} /> : undefined} />
       {failure ? <Status message={failure} error /> : null}
       <header className="property-hero property-hero--field-notes">
         <div className="property-hero__identity">
@@ -734,6 +735,7 @@ export function PropertyDetail({
             heading={heading}
             onSaved={refreshData}
             canPublishWebsite={canPublishWebsite}
+            {...props.onAddTodo ? { onAddTodo: props.onAddTodo } : {}}
           />
         ))}
       </div> : null}

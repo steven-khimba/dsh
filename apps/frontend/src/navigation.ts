@@ -1,7 +1,7 @@
 import { isCalendarRoute } from './features/calendar/route.js';
 import { decodeEntityRouteSegment, encodeEntityRouteSegment } from './contracts/entity-route.js';
 
-export type AccountSection = 'today' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar' | 'website';
+export type AccountSection = 'today' | 'todo' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar' | 'website';
 export interface AccountLocation { readonly section: AccountSection; readonly hash: string; readonly redirected: boolean }
 export interface AccountAccess { readonly agencyExperience: boolean; readonly peopleEnabled: boolean; readonly crmScope?: 'full' | 'catalogue_demo' | null; readonly estateEnabled?: boolean; readonly settingsElevated?: boolean }
 
@@ -78,6 +78,7 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
     ? { section: 'people', hash: peopleHash, redirected: peopleHash !== hash }
     : { section: home, hash: `#${home}`, redirected: true };
   if (isCalendarRoute(hash)) return { section: 'calendar', hash, redirected: false };
+  if (hash === '#todo') return { section: 'todo', hash, redirected: false };
   if (hash === '#email') return { section: 'email', hash, redirected: false };
   if (hash === '#scheduled') return { section: 'scheduled', hash, redirected: false };
   if (/^#settings\/(?:account|agency|connections|team|history|advanced)$/u.test(hash)) {

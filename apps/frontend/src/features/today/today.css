@@ -77,3 +77,12 @@
  .today-dashboard .today-grid, .today-dashboard .today-secondary { gap:14px; }
  .today-dashboard .today-section { padding:20px; }
 }
+.today-todos { margin:0; padding:0; list-style:none; }
+.today-todos li { display:flex; align-items:center; gap:10px; min-height:64px; border-top:1px solid var(--line); }
+.today-todos li:first-child { border-top:0; }
+.today-todos li > div { display:grid; gap:4px; min-width:0; padding:10px 0; }
+.today-todos strong { font-size:14px; font-weight:550; overflow-wrap:anywhere; }
+.today-todos li > div > span { color:var(--muted); font-size:12px; }
+.today-todos__complete { display:grid; flex:none; place-items:center; width:44px; height:44px; padding:0; border:0; background:transparent; cursor:pointer; }
+.today-todos__complete > span { width:19px; height:19px; border:1.5px solid var(--muted); border-radius:50%; }
+.today-todos__complete:hover > span { border-color:var(--blue); background:var(--soft); }

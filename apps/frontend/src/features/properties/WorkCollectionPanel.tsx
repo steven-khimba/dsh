@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
+import type { FeatureProps } from "../../contracts/application.js";
+import { GhostIconButton } from "../../shared/GhostIconButton.js";
 import type {
   JsonRecord,
   PropertyClient,
@@ -196,6 +198,7 @@ export function WorkCollectionPanel({
   heading,
   onSaved,
   canPublishWebsite = false,
+  onAddTodo,
 }: {
   readonly client: PropertyClient;
   readonly propertyId: string;
@@ -206,6 +209,7 @@ export function WorkCollectionPanel({
   readonly heading: string;
   readonly onSaved: () => void;
   readonly canPublishWebsite?: boolean;
+  readonly onAddTodo?: FeatureProps["onAddTodo"];
 }) {
   const [page, setPage] = useState<WorkPage>();
   const [failure, setFailure] = useState("");
@@ -343,6 +347,8 @@ export function WorkCollectionPanel({
                   {record.kind === "document" && isPreviewableDocument(documentContentType, documentFilename) ? <button type="button" className="text-button" onClick={() => { openDocumentPreview({ source: { owner: "crm", documentId: record.id }, filename: documentFilename, contentType: documentContentType }); }}>{recordTitle(record)}</button> : <strong>{recordTitle(record)}</strong>}
                   <small>{recordMeta(record)}</small>
                 </span>
+                {onAddTodo && (record.kind === "task" || record.kind === "enquiry") ? <GhostIconButton icon="add" label={`Add ${recordTitle(record)} to To-Do`} onClick={() => { onAddTodo({ title: recordTitle(record), source: { type: record.kind === "task" ? "crm_task" : "enquiry", id: record.id, parentId: propertyId } }); }} /> : null}
+                {onAddTodo && record.kind === "document" ? <GhostIconButton icon="add" label={`Add ${recordTitle(record)} to To-Do`} onClick={() => { onAddTodo({ title: `Follow up on ${recordTitle(record)}`, source: { type: "file", id: record.id, parentId: `crm:${propertyId}` } }); }} /> : null}
                 {canMutate && nextStatuses.length ? (
                   <select
                     aria-label={`Status for ${recordTitle(record)}`}

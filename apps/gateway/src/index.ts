@@ -24,6 +24,7 @@ import { z } from 'zod';
 import { auth, authenticated, organisationContext, readPrincipal, sessionCookie } from './auth.js';
 import { email } from './email.js';
 import { mockCalendar } from './calendar-mock.js';
+import { todo } from './todo.js';
 import { connections } from './connections.js';
 import { membership, privateWorkspace, audit } from './db.js';
 import { boundedBody, boundedJson, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
@@ -217,6 +218,7 @@ app.route('/api/estate-agents', estateAgents);
 app.route('/api/drafts', drafts);
 app.route('/api/email', email);
 app.route('/api/calendar-mock', mockCalendar);
+app.route('/api/todo', todo);
 app.route('/api/crm', crmAccountRoutes);
 app.route('/api/property-results', propertyResults);
 app.route('/api/property-files', propertyFiles);
@@ -476,7 +478,7 @@ const sharedAccountPaths = [
   '/api/crm',
   estateWelcomeImage, '/office-assets',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents',
-  '/api/today', '/api/drafts', '/api/calendar-mock', '/api/email', '/api/files', '/api/property-results', '/api/property-files', '/api/document-previews',
+  '/api/today', '/api/drafts', '/api/calendar-mock', '/api/todo', '/api/email', '/api/files', '/api/property-results', '/api/property-files', '/api/document-previews',
   '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo', '/api/agency-email-addresses', '/api/website-pages',
 ];
 
@@ -642,6 +644,13 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   if (propertyResultResponse) return propertyResultResponse;
   if (url.pathname === '/office-drafts' || url.pathname.startsWith('/office-drafts/')) {
     return workspaceDraftRequest(request, env, { userId: allowed.user_id, organisationId: allowed.organisation_id });
+  }
+  if (url.pathname === '/office-todo/tasks') {
+    if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
+    if (request.headers.get('x-office-organisation') !== allowed.organisation_id) return Response.json({ error: 'This request belongs to a different organisation.' }, { status: 409 });
+    const target = new URL(request.url);
+    target.pathname = '/todo/tasks';
+    return env.WORKSPACES.getByName(workspaceId).todoRequest(new Request(target, request));
   }
   if (url.pathname === '/office-context' && request.method === 'GET') {
     const [estate, profile, theme, crmAccess] = await Promise.all([

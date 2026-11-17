@@ -46,7 +46,9 @@ function PreviewPageImage({ item, active, zoom, onLoad, onError }: { readonly it
   </figure>;
 }
 
-function Panel({ client, scopeKey, request, onClose }: { readonly client: PreviewClient; readonly scopeKey: string; readonly request: DocumentPreviewRequest; readonly onClose: () => void }) {
+type CaptureFile = (input: { readonly title: string; readonly source: { readonly type: 'file'; readonly id: string } }) => void;
+
+function Panel({ client, scopeKey, request, onClose, onAddTodo }: { readonly client: PreviewClient; readonly scopeKey: string; readonly request: DocumentPreviewRequest; readonly onClose: () => void; readonly onAddTodo?: CaptureFile }) {
   const titleId = useId(), statusId = useId();
   const dialog = useRef<HTMLDialogElement>(null), pagesElement = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<PreviewState>(), [failure, setFailure] = useState('');
@@ -108,7 +110,7 @@ function Panel({ client, scopeKey, request, onClose }: { readonly client: Previe
     onCancel={event => { event.preventDefault(); onClose(); }} onClick={event => { if (event.target === dialog.current) onClose(); }}>
     <div className="document-preview-shell">
       <header className="document-preview-header"><div><h2 id={titleId}>{state?.filename || request.filename || 'Document preview'}</h2><p id={statusId}>{state?.converted ? 'Converted preview' : 'Document preview'}{state?.spreadsheetLayout ? ' · Uses spreadsheet print layout' : ''}</p></div>
-        <div className="document-preview-actions">{downloadUrl ? <a className="secondary" href={downloadUrl} download>Download original</a> : null}<button type="button" className="document-preview-close" aria-label="Close preview" onClick={onClose}>×</button></div></header>
+        <div className="document-preview-actions">{request.source.owner === 'workspace-file' && onAddTodo ? <button type="button" className="secondary" onClick={() => { if (request.source.owner === 'workspace-file') onAddTodo({ title: `Follow up on ${request.filename || 'file'}`, source: { type: 'file', id: request.source.artifactId } }); }}>Add to To-Do</button> : null}{downloadUrl ? <a className="secondary" href={downloadUrl} download>Download original</a> : null}<button type="button" className="document-preview-close" aria-label="Close preview" onClick={onClose}>×</button></div></header>
       {state?.status === 'ready' && !failure && pages.length ? <div className="document-preview-toolbar" role="toolbar" aria-label="Preview controls">
         <button type="button" className="secondary" onClick={() => { setZoom(100); }}>Fit width</button>
         <label>Zoom <input type="range" min="50" max="200" step="10" value={zoom} onChange={event => { setZoom(Number(event.currentTarget.value)); }}/><output>{String(zoom)}%</output></label>
@@ -125,11 +127,11 @@ function Panel({ client, scopeKey, request, onClose }: { readonly client: Previe
   </dialog>;
 }
 
-export function DocumentPreviewProvider({ client, scopeKey, children }: { readonly client: PreviewClient; readonly scopeKey: string; readonly children: ReactNode }) {
+export function DocumentPreviewProvider({ client, scopeKey, children, onAddTodo }: { readonly client: PreviewClient; readonly scopeKey: string; readonly children: ReactNode; readonly onAddTodo?: CaptureFile | undefined }) {
   const generation = useRef(0);
   const [active, setActive] = useState<{ readonly scopeKey: string; readonly generation: number; readonly request: DocumentPreviewRequest }>();
   useEffect(() => { const opened = (event: WindowEventMap[typeof DOCUMENT_PREVIEW_EVENT]) => { setActive({ scopeKey, generation: ++generation.current, request: event.detail }); }; window.addEventListener(DOCUMENT_PREVIEW_EVENT, opened); return () => { window.removeEventListener(DOCUMENT_PREVIEW_EVENT, opened); }; }, [scopeKey]);
   useEffect(() => { queueMicrotask(() => { setActive(current => current?.scopeKey === scopeKey ? current : undefined); }); }, [scopeKey]);
   const displayed = active?.scopeKey === scopeKey ? active : undefined;
-  return <>{children}{displayed ? <Panel key={`${scopeKey}:${String(displayed.generation)}`} client={client} scopeKey={scopeKey} request={displayed.request} onClose={() => { setActive(undefined); }}/> : null}</>;
+  return <>{children}{displayed ? <Panel key={`${scopeKey}:${String(displayed.generation)}`} client={client} scopeKey={scopeKey} request={displayed.request} onClose={() => { setActive(undefined); }} {...onAddTodo ? { onAddTodo } : {}}/> : null}</>;
 }

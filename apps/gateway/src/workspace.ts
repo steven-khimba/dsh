@@ -14,6 +14,11 @@ import { handleEstateRuntimeRequest } from './estate-runtime-bridge.js';
 import { CurrentPropertyWorkUnavailable, currentPropertyWorkModelContext, handleCrmRuntimeRequest } from './crm-integration.js';
 import { estateDemoMail } from './email-mock.js';
 import { DEFAULT_MOCK_CALENDAR_PRESET, handleMockCalendarRequest, MOCK_CALENDAR_STORAGE_KEY } from './calendar-mock.js';
+import { guardedTodoStore, handleTodoRequest } from './todo.js';
+import { validateTodoSources, type TodoSource } from './todo-sources.js';
+import { resolveTodoWorkspaceSource } from './todo-workspace-sources.js';
+import { handleTodoProactiveRequest, type TodoActor } from './todo-proactive.js';
+import { handleTodoConversationRequest, deleteTodoSessionReferences } from './todo-conversations.js';
 export { ContainerProxy };
 
 interface Artifact extends Record<string, SqlStorageValue> { id: string; filename: string; key: string; bytes: number; content_type: string; digest: string; status: string; kind: string; created_at: number; created_at_ms: number | null; }
@@ -191,6 +196,7 @@ export class Workspace extends Container<Env> {
   enableInternet = false;
   allowedHosts = ['office.internal'];
   private store: WorkspaceStore;
+  private todoRunVersion = 0;
   private starting?: Promise<void>;
   private stopping?: Promise<void>;
   private deleting = false;
@@ -558,6 +564,7 @@ export class Workspace extends Container<Env> {
       }
       await this.purgeDeleted();
       this.ctx.storage.sql.exec("DELETE FROM office_artifacts WHERE status='purged'");
+      this.todoRunVersion += 1;
       await this.ctx.storage.delete('run');
       await this.setOutboundByHost('office.internal', 'office', { workspaceId: workspace.id, epoch });
       const shared = this.env.WORKSPACE_ROUTING === 'shared';
@@ -602,6 +609,7 @@ export class Workspace extends Container<Env> {
   private async discardFailedRuntime(): Promise<void> {
     try { await this.destroy(); }
     catch (error) { console.error(JSON.stringify({ event: 'workspace_failed_bootstrap_cleanup_failed', category: error instanceof Error ? error.name : 'Unknown' })); }
+    this.todoRunVersion += 1;
     await this.ctx.storage.delete('run');
     await this.ctx.storage.delete('epoch');
     await this.ctx.storage.delete('initialising');
@@ -811,6 +819,7 @@ export class Workspace extends Container<Env> {
       // Drain any delayed onStop without using containerFetch, which would
       // implicitly start a replacement merely to stop it again.
       await super.stop();
+      this.todoRunVersion += 1;
       await this.ctx.storage.delete('run');
       await this.ctx.storage.delete('epoch');
       await this.ctx.storage.delete('initialising');
@@ -828,6 +837,7 @@ export class Workspace extends Container<Env> {
     // delayed SDK onStop delivery is no longer part of correctness.
     await this.ctx.storage.delete('epoch');
     await this.ctx.storage.delete('initialising');
+    this.todoRunVersion += 1;
     await this.ctx.storage.delete('run');
     await this.destroy();
   }
@@ -850,6 +860,7 @@ export class Workspace extends Container<Env> {
     // An old monitor callback can resume after a replacement has started.
     // Only clear state that still belongs to the epoch observed on entry.
     if (currentEpoch !== stoppedEpoch || (this.bootstrappingEpoch && this.bootstrappingEpoch === currentEpoch)) return;
+    this.todoRunVersion += 1;
     await this.ctx.storage.delete('run');
     await this.ctx.storage.delete('epoch');
     await this.ctx.storage.delete('initialising');
@@ -1165,6 +1176,34 @@ export class Workspace extends Container<Env> {
     // Source visibility and write access are selected here, on the trusted server side.
     return handleMockCalendarRequest(request, this.ctx.storage, DEFAULT_MOCK_CALENDAR_PRESET);
   }
+  async todoRequest(request: Request, actor?: TodoActor, runVersion?: number, verifiedSources: TodoSource[] = []): Promise<Response> {
+    const workspace = await this.record();
+    if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is unavailable', { status: 409 });
+    const store = runVersion === undefined ? this.store : guardedTodoStore(this.store,
+      () => runVersion === this.todoRunVersion && !this.stopping && !this.deleting);
+    const path = new URL(request.url).pathname;
+    if (path === '/todo/preferences' || path === '/todo/proactive' || path === '/todo/proactive/recent' || /^\/todo\/proactive\/[0-9a-f-]+\/undo$/iu.test(path)) return handleTodoProactiveRequest(request, store, actor);
+    const currentConversation = /^\/todo\/tasks\/([0-9a-f-]+)\/current-conversation$/iu.exec(path);
+    if (currentConversation?.[1] && request.method === 'POST') {
+      if (!actor) return new Response('A live conversation is required', { status: 403 });
+      try {
+        const input = z.object({ requestId: z.uuid(), expectedRevision: z.number().int().positive() }).strict().parse(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4096))) as unknown);
+        const link = new Request(request.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...input, sessionId: actor.rootSessionId }) });
+        return await handleTodoConversationRequest(link, store, currentConversation[1]);
+      } catch { return new Response('Invalid conversation link', { status: 400 }); }
+    }
+    const conversation = /^\/todo\/tasks\/([0-9a-f-]+)\/conversations$/iu.exec(path);
+    if (conversation?.[1] && request.method === 'POST') {
+      if (actor) return new Response('Use the active conversation', { status: 403 });
+      return handleTodoConversationRequest(request, store, conversation[1]);
+    }
+    return handleTodoRequest(request, store, sources => validateTodoSources(this.env, { userId: workspace.user_id, organisationId: workspace.organisation_id }, sources, source => {
+      if (!actor && source.type === 'email' && verifiedSources.some(item => item.type === source.type && item.id === source.id && item.parentId === source.parentId)) return Promise.resolve(true);
+      return resolveTodoWorkspaceSource(source, {
+      calendarRequest: input => this.calendarRequest(input), artifact: id => this.artifact(id), store: this.store,
+      });
+    }));
+  }
   async deleteArtifact(id: string, version: number): Promise<boolean> {
     return this.withMaintenance(async () => {
       await this.record();
@@ -1190,6 +1229,7 @@ export class Workspace extends Container<Env> {
       const archive = await this.traces();
       await this.scheduleTraceDrain();
       await archive.deleteSession(id);
+      deleteTodoSessionReferences(this.store, id);
       this.store.deleteSession(id);
       await this.reconcileScheduleWake();
       // Mark-and-sweep inside one synchronous transaction keeps the scan
@@ -1334,6 +1374,21 @@ export class Workspace extends Container<Env> {
       this.renewActivityTimeout();
       return this.calendarRequest(request);
     }
+    if (path === '/todo' || path.startsWith('/todo/')) {
+      const runVersion = this.todoRunVersion;
+      if (!await this.runtimeAuthorised(epoch)) return new Response('Workspace access is unavailable', { status: 403 });
+      const sessionId = request.headers.get('x-office-session-id');
+      if (!sessionId) return new Response('To-Do tools require an active conversation', { status: 403 });
+      try { await this.activePropertySessionContext(sessionId); }
+      catch { return new Response('To-Do tools require an active conversation', { status: 403 }); }
+      const active = await this.ctx.storage.get<{ sessionId: string; scheduled?: boolean }>('run');
+      if (!active) return new Response('To-Do tools require an active conversation', { status: 403 });
+      if (path === '/todo/proactive' && request.method === 'POST' && active.scheduled !== false) {
+        return new Response('Proactive To-Do changes require an interactive conversation', { status: 403 });
+      }
+      if (runVersion !== this.todoRunVersion) return new Response('To-Do run lease expired', { status: 403 });
+      return this.todoRequest(request, { sessionId, rootSessionId: active.sessionId }, runVersion);
+    }
     if (this.stopping && (path === '/run/start' || path.startsWith('/mcp/') || path.startsWith('/estate-agents/') || path.startsWith('/crm/v1/') || path.endsWith('/messages'))) return new Response('Workspace is stopping', { status: 409 });
     // Actual task activity keeps the runtime alive; account status polling does not.
     if (path === '/run/start' || path.startsWith('/mcp/') || path.startsWith('/estate-agents/') || path.startsWith('/crm/v1/') || path.endsWith('/messages')) this.renewActivityTimeout();
@@ -1364,12 +1419,13 @@ export class Workspace extends Container<Env> {
     const body: unknown = request.method === 'POST' ? JSON.parse(new TextDecoder().decode(await boundedBody(request, 4 * 1024 * 1024))) : {};
     if(epoch!==await this.ctx.storage.get('epoch'))return new Response('Stale runtime',{status:403});
     if (path === '/run/start') {
-      const { sessionId } = z.object({ sessionId: z.string() }).parse(body);
+      this.todoRunVersion += 1;
+      const { sessionId, scheduled } = z.object({ sessionId: z.string(), scheduled: z.boolean().optional() }).parse(body);
       if (this.bindingSessions.has(sessionId)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
       const result = await this.ctx.storage.transaction(async tx => {
         if (epoch !== await tx.get('epoch') || this.stopping) return { status: 403, error: 'Runtime is no longer active' };
         if (this.bindingSessions.has(sessionId)) return { status: 409, error: 'This conversation is being linked to a property.' };
-        const current = await tx.get<{ sessionId: string; startedAt: number }>('run');
+        const current = await tx.get<{ sessionId: string; startedAt: number; scheduled?: boolean }>('run');
         if (current && current.sessionId !== sessionId) {
           try { this.store.activeSessionBinding(current.sessionId, sessionId); }
           catch { return { status: 409, error: 'Another task is running. Stop it or wait for it to finish.' }; }
@@ -1379,13 +1435,15 @@ export class Workspace extends Container<Env> {
           catch { return { status: 409, error: 'A delegated task requires its parent conversation to be active.' }; }
         }
         if (current && now() - current.startedAt > integerLimit(this.env.MAX_RUN_SECONDS, 900, 86400)) return { status: 429, error: 'Task time limit reached' };
-        if (!current) await tx.put('run', { sessionId, startedAt: now() });
+        if (!current) await tx.put('run', { sessionId, startedAt: now(), scheduled: scheduled !== false });
+        else if (scheduled === true && current.scheduled !== true) await tx.put('run', { ...current, scheduled: true });
         return null;
       });
       if (result) return Response.json({ error: result.error }, { status: result.status });
       return Response.json({ ok: true });
     }
     if (path === '/run/end') {
+      this.todoRunVersion += 1;
       const { sessionId } = z.object({ sessionId: z.string() }).parse(body);
       await this.ctx.storage.transaction(async tx => {
         if (epoch !== await tx.get('epoch')) return;
@@ -1451,12 +1509,14 @@ export class Workspace extends Container<Env> {
       return Response.json(this.store.sessionBinding(decodeURIComponent(propertyBinding[1]!)));
     }
     if (path === '/units/open' && request.method === 'POST') {
+      if (z.looseObject({ name: z.string() }).safeParse(body).data?.name === 'todo') return new Response('Reserved storage unit', { status: 403 });
       const result = this.store.openUnit(body);
       if (z.looseObject({ name: z.string() }).safeParse(body).data?.name === 'schedule') await this.reconcileScheduleWake();
       return Response.json(result);
     }
     const unit = /^\/units\/([a-z][a-z0-9_]*)$/.exec(path);
     if (unit) {
+      if (unit[1] === 'todo') return new Response('Reserved storage unit', { status: 403 });
       const result = request.method === 'GET' ? this.store.loadUnit(unit[1]!) : this.store.mutateUnit(unit[1]!, body);
       if (request.method !== 'GET' && unit[1] === 'schedule') await this.reconcileScheduleWake();
       return Response.json(result);

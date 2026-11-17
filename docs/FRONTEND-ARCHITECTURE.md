@@ -66,6 +66,11 @@ the retry safe.
 
 ## Service ownership
 
+Personal To-Do is owned by the individual organisation-scoped workspace. Its
+account screen, contextual capture and hosted-agent tools use the same domain
+owner; source references retain their existing owners and access checks. Native
+Harness continues to own conversations launched from tasks.
+
 [`DATA-OWNERSHIP.md`](DATA-OWNERSHIP.md) remains controlling. CRM is the sole
 mutable authority for property and People records. Marketing owns source
 materials, campaigns, approvals and generated artefacts. Private conversations

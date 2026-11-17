@@ -65,6 +65,7 @@ export function workspacePanelDestination(
     return /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/u.test(mailboxId) ? `#email/${mailboxId}` : undefined;
   }
   const sections: Readonly<Record<string, string>> = {
+    'office-todo': 'todo',
     'office-calendar': 'calendar',
     'office-today': 'today',
     'estate-properties': 'properties',

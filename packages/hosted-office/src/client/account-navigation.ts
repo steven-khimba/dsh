@@ -5,8 +5,8 @@ import {
 } from './route-segment.js';
 
 export interface AccountNavigationTarget {
-  panel: 'dsh-email.workbench' | `dsh-email.shared.${string}` | 'office-today' | 'estate-properties' | 'estate-people' | 'office-settings' | 'office-agency-brand' | 'schedules' | 'office-calendar' | 'office-website';
-  section: 'email' | 'today' | 'properties' | 'people' | 'settings' | 'agency-brand' | 'scheduled' | 'calendar' | 'website';
+  panel: 'dsh-email.workbench' | `dsh-email.shared.${string}` | 'office-today' | 'office-todo' | 'estate-properties' | 'estate-people' | 'office-settings' | 'office-agency-brand' | 'schedules' | 'office-calendar' | 'office-website';
+  section: 'email' | 'today' | 'todo' | 'properties' | 'people' | 'settings' | 'agency-brand' | 'scheduled' | 'calendar' | 'website';
   destination: string;
 }
 
@@ -31,6 +31,7 @@ export const LEGACY_ACCOUNT_PANELS = [
 ] as const;
 
 const PANELS = {
+  todo: 'office-todo',
   calendar: 'office-calendar',
   email: 'dsh-email.workbench',
   today: 'office-today',
@@ -46,6 +47,7 @@ const propertyAliases: Readonly<Record<string, string>> = { details: 'overview',
 const propertySections = new Set(['overview', 'work', 'documents', 'marketing', 'activity']);
 
 function validCalendarDestination(destination: string): boolean {
+  if (/^#calendar\/event\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(destination)) return true;
   const match = calendarDestination.exec(destination);
   if (!match) return false;
   const date = match[1];

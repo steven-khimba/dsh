@@ -250,6 +250,7 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
   };
   return <>
     <PageHeader className="people-record-header" title={peopleRecordName(record)} actions={<>
+      {props.onAddTodo ? <GhostIconButton icon="add" label="Add to To-Do" onClick={() => { props.onAddTodo?.({ title: `Follow up with ${peopleRecordName(record)}`, source: { type: 'person', id: record.id } }); }} /> : null}
       {!record.archivedAt ? <GhostIconButton icon="edit" label={`Edit ${typeName(record.kind)}`} onClick={onEdit} /> : null}
       {canArchive ? <GhostIconButton icon="archive" label="Archive person" disabled={archiving} onClick={() => {
         if (detail.archiveBlockedReason) setArchiveBlockedOpen(true);
