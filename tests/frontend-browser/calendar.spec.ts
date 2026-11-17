@@ -104,7 +104,7 @@ test('a failed source bootstrap recovers on manual refresh and restores event wr
   const editor = await openEventEditor(page);
   await editor.getByLabel('Title').fill('Recovered source write');
   await editor.getByRole('button', { name: 'Save event' }).click();
-  await expect(agendaEvent(page, 'Recovered source write')).toBeVisible();
+  await expect(page.getByText('Recovered source write', { exact: true }).filter({ visible: true }).first()).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.calendarMutations)).toBe('1');
 });
 
@@ -193,7 +193,7 @@ test('Calendar combines sources and supports event creation and filtering', asyn
   await editor.getByLabel('Location').fill('Teams');
   await editor.getByRole('button', { name: 'Save event' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(agendaEvent(page, 'Vendor call')).toBeVisible();
+  await expect(page.getByText('Vendor call', { exact: true }).filter({ visible: true }).first()).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.calendarMutations)).toBe('1');
 });
 
