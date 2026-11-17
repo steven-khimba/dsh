@@ -83,6 +83,25 @@ async function voiceFixture() {
 }
 
 describe('estate voice notes', () => {
+  it('reserves capacity for existing recording drafts and rejects new drafts before storing chunks', async () => {
+    const { env, db } = await voiceFixture();
+    const create = db.raw.prepare(`INSERT INTO estate_voice_drafts(id,organisation_id,user_id,filename,content_type,updated_at)
+      VALUES(?,'org-a','alice','voice.webm','audio/webm',?)`);
+    const existing = Array.from({ length: 5 }, () => crypto.randomUUID());
+    for (const id of existing) create.run(id, now());
+    const put = (id: string) => {
+      const request = accountRequest(`${base}/voice-drafts/${id}/chunks/0`, 'PUT');
+      request.headers.set('content-type', 'audio/webm');
+      request.headers.set('x-filename', 'voice.webm');
+      request.headers.set('x-chunk-sha256', checksum('first'));
+      return app.fetch(new Request(request, { body: 'first' }), env);
+    };
+    expect((await put(crypto.randomUUID())).status).toBe(429);
+    expect(env.FILES.put).not.toHaveBeenCalled();
+    expect((await put(existing[0]!)).status).toBe(200);
+    expect(env.FILES.put).toHaveBeenCalledOnce();
+  });
+
   it('bounds and validates voice control JSON without rejecting a normal update', async () => {
     const { env, db } = await voiceFixture();
     const command = accountRequest(`${base}/voice-status`, 'PUT');

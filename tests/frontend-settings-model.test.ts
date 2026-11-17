@@ -55,6 +55,7 @@ describe('frontend settings gates', () => {
     expect(owner).not.toContain('settings-dialog-backdrop');
     expect(owner).toContain('Brochure style');
     expect(owner).toContain('Voice notes');
+    expect(owner).toContain('Valuation rules');
     expect(owner).toContain('Email addresses');
     expect(owner).toContain('Your team');
     expect(owner).toContain('Office logo');
@@ -62,6 +63,7 @@ describe('frontend settings gates', () => {
     const ordinary = focusedHashes.map(hash => renderToStaticMarkup(createElement(SettingsPage, { ...props, hash, profile: ordinaryProfile }))).join('');
     expect(ordinary).not.toContain('Brochure style');
     expect(ordinary).not.toContain('Voice notes');
+    expect(ordinary).not.toContain('Valuation rules');
     expect(ordinary).not.toContain('Email addresses');
     expect(ordinary).not.toContain('Your team');
     expect(ordinary).not.toContain('Office logo');

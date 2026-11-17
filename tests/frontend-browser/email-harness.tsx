@@ -135,7 +135,7 @@ function RetainedDialogProof() {
 
 function EmailProof() {
   const [requestKey, setRequestKey] = useState(0);
-  return <>{parameters.has('reopen-proof') ? <button type="button" onClick={() => { setRequestKey(value => value + 1); }}>Open linked A</button> : null}<EmailPage organisationId="proof-org" createController={factory} {...(parameters.has('shared') ? { addresses: [{ id: 'sales', label: 'Sales', address: 'sales@example.test' }], selectedMailboxId: 'sales' } : {})} {...(parameters.get('requested-message') ? { requestedMessageId: parameters.get('requested-message')!, requestedMessageKey: String(requestKey) } : {})} /></>;
+  return <>{parameters.has('reopen-proof') ? <button type="button" onClick={() => { setRequestKey(value => value + 1); }}>Open linked A</button> : null}<EmailPage organisationId="proof-org" workspaceId="proof-workspace" createController={factory} {...(parameters.has('shared') ? { addresses: [{ id: 'sales', label: 'Sales', address: 'sales@example.test' }], selectedMailboxId: 'sales' } : {})} {...(parameters.get('requested-message') ? { requestedMessageId: parameters.get('requested-message')!, requestedMessageKey: String(requestKey) } : {})} /></>;
 }
 
 createRoot(root).render(<StrictMode>{parameters.has('retained-dialog')

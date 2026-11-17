@@ -16,11 +16,12 @@ export interface EmailPageProps {
   readonly forceDemo?: boolean;
   readonly onAddTodo?: (input: TodoCaptureInput) => void;
   readonly organisationId: string;
+  readonly workspaceId: string;
   readonly addresses?: readonly AgencyEmailAddress[];
   readonly selectedMailboxId?: string;
   readonly directoryLoading?: boolean;
   readonly directoryError?: string;
-  readonly createController?: (options: { readonly organisationId: string }) => EmailController;
+  readonly createController?: (options: { readonly organisationId: string; readonly workspaceId: string }) => EmailController;
 }
 
 export function confirmDraftDiscard(
@@ -34,8 +35,8 @@ export function confirmDraftDiscard(
     : 'Discard unsaved edits and open the inbox?');
 }
 
-function DemoEmailPage({ organisationId, onAddTodo, requestedMessageId, requestedMessageKey, createController = createEmailController }: Pick<EmailPageProps, 'organisationId' | 'createController' | 'onAddTodo' | 'requestedMessageId' | 'requestedMessageKey'>) {
-  const [runtime, setRuntime] = useState<{ readonly organisationId: string; readonly controller: EmailController }>();
+function DemoEmailPage({ organisationId, workspaceId, onAddTodo, requestedMessageId, requestedMessageKey, createController = createEmailController }: Pick<EmailPageProps, 'organisationId' | 'workspaceId' | 'createController' | 'onAddTodo' | 'requestedMessageId' | 'requestedMessageKey'>) {
+  const [runtime, setRuntime] = useState<{ readonly organisationId: string; readonly workspaceId: string; readonly controller: EmailController }>();
   const [accounts, setAccounts] = useState<readonly EmailAccount[]>([]);
   const [defaultAccount, setDefaultAccount] = useState('');
   const [activeAccount, setActiveAccount] = useState('');
@@ -59,7 +60,7 @@ function DemoEmailPage({ organisationId, onAddTodo, requestedMessageId, requeste
   useEffect(() => {
     let active = true;
     const generation = ++runtimeGeneration.current;
-    const controller = createController({ organisationId });
+    const controller = createController({ organisationId, workspaceId });
     draftsRequest.current = undefined;
     composeGeneration.current = undefined;
     composeAbort.current?.abort();
@@ -67,7 +68,7 @@ function DemoEmailPage({ organisationId, onAddTodo, requestedMessageId, requeste
     controller.accounts().then(value => {
       if (!active) return;
       setDraftBusy(false);
-      setRuntime({ organisationId, controller });
+      setRuntime({ organisationId, workspaceId, controller });
       setDrafts(undefined);
       setDraftsError('');
       setAccounts(value.accounts);
@@ -84,9 +85,9 @@ function DemoEmailPage({ organisationId, onAddTodo, requestedMessageId, requeste
       if (runtimeGeneration.current === generation) runtimeGeneration.current += 1;
       controller.close().catch(() => undefined);
     };
-  }, [createController, organisationId, startupAttempt]);
+  }, [createController, organisationId, startupAttempt, workspaceId]);
 
-  const controller = runtime?.organisationId === organisationId ? runtime.controller : undefined;
+  const controller = runtime?.organisationId === organisationId && runtime.workspaceId === workspaceId ? runtime.controller : undefined;
   const retryStartup = () => {
     setLoading(true);
     setError('');
@@ -191,16 +192,16 @@ function DemoEmailPage({ organisationId, onAddTodo, requestedMessageId, requeste
       : tab === 'mailbox' ? accounts.length === 0
       ? <div className="email-empty"><h3>No mailbox connected</h3><p>Add and test an email account in the existing plugin configuration. Local drafts remain available.</p><button type="button" onClick={showDrafts}>Open local drafts</button></div>
       : <MailboxView controller={controller} accounts={accounts} account={activeAccount || defaultAccount || accounts[0]?.name || ''} onAccountChange={setActiveAccount} onDraft={openDraft} onShowDrafts={showDrafts} onFoldersChange={setFolders} requestedFolder={requestedFolder} composeButton={composeButton} {...requestedMessageId ? { requestedMessageId } : {}} {...requestedMessageKey ? { requestedMessageKey } : {}} {...onAddTodo ? { onAddTodo } : {}} />
-      : drafts ? <DraftsView controller={controller} initial={drafts} onDirtyChange={reportDraftDirty} onBusyChange={reportDraftBusy} {...(requestedDraft === undefined ? {} : { requestedDraft })} />
+      : drafts ? <DraftsView controller={controller} workspaceId={workspaceId} initial={drafts} onDirtyChange={reportDraftDirty} onBusyChange={reportDraftBusy} {...(requestedDraft === undefined ? {} : { requestedDraft })} />
       : <div className="email-empty">{draftsError ? <><h3>Drafts unavailable</h3><p className="email-alert error" role="alert">{draftsError}</p><button type="button" onClick={showDrafts}>Try again</button></> : <p role="status">Loading drafts…</p>}</div>}
   </section>;
 }
 
 /** Agency addresses use the user's Microsoft grant; the fictional demo runtime is never opened for them. */
-export function EmailPage({ organisationId, addresses = [], selectedMailboxId, directoryLoading = false, directoryError = '', createController, onAddTodo, requestedMessageId, requestedMessageKey, forceDemo }: EmailPageProps) {
+export function EmailPage({ organisationId, workspaceId, addresses = [], selectedMailboxId, directoryLoading = false, directoryError = '', createController, onAddTodo, requestedMessageId, requestedMessageKey, forceDemo }: EmailPageProps) {
   if (directoryLoading) return <section className="email-page" aria-label="Email" aria-busy="true"><div className="email-empty"><p role="status">Loading agency email addresses…</p></div></section>;
   if (directoryError) return <section className="email-page" aria-label="Email"><p className="email-alert error" role="alert">{directoryError}</p></section>;
-  if (addresses.length === 0 || forceDemo) return <DemoEmailPage organisationId={organisationId} {...(createController ? { createController } : {})} {...requestedMessageId ? { requestedMessageId } : {}} {...requestedMessageKey ? { requestedMessageKey } : {}} {...onAddTodo ? { onAddTodo } : {}} />;
+  if (addresses.length === 0 || forceDemo) return <DemoEmailPage organisationId={organisationId} workspaceId={workspaceId} {...(createController ? { createController } : {})} {...requestedMessageId ? { requestedMessageId } : {}} {...requestedMessageKey ? { requestedMessageKey } : {}} {...onAddTodo ? { onAddTodo } : {}} />;
   const mailbox = selectedMailboxId ? addresses.find(item => item.id === selectedMailboxId) : addresses[0];
   if (!mailbox) return <section className="email-page" aria-label="Email"><div className="email-empty"><h3>Mailbox unavailable</h3><p>This address is no longer configured for the agency.</p></div></section>;
   return <SharedMailboxView key={`${organisationId}:${mailbox.id}`} organisationId={organisationId} mailbox={mailbox} {...requestedMessageId ? { requestedMessageId } : {}} {...requestedMessageKey ? { requestedMessageKey } : {}} {...onAddTodo ? { onAddTodo } : {}} />;

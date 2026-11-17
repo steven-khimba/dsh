@@ -22,9 +22,9 @@ async function fixture() {
     return Response.json({ id_token:tokens.get(body.get('code')!), access_token:'discard-login-access-token', refresh_token:'discard-login-refresh-token' });
   });
   vi.stubGlobal('fetch',fetch);
-  async function invite(email='new@example.com', role='member') {
+  async function invite(email='new@example.com', role='member', issuer='alice') {
     const token=randomToken();f.db.raw.prepare('INSERT INTO invitations(id,organisation_id,email,role,token_hash,created_by,expires_at) VALUES(?,?,?,?,?,?,?)')
-      .run(crypto.randomUUID(),'org-a',email,role,await hash(token),'alice',now()+600);return token;
+      .run(crypto.randomUUID(),'org-a',email,role,await hash(token),issuer,now()+600);return token;
   }
   async function start(invitation?:string, returnTo?:string) {
     const url = new URL('/auth/login', f.env.APP_ORIGIN);
@@ -47,8 +47,9 @@ async function fixture() {
   }
   async function redeemAlice(setupMembership: () => void) {
     f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)').run('google','https://accounts.google.com','alice-subject','alice',now());
+    f.db.raw.prepare("INSERT INTO memberships VALUES('org-a','bob','owner','active')").run();
     setupMembership();
-    const invitation=await invite('alice@example.com','member');
+    const invitation=await invite('alice@example.com','member','bob');
     return finish(await start(invitation),{sub:'alice-subject',email:'alice@example.com'});
   }
   return {...f,fetch,posts,invite,start,finish,redeemAlice};
@@ -178,6 +179,20 @@ describe('Reagent Google sign-in',()=>{
   it('requires an invitation matching the presented address',async()=>{
     const f=await fixture();expect((await f.finish(await f.start(await f.invite('another@example.com')))).response.status).toBe(403);
     expect(f.db.raw.prepare('SELECT redeemed_at FROM invitations').get()?.redeemed_at).toBeNull();
+  });
+  it('requires the issuer to retain authority when an invitation is redeemed', async () => {
+    const f = await fixture();
+    const flow = await f.start(await f.invite());
+    f.db.raw.prepare("UPDATE memberships SET status='inactive' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await f.finish(flow)).response.status).toBe(403);
+    expect(f.db.raw.prepare('SELECT redeemed_at FROM invitations').get()?.redeemed_at).toBeNull();
+  });
+  it('accepts a deployment bootstrap invitation for the first owner', async () => {
+    const f = await fixture();
+    f.db.raw.prepare("DELETE FROM memberships WHERE organisation_id='org-a'").run();
+    const invitation = await f.invite('new@example.com', 'owner', 'deployment-bootstrap');
+    expect((await f.finish(await f.start(invitation))).response.status).toBe(302);
+    expect(f.db.raw.prepare("SELECT role FROM memberships WHERE organisation_id='org-a'").get()).toEqual({ role: 'owner' });
   });
   it.each(['expired','redeemed'] as const)('rejects an %s invitation',async state=>{
     const f=await fixture();const token=await f.invite();f.db.raw.exec(state==='expired'?`UPDATE invitations SET expires_at=${now()-1}`:`UPDATE invitations SET redeemed_at=${now()}`);

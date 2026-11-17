@@ -81,6 +81,7 @@ for (const access of [
     await expect(page.getByRole('heading', { name: 'Office logo' })).toHaveCount(access.elevated ? 1 : 0);
     await expect(page.getByRole('button', { name: 'Enable voice notes' })).toHaveCount(access.elevated ? 1 : 0);
     await expect(page.getByText('Brochure style', { exact: true })).toHaveCount(access.brochure ? 1 : 0);
+    await expect(page.getByText('Valuation rules', { exact: true })).toHaveCount(access.elevated ? 1 : 0);
     if (access.elevated) {
       await page.getByRole('link', { name: 'Team', exact: true }).click();
       await expect(page.getByRole('heading', { name: 'Your team' })).toHaveCount(1);
@@ -97,6 +98,133 @@ for (const access of [
     }
   });
 }
+
+test('valuation rule decisions are explicit, revision-checked and limited to eligible trials', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await routeSettings(page, () => profile('admin', { agencyExperience: false, crmScope: null }));
+  const baseRule = { id: 'rule-proposal', category: 'organisation', propertyType: 'residential', section: 'evidence', instruction: 'Summarise the inspection sequence in a short table.' };
+  let rules = [{ ...baseRule, status: 'pending', positiveReports: 0, adverseReports: 0 }];
+  let revision = 7;
+  const actions: string[] = [];
+  const operationIds = new Set<string>();
+  let reads = 0;
+  await page.route('**/api/estate-agents/valuations/learning/review', route => {
+    reads += 1;
+    return scoped(route, { revision, learningEnabled: true, rules, history: [] });
+  });
+  await page.route('**/api/estate-agents/valuations/learning/control', async route => {
+    const request = route.request();
+    expect(request.method()).toBe('POST');
+    expect(request.headers()['x-office-organisation']).toBe('proof-org');
+    const body = request.postDataJSON() as { operationId: string; action: string; expectedRevision: number; ruleId: string };
+    expect(body.ruleId).toBe(baseRule.id);
+    expect(body.operationId).toMatch(/^[a-f0-9-]{36}$/u);
+    expect(operationIds.has(body.operationId)).toBe(false);
+    operationIds.add(body.operationId);
+    actions.push(body.action);
+    if (actions.length === 1) {
+      expect(body.expectedRevision).toBe(7);
+      revision += 1;
+      await route.fulfill({ status: 409, headers: organisationHeader, json: { error: 'Valuation rules changed.' } });
+      return;
+    }
+    expect(body.expectedRevision).toBe(revision);
+    revision += 1;
+    if (body.action === 'start_trial') rules = [{ ...baseRule, status: 'trial', positiveReports: 4, adverseReports: 1 }];
+    else if (body.action === 'activate_rule') rules = [{ ...baseRule, status: 'active', positiveReports: 5, adverseReports: 1 }];
+    else if (body.action === 'disable_rule') rules = [];
+    else throw new Error('Unexpected valuation decision.');
+    await scoped(route, { revision });
+  });
+
+  await page.goto('/account-proof#/settings/agency');
+  await expect(page.getByText('Valuation rules', { exact: true })).toBeVisible();
+  expect(reads).toBe(0);
+  await page.getByText('Valuation rules', { exact: true }).click();
+  const section = page.locator('details').filter({ has: page.locator('summary').getByText('Valuation rules', { exact: true }) });
+  await expect(section.getByText(baseRule.instruction)).toBeVisible();
+  expect(actions).toEqual([]);
+  await section.getByRole('button', { name: 'Start trial' }).click();
+  await expect(section.getByRole('alert')).toContainText('Review the latest rules');
+  expect(actions).toEqual(['start_trial']);
+  expect(reads).toBe(2);
+  await section.getByRole('button', { name: 'Start trial' }).click();
+  await expect(section.getByRole('status')).toHaveText('Valuation trial started.');
+  await expect(section.getByText('Submitted, unverified reviews · 4 positive · 1 adverse')).toBeVisible();
+  await expect(section.getByRole('button', { name: 'Activate rule' })).toBeDisabled();
+
+  revision += 1;
+  rules = [{ ...baseRule, status: 'trial', positiveReports: 5, adverseReports: 1 }];
+  await section.getByText('Valuation rules', { exact: true }).click();
+  await section.getByText('Valuation rules', { exact: true }).click();
+  await expect(section.getByText('Submitted, unverified reviews · 5 positive · 1 adverse')).toBeVisible();
+  await expectNoHorizontalOverflow(page, 'valuation review at phone width');
+  await section.getByRole('button', { name: 'Activate rule' }).click();
+  const activation = page.getByRole('alertdialog', { name: 'Activate this valuation rule?' });
+  await expect(activation).toContainText('Confirm that you checked the supporting reviews');
+  await activation.getByRole('button', { name: 'Confirm activation' }).click();
+  await expect(section.getByRole('status')).toHaveText('Valuation rule activated.');
+  await section.getByRole('button', { name: 'Disable rule' }).click();
+  await expect(section.getByRole('status')).toHaveText('Valuation rule disabled.');
+  await expect(section.getByText('No rules to review.')).toBeVisible();
+  expect(actions).toEqual(['start_trial', 'start_trial', 'activate_rule', 'disable_rule']);
+});
+
+test('valuation policy controls confirm pause, resume, restore and erasure', async ({ page }) => {
+  await routeSettings(page, () => profile('owner'));
+  let revision = 7;
+  let learningEnabled = true;
+  let history = [{ version: 3, createdAt: 1_800_000_000 }, { version: 4, createdAt: 1_810_000_000 }];
+  const actions: Array<{ action: string; expectedRevision: number; version?: number }> = [];
+  await page.route('**/api/estate-agents/valuations/learning/review', route => scoped(route, { revision, learningEnabled, rules: [], history }));
+  await page.route('**/api/estate-agents/valuations/learning/control', route => {
+    const { operationId, ...change } = route.request().postDataJSON() as { operationId: string; action: string; expectedRevision: number; version?: number };
+    expect(operationId).toMatch(/^[a-f0-9-]{36}$/u);
+    expect(change.expectedRevision).toBe(revision);
+    actions.push(change);
+    revision += 1;
+    learningEnabled = change.action !== 'pause' && change.action !== 'rollback';
+    if (change.action === 'erase') history = [{ version: 1, createdAt: 1_820_000_000 }];
+    return scoped(route, { revision });
+  });
+
+  await page.goto('/account-proof#/settings/agency');
+  await page.getByText('Valuation rules', { exact: true }).click();
+  await page.getByRole('button', { name: 'Pause learning', exact: true }).click();
+  const pause = page.getByRole('alertdialog', { name: 'Pause valuation learning?' });
+  await pause.getByRole('button', { name: 'Cancel' }).click();
+  expect(actions).toEqual([]);
+  await page.getByRole('button', { name: 'Pause learning', exact: true }).click();
+  await pause.getByRole('button', { name: 'Pause learning', exact: true }).click();
+  await expect(page.getByText('Valuation learning is paused.', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Resume learning', exact: true }).click();
+  await page.getByRole('alertdialog', { name: 'Resume valuation learning?' }).getByRole('button', { name: 'Resume learning', exact: true }).click();
+  await expect(page.getByText('Valuation learning is on.', { exact: true })).toBeVisible();
+
+  await page.getByText('Policy history and erasure', { exact: true }).click();
+  const restore = page.getByRole('button', { name: 'Restore version' });
+  await expect(restore).toBeDisabled();
+  await page.getByLabel('Policy version').selectOption('3');
+  await restore.click();
+  await page.getByRole('alertdialog', { name: 'Restore valuation policy version 3?' }).getByRole('button', { name: 'Restore version', exact: true }).click();
+  await expect(page.getByText('Valuation policy restored.', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Policy version')).toHaveValue('');
+
+  await page.getByRole('button', { name: 'Erase valuation learning', exact: true }).click();
+  const erase = page.getByRole('alertdialog', { name: 'Erase valuation learning?' });
+  await erase.getByRole('button', { name: 'Cancel' }).click();
+  expect(actions.map(change => change.action)).toEqual(['pause', 'resume', 'rollback']);
+  await page.getByRole('button', { name: 'Erase valuation learning', exact: true }).click();
+  await erase.getByRole('button', { name: 'Erase valuation learning', exact: true }).click();
+  await expect(page.getByText('Valuation learning erased.', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Policy version')).toHaveValue('');
+  await expect(page.getByRole('option', { name: /Version 3/u })).toHaveCount(0);
+  expect(actions).toEqual([
+    { action: 'pause', expectedRevision: 7 }, { action: 'resume', expectedRevision: 8 },
+    { action: 'rollback', expectedRevision: 9, version: 3 }, { action: 'erase', expectedRevision: 10 },
+  ]);
+});
 
 test('administrators can search CRM audit history from the account surface', async ({ page }) => {
   await routeSettings(page, () => profile('admin'));

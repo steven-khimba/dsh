@@ -52,6 +52,11 @@ type AssetKind = 'photo'|'floor_plan'|'ber'|'particulars'|'brand'|'font'|'logo'|
 interface AssetRow { id:string; organisation_id:string; property_id:string|null; brand_version_id:string|null; kind:AssetKind; filename:string; content_type:string; storage_key:string; bytes:number; digest:string; created_by:string; created_at:number; delete_requested_at:number|null; deleted_at:number|null; is_generated:number; generated_by_job_id:string|null }
 type JobType = 'brand_analysis'|'property_extraction'|'property_assistant'|'campaign_render'|'property_transcription';
 interface JobRow { id:string; organisation_id:string; actor_user_id:string; type:JobType; target_id:string; status:string; attempts:number; snapshot_json:string; result_json:string|null; error:string|null; created_at:number; started_at:number|null; finished_at:number|null; retry_of:string|null }
+const estateJobCoordinatorPrefix = 'estate-job-agency:';
+const estateJobWaitMilliseconds = 10_000;
+const estateJobCleanupMilliseconds = 60_000;
+const estateJobQueueLimit = 20;
+interface EstateJobLease { jobId: string; token: string; deadline: number; reclaiming: boolean }
 type PropertyRow = CrmPropertyRow;
 const thumbnailSourceMaxBytes = 20_000_000;
 // The largest accepted JSON mutation is a reviewed brand specification: its
@@ -369,6 +374,35 @@ async function propertyHistory(env:Env,p:Principal,action:string,property:Proper
     .bind(crypto.randomUUID(),property.organisation_id,property.id,p.userId,action,property.id,metadata,now(),property.organisation_id,property.id,p.userId,action,property.id,metadata).run();
 }
 async function enqueue(env:EstateEnv,id:string) { await env.ESTATE_JOBS.getByName(id).enqueue(id); }
+const estateJobQueueHasRoom = (organisation: string) => `(SELECT COUNT(*) FROM estate_jobs pending
+  WHERE pending.organisation_id=${organisation} AND pending.status IN ('queued','retry','running')
+    AND pending.type<>'property_transcription'
+    AND (pending.type<>'campaign_render' OR (CASE WHEN json_valid(pending.snapshot_json) THEN json_extract(pending.snapshot_json,'$.mode') END) IS NOT 'social_video')
+  ) < ${String(estateJobQueueLimit)}`;
+
+function estateJobQueueFull(): HTTPException {
+  return new HTTPException(429, { message: 'This agency’s Estate Agents job queue is full. Wait for a job to finish and try again.' });
+}
+
+async function estateJobQueueAvailable(env: Env, organisationId: string): Promise<boolean> {
+  return await env.DB.prepare(`SELECT ${estateJobQueueHasRoom('?')} AS available`).bind(organisationId).first('available') === 1;
+}
+
+function ordinaryEstateJobInsert(env: Env, job: {
+  id: string; organisationId: string; actor: string; type: Exclude<JobType, 'property_transcription'>; target: string;
+  key: string | undefined; snapshot: unknown; timestamp: number;
+}): D1PreparedStatement {
+  return env.DB.prepare(`INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at)
+    SELECT ?,?,?,?,?,'queued',?,?,?,? WHERE ${estateJobQueueHasRoom('?')}`)
+    .bind(job.id, job.organisationId, job.actor, job.type, job.target, job.key ?? null,
+      JSON.stringify(job.snapshot), job.timestamp, job.timestamp, job.organisationId);
+}
+
+async function writeOrdinaryEstateJob(env: Env, job: D1PreparedStatement, related: D1PreparedStatement[] = []): Promise<void> {
+  const [result] = await env.DB.batch([job, ...related]);
+  if (!result?.meta.changes) throw estateJobQueueFull();
+}
+
 function jobAccessChanged(error:unknown):boolean{return error instanceof Error&&error.message.includes('Estate job access changed');}
 function jobAssetUnavailable(error:unknown):boolean{return error instanceof Error&&error.message.includes('Estate job asset unavailable');}
 async function jobByIdempotencyKey(env:Env,organisationId:string,type:JobType,key:string|undefined):Promise<JobRow|undefined>{
@@ -794,10 +828,9 @@ estateAgents.post('/properties/:id/extract', async c => {
   }
   const jobId = crypto.randomUUID(), ts = now();
   const snapshot = { fingerprint, property: propertyView(property), assetIds: selected.map(asset => asset.id) };
-  const raced = await idempotentWrite(() => c.env.DB.prepare(`
-    INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at)
-    VALUES(?,?,?,?,?,'queued',?,?,?,?)
-  `).bind(jobId, org, p.userId, 'property_extraction', propertyId, input.idempotencyKey ?? null, JSON.stringify(snapshot), ts, ts).run(),
+  const insert = ordinaryEstateJobInsert(c.env, { id: jobId, organisationId: org, actor: p.userId,
+    type: 'property_extraction', target: propertyId, key: input.idempotencyKey, snapshot, timestamp: ts });
+  const raced = await idempotentWrite(() => writeOrdinaryEstateJob(c.env, insert),
     c.env, org, 'property_extraction', input.idempotencyKey, matches);
   if (raced) return reply(raced);
   await enqueue(c.env, jobId);
@@ -809,7 +842,14 @@ estateAgents.post('/properties/:id/assistant',async c=>{
   const matches=(job:JobRow)=>job.actor_user_id===p.userId&&job.target_id===propertyId&&json<{fingerprint?:string}>(job.snapshot_json,{}).fingerprint===fingerprint;
   const property=await currentProperty(c.env,propertyActor(p,org),propertyId);
   if(input.idempotencyKey){const prior=await c.env.DB.prepare('SELECT * FROM estate_jobs WHERE organisation_id=? AND type=? AND idempotency_key=?').bind(org,'property_assistant',input.idempotencyKey).first<JobRow>();if(prior){if(!matches(prior))throw new HTTPException(409,{message:'This idempotency key belongs to a different request'});const message=await c.env.DB.prepare("SELECT id,role,content,job_id AS jobId,created_at AS createdAt FROM estate_property_messages WHERE job_id=? AND role='user'").bind(prior.id).first();const priorSnapshot=json<Record<string,unknown>>(prior.snapshot_json,{});return c.json({message,sourceSelection:priorSnapshot.sourceSelection,job:{id:prior.id,status:prior.status,result:json(prior.result_json,null)}},prior.status==='succeeded'?200:202);}}
-  const [messages,selection]=await Promise.all([c.env.DB.prepare('SELECT role,content FROM estate_property_messages WHERE organisation_id=? AND property_id=? ORDER BY created_at DESC LIMIT 20').bind(org,propertyId).all(),assistantAssetSelection(c.env,org,propertyId,input.assetIds)]),jobId=crypto.randomUUID(),messageId=crypto.randomUUID(),ts=now(),snapshot={fingerprint,property:propertyView(property),assetIds:selection.assets.map(asset=>asset.id),sourceSelection:selection.sourceSelection,message:input.message,history:[...messages.results].reverse(),threadId:input.threadId??propertyId},raced=await idempotentWrite(()=>c.env.DB.batch([c.env.DB.prepare('INSERT INTO estate_property_messages VALUES(?,?,?,?,?,?,?,?)').bind(messageId,org,propertyId,p.userId,'user',input.message,jobId,ts),c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'property_assistant',propertyId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts)]),c.env,org,'property_assistant',input.idempotencyKey,matches,'This idempotency key belongs to a different request');
+  const [messages,selection]=await Promise.all([c.env.DB.prepare('SELECT role,content FROM estate_property_messages WHERE organisation_id=? AND property_id=? ORDER BY created_at DESC LIMIT 20').bind(org,propertyId).all(),assistantAssetSelection(c.env,org,propertyId,input.assetIds)]),jobId=crypto.randomUUID(),messageId=crypto.randomUUID(),ts=now(),snapshot={fingerprint,property:propertyView(property),assetIds:selection.assets.map(asset=>asset.id),sourceSelection:selection.sourceSelection,message:input.message,history:[...messages.results].reverse(),threadId:input.threadId??propertyId};
+  const insert = ordinaryEstateJobInsert(c.env, { id: jobId, organisationId: org, actor: p.userId,
+    type: 'property_assistant', target: propertyId, key: input.idempotencyKey, snapshot, timestamp: ts });
+  const message = c.env.DB.prepare(`INSERT INTO estate_property_messages SELECT ?,?,?,?,?,?,?,?
+    WHERE EXISTS(SELECT 1 FROM estate_jobs WHERE id=?)`)
+    .bind(messageId, org, propertyId, p.userId, 'user', input.message, jobId, ts, jobId);
+  const raced = await idempotentWrite(() => writeOrdinaryEstateJob(c.env, insert, [message]), c.env, org,
+    'property_assistant', input.idempotencyKey, matches, 'This idempotency key belongs to a different request');
   if(raced){const message=await c.env.DB.prepare("SELECT id,role,content,job_id AS jobId,created_at AS createdAt FROM estate_property_messages WHERE job_id=? AND role='user'").bind(raced.id).first();const priorSnapshot=json<Record<string,unknown>>(raced.snapshot_json,{});return c.json({message,sourceSelection:priorSnapshot.sourceSelection,job:{id:raced.id,status:raced.status,result:json(raced.result_json,null)}},raced.status==='succeeded'?200:202);}
   await enqueue(c.env,jobId);return c.json({message:{id:messageId,role:'user',content:input.message,jobId},sourceSelection:selection.sourceSelection,job:{id:jobId,status:'queued'}},202);
 });
@@ -865,7 +905,12 @@ estateAgents.post('/brand/analyse',async c=>{
   const existing=await existingJobTarget(targetOptions);
   if(existing)return c.json({version:brandView(existing.target),job:jobResult(existing.job)},jobResultStatus(existing.job));
   const versionId=crypto.randomUUID(),jobId=crypto.randomUUID(),ts=now(),snapshot={versionId,assetIds};
-  const result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:versionId,write:()=>c.env.DB.batch([c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'brand_analysis',versionId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts),c.env.DB.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,created_by,created_at,analysis_job_id) VALUES(?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_brand_versions WHERE organisation_id=?),'analysing',?,?,?,?)").bind(versionId,org,org,JSON.stringify(assetIds),p.userId,ts,jobId)]),missingWriteMessage:'The brand analysis inputs changed. Refresh and try again.'});
+  const insert = ordinaryEstateJobInsert(c.env, { id: jobId, organisationId: org, actor: p.userId,
+    type: 'brand_analysis', target: versionId, key: input.idempotencyKey, snapshot, timestamp: ts });
+  const version = c.env.DB.prepare(`INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,created_by,created_at,analysis_job_id)
+    SELECT ?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_brand_versions WHERE organisation_id=?),'analysing',?,?,?,?
+    WHERE EXISTS(SELECT 1 FROM estate_jobs WHERE id=?)`).bind(versionId,org,org,JSON.stringify(assetIds),p.userId,ts,jobId,jobId);
+  const result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:versionId,write:()=>writeOrdinaryEstateJob(c.env,insert,[version]),missingWriteMessage:'The brand analysis inputs changed. Refresh and try again.'});
   return c.json({version:brandView(result.target),job:jobResult(result.job)},jobResultStatus(result.job));
 });
 estateAgents.patch('/brand/:id',async c=>{
@@ -884,15 +929,23 @@ estateAgents.patch('/brand/:id',async c=>{
     statements.push(c.env.DB.prepare(`INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at)
       SELECT ?,?,?, 'brand_analysis',target.id,'queued',?,?,?,? FROM estate_brand_versions target
       WHERE target.id=? AND target.organisation_id=? AND target.revision=? AND target.status IN ('draft','failed')
-      AND NOT EXISTS(SELECT 1 FROM estate_jobs active WHERE active.organisation_id=target.organisation_id AND active.type='brand_analysis' AND active.target_id=target.id AND active.status IN ('queued','retry','running'))`)
+      AND NOT EXISTS(SELECT 1 FROM estate_jobs active WHERE active.organisation_id=target.organisation_id AND active.type='brand_analysis' AND active.target_id=target.id AND active.status IN ('queued','retry','running'))
+      AND ${estateJobQueueHasRoom('target.organisation_id')}`)
       .bind(jobId,org,p.userId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts,versionId,org,input.revision));
     statements.push(c.env.DB.prepare("UPDATE estate_brand_versions SET status='analysing',human_specification=?,specification_json=?,analysis_job_id=?,revision=revision+1 WHERE id=? AND organisation_id=? AND revision=? AND status IN ('draft','failed') AND EXISTS(SELECT 1 FROM estate_jobs WHERE id=? AND target_id=estate_brand_versions.id)").bind(input.humanSpecification,JSON.stringify(input.specification),jobId,versionId,org,input.revision,jobId));
   }else{
     versionId=crypto.randomUUID();snapshot.versionId=versionId;
-    statements.push(c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'brand_analysis',versionId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts));
-    statements.push(c.env.DB.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,human_specification,specification_json,created_by,created_at,analysis_job_id) VALUES(?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_brand_versions WHERE organisation_id=?),'analysing',?,?,?,?,?,?)").bind(versionId,org,org,current.source_asset_ids,input.humanSpecification,JSON.stringify(input.specification),p.userId,ts,jobId));
+    statements.push(ordinaryEstateJobInsert(c.env, { id: jobId, organisationId: org, actor: p.userId,
+      type: 'brand_analysis', target: versionId, key: input.idempotencyKey, snapshot, timestamp: ts }));
+    statements.push(c.env.DB.prepare(`INSERT INTO estate_brand_versions(id,organisation_id,version,status,source_asset_ids,human_specification,specification_json,created_by,created_at,analysis_job_id)
+      SELECT ?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_brand_versions WHERE organisation_id=?),'analysing',?,?,?,?,?,?
+      WHERE EXISTS(SELECT 1 FROM estate_jobs WHERE id=?)`).bind(versionId,org,org,current.source_asset_ids,input.humanSpecification,JSON.stringify(input.specification),p.userId,ts,jobId,jobId));
   }
-  const result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:versionId,write:()=>c.env.DB.batch(statements),missingWriteMessage:'This brand proposal changed. Refresh and try again.',verifyJobWritten});
+  const write = async () => {
+    const [result] = await c.env.DB.batch(statements);
+    if (!result?.meta.changes && (!verifyJobWritten || !await estateJobQueueAvailable(c.env, org))) throw estateJobQueueFull();
+  };
+  const result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:versionId,write,missingWriteMessage:'This brand proposal changed. Refresh and try again.',verifyJobWritten});
   return c.json({version:brandView(result.target),job:jobResult(result.job)},jobResultStatus(result.job));
 });
 estateAgents.post('/brand/:id/activate',async c=>{
@@ -943,7 +996,12 @@ estateAgents.post('/properties/:id/campaigns',async c=>{
   if(existing)return c.json({campaign:campaignView(existing.target),job:jobResult(existing.job)},jobResultStatus(existing.job));
   const brand=await c.env.DB.prepare("SELECT * FROM estate_brand_versions WHERE organisation_id=? AND status='active'").bind(org).first<BrandVersionRow>();if(!brand)throw new HTTPException(409,{message:'An agency administrator must activate the brand specification first'});
   const selection=await campaignAssetIds(c.env,org,propertyId,brand,input.assetIds),campaignId=crypto.randomUUID(),jobId=crypto.randomUUID(),ts=now(),snapshot={fingerprint,property:propertyView(prop),brand:brandView(brand),assetIds:selection.assetIds};
-  const result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:campaignId,write:()=>c.env.DB.batch([c.env.DB.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,asset_ids,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_campaigns WHERE organisation_id=? AND property_id=?),?,'generating',?,?,?,?,?)").bind(campaignId,org,propertyId,brand.id,org,propertyId,prop.revision,JSON.stringify(selection.propertyAssetIds),p.userId,ts,p.userId,ts),c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'campaign_render',campaignId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts)]),missingWriteMessage:'The campaign inputs changed. Refresh and try again.'});
+  const insert = ordinaryEstateJobInsert(c.env, { id: jobId, organisationId: org, actor: p.userId,
+    type: 'campaign_render', target: campaignId, key: input.idempotencyKey, snapshot, timestamp: ts });
+  const campaign = c.env.DB.prepare(`INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,asset_ids,created_by,created_at,updated_by,updated_at)
+    SELECT ?,?,?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_campaigns WHERE organisation_id=? AND property_id=?),?,'generating',?,?,?,?,?
+    WHERE EXISTS(SELECT 1 FROM estate_jobs WHERE id=?)`).bind(campaignId,org,propertyId,brand.id,org,propertyId,prop.revision,JSON.stringify(selection.propertyAssetIds),p.userId,ts,p.userId,ts,jobId);
+  const result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:campaignId,write:()=>writeOrdinaryEstateJob(c.env,insert,[campaign]),missingWriteMessage:'The campaign inputs changed. Refresh and try again.'});
   return c.json({campaign:campaignView(result.target),job:jobResult(result.job)},jobResultStatus(result.job));
 });
 estateAgents.get('/campaigns/:id',async c=>{const p=c.get('principal'),org=await enabled(c.env,p),id=c.req.param('id'),campaign=await c.env.DB.prepare('SELECT campaign.*,brand.status AS brand_status FROM estate_campaigns campaign JOIN estate_brand_versions brand ON brand.id=campaign.brand_version_id AND brand.organisation_id=campaign.organisation_id WHERE campaign.id=? AND campaign.organisation_id=?').bind(id,org).first<CampaignJoinedRow>();if(!campaign)throw new HTTPException(404,{message:'Campaign not found'});const property=await crmPropertyGet(c.env,propertyActor(p,org),campaign.property_id);const current={...campaign,current_property_revision:property.revision,current_property_status:property.status,facts_status:property.facts_status};const files=await c.env.DB.prepare('SELECT id,campaign_id,kind,filename,content_type,bytes,digest FROM estate_campaign_files WHERE campaign_id=? AND organisation_id=? ORDER BY created_at').bind(id,org).all<CampaignFileRow>();return c.json({campaign:{...campaignView(current),files:files.results.map(file=>campaignFileView(campaign,file))}});});
@@ -983,11 +1041,15 @@ estateAgents.post('/jobs/:id/retry',async c=>{
     property_extraction: '1=1',
   };
   const targetGuard=retryTargets[prior.type]??'1=1';
+  const ordinary = prior.type !== 'property_transcription'
+    && !(prior.type === 'campaign_render' && json<Record<string, unknown>>(prior.snapshot_json, {}).mode === 'social_video');
+  const queueGuard = ordinary ? `AND ${estateJobQueueHasRoom('estate_jobs.organisation_id')}` : '';
   try{
     await c.env.DB.batch([
       c.env.DB.prepare(`INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at,retry_of)
         SELECT ?,organisation_id,?,type,target_id,'queued',snapshot_json,?,?,id FROM estate_jobs
         WHERE id=? AND organisation_id=? AND status='failed' AND ${targetGuard}
+        ${queueGuard}
         AND NOT EXISTS(SELECT 1 FROM estate_jobs successor WHERE successor.retry_of=estate_jobs.id)`)
         .bind(newId,p.userId,ts,ts,id,org),
       ...(prior.type==='brand_analysis'?[c.env.DB.prepare("UPDATE estate_brand_versions SET status='analysing',analysis_job_id=? WHERE id=? AND organisation_id=? AND status='failed' AND analysis_job_id=? AND EXISTS(SELECT 1 FROM estate_jobs WHERE id=? AND retry_of=?)").bind(newId,prior.target_id,org,id,newId,id)]:[]),
@@ -999,6 +1061,7 @@ estateAgents.post('/jobs/:id/retry',async c=>{
     return c.json({job:{id:raced.id,status:raced.status,retryOf:id}},raced.status==='succeeded'?200:202);
   }
   const queued=await c.env.DB.prepare('SELECT id,status FROM estate_jobs WHERE organisation_id=? AND retry_of=?').bind(org,id).first<{id:string;status:string}>();
+  if(!queued && ordinary && !await estateJobQueueAvailable(c.env, org))throw estateJobQueueFull();
   if(!queued)throw new HTTPException(409,{message:'The inputs for this job changed. Start a new check or preview with the current details.'});
   if(queued.id===newId)await enqueue(c.env,newId);
   return c.json({job:{...queued,retryOf:id}},queued.status==='succeeded'?200:202);
@@ -1065,7 +1128,14 @@ estateAgents.patch('/campaigns/:id',async c=>{
   if(input.photoOrder?.some(id=>!selectedPhotos.has(id))||input.crops&&Object.keys(input.crops).some(id=>!selectedPhotos.has(id)))throw new HTTPException(400,{message:'Photograph order and crops may reference only selected property photos'});
   const storedCrops=estateCrops.safeParse(json<unknown>(source.crops_json,{})),photoOrder=(input.photoOrder??[...new Set(json<string[]>(source.photo_order_json,[]))]).filter(id=>selectedPhotos.has(id)),crops=Object.fromEntries(Object.entries(input.crops??(storedCrops.success?storedCrops.data:{})).filter(([id])=>selectedPhotos.has(id)));
   const campaignId=crypto.randomUUID(),jobId=crypto.randomUUID(),ts=now(),snapshot={fingerprint,property:propertyView(property),brand:brandView(brand),assetIds:selection.assetIds,contentOverride:content,photoOrder,crops,sourceCampaignId:sourceId};
-  const result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:campaignId,write:()=>c.env.DB.batch([c.env.DB.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,photo_order_json,crops_json,asset_ids,created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_campaigns WHERE organisation_id=? AND property_id=?),?,'generating',?,?,?,?,?,?,?,?)").bind(campaignId,org,source.property_id,brand.id,org,source.property_id,property.revision,JSON.stringify(content??{}),JSON.stringify(photoOrder),JSON.stringify(crops),JSON.stringify(selection.propertyAssetIds),p.userId,ts,p.userId,ts),c.env.DB.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,idempotency_key,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?)").bind(jobId,org,p.userId,'campaign_render',campaignId,input.idempotencyKey??null,JSON.stringify(snapshot),ts,ts),c.env.DB.prepare('INSERT INTO estate_history VALUES(?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),org,source.property_id,p.userId,'campaign.revision_created',campaignId,JSON.stringify({sourceCampaignId:sourceId,brandVersionId:brand.id,useActiveBrand:Boolean(input.useActiveBrand)}),ts)]),missingWriteMessage:'This campaign changed. Refresh and try again.'});
+  const insert = ordinaryEstateJobInsert(c.env, { id: jobId, organisationId: org, actor: p.userId,
+    type: 'campaign_render', target: campaignId, key: input.idempotencyKey, snapshot, timestamp: ts });
+  const campaign = c.env.DB.prepare(`INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,content_json,photo_order_json,crops_json,asset_ids,created_by,created_at,updated_by,updated_at)
+    SELECT ?,?,?,?,(SELECT COALESCE(MAX(version),0)+1 FROM estate_campaigns WHERE organisation_id=? AND property_id=?),?,'generating',?,?,?,?,?,?,?,?
+    WHERE EXISTS(SELECT 1 FROM estate_jobs WHERE id=?)`).bind(campaignId,org,source.property_id,brand.id,org,source.property_id,property.revision,JSON.stringify(content??{}),JSON.stringify(photoOrder),JSON.stringify(crops),JSON.stringify(selection.propertyAssetIds),p.userId,ts,p.userId,ts,jobId);
+  const revisions = c.env.DB.prepare(`INSERT INTO estate_history SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM estate_jobs WHERE id=?)`)
+    .bind(crypto.randomUUID(),org,source.property_id,p.userId,'campaign.revision_created',campaignId,JSON.stringify({sourceCampaignId:sourceId,brandVersionId:brand.id,useActiveBrand:Boolean(input.useActiveBrand)}),ts,jobId);
+  const result=await writeAndEnqueueJobTarget({...targetOptions,jobId,targetId:campaignId,write:()=>writeOrdinaryEstateJob(c.env,insert,[campaign,revisions]),missingWriteMessage:'This campaign changed. Refresh and try again.'});
   return c.json({campaign:campaignView(result.target),job:jobResult(result.job)},jobResultStatus(result.job));
 });
 estateAgents.post('/campaigns/:id/approve',async c=>{
@@ -1255,12 +1325,11 @@ async function inheritedSocialVideoNarration(env:EstateEnv,organisationId:string
 }
 
 export class EstateJob extends DurableObject<EstateEnv> {
-  // Job objects and social-video organisation coordinators share this class but
-  // never a role: namespaced identities keep their storage keys separate, and
-  // each role rejects the other's operations outright.
+  // Job objects and organisation coordinators use separate names and roles.
   private durableName():string|undefined{return this.ctx.id?.name;}
   private assertJobObject(operation:string):void{
-    if(this.durableName()?.startsWith('social-video-org:'))throw new Error(`Coordinator objects never execute job work (${operation})`);
+    const name = this.durableName();
+    if(name?.startsWith('social-video-org:') || name?.startsWith(estateJobCoordinatorPrefix))throw new Error(`Coordinator objects never execute job work (${operation})`);
   }
   private async assertCoordinatorObject(operation:string):Promise<void>{
     const name=this.durableName();
@@ -1269,7 +1338,60 @@ export class EstateJob extends DurableObject<EstateEnv> {
   }
   async enqueue(jobId:string):Promise<void>{this.assertJobObject('enqueue');const task=await this.ctx.storage.get<{kind:string;jobId:string}>('task'),current=await this.ctx.storage.get<string>('jobId');if((task&&(task.kind!=='estate'||task.jobId!==jobId))||(current&&current!==jobId))throw new Error('Job identity mismatch');await this.ctx.storage.put('jobId',jobId);await this.ctx.storage.put('task',{kind:'estate',jobId});await this.ctx.storage.setAlarm(Date.now()+1);}
   async enqueueCrm(agencyId:string,jobId:string):Promise<void>{this.assertJobObject('enqueueCrm');const task=await this.ctx.storage.get<{kind:string;agencyId?:string;jobId:string}>('task'),current=await this.ctx.storage.get<string>('jobId');const brochureTask=task?.kind==='dsh_brochure'||task?.kind==='crm_brochure';if((task&&(!brochureTask||task.agencyId!==agencyId||task.jobId!==jobId))||(current&&current!==jobId))throw new Error('Job identity mismatch');await this.ctx.storage.put('jobId',jobId);await this.ctx.storage.put('task',{kind:'dsh_brochure',agencyId,jobId});await this.ctx.storage.setAlarm(Date.now()+1);}
+
+  async acquireEstateJobLease(jobId: string): Promise<EstateJobLease | null> {
+    if (!this.durableName()?.startsWith(estateJobCoordinatorPrefix)) throw new Error('An agency job coordinator is required.');
+    const lease = {
+      jobId, token: crypto.randomUUID(), reclaiming: false,
+      deadline: Date.now() + integerLimit(this.env.MAX_RUN_SECONDS, 900, 86400) * 1000,
+    };
+    return this.ctx.storage.transaction(async tx => {
+      if (await tx.get<EstateJobLease>('lease')) return null;
+      await tx.put('lease', lease);
+      await tx.setAlarm(lease.deadline + estateJobCleanupMilliseconds);
+      return lease;
+    });
+  }
+
+  async releaseEstateJobLease(token: string): Promise<void> {
+    if (!this.durableName()?.startsWith(estateJobCoordinatorPrefix)) throw new Error('An agency job coordinator is required.');
+    await this.ctx.storage.transaction(async tx => {
+      const lease = await tx.get<EstateJobLease>('lease');
+      if (lease?.token !== token || lease.reclaiming) return;
+      await tx.delete('lease');
+      await tx.deleteAlarm();
+    });
+  }
+
+  private async reclaimEstateJobLease(): Promise<void> {
+    const lease = await this.ctx.storage.transaction(async tx => {
+      const current = await tx.get<EstateJobLease>('lease');
+      if (!current) return null;
+      const expiry = current.deadline + estateJobCleanupMilliseconds;
+      if (Date.now() < expiry) {
+        await tx.setAlarm(expiry);
+        return null;
+      }
+      await tx.put('lease', { ...current, reclaiming: true });
+      await tx.setAlarm(Date.now() + estateJobCleanupMilliseconds);
+      return current;
+    });
+    if (!lease) return;
+    // Keep the slot fenced throughout teardown, including when the original
+    // alarm resumes and tries to release the same lease concurrently.
+    await this.env.ESTATE_CONTAINERS.getByName(lease.jobId).cancel();
+    await this.ctx.storage.transaction(async tx => {
+      if ((await tx.get<EstateJobLease>('lease'))?.token !== lease.token) return;
+      await tx.delete('lease');
+      await tx.deleteAlarm();
+    });
+  }
+
   async alarm(): Promise<void> {
+    if (this.durableName()?.startsWith(estateJobCoordinatorPrefix)) {
+      await this.reclaimEstateJobLease();
+      return;
+    }
     if(this.durableName()?.startsWith('social-video-org:')){
       await this.reconcileSocialVideoAdmission();
       return;
@@ -1292,7 +1414,9 @@ export class EstateJob extends DurableObject<EstateEnv> {
     const ts = now();
     const queued=await this.env.DB.prepare("SELECT organisation_id,type,target_id,snapshot_json FROM estate_jobs WHERE id=? AND status IN ('queued','retry')")
       .bind(id).first<Pick<JobRow,'organisation_id'|'type'|'target_id'|'snapshot_json'>>();
-    if(queued?.type==='campaign_render'&&json<Record<string,unknown>>(queued.snapshot_json,{}).mode==='social_video'){
+    if (!queued) return;
+    const social = queued.type==='campaign_render'&&json<Record<string,unknown>>(queued.snapshot_json,{}).mode==='social_video';
+    if(social){
       const admitted=await this.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(queued.organisation_id)).svCanStart({jobId:id});
       if(!admitted){
         await this.env.DB.batch([
@@ -1303,6 +1427,34 @@ export class EstateJob extends DurableObject<EstateEnv> {
         return;
       }
     }
+    const coordinator = social || queued.type === 'property_transcription' ? null
+      : this.env.ESTATE_JOBS.getByName(`${estateJobCoordinatorPrefix}${queued.organisation_id}`);
+    const lease = coordinator ? await coordinator.acquireEstateJobLease(id) : null;
+    if (coordinator && !lease) {
+      await this.ctx.storage.setAlarm(Date.now() + estateJobWaitMilliseconds + Math.floor(Math.random() * estateJobWaitMilliseconds));
+      return;
+    }
+    let claimed = false;
+    try {
+      const job = await this.claimEstateJob(id, ts);
+      if (!job) return;
+      claimed = true;
+      await this.runClaimedEstateJob(job, lease);
+    } finally {
+      let releaseLease = true;
+      if (claimed) {
+        try {
+          await this.env.ESTATE_CONTAINERS.getByName(id).cancel();
+        } catch (error) {
+          releaseLease = false;
+          console.warn(JSON.stringify({ event: 'estate_job_cleanup_failed', jobId: id, category: error instanceof Error ? error.name : 'Unknown' }));
+        }
+      }
+      if (releaseLease && lease && coordinator) await coordinator.releaseEstateJobLease(lease.token);
+    }
+  }
+
+  private async claimEstateJob(id: string, ts: number): Promise<JobRow | null> {
     const job = await this.env.DB.prepare(
       `UPDATE estate_jobs SET status='running',attempts=attempts+1,started_at=COALESCE(started_at,?),updated_at=? WHERE id=? AND status IN ('queued','retry') AND ${jobRowAccessGuard('estate_jobs')} RETURNING *`
     ).bind(ts, ts, id).first<JobRow>();
@@ -1313,9 +1465,12 @@ export class EstateJob extends DurableObject<EstateEnv> {
         ...(revoked.type==='campaign_render'?[this.env.DB.prepare("UPDATE estate_campaigns SET status='failed' WHERE id=? AND organisation_id=? AND status='generating'").bind(revoked.target_id,revoked.organisation_id)]:[]),
         this.env.DB.prepare("UPDATE estate_jobs SET status='cancelled',error='Cancelled because job access was revoked.',finished_at=?,updated_at=? WHERE id=? AND status IN ('queued','retry')").bind(ts,ts,id),
       ]);
-      return;
     }
+    return job;
+  }
 
+  private async runClaimedEstateJob(job: JobRow, lease: EstateJobLease | null): Promise<void> {
+    const id = job.id;
     try {
       if (job.type === 'property_transcription') {
         await runEstateTranscription(this.env, job);
@@ -1375,19 +1530,14 @@ export class EstateJob extends DurableObject<EstateEnv> {
         })));
       }
       const type = job.type.replaceAll('_', '-') as EstateRuntimeInput['type'];
+      const remaining = lease ? Math.floor((lease.deadline - Date.now()) / 1000) : 0;
+      if (remaining < 1) throw new Error('The estate job execution lease expired before the container started.');
       const output = await Promise.resolve(this.env.ESTATE_CONTAINERS.getByName(id).run(id, {
         type, organisationId: job.organisation_id, payload: snapshot, assets: runtimeAssets,
-      })) as EstateRuntimeOutput;
+      }, remaining)) as EstateRuntimeOutput;
       await this.complete(job, output);
     } catch (error) {
       await this.fail(job, error);
-    } finally {
-      // Cleanup can fail after publication. The committed result is still valid.
-      try {
-        await this.env.ESTATE_CONTAINERS.getByName(id).cancel();
-      } catch (error) {
-        console.warn(JSON.stringify({ event: 'estate_job_cleanup_failed', jobId: id, category: error instanceof Error ? error.name : 'Unknown' }));
-      }
     }
   }
   private async assets(job:JobRow,snapshot:Record<string,unknown>):Promise<AssetRow[]>{

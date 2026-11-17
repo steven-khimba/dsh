@@ -312,8 +312,13 @@ function isFolderResult(value: unknown): value is EmailFolderResult {
   return item['action'] === 'purge' && typeof item['count'] === 'number';
 }
 
-export function createEmailClient(options: { readonly organisationId: string; readonly fetchImpl?: typeof fetch }): EmailClient {
+export function emailPreviewAttachmentUrl(workspaceId: string, preview: string, attachment: string): string {
+  return `/api/dsh-email/drafts?${new URLSearchParams({ workspace: workspaceId, preview, attachment }).toString()}`;
+}
+
+export function createEmailClient(options: { readonly organisationId: string; readonly workspaceId: string; readonly fetchImpl?: typeof fetch }): EmailClient {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const workspaceId = options.workspaceId;
   const active = new Set<AbortController>();
   let organisationId = options.organisationId;
   let generation = 0;
@@ -333,7 +338,7 @@ export function createEmailClient(options: { readonly organisationId: string; re
     try {
       const response = await fetchImpl(`/api/dsh-email/${route}`, {
         method: 'POST', credentials: 'same-origin', signal: controller.signal,
-        headers: { 'content-type': 'application/json', 'x-office-organisation': organisationId, [route === 'mailbox' ? 'x-dsh-email-mailbox' : 'x-dsh-email-draft']: '1' },
+        headers: { 'content-type': 'application/json', 'x-office-organisation': organisationId, 'x-office-workspace-id': workspaceId, [route === 'mailbox' ? 'x-dsh-email-mailbox' : 'x-dsh-email-draft']: '1' },
         body: JSON.stringify(body),
       });
       const result = record(await response.json().catch(() => ({})));
@@ -358,6 +363,7 @@ export function createEmailClient(options: { readonly organisationId: string; re
     try {
       const requestHeaders = new Headers(headers);
       requestHeaders.set('x-office-organisation', organisationId);
+      requestHeaders.set('x-office-workspace-id', workspaceId);
       const response = await fetchImpl(path, { method: 'POST', credentials: 'same-origin', signal: controller.signal, headers: requestHeaders, body });
       if (!response.ok) {
         const result = record(await response.clone().json().catch(() => ({})));

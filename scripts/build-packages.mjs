@@ -11,6 +11,7 @@ import { transformScheduleViewClient } from '../runtime/patch-schedule-view.mjs'
 import { buildFrontend } from './build-frontend.mjs';
 import { exportWorkspaceShell } from './export-workspace-shell.mjs';
 import { withFrontendBuildLock } from './build-lock.mjs';
+import { checkPicomatch } from './patch-picomatch.mjs';
 
 /** @param {import('node:child_process').SpawnSyncReturns<Buffer>} result @param {string} target */
 export function assertSuccessfulCompile(result, target) {
@@ -27,6 +28,7 @@ export function assertSuccessfulCompile(result, target) {
  * so the two can never silently diverge.
  */
 async function producePackages() {
+  await checkPicomatch();
   await patchClientLayout();
   await patchChatMessageNavigation();
   await patchPanelPrefetch();

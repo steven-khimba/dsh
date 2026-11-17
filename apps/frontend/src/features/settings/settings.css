@@ -109,6 +109,8 @@
 .settings-member-list span { display:grid; gap:3px; min-width:0 }
 .settings-member-list strong { overflow-wrap:anywhere }
 .settings-member-list small { color:var(--muted); text-transform:capitalize }
+.settings-valuation-review .settings-actions { margin:0 }
+.settings-valuation-review .settings-member-list small { text-transform:none }
 .settings-audit form { margin-top:18px }
 .settings-audit .settings-fields label:first-child { grid-column:auto }
 .settings-audit-list { display:grid; margin:18px 0; padding-left:24px }
@@ -143,6 +145,7 @@
   .settings-email-address-list .settings-button { justify-self:start }
   .settings-invite .settings-button,.settings-actions .settings-button { width:100% }
   .settings-member-list .settings-button { flex:none }
+  .settings-valuation-review .settings-member-list li { display:grid }
   .settings-toast { right:max(20px,env(safe-area-inset-right,0px)); bottom:max(86px,calc(12px + env(safe-area-inset-bottom,0px))); left:max(20px,env(safe-area-inset-left,0px)); max-width:none }
   .settings-audit-list dl>div { grid-template-columns:1fr; gap:3px }
   .settings-logo-preview { align-items:flex-start }

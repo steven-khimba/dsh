@@ -12,6 +12,7 @@ export const runtimeBaseFiles = [
   'packages/estate-agents/package.json',
   'packages/crm-tools/package.json',
   'runtime/requirements.lock.txt',
+  'scripts/patch-picomatch.mjs',
 ];
 
 /** @param {string} [root] */

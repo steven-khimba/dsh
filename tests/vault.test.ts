@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { GrantVault } from '../apps/gateway/src/vault.js';
+import { googleConsentMarker } from '../apps/gateway/src/providers.js';
 import { environment, withSerialTransactions } from './helpers.js';
 import { now } from '../apps/gateway/src/security.js';
 import type { Grant } from '../apps/gateway/src/types.js';
@@ -15,6 +16,21 @@ function state() {
 }
 async function fixture(){const f=await environment();f.db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('c','org-a','alice','microsoft','subject','mail@example.com','[]','connected',1,now(),now());const ctx=state();const vault=new GrantVault(ctx as any,f.env);const grant:Grant={connectionId:'c',generation:1,provider:'microsoft',accessToken:'old-token',refreshToken:'old-refresh',expiresAt:now()-1,scopes:['Mail.Read']};await vault.save(grant);const sessionHash=(f.db.raw.prepare("SELECT token_hash FROM sessions WHERE user_id='alice'").get() as {token_hash:string}).token_hash;return{...f,...ctx,vault,grant,sessionHash};}
 describe('encrypted grant lifecycle',()=>{
+  it('requires organisation consent before using an earlier Google grant', async () => {
+    const { vault, grant } = await fixture();
+    await vault.save({ ...grant, provider: 'google', scopes: ['https://www.googleapis.com/auth/gmail.readonly'] });
+    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
+    await expect(vault.access('c', 1)).rejects.toThrow('Reconnect this Google account');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('requires reconnect if Google refresh exceeds the confirmed permissions', async () => {
+    const { vault, grant, db } = await fixture();
+    await vault.save({ ...grant, provider: 'google', scopes: [googleConsentMarker, 'https://www.googleapis.com/auth/gmail.readonly'] });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ access_token: 'new-token', expires_in: 3600,
+      scope: 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.events' })));
+    await expect(vault.access('c', 1)).rejects.toThrow('Reconnect this Google account');
+    expect(db.raw.prepare("SELECT status FROM connections WHERE id='c'").get()).toEqual({ status: 'needs_auth' });
+  });
   it('rejects token redirects without forwarding a refresh token',async()=>{const{vault}=await fixture();const fetch=vi.fn(async(_url:RequestInfo|URL,_init?:RequestInit)=>new Response(null,{status:307,headers:{location:'https://untrusted.example/token'}}));vi.stubGlobal('fetch',fetch);await expect(vault.access('c',1)).rejects.toThrow();expect(fetch).toHaveBeenCalledOnce();expect(fetch.mock.calls[0]?.[1]).toMatchObject({redirect:'manual'});});
   it('bounds a malformed refresh response before parsing it',async()=>{const{vault}=await fixture();const fetch=vi.fn(async()=>new Response('x'.repeat(1024*1024+1)));vi.stubGlobal('fetch',fetch);await expect(vault.access('c',1)).rejects.toThrow('too large');expect(fetch).toHaveBeenCalledOnce();});
   it('removes a Google grant locally without calling the provider revoke endpoint',async()=>{const{vault,grant,values}=await fixture();await vault.save({...grant,provider:'google'});const fetch=vi.fn();vi.stubGlobal('fetch',fetch);await vault.disconnectLocal('c',2);expect(fetch).not.toHaveBeenCalled();expect(values.has('encrypted')).toBe(false);expect(values.get('generation')).toBe(2);});

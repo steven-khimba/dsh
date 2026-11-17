@@ -17,6 +17,8 @@ const POLICY_DIGEST = digest(POLICY_SOURCE);
 const MARKER = `/* DSH Office browser product patch sha256=${POLICY_DIGEST} */`;
 const ANY_MARKER = /\/\* DSH Office browser product patch sha256=[a-f\d]{64} \*\//u;
 const REVIEWED_PRIOR_POLICY_DIGESTS = new Set([
+  // Policy before the bounded email action reader.
+  'c4453e2e631d76da6712b39c630fe60fc91904dddf3cc296507995732005b401',
   // Browser policy immediately preceding the agency shared-mailbox read routes.
   '4aea29aeb318664c8b2818aab763317d628b8754ef23b1c6d77af3d887d02cca',
 ]);

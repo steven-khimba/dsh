@@ -2,6 +2,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { consumeModelRequest } from './db.js';
 import { modelConnection } from './model.js';
+import { localConnectionScopes } from './providers.js';
 import { boundedBody, sha256Hex } from './security.js';
 import type { Env } from './types.js';
 
@@ -66,8 +67,10 @@ async function providerMetadata(input: z.infer<typeof providerValidationInput>, 
   const member = await env.DB.prepare(`SELECT 1 FROM memberships m JOIN organisations o ON o.id=m.organisation_id
     WHERE m.organisation_id=? AND m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`).bind(input.agencyId, input.userId).first();
   if (!member) return json({ error: 'Connection owner is inactive' }, 403);
-  let scopes: string[];
-  try { scopes = z.array(z.string()).parse(JSON.parse(row.scopes)); } catch { return json({ error: 'Connection scopes are invalid' }, 409); }
+  let scopes: string[] | undefined;
+  try { scopes = localConnectionScopes(row.provider, z.array(z.string()).parse(JSON.parse(row.scopes))); }
+  catch { return json({ error: 'Connection scopes are invalid' }, 409); }
+  if (!scopes) return json({ error: 'Reconnect this Google account to confirm its permissions for this organisation' }, 409);
   for (const selected of new Set(input.capabilities)) {
     const accepted = scopeAlternatives[row.provider][selected];
     const hasScope = scopes.some(scope => accepted.some(required => scope === required || scope === required.replace('https://graph.microsoft.com/', '')));

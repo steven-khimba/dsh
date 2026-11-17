@@ -11,13 +11,15 @@ Valuation calculations and evidence schedules are included in the editable Word
 report. The valuer confirms the methodology, material assumptions and conclusion;
 the skill does not create a signed professional opinion independently.
 
-The agency shares generalised feedback and drafting preferences, with reversible
-trials lasting five explicitly reviewed applicable reports. Users can ask to see
-what was learned or exclude a report from learning. Owners and administrators can
-pause or resume learning, disable a rule, restore a retained policy version or
-erase the agency's learning. Feedback details expire after 90 days; at most 20
-policy snapshots are retained. Memory is stored in the existing agency settings,
-not in another property record or in a colleague's private workspace.
+Staff can submit generalised feedback, proposed drafting preferences and trial
+outcomes. Owners and administrators review proposals in **Settings → Agency**,
+where they can start a trial, disable a rule or approve activation after five
+distinct submitted positive reports. Read the counts as self-reported and check
+the evidence before activating. Existing active rules and trials without
+recorded approval return to pending review. Staff can view approved rules and
+exclude their own report contributions from learning. Feedback details expire
+after 90 days and up to 20 policy snapshots are retained in the existing agency
+settings.
 
 For existing installations, inspect the additive upgrade with
 `npm run db:upgrade:valuation-learning -- production` and apply it with `--apply`
@@ -70,6 +72,8 @@ CRM catalogue and filter queries now use the same binary ID ordering to break eq
 Run `npm run check` and `npm run test:estate-runtime` before deployment. The runtime qualification command needs the pinned Python dependencies and fonts from the runtime image. Run it inside that image when the host does not have them. It exercises actual HTTP jobs against a local mock model broker, generates the complete file pack, and checks malformed inputs, cancellation and provider failures. The fresh D1 schema includes the estate tables. The Worker declares the SQLite Durable Objects for the `ESTATE_JOBS` and `ESTATE_CONTAINERS` bindings. The estate container uses the Office image with `OFFICE_RUNTIME_MODE=estate`.
 
 The estate container capacity defaults to three instances and can be changed with `estateMaxInstances` in deployment settings. Enabling the plugin requires both a configured copy model and an OpenRouter key for visual analysis. The enable endpoint reports missing setup without enabling the agency.
+
+Brand analysis, document extraction, property assistance and marketing packs share one execution slot per agency. The agency can have at most 20 of these jobs queued, retrying or running. A job waiting for its slot keeps its retry budget. Social video, CRM brochures and voice transcription have their own controls.
 
 Individual uploads retain the Office upload limit. A single property job accepts at most 20 MiB of selected source assets and produces at most 20 MiB of outputs; oversized jobs fail with an actionable error before processing. Optimise photographs and choose the relevant source files for each job.
 

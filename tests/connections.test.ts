@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
+import { googleConsentMarker } from '../apps/gateway/src/providers.js';
 import { accountRequest, environment } from './helpers.js';
 import { now } from '../apps/gateway/src/security.js';
 
@@ -268,6 +269,31 @@ describe('office connection callback', () => {
 });
 
 describe('office connection authorisation', () => {
+  it('requires fresh consent for previous Google permissions and requests only the selected capability', async () => {
+    const { env, db } = await environment();
+    db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(
+      'old-google', 'org-a', 'alice', 'google', 'google-subject', 'alice@example.com',
+      JSON.stringify(['https://www.googleapis.com/auth/calendar.events']), 'connected', 1, now(), now());
+    const listed = await app.fetch(accountRequest('/connections'), env);
+    expect(await listed.json()).toMatchObject({ connections: [{ id: 'old-google', status: 'needs_auth', scopes: [] }] });
+    const started = await app.fetch(accountRequest('/connections/google/connect', 'POST', { capabilities: ['mail'] }), env);
+    const parameters = new URL((await started.json() as { url: string }).url).searchParams;
+    expect(parameters.get('include_granted_scopes')).toBe('false');
+    expect(parameters.get('scope')?.split(' ')).toEqual(['openid', 'email', 'profile', 'https://www.googleapis.com/auth/gmail.readonly']);
+  });
+
+  it('rejects provider permissions outside the selected Google connection', async () => {
+    const { env, db, grants } = await environment();
+    const callback = await googleCallback(env);
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600,
+        scope: 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.events' }))
+      .mockResolvedValueOnce(Response.json({ sub: 'google-subject', email: 'alice@example.com', email_verified: true })));
+    expect((await app.fetch(callback, env)).status).toBe(409);
+    expect(grants.stage).not.toHaveBeenCalled();
+    expect(db.raw.prepare('SELECT id FROM connections').get()).toBeUndefined();
+  });
+
   it('requests delegated read access for the signed-in user and shared Microsoft mailboxes', async () => {
     const { env } = await environment();
     const response = await app.fetch(accountRequest('/connections/microsoft/connect', 'POST', { capabilities: ['mail'] }), env);
@@ -298,7 +324,7 @@ describe('office connection disconnect', () => {
     db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)')
       .run('google-connection-a', 'org-a', 'alice', 'google', 'shared-google-subject', 'shared@example.com', '[]', 'connected', 1, now(), now());
     db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-      .run('google-connection-b', 'org-b', 'bob', 'google', 'shared-google-subject', 'shared@example.com', '[]', 'connected', 1, now(), now());
+      .run('google-connection-b', 'org-b', 'bob', 'google', 'shared-google-subject', 'shared@example.com', JSON.stringify([googleConsentMarker]), 'connected', 1, now(), now());
     db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES(?,?,?,?)')
       .run('a'.repeat(32), 'org-a', 'alice', now());
     const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);

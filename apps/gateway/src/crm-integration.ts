@@ -2,6 +2,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
+import { localConnectionScopes } from './providers.js';
 import { crmToolManifest } from '@khimba/dsh-crm-tools/manifest';
 import { dshHumanConfirmationOperations } from '@khimba/dsh-crm-tools/confirmation-policy';
 import {
@@ -283,10 +284,10 @@ crmAccountRoutes.get('/provider-connections', async c => {
     JOIN users u ON u.id=con.user_id
     WHERE con.organisation_id=? AND con.status='connected' AND con.provider IN ('google','microsoft')
     ORDER BY u.name,con.provider,con.id LIMIT 100`).bind(principal.userId, agencyId).all<{ scopes: string } & Record<string, unknown>>();
-  const connections = rows.results.map(row => ({
-    ...row, isCurrentUser: row.designatedOwnerId === principal.userId,
-    scopes: z.array(z.string()).parse(JSON.parse(row.scopes)),
-  }));
+  const connections = rows.results.flatMap(row => {
+    const scopes = localConnectionScopes(row.provider, z.array(z.string()).parse(JSON.parse(row.scopes)));
+    return scopes ? [{ ...row, isCurrentUser: row.designatedOwnerId === principal.userId, scopes }] : [];
+  });
   return accountResponse(json({ connections }), agencyId);
 });
 const propertyBrochureEnvelope = z.object({

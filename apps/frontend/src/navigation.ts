@@ -83,7 +83,8 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
   if (hash === '#scheduled') return { section: 'scheduled', hash, redirected: false };
   if (/^#settings\/(?:account|agency|connections|team|history|advanced)$/u.test(hash)) {
     const settingsSection = hash.slice('#settings/'.length);
-    const allowed = settingsSection !== 'agency' || access.agencyExperience || Boolean(access.crmScope);
+    const allowed = settingsSection !== 'agency' || access.agencyExperience || Boolean(access.crmScope)
+      || (access.estateEnabled === true && access.settingsElevated === true);
     const elevatedAllowed = settingsSection !== 'team' || access.settingsElevated === true;
     return allowed && elevatedAllowed
       ? { section: 'settings', hash, redirected: false }

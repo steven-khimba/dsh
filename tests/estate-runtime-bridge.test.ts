@@ -157,6 +157,14 @@ describe('estate agents private-workspace bridge',()=>{
     const input={operationId:'feedback-bridge-1',expectedRevision:state.revision,reportId:'report-bridge-1',propertyType:'commercial',section:'presentation',category:'presentation',summary:'Use shorter captions.',proposedRule:'Use concise photograph captions.',explicitReview:true};
     const saved=await call(env,`${learning}/feedback`,'POST',input);
     expect(saved.status).toBe(200);
+    const proposal=await saved.json() as {feedbackId:string;revision:number;memory:unknown};
+    expect(proposal.memory).toMatchObject({rules:[]});
+    expect((await call(env,`${learning}/review`)).status).toBe(403);
+    for(const action of ['start_trial','activate_rule','disable_rule','pause','resume','rollback','erase']){
+      const fields=action==='rollback'?{version:1}:action.endsWith('_rule')||action==='start_trial'?{ruleId:proposal.feedbackId}:{};
+      expect((await call(env,`${learning}/control`,'POST',{operationId:`control-${action}`,expectedRevision:proposal.revision,action,...fields})).status).toBe(403);
+    }
+    expect((await call(env,`${learning}/control`,'POST',{operationId:'control-report-exclusion',expectedRevision:proposal.revision,action:'exclude_report',reportId:input.reportId})).status).toBe(200);
     expect((await (await call(env,learning)).json() as {revision:number}).revision).toBeGreaterThan(state.revision);
     expect(db.raw.prepare("SELECT valuation_learning_json FROM estate_settings WHERE organisation_id='org-b'").get()).toBeUndefined();
     expect((await call(env,`${learning}/feedback`,'POST',{...input,organisationId:'org-b'})).status).toBe(400);

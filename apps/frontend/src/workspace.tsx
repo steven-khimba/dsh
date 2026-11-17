@@ -110,7 +110,7 @@ export function mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceP
       for (const listener of emailTargetListeners) listener();
     }, [target, organisationId, panelInfo.activePanelId, ownPanelId, scope, profile]);
     return <DialogActivityProvider active={panelInfo.activePanelId === ownPanelId}>
-      {profile?.organisationId ? <EmailPage key={`${profile.organisationId}:${selectedMailboxId ?? ''}`} organisationId={profile.organisationId}
+      {profile?.organisationId && profile.workspaceId ? <EmailPage key={`${scope}:${selectedMailboxId ?? ''}`} organisationId={profile.organisationId} workspaceId={profile.workspaceId}
         addresses={emailDirectory.addresses} directoryLoading={emailDirectory.loading} directoryError={emailDirectory.error}
         {...(selectedMailboxId ? { selectedMailboxId } : {})} {...(requestedMessage?.scope === scope ? { requestedMessageId: requestedMessage.id, requestedMessageKey: requestedMessage.key, forceDemo: requestedMessage.demo } : {})} onAddTodo={input => { setCapture({ scope, input }); }} /> : <p role="status">Opening email…</p>}
       {capture?.scope === scope && todoCreateIdentity ? <TodoCaptureDialog key={JSON.stringify(capture.input)} input={capture.input} identity={todoCreateIdentity} client={client} onClose={() => { setCapture(undefined); }} onSaved={() => { setCapture(undefined); notifyTodoChanged(); }} /> : null}

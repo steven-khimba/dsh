@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
+import { googleConsentMarker } from '../apps/gateway/src/providers.js';
 import { now, seal } from '../apps/gateway/src/security.js';
 import { accountRequest, environment } from './helpers.js';
 
@@ -7,7 +8,7 @@ const gmailScope = 'https://www.googleapis.com/auth/gmail.readonly';
 
 function connection(db: Awaited<ReturnType<typeof environment>>['db'], provider: 'google' | 'microsoft', scopes: string[], id = `${provider}-connection`, user = 'alice', organisation = 'org-a') {
   db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-    .run(id, organisation, user, provider, 'subject', `${user}@example.com`, JSON.stringify(scopes), 'connected', 1, now(), now());
+    .run(id, organisation, user, provider, 'subject', `${user}@example.com`, JSON.stringify(provider === 'google' ? [...scopes, googleConsentMarker] : scopes), 'connected', 1, now(), now());
 }
 
 function sharedMailboxes(db: Awaited<ReturnType<typeof environment>>['db'], addresses = [

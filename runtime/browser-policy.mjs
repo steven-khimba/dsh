@@ -48,6 +48,29 @@ export const BROWSER_REMOTE_EVENTS = Object.freeze([
 // instead of the policy response. Never trust or buffer an unbounded body.
 export const BROWSER_DENIED_BODY_DRAIN_LIMIT = 64 * 1024;
 
+/** @param {Request} request @param {number} maximum */
+async function readActionBody(request, maximum) {
+  if (request.body === null || Number(request.headers.get('content-length')) > maximum) return null;
+  const reader = request.clone().body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let length = 0;
+  let text = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return JSON.parse(text + decoder.decode());
+      length += value.byteLength;
+      if (length > maximum) return null;
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    // The original branch remains available for dispatch or rejection.
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 const MAILBOX_ACTIONS = Object.freeze([
   'accounts', 'download', 'folderCreate', 'folderDelete', 'folderPreview',
   'folderPurge', 'folderRename', 'folders', 'image', 'list', 'mark', 'read',
@@ -68,8 +91,8 @@ export const BROWSER_FETCH_ROUTES = Object.freeze({
   '/api/session/uploadFileBinary': Object.freeze({ methods: Object.freeze(['POST']) }),
   '/api/session.export': Object.freeze({ methods: Object.freeze(['GET', 'HEAD']) }),
   '/api/session.markdown': Object.freeze({ methods: Object.freeze(['GET']) }),
-  '/api/dsh-email/mailbox': Object.freeze({ methods: Object.freeze(['POST']), actions: MAILBOX_ACTIONS }),
-  '/api/dsh-email/drafts': Object.freeze({ methods: Object.freeze(['GET', 'POST']), actions: DRAFT_ACTIONS }),
+  '/api/dsh-email/mailbox': Object.freeze({ methods: Object.freeze(['POST']), actions: MAILBOX_ACTIONS, bodyLimit: 16 * 1024 }),
+  '/api/dsh-email/drafts': Object.freeze({ methods: Object.freeze(['GET', 'POST']), actions: DRAFT_ACTIONS, bodyLimit: 256 * 1024 }),
   '/api/dsh-email/drafts/upload': Object.freeze({ methods: Object.freeze(['POST']), contentType: 'application/octet-stream' }),
 });
 
@@ -90,7 +113,7 @@ export function browserEventAllowed(event) {
 
 /** @param {Request} request */
 export async function browserFetchAllowed(request) {
-  const routes = /** @type {Readonly<Record<string, { methods: readonly string[], actions?: readonly string[], contentType?: string }>>} */ (BROWSER_FETCH_ROUTES);
+  const routes = /** @type {Readonly<Record<string, { methods: readonly string[], actions?: readonly string[], bodyLimit?: number, contentType?: string }>>} */ (BROWSER_FETCH_ROUTES);
   const path = new URL(request.url).pathname;
   if (request.method === 'GET' && sharedMailboxReadPath.test(path)) return true;
   const route = routes[path];
@@ -98,7 +121,7 @@ export async function browserFetchAllowed(request) {
   if (route.contentType !== undefined && request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== route.contentType) return false;
   if (route.actions === undefined || request.method === 'GET' || request.method === 'HEAD') return true;
   try {
-    const body = await request.clone().json();
+    const body = await readActionBody(request, route.bodyLimit ?? 0);
     return typeof body === 'object' && body !== null && !Array.isArray(body)
       && typeof body.action === 'string' && route.actions.includes(body.action);
   } catch {
@@ -106,19 +129,33 @@ export async function browserFetchAllowed(request) {
   }
 }
 
-/** @param {Request} request */
-export async function drainDeniedBrowserRequest(request) {
+/** @param {Request} request @param {number} maximum */
+async function drainDeniedBody(request, maximum) {
   if (request.body === null || request.bodyUsed) return true;
   const declared = request.headers.get('content-length');
   if (declared === null || !/^\d+$/u.test(declared)) return false;
   const bytes = Number(declared);
-  if (!Number.isSafeInteger(bytes) || bytes > BROWSER_DENIED_BODY_DRAIN_LIMIT) return false;
+  if (!Number.isSafeInteger(bytes) || bytes > maximum) return false;
+  const reader = request.body.getReader();
+  let received = 0;
   try {
-    await request.arrayBuffer();
-    return true;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return received === bytes;
+      received += value.byteLength;
+      if (received > bytes) return false;
+    }
   } catch {
     return false;
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
+}
+
+/** @param {Request} request */
+export function drainDeniedBrowserRequest(request) {
+  return drainDeniedBody(request, BROWSER_DENIED_BODY_DRAIN_LIMIT);
 }
 
 /** Source embedded in the pinned upstream bundles by patch-browser-policy.mjs. */
@@ -129,6 +166,8 @@ export function browserPolicySource() {
     `const __dshOfficeBrowserFetchRoutes = ${JSON.stringify(BROWSER_FETCH_ROUTES)};\n` +
     `const __dshOfficeSharedMailboxReadPath = ${String(sharedMailboxReadPath)};\n` +
     `const __dshOfficeBrowserDeniedBodyDrainLimit = ${BROWSER_DENIED_BODY_DRAIN_LIMIT};\n` +
+    `const __dshOfficeReadActionBody = ${readActionBody.toString()};\n` +
+    `const __dshOfficeDrainDeniedBody = ${drainDeniedBody.toString()};\n` +
     `const __dshOfficeBrowserPeer = peer => peer?.__dshOfficeBrowser === true;\n` +
     `const __dshOfficeBrowserRemoteAllowed = endpoint => __dshOfficeBrowserRemoteEndpoints.has(endpoint);\n` +
     `const __dshOfficeBrowserEventAllowed = event => __dshOfficeBrowserEvents.has(event);\n` +
@@ -139,17 +178,9 @@ export function browserPolicySource() {
     `  if (route === undefined || !route.methods.includes(request.method)) return false;\n` +
     `  if (route.contentType !== undefined && request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== route.contentType) return false;\n` +
     `  if (route.actions === undefined || request.method === "GET" || request.method === "HEAD") return true;\n` +
-    `  try { const body = await request.clone().json(); return typeof body === "object" && body !== null && !Array.isArray(body) && typeof body.action === "string" && route.actions.includes(body.action); }\n` +
+    `  try { const body = await __dshOfficeReadActionBody(request, route.bodyLimit ?? 0); return typeof body === "object" && body !== null && !Array.isArray(body) && typeof body.action === "string" && route.actions.includes(body.action); }\n` +
     `  catch { return false; }\n` +
     `}\n` +
-    `async function __dshOfficeBrowserDrainDeniedRequest(request) {\n` +
-    `  if (request.body === null || request.bodyUsed) return true;\n` +
-    `  const declared = request.headers.get("content-length");\n` +
-    `  if (declared === null || !/^\\d+$/u.test(declared)) return false;\n` +
-    `  const bytes = Number(declared);\n` +
-    `  if (!Number.isSafeInteger(bytes) || bytes > __dshOfficeBrowserDeniedBodyDrainLimit) return false;\n` +
-    `  try { await request.arrayBuffer(); return true; }\n` +
-    `  catch { return false; }\n` +
-    `}\n` +
+    `const __dshOfficeBrowserDrainDeniedRequest = request => __dshOfficeDrainDeniedBody(request, __dshOfficeBrowserDeniedBodyDrainLimit);\n` +
     `/* DSH Office browser product policy v1 end */`;
 }

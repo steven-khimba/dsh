@@ -54,9 +54,10 @@ export interface EmailController {
 
 export function createEmailController(options: {
   readonly organisationId: string;
+  readonly workspaceId: string;
   readonly createClient?: (organisationId: string) => EmailClient;
 }): EmailController {
-  const clientFactory = options.createClient ?? ((organisationId: string) => createEmailClient({ organisationId }));
+  const clientFactory = options.createClient ?? ((organisationId: string) => createEmailClient({ organisationId, workspaceId: options.workspaceId }));
   let client = clientFactory(options.organisationId);
   let organisationId = options.organisationId;
   let context = new AbortController();

@@ -243,9 +243,9 @@ Implementation references: [Google OAuth web-server flow](https://developers.goo
 
 Create a web application OAuth client and enable Gmail, Calendar, Drive, Docs, Sheets and Slides APIs. Add `https://<account-host>/connections/google/callback` as an exact redirect URI. Configure consent branding and the approved beta users/domain. Keep the app's testing/production consent status explicit.
 
-The UI requests capabilities incrementally: mail (`gmail.readonly`), calendar (`calendar.events.readonly`), files (`drive.readonly`, `documents.readonly`, `spreadsheets.readonly`, `presentations.readonly`) plus `openid email profile` for account identification. It requests offline access and uses PKCE. Google restricted scopes can require OAuth verification and a security assessment; do not treat a successful test-user consent as broad production approval.
+The UI requests the selected capabilities and previously confirmed permissions for the same organisation. Google project-wide incremental authorisation is disabled. Existing Google connections without organisation-specific consent must reconnect and select their capabilities again. The flow requests offline access, uses PKCE and requests `openid email profile` for identification. Google restricted scopes can require OAuth verification and a security assessment.
 
-The gateway offers fixed search/read/export/download operations. Downloaded files are saved locally/R2; source documents remain unchanged. Disconnect blocks broker access immediately and attempts provider revocation. If provider revocation fails, the audit outcome records that a retry/manual provider-consent removal is needed; it is not represented as confirmed provider revocation.
+The gateway offers fixed search, read, export and download operations. Disconnect blocks access for the selected organisation and removes the stored grant. Users can remove provider consent across all organisations in their Google Account.
 
 ## Optional Microsoft 365 connector
 
@@ -274,6 +274,12 @@ npm run db:verify -- staging
 npm run preflight -- staging
 npm run deploy:staging
 ```
+
+The install hook applies a digest-pinned local fix for picomatch CVE-2026-112366
+to the dependency and the copies bundled with Harness and Playwright. Until a
+fixed upstream release is available, repeating extglobs match literally. The
+upstream package version still appears in `npm audit`. Run
+`npm run check:picomatch` to verify the local fix.
 
 Use separate settings, secrets, OAuth apps and storage for production. Run `node scripts/deploy.mjs production` only after staging acceptance. Both staging and production builds enforce the reviewed browser-operation policy, so a production rebuild cannot silently select the unrestricted policy variant. Promote a qualified immutable image digest when the deployment workflow supports it; matching build flags do not by themselves prove image identity. `npm run build` checks Worker bundling without publishing. Deployment requires Docker and an authenticated Cloudflare CLI with Workers, Containers, D1 and R2 permissions.
 
@@ -343,6 +349,12 @@ File deletion stops the runtime, removes all saved versions under that filename 
 On model/provider outage, keep saved work and show an actionable retry/reconnect state. Do not turn failures into a fallback provider call without customer disclosure. For an identity or broker incident, remove the affected membership/connection first, stop its container, then rotate the relevant secret and review metadata-only audit entries. Never copy tokens or source contents into an issue.
 
 Record the deployed Worker version and image digest so a rollback can restore the matching application builds. Requalify saved sessions when changing the pinned Harness release.
+
+Deploy the picomatch guard with a full container rollout so existing runtime
+dependencies and the served browser bundle are replaced. Once valuation
+review writes have begun, roll back only to a Worker that understands the
+approval fields and still requires browser approval. Earlier Workers use a
+strict reader for the older valuation format and can fail to load new state.
 
 ## Consumer website News media
 

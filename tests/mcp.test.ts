@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { handleMcp } from '../apps/gateway/src/mcp.js';
 import { availableTools, officeTools, toolInput } from '../apps/gateway/src/office-tools.js';
-import { requestedScopes } from '../apps/gateway/src/providers.js';
+import { googleConsentMarker, requestedScopes } from '../apps/gateway/src/providers.js';
 import { environment } from './helpers.js';
 import { now, seal } from '../apps/gateway/src/security.js';
 import type { WorkspaceRecord } from '../apps/gateway/src/types.js';
@@ -9,7 +9,10 @@ const workspace = { id:'a'.repeat(32),organisation_id:'org-a',user_id:'alice',cr
 function call(method: string, params?: unknown) { return new Request('http://office.internal/mcp/google',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}); }
 const authorised = async () => true;
 async function fixture(provider = 'google', scopes = ['https://www.googleapis.com/auth/gmail.readonly']) {
-  const f = await environment(); f.db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('connection-a','org-a','alice',provider,'subject','office@example.com',JSON.stringify(scopes),'connected',1,now(),now()); return f;
+  const f = await environment();
+  const localScopes = provider === 'google' ? [...scopes, googleConsentMarker] : scopes;
+  f.db.raw.prepare('INSERT INTO connections VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('connection-a','org-a','alice',provider,'subject','office@example.com',JSON.stringify(localScopes),'connected',1,now(),now());
+  return f;
 }
 describe('curated read-only office tools', () => {
   it('returns a JSON-RPC parse error for malformed JSON', async () => {

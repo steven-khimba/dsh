@@ -13,6 +13,8 @@
     "packages/crm-tools"
   ],
   "scripts": {
+    "postinstall": "node scripts/patch-picomatch.mjs",
+    "check:picomatch": "node scripts/patch-picomatch.mjs --verify",
     "dev": "npm run build:packages && node scripts/run.mjs wrangler dev --config wrangler.jsonc",
     "build": "node scripts/build.mjs",
     "build:packages": "node scripts/build-packages.mjs",
@@ -44,7 +46,7 @@
     "build:frontend": "node scripts/build-frontend.mjs",
     "typecheck:javascript": "node scripts/javascript-typecheck-coverage.mjs && node node_modules/@typescript/native/bin/tsc -p runtime/tsconfig.json --noEmit && node node_modules/@typescript/native/bin/tsc -p runtime/tsconfig.strict.json --noEmit && node node_modules/@typescript/native/bin/tsc -p scripts/tsconfig.json --noEmit && node node_modules/@typescript/native/bin/tsc -p shared/tsconfig.json --noEmit && node node_modules/@typescript/native/bin/tsc -p tsconfig.misc-js.json --noEmit",
     "typecheck:frontend": "node node_modules/@typescript/native/bin/tsc -p apps/frontend/tsconfig.json --noEmit && node node_modules/@typescript/native/bin/tsc -p tests/frontend-browser/tsconfig.json --noEmit",
-    "test:frontend:browser": "playwright test --config playwright.frontend.config.ts",
+    "test:frontend:browser": "npm run check:picomatch && playwright test --config playwright.frontend.config.ts",
     "test:frontend:workspace": "node_modules/node/bin/node scripts/verify-frontend-workspace.mjs --browser-policy",
     "test:browser-policy": "node_modules/node/bin/node scripts/verify-browser-policy.mjs",
     "test:frontend:crm": "node_modules/node/bin/node scripts/qualify-frontend-crm-local.mjs",

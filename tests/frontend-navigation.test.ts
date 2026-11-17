@@ -99,8 +99,14 @@ describe("frontend account navigation", () => {
       section: "settings", hash: "#settings/account", redirected: true,
     });
     expect(resolveAccountLocation("#settings/agency", {
-      agencyExperience: false, peopleEnabled: false, crmScope: null, settingsElevated: false,
+      agencyExperience: false, peopleEnabled: false, crmScope: null, settingsElevated: false, estateEnabled: true,
     })).toEqual({ section: "settings", hash: "#settings/account", redirected: true });
+  });
+
+  it('keeps Agency settings available for elevated valuation reviewers', () => {
+    expect(resolveAccountLocation('#settings/agency', {
+      agencyExperience: false, peopleEnabled: false, crmScope: null, settingsElevated: true, estateEnabled: true,
+    })).toEqual({ section: 'settings', hash: '#settings/agency', redirected: false });
   });
 
   it("keeps Work as the clean non-agency home", () => {

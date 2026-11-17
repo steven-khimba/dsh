@@ -3,6 +3,7 @@ import { availableTools, toolInput } from './office-tools.js';
 import { boundedBody, integerLimit, safeFilename, seal, unseal } from './security.js';
 import type { ConnectionRecord, Env, Provider, Role, WorkspaceRecord } from './types.js';
 import { audit } from './db.js';
+import { localConnectionScopes } from './providers.js';
 
 const rpc = z.object({ jsonrpc: z.literal('2.0'), id: z.union([z.string(), z.number()]).optional(), method: z.string(), params: z.record(z.string(), z.unknown()).optional() });
 const storedScopes = z.array(z.string());
@@ -26,7 +27,7 @@ export async function handleMcp(request: Request, env: Env, workspace: Workspace
     WHERE c.organisation_id=? AND c.user_id=? AND c.provider=? AND c.status='connected'
     AND m.status='active' AND o.deleted_at IS NULL`)
     .bind(workspace.organisation_id, workspace.user_id, provider).first<ConnectionRecord & { membership_role: Role }>();
-  const tools = availableTools(provider, storedScopes.parse(JSON.parse(connection?.scopes ?? '[]')))
+  const tools = availableTools(provider, localConnectionScopes(provider, storedScopes.parse(JSON.parse(connection?.scopes ?? '[]'))) ?? [])
     .filter(tool => tool.scope !== 'Sites.Read.All' || connection?.membership_role === 'owner' || connection?.membership_role === 'admin');
   if (msg.method === 'tools/list') return reply({ tools: tools.map(t => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema), annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true } })) });
   if (msg.method !== 'tools/call') return Response.json({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method is not supported' } });

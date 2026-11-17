@@ -86,6 +86,21 @@ describe('browser product policy', () => {
     expect(await browserFetchAllowed(new Request('https://workspace.example/api/email/microsoft/shared/naas/inbox', { method: 'POST' }))).toBe(false);
   });
 
+  it('applies the native mailbox and draft JSON limits before dispatch', async () => {
+    const allowed = new Request('https://workspace.example/api/dsh-email/mailbox', {
+      method: 'POST', body: JSON.stringify({ action: 'list' }),
+    });
+    expect(await browserFetchAllowed(allowed)).toBe(true);
+    expect(await allowed.json()).toEqual({ action: 'list' });
+
+    for (const [route, action, limit] of [['mailbox', 'list', 16 * 1024], ['drafts', 'update', 256 * 1024]] as const) {
+      const body = JSON.stringify({ action, text: 'a'.repeat(limit) });
+      const request = new Request(`https://workspace.example/api/dsh-email/${route}`, { method: 'POST', body });
+      expect(request.headers.has('content-length')).toBe(false);
+      expect(await browserFetchAllowed(request)).toBe(false);
+    }
+  });
+
   it('allows only POST access to the authenticated AI reply proposal route', async () => {
     expect(await browserFetchAllowed(new Request('https://workspace.example/api/email/ai-reply', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',

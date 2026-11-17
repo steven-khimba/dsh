@@ -26,15 +26,20 @@ property identity and facts; every valuation must obtain current authorised CRM
 data and confirm its professional assumptions and conclusion for that assignment.
 
 Active agency members may contribute generalised feedback and explicitly reviewed
-trial outcomes. Owners and administrators control pausing, rollback and erasure.
+trial outcomes. Owners and administrators use the signed-in account to start
+trials, activate rules and control shared policy. A proposal or reported outcome
+cannot start, activate or retire a rule. A rule without recorded approval stays
+out of effective policy, including after rollback. Report exclusions apply to the
+submitting member's contributions within their organisation. Existing exclusions
+continue to block the original report references.
 Optimistic revisions and operation receipts protect concurrent and retrying
 writes. Detailed feedback and receipts expire after 90 days, policy history is
 bounded to 20 versions and shortened from the oldest version when the bounded
 settings document requires it. Organisation deletion removes the settings
 through the existing foreign-key relationship; scheduled maintenance also clears
 learning for soft-deleted organisations and prunes expired feedback for idle agencies.
-A trial accepted after five distinct
-reviewed reports is evidence of useful feedback, not proof of causal improvement.
+Five distinct submitted positive reports allow an administrator to consider
+activation. The counts record submitted observations and require human review.
 The `general` property type and section are applicability wildcards for a trial,
 while competing trials and replacement history retain their exact stored scope.
 

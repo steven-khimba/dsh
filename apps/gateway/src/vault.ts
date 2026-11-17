@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import type { Env, Grant } from './types.js';
 import { boundedBody, now, seal, unseal } from './security.js';
-import { providerConfig } from './providers.js';
+import { googleConsentMarker, googleConsentScopes, providerConfig } from './providers.js';
 
 const tokenResponse = z.object({ access_token: z.string().min(1), refresh_token: z.string().optional(), expires_in: z.number().positive(), scope: z.string().optional() });
 interface StagedGrant { connectionId: string; generation: number; encrypted: string; stagedAt: number; markerHash: string; markerPurpose: string; sessionHash: string; }
@@ -67,6 +67,9 @@ export class GrantVault extends DurableObject<Env> {
   async access(connectionId: string, generation: number): Promise<string> {
     await this.promotePending(connectionId, generation);
     const grant = await this.read(connectionId, generation);
+    if (grant.provider === 'google' && !grant.scopes.includes(googleConsentMarker)) {
+      throw new Error('Reconnect this Google account to confirm its permissions for this organisation');
+    }
     const live = await this.env.DB.prepare("SELECT id FROM connections WHERE id=? AND generation=? AND status='connected'").bind(connectionId, generation).first();
     if (!live) throw new Error('Connection has been disconnected');
     let resolved = grant;
@@ -134,8 +137,13 @@ export class GrantVault extends DurableObject<Env> {
     const token = tokenResponse.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false })
       .decode(await boundedBody(response, 1024 * 1024))));
     await this.read(grant.connectionId, grant.generation);
+    if (grant.provider === 'google' && !googleConsentScopes(grant.scopes.filter(scope => scope !== googleConsentMarker), token.scope)) {
+      await this.env.DB.prepare(`UPDATE connections SET status='needs_auth' WHERE id=? AND generation=?`)
+        .bind(grant.connectionId, grant.generation).run();
+      throw new Error('Reconnect this Google account to confirm its permissions for this organisation');
+    }
     const next: Grant = { ...grant, accessToken: token.access_token, refreshToken: token.refresh_token ?? grant.refreshToken,
-      expiresAt: now() + token.expires_in, scopes: token.scope?.split(' ') ?? grant.scopes };
+      expiresAt: now() + token.expires_in, scopes: grant.provider === 'google' ? grant.scopes : token.scope?.split(' ') ?? grant.scopes };
     await this.save(next);
     return next;
   }

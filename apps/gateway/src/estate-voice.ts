@@ -9,6 +9,8 @@ import type { AppBindings, Env, Principal } from './types.js';
 export const voiceMaximumBytes = 50 * 1024 * 1024;
 const chunkMaximumBytes = 2 * 1024 * 1024;
 const maximumChunks = 720;
+const maximumUserDrafts = 5;
+const maximumAgencyDrafts = 20;
 const draftLifetime = 30 * 86400;
 const maximumDuration = 1200;
 const voiceControlJsonMaximumBytes = 16 * 1024;
@@ -186,9 +188,20 @@ async function writeChunk(c: Context<AppBindings>, org: string, userId: string) 
   }
   const ts = now();
   await c.env.DB.prepare(`INSERT OR IGNORE INTO estate_voice_drafts(id,organisation_id,user_id,property_id,filename,content_type,updated_at,expected_chunks)
-    SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM estate_voice_notes WHERE draft_id=?)`)
-    .bind(id, org, userId, propertyId, filename, contentType, ts, expectedChunks, id).run();
+    SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM estate_voice_notes WHERE draft_id=?)
+      AND (SELECT COUNT(*) FROM estate_voice_drafts WHERE organisation_id=? AND user_id=?)<?
+      AND (SELECT COUNT(*) FROM estate_voice_drafts WHERE organisation_id=?)<?`)
+    .bind(id, org, userId, propertyId, filename, contentType, ts, expectedChunks, id,
+      org, userId, maximumUserDrafts, org, maximumAgencyDrafts).run();
   const draft = await privateDraft(c.env, org, userId, id);
+  if (!draft) {
+    // Pending deletion still reserves capacity until its chunks are reclaimed.
+    const counts = await c.env.DB.prepare(`SELECT COUNT(*) AS agency,COUNT(CASE WHEN user_id=? THEN 1 END) AS personal
+      FROM estate_voice_drafts WHERE organisation_id=?`).bind(userId, org).first<{ agency: number; personal: number }>();
+    if (counts && (counts.personal >= maximumUserDrafts || counts.agency >= maximumAgencyDrafts)) {
+      throw new HTTPException(429, { message: 'Recording draft capacity has been reached. Attach or delete an existing draft before starting a new one.' });
+    }
+  }
   if (!draft || draft.filename !== filename || draft.content_type !== contentType || (propertyId !== null && draft.property_id !== propertyId) || draft.expected_chunks !== expectedChunks) {
     throw new HTTPException(409, { message: 'This recording draft no longer matches. Open its saved copy and try again.' });
   }

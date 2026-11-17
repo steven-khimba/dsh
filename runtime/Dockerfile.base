@@ -11,7 +11,8 @@ COPY runtime/package.json runtime/package.json
 COPY packages/hosted-office/package.json packages/hosted-office/package.json
 COPY packages/estate-agents/package.json packages/estate-agents/package.json
 COPY packages/crm-tools/package.json packages/crm-tools/package.json
-RUN npm ci --omit=dev --no-audit --no-fund
+COPY scripts/patch-picomatch.mjs scripts/patch-picomatch.mjs
+RUN npm ci --omit=dev --no-audit --no-fund && NODE_ENV=production node scripts/patch-picomatch.mjs --verify
 COPY runtime/requirements.lock.txt runtime/requirements.lock.txt
 RUN python3 -m venv --copies /opt/primary-runtime/dependencies/python && /opt/primary-runtime/dependencies/python/bin/pip install --no-cache-dir -r runtime/requirements.lock.txt
 ENV NODE_ENV=production DSH_HOME=/data/dsh DSH_PRIMARY_RUNTIME=/opt/primary-runtime PATH=/opt/primary-runtime/dependencies/python/bin:/usr/local/bin:/usr/bin:/bin

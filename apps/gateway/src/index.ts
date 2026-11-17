@@ -417,7 +417,14 @@ app.post('/api/invitations', async c => {
     throw new HTTPException(403, { message: 'This membership cannot be changed by invitation' });
   }
   const token = randomToken(); const id = crypto.randomUUID();
-  await c.env.DB.prepare('INSERT INTO invitations(id,organisation_id,email,role,token_hash,created_by,expires_at) VALUES(?,?,?,?,?,?,?)').bind(id, p.organisationId, email, input.role, await hash(token), p.userId, now() + 7 * 86400).run();
+  const saved = await c.env.DB.prepare(`INSERT INTO invitations(id,organisation_id,email,role,token_hash,created_by,expires_at)
+    SELECT ?,?,?,?,?,?,? WHERE EXISTS (
+      SELECT 1 FROM memberships issuer JOIN organisations o ON o.id=issuer.organisation_id
+      WHERE issuer.organisation_id=? AND issuer.user_id=? AND issuer.status='active' AND o.deleted_at IS NULL
+        AND (issuer.role='owner' OR (issuer.role='admin' AND ?='member'))
+    ) RETURNING id`).bind(id, p.organisationId, email, input.role, await hash(token), p.userId, now() + 7 * 86400,
+    p.organisationId, p.userId, input.role).first<{ id: string }>();
+  if (!saved) throw new HTTPException(403, { message: 'Organisation access is not permitted' });
   await audit(c.env, 'invitation.created', 'success', p, id);
   const invitationPath = c.env.WORKSPACE_ROUTING === 'shared' ? '/account' : '/';
   return c.json({ url: `${c.env.APP_ORIGIN}${invitationPath}?invite=${token}`, expiresInDays: 7 });
@@ -432,8 +439,9 @@ app.delete('/api/members/:id', async c => {
   const [removed] = await c.env.DB.batch<{ user_id: string }>([
     c.env.DB.prepare(`UPDATE memberships SET status='inactive' WHERE organisation_id=? AND user_id=? AND EXISTS(${permitted}) RETURNING user_id`)
       .bind(p.organisationId, targetId, p.organisationId, targetId, p.userId),
-    c.env.DB.prepare(`DELETE FROM invitations WHERE organisation_id=? AND email=(SELECT email FROM users WHERE id=?)
-      AND redeemed_at IS NULL AND EXISTS(${permitted})`).bind(p.organisationId, targetId, p.organisationId, targetId, p.userId),
+    c.env.DB.prepare(`DELETE FROM invitations WHERE organisation_id=?
+      AND (created_by=? OR email=(SELECT email FROM users WHERE id=?))
+      AND redeemed_at IS NULL AND EXISTS(${permitted})`).bind(p.organisationId, targetId, targetId, p.organisationId, targetId, p.userId),
     c.env.DB.prepare(`DELETE FROM sessions WHERE organisation_id=? AND user_id=? AND EXISTS(${permitted})`)
       .bind(p.organisationId, targetId, p.organisationId, targetId, p.userId),
   ]);
@@ -632,6 +640,21 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   workspaceId = allowed.id;
   if (!['GET','HEAD'].includes(request.method) || request.headers.get('upgrade') === 'websocket') requireSameOrigin(request, local ? env.APP_ORIGIN : url.origin);
   if (request.headers.get('sec-fetch-site') === 'cross-site') return new Response('Cross-site request refused', { status: 403 });
+  // The shared host can acquire a different workspace cookie while this tab
+  // still holds a private draft or an open message from its original workspace.
+  const nativeEmailPost = request.method === 'POST' && ['/api/dsh-email/mailbox', '/api/dsh-email/drafts', '/api/dsh-email/drafts/upload'].includes(url.pathname);
+  const draftAttachment = ['GET', 'HEAD'].includes(request.method) && url.pathname === '/api/dsh-email/drafts';
+  if (nativeEmailPost || draftAttachment) {
+    const attachmentWorkspace = url.searchParams.getAll('workspace');
+    const sameWorkspace = nativeEmailPost
+      ? request.headers.get('x-office-workspace-id') === workspaceId && request.headers.get('x-office-organisation') === allowed.organisation_id
+      : attachmentWorkspace.length === 1 && attachmentWorkspace[0] === workspaceId;
+    if (!sameWorkspace) {
+      return Response.json({ ok: false, error: { code: 'workspace_changed', message: 'This email view belongs to a different workspace. Reopen Email and try again.' } }, {
+        status: 409, headers: { 'cache-control': 'private, no-store' },
+      });
+    }
+  }
   if (url.pathname === '/api/document-previews' || url.pathname.startsWith('/api/document-previews/')) {
     if (!['GET', 'HEAD'].includes(request.method) && request.headers.get('x-office-organisation') !== allowed.organisation_id) {
       return Response.json({ error: 'This request belongs to a different organisation.' }, { status: 409 });

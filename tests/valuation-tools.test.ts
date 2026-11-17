@@ -21,8 +21,11 @@ describe('valuation learning runtime tools', () => {
   it('uses the production transport for writes and reports stale revisions as failures', async () => {
     const fetcher = vi.fn(async () => Response.json({ error: 'Learning changed. Read the latest revision.' }, { status: 409 }));
     vi.stubGlobal('fetch', fetcher);
-    const input = { operationId: 'pause-00001', expectedRevision: 1, action: 'pause' };
-    await expect(estateValuationTools()[3]!.execute({ input }, exec)).rejects.toThrow('Read the latest revision');
+    const control = estateValuationTools()[3]!;
+    const input = { operationId: 'exclude-00001', expectedRevision: 1, action: 'exclude_report', reportId: 'report-0001' };
+    await expect(control.execute({ input: { ...input, action: 'pause' } }, exec)).rejects.toThrow('invalid arguments');
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(control.execute({ input }, exec)).rejects.toThrow('Read the latest revision');
     const [url, options] = fetcher.mock.calls[0] as unknown as [URL, RequestInit];
     expect(url.pathname).toBe('/estate-agents/valuations/learning/control');
     expect(options.method).toBe('POST');

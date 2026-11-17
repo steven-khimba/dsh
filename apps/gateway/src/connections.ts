@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { authenticated, organisationContext, cookieOptions } from './auth.js';
 import { membership, audit } from './db.js';
 import { boundedBody, boundedJson, hash, now, randomToken, seal, unseal } from './security.js';
-import { hasScope, providerConfig, requestedScopes } from './providers.js';
+import { googleConsentMarker, googleConsentScopes, hasScope, localConnectionScopes, providerConfig, requestedScopes } from './providers.js';
 import type { AppBindings, ConnectionRecord, Env, Principal, Provider } from './types.js';
 
 const connectInput = z.object({ capabilities: z.array(z.enum(['mail', 'calendar', 'calendar-write', 'calendar-shared-write', 'files', 'sharepoint'])).min(1).max(6) }).strict();
@@ -35,7 +35,7 @@ async function recordAbandonedGrant(
     }));
   }
 }
-interface ConnectionState { provider: Provider; verifier: string; browserHash: string; scopes: string[]; organisationId: string; userId: string; expectedGeneration: number; }
+interface ConnectionState { provider: Provider; verifier: string; browserHash: string; scopes: string[]; organisationId: string; userId: string; expectedGeneration: number; googleConsentVersion?: string; }
 export const connections = new Hono<AppBindings>();
 connections.use('*', authenticated);
 connections.use('*', organisationContext);
@@ -43,7 +43,10 @@ connections.get('/', async c => {
   const p = c.get('principal'); await membership(c.env, p);
   const rows = await c.env.DB.prepare('SELECT id,provider,email,scopes,status,updated_at FROM connections WHERE organisation_id=? AND user_id=?')
     .bind(p.organisationId, p.userId).all();
-  return c.json({ connections: rows.results.map(r => ({ ...r, scopes: storedScopesSchema.parse(JSON.parse(String(r.scopes))) })) });
+  return c.json({ connections: rows.results.map(r => {
+    const scopes = localConnectionScopes(r.provider, storedScopesSchema.parse(JSON.parse(String(r.scopes))));
+    return { ...r, status: !scopes && r.status === 'connected' ? 'needs_auth' : r.status, scopes: scopes ?? [] };
+  }) });
 });
 connections.post('/:provider/connect', async c => {
   const provider = z.enum(['google', 'microsoft']).parse(c.req.param('provider'));
@@ -59,18 +62,20 @@ connections.post('/:provider/connect', async c => {
   if (!config.clientId || !config.clientSecret) throw new HTTPException(503, { message: 'This connection is not configured yet' });
   const previous = await c.env.DB.prepare('SELECT * FROM connections WHERE organisation_id=? AND user_id=? AND provider=?')
     .bind(p.organisationId, p.userId, provider).first<ConnectionRecord>();
-  const storedScopes = storedScopesSchema.parse(JSON.parse(previous?.status === 'connected' ? previous.scopes : '[]'));
-  const scopes = [...new Set([...requestedScopes(c.env, provider, input.capabilities), ...storedScopes])];
+  const priorScopes = storedScopesSchema.parse(JSON.parse(previous?.status === 'connected' ? previous.scopes : '[]'));
+  const retainedScopes = localConnectionScopes(provider, priorScopes) ?? [];
+  const scopes = [...new Set([...requestedScopes(c.env, provider, input.capabilities), ...retainedScopes])];
   if (provider === 'microsoft' && hasScope(scopes, 'Sites.Read.All')) await membership(c.env, p, ['owner', 'admin']);
   const state = randomToken(); const verifier = randomToken(); const browser = randomToken();
-  const payload: ConnectionState = { provider, verifier, browserHash: await hash(browser), scopes, organisationId: p.organisationId!, userId: p.userId, expectedGeneration: previous?.generation ?? 0 };
+  const payload: ConnectionState = { provider, verifier, browserHash: await hash(browser), scopes, organisationId: p.organisationId!, userId: p.userId, expectedGeneration: previous?.generation ?? 0,
+    ...(provider === 'google' ? { googleConsentVersion: googleConsentMarker } : {}) };
   await c.env.DB.prepare('INSERT INTO oauth_states VALUES(?,?,?,?,?)')
     .bind(await hash(state), provider, p.sessionHash, await seal(payload, 'connector-oauth', c.env.TOKEN_ENCRYPTION_KEYS), now() + 600).run();
   setCookie(c, `${c.env.ENVIRONMENT === 'local' ? '' : '__Host-'}office_${provider}_flow`, browser, { ...cookieOptions(c.env), maxAge: 600 });
   const url = new URL(config.authorization);
   url.search = new URLSearchParams({ client_id: config.clientId, redirect_uri: `${c.env.APP_ORIGIN}/connections/${provider}/callback`,
     response_type: 'code', scope: scopes.join(' '), state, code_challenge: await hash(verifier), code_challenge_method: 'S256',
-    ...(provider === 'google' ? { access_type: 'offline', prompt: 'consent', include_granted_scopes: 'true' } : { prompt: 'select_account' }),
+    ...(provider === 'google' ? { access_type: 'offline', prompt: 'consent', include_granted_scopes: 'false' } : { prompt: 'select_account' }),
   }).toString();
   return c.json({ url: url.toString() });
 });
@@ -86,6 +91,7 @@ connections.get('/:provider/callback', async c => {
   const stored = await unseal<ConnectionState>(row.payload, 'connector-oauth', c.env.TOKEN_ENCRYPTION_KEYS);
   const flowCookie = `${c.env.ENVIRONMENT === 'local' ? '' : '__Host-'}office_${provider}_flow`;
   if (stored.provider !== provider || stored.userId !== p.userId || stored.organisationId !== p.organisationId || stored.browserHash !== await hash(getCookie(c, flowCookie) ?? '')) throw new HTTPException(403, { message: 'Connection request does not match this account' });
+  if (provider === 'google' && stored.googleConsentVersion !== googleConsentMarker) throw new HTTPException(409, { message: 'Start a new Google connection request.' });
   const commitPurpose = `grant:${provider}`;
   const consumed = await c.env.DB.prepare("UPDATE oauth_states SET purpose=?,payload='committing',expires_at=? WHERE state_hash=? AND purpose=? AND session_hash=? AND expires_at>? AND payload=? RETURNING state_hash")
     .bind(commitPurpose, now() + 600, stateHash, provider, p.sessionHash, now(), row.payload).first<{ state_hash: string }>();
@@ -115,14 +121,16 @@ connections.get('/:provider/callback', async c => {
   if ((existing?.generation ?? 0) !== stored.expectedGeneration) throw new HTTPException(409, { message: 'Connection changed while signing in. Start again' });
   if (existing && existing.subject !== subject && existing.status !== 'disconnected') throw new HTTPException(409, { message: 'Disconnect the existing account before choosing a different one' });
   const id = existing?.id ?? crypto.randomUUID(); const generation = stored.expectedGeneration + 1;
-  const scopes = token.scope?.split(' ') ?? stored.scopes;
+  const scopes = provider === 'google' ? googleConsentScopes(stored.scopes, token.scope) : token.scope?.split(' ') ?? stored.scopes;
+  if (!scopes) throw new HTTPException(409, { message: 'Google returned permissions outside this connection request. Reconnect and select the permissions for this organisation.' });
+  const localScopes = provider === 'google' ? [...scopes, googleConsentMarker] : scopes;
   const requiresAdmin = provider === 'microsoft' && hasScope(scopes, 'Sites.Read.All');
   if (requiresAdmin) await membership(c.env, p, ['owner', 'admin']);
   const vault = c.env.GRANTS.getByName(id);
   let grantStaged = false;
   let connectionCommitAmbiguous = false;
   try {
-    await vault.stage({ provider, connectionId: id, generation, accessToken: token.access_token, refreshToken: token.refresh_token, expiresAt: now() + token.expires_in, scopes }, stateHash, commitPurpose, p.sessionHash);
+    await vault.stage({ provider, connectionId: id, generation, accessToken: token.access_token, refreshToken: token.refresh_token, expiresAt: now() + token.expires_in, scopes: localScopes }, stateHash, commitPurpose, p.sessionHash);
     grantStaged = true;
     let connected: { id: string } | undefined;
     try {
@@ -139,7 +147,7 @@ connections.get('/:provider/callback', async c => {
       ON CONFLICT(organisation_id,user_id,provider)
       DO UPDATE SET subject=excluded.subject,email=excluded.email,scopes=excluded.scopes,status='connected',generation=excluded.generation,updated_at=excluded.updated_at
       WHERE connections.generation=? RETURNING id`)
-        .bind(id, p.organisationId, p.userId, provider, subject, email, JSON.stringify(scopes), 'connected', generation, now(), now(),
+        .bind(id, p.organisationId, p.userId, provider, subject, email, JSON.stringify(localScopes), 'connected', generation, now(), now(),
           p.sessionHash, p.userId, p.organisationId, now(), Number(requiresAdmin), stateHash, commitPurpose, p.sessionHash, now(), stored.expectedGeneration),
         c.env.DB.prepare('DELETE FROM oauth_states WHERE state_hash=? AND purpose=? AND session_hash=?')
           .bind(stateHash, commitPurpose, p.sessionHash),

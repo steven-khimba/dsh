@@ -10,6 +10,7 @@ import {
 } from '../../adapters/settings-client.js';
 import type { AuditCursor, AuditEvent, AuditSearchFilters, AuditValue } from '../../adapters/audit-client.js';
 import { canRemoveMember, connectionCapabilities, grantedConnectionCapabilities } from './model.js';
+import { ValuationLearningReview } from './ValuationLearningReview.js';
 import './settings.css';
 
 declare const DSH_FRONTEND_BUILD_TIME: string | undefined;
@@ -174,6 +175,7 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
   const organisation = profile.organisations.find(item => item.id === profile.organisationId);
   const role = organisation?.role ?? 'member';
   const elevated = role === 'owner' || role === 'admin';
+  const valuationReviewAvailable = elevated && profile.estateAgents?.enabled === true;
   const [connectionsState, setConnectionsState] = useState<SectionState<readonly OfficeConnection[]>>();
   const [conversations, setConversations] = useState<readonly WorkspaceConversation[]>([]);
   const [historyAvailable, setHistoryAvailable] = useState(true);
@@ -314,7 +316,7 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
   const requestedSection = settingsSectionFromHash(hash);
   const settingsSections: ReadonlyArray<readonly [SettingsSection, string]> = [
     ['account', 'Account & appearance'],
-    ...(profile.agencyExperience || profile.crmScope ? [['agency', 'Agency'] as const] : []),
+    ...(profile.agencyExperience || profile.crmScope || valuationReviewAvailable ? [['agency', 'Agency'] as const] : []),
     ['connections', 'Connections'],
     ...(elevated ? [['team', 'Team'] as const] : []),
     ['history', 'History & audit'],
@@ -345,6 +347,7 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
     {elevated ? <SettingsPanel title="Office logo" description="Used in the DSH Office header and shared workspace surfaces. Use a PNG, JPEG or WebP image up to 2 MB."><div className="settings-logo-control">{profile.officeLogoURL ? <img src={profile.officeLogoURL} alt={`${organisation.name} office logo`} /> : <p>No office logo is saved. The organisation wordmark is shown instead.</p>}<label className="settings-button quiet">{profile.officeLogoURL ? 'Replace office logo' : 'Choose office logo'}<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy.has('office-logo')} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (!file) return; consume(run('office-logo', async () => { if (file.size > 2 * 1024 * 1024) throw new Error('Choose a logo up to 2 MB.'); await settings.saveOfficeLogo(file); await onProfileChange(); setNotice('Office logo saved.'); })); }} /></label>{profile.officeLogoURL ? <button type="button" className="settings-button text danger-text" disabled={busy.has('office-logo')} onClick={() => { consume(run('office-logo', async () => { if (!await confirm('Remove office logo?', 'The organisation wordmark will be shown instead.', 'Remove logo')) return; await settings.removeOfficeLogo(); await onProfileChange(); setNotice('Office logo removed.'); })); }}>Remove office logo</button> : null}</div></SettingsPanel> : null}
     {role === 'owner' && profile.crmScope ? <details className="settings-card settings-details" onToggle={event => { if (event.currentTarget.open) loadBrochure(); }}><summary>Brochure style</summary><p>Colours and the brochure logo apply to generated property brochures only.</p>{brochure ? <BrochureStyleEditor key={brochure.revision} value={brochure} busy={busy.has('brochure')} onSave={value => run('brochure', async () => { const saved = await settings.saveBrochureStyle(value); setBrochureState({ organisationId: organisation.id, value: saved }); setNotice('Brochure style saved.'); })} /> : brochureError ? <><p role="alert">{brochureError}</p><button type="button" className="settings-button quiet" onClick={loadBrochure}>Try again</button></> : brochureRequested ? <p role="status">Loading brochure style…</p> : null}</details> : null}
     </div>
+    {valuationReviewAvailable ? <div className="settings-agency-group"><ValuationLearningReview key={organisation.id} client={client} confirm={confirm} /></div> : null}
     {elevated && profile.agencyExperience ? <div className="settings-agency-group"><header className="settings-group-heading"><p>Communication</p><span>Choose how agents capture notes and which addresses appear in Email.</span></header>
     <SettingsPanel title="Voice notes"><div className="settings-row"><div><p>{profile.estateAgents?.voiceEnabled ? 'Agents can record or upload notes and transcribe them.' : 'Enable recording and transcription for your agency.'}</p></div><button type="button" className="settings-button quiet" disabled={busy.has('voice')} onClick={() => { consume(run('voice', async () => { const enabled = await settings.setVoiceEnabled(!profile.estateAgents?.voiceEnabled); await onProfileChange(); setNotice(enabled ? 'Voice notes enabled.' : 'Voice notes disabled.'); })); }}>{profile.estateAgents?.voiceEnabled ? 'Disable voice notes' : 'Enable voice notes'}</button></div></SettingsPanel>
     {role === 'owner' ? <SettingsPanel title="Email addresses" description="Choose the agency addresses shown beneath Email. Connecting and granting access to each mailbox is managed separately.">{emailAddresses ? <EmailAddressEditor key={organisation.id} value={emailAddresses} busy={busy.has('email-addresses')} onSave={addresses => run('email-addresses', async () => { const saved = await settings.saveEmailAddresses(organisation.id, addresses); setEmailAddressesState({ organisationId: organisation.id, value: saved }); await onProfileChange(); setNotice('Email addresses saved.'); })} /> : emailAddressesError ? <><p role="alert">Email addresses couldn’t be loaded. {emailAddressesError}</p><button type="button" className="settings-button quiet" onClick={() => { consume(refreshEmailAddresses()); }}>Try again</button></> : <p role="status">Loading email addresses…</p>}</SettingsPanel> : null}

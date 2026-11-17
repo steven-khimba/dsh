@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createSettingsClient } from '../apps/frontend/src/adapters/settings-client.js';
 import type { OfficeClient } from '../apps/frontend/src/adapters/office-client.js';
+import { createValuationLearningClient } from '../apps/frontend/src/adapters/valuation-learning-client.js';
 
 function officeClient(responses: unknown[]) {
   const calls: Array<readonly [string, RequestInit | undefined]> = [];
@@ -13,6 +14,21 @@ function officeClient(responses: unknown[]) {
 }
 
 describe('frontend settings client', () => {
+  it('accepts the bounded combined valuation review queue and rejects invalid review counts', async () => {
+    const proposals = Array.from({ length: 250 }, (_, index) => ({
+      id: `feedback-${String(index)}`, category: 'drafting', propertyType: 'general', section: 'general',
+      instruction: 'Use short headings', status: 'pending', positiveReports: 0, adverseReports: 0,
+    }));
+    const review = { revision: 8, learningEnabled: true, rules: proposals, history: [{ version: 2, createdAt: 1_700_000_000 }] };
+    const { client, calls } = officeClient([review, { ...review, rules: [{ ...proposals[0], positiveReports: -1 }] }, { ...review, history: [...review.history, ...review.history] }]);
+    const valuation = createValuationLearningClient(client);
+    const signal = new AbortController().signal;
+    await expect(valuation.load(signal)).resolves.toEqual(review);
+    await expect(valuation.load(signal)).rejects.toThrow('could not be verified');
+    await expect(valuation.load(signal)).rejects.toThrow('could not be verified');
+    expect(calls[0]).toEqual(['/api/estate-agents/valuations/learning/review', { signal }]);
+  });
+
   it('uses the existing organisation-scoped settings endpoints', async () => {
     const responses: unknown[] = [
       { connections: [{ provider: 'google', email: 'agent@example.com', scopes: ['drive.read'], status: 'connected' }] },

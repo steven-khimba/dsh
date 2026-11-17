@@ -13,7 +13,7 @@ import { parseAgencyEmailAddresses } from './agency-email-addresses.js';
 import { consumeModelRequest, membership } from './db.js';
 import { mockEmail } from './email-mock.js';
 import { modelConnection } from './model.js';
-import { hasScope } from './providers.js';
+import { hasScope, localConnectionScopes } from './providers.js';
 import { boundedBody, now, seal, unseal } from './security.js';
 import type { AppBindings, ConnectionRecord, Env, Principal, Provider } from './types.js';
 
@@ -70,7 +70,8 @@ async function connectionFor(c: EmailContext, provider: Provider, id?: string, g
     .bind(principal.sessionHash, principal.organisationId, principal.userId, provider, now(), ...(id === undefined ? [] : [id, generation]))
     .first<ConnectionRecord>();
   if (!row) return undefined;
-  return { ...row, scopesList: scopes(row.scopes) };
+  const scopesList = localConnectionScopes(provider, scopes(row.scopes));
+  return scopesList ? { ...row, scopesList } : undefined;
 }
 
 async function requireConnection(c: EmailContext, provider: Provider): Promise<LiveConnection> {

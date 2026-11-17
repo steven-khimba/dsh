@@ -1,6 +1,24 @@
 import type { Env, Provider } from './types.js';
 
 export type Capability = 'mail' | 'calendar' | 'calendar-write' | 'calendar-shared-write' | 'files' | 'sharepoint';
+export const googleConsentMarker = 'dsh:google-consent-v1';
+
+export function localConnectionScopes(provider: unknown, stored: string[]): string[] | undefined {
+  if (provider !== 'google') return stored;
+  if (!stored.includes(googleConsentMarker)) return undefined;
+  return stored.filter(scope => scope !== googleConsentMarker);
+}
+
+export function googleConsentScopes(requested: string[], scope: string | undefined): string[] | undefined {
+  if (scope === undefined) return requested;
+  const granted = new Set(scope.split(/\s+/u).filter(Boolean).map(value => {
+    if (value === 'https://www.googleapis.com/auth/userinfo.email') return 'email';
+    if (value === 'https://www.googleapis.com/auth/userinfo.profile') return 'profile';
+    return value;
+  }));
+  if ([...granted].some(value => !requested.includes(value))) return undefined;
+  return requested.filter(value => granted.has(value));
+}
 export function providerConfig(env: Env, provider: Provider) {
   if (provider === 'google') return {
     clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET,

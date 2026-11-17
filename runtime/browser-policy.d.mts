@@ -4,6 +4,7 @@ export declare const BROWSER_DENIED_BODY_DRAIN_LIMIT: number;
 export declare const BROWSER_FETCH_ROUTES: Readonly<Record<string, Readonly<{
   methods: readonly string[];
   actions?: readonly string[];
+  bodyLimit?: number;
   contentType?: string;
 }>>>;
 

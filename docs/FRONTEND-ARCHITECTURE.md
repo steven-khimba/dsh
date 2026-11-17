@@ -161,6 +161,10 @@ organisation audit feed from Settings. These account-only reads are never
 registered as workspace AI tools, and field values redacted or expired by CRM
 remain hidden in the UI.
 
+Valuation rule review uses the existing Agency settings section for owners and
+administrators of estate-enabled organisations. It reads proposals on expansion
+and submits explicit policy decisions with the current organisation and revision.
+
 Independent screen data must settle independently. Inbox startup does not await
 Drafts, Settings connections do not await workspace or team responses, and closed
 brochure settings do not fetch their editor data. Calendar requests are keyed by
@@ -218,6 +222,10 @@ agency address directory in the existing estate settings adds subordinate Email
 destinations. Those destinations read Microsoft 365 shared mailboxes through the
 signed-in user's existing gateway grant and Exchange permissions; they never use
 the fictional hosted mailbox or share another user's Microsoft grant.
+Hosted mailbox and draft requests carry the workspace identity captured when
+the Email workbench opened. The gateway compares it with the current private
+workspace before forwarding requests. Preview attachment links carry the same
+workspace identity and retain the runtime's existing preview and attachment checks.
 Native Email dialogs release the browser's modal layer while their retained tab
 is hidden and restore the existing form when the tab becomes active again.
 Native property-chat and private-file dialogs likewise follow their owning

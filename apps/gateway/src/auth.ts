@@ -106,7 +106,12 @@ async function enrol(env: Env, identity: LoginIdentity, inviteHash: string | nul
     return known.user_id;
   }
   const validInvite = `SELECT i.id FROM invitations i JOIN organisations o ON o.id=i.organisation_id
-    WHERE i.token_hash=? AND i.email=? AND i.redeemed_at IS NULL AND i.expires_at>? AND o.deleted_at IS NULL`;
+    WHERE i.token_hash=? AND i.email=? AND i.redeemed_at IS NULL AND i.expires_at>? AND o.deleted_at IS NULL
+      AND ((i.role='owner' AND i.created_by='deployment-bootstrap') OR EXISTS (
+        SELECT 1 FROM memberships issuer WHERE issuer.organisation_id=i.organisation_id
+          AND issuer.user_id=i.created_by AND issuer.status='active'
+          AND (issuer.role='owner' OR (issuer.role='admin' AND i.role='member'))
+      ))`;
   const time = now();
   if (!await env.DB.prepare(validInvite).bind(inviteHash, identity.email, time).first()) throw new HTTPException(403, { message: 'This invitation has expired, was already used, or belongs to another email address.' });
   const userId = known?.user_id ?? `u_${await hash(`${identity.provider}\0${identity.issuer}\0${identity.subject}`)}`;

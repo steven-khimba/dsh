@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { PDFDict, PDFDocument, PDFName, PageSizes } from 'pdf-lib';
 import { describe, expect, it, vi } from 'vitest';
+import { googleConsentMarker } from '../apps/gateway/src/providers.js';
 import { CrmEstateBridge, CrmOfficeBridge, getCrmAccess, getCrmScope, handleCrmRuntimeRequest, processCrmBrochureJobs, runCrmBrochureJob } from '../apps/gateway/src/crm-integration.js';
 import type { Principal, WorkspaceRecord } from '../apps/gateway/src/types.js';
 import { now } from '../apps/gateway/src/security.js';
@@ -361,7 +362,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     recordFullApproval(db, approvedAt, 'fixture');
     db.raw.prepare(`INSERT INTO connections
       (id,organisation_id,user_id,provider,subject,email,scopes,status,generation,created_at,updated_at)
-      VALUES('grant-current','org-a','alice','google','subject-current','alice@example.test','[]','connected',2,1,1)`).run();
+      VALUES('grant-current','org-a','alice','google','subject-current','alice@example.test',?,'connected',2,1,1)`).run(JSON.stringify([googleConsentMarker]));
 
     const response = await app.fetch(accountRequest('/api/crm/provider-connections'), env);
 
@@ -1047,11 +1048,11 @@ describe('standalone CRM DSH consumer boundary', () => {
     const { env, db, grants } = await environment();
     db.raw.prepare(`INSERT INTO connections(id,organisation_id,user_id,provider,subject,email,scopes,status,generation,created_at,updated_at)
       VALUES('connection-a','org-a','alice','google','subject','alice@example.com',?,'connected',1,?,?)`)
-      .run(JSON.stringify(['https://www.googleapis.com/auth/calendar.events.readonly']), now(), now());
+      .run(JSON.stringify([googleConsentMarker, 'https://www.googleapis.com/auth/calendar.events.readonly']), now(), now());
     const bridge = new CrmOfficeBridge(undefined as never, env);
     const call = () => bridge.fetch(new Request('https://dsh.internal/crm/provider-access', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agencyId: 'org-a', userId: 'alice', connectionId: 'connection-a', provider: 'google', generation: 1, capability: 'calendar.write' }) }));
     expect((await call()).status).toBe(403); expect(grants.access).not.toHaveBeenCalled();
-    db.raw.prepare('UPDATE connections SET scopes=? WHERE id=?').run(JSON.stringify(['https://www.googleapis.com/auth/calendar.events']), 'connection-a');
+    db.raw.prepare('UPDATE connections SET scopes=? WHERE id=?').run(JSON.stringify([googleConsentMarker, 'https://www.googleapis.com/auth/calendar.events']), 'connection-a');
     const validate = (provider: 'google'|'microsoft') => bridge.fetch(new Request('https://dsh.internal/crm/provider-validation', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
       agencyId: 'org-a', userId: 'alice', connectionId: 'connection-a', provider, generation: 1, capabilities: ['calendar.read', 'calendar.write'],
     }) }));
@@ -1069,7 +1070,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     const { env, db, grants } = await environment();
     db.raw.prepare(`INSERT INTO connections(id,organisation_id,user_id,provider,subject,email,scopes,status,generation,created_at,updated_at)
       VALUES('connection-a','org-a','alice','google','subject','alice@example.com',?,'connected',1,?,?)`)
-      .run(JSON.stringify(['https://www.googleapis.com/auth/calendar.events']), now(), now());
+      .run(JSON.stringify([googleConsentMarker, 'https://www.googleapis.com/auth/calendar.events']), now(), now());
     let enterAccess!: () => void, releaseAccess!: () => void;
     const accessStarted = new Promise<void>(resolve => { enterAccess = resolve; });
     const accessGate = new Promise<void>(resolve => { releaseAccess = resolve; });

@@ -45,7 +45,7 @@ function clientHarness() {
 describe('frontend email controller', () => {
   it('loads only mailbox account metadata and local drafts at bootstrap', async () => {
     const client = clientHarness();
-    const controller = createEmailController({ organisationId: 'org-a', createClient: () => client });
+    const controller = createEmailController({ organisationId: 'org-a', workspaceId: 'workspace-a', createClient: () => client });
     await expect(controller.bootstrap()).resolves.toMatchObject({ drafts: { writable: true } });
     expect(client.accounts).toHaveBeenCalledOnce();
     expect(client.listDrafts).toHaveBeenCalledOnce();
@@ -59,7 +59,7 @@ describe('frontend email controller', () => {
       text: 'Could we arrange a viewing?', truncated: false, attachments: [],
     });
     client.updateDraft.mockImplementationOnce(async (_id, _revision, fields) => ({ ...draft, ...fields, attachments: draft.attachments, revision: 2 }));
-    const controller = createEmailController({ organisationId: 'org-a', createClient: () => client });
+    const controller = createEmailController({ organisationId: 'org-a', workspaceId: 'workspace-a', createClient: () => client });
 
     await expect(controller.aiReplyDraft('default', 'INBOX', 7)).resolves.toMatchObject({
       id: 'draft-1', revision: 2, text: expect.stringContaining('confirm the available viewing times'), state: 'draft',
@@ -78,7 +78,7 @@ describe('frontend email controller', () => {
       account: 'default', folder: 'INBOX', text: 'Viewing?', truncated: false, attachments: [],
     });
     client.proposeReply.mockRejectedValueOnce(new Error('model unavailable'));
-    const controller = createEmailController({ organisationId: 'org-a', createClient: () => client });
+    const controller = createEmailController({ organisationId: 'org-a', workspaceId: 'workspace-a', createClient: () => client });
     await expect(controller.aiReplyDraft('default', 'INBOX', 7)).rejects.toThrow('model unavailable');
     expect(client.replyDraft).not.toHaveBeenCalled();
 
@@ -95,7 +95,7 @@ describe('frontend email controller', () => {
       uid: 7, date: '', from: [{ address: 'aoife@example.test' }], to: [], cc: [], subject: 'Viewing',
       account: 'default', folder: 'INBOX', text: '💬'.repeat(60_000), truncated: false, attachments: [],
     });
-    const controller = createEmailController({ organisationId: 'org-a', createClient: () => client });
+    const controller = createEmailController({ organisationId: 'org-a', workspaceId: 'workspace-a', createClient: () => client });
     await controller.aiReplyDraft('default', 'INBOX', 7);
     const source = client.proposeReply.mock.calls[0]?.[0];
     expect(source?.truncated).toBe(true);
@@ -116,7 +116,7 @@ describe('frontend email controller', () => {
     const nextClient = clientHarness();
     oldClient.cancelPreview.mockRejectedValueOnce(new Error('runtime unavailable'));
     const createClient = vi.fn((organisationId: string) => organisationId === 'org-a' ? oldClient : nextClient);
-    const controller = createEmailController({ organisationId: 'org-a', createClient });
+    const controller = createEmailController({ organisationId: 'org-a', workspaceId: 'workspace-a', createClient });
     await controller.previewDraft(draft.id, draft.revision);
     await controller.changeOrganisation('org-b');
     expect(oldClient.cancelPreview).toHaveBeenCalledWith(draft.id, expect.any(AbortSignal));
@@ -131,7 +131,7 @@ describe('frontend email controller', () => {
     const nextClient = clientHarness();
     oldClient.cancelPreview.mockImplementationOnce(() => new Promise(() => { /* Intentionally stalled beyond the cleanup deadline. */ }));
     const createClient = vi.fn((organisationId: string) => organisationId === 'org-a' ? oldClient : nextClient);
-    const controller = createEmailController({ organisationId: 'org-a', createClient });
+    const controller = createEmailController({ organisationId: 'org-a', workspaceId: 'workspace-a', createClient });
     await controller.previewDraft(draft.id, draft.revision);
     const switching = controller.changeOrganisation('org-b');
     await controller.bootstrap();
@@ -147,7 +147,7 @@ describe('frontend email controller', () => {
     const client = clientHarness();
     client.cancelPreview.mockImplementationOnce(() => new Promise(() => { /* Intentionally stalled beyond the cleanup deadline. */ }));
     const createClient = vi.fn(() => client);
-    const controller = createEmailController({ organisationId: 'org-a', createClient });
+    const controller = createEmailController({ organisationId: 'org-a', workspaceId: 'workspace-a', createClient });
     await controller.previewDraft(draft.id, draft.revision);
     const closing = controller.close();
     await expect(controller.bootstrap()).rejects.toThrow('closed');

@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
 import { WorkspaceSaveIncompleteError } from '../apps/gateway/src/workspace.js';
 import { environment, accountRequest } from './helpers.js';
-import { hash } from '../apps/gateway/src/security.js';
+import { hash, now } from '../apps/gateway/src/security.js';
 import { parseOfficeProfileBootstrap } from '../apps/frontend/src/adapters/profile-bootstrap.js';
 import type * as ThemeModule from '../apps/gateway/src/theme.js';
 // HTMLRewriter is a Workers API; its appearance injection has dedicated tests.
@@ -76,6 +76,52 @@ describe('gateway authorisation', () => {
     const response = await app.fetch(new Request(`${env.APP_ORIGIN}/`, { headers: { cookie } }), env);
     expect(response.status).toBe(503);
     expect(stub.fetch).not.toHaveBeenCalled();
+  });
+
+  it('binds native email POSTs to the original private workspace after switching users', async () => {
+    const { env, db, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    db.raw.exec("INSERT INTO memberships VALUES ('org-a','bob','member','active');");
+    await app.fetch(accountRequest('/'), env);
+    await app.fetch(accountRequest('/api/organisation', 'POST', { organisationId: 'org-a' }, 'bob'), env);
+    const entry = await app.fetch(accountRequest('/', 'GET', undefined, 'bob', 'org-a'), env);
+    const cookie = `__Host-office_session=bob; ${entry.headers.get('set-cookie')!.split(';')[0]!}`;
+    const workspace = (user: string) => String(db.raw.prepare('SELECT id FROM workspaces WHERE user_id=? AND organisation_id=?').get(user, 'org-a')?.id);
+    const aliceWorkspace = workspace('alice'), bobWorkspace = workspace('bob');
+    expect(bobWorkspace).not.toBe(aliceWorkspace);
+
+    for (const path of ['/api/dsh-email/mailbox', '/api/dsh-email/drafts', '/api/dsh-email/drafts/upload']) {
+      const send = (workspaceId?: string, organisationId = 'org-a') => app.fetch(new Request(`${env.APP_ORIGIN}${path}`, {
+        method: 'POST', headers: { cookie, origin: env.APP_ORIGIN, 'x-office-organisation': organisationId, ...(workspaceId === undefined ? {} : { 'x-office-workspace-id': workspaceId }) },
+      }), env);
+      stub.fetch.mockClear();
+      for (const result of [await send(), await send(aliceWorkspace), await send(bobWorkspace, 'org-b')]) {
+        expect(result.status, path).toBe(409);
+        expect(result.headers.get('cache-control')).toBe('private, no-store');
+        expect(await result.json()).toMatchObject({ error: { code: 'workspace_changed' } });
+      }
+      expect(stub.fetch).not.toHaveBeenCalled();
+      expect((await send(bobWorkspace)).status).toBe(200);
+      expect(stub.fetch).toHaveBeenCalledOnce();
+      expect(stub.fetch.mock.calls[0]?.[0].headers.get('x-office-workspace-id')).toBeNull();
+    }
+  });
+
+  it('keeps attachment preview links in the workspace that created their receipts', async () => {
+    const { env, db, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const entry = await app.fetch(accountRequest('/'), env);
+    const cookie = `__Host-office_session=alice; ${entry.headers.get('set-cookie')!.split(';')[0]!}`;
+    const workspaceId = String(db.raw.prepare("SELECT id FROM workspaces WHERE user_id='alice'").get()?.id);
+    const link = `/api/dsh-email/drafts?preview=preview-id&attachment=file-id`;
+    const download = (suffix = '') => app.fetch(new Request(`${env.APP_ORIGIN}${link}${suffix}`, { headers: { cookie } }), env);
+    for (const suffix of ['', `&workspace=${'0'.repeat(32)}`, `&workspace=${workspaceId}&workspace=${workspaceId}`]) {
+      expect((await download(suffix)).status).toBe(409);
+    }
+    expect(stub.fetch).not.toHaveBeenCalled();
+    expect((await download(`&workspace=${workspaceId}`)).status).toBe(200);
+    expect(stub.fetch).toHaveBeenCalledOnce();
+    expect(new URL(stub.fetch.mock.calls[0]![0].url).searchParams.get('attachment')).toBe('file-id');
   });
 
   it('caches only versioned native build assets and keeps account documents private', async () => {
@@ -623,6 +669,17 @@ describe('gateway authorisation', () => {
       .toEqual({ status: 'active' });
     expect(db.raw.prepare("SELECT token_hash FROM sessions WHERE user_id='bob'").get()).toBeDefined();
     expect(stub.stopWorkspace).not.toHaveBeenCalled();
+  });
+  it('revokes unused invitations issued by a removed administrator in that organisation', async () => {
+    const { env, db } = await environment();
+    db.raw.prepare("INSERT INTO memberships VALUES('org-a','bob','admin','active')").run();
+    const insert = db.raw.prepare(`INSERT INTO invitations(id,organisation_id,email,role,token_hash,created_by,expires_at,redeemed_at)
+      VALUES(?,?,'recipient@example.com','member',?,'bob',?,?)`);
+    insert.run('pending-local', 'org-a', 'pending-local-hash', now() + 60, null);
+    insert.run('redeemed-local', 'org-a', 'redeemed-local-hash', now() + 60, now());
+    insert.run('pending-other', 'org-b', 'pending-other-hash', now() + 60, null);
+    expect((await app.fetch(accountRequest('/api/members/bob', 'DELETE'), env)).status).toBe(200);
+    expect(db.raw.prepare('SELECT id FROM invitations ORDER BY id').all()).toEqual([{ id: 'pending-other' }, { id: 'redeemed-local' }]);
   });
   it('rechecks actor and target roles atomically when removing a member', async () => {
     const { env, db, stub } = await environment();
