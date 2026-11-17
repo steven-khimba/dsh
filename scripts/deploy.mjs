@@ -14,8 +14,13 @@ const errorMessage = error => error instanceof Error ? error.message : String(er
 const errorCauseCode = error => error instanceof Error && error.cause && typeof error.cause === 'object' && 'code' in error.cause ? error.cause.code : undefined;
 /** @param {unknown} value */
 const deploymentHealth = value => value && typeof value === 'object' ? value : {};
-/** @param {'staging' | 'production'} environment @param {boolean} workerOnly @param {boolean} runChecks */
-export async function deploy(environment, workerOnly, runChecks = true) {
+/**
+ * @param {'staging' | 'production'} environment
+ * @param {boolean} workerOnly
+ * @param {boolean} runChecks
+ * @param {(configPath: string) => Promise<void>} prepareRelease
+ */
+export async function deploy(environment, workerOnly, runChecks = true, prepareRelease = async () => { await buildPackages(); }) {
 /** @type {string | undefined} */
 let secretUpload;
 try{
@@ -32,7 +37,7 @@ try{
     await writeFile(secretUpload,JSON.stringify(secret.values),{mode:0o600,flag:'wx'});deployArgs.push('--secrets-file',secretUpload);
   }
   await withFrontendBuildLock(async()=>{
-    await buildPackages();
+    await prepareRelease(path);
     const distErrors=[...await auditDist(process.cwd()),...await auditFrontend(process.cwd())];
     if(distErrors.length)throw new Error(`Release asset audit failed:\n${distErrors.map(error=>`- ${error}`).join('\n')}`);
     command(deployArgs);

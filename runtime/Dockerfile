@@ -11,12 +11,12 @@ COPY packages/hosted-office/package.json packages/hosted-office/package.json
 COPY packages/estate-agents/package.json packages/estate-agents/package.json
 COPY packages/crm-tools/package.json packages/crm-tools/package.json
 RUN npm ci --omit=dev --no-audit --no-fund
+COPY runtime/requirements.lock.txt runtime/requirements.lock.txt
+RUN python3 -m venv --copies /opt/primary-runtime/dependencies/python && /opt/primary-runtime/dependencies/python/bin/pip install --no-cache-dir -r runtime/requirements.lock.txt
 COPY packages/hosted-office/dist packages/hosted-office/dist
 COPY packages/estate-agents/dist packages/estate-agents/dist
 COPY packages/crm-tools/dist packages/crm-tools/dist
 COPY packages/estate-agents/skills packages/estate-agents/skills
-COPY runtime/requirements.lock.txt runtime/requirements.lock.txt
-RUN python3 -m venv --copies /opt/primary-runtime/dependencies/python && /opt/primary-runtime/dependencies/python/bin/pip install --no-cache-dir -r runtime/requirements.lock.txt
 COPY runtime runtime
 ARG DSH_ENABLE_BROWSER_PRODUCT_POLICY=0
 RUN DSH_ENABLE_BROWSER_PRODUCT_POLICY=${DSH_ENABLE_BROWSER_PRODUCT_POLICY} node runtime/prepare.mjs

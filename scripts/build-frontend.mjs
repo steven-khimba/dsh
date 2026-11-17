@@ -1,8 +1,35 @@
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve, relative } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
 import { isDirectExecution } from './guard-filesystem.mjs';
 import { withFrontendBuildLock } from './build-lock.mjs';
+
+/**
+ * Release builds use source time so rebuilding an exact commit produces the
+ * same hashed assets. Interactive local builds retain the actual build time.
+ *
+ * @param {NodeJS.ProcessEnv} [environment]
+ * @param {{ commitTime?: (sha: string) => string, now?: () => Date }} [providers]
+ */
+export function frontendBuildTime(environment = process.env, providers = {}) {
+  const sourceEpoch = environment.SOURCE_DATE_EPOCH;
+  if (sourceEpoch !== undefined) {
+    if (!/^\d+$/u.test(sourceEpoch)) throw new Error('SOURCE_DATE_EPOCH must be a non-negative integer number of seconds.');
+    const date = new Date(Number(sourceEpoch) * 1000);
+    if (!Number.isSafeInteger(Number(sourceEpoch)) || Number.isNaN(date.valueOf())) throw new Error('SOURCE_DATE_EPOCH is outside the supported date range.');
+    return date.toISOString();
+  }
+  const releaseSha = environment.WORKERS_CI_COMMIT_SHA;
+  if (releaseSha !== undefined) {
+    if (!/^[a-f0-9]{40}$/u.test(releaseSha)) throw new Error('WORKERS_CI_COMMIT_SHA must be an exact Git commit.');
+    const commitTime = providers.commitTime ?? (sha => execFileSync('git', ['show', '--no-patch', '--format=%cI', sha], { encoding: 'utf8' }).trim());
+    const date = new Date(commitTime(releaseSha));
+    if (Number.isNaN(date.valueOf())) throw new Error('Could not determine the release commit time.');
+    return date.toISOString();
+  }
+  return (providers.now?.() ?? new Date()).toISOString();
+}
 
 async function produceFrontend() {
   const output = resolve('dist/frontend');
@@ -12,7 +39,7 @@ async function produceFrontend() {
   await mkdir(output, { recursive: true });
   await mkdir(metadata, { recursive: true });
   await cp('apps/frontend/public', output, { recursive: true });
-  const define = { DSH_FRONTEND_BUILD_TIME: JSON.stringify(new Date().toISOString()) };
+  const define = { DSH_FRONTEND_BUILD_TIME: JSON.stringify(frontendBuildTime()) };
   const account = await build({ entryPoints: ['apps/frontend/src/account.tsx'], outdir: `${output}/office-assets`, entryNames: '[name]-[hash]', chunkNames: '[name]-[hash]', assetNames: '[name]-[hash]', splitting: true, bundle: true, minify: true, platform: 'browser', format: 'esm', target: 'es2023', metafile: true, define });
   const workspace = await build({ entryPoints: ['apps/frontend/src/workspace.tsx'], outfile: `${metadata}/workspace.cjs`, bundle: true, minify: true, platform: 'browser', format: 'cjs', target: 'es2023', external: ['react', 'react-dom', 'react/jsx-runtime'], metafile: true, define });
   const inputs = Object.keys(workspace.metafile.inputs);

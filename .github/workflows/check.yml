@@ -30,9 +30,14 @@ jobs:
       - run: python3 -m pip install --requirement requirements-lint.txt --constraint runtime/requirements.lock.txt python-docx lxml pillow
       - run: npm run check
 
-  browser:
+  browser_shard:
+    name: browser-shard (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
@@ -46,9 +51,24 @@ jobs:
       - run: npm ci
       - run: npm run build:packages
       - run: npx playwright install --with-deps chromium webkit
-      - run: npm run test:frontend:browser
-      - run: npm run test:browser-policy
-      - run: npm run test:frontend:workspace
+      - run: npm run test:frontend:browser -- --shard=${{ matrix.shard }}/4
+      - if: matrix.shard == 1
+        run: npm run test:browser-policy
+      - if: matrix.shard == 1
+        run: npm run test:frontend:workspace
+
+  # Keep one stable required-check name for branch protection and production
+  # release verification while the suite runs across four isolated machines.
+  browser:
+    if: always()
+    needs: browser_shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every browser shard
+        env:
+          SHARD_RESULT: ${{ needs.browser_shard.result }}
+        run: test "$SHARD_RESULT" = success
 
   runtime:
     runs-on: ubuntu-latest
