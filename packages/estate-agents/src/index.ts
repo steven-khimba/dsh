@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
+import { valuationTools } from './valuation-tools.js';
 
 /** Server entry: shared property APIs and jobs are enforced by the account gateway. */
 export const name = 'estate-agents';
@@ -9,6 +10,8 @@ const gateway = () => process.env.OFFICE_GATEWAY ?? 'http://office.internal';
 
 interface RequestOptions {
   signal: AbortSignal;
+  method?: 'POST';
+  body?: JsonValue;
 }
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
@@ -26,6 +29,7 @@ function checkedPropertyIdentifier(value: string): string {
 async function estateRequest(path: string, options: RequestOptions): Promise<JsonValue> {
   const response = await fetch(new URL(path, gateway()), {
     redirect: 'manual',
+    ...(options.method ? { method: options.method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(options.body) } : {}),
     signal: AbortSignal.any([options.signal, AbortSignal.timeout(30_000)]),
   });
   const raw = await response.text();
@@ -97,5 +101,9 @@ export function estateBrochureTools(request = estateRequest): ToolDefinition[] {
 }
 
 export function apply(ctx: Context): void {
-  for (const tool of estateBrochureTools()) ctx.tools.register(tool);
+  for (const tool of [...estateBrochureTools(), ...estateValuationTools()]) ctx.tools.register(tool);
+}
+
+export function estateValuationTools(request = estateRequest): ToolDefinition[] {
+  return valuationTools(request);
 }

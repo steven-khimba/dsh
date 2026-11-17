@@ -3,6 +3,7 @@ import { purgeEstateDraftMaterial } from './estate-draft-material.js';
 import { estateVoiceEnabled, purgeEstateVoiceDrafts } from './estate-voice.js';
 import { estateTodayAttention } from './estate-workflow.js';
 import { estateAgents, processEstateJobs } from './estate-agents.js';
+import { pruneValuationLearning } from './valuation-learning.js';
 import { crmAccountRoutes, processCrmBrochureJobs } from './crm-integration.js';
 import { getCrmAccess } from './crm-access.js';
 import {
@@ -904,6 +905,7 @@ export default {
     await runMaintenancePhase('dsh_brochure_jobs', () => processCrmBrochureJobs(env), failures);
     await runMaintenancePhase('website_media', () => reconcileWebsiteMedia(env), failures);
     await Promise.all([
+      runMaintenancePhase('valuation_learning', () => pruneValuationLearning(env), failures),
       runMaintenancePhase('drafts', () => purgeExpiredDrafts(env), failures),
       runMaintenancePhase('voice_drafts', () => purgeEstateVoiceDrafts(env), failures),
       runMaintenancePhase('draft_material', () => purgeEstateDraftMaterial(env), failures),

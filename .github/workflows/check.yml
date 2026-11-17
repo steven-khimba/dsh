@@ -27,7 +27,7 @@ jobs:
           python-version: '3.14.10'
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: python3 -m pip install --requirement requirements-lint.txt
+      - run: python3 -m pip install --requirement requirements-lint.txt --constraint runtime/requirements.lock.txt python-docx lxml pillow
       - run: npm run check
 
   browser:

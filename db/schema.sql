@@ -135,6 +135,8 @@ CREATE INDEX audit_organisation ON audit_events(organisation_id,created_at);
 CREATE TABLE estate_settings (
   voice_enabled INTEGER NOT NULL DEFAULT 0 CHECK(voice_enabled IN (0,1)),
   email_addresses_json TEXT NOT NULL DEFAULT '[]',
+  valuation_learning_json TEXT NOT NULL DEFAULT '{}',
+  valuation_learning_revision INTEGER NOT NULL DEFAULT 1,
   organisation_id TEXT PRIMARY KEY REFERENCES organisations(id) ON DELETE CASCADE,
   enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
   enabled_at INTEGER NOT NULL,

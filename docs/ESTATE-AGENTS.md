@@ -1,5 +1,31 @@
 # Estate agents plugin
 
+## Property valuations
+
+The bundled `property-valuation` skill prepares Irish valuation reports in chat.
+It reads authorised CRM facts and supplied evidence, researches public sources
+when the current model provides web tools, and asks only relevant unresolved
+questions. Its [question catalogue](../packages/estate-agents/skills/property-valuation/references/question-catalogue.md)
+also covers residential, investment, agricultural and development instructions.
+Valuation calculations and evidence schedules are included in the editable Word
+report. The valuer confirms the methodology, material assumptions and conclusion;
+the skill does not create a signed professional opinion independently.
+
+The agency shares generalised feedback and drafting preferences, with reversible
+trials lasting five explicitly reviewed applicable reports. Users can ask to see
+what was learned or exclude a report from learning. Owners and administrators can
+pause or resume learning, disable a rule, restore a retained policy version or
+erase the agency's learning. Feedback details expire after 90 days; at most 20
+policy snapshots are retained. Memory is stored in the existing agency settings,
+not in another property record or in a colleague's private workspace.
+
+For existing installations, inspect the additive upgrade with
+`npm run db:upgrade:valuation-learning -- production` and apply it with `--apply`
+before deploying a build that uses the new learning endpoints. The command
+captures a D1 recovery bookmark, tolerates a partially completed upgrade, and
+verifies the canonical schema. No new table is created. New installations use
+the canonical schema directly.
+
 The estate agents plugin adds shared agency properties and versioned marketing campaigns. It is enabled per organisation; private Office conversations and files remain private.
 
 ## Agency workflow

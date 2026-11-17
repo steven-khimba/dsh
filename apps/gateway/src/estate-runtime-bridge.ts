@@ -122,6 +122,18 @@ async function campaign(env:Env,workspace:WorkspaceRecord,campaignId:string):Pro
 
 async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspace:WorkspaceRecord):Promise<Response>{
   const url=new URL(request.url),path=url.pathname,deepLink=actionUrl(env);
+  // Learning is an explicit, bounded exception to the read-only brochure bridge.
+  // The routed handler derives agency membership and roles from this workspace,
+  // never from the model's request body. No generic mutation forwarding is added.
+  const learningPath='/estate-agents/valuations/learning';
+  if((path===learningPath||path===`${learningPath}/`)&&request.method==='GET'){
+    return estateAgentRequestForPrincipal(new Request('https://estate.internal/valuations/learning'),env,principal(workspace));
+  }
+  if(['/feedback','/outcome','/control'].some(suffix=>path===`${learningPath}${suffix}`)&&request.method==='POST'){
+    return estateAgentRequestForPrincipal(new Request(`https://estate.internal${path.slice('/estate-agents'.length)}`,{
+      method:'POST',headers:{'content-type':'application/json'},body:request.body,duplex:'half',
+    } as RequestInit),env,principal(workspace));
+  }
   if(path==='/estate-agents/status'&&request.method==='GET'){
     const current=await status(env,workspace);if(!current.response.ok)return errorResult(env,current.response,current.body);
     return jsonResponse({enabled:Boolean(current.body.enabled),role:current.body.role,activeBrandId:current.body.activeBrandId??null,ready:Boolean(current.body.enabled&&current.body.activeBrandId),actionUrl:deepLink});

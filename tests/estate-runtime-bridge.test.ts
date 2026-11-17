@@ -147,4 +147,30 @@ describe('estate agents private-workspace bridge',()=>{
     const {env,db}=await environment();enable(db);db.raw.prepare("UPDATE memberships SET status='removed' WHERE organisation_id='org-a' AND user_id='alice'").run();
     const response=await call(env,'/estate-agents/status');expect(response.status).toBe(403);expect(await response.json()).toMatchObject({code:'estate_request_failed',actionUrl:'https://office.example.com/#properties'});
   });
+
+  it('routes only the named valuation learning operations using the workspace agency',async()=>{
+    const {env,db}=await environment();enable(db);
+    const learning='/estate-agents/valuations/learning';
+    const initial=await call(env,learning);
+    expect(initial.status).toBe(200);
+    const state=await initial.json() as {revision:number};
+    const input={operationId:'feedback-bridge-1',expectedRevision:state.revision,reportId:'report-bridge-1',propertyType:'commercial',section:'presentation',category:'presentation',summary:'Use shorter captions.',proposedRule:'Use concise photograph captions.',explicitReview:true};
+    const saved=await call(env,`${learning}/feedback`,'POST',input);
+    expect(saved.status).toBe(200);
+    expect((await (await call(env,learning)).json() as {revision:number}).revision).toBeGreaterThan(state.revision);
+    expect(db.raw.prepare("SELECT valuation_learning_json FROM estate_settings WHERE organisation_id='org-b'").get()).toBeUndefined();
+    expect((await call(env,`${learning}/feedback`,'POST',{...input,organisationId:'org-b'})).status).toBe(400);
+    expect((await call(env,`${learning}/replace`,'POST',input)).status).toBe(403);
+    expect((await call(env,learning,'PUT',input)).status).toBe(403);
+  });
+
+  it('rechecks enablement and membership before returning shared valuation memory',async()=>{
+    const {env,db}=await environment();
+    const path='/estate-agents/valuations/learning';
+    expect((await call(env,path)).status).toBe(409);
+    enable(db);
+    expect((await call(env,path)).status).toBe(200);
+    db.raw.prepare("UPDATE memberships SET status='removed' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    expect((await call(env,path)).status).toBe(403);
+  });
 });
