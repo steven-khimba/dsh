@@ -43,6 +43,25 @@
 .people-record-overview .people-badges span{padding:5px 10px;font-weight:650}
 .people-record-overview .people-direct-link{margin-top:20px;font-size:.875rem}
 .people-record-content [role=tabpanel]>.people-section{margin-top:0;padding-top:0;border-top:0}
+.people-activity form{display:grid;justify-items:start;gap:10px;margin:24px 0 28px}
+.people-activity form label{width:100%;max-width:640px}
+.people-activity-empty{margin-top:28px}
+.people-touchpoints{position:relative;display:grid;gap:0;margin:28px 0;padding:0 0 0 29px;list-style:none}
+.people-touchpoints::before{content:"";position:absolute;top:12px;bottom:20px;left:5px;width:1px;background:var(--line)}
+.people-touchpoints>li{position:relative;min-width:0;padding:0 0 22px}
+.people-touchpoints>li::before{content:"";position:absolute;top:17px;left:-29px;width:11px;height:11px;border:2px solid var(--blue);border-radius:50%;background:var(--surface);box-sizing:border-box}
+.people-touchpoints details{margin:0;border-bottom:1px solid var(--line)}
+.people-touchpoints summary{position:relative;display:block;min-height:44px;padding:10px 30px 14px 0;font-weight:400;list-style:none;cursor:pointer}
+.people-touchpoints summary::-webkit-details-marker{display:none}
+.people-touchpoints summary:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.people-touchpoint-heading{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px}
+.people-touchpoint-heading strong{font-size:.95rem}
+.people-touchpoint-heading time,.people-touchpoint-detail{color:var(--muted);font-size:.78rem}
+.people-touchpoint-preview{display:-webkit-box;overflow:hidden;margin-top:7px;color:var(--ink);font-size:.875rem;line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.people-touchpoints details[open] .people-touchpoint-preview{display:block}
+.people-touchpoint-chevron{position:absolute;top:17px;right:4px;width:8px;height:8px;border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted);transform:rotate(45deg)}
+.people-touchpoints details[open] .people-touchpoint-chevron{top:21px;transform:rotate(225deg)}
+.people-touchpoint-detail{padding:0 0 15px;line-height:1.5}
 .people-more-dialog>.people-section,.people-dialog-section{margin:0;padding:22px 0;border:0;border-top:1px solid var(--line)}
 .people-more-dialog>:first-child{padding-top:0;border-top:0}
 .people-more-dialog>:last-child{padding-bottom:0}
@@ -56,10 +75,13 @@
 .people-more-actions>p{margin:14px 0 0;font-size:.875rem;line-height:1.5}
 
 @media(max-width:720px){
-  .people-record-header{grid-template-columns:1fr;gap:4px;margin-bottom:16px;padding-top:2px}
-  .people-record-header .office-page-header__heading{padding-left:44px}
-  .people-record-header .office-page-header__heading>h1{min-height:auto;margin-inline-start:0;font-size:2rem;line-height:1.12}
-  .people-record-header .office-page-header__actions{display:flex;margin-left:40px;justify-content:flex-start;gap:0}
+  .people-record-header{position:relative;grid-template-columns:minmax(0,auto) 1fr;align-items:center;gap:4px 8px;margin-bottom:16px;padding-top:2px}
+  .people-record-header .office-page-header__heading{display:contents}
+  .people-record-header .office-page-header__heading>h1{grid-column:1/-1;grid-row:1;min-height:auto;margin-inline-start:44px;font-size:2rem;line-height:1.12}
+  .embedded-account .people-record-header .office-page-header__heading>h1{margin-inline-start:44px}
+  .people-record-header .people-badges{grid-column:1;grid-row:2;margin:0}
+  .people-record-header .office-page-header__actions{grid-column:2;grid-row:2;display:flex;flex-wrap:nowrap;justify-content:flex-start;gap:0}
+  .people-record-header .office-page-header__heading>.people-error,.people-record-header .office-page-header__heading>.people-secondary{grid-column:1/-1}
   .people-record-tabs{gap:22px}
   .people-record-content>[role=tabpanel]{padding-top:22px}
   .people-record-context{grid-template-columns:1fr;gap:24px;margin-top:22px;padding-top:22px}
@@ -400,5 +422,5 @@
 }
 
 @media (max-width: 767px) {
-  html[data-office-shell-back] .people-record-header .office-page-header__heading { padding-left: 0; }
+  html[data-office-shell-back] .people-record-header .office-page-header__heading>h1, html[data-office-shell-back] .embedded-account .people-record-header .office-page-header__heading>h1 { margin-inline-start: 0; }
 }

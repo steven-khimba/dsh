@@ -647,6 +647,7 @@ test('retained People sections retry failed reads without losing mutation drafts
 });
 
 test('an activity refresh after saving a note retries page one and replaces stale activity', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   let noteSaved = false; let refreshFailed = false; const activityAfters: (string | undefined)[] = [];
   await page.route('**/api/me', route => route.fulfill({ json: {
     authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
@@ -675,7 +676,15 @@ test('an activity refresh after saving a note retries page one and replaces stal
   await page.getByRole('tab', { name: 'Activity', exact: true }).click();
   const activity = page.getByRole('tabpanel', { name: 'Activity' });
   await expect(activity.getByText('Old first-page note')).toBeVisible();
+  const touchpoint = activity.locator('.people-touchpoints details').first();
+  await expect(touchpoint).not.toHaveAttribute('open');
+  await touchpoint.locator('summary').focus();
+  await page.keyboard.press('Enter');
+  await expect(touchpoint).toHaveAttribute('open', '');
   await expect(activity.getByText('Recorded by Grace Hopper')).toBeVisible();
+  await page.screenshot({ path: '/tmp/dsh-people-touchpoints.png', fullPage: true });
+  await page.keyboard.press('Enter');
+  await expect(touchpoint).not.toHaveAttribute('open');
   await activity.getByLabel('Add a note to the shared record').fill('Newly saved note');
   await activity.getByRole('button', { name: 'Save to shared record' }).click();
   await expect(activity.getByRole('alert')).toContainText('Activity refresh unavailable');
@@ -890,6 +899,14 @@ test('People overview exposes preferred contact actions and copies the record li
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Email', exact: true })).toHaveAttribute('href', 'mailto:ada@example.test');
   await expect(page.getByRole('link', { name: 'Call', exact: true })).toHaveAttribute('href', 'tel:+35315550100');
+  const roles = page.getByLabel('Current roles');
+  await expect(roles).toBeVisible();
+  const roleBox = await roles.boundingBox();
+  const moreBox = await page.getByRole('button', { name: 'More actions' }).boundingBox();
+  expect(roleBox).not.toBeNull();
+  expect(moreBox).not.toBeNull();
+  expect(Math.abs((roleBox!.y + roleBox!.height / 2) - (moreBox!.y + moreBox!.height / 2))).toBeLessThan(2);
+  expect(moreBox!.x + moreBox!.width).toBeLessThanOrEqual(320);
   await expect(page.getByText('Augusta Ada Lovelace', { exact: true })).toBeVisible();
   await page.evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { (window as unknown as { copiedLink: string }).copiedLink = value; } } });
