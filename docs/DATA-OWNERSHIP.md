@@ -177,6 +177,14 @@ validate the existing CRM site credential and then return only the pointed
 version for that exact site. Neither table stores property facts, consumer
 accounts, private DSH membership data or a fallback copy of CRM records.
 
+About, Buying and Services can store `fixed-v1` template copy in the same
+immutable version JSON. The website owns the layout and its links. Legacy
+section versions stay readable for public rendering and staff conversion.
+On enabled sites the website's staff editor uses Reagent's scoped editorial
+surface. Its private reads and writes require a live Reagent session, current
+owner/admin role and a matching CRM site. The website stores no editorial
+records.
+
 Consumer News articles use the same owner and version boundary with
 `page_type='standard'` and a dedicated strict News content shape. Drafts remain
 private until a revision-bound owner/admin publication moves the published
@@ -189,8 +197,9 @@ Consumer News hero images are private DSH Marketing objects inventoried in
 `ready` media ID and its contextual alt text; it never stores an R2 key or an
 external URL. DSH owns upload, validation, quota reservation and retryable
 deletion. Public delivery validates the CRM site and the exact currently
-published News reference before reading the private object. The consumer website
-has no upload, editing or asset-management endpoint.
+published News reference before reading the private object. Staff uploads use
+the same Reagent media service. The private preview checks the exact saved News
+version and its cover reference.
 
 The two fixed legal pages may additionally store one reviewed contact email and
 a unique, bounded selection of the fixed `dpc-raise-concern`, `psra-register`
