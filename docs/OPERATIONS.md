@@ -356,6 +356,26 @@ review writes have begun, roll back only to a Worker that understands the
 approval fields and still requires browser approval. Earlier Workers use a
 strict reader for the older valuation format and can fail to load new state.
 
+## Website editorial cutover
+
+Release Reagent and the website's compatibility readers before enabling
+editing. In `deployment.<environment>.json`, register the exact HTTPS website
+origin under `websitePublicOrigins`. Use a separate random base64url credential
+for each site. Add the site-to-credential JSON map as the
+`WEBSITE_EDITOR_CLIENTS` secret and install the matching credential on the
+website Worker as `WEBSITE_EDITOR_CLIENT_SECRET`.
+
+In staging, enable and qualify News in both projects. For production, enable
+the website News flag before setting the site's Reagent `websiteEditorAreas`
+entry to `["news"]`. This enables the News link and staff authoring on the
+website. Follow the same sequence for Pages after qualifying fixed-template copy
+and legal-page drafts, updating the Reagent entry to `["news", "pages"]`.
+Keep the site-to-origin and area entries when pausing the editor. Set
+`websiteEditorPaused` to `true` for a Reagent-wide pause or disable the specific
+website Worker feature flag for a single editorial area. Both preserve the
+publication pointers. After any `fixed-v1` draft exists, select rollback
+releases of both projects that can read that content format.
+
 ## Consumer website News media
 
 News hero-image upload fails closed unless `WEBSITE_MEDIA_MAX_STORAGE_BYTES` is

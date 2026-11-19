@@ -26,10 +26,11 @@ async function fixture() {
     const token=randomToken();f.db.raw.prepare('INSERT INTO invitations(id,organisation_id,email,role,token_hash,created_by,expires_at) VALUES(?,?,?,?,?,?,?)')
       .run(crypto.randomUUID(),'org-a',email,role,await hash(token),issuer,now()+600);return token;
   }
-  async function start(invitation?:string, returnTo?:string) {
+  async function start(invitation?:string, returnTo?:string, editorContinuation?:string) {
     const url = new URL('/auth/login', f.env.APP_ORIGIN);
     if (invitation) url.searchParams.set('invite', invitation);
     if (returnTo) url.searchParams.set('returnTo', returnTo);
+    if (editorContinuation) url.searchParams.set('editorContinuation', editorContinuation);
     const r=await app.fetch(new Request(url),f.env);
     expect(r.status).toBe(302);const location=new URL(r.headers.get('location')!);const cookie=r.headers.get('set-cookie')!.split(';')[0]!;
     return { location, cookie };
@@ -130,6 +131,34 @@ describe('Reagent Google sign-in',()=>{
     expect(await hash(f.posts[0]!.get('code_verifier')!)).toBe(flow.location.searchParams.get('code_challenge'));
     const saved=JSON.stringify(f.db.raw.prepare('SELECT * FROM users').all())+JSON.stringify(f.db.raw.prepare('SELECT * FROM sessions').all())+JSON.stringify(f.db.raw.prepare('SELECT * FROM login_identities').all());
     expect(saved).not.toContain(token);expect(saved).not.toContain('discard-login');expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM connections').get()?.n).toBe(0);
+  });
+  it('preserves the Reagent parent session when Google sign-in returns to the website editor', async () => {
+    const f = await fixture();
+    const credential = 'w'.repeat(43);
+    const editorState = randomToken();
+    const verifier = randomToken();
+    f.env.WEBSITE_PUBLIC_ORIGINS = JSON.stringify({ 'site-a': 'https://website.example.com' });
+    f.env.WEBSITE_EDITOR_AREAS = JSON.stringify({ 'site-a': ['news'] });
+    f.env.WEBSITE_EDITOR_CLIENTS = JSON.stringify({ 'site-a': credential });
+    f.env.CRM = { fetch: async () => Response.json({ result: { siteId: 'site-a' } }) } as unknown as typeof f.env.CRM;
+    f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)')
+      .run('google', 'https://accounts.google.com', 'alice-subject', 'alice', now());
+    const query = new URLSearchParams({ siteId: 'site-a', area: 'news', state: editorState,
+      codeChallenge: await hash(verifier) });
+    const authorise = await app.fetch(new Request(`${f.env.APP_ORIGIN}/auth/website-editor/authorize?${query.toString()}`), f.env);
+    const continuation = new URL(authorise.headers.get('location')!, f.env.APP_ORIGIN).searchParams.get('editorContinuation')!;
+    const { response } = await f.finish(await f.start(undefined, undefined, continuation), {
+      sub: 'alice-subject', email: 'alice@example.com', name: 'Alice',
+    });
+    expect(response.status).toBe(303);
+    const callback = new URL(response.headers.get('location')!);
+    expect(callback.origin).toBe('https://website.example.com');
+    expect(callback.searchParams.get('state')).toBe(editorState);
+    expect(callback.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    const parentSession = response.headers.get('set-cookie')?.match(/__Host-office_session=([^;]+)/u)?.[1];
+    expect(parentSession).toBeTruthy();
+    expect(f.db.raw.prepare('SELECT user_id,organisation_id FROM sessions WHERE token_hash=?').get(await hash(parentSession!)))
+      .toEqual({ user_id: 'alice', organisation_id: 'org-a' });
   });
   it('keeps a successful sign-in usable when workspace warming cannot be queued', async () => {
     const f = await fixture();

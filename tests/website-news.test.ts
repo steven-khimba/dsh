@@ -72,6 +72,31 @@ describe('DSH-managed consumer News', () => {
     expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_website_page_versions').get()).toEqual({ count: 2 });
   });
 
+  it('does not append a draft when publication advances the article before its batch', async () => {
+    const { env, db } = await environment();
+    attachCrm(env);
+    const article = await draft(env, 'racing-draft');
+    const originalBatch = env.DB.batch.bind(env.DB);
+    let advanced = false;
+    env.DB.batch = (statements => {
+      if (!advanced) {
+        advanced = true;
+        db.raw.prepare('UPDATE estate_website_pages SET revision=revision+1 WHERE id=?').run(article.id);
+      }
+      return originalBatch(statements);
+    }) as typeof env.DB.batch;
+
+    const response = await app.fetch(mutation('/api/website-pages/news/racing-draft/draft', 'PUT', {
+      siteId: 'site-a', expectedRevision: article.revision, content: content('Racing News draft'),
+    }), env);
+
+    expect(response.status).toBe(409);
+    expect(db.raw.prepare('SELECT revision FROM estate_website_pages WHERE id=?').get(article.id)).toEqual({ revision: 2 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_website_page_versions WHERE page_id=?').get(article.id))
+      .toEqual({ count: 1 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_operation_receipts').get()).toEqual({ count: 1 });
+  });
+
   it('keeps drafts private and returns summary-only index items from the exact published version', async () => {
     const { env } = await environment();
     attachCrm(env);

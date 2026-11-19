@@ -11,7 +11,7 @@ import {
   websiteIntakePath, websitePublicSitePath,
 } from './crm-website-intake.js';
 import {
-  publicWebsiteNews, publicWebsiteNewsArticle, publicWebsiteNewsMedia, publicWebsitePage, websitePages,
+  publicWebsiteNews, publicWebsiteNewsArticle, publicWebsiteNewsMedia, publicWebsitePage, staffWebsitePages, websitePages,
 } from './website-pages.js';
 import { reconcileWebsiteMedia } from './website-media.js';
 export { CrmEstateBridge, CrmOfficeBridge } from './crm-integration.js';
@@ -23,6 +23,7 @@ import { getCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { auth, authenticated, organisationContext, readPrincipal, sessionCookie } from './auth.js';
+import { websiteEditorAuthenticated, websiteEditorExchange } from './website-editor-auth.js';
 import { email } from './email.js';
 import { mockCalendar } from './calendar-mock.js';
 import { todo } from './todo.js';
@@ -166,6 +167,10 @@ app.on(['GET', 'HEAD'], '/website/v1/public/news/:slug/media/:mediaId', c =>
   publicWebsiteNewsMedia(c.req.raw, c.env, c.req.param('slug'), c.req.param('mediaId')));
 app.get('/website/v1/public/news/:slug', c => publicWebsiteNewsArticle(c.req.raw, c.env, c.req.param('slug')));
 app.get('/website/v1/public/pages/:slug', c => publicWebsitePage(c.req.raw, c.env, c.req.param('slug')));
+app.route('/website/v1/staff/exchange', websiteEditorExchange);
+app.use('/website/v1/staff/editor/*', websiteEditorAuthenticated);
+app.get('/website/v1/staff/editor/session', c => c.json(c.get('websiteEditor')));
+app.route('/website/v1/staff/editor', staffWebsitePages);
 for (const path of websiteCataloguePaths) {
   app.all(path, c => forwardWebsiteCatalogue(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 }

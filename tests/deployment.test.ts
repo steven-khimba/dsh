@@ -71,9 +71,11 @@ const allNames = new Set([
   'MICROSOFT_CLIENT_SECRET',
   'DEEPSEEK_API_KEY',
   'OPENROUTER_API_KEY',
-  'ELEVENLABS_API_KEY'
+  'ELEVENLABS_API_KEY',
+  'WEBSITE_EDITOR_CLIENTS',
 ]);
-type SecretSettings = Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId'>;
+type SecretSettings = Pick<DeploymentSettings,
+  'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId' | 'websiteEditorAreas'>;
 const settings = (overrides: Partial<SecretSettings> = {}): SecretSettings => ({
   setupOnly: false,
   modelProvider: 'deepseek',
@@ -139,6 +141,17 @@ describe('deployment secret recovery', () => {
     expect(() => validateSecrets({}, settings(), true, new Set(['TOKEN_ENCRYPTION_KEYS', 'DEEPSEEK_API_KEY'])))
       .toThrow('Missing secret values: GOOGLE_LOGIN_CLIENT_SECRET');
     expect(requiredSecretNames(settings({ setupOnly: true, googleLoginClientId: '' }))).toEqual(['TOKEN_ENCRYPTION_KEYS']);
+  });
+
+  it('requires one bounded Worker credential for every configured website editor', () => {
+    const editor = settings({ websiteEditorAreas: { 'site-a': ['news'] } });
+    expect(requiredSecretNames(editor)).toContain('WEBSITE_EDITOR_CLIENTS');
+    const base = new Set(['TOKEN_ENCRYPTION_KEYS', 'GOOGLE_LOGIN_CLIENT_SECRET', 'DEEPSEEK_API_KEY']);
+    expect(() => validateSecrets({}, editor, true, base)).toThrow('Missing secret values: WEBSITE_EDITOR_CLIENTS');
+    expect(() => validateSecrets({ WEBSITE_EDITOR_CLIENTS: JSON.stringify({ 'site-b': 'b'.repeat(43) }) }, editor, true, base))
+      .toThrow('one valid credential for every configured editor site');
+    expect(validateSecrets({ WEBSITE_EDITOR_CLIENTS: JSON.stringify({ 'site-a': 'a'.repeat(43) }) }, editor, true, base))
+      .toEqual({ WEBSITE_EDITOR_CLIENTS: JSON.stringify({ 'site-a': 'a'.repeat(43) }) });
   });
 
   it('keeps office connectors optional but requires a matching secret for each configured client', () => {

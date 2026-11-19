@@ -9,6 +9,11 @@ import { boundedBody, hash, now, randomToken, seal, unseal, requireSameOrigin } 
 import { audit, privateWorkspace } from './db.js';
 import { loginConfig, loginConfigured, verifyLoginToken, type LoginIdentity } from './oidc.js';
 import { ServerTiming } from './server-timing.js';
+import { loginRateLimited } from './login-rate-limit.js';
+import {
+  consumeWebsiteEditorContinuation, issueWebsiteEditorCode, resolveWebsiteEditorOrganisation,
+  websiteEditorAuthorization, websiteEditorErrorUrl, type WebsiteEditorRequest,
+} from './website-editor-auth.js';
 
 export const cookieOptions = (env: Env) => ({ httpOnly: true, secure: env.ENVIRONMENT !== 'local', sameSite: 'Lax' as const, path: '/' });
 export const sessionCookie = (env: Env) => env.ENVIRONMENT === 'local' ? 'office_session' : '__Host-office_session';
@@ -27,6 +32,7 @@ const accountPage = z.union([
 interface LoginState {
   verifier: string; nonce: string; browserHash: string; inviteHash: string | null;
   returnTo?: z.infer<typeof accountPage>;
+  websiteEditor?: WebsiteEditorRequest;
 }
 
 async function prewarmWorkspace(env: Env, principal: Principal): Promise<void> {
@@ -141,34 +147,14 @@ async function enrol(env: Env, identity: LoginIdentity, inviteHash: string | nul
   return userId;
 }
 
-// Best-effort per-isolate login throttle. It complements (not replaces)
-// Cloudflare rate-limit rules: each /login otherwise writes an oauth_states
-// row, so unauthenticated flooding must be shed before any database work.
-const loginAttempts = new Map<string, { start: number; count: number }>();
-const loginWindowMs = 60_000;
-const loginMaxAttempts = 30;
-const loginMaxClients = 512;
-export function loginRateLimited(clientKey: string, at = Date.now()): boolean {
-  const current = loginAttempts.get(clientKey);
-  if (current && at >= current.start && at - current.start < loginWindowMs) {
-    if (current.count >= loginMaxAttempts) return true;
-    current.count += 1;
-    return false;
-  }
-  // Keep memory bounded even when all entries are still active. This is a
-  // best-effort local throttle; edge rules provide distributed enforcement.
-  loginAttempts.delete(clientKey);
-  if (loginAttempts.size >= loginMaxClients) loginAttempts.delete(loginAttempts.keys().next().value!);
-  loginAttempts.set(clientKey, { start: at, count: 1 });
-  return false;
-}
+export { loginRateLimited } from './login-rate-limit.js';
 
 export const auth = new Hono<AppBindings>();
 auth.get('/login', async c => {
   // Cloudflare always sets this in production; without it (local/tests) there
   // is no trustworthy client key to throttle on.
   const clientKey = c.req.header('cf-connecting-ip');
-  if (clientKey && loginRateLimited(clientKey)) throw new HTTPException(429, { message: 'Too many sign-in attempts. Try again shortly.' });
+  if (clientKey && loginRateLimited(`login:${clientKey}`)) throw new HTTPException(429, { message: 'Too many sign-in attempts. Try again shortly.' });
   const provider = z.enum(['google', 'microsoft']).optional().parse(c.req.query('provider'));
   if (provider === 'microsoft') throw new HTTPException(501, { message: 'Microsoft sign-in is coming soon.' });
   if (!loginConfigured(c.env)) throw new HTTPException(503, { message: 'Google sign-in is unavailable.' });
@@ -176,7 +162,12 @@ auth.get('/login', async c => {
   const config = loginConfig(c.env);
   const state = randomToken(); const verifier = randomToken(); const nonce = randomToken(); const browser = randomToken();
   const returnTo = accountPage.safeParse(c.req.query('returnTo')).data;
-  const payload: LoginState = { verifier, nonce, browserHash: await hash(browser), inviteHash: invite ? await hash(invitationToken.parse(invite)) : null, returnTo };
+  const editorContinuation = c.req.query('editorContinuation');
+  const websiteEditor = editorContinuation
+    ? await consumeWebsiteEditorContinuation(c.env, editorContinuation)
+    : undefined;
+  const payload: LoginState = { verifier, nonce, browserHash: await hash(browser),
+    inviteHash: invite ? await hash(invitationToken.parse(invite)) : null, returnTo, websiteEditor };
   await c.env.DB.prepare('INSERT INTO oauth_states VALUES(?,?,?,?,?)')
     .bind(await hash(state), loginPurpose, null, await seal(payload, loginPurpose, c.env.TOKEN_ENCRYPTION_KEYS), now() + 600).run();
   setCookie(c, flowCookie(c.env), browser, { ...cookieOptions(c.env), maxAge: 600 });
@@ -190,10 +181,11 @@ auth.get('/callback/google', async c => {
   const accountURL = `${c.env.APP_ORIGIN}${c.env.WORKSPACE_ROUTING === 'shared' ? '/account' : '/'}`;
   let stage = 'request';
   let returnTo: z.infer<typeof accountPage> | undefined;
+  let websiteEditor: WebsiteEditorRequest | undefined;
   try {
     if (!loginConfigured(c.env)) throw new HTTPException(503, { message: 'Google sign-in is unavailable.' });
-    const state = c.req.query('state'); const code = c.req.query('code');
-    if (!state || !code) throw new HTTPException(400, { message: 'Sign-in was cancelled or could not be completed.' });
+    const state = c.req.query('state');
+    if (!state) throw new HTTPException(400, { message: 'Sign-in was cancelled or could not be completed.' });
     stage = 'state';
     const stateHash = await hash(state);
     const row = await c.env.DB.prepare('SELECT payload FROM oauth_states WHERE state_hash=? AND purpose=? AND expires_at>?')
@@ -204,6 +196,9 @@ auth.get('/callback/google', async c => {
     if ('link' in stored) throw new HTTPException(400, { message: 'Start a new Google sign-in to continue.' });
     if (stored.browserHash !== await hash(getCookie(c, flowCookie(c.env)) ?? '')) throw new HTTPException(403, { message: 'Sign-in browser does not match.' });
     returnTo = accountPage.safeParse(stored.returnTo).data;
+    websiteEditor = stored.websiteEditor;
+    const code = c.req.query('code');
+    if (!code) { stage = 'request'; throw new HTTPException(400, { message: 'Sign-in was cancelled or could not be completed.' }); }
     stage = 'state';
     // A callback from the wrong browser must leave the original attempt usable.
     // Only one matching callback can consume the state and exchange the code.
@@ -233,7 +228,8 @@ auth.get('/callback/google', async c => {
     const organisation = linkedOrganisation
       ? organisations.results.find(org => org.organisation_id === linkedOrganisation)
       : organisations.results.length === 1 ? organisations.results[0] : undefined;
-    const organisationId = organisation?.organisation_id ?? null;
+    const editorOrganisation = websiteEditor ? await resolveWebsiteEditorOrganisation(c.env, userId) : null;
+    const organisationId = websiteEditor ? editorOrganisation!.organisationId : organisation?.organisation_id ?? null;
     stage = 'issue_session';
     const session = randomToken();
     const sessionHash = await hash(session);
@@ -244,12 +240,18 @@ auth.get('/callback/google', async c => {
     await audit(c.env, 'login', 'success', { userId, organisationId });
     setCookie(c, sessionCookie(c.env), session, { ...cookieOptions(c.env), maxAge: 8 * 3600 });
     await prewarmWorkspace(c.env, { userId, organisationId, sessionHash, email: identity.email, name: identity.name });
+    if (websiteEditor) {
+      if (editorOrganisation?.error) return c.redirect(websiteEditorErrorUrl(c.env, websiteEditor, editorOrganisation.error), 303);
+      return c.redirect(await issueWebsiteEditorCode(c.env, websiteEditor,
+        { userId, organisationId, sessionHash, email: identity.email, name: identity.name }), 303);
+    }
     if (returnTo) return c.redirect(`${linkedOrganisation ? `${c.env.APP_ORIGIN}/account` : accountURL}#${returnTo}`);
     return c.redirect(organisation?.estate_enabled === 1 ? accountURL : c.env.APP_ORIGIN);
   } catch (error) {
     // Stage metadata makes production failures diagnosable without logging codes,
     // identity claims, encrypted state, secrets or provider response bodies.
     console.error(JSON.stringify({ event: 'auth_callback_failed', stage, category: error instanceof Error ? error.name : 'Unknown' }));
+    if (websiteEditor) return c.redirect(websiteEditorErrorUrl(c.env, websiteEditor, 'sign_in_failed'), 303);
     if (c.req.header('accept')?.includes('text/html')) {
       const target = new URL(returnTo && accountRecordPage.test(returnTo) ? '/account' : accountURL, c.env.APP_ORIGIN);
       const status = error instanceof HTTPException ? error.status : 500;
@@ -272,4 +274,5 @@ auth.post('/logout', authenticated, async c => {
   await Promise.all(spaces.results.map(s => c.env.WORKSPACES.getByName(s.id).revokeBrowserSessions()));
   return c.json({ ok: true, url: c.env.APP_ORIGIN });
 });
+auth.route('/website-editor', websiteEditorAuthorization);
 auth.all('*', c => c.notFound());

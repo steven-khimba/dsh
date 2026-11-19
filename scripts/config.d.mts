@@ -13,6 +13,8 @@ export interface DeploymentSettings {
   traceBucketJurisdiction: 'eu' | 'fedramp';
   googleClientId: string;
   googleLoginClientId: string;
+  websiteEditorAreas?: Record<string, Array<'news' | 'pages'>>;
+  websiteEditorPaused: boolean;
   microsoftClientId: string;
   appOrigin: string;
   databaseName: string;
@@ -30,18 +32,18 @@ export function configuration(environment?: string, outputPath?: string): Promis
 }>;
 export function command(args: string[], options?: Record<string, unknown>): unknown;
 export function workerRoutes(originHostname: string, settings: Pick<DeploymentSettings, 'setupOnly' | 'workspaceRoutingEnabled' | 'workspaceRouting'> & { workspaceDomain: string; zoneName: string }): Array<Record<string, unknown>>;
-export function requiredSecretNames(settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId'>): string[];
+export function requiredSecretNames(settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId' | 'websiteEditorAreas'>): string[];
 export function parseRemoteSecretNames(output: string): Set<string>;
 export function remoteSecretNames(path: string): Set<string>;
 export function validateSecrets(
   values: Record<string, unknown>,
-  settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId'>,
+  settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId' | 'websiteEditorAreas'>,
   preserveRemoteSecrets?: boolean,
   remoteNames?: Set<string>
 ): Record<string, string>;
 export function secrets(
   environment: string,
-  settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId'>,
+  settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId' | 'websiteEditorAreas'>,
   preserveRemoteSecrets?: boolean,
   remoteNames?: Set<string>
 ): Promise<{ path: string; values: Record<string, string> }>;
