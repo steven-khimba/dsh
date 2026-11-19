@@ -18,9 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from docx import Document
-from docx.enum.section import WD_SECTION
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Inches, Pt, RGBColor
@@ -36,6 +35,23 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 class ReportError(ValueError):
     pass
+
+
+def validate_xml_text(value: Any, label: str = "input") -> None:
+    """Reject JSON strings that Word's XML format cannot represent."""
+    if isinstance(value, str):
+        for character in value:
+            codepoint = ord(character)
+            if codepoint in {0x09, 0x0A, 0x0D} or 0x20 <= codepoint <= 0xD7FF \
+                    or 0xE000 <= codepoint <= 0xFFFD or 0x10000 <= codepoint <= 0x10FFFF:
+                continue
+            raise ReportError(f"{label} contains a character that cannot be written to Word")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            validate_xml_text(item, f"{label}[{index}]")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            validate_xml_text(item, f"{label}.{key}")
 
 
 def text(value: Any, label: str, *, required: bool = False, maximum: int = 4_000) -> str:
@@ -192,7 +208,7 @@ def add_covering_letter(document: Document, value: Any) -> None:
         for paragraph in re.split(r"\n\s*\n", body):
             document.add_paragraph(paragraph.strip())
     elif isinstance(value, dict):
-        for key, label in (("date", "Date"), ("addressee", "Addressee"), ("subject", "Subject")):
+        for key, label in (("addressee", "Addressee"), ("date", "Date"), ("subject", "Subject")):
             content = text(value.get(key), f"covering_letter.{key}", maximum=2_000)
             if content:
                 add_labelled(document, label, content)
@@ -207,7 +223,6 @@ def add_covering_letter(document: Document, value: Any) -> None:
                 document.add_paragraph(content)
     else:
         raise ReportError("covering_letter must be text or an object")
-    document.add_page_break()
 
 
 def set_cell_shading(cell: Any, colour: str) -> None:
@@ -258,10 +273,10 @@ def add_table(document: Document, headers: list[str], rows: list[list[str]], wid
     for index, header in enumerate(headers):
         cell = table.rows[0].cells[index]
         cell.text = header
-        set_cell_shading(cell, "374151")
+        set_cell_shading(cell, "E1E1E1")
         for run in cell.paragraphs[0].runs:
             run.bold = True
-            run.font.color.rgb = RGBColor(255, 255, 255)
+            run.font.color.rgb = RGBColor(0, 0, 0)
         if widths:
             cell.width = Inches(widths[index])
     for row_index, values in enumerate(rows):
@@ -274,9 +289,16 @@ def add_table(document: Document, headers: list[str], rows: list[list[str]], wid
                 cells[index].width = Inches(widths[index])
             set_cell_margins(cells[index])
             if row_index % 2:
-                set_cell_shading(cells[index], "F3F4F6")
+                set_cell_shading(cells[index], "F5F5F5")
     for cell in table.rows[0].cells:
         set_cell_margins(cell)
+    # Keep short calculation and context tables together. Long evidence tables
+    # must remain splittable so the repeated header can carry across pages.
+    if len(rows) <= 3 and all(len(value) <= 180 and "\n" not in value for row in rows for value in row):
+        for row in table.rows[:-1]:
+            for cell in row.cells:
+                for paragraph in cell.paragraphs:
+                    paragraph.paragraph_format.keep_with_next = True
     set_table_borders(table)
     document.add_paragraph().paragraph_format.space_after = Pt(2)
     return table
@@ -285,15 +307,15 @@ def add_table(document: Document, headers: list[str], rows: list[list[str]], wid
 def configure_document(document: Document, is_final: bool, report_date: str) -> None:
     section = document.sections[0]
     section.page_width, section.page_height = Cm(21), Cm(29.7)
-    section.top_margin = section.bottom_margin = Cm(2.2)
+    section.top_margin = section.bottom_margin = Cm(2.54)
     section.left_margin = section.right_margin = Cm(2.2)
     section.header_distance, section.footer_distance = Cm(1), Cm(1)
     styles = document.styles
     normal = styles["Normal"]
-    normal.font.name, normal.font.size, normal.font.color.rgb = "Liberation Sans", Pt(10.5), RGBColor(32, 32, 32)
+    normal.font.name, normal.font.size, normal.font.color.rgb = "Liberation Serif", Pt(10.5), RGBColor(32, 32, 32)
     normal.paragraph_format.space_after, normal.paragraph_format.line_spacing = Pt(7), 1.12
     title = styles["Title"]
-    title.font.name, title.font.size, title.font.bold, title.font.color.rgb = "Liberation Sans", Pt(30), True, RGBColor(0, 0, 0)
+    title.font.name, title.font.size, title.font.bold, title.font.color.rgb = "Liberation Serif", Pt(30), True, RGBColor(0, 0, 0)
     title.paragraph_format.space_after = Pt(16)
     inherited_style = title
     while inherited_style is not None:
@@ -302,11 +324,16 @@ def configure_document(document: Document, is_final: bool, report_date: str) -> 
         if border is not None:
             properties.remove(border)
         inherited_style = inherited_style.base_style
-    for name, size in (("Heading 1", 16), ("Heading 2", 12)):
+    for name, size in (("Heading 1", 14), ("Heading 2", 12)):
         style = styles[name]
-        style.font.name, style.font.size, style.font.bold, style.font.color.rgb = "Liberation Sans", Pt(size), True, RGBColor(0, 0, 0)
+        style.font.name, style.font.size, style.font.bold, style.font.color.rgb = "Liberation Serif", Pt(size), True, RGBColor(0, 0, 0)
         style.paragraph_format.keep_with_next = True
         style.paragraph_format.space_before, style.paragraph_format.space_after = Pt(14), Pt(6)
+    for name in ("Normal", "Title", "Heading 1", "Heading 2"):
+        fonts = styles[name]._element.get_or_add_rPr().rFonts
+        if fonts is not None:
+            for attribute in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme"):
+                fonts.attrib.pop(qn(f"w:{attribute}"), None)
     footer = section.footer.paragraphs[0]
     footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run = footer.add_run(f"{'Final valuation report' if is_final else 'Draft valuation report'} | {report_date or 'Report date pending'}")
@@ -330,6 +357,7 @@ def add_labelled(document: Document, label: str, value: str) -> None:
 
 
 def validate(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+    validate_xml_text(payload)
     assignment = object_value(payload.get("assignment"), "assignment")
     property_data = object_value(payload.get("property"), "property")
     valuation = object_value(payload.get("valuation", {}), "valuation")
@@ -350,12 +378,17 @@ def validate(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
         issues.append("The stated property count does not match the supplied property records.")
     assignment_county = text(assignment.get("county"), "assignment.county")
     property_county = text(property_data.get("county"), "property.county", required=True)
+    if not assignment_county:
+        issues.append("Confirm assignment county.")
     if assignment_county and assignment_county.casefold() != property_county.casefold():
         issues.append("The assignment county and property county do not match.")
     letter_subject = text(assignment.get("letter_subject"), "assignment.letter_subject")
     if property_count == 1 and re.search(r"\b(units|properties|assets)\b", letter_subject, re.I):
         issues.append("The covering-letter subject appears plural for a single-property report.")
     amount = decimal_value(valuation.get("amount"), "valuation.amount")
+    currency = text(valuation.get("currency"), "valuation.currency")
+    if not currency:
+        issues.append("Confirm valuation currency.")
     assumptions = list_value(payload.get("assumptions"), "assumptions", maximum=60)
     for index, item in enumerate(assumptions):
         if not isinstance(item, dict):
@@ -389,6 +422,11 @@ def validate(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
             raise ReportError("evidence identifiers must be unique")
         else:
             evidence_ids.add(evidence_id)
+        source = object_value(item.get("source", {}), f"evidence[{index}].source")
+        if not text(source.get("title"), f"evidence[{index}].source.title"):
+            issues.append(f"Record the source title for evidence item {index + 1}.")
+        if not text(source.get("date"), f"evidence[{index}].source.date"):
+            issues.append(f"Record the source date for evidence item {index + 1}.")
     review_flags = {
         "review_confirmed": "the full report",
         "material_facts_confirmed": "all material facts and prior supplied facts",
@@ -458,10 +496,12 @@ def validate(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
     return {"assignment": assignment, "property": property_data, "valuation": valuation, "inspection": inspection,
             "professional_review": professional_review, "evidence_ids": evidence_ids,
             "dates": {"inspection": inspection_date, "valuation": valuation_date, "report": report_date},
-            "amount": amount, "assumptions": assumptions}, issues, is_final
+            "amount": amount, "currency": currency, "assumptions": assumptions}, issues, is_final
 
 
 def build(payload: dict[str, Any], output: Path, external_calculations: dict[str, Any] | None = None) -> dict[str, Any]:
+    if external_calculations is not None:
+        validate_xml_text(external_calculations, "external calculations")
     validated, issues, is_final = validate(payload)
     assignment, property_data, valuation = validated["assignment"], validated["property"], validated["valuation"]
     dates, amount = validated["dates"], validated["amount"]
@@ -496,6 +536,8 @@ def build(payload: dict[str, Any], output: Path, external_calculations: dict[str
         issues.append("Record a reproducible valuation analysis schedule.")
         is_final = False
     else:
+        if str(calculations.get("currency", "")).strip() != validated["currency"]:
+            issues.append("The calculation schedule currency does not match the valuation conclusion currency.")
         calculated_by_id = {str(item.get("id")): item for item in calculations["results"]}
         selected_ids = [item for item in validated["professional_review"].get("selected_method_ids", [])
                         if isinstance(item, str) and item.strip()]
@@ -534,23 +576,43 @@ def build(payload: dict[str, Any], output: Path, external_calculations: dict[str
             is_final = False
     document = Document()
     configure_document(document, is_final, dates["report"])
-    add_covering_letter(document, payload.get("covering_letter"))
+    covering_letter = payload.get("covering_letter")
+    add_covering_letter(document, covering_letter)
     title = "Property Valuation Report" if is_final else "Draft Property Valuation Report"
     title_paragraph = document.add_heading(title, 0)
+    title_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    title_format = title_paragraph.paragraph_format
+    title_format.page_break_before = covering_letter is not None
+    title_format.space_before = Pt(122)
+    title_format.space_after = Pt(30)
+    title_format.line_spacing_rule = WD_LINE_SPACING.AT_LEAST
+    title_format.line_spacing = Pt(68)
     title_properties = title_paragraph._p.get_or_add_pPr()
-    title_border = title_properties.find(qn("w:pBdr"))
-    if title_border is not None:
-        title_properties.remove(title_border)
-    document.add_paragraph(text(property_data.get("address"), "property.address") or "Property address pending")
-    document.add_paragraph(text(assignment.get("purpose"), "assignment.purpose") or "Purpose pending")
+    shading = OxmlElement("w:shd")
+    shading.set(qn("w:fill"), "E1E1E1")
+    # Paragraph shading precedes spacing and alignment in Word's property order.
+    title_properties.insert_element_before(shading, "w:spacing", "w:ind", "w:jc")
+    address = document.add_paragraph(text(property_data.get("address"), "property.address") or "Property address pending")
+    address.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    address.runs[0].bold = True
+    address.runs[0].font.size = Pt(14)
+    address.paragraph_format.space_after = Pt(18)
+    for label in (
+        text(assignment.get("client_name"), "client name"),
+        dates["report"],
+    ):
+        if label:
+            document.add_paragraph(label).alignment = WD_ALIGN_PARAGRAPH.CENTER
+    scope_heading = document.add_heading("Instructions and Scope", level=1)
+    scope_heading.paragraph_format.page_break_before = True
+    add_labelled(document, "Purpose of report", text(assignment.get("purpose"), "assignment.purpose"))
     if not is_final:
         paragraph = document.add_paragraph()
         paragraph.add_run("Draft status: ").bold = True
         paragraph.add_run("This report is incomplete and must not be signed or relied upon as a final valuation.")
-        add_heading(document, "Items requiring confirmation", 1)
+        add_heading(document, "Items requiring confirmation", 2)
         for issue in dict.fromkeys(issues):
             document.add_paragraph(issue, style="List Bullet")
-    add_heading(document, "Instructions and Scope")
     add_table(document, ["Item", "Details"], [
         ["Client", text(assignment.get("client_name"), "client name") or "Not confirmed"],
         ["Addressee", text(assignment.get("addressee"), "addressee") or "Not confirmed"],
@@ -574,72 +636,6 @@ def build(payload: dict[str, Any], output: Path, external_calculations: dict[str
         if value:
             add_heading(document, label)
             document.add_paragraph(value)
-    evidence = list_value(payload.get("evidence"), "evidence", maximum=100)
-    if evidence:
-        add_heading(document, "Evidence")
-        evidence_rows = []
-        for index, item in enumerate(evidence):
-            if not isinstance(item, dict):
-                raise ReportError(f"evidence[{index}] must be an object")
-            status = item.get("status")
-            transaction_status = item.get("transaction_status", "not_applicable")
-            if status not in EVIDENCE_STATUSES or transaction_status not in TRANSACTION_STATUSES:
-                raise ReportError(f"evidence[{index}] has an invalid status")
-            source = object_value(item.get("source", {}), f"evidence[{index}].source")
-            source_label = text(source.get("title"), "source title")
-            source_date = text(source.get("date"), "source date")
-            source_url = text(source.get("url"), "source url", maximum=2_000)
-            if source_url and not re.match(r"^https?://", source_url, re.I):
-                raise ReportError(f"evidence[{index}].source.url must be HTTP or HTTPS")
-            citation = " | ".join(value for value in (source_label, source_date, source_url) if value) or "No source recorded"
-            description = text(item.get("description"), "evidence description", required=True)
-            evidence_id = text(item.get("id"), "evidence id")
-            evidence_rows.append([f"{evidence_id}\n{description}" if evidence_id else description,
-                                  str(status).replace("_", " ").title(), str(transaction_status).replace("_", " ").title(), citation])
-        add_table(document, ["Evidence", "Status", "Market status", "Source and date"], evidence_rows,
-                  widths=[2.25, 1.0, 1.05, 2.3])
-    if calculations and calculations.get("results"):
-        add_heading(document, "Valuation Analysis")
-        methodology = text(sections.get("methodology"), "sections.methodology", maximum=12_000)
-        if methodology:
-            add_heading(document, "Methodology", 2)
-            document.add_paragraph(methodology)
-        document.add_paragraph("The following schedules reproduce the confirmed inputs and deterministic calculations used in the analysis.")
-        for item in calculations["results"]:
-            result = item.get("result", {})
-            add_heading(document, str(item.get("id", "Calculation")).replace("_", " ").title(), 2)
-            inputs = item.get("inputs", {})
-            if isinstance(inputs, dict) and inputs:
-                add_calculation_data(document, "Confirmed input", inputs, str(calculations.get("currency", "EUR")))
-            if isinstance(result, dict):
-                add_calculation_data(document, "Result", result, str(calculations.get("currency", "EUR")))
-        reconciliation = text(sections.get("reconciliation"), "sections.reconciliation", maximum=12_000)
-        if reconciliation:
-            add_heading(document, "Reconciliation", 2)
-            document.add_paragraph(reconciliation)
-    add_heading(document, "Assumptions and Limitations")
-    assumptions = validated["assumptions"]
-    if assumptions:
-        for item in assumptions:
-            paragraph = document.add_paragraph(style="List Bullet")
-            paragraph.add_run(text(item.get("text"), "assumption text"))
-            paragraph.add_run(" [Confirmed]" if item.get("confirmed") is True else " [Confirmation pending]").italic = True
-    else:
-        document.add_paragraph("No assignment-specific assumptions have been recorded.")
-    limitations = list_value(payload.get("limitations"), "limitations", maximum=60)
-    for item in limitations:
-        document.add_paragraph(text(item, "limitation", required=True), style="List Bullet")
-    standards = list_value(payload.get("standards"), "standards", maximum=20)
-    if standards:
-        add_heading(document, "Standards and Definitions")
-        for index, item in enumerate(standards):
-            if not isinstance(item, dict):
-                raise ReportError(f"standards[{index}] must be an object")
-            label = text(item.get("title"), "standard title", required=True)
-            version = text(item.get("version"), "standard version")
-            url = text(item.get("url"), "standard url", maximum=2_000)
-            verified = text(item.get("verified_date"), "verified date")
-            document.add_paragraph(" | ".join(value for value in (label, version, verified, url) if value), style="List Bullet")
     add_heading(document, "Valuation Conclusion")
     currency = text(valuation.get("currency", "EUR"), "currency") or "EUR"
     add_table(document, ["Conclusion context", "Confirmed detail"], [
@@ -667,10 +663,91 @@ def build(payload: dict[str, Any], output: Path, external_calculations: dict[str
         add_labelled(document, "Reviewer qualifications", text(review.get("qualifications"), "review qualifications"))
         add_labelled(document, "Full review date", text(review.get("confirmed_at"), "review confirmation date"))
         document.add_paragraph("Professional review status: the qualified reviewer confirmed the full report and its material facts, methodology, reliance, conflicts, inspection scope, limitations, tax and cost treatment.")
+        signature = document.add_paragraph("Signature  ____________________________________")
+        signature.paragraph_format.space_before = Pt(18)
+        signature.paragraph_format.keep_with_next = True
+        signatory = text(review.get("signatory_name"), "signatory name") or text(review.get("confirmed_by"), "review confirmed by")
+        title = text(review.get("signatory_title"), "signatory title") or text(review.get("qualifications"), "review qualifications")
+        name_paragraph = document.add_paragraph(signatory)
+        name_paragraph.paragraph_format.keep_with_next = True
+        name_paragraph.runs[0].bold = True
+        document.add_paragraph(title)
+    evidence = list_value(payload.get("evidence"), "evidence", maximum=100)
+    standards = list_value(payload.get("standards"), "standards", maximum=20)
+    appendix_number = 1
+    if evidence or standards or (calculations and calculations.get("results")):
+        heading = document.add_heading(f"Appendix {appendix_number} Valuation Evidence", level=1)
+        heading.paragraph_format.page_break_before = True
+        appendix_number += 1
+    if evidence:
+        add_heading(document, "Evidence", 2)
+        evidence_rows = []
+        for index, item in enumerate(evidence):
+            if not isinstance(item, dict):
+                raise ReportError(f"evidence[{index}] must be an object")
+            status = item.get("status")
+            transaction_status = item.get("transaction_status", "not_applicable")
+            if status not in EVIDENCE_STATUSES or transaction_status not in TRANSACTION_STATUSES:
+                raise ReportError(f"evidence[{index}] has an invalid status")
+            source = object_value(item.get("source", {}), f"evidence[{index}].source")
+            source_label = text(source.get("title"), "source title")
+            source_date = text(source.get("date"), "source date")
+            source_url = text(source.get("url"), "source url", maximum=2_000)
+            if source_url and not re.match(r"^https?://", source_url, re.I):
+                raise ReportError(f"evidence[{index}].source.url must be HTTP or HTTPS")
+            citation = " | ".join(value for value in (source_label, source_date, source_url) if value) or "No source recorded"
+            description = text(item.get("description"), "evidence description", required=True)
+            evidence_id = text(item.get("id"), "evidence id")
+            evidence_rows.append([f"{evidence_id}\n{description}" if evidence_id else description,
+                                  str(status).replace("_", " ").title(), str(transaction_status).replace("_", " ").title(), citation])
+        add_table(document, ["Evidence", "Status", "Market status", "Source and date"], evidence_rows,
+                  widths=[2.25, 1.0, 1.05, 2.3])
+    if calculations and calculations.get("results"):
+        add_heading(document, "Valuation Analysis", 2)
+        methodology = text(sections.get("methodology"), "sections.methodology", maximum=12_000)
+        if methodology:
+            add_heading(document, "Methodology", 2)
+            document.add_paragraph(methodology)
+        document.add_paragraph("The following schedules reproduce the confirmed inputs and deterministic calculations used in the analysis.")
+        for item in calculations["results"]:
+            result = item.get("result", {})
+            add_heading(document, str(item.get("id", "Calculation")).replace("_", " ").title(), 2)
+            inputs = item.get("inputs", {})
+            if isinstance(inputs, dict) and inputs:
+                add_calculation_data(document, "Confirmed input", inputs, str(calculations.get("currency", "EUR")))
+            if isinstance(result, dict):
+                add_calculation_data(document, "Result", result, str(calculations.get("currency", "EUR")))
+        reconciliation = text(sections.get("reconciliation"), "sections.reconciliation", maximum=12_000)
+        if reconciliation:
+            add_heading(document, "Reconciliation", 2)
+            document.add_paragraph(reconciliation)
+    if standards:
+        add_heading(document, "Standards and Definitions", 2)
+        for index, item in enumerate(standards):
+            if not isinstance(item, dict):
+                raise ReportError(f"standards[{index}] must be an object")
+            label = text(item.get("title"), "standard title", required=True)
+            version = text(item.get("version"), "standard version")
+            url = text(item.get("url"), "standard url", maximum=2_000)
+            verified = text(item.get("verified_date"), "verified date")
+            document.add_paragraph(" | ".join(value for value in (label, version, verified, url) if value), style="List Bullet")
+    heading = document.add_heading(f"Appendix {appendix_number} Assumptions and Limitations", level=1)
+    heading.paragraph_format.page_break_before = True
+    assumptions = validated["assumptions"]
+    if assumptions:
+        for item in assumptions:
+            paragraph = document.add_paragraph(style="List Bullet")
+            paragraph.add_run(text(item.get("text"), "assumption text"))
+            paragraph.add_run(" [Confirmed]" if item.get("confirmed") is True else " [Confirmation pending]").italic = True
+    else:
+        document.add_paragraph("No assignment-specific assumptions have been recorded.")
+    limitations = list_value(payload.get("limitations"), "limitations", maximum=60)
+    for item in limitations:
+        document.add_paragraph(text(item, "limitation", required=True), style="List Bullet")
     photos = list_value(payload.get("photos"), "photos", maximum=30)
     if photos:
-        document.add_section(WD_SECTION.NEW_PAGE)
-        add_heading(document, "Photographs")
+        heading = document.add_heading(f"Appendix {appendix_number + 1} Photographs", level=1)
+        heading.paragraph_format.page_break_before = True
         for index, item in enumerate(photos):
             if not isinstance(item, dict):
                 raise ReportError(f"photos[{index}] must be an object")

@@ -158,13 +158,13 @@ export function createTodoCreateRecovery(identity: TodoCreateIdentity, options: 
       if (current.state === 'review') throw new TodoCreateRecoveryError('review', 'An earlier to-do request needs review before another request can be sent.', current);
       if (current.state === 'retryable') {
         if (expectedRequestId === null || current.receipt.requestId !== expectedRequestId) {
-          throw new TodoCreateRecoveryError('review', 'This to-do request changed in another view. Review the board before sending anything else.', current);
+          throw new TodoCreateRecoveryError('review', 'This to-do request changed in another view. Check your to-dos before sending anything else.', current);
         }
         if (!samePayload(current.receipt.payload, checked)) throw new TodoCreateRecoveryError('different_payload', 'An earlier to-do may already have been saved. Review or discard that exact request before starting another.', current);
         return current.receipt;
       }
       if (expectedRequestId !== null) {
-        throw new TodoCreateRecoveryError('review', 'This to-do request was completed or discarded in another view. Refresh and review the board before sending anything else.', current);
+        throw new TodoCreateRecoveryError('review', 'This to-do request was completed or discarded in another view. Refresh and check your to-dos before sending anything else.', current);
       }
       const timestamp = now();
       if (!Number.isFinite(timestamp) || timestamp < 0) throw new TodoCreateRecoveryError('review', 'The browser clock cannot safely start this request.', { state: 'review', reason: 'clock' });
@@ -176,7 +176,7 @@ export function createTodoCreateRecovery(identity: TodoCreateIdentity, options: 
     beginAttempt(requestId: string): TodoCreateReceipt {
       const current = inspect();
       if (current.state !== 'retryable' || current.receipt.requestId !== requestId) {
-        throw new TodoCreateRecoveryError('review', 'This to-do request is no longer available to retry. Review the board before sending anything else.', current);
+        throw new TodoCreateRecoveryError('review', 'This to-do request is no longer available to retry. Check your to-dos before sending anything else.', current);
       }
       const timestamp = now();
       if (current.receipt.leaseUntil !== undefined && current.receipt.leaseUntil > timestamp) {

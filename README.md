@@ -64,11 +64,12 @@ Open that address in a browser and submit a test message as well as running the 
 With that fixture running, `node_modules/node/bin/node scripts/verify-native.mjs` tests a real native session, mock streaming, durable input acknowledgement and input retry deduplication. Stop/restart `npm run smoke`, then run the verifier with `--resume` to check continuation of the same saved conversation. `OFFICE_SMOKE_DATA` selects a separate synthetic fixture directory when needed.
 
 ```sh
+docker build --platform linux/amd64 -f runtime/Dockerfile.base -t dsh-office-runtime-base:local .
 docker build --platform linux/amd64 -f runtime/Dockerfile -t dsh-office:beta .
 docker run --rm --platform linux/amd64 dsh-office:beta python3 runtime/verify-office.py
 ```
 
-The second command creates synthetic DOCX/XLSX/PPTX files, reopens them, converts all three to PDF, checks extracted text, recalculates an Excel formula and renders a PDF page. `npm run build` verifies the Worker bundle without rebuilding the container; image qualification is a separate check.
+The final command creates synthetic DOCX/XLSX/PPTX files, reopens them, converts all three to PDF, checks extracted text, recalculates an Excel formula and renders a PDF page. `npm run build` verifies the Worker bundle. Image qualification is a separate check.
 
 ## Deployment
 

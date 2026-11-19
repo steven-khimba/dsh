@@ -520,7 +520,7 @@ export function App() {
   if (!profile.authenticated || host.invitation) {
     const messages: Readonly<Record<string, string>> = { expired: 'Your Google sign-in attempt expired. Try again below.', cancelled: 'Google sign-in was cancelled.', invitation: 'Use the email address on your invitation.', retry: 'Google sign-in could not be completed. Try again.' };
     return <main id="main" className="centred"><p className="eyebrow">DSH Office</p><h1>Your private workspace</h1>{failure ? <p role="alert">{failure}</p> : null}{host.signInStatus && messages[host.signInStatus] ? <p role="status">{messages[host.signInStatus]}</p> : null}
-      {profile.loginConfigured !== false ? <><a className="button" href={host.signInHref(location.hash)} target={host.embedded ? '_top' : undefined}>Continue with Google</a><p>{host.invitation ? 'Sign in with the email address on your invitation.' : 'An invitation from your organisation is required.'}</p></> : <><h2>This workspace is being prepared.</h2><p>Sign-in will be available once account setup is complete.</p></>}
+      {profile.loginConfigured !== false ? <><a className="button google-sign-in" href={host.signInHref(location.hash)} target={host.embedded ? '_top' : undefined}><img src="/images/google-g.svg" alt="" />Continue with Google</a><p>{host.invitation ? 'Sign in with the email address on your invitation.' : 'An invitation from your organisation is required.'}</p></> : <><h2>This workspace is being prepared.</h2><p>Sign-in will be available once account setup is complete.</p></>}
     </main>;
   }
   if (!host.embedded && requestedOrganisation && profile.organisationId !== requestedOrganisation && profile.organisations.some(item => item.id === requestedOrganisation)) {

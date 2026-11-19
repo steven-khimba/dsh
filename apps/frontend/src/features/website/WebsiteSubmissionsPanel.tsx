@@ -278,9 +278,9 @@ export function WebsiteSubmissionsPanel({
               {websiteIntakeStatuses.map((value) => <option value={value} key={value}>{statusLabels[value]}</option>)}
             </select>
           </label>
-          {canManagePrivacy ? <WebsiteSubmissionPrivacy client={client} item={item}
-            onChanged={() => { setRefresh((value) => value + 1); }} /> : null}
         </div>
+        {canManagePrivacy ? <WebsiteSubmissionPrivacy client={client} item={item}
+          onChanged={() => { setRefresh((value) => value + 1); }} /> : null}
       </li>)}
     </ol> : null}
     {items.length > 0 ? <nav className="website-submissions__pagination" aria-label="Website submission pages">

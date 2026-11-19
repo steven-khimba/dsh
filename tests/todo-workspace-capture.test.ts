@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
 import { privateWorkspace } from '../apps/gateway/src/db.js';
 import { hash, now } from '../apps/gateway/src/security.js';
+import { handleTodoRequest } from '../apps/gateway/src/todo.js';
+import type { WorkspaceStore } from '../apps/gateway/src/workspace-store.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
 
 describe('workspace message capture', () => {
@@ -25,9 +27,19 @@ describe('workspace message capture', () => {
       method: 'POST', headers: { cookie: `__Host-office_workspace=${grant}`, origin, 'content-type': 'application/json', 'x-office-organisation': 'org-a' },
       body: JSON.stringify({ title: 'Follow up', sources: [{ type: 'message', id, parentId: 'session-one' }] }),
     }), env);
-    expect((await add('0')).status).toBe(201);
+    const saved = await add('0');
+    expect(saved.status).toBe(201);
+    const { task } = await saved.json() as { task: { id: string; revision: number } };
     expect((await add('1')).status).toBe(403);
     expect((await add('999')).status).toBe(403);
+
+    const store = (workspace as unknown as { store: WorkspaceStore }).store;
+    const inFlight = await handleTodoRequest(new Request('http://office.internal/todo/tasks', {
+      method: 'POST', body: JSON.stringify({ title: 'Late link', sources: [{ type: 'message', id: '0', parentId: 'session-one' }] }),
+    }), store, async () => { await workspace.deleteHistory('session-one'); });
+    expect(inFlight.status).toBe(403);
+    const remaining = await handleTodoRequest(new Request(`http://office.internal/todo/tasks/${task.id}`), store);
+    expect(await remaining.json()).toMatchObject({ task: { title: 'Follow up', sources: [], revision: task.revision + 1 } });
   });
 
   it('pages independently through old messages and never exposes internal or replaced events', async () => {

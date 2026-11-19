@@ -18,14 +18,14 @@ function mutation(path: string, method: string, body: unknown, key = crypto.rand
   return request;
 }
 
-function attachCrm(env: Env, publicSiteId = 'site-a') {
+function attachCrm(env: Env, publicSiteId = 'site-a', configuredSiteId = 'site-a', requestedPublicSiteId = 'site-a') {
   const fetch = vi.fn(async (request: Request) => {
     const agencyId = request.headers.get('x-crm-agency-id');
     if (new URL(request.url).pathname === '/crm/v1/operations/website.site.configuration.get') {
-      return Response.json({ result: { siteId: agencyId === 'org-b' ? 'site-b' : 'site-a' } });
+      return Response.json({ result: { siteId: agencyId === 'org-b' ? 'site-b' : configuredSiteId } });
     }
     if (new URL(request.url).pathname === '/crm/v1/website/catalogue/site') {
-      if (request.headers.get('x-crm-site-id') !== 'site-a'
+      if (request.headers.get('x-crm-site-id') !== requestedPublicSiteId
         || request.headers.get('authorization') !== `Bearer ${'a'.repeat(32)}`) return Response.json({ error: 'Forbidden' }, { status: 403 });
       return Response.json({ result: { siteId: publicSiteId, name: 'Coonan Property',
         offices: [{ id: 'maynooth', name: 'Maynooth', address: 'Main Street, Maynooth' }] } });
@@ -96,6 +96,66 @@ describe('staff-managed consumer website pages', () => {
     expect((await app.fetch(accountRequest('/api/website-pages'), env)).status).toBe(403);
   });
 
+  it('keeps published page identity site-scoped when the configured site changes', async () => {
+    const { env, db } = await environment();
+    attachCrm(env);
+    const draft = await app.fetch(mutation('/api/website-pages/about/draft', 'PUT', {
+      siteId: 'site-a', identity: identities.about, expectedRevision: null, content,
+    }), env);
+    expect(draft.status).toBe(201);
+    const page = (await draft.json() as {
+      page: { id: string; revision: number; latestVersion: { id: string } };
+    }).page;
+    expect((await app.fetch(mutation(`/api/website-pages/${page.id}/publish`, 'POST', {
+      expectedRevision: page.revision, versionId: page.latestVersion.id, confirmed: true,
+    }), env)).status).toBe(200);
+    const original = db.raw.prepare(`SELECT site_id,revision,published_version_id
+      FROM estate_website_pages WHERE id=?`).get(page.id);
+
+    attachCrm(env, 'site-a', 'site-c');
+    const staff = await app.fetch(accountRequest('/api/website-pages'), env);
+    expect(staff.status).toBe(200);
+    expect(await staff.json()).toMatchObject({ siteId: 'site-c', pages: [] });
+    const replacement = await app.fetch(mutation('/api/website-pages/about/draft', 'PUT', {
+      siteId: 'site-c', identity: identities.about, expectedRevision: null,
+      content: { ...content, title: 'A different website' },
+    }), env);
+    expect(replacement.status).toBe(201);
+    const replacementPage = (await replacement.json() as {
+      page: { id: string; siteId: string; revision: number; publishedVersionId: null; latestVersion: { id: string } };
+    }).page;
+    expect(replacementPage).toMatchObject({ siteId: 'site-c', revision: 1, publishedVersionId: null });
+    expect(db.raw.prepare(`SELECT site_id,revision,published_version_id
+      FROM estate_website_pages WHERE id=?`).get(page.id)).toEqual(original);
+    expect(db.raw.prepare("SELECT COUNT(*) AS count FROM estate_website_pages WHERE site_id='site-c'").get())
+      .toEqual({ count: 1 });
+
+    const oldVisible = await app.fetch(new Request('https://office.example.com/website/v1/public/pages/about', { headers: {
+      'x-crm-site-id': 'site-a', authorization: `Bearer ${'a'.repeat(32)}`,
+    } }), env);
+    expect(oldVisible.status).toBe(200);
+    expect(await oldVisible.json()).toMatchObject({ siteId: 'site-a', page: { content } });
+
+    attachCrm(env, 'site-c', 'site-c', 'site-c');
+    const siteCRequest = () => app.fetch(new Request('https://office.example.com/website/v1/public/pages/about', { headers: {
+      'x-crm-site-id': 'site-c', authorization: `Bearer ${'a'.repeat(32)}`,
+    } }), env);
+    expect((await siteCRequest()).status).toBe(404);
+    expect((await app.fetch(mutation(`/api/website-pages/${replacementPage.id}/publish`, 'POST', {
+      expectedRevision: replacementPage.revision, versionId: replacementPage.latestVersion.id, confirmed: true,
+    }), env)).status).toBe(200);
+    const replacementVisible = await siteCRequest();
+    expect(replacementVisible.status).toBe(200);
+    expect(await replacementVisible.json()).toMatchObject({
+      siteId: 'site-c', page: { content: { title: 'A different website' } },
+    });
+
+    attachCrm(env, 'site-a', 'site-c');
+    expect(await (await app.fetch(new Request('https://office.example.com/website/v1/public/pages/about', { headers: {
+      'x-crm-site-id': 'site-a', authorization: `Bearer ${'a'.repeat(32)}`,
+    } }), env)).json()).toMatchObject({ siteId: 'site-a', page: { content } });
+  });
+
   it('allows only one concurrent publication for an exact page revision', async () => {
     const { env, db } = await environment();
     attachCrm(env);
@@ -110,6 +170,35 @@ describe('staff-managed consumer website pages', () => {
     expect(responses.map(response => response.status).sort()).toEqual([200, 409]);
     expect(db.raw.prepare('SELECT revision,published_revision,published_version_id FROM estate_website_pages WHERE id=?').get(page.id))
       .toEqual({ revision: 2, published_revision: 2, published_version_id: page.latestVersion.id });
+  });
+
+  it('does not append a draft when publication advances the parent before its batch', async () => {
+    const { env, db } = await environment();
+    attachCrm(env);
+    const initial = await app.fetch(mutation('/api/website-pages/about/draft', 'PUT', {
+      siteId: 'site-a', identity: identities.about, expectedRevision: null, content,
+    }), env);
+    const page = (await initial.json() as { page: { id: string; revision: number } }).page;
+    const originalBatch = env.DB.batch.bind(env.DB);
+    let advanced = false;
+    env.DB.batch = (statements => {
+      if (!advanced) {
+        advanced = true;
+        db.raw.prepare('UPDATE estate_website_pages SET revision=revision+1 WHERE id=?').run(page.id);
+      }
+      return originalBatch(statements);
+    }) as typeof env.DB.batch;
+
+    const response = await app.fetch(mutation('/api/website-pages/about/draft', 'PUT', {
+      siteId: 'site-a', identity: identities.about, expectedRevision: page.revision,
+      content: { ...content, title: 'Racing draft' },
+    }), env);
+
+    expect(response.status).toBe(409);
+    expect(db.raw.prepare('SELECT revision FROM estate_website_pages WHERE id=?').get(page.id)).toEqual({ revision: 2 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_website_page_versions WHERE page_id=?').get(page.id))
+      .toEqual({ count: 1 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_operation_receipts').get()).toEqual({ count: 1 });
   });
 
   it('rejects HTML-like, URL-like and Markdown-formatted copy', async () => {

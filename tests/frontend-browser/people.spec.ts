@@ -3,6 +3,9 @@ import { test } from './embedded-office.js';
 
 async function chooseRecordAction(page: Page, name: 'Archive person' | 'Merge a duplicate person' | 'Privacy and personal data') {
   await page.getByRole('button', { name, exact: true }).click();
+  if (name === 'Archive person') {
+    await page.locator('dialog[open]').getByRole('button', { name: 'Archive person', exact: true }).click();
+  }
 }
 
 const editablePersonData = (displayName: string) => ({
@@ -920,12 +923,13 @@ test('People overview exposes preferred contact actions and copies the record li
   expect(await page.evaluate(() => (window as unknown as { copiedLink: string }).copiedLink)).toContain('/account#people/proof-org/person-1');
   await expect(page.getByRole('button', { name: 'Edit person' })).toHaveAttribute('data-icon', 'edit');
   await expect(page.getByRole('button', { name: 'More actions' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Archive person' })).toHaveAttribute('data-icon', 'archive');
-  await expect(page.getByRole('button', { name: 'Merge a duplicate person' })).toHaveAttribute('data-icon', 'merge');
-  await expect(page.getByRole('button', { name: 'Privacy and personal data' })).toHaveAttribute('data-icon', 'privacy');
+  await expect(page.getByRole('heading', { name: 'Record administration' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Archive person' })).toHaveText('Archive');
+  await expect(page.getByRole('button', { name: 'Merge a duplicate person' })).toHaveText('Review merge');
+  await expect(page.getByRole('button', { name: 'Privacy and personal data' })).toHaveText('Open privacy tools');
 });
 
-test('blocked archive explains the reason only when the archive icon is selected', async ({ page }) => {
+test('blocked archive explains the reason only when archive is selected', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route('**/api/me', route => route.fulfill({ json: {
     authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
@@ -947,7 +951,7 @@ test('blocked archive explains the reason only when the archive icon is selected
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   await expect(page.getByText(reason)).not.toBeVisible();
   const archive = page.getByRole('button', { name: 'Archive person' });
-  await expect(archive).toHaveAttribute('data-icon', 'archive');
+  await expect(archive).toHaveText('Archive');
   await archive.click();
   const dialog = page.getByRole('dialog', { name: 'Cannot archive person' });
   await expect(dialog.getByText(reason)).toBeVisible();

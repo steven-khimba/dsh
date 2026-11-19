@@ -653,4 +653,58 @@ describe("frontend property client", () => {
       }),
     );
   });
+
+  it("resolves instruction contacts to names and distinguishing contact details", async () => {
+    const { request, officeClient } = office({ result: { record: {
+      id: "client-1",
+      kind: "person",
+      revision: 2,
+      name: "Alex Murphy",
+      data: {
+        displayName: "Alex Murphy",
+        emails: [{ value: "alex@example.test", preferred: true }],
+      },
+    } } });
+
+    await expect(createPropertyClient(officeClient).resolveParties(["client-1"])).resolves.toEqual([
+      { id: "client-1", name: "Alex Murphy", detail: "person · alex@example.test" },
+    ]);
+    expect(request).toHaveBeenCalledWith(
+      "/api/crm/operations/party.detail.get",
+      expect.objectContaining({ body: JSON.stringify({ input: { id: "client-1" } }) }),
+    );
+  });
+
+  it("resolves every valid instruction contact in bounded request batches", async () => {
+    let active = 0;
+    let maximumActive = 0;
+    const request = vi.fn(async (_path: string, init?: RequestInit): Promise<unknown> => {
+      active += 1;
+      maximumActive = Math.max(maximumActive, active);
+      const body = JSON.parse(String(init?.body)) as { readonly input: { readonly id: string } };
+      await Promise.resolve();
+      active -= 1;
+      return { result: { record: {
+        id: body.input.id,
+        kind: "person",
+        revision: 1,
+        name: `Client ${body.input.id}`,
+        data: { displayName: `Client ${body.input.id}` },
+      } } };
+    });
+    const officeClient: OfficeClient = {
+      async request<T>(path: string, init?: RequestInit): Promise<T> {
+        return await request(path, init) as T;
+      },
+      cancelPending: vi.fn(),
+      dispose: vi.fn(),
+    };
+    const ids = Array.from({ length: 125 }, (_, index) => `client-${String(index + 1)}`);
+
+    const resolved = await createPropertyClient(officeClient).resolveParties(ids);
+
+    expect(resolved).toHaveLength(ids.length);
+    expect(resolved.map((choice) => choice.id)).toEqual(ids);
+    expect(maximumActive).toBeLessThanOrEqual(10);
+  });
 });

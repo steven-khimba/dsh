@@ -14,6 +14,7 @@ test('an attempted conversation stays reviewable without resolving unavailable m
     sessionStorage.setItem(`dsh.todo.launch.proof-user.proof-org.${taskId}`, JSON.stringify({ requestId: request, sessionId: session, expectedRevision: 1, promptFingerprint: hash, propertyId: 'property-1', savedAt: Date.now(), linkAttempted: true }));
   }, { taskId: id, session: sessionId, request: requestId, hash: fingerprint });
   await page.route('**/api/me', route => route.fulfill({ json: { authenticated: true, user: { id: 'proof-user', email: 'proof@example.test', name: 'Alex Morgan' }, organisationId: 'proof-org', organisations: [{ id: 'proof-org', name: 'Oak & Field', role: 'owner' }], agencyExperience: true, modelConfigured: true } }));
+  await page.route('**/api/workspace/launch', route => route.fulfill({ status: 404, json: { error: 'Conversation no longer exists' } }));
   const task = { id, title: 'Follow up', notes: '', dueDate: null, priority: 'normal', status: 'todo', checklist: [], sources: [source], conversations: [sessionId], archived: false, revision: 2, createdAt: '2026-11-17T09:00:00.000Z', updatedAt: '2026-11-17T09:00:00.000Z' };
   const headers = { 'x-office-organisation': 'proof-org' };
   let campaignReads = 0; const links: { requestId: string; sessionId: string }[] = [];
@@ -46,7 +47,8 @@ test('an attempted conversation stays reviewable without resolving unavailable m
   await page.getByRole('button', { name: 'Start conversation' }).click();
   const review = page.getByRole('dialog', { name: 'Review previous conversation' });
   await expect(review).toBeVisible();
-  await expect(review.getByRole('button', { name: 'Open previous conversation' })).toBeVisible();
+  await review.getByRole('button', { name: 'Open previous conversation' }).click();
+  await expect(review.getByRole('alert')).toHaveText('Conversation no longer exists');
   expect(campaignReads).toBe(0);
   expect(links).toHaveLength(0);
   const saved = await page.evaluate(taskId => JSON.parse(sessionStorage.getItem(`dsh.todo.launch.proof-user.proof-org.${taskId}`) ?? '{}') as { requestId?: string; sessionId?: string }, id);

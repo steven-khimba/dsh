@@ -124,6 +124,15 @@ describe('DSH-managed News media', () => {
     expect(db.raw.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE action='website.news.media.uploaded'").get())
       .toEqual({ count: 1 });
 
+    const staffMediaPath = `/api/website-pages/news/media/${uploadBody.media.id}`;
+    const staffMedia = await app.fetch(accountRequest(staffMediaPath), env);
+    expect(staffMedia.status).toBe(200);
+    expect(staffMedia.headers.get('content-type')).toBe('image/png');
+    expect(new Uint8Array(await staffMedia.arrayBuffer())).toEqual(png);
+    const staffHead = await app.fetch(accountRequest(staffMediaPath, 'HEAD'), env);
+    expect(staffHead.status).toBe(200);
+    expect((await staffHead.arrayBuffer()).byteLength).toBe(0);
+
     const draftRequest = accountRequest('/api/website-pages/news/image-update/draft', 'PUT', {
       siteId: 'site-a', expectedRevision: null, content: articleContent(uploadBody.media.id),
     });
@@ -201,6 +210,7 @@ describe('DSH-managed News media', () => {
     env.WEBSITE_MEDIA_MAX_STORAGE_BYTES = String(2 * 1024 * 1024);
     const uploaded = await app.fetch(uploadRequest(crypto.randomUUID()), env);
     const mediaId = (await uploaded.json() as { media: { id: string } }).media.id;
+    expect((await app.fetch(accountRequest(`/api/website-pages/news/media/${mediaId}`, 'GET', undefined, 'bob'), env)).status).toBe(404);
     const row = db.raw.prepare('SELECT storage_key FROM estate_website_media WHERE id=?').get(mediaId) as { storage_key: string };
     r2.objects.get(row.storage_key)!.metadata.sha256 = '0'.repeat(64);
     const draftRequest = accountRequest('/api/website-pages/news/verification-update/draft', 'PUT', {
@@ -218,6 +228,78 @@ describe('DSH-managed News media', () => {
     }, 'bob');
     foreign.headers.set('x-idempotency-key', crypto.randomUUID());
     expect((await app.fetch(foreign, env)).status).toBe(409);
+  });
+
+  it('does not attach media reclaimed after the readiness check', async () => {
+    const { env, db } = await environment();
+    attachCrm(env);
+    attachMediaBindings(env);
+    const uploaded = await app.fetch(uploadRequest(crypto.randomUUID()), env);
+    const mediaId = (await uploaded.json() as { media: { id: string } }).media.id;
+    const originalBatch = env.DB.batch.bind(env.DB);
+    let reclaimed = false;
+    env.DB.batch = (statements => {
+      if (!reclaimed) {
+        reclaimed = true;
+        db.raw.prepare("UPDATE estate_website_media SET state='delete_pending',delete_requested_at=? WHERE id=? AND state='ready'")
+          .run(now(), mediaId);
+      }
+      return originalBatch(statements);
+    }) as typeof env.DB.batch;
+
+    const draftRequest = accountRequest('/api/website-pages/news/reclaimed-image/draft', 'PUT', {
+      siteId: 'site-a', expectedRevision: null, content: articleContent(mediaId),
+    });
+    draftRequest.headers.set('x-idempotency-key', crypto.randomUUID());
+    const draft = await app.fetch(draftRequest, env);
+
+    expect(draft.status).toBe(409);
+    expect(db.raw.prepare("SELECT state FROM estate_website_media WHERE id=?").get(mediaId))
+      .toEqual({ state: 'delete_pending' });
+    expect(db.raw.prepare("SELECT COUNT(*) AS count FROM estate_website_pages WHERE slug='reclaimed-image'").get())
+      .toEqual({ count: 0 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_website_page_versions').get()).toEqual({ count: 0 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_operation_receipts').get()).toEqual({ count: 0 });
+  });
+
+  it('keeps an existing article unchanged when its newly selected media is reclaimed', async () => {
+    const { env, db } = await environment();
+    attachCrm(env);
+    attachMediaBindings(env);
+    const uploaded = await app.fetch(uploadRequest(crypto.randomUUID()), env);
+    const mediaId = (await uploaded.json() as { media: { id: string } }).media.id;
+    const { heroImage: _heroImage, ...withoutImage } = articleContent(mediaId);
+    const initialRequest = accountRequest('/api/website-pages/news/existing-article/draft', 'PUT', {
+      siteId: 'site-a', expectedRevision: null, content: withoutImage,
+    });
+    initialRequest.headers.set('x-idempotency-key', crypto.randomUUID());
+    const initial = await app.fetch(initialRequest, env);
+    expect(initial.status).toBe(201);
+    const article = (await initial.json() as { article: { revision: number } }).article;
+
+    const originalBatch = env.DB.batch.bind(env.DB);
+    let reclaimed = false;
+    env.DB.batch = (statements => {
+      if (!reclaimed) {
+        reclaimed = true;
+        db.raw.prepare("UPDATE estate_website_media SET state='delete_pending',delete_requested_at=? WHERE id=? AND state='ready'")
+          .run(now(), mediaId);
+      }
+      return originalBatch(statements);
+    }) as typeof env.DB.batch;
+    const updateRequest = accountRequest('/api/website-pages/news/existing-article/draft', 'PUT', {
+      siteId: 'site-a', expectedRevision: article.revision, content: articleContent(mediaId),
+    });
+    updateRequest.headers.set('x-idempotency-key', crypto.randomUUID());
+    const update = await app.fetch(updateRequest, env);
+
+    expect(update.status).toBe(409);
+    expect(db.raw.prepare("SELECT revision FROM estate_website_pages WHERE slug='existing-article'").get())
+      .toEqual({ revision: 1 });
+    expect(db.raw.prepare(`SELECT COUNT(*) AS count FROM estate_website_page_versions version
+      JOIN estate_website_pages page ON page.id=version.page_id WHERE page.slug='existing-article'`).get())
+      .toEqual({ count: 1 });
+    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM estate_operation_receipts').get()).toEqual({ count: 1 });
   });
 
   it('stores only the decoded and re-encoded image output', async () => {

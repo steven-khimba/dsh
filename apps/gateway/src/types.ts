@@ -17,6 +17,12 @@ export interface Env {
   ESTATE_SOCIAL_VIDEO_DAILY_GENERATIONS?: string;
   ESTATE_SOCIAL_VIDEO_DAILY_NARRATION_CHARACTERS?: string;
   WEBSITE_PUBLIC_ORIGINS?: string;
+  /** Operator-controlled site-to-editor-capability mapping. */
+  WEBSITE_EDITOR_AREAS?: string;
+  /** Emergency staff-editor kill switch. Publishing cutover remains active. */
+  WEBSITE_EDITOR_PAUSED?: string;
+  /** Secret JSON map from site ID to the credential held by that site's Worker. */
+  WEBSITE_EDITOR_CLIENTS?: string;
   ESTATE_IMAGES?: ImagesBinding;
   TRACE_ARCHIVE?: R2Bucket;
   DB: D1Database; FILES: R2Bucket; ASSETS: Fetcher; CRM?: Fetcher;
@@ -53,4 +59,5 @@ export interface Grant {
 }
 export type AppBindings = { Bindings: Env; Variables: {
   principal: Principal; officePanelAncestor?: string; serverTiming?: ServerTiming;
+  websiteEditor?: { siteId: string; area: 'news' | 'pages' };
 } };

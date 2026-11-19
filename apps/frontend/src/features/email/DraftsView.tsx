@@ -28,16 +28,18 @@ export function DraftsView(props: {
   const [format, setFormat] = useState<'text' | 'html'>('text');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [sendError, setSendError] = useState('');
   const [notice, setNotice] = useState('');
   const [confirmCopy, setConfirmCopy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const operationRef = useRef(false);
+  const sendErrorRef = useRef<HTMLParagraphElement>(null);
   const draftButtons = useRef(new Map<string, HTMLButtonElement>());
   const dirty = useMemo(() => selected !== undefined && form !== undefined && JSON.stringify(form) !== JSON.stringify(formOf(selected)), [form, selected]);
   const locked = selected?.state !== 'draft';
   const unavailable = busy || transitioning;
   const adopt = (draft: EmailDraft) => {
-    setSelected(draft); setForm(formOf(draft)); setFormat(draft.html ? 'html' : 'text'); setPreview(undefined); setAcknowledged(false); setConfirmCopy(false); setConfirmDelete(false);
+    setSelected(draft); setForm(formOf(draft)); setFormat(draft.html ? 'html' : 'text'); setPreview(undefined); setAcknowledged(false); setSendError(''); setConfirmCopy(false); setConfirmDelete(false);
   };
 
   useEffect(() => {
@@ -48,6 +50,13 @@ export function DraftsView(props: {
 
   useLayoutEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useLayoutEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
+  useEffect(() => {
+    if (!sendError) return;
+    requestAnimationFrame(() => {
+      sendErrorRef.current?.scrollIntoView({ block: 'nearest' });
+      sendErrorRef.current?.focus({ preventScroll: true });
+    });
+  }, [sendError]);
 
   useEffect(() => {
     if (!requestedDraft) return;
@@ -63,7 +72,7 @@ export function DraftsView(props: {
   const run = async (operation: () => Promise<void>) => {
     if (operationRef.current) return;
     operationRef.current = true;
-    setBusy(true); setError(''); setNotice('');
+    setBusy(true); setError(''); setSendError(''); setNotice('');
     try { await operation(); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Draft action failed.'); }
     finally { operationRef.current = false; setBusy(false); }
   };
@@ -78,14 +87,39 @@ export function DraftsView(props: {
   };
   const review = async () => {
     if (!selected || dirty) return;
-    setPreview(await props.controller.previewDraft(selected.id, selected.revision)); setAcknowledged(false);
+    setSendError(''); setPreview(await props.controller.previewDraft(selected.id, selected.revision)); setAcknowledged(false);
   };
   const confirmSend = async () => {
     if (!selected || !preview || !acknowledged) return;
-    const value = preview.draft.sendAt
-      ? await props.controller.scheduleDraft(selected.id, preview.id, preview.draft.sendAt)
-      : await props.controller.sendDraft(selected.id, preview.id);
-    adopt(value); await reload();
+    try {
+      const value = preview.draft.sendAt
+        ? await props.controller.scheduleDraft(selected.id, preview.id, preview.draft.sendAt)
+        : await props.controller.sendDraft(selected.id, preview.id);
+      adopt(value);
+    } catch (reason) {
+      const failure = reason instanceof Error ? reason.message : 'The send request failed.';
+      let latest: EmailDraft;
+      try {
+        latest = await props.controller.getDraft(selected.id);
+      } catch {
+        setPreview(undefined); setAcknowledged(false);
+        setSendError(`${failure} The result could not be confirmed. Check the mailbox before trying again.`);
+        return;
+      }
+      adopt(latest);
+      if (latest.state === 'sent' && latest.receipt) {
+        setNotice('The response was lost, but the server receipt confirms that the email was submitted.');
+      } else if (latest.state === 'sent') {
+        setSendError('The refreshed draft is marked as submitted, but no server receipt is available. Check the mailbox before taking any further action; do not resend.');
+      } else if (latest.state === 'scheduled') {
+        setNotice('The response was lost, but the refreshed draft confirms that the email is scheduled.');
+      } else if (latest.state === 'uncertain' || latest.state === 'sending') {
+        setSendError(`${latest.error || failure} Check the mailbox before taking any further action; do not resend.`);
+      } else {
+        setSendError(`${failure} The refreshed draft is still marked as unsent. Review it again before retrying.`);
+      }
+    }
+    await reload().catch(() => { setError('The draft list could not refresh. Use Refresh drafts to see the latest list.'); });
   };
   const cancelPreview = async () => { await props.controller.dismissPreview(); setPreview(undefined); setAcknowledged(false); setNotice('Review cancelled. No email was sent.'); };
   const upload = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -112,6 +146,7 @@ export function DraftsView(props: {
         {selected.state === 'scheduled' ? <button type="button" disabled={unavailable} onClick={() => { run(async () => { adopt(await props.controller.cancelSchedule(selected.id, selected.revision)); await reload(); }).catch(() => undefined); }}>Cancel schedule and return to draft</button> : null}
         <div className="email-form"><label>Recipients To<input value={form.to} maxLength={4096} disabled={unavailable || locked} onChange={event => { setForm({ ...form, to: event.target.value }); setPreview(undefined); }} /></label><label>Subject<input value={form.subject} maxLength={500} disabled={unavailable || locked || Boolean(selected.reply)} onChange={event => { setForm({ ...form, subject: event.target.value }); setPreview(undefined); }} /></label>{format === 'html' ? <label>HTML body<textarea rows={10} value={form.html} disabled={unavailable || locked} onChange={event => { setForm({ ...form, html: event.target.value }); setPreview(undefined); }} /></label> : <label>Message<textarea rows={12} value={form.text} maxLength={102400} disabled={unavailable || locked} onChange={event => { setForm({ ...form, text: event.target.value, html: '' }); setPreview(undefined); }} /></label>}<details className="email-draft-extras"><summary>More options</summary><div><label>Copy Cc<input value={form.cc} maxLength={4096} disabled={unavailable || locked} onChange={event => { setForm({ ...form, cc: event.target.value }); setPreview(undefined); }} /></label><label>Schedule (optional, this device’s timezone)<input type="datetime-local" value={localDateTimeInputValue(form.sendAt)} disabled={unavailable || locked} onChange={event => { setForm({ ...form, sendAt: event.target.value ? new Date(event.target.value).toISOString() : '' }); setPreview(undefined); }} /></label><p>Keep DSH running. Missed schedules and uncertain sends are never retried automatically.</p><label>Body format<select value={format} disabled={unavailable || locked} onChange={event => { const next = event.target.value === 'html' ? 'html' : 'text'; setFormat(next); setPreview(undefined); }}>{<><option value="text">Plain text</option><option value="html">Formatted HTML</option></>}</select></label>{format === 'html' ? <label>Plain-text alternative<textarea rows={6} value={form.text} disabled={unavailable || locked} onChange={event => { setForm({ ...form, text: event.target.value }); setPreview(undefined); }} /></label> : null}</div></details></div>
         <ul className="email-files">{selected.attachments.filter(file => form.attachments.includes(file.id)).map(file => <li key={file.id}><span>{file.filename}</span>{!locked ? <GhostIconButton type="button" icon="remove" label={`Remove attachment ${file.filename}`} disabled={unavailable} onClick={() => { setForm({ ...form, attachments: form.attachments.filter(id => id !== file.id) }); setPreview(undefined); }} /> : null}</li>)}</ul>{!locked ? <label className="email-upload">Add attachments (save edits first; up to {Math.floor(attachmentCap / 1024 / 1024)} MiB)<input type="file" multiple disabled={unavailable || dirty} onChange={event => { run(() => upload(event)).catch(() => undefined); }} /></label> : null}
+        {sendError ? <p ref={sendErrorRef} tabIndex={-1} className="email-alert error email-send-recovery" role="alert">{sendError}</p> : null}
         {!locked ? <div className="email-actions email-draft-primary-actions"><button type="button" disabled={unavailable || !dirty} onClick={() => { run(async () => { await save(); }).catch(() => undefined); }}>Save draft</button><button type="button" className="primary" disabled={unavailable || dirty || !selected.subject} onClick={() => { run(review).catch(() => undefined); }}>Review before sending</button></div> : null}
         {preview ? <section className="email-review" aria-label="Review before sending"><h3>Review before sending</h3><p>From: {preview.from.name ? `${preview.from.name} <${preview.from.address}>` : preview.from.address}</p><p>To: {preview.draft.to}</p>{preview.draft.cc ? <p>Cc: {preview.draft.cc}</p> : null}<p>Subject: {preview.draft.subject}</p>{preview.draft.sendAt ? <p>Scheduled for: {new Date(preview.draft.sendAt).toLocaleString('en-IE')}</p> : null}{preview.matching.blocked ? <p className="email-alert error" role="alert">A recipient is blocked. Sending is unavailable.</p> : null}<ul>{preview.matching.rows.map((row, index) => <li key={`${row.field}-${row.address}-${String(index)}`}>{row.field.toUpperCase()}: {row.address} · {row.blocked ? `Blocked: ${row.value}` : row.matched ? 'Matches trusted rule' : 'Needs confirmation'}</li>)}</ul><EmailPreviewBody body={preview.body} />{preview.attachments.length ? <ul className="email-files">{preview.attachments.map(file => <li key={file.id}><span>{file.filename} · {Math.ceil(file.size / 1024)} KiB</span><a href={emailPreviewAttachmentUrl(props.workspaceId, preview.id, file.id)} download={file.filename}>Download to check</a></li>)}</ul> : <p>No attachments.</p>}<p>Preview expires at {new Date(preview.expiresAt).toLocaleTimeString('en-IE')} and becomes invalid after any draft or account change.</p><label className="email-check"><input type="checkbox" checked={acknowledged} disabled={unavailable} onChange={event => { setAcknowledged(event.target.checked); }} />I checked the sender, recipients, content and attachments</label><div className="email-actions"><button type="button" disabled={unavailable} onClick={() => { run(cancelPreview).catch(() => undefined); }}>Cancel review</button><button type="button" className="primary" disabled={unavailable || !acknowledged || preview.matching.blocked} onClick={() => { run(confirmSend).catch(() => undefined); }}>{preview.draft.sendAt ? 'Confirm scheduled send' : 'Confirm send'}</button></div></section> : null}
         {selected.receipt ? <div className="email-alert success" role="status"><p>{selected.receipt.rejected.length ? 'Some addresses were rejected. This email will not retry.' : 'Server receipt saved. This draft cannot send again.'}</p><p>Accepted: {selected.receipt.accepted.join(', ') || 'none'}</p><p>Rejected: {selected.receipt.rejected.join(', ') || 'none'}</p><p>This confirms the server response, not inbox delivery.</p></div> : null}{selected.state === 'uncertain' || selected.state === 'sending' ? <p className="email-alert" role="status">{selected.error || 'No receipt yet. Check the mailbox before taking any further action; do not resend.'}</p> : null}

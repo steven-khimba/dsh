@@ -121,7 +121,8 @@ export function GuidedPropertiesPage(props: FeatureProps) {
       {setupFailure ? <ErrorNotice message={setupFailure}/> : null}
     </section>
   </section>;
-  const filtered = Boolean(appliedQuery || type || category || workflow);
+  const filterCount = [type, category, workflow].filter(Boolean).length;
+  const filtered = Boolean(appliedQuery || filterCount);
   const terminalEmpty = page?.properties.length === 0 && !page.next && previous.length === 0;
   const emptyContinuation = page?.properties.length === 0 && !terminalEmpty;
   const resetPage = () => { setAfter(undefined); setPrevious([]); };
@@ -131,7 +132,7 @@ export function GuidedPropertiesPage(props: FeatureProps) {
     <PageHeader id="guided-properties-title" title="Properties" description="Shared with your agency" actions={add} />
     <div className="mk-directory-tools"><form className="mk-directory-search" role="search" onSubmit={event => { event.preventDefault(); setAppliedQuery(query.trim()); resetPage(); }}>
       <label className="mk-field"><span className="mk-visually-hidden">Search properties</span><input type="search" maxLength={200} placeholder="Search by address…" value={query} onChange={event => { setQuery(event.target.value); }}/></label>
-    </form><details className="mk-filter-disclosure" open={filtered}><summary>Filters{filtered ? ` · ${String([type, category, workflow].filter(Boolean).length)}` : ''}</summary><form className="mk-guided-property-filters" onSubmit={event => { event.preventDefault(); }}>
+    </form><details className="mk-filter-disclosure" {...(filterCount > 0 ? { open: true } : {})}><summary>Filters{filterCount > 0 ? ` · ${String(filterCount)}` : ''}</summary><form className="mk-guided-property-filters" onSubmit={event => { event.preventDefault(); }}>
       <label className="mk-field"><span>Property category</span><select value={category} onChange={event => { setCategory(event.target.value as GuidedPropertyCategory | ''); resetPage(); }}><option value="">All categories</option>{categories.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <label className="mk-field"><span>Listing type</span><select value={type} onChange={event => { setType(event.target.value as GuidedPropertyListType | ''); resetPage(); }}><option value="">All listing types</option>{listingTypes.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <label className="mk-field"><span>Preparation status</span><select value={workflow} onChange={event => { setWorkflow(event.target.value as GuidedPropertyWorkflowFilter | ''); resetPage(); }}><option value="">All statuses</option>{workflowFilters.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>

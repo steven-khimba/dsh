@@ -64,7 +64,12 @@ export const documentPreviewSource = z.union([
 export type DocumentPreviewSource = z.infer<typeof documentPreviewSource>;
 
 const createInput = z.object({ source: documentPreviewSource, retry: z.literal(true).optional() }).strict();
-const runtimePage = z.object({ page: z.number().int().positive(), width: z.number().int().positive(), height: z.number().int().positive() }).strict();
+const runtimePage = z.object({
+  page: z.number().int().positive(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  text: z.string().max(16_384).optional(),
+}).strict();
 const runtimeManifest = z.object({
   status: z.enum(['preparing', 'ready', 'failed']),
   pageCount: z.number().int().nonnegative().optional(),

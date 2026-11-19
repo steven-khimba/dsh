@@ -6,6 +6,15 @@ import { describe, expect, it } from 'vitest';
 import { registryCredentials, registryHasImage, runtimeBaseFiles, runtimeBaseFingerprint, runtimeBaseTag } from '../scripts/runtime-base.mjs';
 
 describe('runtime dependency base', () => {
+  it('prepares the local base before development starts Wrangler', async () => {
+    const manifest = JSON.parse(await readFile('package.json', 'utf8')) as { scripts: { dev: string } };
+    expect(manifest.scripts.dev.split(' && ')).toEqual([
+      'npm run build:packages',
+      'node scripts/runtime-base.mjs',
+      'node scripts/run.mjs wrangler dev --config wrangler.jsonc',
+    ]);
+  });
+
   it('keeps dependencies in the reusable image and application code in the thin image', async () => {
     const [base, application] = await Promise.all([
       readFile('runtime/Dockerfile.base', 'utf8'),

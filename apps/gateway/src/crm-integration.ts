@@ -26,6 +26,7 @@ import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 import { getCrmAccess, getCrmScope } from './crm-access.js';
 import { bridgeCallerAuthorised } from './crm-bridge.js';
 import { safeCrmServerTiming, ServerTiming } from './server-timing.js';
+import { websiteEditorAreas, websitePublicOrigin } from './website-editor-config.js';
 export { CrmOfficeBridge } from './crm-bridge.js';
 export { getCrmAccess, getCrmScope } from './crm-access.js';
 
@@ -371,23 +372,6 @@ const websiteRoutingEnvelope = z.object({
   idempotencyKey: propertyWorkflowKey,
 }).strict();
 
-// Website origins are operator configuration, never supplied by an agency editor.
-// A malformed mapping fails closed and simply disables the View live link.
-function websitePublicOrigin(config: string | undefined, siteId: string): string | null {
-  if (!config || config.length > 16_384) return null;
-  try {
-    const mappings: unknown = JSON.parse(config);
-    if (!mappings || typeof mappings !== 'object' || Array.isArray(mappings)
-      || !Object.hasOwn(mappings, siteId)) return null;
-    const value: unknown = (mappings as Record<string, unknown>)[siteId];
-    if (typeof value !== 'string' || value.length > 2_048) return null;
-    const url = new URL(value);
-    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/'
-      || url.search || url.hash) return null;
-    return url.origin;
-  } catch { return null; }
-}
-
 async function websiteConfigurationResponse(upstream: Response, env: Env, agencyId: string): Promise<Response> {
   if (!upstream.ok) return accountResponse(upstream, agencyId);
   try {
@@ -399,8 +383,11 @@ async function websiteConfigurationResponse(upstream: Response, env: Env, agency
     headers.set('content-type', 'application/json');
     headers.set('cache-control', 'private, no-store');
     headers.set('x-office-organisation', agencyId);
-    const publicOrigin = websitePublicOrigin(env.WEBSITE_PUBLIC_ORIGINS, parsed.data.result.siteId);
+    const { siteId } = parsed.data.result;
+    const publicOrigin = websitePublicOrigin(env, siteId);
+    const editorAreas = websiteEditorAreas(env, siteId);
     return new Response(JSON.stringify({ ...parsed.data, result: { ...parsed.data.result,
+      ...(editorAreas.pages || editorAreas.news ? { editorAreas } : {}),
       ...(publicOrigin === null ? {} : { publicOrigin }) } }),
     { status: upstream.status, headers });
   } catch {

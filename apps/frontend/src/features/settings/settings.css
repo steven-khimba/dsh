@@ -1,7 +1,7 @@
 .settings-page { display:grid }
 .settings-layout { display:grid; grid-template-columns:minmax(170px,210px) minmax(0,780px); align-items:start; gap:clamp(28px,4vw,56px) }
 .settings-navigation { position:sticky; top:20px; display:grid; gap:1px; padding:0 18px 0 0; border-right:1px solid var(--line) }
-.settings-navigation a { position:relative; display:flex; align-items:center; min-height:42px; padding:8px 14px 8px 0; color:var(--muted); font-size:.875rem; font-weight:620; text-decoration:none }
+.settings-navigation a { position:relative; display:flex; align-items:center; min-height:44px; padding:8px 14px 8px 0; color:var(--muted); font-size:.875rem; font-weight:620; text-decoration:none }
 .settings-navigation a:hover { color:var(--ink) }
 .settings-navigation a[aria-current="page"] { color:var(--ink); font-weight:720 }
 .settings-navigation a[aria-current="page"]::after { content:""; position:absolute; top:9px; right:-19px; bottom:9px; width:2px; border-radius:2px; background:var(--blue) }
@@ -11,7 +11,7 @@
 .settings-card { min-width:0; padding:24px 0; border:0; border-top:1px solid var(--line); background:transparent }
 .settings-section>.settings-card:first-child { padding-top:0; border-top:0 }
 .settings-page>.office-page-header { padding-bottom:24px }
-.settings-build { margin:-16px 0 24px; color:var(--muted); font-size:.78rem }
+.settings-build { margin:0 0 16px; color:var(--muted); font-size:.78rem }
 .settings-card>header { margin-bottom:18px }
 .settings-card h2,.settings-card h3 { margin:0 }
 .settings-card h2 { font-size:1rem }
@@ -49,7 +49,7 @@
 .settings-account { overflow-wrap:anywhere; color:var(--ink)!important; font-weight:650 }
 .settings-help { font-size:.78rem!important }
 .settings-connection details { font-size:.8rem }
-.settings-connection details summary { min-height:36px; align-content:center; cursor:pointer }
+.settings-connection details summary { min-height:44px; align-content:center; cursor:pointer }
 .settings-connection details ul { padding-left:20px; overflow-wrap:anywhere }
 .settings-connection-note { max-width:620px; margin:14px 0 0; color:var(--muted); font-size:.78rem!important }
 .settings-details summary { min-height:44px; display:flex; align-items:center; font-weight:700; cursor:pointer }

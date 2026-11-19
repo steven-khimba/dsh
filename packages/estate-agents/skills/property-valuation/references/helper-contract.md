@@ -17,6 +17,39 @@ Rendering and visual review remain separate required steps. Optional
 `--calculations calculations.json` accepts only a schedule whose confirmed inputs
 recompute to exactly the supplied results; it does not trust supplied totals.
 
+For a report assembled over several model steps, checkpoint bounded sections in
+the private workspace instead of writing one large JSON document in a tool call:
+
+```sh
+REPORT_WORK="/workspace/.valuation-reports/opaque-report-id"
+"$PYTHON_BIN" "$SKILL_DIR/scripts/stage_valuation_report.py" init "$REPORT_WORK" --report-id opaque-report-id
+"$PYTHON_BIN" "$SKILL_DIR/scripts/stage_valuation_report.py" put "$REPORT_WORK" assignment assignment.json
+"$PYTHON_BIN" "$SKILL_DIR/scripts/stage_valuation_report.py" put "$REPORT_WORK" property property.json
+"$PYTHON_BIN" "$SKILL_DIR/scripts/stage_valuation_report.py" status "$REPORT_WORK"
+"$PYTHON_BIN" "$SKILL_DIR/scripts/stage_valuation_report.py" build "$REPORT_WORK" report.docx
+```
+
+Use an opaque report ID without client or property details. `put` accepts one
+top-level report section at a time, validates its JSON shape and Word-safe text,
+and stores an atomic, checksummed checkpoint. Supported names are `assignment`,
+`property`, `dates`, `inspection`, `covering_letter`, `sections`, `evidence`,
+`calculations`, `assumptions`, `limitations`, `standards`, `valuation`,
+`professional_review` and `photos`. Each section is limited to 512 KiB.
+`private_metadata` is also supported for CRM identity and revision, interview
+provenance and applied learning IDs. It stays in the private checkpoints and is
+deliberately excluded from the report-builder payload and generated document.
+
+`status` verifies every checkpoint and reports `missingCoreSections` plus
+`readyForDraft`. `build` re-verifies the checksums, assembles the current input
+and calls the same Word builder. It writes the DOCX atomically and leaves all
+checkpoints intact after either success or failure, so correction and generation
+can be retried without repeating intake. A successful build may still be a draft;
+read its `status` and `issues`. Do not edit checkpoint files directly. The staging
+helper deliberately does not store CRM data elsewhere or create a property record.
+Concurrent updates are serialised with a local file lock. Section checkpoints are
+immutable and content-addressed; a completed section write cannot invalidate the
+last committed manifest if a process stops before publishing its replacement.
+
 ## Report input
 
 - `assignment`: `client_name`, `addressee`, `purpose`, `county`, positive integer
@@ -46,7 +79,8 @@ recompute to exactly the supplied results; it does not trust supplied totals.
   valuation-date relevance and limitations in the description/narrative and
   private source manifest; the helper does not establish their truth.
 - `calculations`: operation rows described below. Selected valuation operations
-  must include nonempty `evidence_refs` matching the evidence IDs above.
+  must include nonempty `evidence_refs` matching the evidence IDs above. The
+  calculation schedule currency must match the valuation conclusion currency.
 - `assumptions`: `{text,confirmed}` rows. `limitations`: explicit text rows.
   `standards`: `{title,version,verified_date,url}` rows using checked official
   sources appropriate to the assignment. Do not fill these from memory.
@@ -57,7 +91,9 @@ recompute to exactly the supplied results; it does not trust supplied totals.
   `reliance_and_conflicts_confirmed`, `inspection_scope_confirmed`,
   `tax_and_costs_confirmed`, `signatory_qualified_confirmed`,
   `selected_method_ids` (calculation operation IDs), `confirmed_by`,
-  `qualifications`, ISO `confirmed_at`.
+  `qualifications`, ISO `confirmed_at`. Optional `signatory_name` and
+  `signatory_title` identify a different confirmed signatory when applicable.
+  Otherwise the signature space names the qualified reviewer.
 - `photos`: optional rows `{path,caption,alt_text,source,date,
   permission_confirmed,identity_confirmed,current_relevance_confirmed}`. Use
   authorised PNG/JPEG files and ISO dates; source/date appear beside captions.

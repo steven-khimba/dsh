@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useId, useRef, type ReactNode } from 'react';
 import { GhostIconButton } from './GhostIconButton.js';
+import './dialog.css';
 
 const DialogActivityContext = createContext(true);
 

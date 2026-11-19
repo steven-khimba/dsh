@@ -36,7 +36,7 @@ test('a linked message is reauthorised before requesting its exact native sequen
   });
   await page.goto('/account-proof#todo');
   await page.getByRole('button', { name: 'Follow up', exact: true }).click();
-  const link = page.getByRole('button', { name: 'Open message' });
+  const link = page.getByRole('button', { name: 'Linked conversation message', exact: true });
   await link.click();
   await expect(page.getByRole('dialog', { name: 'Edit to-do' }).getByRole('alert')).toContainText('unavailable');
   expect(nativeTarget).toBeUndefined();
@@ -72,7 +72,7 @@ test('closing the editor cancels an in-flight exact-message request', async ({ p
   });
   await page.goto('/account-proof#todo');
   await page.getByRole('button', { name: 'Follow up', exact: true }).click();
-  await page.getByRole('button', { name: 'Open message' }).click();
+  await page.getByRole('button', { name: 'Linked conversation message', exact: true }).click();
   await expect.poll(() => messages.find(message => message.type === 'dsh-office:open-todo-message')).toBeDefined();
   await page.getByRole('dialog', { name: 'Edit to-do' }).getByRole('button', { name: 'Cancel' }).click();
   await expect.poll(() => messages.find(message => message.type === 'dsh-office:cancel-todo-message')).toEqual({

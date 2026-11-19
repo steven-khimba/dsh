@@ -15,7 +15,7 @@
   "scripts": {
     "postinstall": "node scripts/patch-picomatch.mjs",
     "check:picomatch": "node scripts/patch-picomatch.mjs --verify",
-    "dev": "npm run build:packages && node scripts/run.mjs wrangler dev --config wrangler.jsonc",
+    "dev": "npm run build:packages && node scripts/runtime-base.mjs && node scripts/run.mjs wrangler dev --config wrangler.jsonc",
     "build": "node scripts/build.mjs",
     "build:packages": "node scripts/build-packages.mjs",
     "check:dist": "node scripts/check-dist.mjs",
@@ -42,6 +42,7 @@
     "smoke": "node scripts/smoke.mjs",
     "keygen": "node scripts/keygen.mjs",
     "test:estate-runtime": "node scripts/verify-estate-runtime.mjs",
+    "test:valuation-workflow": "node_modules/node/bin/node scripts/verify-valuation-workflow.mjs",
     "test:session-recovery": "node_modules/node/bin/node scripts/verify-session-recovery.mjs",
     "build:frontend": "node scripts/build-frontend.mjs",
     "typecheck:javascript": "node scripts/javascript-typecheck-coverage.mjs && node node_modules/@typescript/native/bin/tsc -p runtime/tsconfig.json --noEmit && node node_modules/@typescript/native/bin/tsc -p runtime/tsconfig.strict.json --noEmit && node node_modules/@typescript/native/bin/tsc -p scripts/tsconfig.json --noEmit && node node_modules/@typescript/native/bin/tsc -p shared/tsconfig.json --noEmit && node node_modules/@typescript/native/bin/tsc -p tsconfig.misc-js.json --noEmit",

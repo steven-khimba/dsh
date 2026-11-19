@@ -18,6 +18,7 @@ import {
 import { errorMessage, idempotencyKey, Status } from "./internal.js";
 
 type PublicMapSelection = "none" | "approximate" | "exact";
+type EditorSection = "details" | "location" | "listing" | "tours" | "review";
 
 interface EditorValues {
   title: string;
@@ -69,6 +70,17 @@ const editorKeys: readonly (keyof EditorValues)[] = [
   "agencyVirtualTours",
   "publicMapSelection",
 ];
+const editorSectionKeys: Readonly<Record<Exclude<EditorSection, "review">, readonly (keyof EditorValues)[]>> = {
+  details: ["title", "internalReference", "subtype", "bedrooms", "bathrooms"],
+  location: ["addressLines", "localityOrTownland", "townOrCity", "countyOrRegion", "postalCode", "countryCode", "publicMapSelection"],
+  listing: ["buildingArea", "landArea", "saleMethod", "priceDisplay", "status", "marketingType", "amount", "qualifier", "description", "websiteEnabled"],
+  tours: ["agencyVirtualTours"],
+};
+const editorSectionForKey = Object.fromEntries(
+  Object.entries(editorSectionKeys).flatMap(([section, keys]) =>
+    keys.map((key) => [key, section]),
+  ),
+) as Readonly<Partial<Record<keyof EditorValues, Exclude<EditorSection, "review">>>>;
 function draftEditorValues(
   value: unknown,
   websiteBaseline: string,
@@ -222,7 +234,16 @@ export function PropertyEditor({
   const [aiFeedback, setAiFeedback] = useState("");
   const [suggestion, setSuggestion] = useState<string>();
   const [issues, setIssues] = useState<readonly string[]>([]);
+  const [invalidSections, setInvalidSections] = useState<ReadonlySet<EditorSection>>(() => new Set());
   const pending = useRef<{ signature: string; key: string } | undefined>(undefined);
+  const changedSections = useMemo(() => {
+    const changed = new Set<EditorSection>();
+    for (const [section, keys] of Object.entries(editorSectionKeys) as readonly [Exclude<EditorSection, "review">, readonly (keyof EditorValues)[]][]) {
+      if (keys.some((key) => values[key] !== initial[key])) changed.add(section);
+    }
+    if (changed.size) changed.add("review");
+    return changed;
+  }, [initial, values]);
   useEffect(() => {
     let active = true;
     const controller = client.draft({
@@ -295,6 +316,11 @@ export function PropertyEditor({
   }, [baseRevision, draftReady, initial, values]);
   const set = (key: keyof EditorValues, value: string) => {
     setValues((current) => ({ ...current, [key]: value }));
+    const section = editorSectionForKey[key];
+    if (section) setInvalidSections((current) => {
+      if (!current.has(section)) return current;
+      const next = new Set(current); next.delete(section); return next;
+    });
   };
   const input = (
     key: keyof EditorValues,
@@ -381,6 +407,7 @@ export function PropertyEditor({
       setFeedback(
         "Enter one to five address lines, each up to 200 characters.",
       );
+      setInvalidSections(new Set(["location"]));
       return;
     }
     const changes: JsonRecord = {};
@@ -435,6 +462,7 @@ export function PropertyEditor({
       setFeedback(
         "Enter up to 10 YouTube embed URLs, one per line. Other hosts and URL options are not supported.",
       );
+      setInvalidSections(new Set(["tours"]));
       return;
     }
     changed(
@@ -448,6 +476,7 @@ export function PropertyEditor({
         setFeedback(
           "CRM has no canonical coordinates for this property. Choose not to publish a map location.",
         );
+        setInvalidSections(new Set(["location"]));
         return;
       }
       publicMapLocation = {
@@ -476,6 +505,7 @@ export function PropertyEditor({
       const amount = optionalNumber(values.amount);
       if (amount === null || !Number.isSafeInteger(Math.round(amount * 100))) {
         setFeedback("Enter a valid amount for the current instruction.");
+        setInvalidSections(new Set(["listing"]));
         return;
       }
       const instructionPrice = {
@@ -524,6 +554,12 @@ export function PropertyEditor({
   return (
     <form
       className="property-editor"
+      onInvalidCapture={(event) => {
+        const target = event.target;
+        if (!(target instanceof HTMLElement)) return;
+        const section = target.closest<HTMLElement>("[data-editor-section]")?.dataset["editorSection"] as EditorSection | undefined;
+        if (section) setInvalidSections((current) => new Set([...current, section]));
+      }}
       onSubmit={(event) => {
         submit(event).catch((error: unknown) => {
           setFeedback(errorMessage(error));
@@ -581,7 +617,15 @@ export function PropertyEditor({
             </button>
           </div>
         ) : null}
-        <section className="property-editor__group" aria-labelledby="property-editor-details">
+        <nav className="property-editor__nav" aria-label="Edit property sections">
+          {([[
+            "details", "Property details",
+          ], ["location", "Location"], ["listing", "Listing and pricing"], ["tours", "Virtual tours"], ["review", "Review and save"]] as const).map(([section, label]) => <a href={`#property-editor-${section}`} key={section} data-changed={changedSections.has(section) || undefined} data-error={invalidSections.has(section) || undefined}>
+            <span>{label}</span>
+            {invalidSections.has(section) ? <small>Error</small> : changedSections.has(section) ? <small>Changed</small> : null}
+          </a>)}
+        </nav>
+        <section className="property-editor__group" data-editor-section="details" aria-labelledby="property-editor-details">
           <h2 id="property-editor-details">Property details</h2>
           <div className="property-form-grid">
             {input("title", "Listing title", { required: true })}
@@ -603,7 +647,7 @@ export function PropertyEditor({
             ) : null}
           </div>
         </section>
-        <section className="property-editor__group" aria-labelledby="property-editor-location">
+        <section className="property-editor__group" data-editor-section="location" aria-labelledby="property-editor-location">
           <h2 id="property-editor-location">Location</h2>
           <div className="property-form-grid">
           <label className="wide">
@@ -703,7 +747,7 @@ export function PropertyEditor({
             </p>
           )}
         </section>
-        <section className="property-editor__group" aria-labelledby="property-editor-listing">
+        <section className="property-editor__group" data-editor-section="listing" aria-labelledby="property-editor-listing">
           <h2 id="property-editor-listing">Listing and pricing</h2>
           <div className="property-form-grid">
           {input("buildingArea", "Building area (m²)", {
@@ -837,6 +881,7 @@ export function PropertyEditor({
         </section>
         <section
           className="property-editor__group"
+          data-editor-section="tours"
           aria-labelledby="property-editor-tours"
         >
           <h2 id="property-editor-tours">Virtual tours</h2>
@@ -884,13 +929,16 @@ export function PropertyEditor({
             />
           </label>
         </section>
-        <Status message={feedback} error={Boolean(feedback && !saving)} />
-        <div className="property-actions">
-          <button type="button" data-office-back data-office-back-keep className="secondary" onClick={onCancel}>
-            Cancel
-          </button>
-          <button type="submit">Save changes</button>
-        </div>
+        <section className="property-editor__group property-editor__review" data-editor-section="review" aria-labelledby="property-editor-review">
+          <h2 id="property-editor-review">Review and save</h2>
+          <Status message={feedback} error={Boolean(feedback && !saving)} />
+          <div className="property-actions">
+            <button type="button" data-office-back data-office-back-keep className="secondary" onClick={onCancel}>
+              Cancel
+            </button>
+            <button type="submit">Save changes</button>
+          </div>
+        </section>
       </fieldset>
     </form>
   );

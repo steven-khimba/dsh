@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { HTTPException } from 'hono/http-exception';
 import { estatePropertyCategory } from '@dsh-office/estate-agents/contracts';
 import { estateAgentRequestForPrincipal, estateCampaignInputBudget, estatePropertyListType } from './estate-agents.js';
+import { crmPropertyGet, crmPropertyList, type CrmPropertyRow } from './crm-property-store.js';
+import type { PropertyWorkBinding } from './property-work-scope.js';
 import type { Env, Principal, WorkspaceRecord } from './types.js';
 
 const propertyIdentifier=z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
@@ -12,6 +14,7 @@ const listQuery=z.object({
   after:z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u).optional(),
   limit:z.coerce.number().int().min(1).max(200).optional(),
 }).strict();
+const valuationSearchQuery=z.object({q:z.string().trim().min(3).max(200)}).strict();
 
 interface EstateDto {
   [key:string]:unknown;
@@ -35,6 +38,11 @@ interface EstateDto {
 const actionUrl=(env:Env)=>`${env.APP_ORIGIN.replace(/\/$/u,'')}${env.WORKSPACE_ROUTING==='shared'?'/account':'/'}#properties`;
 const principal=(workspace:WorkspaceRecord):Principal=>({userId:workspace.user_id,organisationId:workspace.organisation_id,email:'',name:'',sessionHash:''});
 const jsonResponse=(body:unknown,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store'}});
+interface EstateRuntimeConversation {sessionId:string;binding:PropertyWorkBinding|null}
+function decodedPathIdentifier(value:string):string{
+  try{return propertyIdentifier.parse(decodeURIComponent(value));}
+  catch(error){if(error instanceof z.ZodError)throw error;throw new HTTPException(400,{message:'Property id is invalid.'});}
+}
 
 async function routed(env:Env,workspace:WorkspaceRecord,path:string):Promise<{response:Response;body:EstateDto}>{
   const response=await estateAgentRequestForPrincipal(new Request(`https://estate.internal${path}`),env,principal(workspace));
@@ -70,6 +78,17 @@ const publicProperty=(property:EstateDto,includeFacts=false)=>({
   bedrooms:property.bedrooms,bathrooms:property.bathrooms,status:property.status,factsStatus:property.factsStatus,revision:property.revision,updatedAt:property.updatedAt,
   ...(includeFacts?{facts:property.facts}:{}),
 });
+
+function valuationProperty(property:CrmPropertyRow,includeFacts=false){
+  let facts:Record<string,unknown>={};
+  if(includeFacts){try{const parsed=JSON.parse(property.facts_json) as unknown;if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))facts=parsed as Record<string,unknown>;}catch{/* CRM facts remain unavailable rather than being guessed. */}}
+  return{
+    id:property.id,address:property.address,category:property.category,marketingType:property.marketing_type,isAuction:property.is_auction===1,
+    price:property.price,priceQualifier:property.price_qualifier,bedrooms:property.bedrooms,bathrooms:property.bathrooms,
+    status:property.status,factsStatus:property.facts_status,revision:property.revision,sourceRevision:property.revision,updatedAt:property.updated_at,
+    ...(includeFacts?{facts}:{}),
+  };
+}
 
 function publicFile(env:Env,campaignStatus:unknown,file:EstateDto){
   const absolute=(value:unknown)=>typeof value==='string'&&value.startsWith('/api/estate-agents/')?`${env.APP_ORIGIN.replace(/\/$/u,'')}${value}`:undefined;
@@ -120,7 +139,7 @@ async function campaign(env:Env,workspace:WorkspaceRecord,campaignId:string):Pro
   return jsonResponse({campaign:selectedCampaign(env,detail.body.campaign)});
 }
 
-async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspace:WorkspaceRecord):Promise<Response>{
+async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspace:WorkspaceRecord,conversation?:EstateRuntimeConversation):Promise<Response>{
   const url=new URL(request.url),path=url.pathname,deepLink=actionUrl(env);
   // Learning is an explicit, bounded exception to the read-only brochure bridge.
   // The routed handler derives agency membership and roles from this workspace,
@@ -133,6 +152,33 @@ async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspac
     return estateAgentRequestForPrincipal(new Request(`https://estate.internal${path.slice('/estate-agents'.length)}`,{
       method:'POST',headers:{'content-type':'application/json'},body:request.body,duplex:'half',
     } as RequestInit),env,principal(workspace));
+  }
+  const valuationPropertiesPath='/estate-agents/valuations/properties';
+  if(path===valuationPropertiesPath&&request.method==='GET'){
+    if(!conversation||request.headers.get('x-office-session-id')!==conversation.sessionId)return jsonResponse({error:'Valuation property search requires the active private conversation.',code:'active_conversation_required'},403);
+    if(conversation.binding)return jsonResponse({error:'This conversation is already bound to a property. Use its trusted CRM context.',code:'property_context_bound'},403);
+    const query=valuationSearchQuery.parse(Object.fromEntries(url.searchParams));
+    const actor={organisationId:workspace.organisation_id,userId:workspace.user_id};
+    const exactId=propertyIdentifier.safeParse(query.q);
+    const [page,exact]=await Promise.allSettled([
+      crmPropertyList(env,actor,{query:query.q,limit:8}),
+      exactId.success?crmPropertyGet(env,actor,exactId.data):Promise.resolve(undefined),
+    ]);
+    if(page.status==='rejected')throw page.reason instanceof Error?page.reason:new Error('CRM property search failed.');
+    if(exact.status==='rejected'&&(!(exact.reason instanceof HTTPException)||exact.reason.status!==404)){
+      throw exact.reason instanceof Error?exact.reason:new Error('CRM property read failed.');
+    }
+    const candidates=page.value.properties;
+    if(exact.status==='fulfilled'&&exact.value&&!candidates.some(property=>property.id===exact.value!.id))candidates.unshift(exact.value);
+    return jsonResponse({candidates:candidates.slice(0,8).map(property=>valuationProperty(property)),selectionRequired:true,offFileSupported:true});
+  }
+  const valuationPropertyMatch=/^\/estate-agents\/valuations\/properties\/([^/]+)$/.exec(path);
+  if(valuationPropertyMatch&&request.method==='GET'){
+    if(!conversation||request.headers.get('x-office-session-id')!==conversation.sessionId)return jsonResponse({error:'Valuation property reads require the active private conversation.',code:'active_conversation_required'},403);
+    const propertyId=decodedPathIdentifier(valuationPropertyMatch[1]!);
+    if(conversation.binding&&conversation.binding.propertyId!==propertyId)return jsonResponse({error:'This valuation property does not match the conversation’s immutable property context.',code:'property_context_mismatch'},403);
+    const property=await crmPropertyGet(env,{organisationId:workspace.organisation_id,userId:workspace.user_id},propertyId,{includeArchiveState:true});
+    return jsonResponse({property:valuationProperty(property,true),source:'crm',selectionPolicy:'explicit_user_choice'});
   }
   if(path==='/estate-agents/status'&&request.method==='GET'){
     const current=await status(env,workspace);if(!current.response.ok)return errorResult(env,current.response,current.body);
@@ -170,8 +216,8 @@ async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspac
 }
 
 /** Minimal, authenticated Estate Agents surface available only through office.internal. */
-export async function handleEstateRuntimeRequest(request:Request,env:Env,workspace:WorkspaceRecord):Promise<Response>{
-  try{return await handleEstateRuntimeRequestUnsafe(request,env,workspace);}
+export async function handleEstateRuntimeRequest(request:Request,env:Env,workspace:WorkspaceRecord,conversation?:EstateRuntimeConversation):Promise<Response>{
+  try{return await handleEstateRuntimeRequestUnsafe(request,env,workspace,conversation);}
   catch(error){
     if(error instanceof HTTPException)return jsonResponse({error:error.message,code:'invalid_request',actionUrl:actionUrl(env)},error.status);
     if(error instanceof z.ZodError||error instanceof SyntaxError)return jsonResponse({error:'Invalid Estate Agents request.',code:'invalid_request',actionUrl:actionUrl(env)},400);

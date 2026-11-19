@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import { test } from './embedded-office.js';
 
-test('To-Do supports board, list, editing and archived tasks on desktop and mobile', async ({ page }) => {
+test('To-Do supports its list, editing and archived tasks on desktop and mobile', async ({ page }) => {
   await page.route('**/api/me', route => route.fulfill({ json: {
     authenticated: true, user: { id: 'proof-user', email: 'proof@example.test', name: 'Alex Morgan' }, organisationId: 'proof-org',
     organisations: [{ id: 'proof-org', name: 'Oak & Field', role: 'owner' }], agencyExperience: true, modelConfigured: true,
@@ -9,14 +9,12 @@ test('To-Do supports board, list, editing and archived tasks on desktop and mobi
   let task = { id: '11111111-1111-4111-8111-111111111111', title: 'Call the vendor', notes: '', dueDate: null as string | null,
     priority: 'normal', status: 'todo', checklist: [] as { id: string; title: string; done: boolean }[], sources: [], conversations: ['private-chat-one'],
     archived: false, revision: 1, createdAt: '2026-11-17T09:00:00.000Z', updatedAt: '2026-11-17T09:00:00.000Z' };
-  let view = 'board';
   const headers = { 'x-office-organisation': 'proof-org' };
   await page.route('**/api/todo/**', async route => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     if (url.pathname.endsWith('/preferences')) {
-      if (method === 'PATCH') view = (route.request().postDataJSON() as { view?: string }).view ?? view;
-      await route.fulfill({ headers, json: { proactive: true, view, timeZone: 'Europe/Dublin' } }); return;
+      await route.fulfill({ headers, json: { proactive: true, view: 'board', timeZone: 'Europe/Dublin' } }); return;
     }
     if (url.pathname.endsWith('/recent')) { await route.fulfill({ headers, json: { changes: [] } }); return; }
     if (url.pathname.endsWith('/tasks') && method === 'GET') {
@@ -34,6 +32,9 @@ test('To-Do supports board, list, editing and archived tasks on desktop and mobi
   });
   await page.goto('/account-proof#todo');
   await expect(page.getByRole('heading', { name: 'To-Do' })).toBeVisible();
+  await expect(page.locator('.todo-list .todo-card')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Board', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'List', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Call the vendor', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Open conversation 1' })).toBeVisible();
   await page.getByLabel('Notes').fill('Ask about the viewing.');
@@ -49,17 +50,23 @@ test('To-Do supports board, list, editing and archived tasks on desktop and mobi
   await expect(page.getByLabel('Move Call the vendor', { exact: true })).toHaveValue('waiting');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByText('0/1 steps')).toBeVisible();
-  await page.getByRole('button', { name: 'List', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'List', exact: true })).toHaveAttribute('aria-pressed', 'true');
   for (const width of [1440, 768, 390, 320]) {
     await page.setViewportSize({ width, height: width < 768 ? 740 : 900 });
     await expect.poll(() => page.locator('html').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
   }
   await page.getByRole('button', { name: 'Call the vendor', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Edit to-do' }).getByRole('button', { name: 'Archive', exact: true }).click();
+  const editorDialog = page.getByRole('dialog', { name: 'Edit to-do' });
+  await editorDialog.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(editorDialog).toHaveCount(0);
   await page.getByRole('button', { name: 'Archive', exact: true }).click();
   await page.getByRole('button', { name: 'Call the vendor', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Restore' })).toBeVisible();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  const deleteDialog = page.getByRole('alertdialog', { name: 'Delete to-do' });
+  await deleteDialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(deleteDialog.getByRole('alert')).toHaveText('Not found');
+  await deleteDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Call the vendor', exact: true }).click();
   await page.getByRole('button', { name: 'Restore' }).click();
   await page.getByRole('button', { name: 'Back to tasks' }).click();
   await expect(page.getByRole('button', { name: 'Call the vendor', exact: true })).toBeVisible();
@@ -226,6 +233,11 @@ for (const origin of ['button', 'agent'] as const) test(`parentless campaign cho
   const task = { id, title: 'Follow up', notes: '', dueDate: null, priority: 'normal', status: 'todo', checklist: [], sources: [{ type: 'marketing', id: 'campaign-1' }, { type: 'property', id: 'property-2' }], conversations: [], archived: false, revision: 1, createdAt: '2026-11-17T09:00:00.000Z', updatedAt: '2026-11-17T09:00:00.000Z' };
   const headers = { 'x-office-organisation': 'proof-org' };
   let linked = 0;
+  await page.route('**/api/crm/operations/property.catalogue.get', route => {
+    const input = (route.request().postDataJSON() as { input: { id: string } }).input;
+    const address = input.id === 'property-1' ? 'Coach House Yard, Johnstown' : 'Willow Park, Maynooth';
+    return route.fulfill({ headers, json: { result: { property: { id: input.id, revision: 1, title: address, address, editor: null } } } });
+  });
   await page.route('**/api/estate-agents/campaigns/campaign-1', route => route.fulfill({ headers, json: { campaign: { id: 'campaign-1', propertyId: 'property-1', revision: 1, version: 1, content: {} } } }));
   await page.route('**/api/todo/**', async route => {
     const path = new URL(route.request().url()).pathname;
@@ -258,7 +270,7 @@ for (const origin of ['button', 'agent'] as const) test(`parentless campaign cho
   if (origin === 'button') await page.getByRole('button', { name: 'Start conversation' }).click();
   const choice = page.getByRole('dialog', { name: 'Choose property context' });
   await expect(choice).toBeVisible();
-  await expect(choice.getByRole('combobox').locator('option')).toHaveText(['property-1', 'property-2']);
+  await expect(choice.getByRole('combobox').locator('option')).toHaveText(['Coach House Yard, Johnstown', 'Willow Park, Maynooth']);
   await choice.getByRole('combobox').selectOption('property-1');
   await choice.getByRole('button', { name: 'Continue' }).click();
   await expect.poll(() => linked).toBe(1);

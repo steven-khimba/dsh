@@ -1,13 +1,33 @@
 // Navigation glyphs adapted from Lucide (ISC): /office-assets/lucide-license.txt
+import type { InputTriggerServiceContract } from '@deepseek-ai/dsh-client-ui-input-trigger/client';
+
+const valuationSkill = {
+  name: 'property-valuation',
+  description: 'Prepare or review a property valuation report',
+};
+
 interface EstateClientContext {
   effect(effect: () => void | (() => void)): void;
+  inputTriggers: InputTriggerServiceContract;
   slots: { inject(name: string, effect: () => (() => void)): void; register(options: Record<string, unknown>, component: (props: Record<string, unknown>) => unknown): () => void };
 }
 (window as unknown as { __ModuleLoader__: { load(module: unknown): void } }).__ModuleLoader__.load({
   id: '@dsh-office/estate-agents',
   factory(require: (id: string) => unknown) {
     const { createElement: h } = require('react') as { createElement(type: string, props: unknown, ...children: unknown[]): unknown };
-    return { inject: ['slots'], apply(ctx: EstateClientContext) {
+    return { inject: ['inputTriggers', 'slots'], apply(ctx: EstateClientContext) {
+      ctx.effect(() => ctx.inputTriggers.registerSource({
+        trigger: '/',
+        name: valuationSkill.name,
+        showGroupTitle: false,
+        async candidates(_session, { position, query }) {
+          return position === 'leading' && valuationSkill.name.includes(query.toLowerCase()) ? [valuationSkill] : [];
+        },
+        onPick() {
+          // The hosted skill runtime resolves leading slash names when the user sends the draft.
+          return { text: `/${valuationSkill.name} ` };
+        },
+      }));
       ctx.effect(() => {
         let disposed = false; const cleanups: (() => void)[] = [];
         void fetch('/office-context').then(response => response.json()).then((context: unknown) => {

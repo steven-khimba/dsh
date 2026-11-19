@@ -22,8 +22,13 @@ organisation and presentation rules, short feedback summaries, trial outcomes
 and reversible policy history. It must not contain client or valuer identities,
 property facts, valuation amounts, comparable evidence, source documents or a
 second editable valuation or property master. CRM remains authoritative for
-property identity and facts; every valuation must obtain current authorised CRM
-data and confirm its professional assumptions and conclusion for that assignment.
+linked property identity and facts. A linked valuation must obtain current
+authorised CRM data. An unlinked valuation uses supplied evidence and the
+valuer’s answers for that instruction. Its inputs, provenance and report live in
+the existing private workspace as working artefacts. They neither establish a
+CRM identity nor create a second editable property master. Both paths require
+the valuer to confirm their professional assumptions and conclusion before
+finalisation.
 
 Active agency members may contribute generalised feedback and explicitly reviewed
 trial outcomes. Owners and administrators use the signed-in account to start
@@ -177,6 +182,22 @@ validate the existing CRM site credential and then return only the pointed
 version for that exact site. Neither table stores property facts, consumer
 accounts, private DSH membership data or a fallback copy of CRM records.
 
+About, Buying and Services can store `fixed-v1` template copy in the same
+immutable version JSON. The website owns the layout and its links. Legacy
+section versions stay readable for public rendering and staff conversion.
+On enabled sites the website's staff editor uses Reagent's scoped editorial
+surface. Its private reads and writes require a live Reagent session, current
+owner/admin role and a matching CRM site. The website stores no editorial
+records.
+
+Page slugs are unique within their CRM site, so one agency may use the same slug
+on separate sites. The approved one-shot helper
+`estate_website_pages_site_scope_migration` temporarily stages the existing page
+identities and immutable version rows while that constraint is rebuilt. It keeps
+the same DSH Marketing owner, preserves raw content, publication pointers and
+relationships, and is removed in the same atomic D1 batch. It is not a durable
+entity or an additional editorial store.
+
 Consumer News articles use the same owner and version boundary with
 `page_type='standard'` and a dedicated strict News content shape. Drafts remain
 private until a revision-bound owner/admin publication moves the published
@@ -189,8 +210,9 @@ Consumer News hero images are private DSH Marketing objects inventoried in
 `ready` media ID and its contextual alt text; it never stores an R2 key or an
 external URL. DSH owns upload, validation, quota reservation and retryable
 deletion. Public delivery validates the CRM site and the exact currently
-published News reference before reading the private object. The consumer website
-has no upload, editing or asset-management endpoint.
+published News reference before reading the private object. Staff uploads use
+the same Reagent media service. The private preview checks the exact saved News
+version and its cover reference.
 
 The two fixed legal pages may additionally store one reviewed contact email and
 a unique, bounded selection of the fixed `dpc-raise-concern`, `psra-register`

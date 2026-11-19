@@ -20,7 +20,7 @@ import {
   recordMeta,
   recordTitle,
 } from "./model.js";
-import { OfferActions, TransactionActions } from "./DealActions.js";
+import { OfferActions, TransactionActions, type DealActionChoices } from "./DealActions.js";
 import {
   errorMessage,
   formText,
@@ -214,6 +214,11 @@ export function WorkCollectionPanel({
   const [page, setPage] = useState<WorkPage>();
   const [failure, setFailure] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
+  const choiceScope = `${propertyId}\u0000${instructionId ?? ""}\u0000${collection}`;
+  const [dealChoiceState, setDealChoiceState] = useState<{
+    readonly scope: string;
+    readonly choices: DealActionChoices;
+  }>();
   const generation = useRef(0);
   const canMutate = instructionId === null || instruction !== null;
   const calendarScope = `${propertyId}\u0000${instructionId ?? ""}`;
@@ -286,6 +291,85 @@ export function WorkCollectionPanel({
     };
   }, [client, propertyId, instructionId, collection]);
   useEffect(() => {
+    if (collection !== "offers" && collection !== "transactions") return;
+    let active = true;
+    const controller = new AbortController();
+    const load = async (): Promise<DealActionChoices> => {
+      const relationships = [] as Awaited<ReturnType<PropertyClient["listRelationships"]>>["records"][number][];
+      const relationshipCursors = new Set<string>();
+      let relationshipCursor: string | undefined;
+      do {
+        const next = await client.listRelationships(propertyId, relationshipCursor, controller.signal);
+        if (controller.signal.aborted) return { people: [], documents: [] };
+        relationships.push(...next.records);
+        relationshipCursor = next.nextCursor ?? undefined;
+        if (relationshipCursor) {
+          if (relationshipCursors.has(relationshipCursor)) throw new Error("The CRM repeated a relationship page cursor.");
+          relationshipCursors.add(relationshipCursor);
+        }
+      } while (relationshipCursor);
+      const clientPartyIds = Array.isArray(instruction?.data["clientPartyIds"])
+        ? instruction.data["clientPartyIds"].filter((value): value is string => typeof value === "string")
+        : [];
+      const representativePartyIds = Array.isArray(instruction?.data["authorisedRepresentativePartyIds"])
+        ? instruction.data["authorisedRepresentativePartyIds"].filter((value): value is string => typeof value === "string")
+        : [];
+      const instructionPartyIds = [...new Set([...clientPartyIds, ...representativePartyIds])];
+      const relationshipPartyIds = new Set(relationships.map((item) => item.party.id));
+      const resolved = await client.resolveParties(
+        instructionPartyIds.filter((id) => !relationshipPartyIds.has(id)),
+        controller.signal,
+      );
+      const documents: WorkRecord[] = [];
+      const documentCursors = new Set<string>();
+      let documentCursor: string | undefined;
+      do {
+        const next = await client.listWork(propertyId, "documents", instructionId ?? undefined, documentCursor, controller.signal);
+        documents.push(...next.items.filter((item) => item.kind === "document"));
+        documentCursor = next.next ?? undefined;
+        if (documentCursor) {
+          if (documentCursors.has(documentCursor)) throw new Error("The CRM repeated a document page cursor.");
+          documentCursors.add(documentCursor);
+        }
+      } while (documentCursor);
+      const instructionRole = (id: string): string | undefined => {
+        const roles = [
+          ...(clientPartyIds.includes(id) ? ["Client"] : []),
+          ...(representativePartyIds.includes(id) ? ["Authorised representative"] : []),
+        ];
+        return roles.length ? roles.join(" · ") : undefined;
+      };
+      const people = [
+        ...relationships.filter((item) => !item.party.archivedAt).map((item) => ({
+          id: item.party.id,
+          label: item.party.name,
+          detail: instructionRole(item.party.id) ?? humanise(stringValue(item.relationship.data, "role")),
+        })),
+        ...resolved.map((item) => {
+          const detail = instructionRole(item.id) ?? item.detail;
+          return { id: item.id, label: item.name, ...(detail ? { detail } : {}) };
+        }),
+      ].filter((choice, index, all) => all.findIndex((candidate) => candidate.id === choice.id) === index);
+      return {
+        people,
+        documents: documents.map((item) => ({
+          id: item.id,
+          label: typeof item.data["filename"] === "string" ? item.data["filename"] : recordTitle(item),
+          detail: recordMeta(item),
+        })),
+      };
+    };
+    load().then((choices) => {
+      if (active) setDealChoiceState({ scope: choiceScope, choices });
+    }).catch((error: unknown) => {
+      if (active) setDealChoiceState({ scope: choiceScope, choices: { people: [], documents: [], failure: errorMessage(error) } });
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [choiceScope, client, collection, instruction, instructionId, propertyId]);
+  useEffect(() => {
     if (!hasProposedOpenViewing) return;
     let active = true;
     Promise.resolve().then(() => client.mutate("integration.connection.status", {}))
@@ -320,6 +404,9 @@ export function WorkCollectionPanel({
       setFailure(errorMessage(error));
     }
   };
+  const dealChoices = dealChoiceState?.scope === choiceScope
+    ? dealChoiceState.choices
+    : { people: [], documents: [], loading: true };
   return (
     <section className={`property-panel property-work-collection${page?.items.length === 0 ? " is-empty" : ""}`}>
       <h2>{heading}</h2>
@@ -402,6 +489,7 @@ export function WorkCollectionPanel({
                     client={client}
                     record={record}
                     instruction={instruction}
+                    choices={dealChoices}
                     onSaved={() => {
                       load();
                       onSaved();
@@ -425,6 +513,7 @@ export function WorkCollectionPanel({
                     client={client}
                     record={record}
                     instruction={instruction}
+                    choices={dealChoices}
                     onSaved={() => {
                       load();
                       onSaved();

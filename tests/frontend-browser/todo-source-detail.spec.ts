@@ -22,19 +22,23 @@ test('linked property work opens the exact item without losing the to-do draft',
   let delaySecond = false;
   let releaseSecond: (() => void) | undefined;
   await page.route('**/api/crm/operations/record.get', async route => {
-    if (delaySecond) await new Promise<void>(resolve => { releaseSecond = resolve; });
+    if (delaySecond) {
+      delaySecond = false;
+      await new Promise<void>(resolve => { releaseSecond = resolve; });
+    }
     return route.fulfill({ headers, json: { result: { id: 'target-1', kind: 'task', revision: 1, updatedAt: '2026-01-01', data: { title: 'Review the vendor documents', status: 'open', notes: 'Check the latest letter.' } } } });
   });
+  await page.route('**/api/crm/operations/property.work.list', route => route.fulfill({ headers, json: { result: { items: [{ id: 'document-1', kind: 'document', revision: 1, updatedAt: '2026-01-01', data: { filename: 'Vendor letter.pdf' } }], next: null } } }));
   await page.goto('/account-proof#todo');
   await page.getByRole('button', { name: 'Follow up', exact: true }).click();
   await page.getByLabel('Notes').fill('Unsaved personal note');
-  await page.getByRole('button', { name: 'crm task · target-1' }).click();
+  await page.getByRole('button', { name: 'Review the vendor documents', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Review the vendor documents' })).toBeVisible();
   await expect(page.getByText('Check the latest letter.')).toBeVisible();
   await page.getByRole('button', { name: 'Back to to-do' }).click();
   await expect(page.getByLabel('Notes')).toHaveValue('Unsaved personal note');
   delaySecond = true;
-  await page.getByRole('button', { name: 'crm task · target-1' }).click();
+  await page.getByRole('button', { name: 'Review the vendor documents', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Opening linked item' })).toBeVisible();
   await expect.poll(() => releaseSecond !== undefined).toBe(true);
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -42,8 +46,8 @@ test('linked property work opens the exact item without losing the to-do draft',
   releaseSecond?.();
   await expect(page.getByLabel('Notes')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Review the vendor documents' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'crm task · target-1' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Review the vendor documents', exact: true })).toBeEnabled();
   await page.evaluate(() => { window.addEventListener('dsh-office:document-preview', event => { document.body.dataset['previewSource'] = JSON.stringify((event as CustomEvent<{ source: unknown }>).detail.source); }); });
-  await page.getByRole('button', { name: 'file · document-1' }).click();
+  await page.getByRole('button', { name: 'Vendor letter.pdf', exact: true }).click();
   await expect.poll(() => page.evaluate(() => document.body.dataset['previewSource'])).toBe(JSON.stringify({ owner: 'crm', documentId: 'document-1' }));
 });

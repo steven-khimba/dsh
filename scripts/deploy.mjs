@@ -1,4 +1,5 @@
 import { command } from './config.mjs';
+import { randomUUID } from 'node:crypto';
 import { verifyDatabaseSchema } from './database-schema.mjs';
 import { preflight } from './preflight.mjs';
 import { mkdir,writeFile,rm } from 'node:fs/promises';
@@ -22,10 +23,12 @@ const deploymentHealth = value => value && typeof value === 'object' ? value : {
  * @param {(configPath: string) => Promise<void>} [prepareRelease]
  */
 export async function deploy(environment, workerOnly, runChecks = true, prepareRelease) {
+const deploymentId = `deploy-${environment}-${process.pid}-${randomUUID()}`;
+const configPath = `.wrangler.${deploymentId}.json`;
 /** @type {string | undefined} */
 let secretUpload;
 try{
-  const{settings,path,secret}=await preflight(environment);
+  const{settings,path,secret}=await preflight(environment, configPath);
   await verifyDatabaseSchema(path);
   if (runChecks) {
     const checks = spawnSync('npm', ['run', 'check'], { stdio: 'inherit' });
@@ -34,7 +37,7 @@ try{
   }
   const deployArgs=['node_modules/wrangler/bin/wrangler.js','deploy',...containerRolloutArguments(workerOnly),'--config',path];
   if(Object.keys(secret.values).length){
-    await mkdir('.data',{recursive:true});secretUpload=`.data/deploy-${environment}-${process.pid}.secrets.json`;
+    await mkdir('.data',{recursive:true});secretUpload=`.data/${deploymentId}.secrets.json`;
     await writeFile(secretUpload,JSON.stringify(secret.values),{mode:0o600,flag:'wx'});deployArgs.push('--secrets-file',secretUpload);
   }
   await withFrontendBuildLock(async()=>{
@@ -57,7 +60,9 @@ try{
   }
   if(healthError)throw new Error(`Deployment uploaded, but health verification is pending (${String(errorCauseCode(healthError)??errorMessage(healthError))}). Check DNS/TLS and the deployed version before repeating the upload.`);
   console.log(settings.setupOnly?`Published at ${settings.appOrigin} in setup-only mode. Sign-in and workspace access are disabled until provider and wildcard-domain setup is completed.`:`Worker health verified at ${settings.appOrigin}. Complete the signed-in acceptance checks in docs/OPERATIONS.md before inviting customers.`);
-}finally{if(secretUpload)await rm(secretUpload,{force:true});}
+}finally{
+  await Promise.all([rm(configPath, {force:true}), ...(secretUpload ? [rm(secretUpload, {force:true})] : [])]);
+}
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

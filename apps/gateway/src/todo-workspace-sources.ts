@@ -23,6 +23,15 @@ export function todoCaptureMessage(event: unknown): { sequence: number; label: s
   return text ? { sequence: value.seq as number, label: `${value.type === 'user/message' ? 'You' : 'Assistant'}: ${text}` } : undefined;
 }
 
+export function todoMessageSourceExists(source: TodoSource, store: WorkspaceStore): boolean {
+  if (!source.parentId || !/^(0|[1-9][0-9]{0,8})$/u.test(source.id)) return false;
+  const sequence = Number(source.id);
+  try {
+    const events = store.readEvents(source.parentId, sequence, 1);
+    return todoCaptureMessage(events[0])?.sequence === sequence;
+  } catch { return false; }
+}
+
 /** Check private workspace identities through their existing owners. */
 export async function resolveTodoWorkspaceSource(source: TodoSource, owner: {
   readonly calendarRequest: (request: Request) => Promise<Response>;
@@ -40,15 +49,7 @@ export async function resolveTodoWorkspaceSource(source: TodoSource, owner: {
     await response.body?.cancel();
     return response.ok;
   }
-  if (source.type === 'message') {
-    if (!source.parentId || !/^(0|[1-9][0-9]{0,8})$/u.test(source.id)) return false;
-    const sequence = Number(source.id);
-    try {
-      const events = owner.store.readEvents(source.parentId, sequence, 1);
-      const event = events[0];
-      return todoCaptureMessage(event)?.sequence === sequence;
-    } catch { return false; }
-  }
+  if (source.type === 'message') return todoMessageSourceExists(source, owner.store);
   if (source.type === 'email' && source.parentId === 'inbox@estate-demo.example.com') {
     const response = estateDemoMail(new Request(`https://office.internal/email-demo/v0/inboxes/${encodeURIComponent(source.parentId)}/messages/${encodeURIComponent(source.id)}`));
     return response.ok;

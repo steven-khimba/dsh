@@ -7,6 +7,7 @@ import { errorMessage } from '../../shared/Status.js';
 import { OfficeRequestError } from '../../adapters/office-client.js';
 import { usePanelActive } from '../../adapters/panel-activity.js';
 import { isPreviewableDocument, openDocumentPreview } from '../../shared/document-preview.js';
+import { GhostIconButton, GhostIconLink } from '../../shared/GhostIconButton.js';
 import './work.css';
 
 const starters = [
@@ -65,22 +66,23 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
       .catch((error: unknown) => { setActionFailure(errorMessage(error)); }).finally(() => { setBusy(false); });
   };
   const files = workspace?.files ?? [];
+  const preview = (file: WorkspaceFile) => { openDocumentPreview({ source: { owner: 'workspace-file', artifactId: file.id, artifactVersion: file.version, bytes: file.bytes }, filename: file.filename, downloadUrl: `/api/files/${encodeURIComponent(file.id)}` }); };
   const renderFiles = (items: readonly WorkspaceFile[], allowDelete = false, emptyMessage = 'Files you create will appear here.') => items.length ? <ul className="work-list file-list">{items.map(file => <li key={file.id}>
-    {isPreviewableDocument('', file.filename) ? <button type="button" className="text-button row-button" onClick={() => { openDocumentPreview({ source: { owner: 'workspace-file', artifactId: file.id, artifactVersion: file.version, bytes: file.bytes }, filename: file.filename, downloadUrl: `/api/files/${encodeURIComponent(file.id)}` }); }}><strong>{file.filename}</strong></button> : <strong>{file.filename}</strong>}<span>{Math.max(1, Math.round(file.bytes / 1024))} KB · {new Date(file.createdAt).toLocaleDateString('en-IE')}</span>
-    <div className="actions"><a href={`/api/files/${encodeURIComponent(file.id)}`} download aria-label={`Download ${file.filename}`}>Download</a>{allowDelete ? <details className="file-actions"><summary aria-label={`Actions for ${file.filename}`}>Actions</summary><button type="button" className="text-button danger-text" aria-label={`Delete ${file.filename}`} disabled={busy} onClick={() => { setRemove(file); }}>Delete</button></details> : null}</div>
+    <strong>{file.filename}</strong><span>{Math.max(1, Math.round(file.bytes / 1024))} KB · {new Date(file.createdAt).toLocaleDateString('en-IE')}</span>
+    <div className="file-row-actions" role="group" aria-label={`Actions for ${file.filename}`}>{isPreviewableDocument('', file.filename) ? <GhostIconButton icon="right" label={`Preview ${file.filename}`} onClick={() => { preview(file); }} /> : null}<GhostIconLink icon="down" label={`Download ${file.filename}`} href={`/api/files/${encodeURIComponent(file.id)}`} download />{allowDelete ? <GhostIconButton className="danger-text" icon="remove" label={`Delete ${file.filename}`} disabled={busy} onClick={() => { setRemove(file); }} /> : null}</div>
   </li>)}</ul> : <p className="muted files-empty">{emptyMessage}</p>;
+  const runtime = workspace?.running ? { label: 'Working', stoppable: true } : workspace?.runtime === 'starting' || workspace?.runtime === 'scheduling' ? { label: 'Starting', stoppable: false } : undefined;
   return <>
     <PageHeader
       title={props.filesOnly ? 'All files' : 'What would you like to get done?'}
       description={props.filesOnly ? 'Finished work and source files in your private workspace.' : 'Create useful work from your files, connected sources and the web.'}
       actions={props.filesOnly ? <div className="actions"><button type="button" className="secondary" onClick={() => { props.onNavigate(props.profile.agencyExperience ? '#today' : '#work'); }}>Back to {props.profile.agencyExperience ? 'Today' : 'Work'}</button><label className="button secondary">Upload file<input className="visually-hidden" type="file" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) action(() => service.upload(file)); event.target.value = ''; }} /></label></div>
-        : <button type="button" disabled={!props.profile.modelConfigured || busy} onClick={() => { action(() => props.onLaunch({ intent: 'new' })); }}>New task</button>}
+        : <div className="work-header-actions">{runtime ? <div className="work-runtime" role="status"><span>{runtime.label}</span>{runtime.stoppable ? <button type="button" className="text-button" disabled={busy} onClick={() => { action(() => service.stop()); }}>Stop task</button> : null}</div> : null}<button type="button" disabled={!props.profile.modelConfigured || busy} onClick={() => { action(() => props.onLaunch({ intent: 'new' })); }}>New task</button></div>}
     />
     {failure ? <p role="alert" className="error-panel">{failure} {!actionFailure ? <button type="button" className="text-button" onClick={() => { setRevision(value => value + 1); }}>Try again</button> : null}</p> : null}
     {!workspace && !failure ? <p role="status">Loading your saved work…</p> : null}
     {!props.filesOnly ? <>
-      <div className="workspace-state" role="status"><span>{workspace?.running ? 'Working' : workspace?.runtime === 'starting' || workspace?.runtime === 'scheduling' ? 'Starting' : 'Idle'}</span>{workspace?.running ? <button type="button" className="text-button" disabled={busy} onClick={() => { action(() => service.stop()); }}>Stop task</button> : null}</div>
-      <section className="panel"><h2>Start with a task</h2><div className="starter-grid">{starters.map(([label, prompt]) => <button key={label} type="button" className="secondary" disabled={!props.profile.modelConfigured || busy} onClick={() => { action(() => props.onLaunch({ intent: 'new', prompt })); }}>{label}</button>)}</div></section>
+      <section className="panel work-starters"><h2>Start with a task</h2><div className="starter-grid">{starters.map(([label, prompt]) => <button key={label} type="button" className="secondary" disabled={!props.profile.modelConfigured || busy} onClick={() => { action(() => props.onLaunch({ intent: 'new', prompt })); }}>{label}<span aria-hidden="true">→</span></button>)}</div></section>
       <section className="panel"><h2>Recent conversations</h2>{workspace?.conversations.length ? <ul className="work-list">{[...workspace.conversations].sort((a, b) => b.createdAt - a.createdAt).slice(0, 5).map(chat => <li key={chat.id}><button type="button" className="text-button row-button" disabled={!props.profile.modelConfigured || busy} onClick={() => { action(() => props.onLaunch({ sessionId: chat.id })); }}><strong>{chat.title}</strong><span>{new Date(chat.createdAt).toLocaleDateString('en-IE')}</span></button></li>)}</ul> : <p className="muted">Your recent conversations will appear here.</p>}</section>
     </> : null}
     <section className="panel files-section"><div className="section-heading"><h2>Finished work</h2>{!props.filesOnly ? <button type="button" className="text-button" onClick={() => { props.onNavigate('#work/files'); }}>View all files</button> : null}</div>{renderFiles(files.filter(isDeliverable).slice(0, props.filesOnly ? undefined : 4), props.filesOnly)}</section>

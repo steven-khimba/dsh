@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { verifyReleaseChecks } from '../scripts/release-checks.mjs';
+import { verifyReleaseChecks, verifyWorkersBuildSource } from '../scripts/release-checks.mjs';
 
 const sha = 'a'.repeat(40);
 const jobs = ['check', 'browser', 'runtime'].map(name => ({ name, status: 'completed', conclusion: 'success' }));
@@ -26,5 +26,17 @@ describe('production release checks', () => {
   it('fails closed when GitHub is unavailable', async () => {
     const request = vi.fn(async () => new Response('', { status: 403 })) as unknown as typeof fetch;
     await expect(verifyReleaseChecks(sha, 'x', request)).rejects.toThrow('HTTP 403');
+  });
+  it('accepts Workers Builds only for the exact protected production branch checkout', () => {
+    expect(() => verifyWorkersBuildSource(sha, {
+      WORKERS_CI: '1', WORKERS_CI_COMMIT_SHA: sha, WORKERS_CI_BRANCH: 'release/production',
+    })).not.toThrow();
+    expect(() => verifyWorkersBuildSource(sha, {
+      WORKERS_CI: '1', WORKERS_CI_COMMIT_SHA: 'b'.repeat(40), WORKERS_CI_BRANCH: 'release/production',
+    })).toThrow('does not match');
+    expect(() => verifyWorkersBuildSource(sha, {
+      WORKERS_CI: '1', WORKERS_CI_COMMIT_SHA: sha, WORKERS_CI_BRANCH: 'main',
+    })).toThrow('protected release/production branch');
+    expect(() => verifyWorkersBuildSource(sha, {})).not.toThrow();
   });
 });

@@ -57,7 +57,7 @@ export function MailFoldersDialog(props: {
   return <Fragment>
     <Dialog open title="Manage folders" closeLabel="Close folder manager" busy={working} onClose={props.onClose}>
       <div className="email-folder-dialog">
-        <p>Manage custom IMAP folders. Empty requires preview and confirmation, affects reviewed messages only, and requires UIDPLUS (up to 2,000 messages). Only empty folders can be deleted. Permanent deletion cannot be undone.</p>
+        <p>Create, rename, empty or remove custom folders. You will review permanent changes before they happen.</p>
         {!preview && error ? <p className="email-alert error" role="alert">{error}</p> : null}
         <label>New folder<div className="email-inline"><input value={newName} placeholder="e.g. Tenders" onChange={event => { setNewName(event.target.value); }} disabled={working} /><button type="button" className="primary" disabled={working || !newName.trim()} onClick={() => { run(create).catch(() => undefined); }}>Create</button></div></label>
         <ul className="email-folder-list">{props.folders.map(item => <li key={item.path}>
@@ -68,7 +68,7 @@ export function MailFoldersDialog(props: {
     </Dialog>
     <ConfirmDialog open={preview !== undefined} title={confirmTitle} confirmLabel={preview?.operation === 'purge' ? 'Confirm empty' : 'Confirm delete'} cancelLabel="Cancel" destructive busy={working} {...error ? { error } : {}}
       onClose={() => { setPreview(undefined); setError(''); }} onConfirm={() => { run(confirm).catch(() => undefined); }}>
-      {preview ? <><p>{preview.account} · {preview.path} · {preview.count} messages</p><p>{preview.operation === 'purge' ? 'Empty permanently deletes every reviewed message in this folder.' : 'Delete removes the folder and its messages forever.'} This cannot be undone.</p></> : null}
+      {preview ? <><p>{preview.path} contains {preview.count} {preview.count === 1 ? 'message' : 'messages'}.</p><p>{preview.operation === 'purge' ? 'Empty permanently deletes every reviewed message in this folder.' : 'Delete removes the folder and its messages forever.'} This cannot be undone.</p></> : null}
     </ConfirmDialog>
   </Fragment>;
 }

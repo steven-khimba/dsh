@@ -37,7 +37,7 @@ describe('mobile shell navigation model', () => {
     }
   });
 
-  it('shows only the three newest user conversations', () => {
+  it('shows every user conversation newest first and excludes blank and subagent sessions', () => {
     const model = mobileShellModel(null, true, {
       old: { updatedAt: 1, displayTitle: 'Old' },
       newest: { updatedAt: 5, displayTitle: 'Newest' },
@@ -47,6 +47,16 @@ describe('mobile shell navigation model', () => {
       third: { updatedAt: 3 },
       fourth: { updatedAt: 2 },
     });
-    expect(model.recent.map(([id]) => id)).toEqual(['newest', 'second', 'third']);
+    expect(model.conversations.map(([id]) => id)).toEqual(['newest', 'second', 'third', 'fourth', 'old']);
+  });
+
+  it('projects the retained conversation title into the mobile top bar', () => {
+    expect(mobileShellModel(null, true, {
+      older: { updatedAt: 2, displayTitle: 'Older chat' },
+      active: { updatedAt: 1, displayTitle: 'Current valuation notes', retainedBy: { mainView: 1 } },
+    }).title).toBe('Current valuation notes');
+    expect(mobileShellModel(null, true, {
+      blank: { updatedAt: 2, displayTitle: 'Draft title', blank: true, retainedBy: { mainView: 1 } },
+    }).title).toBe('My workspace');
   });
 });

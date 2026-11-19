@@ -40,6 +40,7 @@ export interface WebsiteConfigurationState {
   readonly configuration: PublicWebsiteConfiguration | null;
   readonly configurationSha256: string | null;
   readonly publicOrigin: string | null;
+  readonly editorAreas?: Readonly<{ pages: boolean; news: boolean }>;
 }
 
 const object = (value: unknown): JsonRecord | undefined =>
@@ -191,13 +192,19 @@ function parseState(value: unknown): WebsiteConfigurationState {
     if (url.protocol !== 'https:' || url.username || url.password || url.origin !== result['publicOrigin']) throw new Error('The website origin was invalid.');
     publicOrigin = url.origin;
   }
+  const editorAreas = object(result['editorAreas']);
+  if (result['editorAreas'] !== undefined && (!publicOrigin
+    || typeof editorAreas?.['pages'] !== 'boolean' || typeof editorAreas['news'] !== 'boolean')) {
+    throw new Error('The website editor configuration was invalid.');
+  }
+  const editor = editorAreas ? { editorAreas: { pages: editorAreas['pages'] === true, news: editorAreas['news'] === true } } : {};
   if (result['configuration'] === null) {
     if (result['configurationSha256'] !== null) throw new Error('The CRM returned an invalid website configuration state.');
-    return { siteId: result['siteId'], configuration: null, configurationSha256: null, publicOrigin };
+    return { siteId: result['siteId'], configuration: null, configurationSha256: null, publicOrigin, ...editor };
   }
   if (result['configurationSha256'] === null) throw new Error('The CRM returned an invalid website configuration state.');
   return { siteId: result['siteId'], configuration: parseConfiguration(result['configuration']),
-    configurationSha256: result['configurationSha256'], publicOrigin };
+    configurationSha256: result['configurationSha256'], publicOrigin, ...editor };
 }
 
 export async function loadWebsiteConfiguration(client: OfficeClient): Promise<WebsiteConfigurationState> {

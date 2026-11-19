@@ -39,11 +39,15 @@ test('an uncertain quick-add remains frozen until retried or explicitly discarde
   });
   await page.goto('/account-proof#todo');
   const input = page.getByLabel('New to-do');
+  await expect(input).toHaveAttribute('autocomplete', 'off');
   await input.fill('Call the vendor');
   await page.getByRole('button', { name: 'Add to-do', exact: true }).click();
   await expect.poll(() => attempts.length).toBe(1);
   await expect(input).toBeDisabled();
+  await expect(page.getByRole('status').filter({ hasText: 'may already have been saved' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Retry same to-do' })).toHaveCount(0);
   releaseFirst?.();
+  await expect(page.getByRole('status').filter({ hasText: 'may already have been saved' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Retry same to-do' })).toBeVisible();
   await expect(input).toBeDisabled();
   await expireCreateLease(page);

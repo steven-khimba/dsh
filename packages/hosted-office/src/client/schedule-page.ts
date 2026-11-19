@@ -163,6 +163,7 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 .office-schedule__guided[data-guided-step="schedule"] .office-schedule__guided-native fieldset > :nth-child(-n + 3) { display: none; }
 .office-schedule__guided[data-guided-step="details"] .office-schedule__guided-native aside > footer:last-child { display: none; }
 .office-schedule__guided-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 64px; padding: 10px 24px; border-top: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); }
+.office-schedule__guided-native > aside > footer:last-child button:last-child { color: var(--accent-label, #fff); background: var(--office-accent, var(--dsw-alias-state-business-primary)); }
 .office-schedule__list-inner { padding: 24px 40px 48px; }
 .office-schedule__feedback { display: grid; justify-items: center; text-align: center; gap: 10px; padding: clamp(54px, 11vh, 110px) 20px; color: var(--dsw-alias-label-secondary); }
 .office-schedule__feedback p { margin: 0; }
@@ -192,6 +193,7 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 .office-schedule__dialog h2 { margin: 0; font-size: 18px; }
 .office-schedule__dialog p { margin: 10px 0 20px; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 19px; }
 .office-schedule__dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+[data-office-schedule-delete-dialog] button:last-child:not([aria-label]) { color: #fff; background: var(--dsw-alias-state-error-primary, #b42318); }
 @media (max-width: 900px) {
   .office-schedule__body--detail { grid-template-columns: minmax(0, 1fr); }
   .office-schedule__body--detail .office-schedule__list-pane { display: none; }
@@ -214,6 +216,8 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
   .office-schedule--detail .office-schedule__body { flex: 1 1 auto; min-height: 0; }
   .office-schedule__detail-pane { display: flex; height: 100%; overflow: hidden; padding-bottom: 0; border-left: 0; }
   .office-schedule__detail-pane > aside { flex: 1 1 auto; width: 100%; min-height: 0; }
+  html:not(:has(.dsh-mobile-shell)) .office-schedule__detail-pane .office-schedule__guided-native > aside > div:first-child,
+  html:not(:has(.dsh-mobile-shell)) .office-schedule__detail-pane > aside > div:first-child { padding-left: 64px; }
   .office-schedule__guided-progress { gap: 10px; padding: 14px 20px 12px; }
   .office-schedule__guided-steps { max-width: none; }
   .office-schedule__guided-footer { min-height: 68px; padding: 10px 20px; }
@@ -224,10 +228,6 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
   .office-schedule__dialog-actions { flex-direction: column; }
   .office-schedule__dialog-actions .office-schedule__button { width: 100%; min-height: 44px; }
   [data-office-schedule-delete-dialog] button { min-height: 44px; }
-  [data-office-schedule-delete-dialog] button:last-child:not([aria-label]) {
-    color: #fff;
-    background: var(--dsw-alias-state-error-primary, #b42318);
-  }
 }
 @media (max-width: 480px) {
   /* Native schedule menu rows put their label and selected value on one line.

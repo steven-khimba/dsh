@@ -271,7 +271,10 @@ try {
   const runtimeBase = `http://127.0.0.1:${runtimePort}`;
   await waitFor('assembled Harness runtime readiness', async () => (await fetch(`${runtimeBase}/__bridge/ready`)).ok);
 
-  browser = await (webkitBrowser ? webkit : chromium).launch({ headless: true });
+  browser = await (webkitBrowser ? webkit : chromium).launch({
+    headless: true,
+    ...(webkitBrowser ? {} : { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }),
+  });
   const context = await browser.newContext({
     acceptDownloads: true,
     viewport: { width: 1440, height: 960 },
@@ -1188,9 +1191,19 @@ try {
   await sessionItem.click();
   const composer = page.getByRole('textbox').last();
   await composer.waitFor({ state: 'visible' });
-  await composer.fill('Verify the assembled workspace UI with one brief response. SCROLL_TABLE_PROOF');
+  await composer.fill('');
+  await composer.click();
+  await page.keyboard.type('/');
+  const slashMenu = page.getByRole('listbox', { name: 'Trigger suggestions' });
+  const valuationOption = slashMenu.getByRole('option', { name: /^property-valuation\b/u });
+  await valuationOption.waitFor({ state: 'visible' });
+  assert.equal(await slashMenu.getByRole('option').count(), 1);
+  await valuationOption.click();
+  await waitFor('valuation command in the draft', async () => (await composer.textContent())?.trim() === '/property-valuation');
+  await page.keyboard.type('Verify the assembled workspace UI with one brief response. SCROLL_TABLE_PROOF VALUATION_SLASH_PROOF');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await page.getByText('The local integration test completed successfully.', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
+  await page.getByText('The model received the valuation skill instructions.', { exact: true }).waitFor({ state: 'visible' });
 
   const tableScroll = page.locator('.md-table-wide[tabindex]').last();
   await tableScroll.waitFor({ state: 'visible' });
@@ -1242,8 +1255,39 @@ try {
   assert.equal(downloadedArchive.subarray(0, 2).toString('ascii'), 'PK', 'The session export was not a ZIP archive');
   await downloadDialog.getByRole('button', { name: 'Close', exact: true }).last().click();
 
-  const fileInput = page.locator('input[type="file"]').last();
-  await fileInput.setInputFiles(uploadFixture);
+  if (!webkitBrowser) {
+    const uploads = () => browserRequests.filter(({ method, path }) => method === 'POST' && path.endsWith('/uploadFileBinary')).length;
+    await page.setViewportSize({ width: 390, height: 844 });
+    const microphone = page.getByRole('button', { name: 'Record voice note', exact: true });
+    const microphoneBounds = await microphone.boundingBox();
+    assert(microphoneBounds && microphoneBounds.width >= 44 && microphoneBounds.height >= 44, 'The native microphone is too small on a phone');
+    const uploadCount = uploads();
+    await microphone.click();
+    const recording = page.getByRole('dialog', { name: 'Record voice note', exact: true });
+    const stopRecording = recording.getByRole('button', { name: 'Stop recording', exact: true });
+    await stopRecording.waitFor({ state: 'visible' });
+    await recording.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await recording.waitFor({ state: 'hidden' });
+    assert.equal(uploads(), uploadCount, 'Cancelling voice capture uploaded audio');
+    await microphone.click();
+    await stopRecording.waitFor({ state: 'visible' });
+    // Collect audio from Chromium's synthetic input before stopping the native recorder.
+    await page.waitForTimeout(300);
+    await stopRecording.click();
+    const review = page.getByRole('dialog', { name: 'Review voice note', exact: true });
+    const playback = review.locator('audio[controls]');
+    await playback.waitFor({ state: 'visible' });
+    await waitFor('native voice playback', () => playback.evaluate(audio => audio instanceof HTMLAudioElement && audio.readyState >= 1));
+    assert.equal(uploads(), uploadCount, 'Voice capture uploaded audio before attachment was confirmed');
+    await review.getByRole('button', { name: 'Attach recording', exact: true }).click();
+    await page.getByText(/^Voice note .*\.(?:m4a|webm)$/u).waitFor({ state: 'visible' });
+    await waitFor('native voice attachment upload', () => uploads() === uploadCount + 1);
+    await page.setViewportSize({ width: 1440, height: 960 });
+  }
+
+  const chooserEvent = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Attach files', exact: true }).click();
+  await (await chooserEvent).setFiles(uploadFixture);
   await page.getByText('frontend-proof.txt', { exact: true }).waitFor({ state: 'visible' });
   await composer.fill('Confirm that the attached local fixture reached the assembled conversation.');
   const sendMessage = page.getByRole('button', { name: 'Send message', exact: true });
@@ -1980,6 +2024,7 @@ try {
     chat: {
       nativeSessionSelected: true,
       fakeModelCompleted: true,
+      valuationSlashCommand: true,
       todoPrepareAction: true,
       ...(process.env.DSH_VERIFY_TODO_HISTORY === '1' ? { todoHistoryPagingAndMessageJumps: true } : {}),
       firstUseWorkspaceInitialised: true,

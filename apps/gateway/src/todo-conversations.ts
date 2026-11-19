@@ -2,9 +2,10 @@ import { z } from 'zod';
 import { boundedBody } from './security.js';
 import type { WorkspaceStore } from './workspace-store.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptReferencesOrInvalid, todoReceiptState, TODO_RECEIPT_RETENTION } from './todo-receipts.js';
+import { todoSourceSchema, type TodoSource } from './todo-sources.js';
 
 const inputSchema = z.object({ sessionId: z.uuid(), requestId: z.uuid(), expectedRevision: z.number().int().positive() }).strict();
-type TodoLinkTask = { id: string; revision: number; archived: boolean; conversations: string[]; updatedAt: string };
+type TodoLinkTask = { id: string; revision: number; archived: boolean; conversations: string[]; sources?: TodoSource[]; updatedAt: string };
 type TodoRecords = Parameters<Parameters<WorkspaceStore['todoTransaction']>[0]>[0];
 const reservationRetention = 5 * 60 * 1000;
 const storedReceiptSchema = z.object({
@@ -172,8 +173,12 @@ function proactiveReferencesSessionOrInvalid(raw: string, sessionId: string): bo
     const before = receipt['before'];
     if (before === null) return false;
     if (!before || typeof before !== 'object' || Array.isArray(before)) return true;
-    const conversations: unknown = (before as Record<string, unknown>)['conversations'];
-    return !Array.isArray(conversations) || conversations.some(id => typeof id !== 'string' || id === sessionId);
+    const snapshot = before as Record<string, unknown>;
+    const conversations = snapshot['conversations'];
+    if (!Array.isArray(conversations) || conversations.some(id => typeof id !== 'string' || id === sessionId)) return true;
+    if (snapshot['sources'] === undefined) return false;
+    const sources = z.array(todoSourceSchema).safeParse(snapshot['sources']);
+    return !sources.success || sources.data.some(source => source.type === 'message' && source.parentId === sessionId);
   } catch { return true; }
 }
 
@@ -182,8 +187,10 @@ export function deleteTodoSessionReferences(store: WorkspaceStore, sessionId: st
   store.todoTransaction(records => {
     for (const row of records.list('task:')) {
       const task = JSON.parse(row.value) as TodoLinkTask;
-      if (!task.conversations.includes(sessionId)) continue;
-      records.put(row.key, JSON.stringify({ ...task, conversations: task.conversations.filter(id => id !== sessionId), revision: task.revision + 1, updatedAt: new Date().toISOString() }));
+      const conversations = task.conversations.filter(id => id !== sessionId);
+      const sources = task.sources?.filter(source => source.type !== 'message' || source.parentId !== sessionId);
+      if (conversations.length === task.conversations.length && sources?.length === task.sources?.length) continue;
+      records.put(row.key, JSON.stringify({ ...task, conversations, sources, revision: task.revision + 1, updatedAt: new Date().toISOString() }));
     }
     for (const row of records.list('conversation-receipt:')) {
       if (todoReceiptReferencesOrInvalid(row.value, 'sessionId', sessionId)) records.remove(row.key);

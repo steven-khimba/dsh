@@ -95,6 +95,34 @@ const controller = {
     document.documentElement.dataset.aiDraftCalls = String(Number(document.documentElement.dataset.aiDraftCalls ?? '0') + 1);
     return draft;
   },
+  async previewDraft(id: string) {
+    const draft = drafts.find(value => value.id === id);
+    if (!draft) throw new Error('Draft not found.');
+    return {
+      id: `preview-${id}`,
+      draft,
+      body: { text: parameters.get('send') === 'rejected' ? `${draft.text}\n\n`.repeat(60) : draft.text },
+      from: { address: 'proof@example.test', name: 'Proof Agent' },
+      matching: { blocked: false, rows: [] },
+      attachments: parameters.has('preview-attachment') ? [{ id: 'proof-attachment', filename: 'Viewing notes.pdf', size: 8, sha256: '0'.repeat(64) }] : [],
+      expiresAt: Date.now() + 60_000,
+    };
+  },
+  async sendDraft(id: string) {
+    const draft = drafts.find(value => value.id === id);
+    if (!draft) throw new Error('Draft not found.');
+    if (parameters.get('send') === 'rejected') throw new Error('The mail server rejected the request.');
+    const sent: EmailDraft = {
+      ...draft,
+      revision: draft.revision + 1,
+      state: 'sent',
+      updatedAt: timestamp,
+      receipt: { account: draft.account, messageId: 'proof-message', accepted: ['buyer@example.test'], rejected: [], response: '250 accepted' },
+    };
+    drafts = drafts.map(value => value.id === id ? sent : value);
+    if (parameters.get('send') === 'lost-sent') throw new Error('Connection closed before the response arrived.');
+    return sent;
+  },
   async deleteDraft(id: string, revision: number) {
     const draft = drafts.find(value => value.id === id);
     if (!draft || draft.revision !== revision) throw new Error('Draft changed.');

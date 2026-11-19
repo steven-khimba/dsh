@@ -233,6 +233,15 @@ describe('Office schedule page', () => {
     expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('fieldset button[aria-haspopup="menu"]:has(> span + span)');
     expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('white-space: normal;');
     expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('overflow-wrap: anywhere;');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('html:not(:has(.dsh-mobile-shell)) .office-schedule__detail-pane');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('padding-left: 64px;');
+  });
+
+  it('carries Office primary and destructive actions through the native editor', () => {
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('.office-schedule__guided-native > aside > footer:last-child button:last-child');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('background: var(--office-accent, var(--dsw-alias-state-business-primary));');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('[data-office-schedule-delete-dialog] button:last-child:not([aria-label])');
+    expect(OFFICE_SCHEDULE_PAGE_STYLE).toContain('background: var(--dsw-alias-state-error-primary, #b42318);');
   });
 
   it('uses the same guided details and schedule steps for creation and editing', () => {

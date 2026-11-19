@@ -7,7 +7,6 @@ import {
   type SharedMailboxPage,
 } from '../../adapters/agency-email-client.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
-import { PageHeader } from '../../shared/PageHeader.js';
 import type { FeatureProps } from '../../contracts/application.js';
 type TodoCaptureInput = Parameters<NonNullable<FeatureProps['onAddTodo']>>[0];
 
@@ -71,11 +70,9 @@ export function SharedMailboxView({ organisationId, mailbox, onAddTodo, requeste
   };
 
   return <section className="email-page" aria-labelledby="email-title" aria-busy={loading}>
-    <PageHeader id="email-title" title={mailbox.label} description={mailbox.address}
-      actions={<GhostIconButton icon="refresh" label="Refresh messages" disabled={loading} onClick={() => { setLoading(true); setError(''); setReload(value => value + 1); }} />} />
     <div className={`email-workbench email-shared-workbench${selected ? ' has-open-message' : ''}`}>
       <div className="email-mailbox-toolbar" aria-label="Mailbox information">
-        <strong>Microsoft 365 shared inbox</strong><span>Read only</span>
+        <div className="email-shared-heading"><h1 id="email-title">{mailbox.label}</h1><span>{mailbox.address}</span></div><span>Read only</span><GhostIconButton icon="refresh" label="Refresh messages" disabled={loading} onClick={() => { setLoading(true); setError(''); setReload(value => value + 1); }} />
       </div>
       <section className="email-list" aria-label={`${mailbox.label} messages`}>
         {error && !selected ? <p className="email-alert error" role="alert">{error}</p> : null}
@@ -95,7 +92,7 @@ export function SharedMailboxView({ organisationId, mailbox, onAddTodo, requeste
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg>
             <span>Email</span>
           </button>
-          {onAddTodo ? <GhostIconButton icon="add" label="Add to To-Do" onClick={() => { onAddTodo({ title: `Follow up: ${detail.subject || 'Email'}`, source: { type: 'email', id: selected, parentId: `shared:${mailbox.id}` } }); }} /> : null}<span>Read only</span>
+          {onAddTodo ? <GhostIconButton icon="add" label="Add to To-Do" onClick={() => { onAddTodo({ title: `Follow up: ${detail.subject || 'Email'}`, source: { type: 'email', id: selected, parentId: `shared:${mailbox.id}` } }); }} /> : null}
         </div> : <button type="button" className="email-reader-back" data-office-native-back={selected ? '' : undefined} onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>}
         {error && selected ? <p className="email-alert error" role="alert">{error}</p> : null}
         {detail && selected ? <article><header><h3>{detail.subject || '(No subject)'}</h3><div className="email-message-meta"><p title={detail.from}><strong>From</strong> {detail.from}</p><time dateTime={detail.date}>{displayDate(detail.date)}</time></div></header><pre className="email-body">{detail.text || detail.snippet || '(Empty message)'}</pre></article>

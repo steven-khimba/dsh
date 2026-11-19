@@ -33,7 +33,7 @@ type ConfigurationSection = 'details' | 'social' | 'offices' | 'team';
 
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
 
-export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeClient }) {
+export function WebsiteConfigurationPanel({ client, onFocusChange }: { readonly client: OfficeClient; readonly onFocusChange?: (focused: boolean) => void }) {
   const nextOfficeKey = useRef(1);
   const handlingInvalid = useRef(false);
   const nextTeamKey = useRef(1);
@@ -50,6 +50,8 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
   const [failure, setFailure] = useState<string>();
   const [saved, setSaved] = useState(false);
   const [section, setSection] = useState<ConfigurationSection | null>(null);
+  const dirty = state ? JSON.stringify(configuration) !== JSON.stringify(editable(state.configuration)) : false;
+  const chooseSection = (value: ConfigurationSection | null) => { setSection(value); onFocusChange?.(value !== null); };
   useEffect(() => {
     const controller = new AbortController();
     loadWebsiteConfiguration(client)
@@ -89,14 +91,14 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
       {section === null ? <div className="website-settings-index">
         <p>Manage the information published on your organisation’s website.</p>
         <div className="website-settings-index__site"><span>Public website</span><strong>{configuration.name || 'Website details'}</strong></div>
-        {JSON.stringify(configuration) !== JSON.stringify(editable(state.configuration)) ? <p className="website-settings-unsaved" role="status">You have unpublished changes. Open a section to review and save them.</p> : null}
+        {dirty ? <p className="website-settings-unsaved" role="status">You have unpublished changes. Open a section to review and publish them.</p> : null}
         <nav aria-label="Public website settings" className="website-settings-index__list">
           {([
             ['details', 'Website details', 'Name, description and browser colour'],
             ['social', 'Social links', `${String(configuration.socialLinks?.length ?? 0)} links`],
             ['offices', 'Offices', `${String(configuration.offices.length)} ${configuration.offices.length === 1 ? 'office' : 'offices'}`],
             ['team', 'Public team', `${String(configuration.team?.length ?? 0)} team members`],
-          ] as const).map(([id, title, summary]) => <button key={id} type="button" className="website-settings-index__row" onClick={() => { setSection(id); }}>
+          ] as const).map(([id, title, summary]) => <button key={id} type="button" className="website-settings-index__row" onClick={() => { chooseSection(id); }}>
             <span><strong>{title}</strong><small>{summary}</small></span><span aria-hidden="true" className="website-settings-index__arrow">›</span>
           </button>)}
         </nav>
@@ -114,7 +116,7 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
           event.preventDefault();
           if (!handlingInvalid.current) {
             handlingInvalid.current = true;
-            if (invalidSection) setSection(invalidSection);
+            if (invalidSection) chooseSection(invalidSection);
             if (invalidTeamKey) setActiveTeamKey(invalidTeamKey);
             if (invalidOfficeKey) setActiveOfficeKey(invalidOfficeKey);
             if (invalidSocialIndex !== undefined) setActiveSocialIndex(Number(invalidSocialIndex));
@@ -122,7 +124,7 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
           }
         }
       }}><fieldset disabled={busy} className="website-edit-fields">
-      <button type="button" data-office-back className="text-button website-settings-back" onClick={() => { setSection(null); }}>‹ Website settings</button>
+      <button type="button" data-office-back className="text-button website-settings-back" onClick={() => { chooseSection(null); }}>‹ All website settings</button>
       <div className="website-settings-editor" data-configuration-section="details" hidden={section !== 'details'}>
       <h3>Website details</h3><p>These details are published on your organisation’s website.</p>
       <label>Website name
@@ -169,7 +171,7 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
             const url = event.currentTarget.value;
             setConfiguration(current => ({ ...current, socialLinks: (current.socialLinks ?? []).map((item, i) => i === index ? { ...item, url } : item) })); setConfirmed(false); setSaved(false);
           }} /></label>
-          <button type="button" className="website-configuration-editor__done" onClick={() => { setActiveSocialIndex(null); }}>Done</button>
+          <button type="button" className="website-configuration-editor__done" onClick={() => { setActiveSocialIndex(null); }}>Return to social links</button>
           <button type="button" className="text-button website-configuration-editor__remove" onClick={() => { setConfiguration(current => {
             const links = (current.socialLinks ?? []).filter((_, i) => i !== index);
             return { ...current, socialLinks: links.length ? links : undefined };
@@ -230,7 +232,7 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
             }} /></label>
             {office.openingHours ? <button type="button" className="text-button" onClick={() => { patchOffice(index, { openingHours: undefined }); }}>Remove opening hours</button> : null}
           </fieldset>
-          <button type="button" className="website-configuration-editor__done" onClick={() => { setActiveOfficeKey(null); }}>Done</button>
+          <button type="button" className="website-configuration-editor__done" onClick={() => { setActiveOfficeKey(null); }}>Return to offices</button>
           {configuration.offices.length > 1 ? <button type="button" className="text-button website-configuration-editor__remove"
             onClick={() => { setConfiguration(current => ({ ...current,
               offices: current.offices.filter((_, position) => position !== index),
@@ -284,7 +286,7 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
             <input type="email" maxLength={320} value={member.email ?? ''}
               onChange={event => { patchTeamMember(index, { email: event.target.value || undefined }); }} />
           </label>
-          <button type="button" className="website-team-editor__done" onClick={() => { setActiveTeamKey(null); }}>Done</button>
+          <button type="button" className="website-team-editor__done" onClick={() => { setActiveTeamKey(null); }}>Return to team</button>
           <button type="button" className="text-button website-team-editor__remove"
             onClick={() => { setConfiguration(current => {
               const team = (current.team ?? []).filter((_, position) => position !== index);
@@ -295,12 +297,12 @@ export function WebsiteConfigurationPanel({ client }: { readonly client: OfficeC
           </button>
         </div>)}
       </section>
-      <label className="property-catalogue-admin__confirmation">
+      <div className="website-settings-publish"><p className="website-settings-publish__state" role="status">{dirty ? 'Changes are not published.' : 'Public website details are up to date.'}</p><label className="property-catalogue-admin__confirmation">
         <input type="checkbox" checked={confirmed} disabled={busy}
           onChange={event => { setConfirmed(event.currentTarget.checked); }} />
         I reviewed these public details and want to publish them for this organisation’s website
       </label>
-      <button type="submit" disabled={busy || !confirmed}>{busy ? 'Saving…' : 'Save public website details'}</button>
+      <button type="submit" disabled={busy || !confirmed || !dirty}>{busy ? 'Publishing…' : 'Publish website details'}</button></div>
       {saved ? <p className="property-catalogue-admin__receipt" role="status">Public website details saved.</p> : null}
     </fieldset></form></> : null}
   </section>;

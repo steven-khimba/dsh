@@ -36,7 +36,7 @@ async function setup(page: Page, options: { partial?: boolean; conflict?: boolea
   await expect(page.getByRole('button', { name: 'First', exact: true })).toBeVisible();
   return requests;
 }
-const titles = (page: Page) => page.locator('.todo-column--todo .todo-card__title');
+const titles = (page: Page) => page.locator('.todo-list .todo-card__title');
 async function openTask(page: Page, title: string) {
   await page.getByRole('button', { name: title, exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Edit to-do' })).toBeVisible();
@@ -88,7 +88,7 @@ test('filters prevent hidden tasks from being skipped and partial pages use know
   await expect(page.getByText('Clear search, date and priority filters to reorder.')).toBeVisible();
 });
 
-test('pointer drop uses a card anchor and conflicts reload the board', async ({ page }) => {
+test('pointer drop uses a card anchor and conflicts reload the list', async ({ page }) => {
   const requests = await setup(page, { conflict: true });
   await page.locator('.todo-card').filter({ has: page.getByRole('button', { name: 'Third', exact: true }) }).dragTo(page.locator('.todo-card').filter({ has: page.getByRole('button', { name: 'First', exact: true }) }));
   await expect(page.getByRole('alert')).toContainText('changed elsewhere');
@@ -97,11 +97,10 @@ test('pointer drop uses a card anchor and conflicts reload the board', async ({ 
 });
 
 
-test('dragging across columns places a task before the target', async ({ page }) => {
+test('dragging before a differently-statused task updates status and order', async ({ page }) => {
   const requests = await setup(page, { cross: true });
   await page.locator('.todo-card').filter({ has: page.getByRole('button', { name: 'Third', exact: true }) }).dragTo(page.locator('.todo-card').filter({ has: page.getByRole('button', { name: 'Waiting task', exact: true }) }));
-  await expect(page.locator('.todo-column--waiting .todo-card__title')).toHaveText(['Third', 'Waiting task']);
-  await expect(titles(page)).toHaveText(['First', 'Second']);
+  await expect(titles(page)).toHaveText(['First', 'Second', 'Third', 'Waiting task']);
   expect(requests[0]).toMatchObject({ expectedBoardRevision: 7, status: 'waiting', beforeId: 'target' });
 });
 
@@ -115,7 +114,7 @@ test('reorder tooltip stays within the editor at 320px', async ({ page }) => {
   const tooltip = button.locator('.ghost-icon-button__tooltip');
   await expect(tooltip).toBeVisible();
   const bounds = await tooltip.boundingBox();
-  const board = await page.getByRole('dialog', { name: 'Edit to-do' }).boundingBox();
-  expect(bounds!.x).toBeGreaterThanOrEqual(board!.x);
-  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(board!.x + board!.width);
+  const editor = await page.getByRole('dialog', { name: 'Edit to-do' }).boundingBox();
+  expect(bounds!.x).toBeGreaterThanOrEqual(editor!.x);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(editor!.x + editor!.width);
 });

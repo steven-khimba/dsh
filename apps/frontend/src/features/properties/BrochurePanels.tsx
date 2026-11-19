@@ -3,7 +3,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactElement,
 } from "react";
 import type {
   CatalogueProperty,
@@ -88,83 +87,35 @@ async function loadArtifact(
   };
 }
 
-type BrochureActionIcon = "open" | "download" | "regenerate";
-
-function BrochureActionGlyph({
-  icon,
-}: {
-  readonly icon: BrochureActionIcon;
-}): ReactElement {
-  const common = {
-    "aria-hidden": true,
-    className: "brochure-action__icon",
-    fill: "none",
-    focusable: false,
-    stroke: "currentColor",
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-    strokeWidth: 1.8,
-    viewBox: "0 0 24 24",
-  };
-  if (icon === "open")
-    return (
-      <svg {...common}>
-        <path d="M14 4h6v6M20 4l-9 9" />
-        <path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
-      </svg>
-    );
-  if (icon === "download")
-    return (
-      <svg {...common}>
-        <path d="M12 3v12m0 0 4-4m-4 4-4-4" />
-        <path d="M5 15v4h14v-4" />
-      </svg>
-    );
-  return (
-    <svg {...common}>
-      <path d="M20 6v5h-5M4 18v-5h5m10.1-3A8 8 0 0 0 5.5 6.5L4 8m16 8-1.5 1.5A8 8 0 0 1 4.9 14" />
-    </svg>
-  );
-}
-
-function BrochureActionButton({
-  icon,
-  label,
-  disabled,
-  onClick,
-}: {
-  readonly icon: BrochureActionIcon;
-  readonly label: string;
-  readonly disabled?: boolean;
-  readonly onClick?: () => void;
-}): ReactElement {
-  return (
-    <button
-      type="button"
-      className="brochure-action"
-      aria-label={label}
-      title={label}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      <BrochureActionGlyph icon={icon} />
-    </button>
-  );
-}
-
 export function BrochurePanel({
   client,
   property,
   instruction,
   organisationId,
   catalogueOnly,
+  photoSettingsDirty,
 }: {
   readonly client: PropertyClient;
   readonly property: CatalogueProperty;
   readonly instruction: PropertyInstruction | null;
   readonly organisationId: string;
   readonly catalogueOnly: boolean;
+  readonly photoSettingsDirty: boolean;
 }) {
+  const actionsRef = useRef<HTMLDetailsElement>(null);
+  const actionTriggerRef = useRef<HTMLElement>(null);
+  const closeActions = () => {
+    if (actionsRef.current) actionsRef.current.open = false;
+    actionTriggerRef.current?.focus();
+  };
+  useEffect(() => {
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      const menu = actionsRef.current;
+      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    return () => { document.removeEventListener("pointerdown", closeOnOutsidePointer); };
+  }, []);
   const [brochures, setBrochures] = useState<readonly JsonRecord[]>([]);
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
@@ -447,50 +398,52 @@ export function BrochurePanel({
           role="group"
           aria-label="Brochure actions"
         >
-          {pdfPending ? (
-            <BrochureActionButton
-              icon="open"
-              label="Open brochure"
-              disabled
-            />
-          ) : (
-            <BrochureActionButton icon="open" label="Open brochure" onClick={() => { openDocumentPreview({
-              source: activePdf ? { owner: "crm-brochure", brochureId: activePdf.brochureId, artifactId: activePdf.artifactId }
-                : { owner: "crm-draft-brochure", propertyId: property.id, ...(instruction ? { instructionId: instruction.id } : {}) },
-              filename: activePdf?.filename ?? "property-brochure.pdf", contentType: "application/pdf",
-            }); }} />
-          )}
-          {pdfPending ? (
-            <BrochureActionButton
-              icon="download"
-              label="Download brochure"
-              disabled
-            />
-          ) : (
-            <a
-              className="brochure-action"
-              href={activePdf?.url ?? draftPdfUrl}
-              download={activePdf?.filename ?? "property-brochure.pdf"}
-              aria-label="Download brochure"
-              title="Download brochure"
-            >
-              <BrochureActionGlyph icon="download" />
-            </a>
-          )}
-          <BrochureActionButton
-            icon="regenerate"
-            label="Regenerate brochure"
-            disabled={Boolean(property.archivedAt) || busy || generating}
+          <button
+            type="button"
+            className="secondary brochure-view"
+            disabled={pdfPending || photoSettingsDirty}
+            title={photoSettingsDirty ? "Save photo settings before viewing the brochure" : undefined}
             onClick={() => {
-              if (catalogueOnly) {
-                setPreferDraft(true);
-                return;
-              }
-              generate().catch((error: unknown) => {
-                setFeedback(errorMessage(error));
+              openDocumentPreview({
+                source: activePdf ? { owner: "crm-brochure", brochureId: activePdf.brochureId, artifactId: activePdf.artifactId }
+                  : { owner: "crm-draft-brochure", propertyId: property.id, ...(instruction ? { instructionId: instruction.id } : {}) },
+                filename: activePdf?.filename ?? "property-brochure.pdf",
+                contentType: "application/pdf",
               });
             }}
-          />
+          >
+            View brochure
+          </button>
+          <details ref={actionsRef} className="brochure-more" onKeyDown={(event) => {
+            if (event.key === "Escape" && event.currentTarget.open) {
+              event.preventDefault();
+              event.stopPropagation();
+              closeActions();
+            }
+          }} onBlur={(event) => {
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }}>
+            <summary ref={actionTriggerRef} aria-label="More brochure actions" title="More brochure actions">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
+            </summary>
+            <div className="brochure-more-actions">
+              {pdfPending ? <button type="button" disabled>Download brochure</button> : (
+                <a href={activePdf?.url ?? draftPdfUrl} download={activePdf?.filename ?? "property-brochure.pdf"} onClick={closeActions}>
+                  Download brochure
+                </a>
+              )}
+              <button type="button" disabled={Boolean(property.archivedAt) || busy || generating} onClick={() => {
+                closeActions();
+                if (catalogueOnly) {
+                  setPreferDraft(true);
+                  return;
+                }
+                generate().catch((error: unknown) => { setFeedback(errorMessage(error)); });
+              }}>
+                Regenerate brochure
+              </button>
+            </div>
+          </details>
         </div>
       </div>
       {feedback ? (

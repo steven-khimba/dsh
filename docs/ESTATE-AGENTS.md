@@ -3,9 +3,14 @@
 ## Property valuations
 
 The bundled `property-valuation` skill prepares Irish valuation reports in chat.
-It reads authorised CRM facts and supplied evidence, researches public sources
-when the current model provides web tools, and asks only relevant unresolved
-questions. Its [question catalogue](../packages/estate-agents/skills/property-valuation/references/question-catalogue.md)
+Type `/` in the chat box and select **property-valuation**, or type
+`/property-valuation` at the start of your message. Add your instructions and
+attach any existing report or evidence before sending. **Start valuation** on a
+property prepares the command in its private property conversation. In a general
+chat, choose **Use a property from CRM** or **Enter property details**. Confirm a
+CRM search result before using it, or enter details to produce an unlinked draft.
+The skill asks about unresolved material facts, keeps its working sections in the
+private workspace and can regenerate the Word document from those sections. Its [question catalogue](../packages/estate-agents/skills/property-valuation/references/question-catalogue.md)
 also covers residential, investment, agricultural and development instructions.
 Valuation calculations and evidence schedules are included in the editable Word
 report. The valuer confirms the methodology, material assumptions and conclusion;

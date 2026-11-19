@@ -1,15 +1,17 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
+import type { UserQuestionService } from '@deepseek-ai/dsh-user-questions';
 import { valuationTools } from './valuation-tools.js';
 
 /** Server entry: shared property APIs and jobs are enforced by the account gateway. */
 export const name = 'estate-agents';
-export const inject = ['tools'];
+export const inject = ['agents', 'tools', 'userQuestions'];
 
 const gateway = () => process.env.OFFICE_GATEWAY ?? 'http://office.internal';
 
 interface RequestOptions {
   signal: AbortSignal;
+  sessionId?: string;
   method?: 'POST';
   body?: JsonValue;
 }
@@ -27,9 +29,13 @@ function checkedPropertyIdentifier(value: string): string {
 }
 
 async function estateRequest(path: string, options: RequestOptions): Promise<JsonValue> {
+  const headers = new Headers();
+  if (options.method) headers.set('content-type', 'application/json');
+  if (options.sessionId) headers.set('x-office-session-id', options.sessionId);
   const response = await fetch(new URL(path, gateway()), {
     redirect: 'manual',
-    ...(options.method ? { method: options.method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(options.body) } : {}),
+    headers,
+    ...(options.method ? { method: options.method, body: JSON.stringify(options.body) } : {}),
     signal: AbortSignal.any([options.signal, AbortSignal.timeout(30_000)]),
   });
   const raw = await response.text();
@@ -101,9 +107,45 @@ export function estateBrochureTools(request = estateRequest): ToolDefinition[] {
 }
 
 export function apply(ctx: Context): void {
-  for (const tool of [...estateBrochureTools(), ...estateValuationTools()]) ctx.tools.register(tool);
+  const valuation = estateValuationTools(ctx.userQuestions);
+  for (const tool of [...estateBrochureTools(), ...valuation]) ctx.tools.register(tool);
+
+  const valuationCapabilities = new Set([
+    ...valuation.map(tool => tool.name),
+    'ask_user_question', 'skill', 'load_workspace_dependencies',
+    'read', 'read_image', 'write', 'edit', 'bash',
+    'job_output', 'job_list', 'job_kill', 'office_render', 'office_convert', 'present',
+  ]);
+  const restrictions = new Map<string, () => void>();
+  function release(id: string): void {
+    restrictions.get(id)?.();
+    restrictions.delete(id);
+  }
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'turn/end') {
+      release(session.id);
+      return;
+    }
+    if ((event.type !== 'turn/start' && event.type !== 'user/message') || restrictions.has(session.id)) return;
+    const agent = ctx.agents.get(session.id);
+    if (agent?.session !== session) return;
+    if (event.type === 'turn/start') {
+      // The initial tool snapshot is resolved before slash skill instructions are projected.
+      const next = agent.inbox.nextTurn[0];
+      if (next?.source.kind !== 'user' || !next.content.some(block => block.type === 'text'
+        && /^\s*\/property-valuation(?=\s|$)/u.test(block.text))) return;
+    } else {
+      const source: unknown = event.data.source;
+      if (!source || typeof source !== 'object' || !('kind' in source) || source.kind !== 'skill-invocation'
+        || !('name' in source) || source.name !== 'property-valuation') return;
+    }
+    const allow = agent.ctx.tools.definitions(agent).map(tool => tool.name).filter(name => valuationCapabilities.has(name));
+    restrictions.set(session.id, agent.ctx.tools.restrict({ allow }));
+  });
+  ctx.on('agent/disposed', ({ agent }) => { release(agent.session.id); });
+  ctx.effect(() => () => { for (const id of restrictions.keys()) release(id); });
 }
 
-export function estateValuationTools(request = estateRequest): ToolDefinition[] {
-  return valuationTools(request);
+export function estateValuationTools(userQuestions: Pick<UserQuestionService, 'ask'>, request = estateRequest): ToolDefinition[] {
+  return valuationTools(request, userQuestions);
 }

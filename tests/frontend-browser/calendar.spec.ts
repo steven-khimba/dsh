@@ -340,8 +340,8 @@ test('Calendar handles empty source filters and events spanning midnight', async
   await page.goto(currentMonthRoute());
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
-  const tomorrowName = new Intl.DateTimeFormat('en-IE', { weekday: 'long', day: 'numeric', month: 'long' }).format(tomorrow);
-  const tomorrowCell = page.getByRole('button', { name: new RegExp(`^${tomorrowName}, 1 events$`, 'u') });
+  const tomorrowKey = `${String(tomorrow.getFullYear())}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+  const tomorrowCell = page.locator('.calendar-day').filter({ has: page.locator(`time[datetime="${tomorrowKey}"]`) });
   await expect(tomorrowCell).toBeVisible();
   await tomorrowCell.click();
   await expect(page.getByText('Overnight handover', { exact: true })).toBeVisible();
