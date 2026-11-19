@@ -18,7 +18,7 @@ async function previewEnvironment() {
     const url = new URL(request.url);
     if (request.method === 'POST') return Response.json({ status: 'preparing' }, { status: 202 });
     if (url.pathname.endsWith('/pages/1')) return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { 'content-type': 'image/png' } });
-    return Response.json({ status: 'ready', pageCount: 1, pages: [{ page: 1, width: 1200, height: 1600 }] });
+    return Response.json({ status: 'ready', pageCount: 1, pages: [{ page: 1, width: 1200, height: 1600, text: 'Property report' }] });
   });
   return { ...setup, bytes, exactDigest, changeDigest: () => { currentDigest = '0'.repeat(64); } };
 }
@@ -60,7 +60,7 @@ describe('document previews', () => {
     const status = await app.fetch(accountRequest(`/api/document-previews/${encodeURIComponent(first.previewId)}`), env);
     expect(status.status).toBe(200);
     const ready = await status.json<any>();
-    expect(ready).toMatchObject({ status: 'ready', pageCount: 1, pages: [{ page: 1, width: 1200, height: 1600 }] });
+    expect(ready).toMatchObject({ status: 'ready', pageCount: 1, pages: [{ page: 1, width: 1200, height: 1600, text: 'Property report' }] });
     expect(ready.pages[0].url).toContain('/pages/1');
 
     const page = await app.fetch(accountRequest(ready.pages[0].url), env);

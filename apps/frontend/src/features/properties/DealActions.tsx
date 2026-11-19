@@ -1,4 +1,4 @@
-import { useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import type {
   JsonRecord,
   PropertyClient,
@@ -9,7 +9,7 @@ import {
   localDateTimeInputIso,
   localDateTimeInputValue,
 } from "../../shared/date-time.js";
-import { humanise, splitIds } from "./model.js";
+import { humanise } from "./model.js";
 import {
   errorMessage,
   formText,
@@ -19,15 +19,94 @@ import {
 } from "./internal.js";
 import { preparePendingCreate, type PendingCreate } from "./pending-create.js";
 
+export interface DealNamedChoice {
+  readonly id: string;
+  readonly label: string;
+  readonly detail?: string;
+}
+
+export interface DealActionChoices {
+  readonly people: readonly DealNamedChoice[];
+  readonly documents: readonly DealNamedChoice[];
+  readonly loading?: boolean;
+  readonly failure?: string;
+}
+
+const formValues = (values: FormData, name: string): readonly string[] =>
+  values.getAll(name).filter((value): value is string => typeof value === "string" && value.length > 0);
+
+export function DocumentChoices({ name, label, choices, defaultIds = [], single = false, disabled = false }: {
+  readonly name: string;
+  readonly label: string;
+  readonly choices: readonly DealNamedChoice[];
+  readonly defaultIds?: readonly string[];
+  readonly single?: boolean;
+  readonly disabled?: boolean;
+}) {
+  if (single) return <label>{label}<select name={name} defaultValue="" disabled={disabled}><option value="">No document selected</option>{choices.map((choice) => <option value={choice.id} key={choice.id}>{choice.label}{choice.detail ? ` — ${choice.detail}` : ""}</option>)}</select></label>;
+  const availableIds = new Set(choices.map((choice) => choice.id));
+  const unavailable = defaultIds.filter((id) => !availableIds.has(id));
+  return <fieldset className="record-choice-field" disabled={disabled}><legend>{label}</legend>
+    {choices.length ? choices.map((choice) => <label className="confirm-field" key={choice.id}><input type="checkbox" name={name} value={choice.id} defaultChecked={defaultIds.includes(choice.id)} /><span><strong>{choice.label}</strong>{choice.detail ? <small>{choice.detail}</small> : null}</span></label>) : <p>No CRM documents are available in this work context.</p>}
+    {unavailable.map((id) => <input type="hidden" name={name} value={id} key={id} />)}
+    {unavailable.length ? <small>{unavailable.length === 1 ? "One previously linked document is no longer available and will be retained." : `${String(unavailable.length)} previously linked documents are no longer available and will be retained.`}</small> : null}
+  </fieldset>;
+}
+
+function PartySearchPicker({ client, label, name }: {
+  readonly client: PropertyClient;
+  readonly label: string;
+  readonly name: string;
+}) {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<readonly DealNamedChoice[]>([]);
+  const [selected, setSelected] = useState<readonly DealNamedChoice[]>([]);
+  const [feedback, setFeedback] = useState("");
+  const [searching, setSearching] = useState(false);
+  const generation = useRef(0);
+  const searchRequest = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => {
+    generation.current += 1;
+    searchRequest.current?.abort();
+  }, []);
+  const search = async () => {
+    const term = query.trim();
+    if (!term || searching) return;
+    searchRequest.current?.abort();
+    const controller = new AbortController();
+    searchRequest.current = controller;
+    const requestGeneration = ++generation.current;
+    setSearching(true); setFeedback(""); setResults([]);
+    try {
+      const found = await client.searchParties(term, controller.signal);
+      if (requestGeneration !== generation.current) return;
+      setResults(found.filter((choice) => !selected.some((item) => item.id === choice.id)).map((choice) => ({ id: choice.id, label: choice.name, ...(choice.detail ? { detail: choice.detail } : {}) })));
+      if (!found.length) setFeedback("No matching People records found.");
+    } catch (error) {
+      if (requestGeneration === generation.current) setFeedback(errorMessage(error));
+    } finally {
+      if (requestGeneration === generation.current) setSearching(false);
+    }
+  };
+  return <fieldset className="record-choice-field party-choice-field"><legend>{label}</legend>
+    {selected.length ? <ul>{selected.map((choice) => <li key={choice.id}><span><strong>{choice.label}</strong>{choice.detail ? <small>{choice.detail}</small> : null}</span><button type="button" className="secondary" onClick={() => { setSelected((current) => current.filter((item) => item.id !== choice.id)); }}>Remove</button><input type="hidden" name={name} value={choice.id} /></li>)}</ul> : <p>No {label.toLowerCase()} selected.</p>}
+    <div className="party-choice-search"><label>Find {label.toLowerCase()}<input type="search" maxLength={200} value={query} onChange={(event) => { generation.current += 1; searchRequest.current?.abort(); setSearching(false); setQuery(event.target.value); setResults([]); setFeedback(""); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); search().catch(() => undefined); } }} /></label><button type="button" className="secondary" disabled={searching || !query.trim()} onClick={() => { search().catch(() => undefined); }}>{searching ? "Searching…" : "Search People"}</button></div>
+    {results.length ? <ul className="party-choice-results">{results.map((choice) => <li key={choice.id}><button type="button" className="secondary" onClick={() => { setSelected((current) => [...current, choice]); setResults((current) => current.filter((item) => item.id !== choice.id)); }}><strong>{choice.label}</strong>{choice.detail ? <small>{choice.detail}</small> : null}</button></li>)}</ul> : null}
+    {feedback ? <Status message={feedback} error={!feedback.startsWith("No matching")} /> : null}
+  </fieldset>;
+}
+
 export function OfferActions({
   client,
   record,
   instruction,
+  choices,
   onSaved,
 }: {
   readonly client: PropertyClient;
   readonly record: WorkRecord;
   readonly instruction: PropertyInstruction | null;
+  readonly choices?: DealActionChoices;
   readonly onSaved: () => void;
 }) {
   const [feedback, setFeedback] = useState("");
@@ -76,6 +155,9 @@ export function OfferActions({
       ? value.filter((item): item is string => typeof item === "string")
       : [],
   );
+  const clientChoices = choices?.people.filter((choice) => clientIds.includes(choice.id)) ?? [];
+  const missingClientCount = new Set(clientIds.filter((id) => !clientChoices.some((choice) => choice.id === id))).size;
+  const documentChoices = choices?.documents ?? [];
   const amendments = record.data["amendments"];
   const latestAmendment: unknown = Array.isArray(amendments)
     ? (amendments as unknown[]).at(-1)
@@ -103,6 +185,8 @@ export function OfferActions({
         message={feedback}
         error={Boolean(feedback && !feedback.endsWith("updated."))}
       />
+      {choices?.loading ? <Status message="Loading named People and document choices…" /> : null}
+      {choices?.failure ? <Status message={choices.failure} error /> : null}
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -128,20 +212,19 @@ export function OfferActions({
         }}
       >
         <h3>Record client notification</h3>
-        {clientIds.map((id) => (
-          <label className="confirm-field" key={id}>
-            <input type="checkbox" name="clientPartyId" value={id} />
-            {id}
+        {clientChoices.map((choice) => (
+          <label className="confirm-field" key={choice.id}>
+            <input type="checkbox" name="clientPartyId" value={choice.id} />
+            <span><strong>{choice.label}</strong>{choice.detail ? <small>{choice.detail}</small> : null}</span>
           </label>
         ))}
+        {!clientChoices.length && !choices?.loading ? <p>No named clients or representatives are available in the current property relationships.</p> : null}
+        {missingClientCount ? <small>{missingClientCount === 1 ? "One instruction contact is no longer available in the property relationships." : `${String(missingClientCount)} instruction contacts are no longer available in the property relationships.`}</small> : null}
         <label>
           Client response
           <textarea name="response" rows={2} />
         </label>
-        <label>
-          Evidence document ID
-          <input name="evidence" />
-        </label>
+        <DocumentChoices name="evidence" label="Evidence document" choices={documentChoices} single />
         <label className="confirm-field">
           <input type="checkbox" required />I confirm the selected client was
           notified outside CRM.
@@ -162,10 +245,7 @@ export function OfferActions({
         }}
       >
         <h3>Record written acknowledgement</h3>
-        <label>
-          Evidence document ID
-          <input name="evidence" />
-        </label>
+        <DocumentChoices name="evidence" label="Evidence document" choices={documentChoices} single />
         <label className="confirm-field">
           <input type="checkbox" required />I confirm a written acknowledgement
           was sent.
@@ -203,7 +283,7 @@ export function OfferActions({
                   .map((value) => value.trim())
                   .filter(Boolean),
                 expiresAt,
-                evidenceDocumentIds: splitIds(formText(values, "evidence")),
+                evidenceDocumentIds: formValues(values, "evidence"),
               },
               reason: formText(values, "reason") || null,
             }).catch((error: unknown) => {
@@ -243,10 +323,7 @@ export function OfferActions({
               )}
             />
           </label>
-          <label>
-            Evidence document IDs
-            <input name="evidence" defaultValue={termsEvidence.join(", ")} />
-          </label>
+          <DocumentChoices name="evidence" label="Evidence documents" choices={documentChoices} defaultIds={termsEvidence} />
           <label>
             Reason
             <textarea name="reason" rows={2} />
@@ -305,12 +382,8 @@ export function OfferActions({
               instructionExpectedRevision: instruction.revision,
               acceptedOfferId: record.id,
               acceptedOfferExpectedRevision: record.revision,
-              sellerSolicitorPartyIds: splitIds(
-                formText(values, "sellerSolicitors"),
-              ),
-              buyerSolicitorPartyIds: splitIds(
-                formText(values, "buyerSolicitors"),
-              ),
+              sellerSolicitorPartyIds: formValues(values, "sellerSolicitors"),
+              buyerSolicitorPartyIds: formValues(values, "buyerSolicitors"),
               depositExpectedCents: formText(values, "deposit")
                 ? Math.round(Number(formText(values, "deposit")) * 100)
                 : null,
@@ -339,14 +412,8 @@ export function OfferActions({
             Chain status
             <input name="chain" />
           </label>
-          <label>
-            Seller solicitor party IDs
-            <input name="sellerSolicitors" />
-          </label>
-          <label>
-            Buyer solicitor party IDs
-            <input name="buyerSolicitors" />
-          </label>
+          <PartySearchPicker client={client} label="Seller solicitor" name="sellerSolicitors" />
+          <PartySearchPicker client={client} label="Buyer solicitor" name="buyerSolicitors" />
           <label className="confirm-field">
             <input type="checkbox" required />I confirm this accepted offer
             should open the sale transaction.
@@ -362,11 +429,13 @@ export function TransactionActions({
   client,
   record,
   instruction,
+  choices: namedChoices,
   onSaved,
 }: {
   readonly client: PropertyClient;
   readonly record: WorkRecord;
   readonly instruction: PropertyInstruction | null;
+  readonly choices?: DealActionChoices;
   readonly onSaved: () => void;
 }) {
   const sale = record.kind === "sale_transaction";
@@ -419,7 +488,7 @@ export function TransactionActions({
     event.preventDefault();
     const values = new FormData(event.currentTarget);
     const stage = formText(values, "stage");
-    const evidence = splitIds(formText(values, "evidence"));
+    const evidence = formValues(values, "evidence");
     const target = formText(values, "target") || null;
     const actual = formText(values, "actual") || null;
     const signed = formText(values, "signed") || null;
@@ -523,10 +592,7 @@ export function TransactionActions({
             </label>
           </>
         )}
-        <label>
-          {sale ? "Completion" : "Handover"} evidence document IDs
-          <input name="evidence" />
-        </label>
+        <DocumentChoices name="evidence" label={`${sale ? "Completion" : "Handover"} evidence documents`} choices={namedChoices?.documents ?? []} />
         <label className="confirm-field">
           <input type="checkbox" required />I confirm these dates, stage and
           evidence references are accurate.

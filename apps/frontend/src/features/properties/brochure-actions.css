@@ -1,67 +1,72 @@
 .brochure-actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 2px;
+  gap: 4px;
 }
 
-.property-panel.brochure-panel {
-  padding: 0;
-  border: 0;
-  background: transparent;
+.brochure-actions .brochure-view {
+  padding-inline: 12px;
+  font-size: .875rem;
+  font-weight: 600;
 }
 
-.brochure-action.brochure-action {
+.brochure-actions .brochure-view:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--blue) 7%, var(--surface));
+}
+
+.brochure-more {
   position: relative;
-  flex: 0 0 44px;
-  width: 44px;
-  height: 44px;
-  min-height: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--blue);
+}
+
+.brochure-more > summary {
+  display: grid;
+  place-items: center;
+  width: var(--control-min-size, 44px);
+  min-height: var(--control-min-size, 44px);
+  border-radius: var(--control-radius, 8px);
   cursor: pointer;
-  line-height: 1;
+  list-style: none;
+}
+
+.brochure-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.brochure-more > summary svg {
+  width: 20px;
+  height: 20px;
+}
+
+.brochure-more-actions {
+  position: absolute;
+  z-index: 1;
+  inset: calc(100% + 4px) 0 auto auto;
+  display: grid;
+  min-width: 10.5rem;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius, 8px);
+  background: var(--surface);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+.brochure-more-actions :is(a, button) {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-min-size, 44px);
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  font-size: .875rem;
+  text-align: left;
   text-decoration: none;
-  translate: none;
+  white-space: nowrap;
 }
 
-.brochure-action.brochure-action:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--blue) 20%, var(--line));
-  background: color-mix(in srgb, var(--blue) 8%, transparent);
-  translate: none;
-}
-
-.brochure-action.brochure-action:focus-visible {
-  outline: 3px solid color-mix(in srgb, var(--blue) 70%, white);
-  outline-offset: 2px;
-}
-
-.brochure-action.brochure-action:disabled {
-  cursor: not-allowed;
-  opacity: 0.38;
-}
-
-.brochure-action__icon {
-  width: 22px;
-  height: 22px;
-  pointer-events: none;
-}
-
-@media (max-width: 620px) {
-  .brochure-panel .property-section-heading {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .brochure-panel .property-section-heading > div:first-child {
-    min-width: 0;
-  }
-
+.brochure-more > summary:hover,
+.brochure-more[open] > summary,
+.brochure-more-actions :is(a, button:not(:disabled)):hover {
+  background: color-mix(in srgb, var(--blue) 8%, var(--surface));
 }

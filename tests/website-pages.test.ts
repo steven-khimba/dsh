@@ -96,7 +96,7 @@ describe('staff-managed consumer website pages', () => {
     expect((await app.fetch(accountRequest('/api/website-pages'), env)).status).toBe(403);
   });
 
-  it('does not reuse a published page when the configured site changes', async () => {
+  it('keeps published page identity site-scoped when the configured site changes', async () => {
     const { env, db } = await environment();
     attachCrm(env);
     const draft = await app.fetch(mutation('/api/website-pages/about/draft', 'PUT', {
@@ -120,11 +120,15 @@ describe('staff-managed consumer website pages', () => {
       siteId: 'site-c', identity: identities.about, expectedRevision: null,
       content: { ...content, title: 'A different website' },
     }), env);
-    expect(replacement.status).toBe(409);
+    expect(replacement.status).toBe(201);
+    const replacementPage = (await replacement.json() as {
+      page: { id: string; siteId: string; revision: number; publishedVersionId: null; latestVersion: { id: string } };
+    }).page;
+    expect(replacementPage).toMatchObject({ siteId: 'site-c', revision: 1, publishedVersionId: null });
     expect(db.raw.prepare(`SELECT site_id,revision,published_version_id
       FROM estate_website_pages WHERE id=?`).get(page.id)).toEqual(original);
     expect(db.raw.prepare("SELECT COUNT(*) AS count FROM estate_website_pages WHERE site_id='site-c'").get())
-      .toEqual({ count: 0 });
+      .toEqual({ count: 1 });
 
     const oldVisible = await app.fetch(new Request('https://office.example.com/website/v1/public/pages/about', { headers: {
       'x-crm-site-id': 'site-a', authorization: `Bearer ${'a'.repeat(32)}`,
@@ -137,6 +141,14 @@ describe('staff-managed consumer website pages', () => {
       'x-crm-site-id': 'site-c', authorization: `Bearer ${'a'.repeat(32)}`,
     } }), env);
     expect((await siteCRequest()).status).toBe(404);
+    expect((await app.fetch(mutation(`/api/website-pages/${replacementPage.id}/publish`, 'POST', {
+      expectedRevision: replacementPage.revision, versionId: replacementPage.latestVersion.id, confirmed: true,
+    }), env)).status).toBe(200);
+    const replacementVisible = await siteCRequest();
+    expect(replacementVisible.status).toBe(200);
+    expect(await replacementVisible.json()).toMatchObject({
+      siteId: 'site-c', page: { content: { title: 'A different website' } },
+    });
 
     attachCrm(env, 'site-a', 'site-c');
     expect(await (await app.fetch(new Request('https://office.example.com/website/v1/public/pages/about', { headers: {

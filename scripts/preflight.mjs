@@ -3,11 +3,11 @@ import { configuration,remoteSecretNames,secrets } from './config.mjs';
 const errorMessage = error => error instanceof Error ? error.message : String(error);
 /** @param {unknown} error */
 const errorCode = error => error instanceof Error && 'code' in error ? error.code : undefined;
-/** @param {string} [environment] */
-export async function preflight(environment='staging') {
+/** @param {string} [environment] @param {string} [outputPath] */
+export async function preflight(environment='staging', outputPath) {
   /** @type {string[]} */
   const errors=[];let result;let secret;
-  try{result=await configuration(environment);}catch(e){errors.push(errorCode(e)==='ENOENT'?`Create deployment.${environment}.json using deployment.example.json.`:errorMessage(e));}
+  try{result=await configuration(environment, outputPath);}catch(e){errors.push(errorCode(e)==='ENOENT'?`Create deployment.${environment}.json using deployment.example.json.`:errorMessage(e));}
   if(result)try{
     const remoteNames=result?.settings.preserveRemoteSecrets?remoteSecretNames(result.path):new Set();
     secret=await secrets(environment,result.settings,result.settings.preserveRemoteSecrets,remoteNames);

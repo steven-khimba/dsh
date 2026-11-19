@@ -7,6 +7,7 @@ import type { AppBindings } from './types.js';
 import type { WorkspaceStore } from './workspace-store.js';
 import type { TodoSource } from './todo-sources.js';
 import { todoSourceSchema } from './todo-sources.js';
+import { todoMessageSourceExists } from './todo-workspace-sources.js';
 import { validateSharedTodoEmail } from './email.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptReferencesOrInvalid, todoReceiptState, TODO_RECEIPT_RETENTION } from './todo-receipts.js';
 import { todoChecklist } from './todo-checklist.js';
@@ -65,6 +66,14 @@ function requireLiveReceipt(raw: string): void {
   const state = todoReceiptState(raw, TODO_RECEIPT_RETENTION);
   if (state === 'expired') throw new TodoError(409, 'request_expired', 'This request is too old to retry. Refresh and start a new action.');
   if (state !== 'live') throw new TodoError(409, 'request_receipt_invalid', 'This request cannot be retried. Refresh and review the task.');
+}
+
+// Ownership checks can await other services. Recheck local messages inside
+// the write transaction so a concurrent session deletion cannot leave a link.
+function requireTodoMessageSources(sources: readonly TodoSource[], store: WorkspaceStore): void {
+  if (sources.some(source => source.type === 'message' && !todoMessageSourceExists(source, store))) {
+    throw new TodoError(403, 'source_unavailable', 'The linked message is no longer available.');
+  }
 }
 
 export async function handleTodoRequest(request: Request, store: WorkspaceStore, validateSources?: (sources: readonly TodoSource[]) => Promise<void>, now: Date = new Date()): Promise<Response> {
@@ -209,6 +218,7 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
           }
           reserveReceipt(records);
         }
+        requireTodoMessageSources(input.sources, store);
         const tasks = records.list('task:').map(row => JSON.parse(row.value) as Task);
         if (tasks.length >= 10000 || tasks.filter(task => !task.archived).length >= 2000) throw new TodoError(409, 'todo_full', 'Your To-Do list is full. Archive or delete tasks to make room.');
         const now = new Date().toISOString();
@@ -265,6 +275,7 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
             }
           } else {
             const { expectedRevision: _expectedRevision, ...values } = input;
+            if (values.sources) requireTodoMessageSources(values.sources, store);
             if (current.archived && values.archived === false && records.list('task:').filter(row => !(JSON.parse(row.value) as Task).archived).length >= 2000) throw new TodoError(409, 'todo_full', 'Your To-Do list is full. Archive another task before restoring this one.');
             const task: Task = { ...current, ...values, revision: current.revision + 1, updatedAt: new Date().toISOString() };
             records.put(key(id), JSON.stringify(task));

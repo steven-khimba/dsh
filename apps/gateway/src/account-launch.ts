@@ -15,7 +15,7 @@ const propertyStages = new Set(['overview', 'work', 'documents', 'marketing', 'a
 const marketingTabs = new Set(['sources', 'facts', 'campaign', 'video']);
 
 /** Accept only canonical account hashes. They are panel state, never redirect targets. */
-export function accountLaunchDestination(section: AccountLaunchSection, destination: string): { organisationId?: string } | null {
+export function accountLaunchDestination(section: AccountLaunchSection, destination: string): { organisationId?: string; fullCrm?: true } | null {
   if (section === 'today') return destination === '#today' ? {} : null;
   if (section === 'work') return destination === '#work' || destination === '#work/files' ? {} : null;
   if (section === 'website') {
@@ -24,6 +24,12 @@ export function accountLaunchDestination(section: AccountLaunchSection, destinat
   if (section === 'properties') {
     if (destination === '#properties' || destination === '#properties/new') return {};
     const parts = destination.split('/');
+    if (parts[0] === '#properties' && (parts[1] === 'prospects' || parts[1] === 'valuations')) {
+      if (parts.length === 2 || (parts.length === 3 && parts[2] === 'new')) return { fullCrm: true };
+      const organisationId = accountEntitySegment(parts[2]);
+      return parts.length === 4 && organisationId && accountEntitySegment(parts[3])
+        ? { organisationId, fullCrm: true } : null;
+    }
     const organisationId = accountEntitySegment(parts[1]);
     if (parts[0] !== '#properties' || !organisationId || !accountEntitySegment(parts[2])) return null;
     if (parts.length === 3 || parts.length === 4 && propertyStages.has(parts[3]!)) return { organisationId };

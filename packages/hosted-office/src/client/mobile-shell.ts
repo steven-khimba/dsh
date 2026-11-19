@@ -3,13 +3,14 @@ export interface MobileShellSession {
   readonly displayTitle?: string;
   readonly blank?: boolean;
   readonly origin?: 'subagent';
+  readonly retainedBy?: Readonly<Record<string, number | undefined>>;
 }
 
 export interface MobileShellModel {
   readonly title: string;
   readonly primaryIds: readonly string[];
   readonly moreActive: boolean;
-  readonly recent: readonly [string, MobileShellSession][];
+  readonly conversations: readonly [string, MobileShellSession][];
 }
 
 const panelLabels: Readonly<Record<string, string>> = {
@@ -32,13 +33,14 @@ export function mobileShellModel(
   const primaryIds = peopleAvailable
     ? ['office-today', 'estate-properties', 'estate-people']
     : ['office-today', 'estate-properties'];
+  const conversations = Object.entries(sessions)
+    .filter((entry): entry is [string, MobileShellSession] => entry[1] !== undefined && entry[1].origin !== 'subagent' && entry[1].blank !== true)
+    .toSorted((left, right) => right[1].updatedAt - left[1].updatedAt);
+  const activeConversation = conversations.find(([, session]) => (session.retainedBy?.mainView ?? 0) > 0)?.[1];
   return {
-    title: active === null ? 'My workspace' : panelLabels[active] ?? 'DSH Office',
+    title: active === null ? activeConversation?.displayTitle?.trim() || 'My workspace' : panelLabels[active] ?? 'DSH Office',
     primaryIds,
     moreActive: active !== null && !primaryIds.includes(active),
-    recent: Object.entries(sessions)
-      .filter((entry): entry is [string, MobileShellSession] => entry[1] !== undefined && entry[1].origin !== 'subagent' && entry[1].blank !== true)
-      .toSorted((left, right) => right[1].updatedAt - left[1].updatedAt)
-      .slice(0, 3),
+    conversations,
   };
 }

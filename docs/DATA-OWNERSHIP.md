@@ -22,8 +22,13 @@ organisation and presentation rules, short feedback summaries, trial outcomes
 and reversible policy history. It must not contain client or valuer identities,
 property facts, valuation amounts, comparable evidence, source documents or a
 second editable valuation or property master. CRM remains authoritative for
-property identity and facts; every valuation must obtain current authorised CRM
-data and confirm its professional assumptions and conclusion for that assignment.
+linked property identity and facts. A linked valuation must obtain current
+authorised CRM data. An unlinked valuation uses supplied evidence and the
+valuer’s answers for that instruction. Its inputs, provenance and report live in
+the existing private workspace as working artefacts. They neither establish a
+CRM identity nor create a second editable property master. Both paths require
+the valuer to confirm their professional assumptions and conclusion before
+finalisation.
 
 Active agency members may contribute generalised feedback and explicitly reviewed
 trial outcomes. Owners and administrators use the signed-in account to start
@@ -184,6 +189,14 @@ On enabled sites the website's staff editor uses Reagent's scoped editorial
 surface. Its private reads and writes require a live Reagent session, current
 owner/admin role and a matching CRM site. The website stores no editorial
 records.
+
+Page slugs are unique within their CRM site, so one agency may use the same slug
+on separate sites. The approved one-shot helper
+`estate_website_pages_site_scope_migration` temporarily stages the existing page
+identities and immutable version rows while that constraint is rebuilt. It keeps
+the same DSH Marketing owner, preserves raw content, publication pointers and
+relationships, and is removed in the same atomic D1 batch. It is not a durable
+entity or an additional editorial store.
 
 Consumer News articles use the same owner and version boundary with
 `page_type='standard'` and a dedicated strict News content shape. Drafts remain

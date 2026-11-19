@@ -14,6 +14,9 @@ import { loadTodoSourceDetail, type TodoSourceDetail } from '../../adapters/todo
 import { resolveTodoMarketingSources } from '../../adapters/todo-property-context.js';
 import { TodoSourceDetailView } from './TodoSourceDetail.js';
 import { openDocumentPreview } from '../../shared/document-preview.js';
+import { createPropertyClient } from '../../adapters/property-client.js';
+import { createPeopleClient } from '../../adapters/people-client.js';
+import { createWorkspaceClient } from '../../adapters/workspace-client.js';
 import {
   createTodoCreateRecovery,
   TodoCreateRecoveryError,
@@ -29,6 +32,19 @@ const statuses: readonly { id: TodoStatus; label: string }[] = [
 ];
 const errorText = (error: unknown) => error instanceof OfficeRequestError && error.status === 409 && (error.code === 'revision_conflict' || error.code === undefined)
   ? 'This task changed elsewhere. The latest version has been loaded.' : error instanceof Error ? error.message : 'Something went wrong. Please try again.';
+
+const sourceKey = (source: TodoSource): string => `${source.type}:${source.id}:${typeof source['parentId'] === 'string' ? source['parentId'] : ''}`;
+const sourceFallback = (source: TodoSource): string => ({
+  property: 'Linked property', person: 'Linked person', email: 'Linked email', calendar: 'Linked calendar event',
+  file: 'Linked file', message: 'Linked conversation message', marketing: 'Linked campaign', enquiry: 'Linked enquiry', crm_task: 'Linked CRM task',
+}[source.type] ?? 'Linked item');
+const recordTitle = (data: Readonly<Record<string, unknown>>): string | undefined => {
+  for (const key of ['title', 'subject', 'filename', 'name', 'summary', 'description']) {
+    const value = data[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return undefined;
+};
 
 type Filter = 'all' | 'today' | 'overdue';
 type Editor = { task: TodoTask; title: string; notes: string; dueDate: string; priority: TodoPriority; checklist: TodoChecklistItem[]; sources: TodoSource[]; newCheck: string };
@@ -46,6 +62,9 @@ const inspectCreateRecovery = (recovery: ReturnType<typeof createTodoCreateRecov
 
 export function TodoPage(props: FeatureProps & { readonly onStartConversation?: (task: TodoTask, propertyId?: string) => Promise<void>; readonly onCheckConversationRetry?: (taskId: string) => { readonly sessionId: string; readonly attempted: boolean; readonly propertyId?: string } | undefined; readonly onDiscardConversationRetry?: (taskId: string) => void; readonly prepareTask?: { readonly taskId: string; readonly requestId: string }; readonly onPrepareConsumed?: () => void }) {
   const client = useMemo(() => createTodoClient(props.client), [props.client]);
+  const propertyClient = useMemo(() => createPropertyClient(props.client), [props.client]);
+  const peopleClient = useMemo(() => createPeopleClient(props.client), [props.client]);
+  const workspaceClient = useMemo(() => createWorkspaceClient(props.client), [props.client]);
   const createRecovery = useMemo(() => props.profile.organisationId && props.workspaceId ? createTodoCreateRecovery({
     userId: props.profile.user.id, organisationId: props.profile.organisationId, workspaceId: props.workspaceId,
   }) : undefined, [props.profile.organisationId, props.profile.user.id, props.workspaceId]);
@@ -80,16 +99,18 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
   const [editor, setEditor] = useState<Editor>();
   const [sourceDetail, setSourceDetail] = useState<TodoSourceDetail>();
   const [sourceLoading, setSourceLoading] = useState(false);
+  const [sourceLabels, setSourceLabels] = useState<Readonly<Record<string, string>>>({});
   const sourceGeneration = useRef(0);
+  const sourceLabelGeneration = useRef(0);
   const sourceRequest = useRef<AbortController | undefined>(undefined);
   const [removing, setRemoving] = useState<TodoTask>();
   const [dragged, setDragged] = useState<string>();
   const [orderAnnouncement, setOrderAnnouncement] = useState('');
   const [conversationTask, setConversationTask] = useState<TodoTask>();
-  const [conversationProperties, setConversationProperties] = useState<readonly string[]>([]);
+  const [conversationProperties, setConversationProperties] = useState<readonly { readonly id: string; readonly label: string }[]>([]);
   const [conversationProperty, setConversationProperty] = useState('');
   const [reviewLaunch, setReviewLaunch] = useState<{ task: TodoTask; message: string; reason: TodoLaunchReviewRequired['reason']; propertyId?: string; sessionId?: string }>();
-  const closeEditor = () => { sourceGeneration.current += 1; sourceRequest.current?.abort(); sourceRequest.current = undefined; setSourceLoading(false); setSourceDetail(undefined); setEditor(undefined); };
+  const closeEditor = () => { sourceGeneration.current += 1; sourceLabelGeneration.current += 1; sourceRequest.current?.abort(); sourceRequest.current = undefined; setSourceLoading(false); setSourceLabels({}); setSourceDetail(undefined); setEditor(undefined); };
   useEffect(() => () => { sourceRequest.current?.abort(); }, []);
   useEffect(() => {
     const media = window.matchMedia('(max-width: 700px)');
@@ -97,6 +118,40 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
     update(); media.addEventListener('change', update);
     return () => { media.removeEventListener('change', update); };
   }, []);
+  const editorTask = editor?.task;
+  useEffect(() => {
+    const generation = ++sourceLabelGeneration.current;
+    if (!editorTask) return;
+    const controller = new AbortController();
+    let workspace: ReturnType<typeof workspaceClient.load> | undefined;
+    const workspaceSummary = () => { workspace ??= workspaceClient.load(controller.signal); return workspace; };
+    const resolve = async (source: TodoSource): Promise<readonly [string, string]> => {
+      let label: string | undefined;
+      try {
+        if (source.type === 'property') {
+          const property = await propertyClient.get(source.id); label = property.address || property.title;
+        } else if (source.type === 'person') {
+          label = (await peopleClient.detail(source.id, controller.signal)).record.name;
+        } else if (source.type === 'crm_task' || source.type === 'enquiry') {
+          const detail = await loadTodoSourceDetail(props.client, source);
+          if (detail.type === 'work') label = recordTitle(detail.record.data);
+        } else if (source.type === 'marketing') {
+          const detail = await loadTodoSourceDetail(props.client, source);
+          if (detail.type === 'marketing') label = detail.campaign.content.headline.trim();
+        } else if (source.type === 'file') {
+          if (typeof source['parentId'] === 'string' && source['parentId'].startsWith('crm:')) {
+            const documents = await propertyClient.listWork(source['parentId'].slice(4), 'documents', undefined, undefined, controller.signal);
+            label = recordTitle(documents.items.find(item => item.id === source.id)?.data ?? {});
+          } else label = (await workspaceSummary()).files.find(file => file.id === source.id)?.filename;
+        }
+      } catch { /* Keep the stable human label when the owning record is unavailable. */ }
+      return [sourceKey(source), label || sourceFallback(source)] as const;
+    };
+    Promise.all(editorTask.sources.map(resolve)).then(entries => {
+      if (!controller.signal.aborted && generation === sourceLabelGeneration.current) setSourceLabels(Object.fromEntries(entries));
+    }).catch(() => undefined);
+    return () => { controller.abort(); sourceLabelGeneration.current += 1; };
+  }, [editorTask, peopleClient, propertyClient, props.client, workspaceClient]);
 
   const load = useCallback(async (cursor?: string) => {
     const generation = ++loadGeneration.current;
@@ -289,7 +344,13 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
       }
       const resolved = await resolveTodoMarketingSources(task, client, props.client);
       const ids = todoPropertyIds({ sources: task.sources.map((source, index) => resolved.get(index) ?? source) });
-      if (ids.length > 1) { setConversationProperties(ids); setConversationTask(task); setConversationProperty(ids[0] ?? ''); return; }
+      if (ids.length > 1) {
+        const properties = await Promise.all(ids.map(async (id, index) => {
+          try { const property = await propertyClient.get(id); return { id, label: property.address || property.title || `Property ${String(index + 1)}` }; }
+          catch { return { id, label: `Property ${String(index + 1)}` }; }
+        }));
+        setConversationProperties(properties); setConversationTask(task); setConversationProperty(ids[0] ?? ''); return;
+      }
       conversationPending.current = false;
       await launchConversation(task, ids[0]);
     } catch (reason) {
@@ -297,7 +358,7 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
       if (reason instanceof TodoLaunchReviewRequired) setReviewLaunch({ task, message: reason.message, reason: reason.reason, ...(reason.sessionId ? { sessionId: reason.sessionId } : {}) });
       else setError(errorText(reason));
     } finally { conversationPending.current = false; setBusy(false); }
-  }, [checkConversationRetry, client, launchConversation, load, props.client]);
+  }, [checkConversationRetry, client, launchConversation, load, propertyClient, props.client]);
   const startNewReviewedConversation = async (task: TodoTask) => {
     if (conversationPending.current) return;
     conversationPending.current = true; setBusy(true); setError('');
@@ -411,21 +472,21 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
           <GhostIconButton icon="down" label={`Move ${editor.task.title} later`} disabled={editorDirty || !canReorder || busy || loading || !neighbours.get(editor.task.id)?.next || Boolean(next && !neighbours.get(editor.task.id)?.afterNext)} onClick={() => { const sibling = neighbours.get(editor.task.id); if (sibling?.next && (!next || sibling.afterNext)) move(editor.task, editor.task.status, sibling.afterNext?.id ?? null).then(moved => { if (moved) closeEditor(); }).catch((reason: unknown) => { setError(errorText(reason)); }); }} />
           {props.onStartConversation ? <GhostIconButton icon="chat" label="Start conversation" disabled={editorDirty || busy} onClick={() => { const task = editor.task; closeEditor(); startConversation(task).catch((reason: unknown) => { setError(errorText(reason)); }); }} /> : null}
           <GhostIconButton icon="archive" label="Archive" disabled={editorDirty || busy} onClick={() => { mutate(editor.task, { archived: true }).then(updated => { if (updated) closeEditor(); }).catch((reason: unknown) => { setError(errorText(reason)); }); }} />
-        </div> : <div className="todo-editor__icon-actions"><button type="button" disabled={editorDirty || busy} onClick={() => { mutate(editor.task, { archived: false }).then(updated => { if (updated) closeEditor(); }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Restore</button><button type="button" disabled={editorDirty || busy} onClick={() => { const task = editor.task; closeEditor(); setRemoving(task); }}>Delete</button></div>}
+        </div> : <div className="todo-editor__icon-actions"><button type="button" disabled={editorDirty || busy} onClick={() => { mutate(editor.task, { archived: false }).then(updated => { if (updated) closeEditor(); }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Restore</button><button type="button" disabled={editorDirty || busy} onClick={() => { const task = editor.task; setError(''); closeEditor(); setRemoving(task); }}>Delete</button></div>}
       </div>
       {editorDirty ? <p className="todo-editor__action-hint">{archived ? 'Save changes before restoring or deleting.' : 'Save changes before reordering, archiving or starting a conversation.'}</p> : !archived && !canReorder ? <p className="todo-editor__action-hint">Clear search, date and priority filters to reorder.</p> : null}
       <label>Title<input required maxLength={200} value={editor.title} onChange={event => { setEditor({ ...editor, title: event.target.value }); }} /></label>
       <label>Notes<textarea rows={4} maxLength={10000} value={editor.notes} onChange={event => { setEditor({ ...editor, notes: event.target.value }); }} /></label>
       <div className="todo-editor__row"><label>Due date<input type="date" value={editor.dueDate} onChange={event => { setEditor({ ...editor, dueDate: event.target.value }); }} /></label><label>Priority<select value={editor.priority} onChange={event => { setEditor({ ...editor, priority: event.target.value as TodoPriority }); }}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label></div>
       {editor.task.conversations.length ? <fieldset><legend>Conversations</legend>{editor.task.conversations.map((sessionId, index) => <button type="button" className="todo-source" key={sessionId} onClick={() => { props.onLaunch({ sessionId }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Open conversation {index + 1}</button>)}</fieldset> : null}
-      {editor.sources.length ? <fieldset><legend>Linked items</legend>{sourceLoading ? <p role="status">Opening linked item…</p> : null}{editor.sources.map(source => <div className="todo-source-row" key={`${source.type}:${source.id}`}><button type="button" className="todo-source" disabled={sourceLoading} onClick={() => { const index = editor.task.sources.indexOf(source); if (index >= 0) openSource(editor.task, index).catch((reason: unknown) => { if (!(reason instanceof DOMException && reason.name === 'AbortError')) setError(errorText(reason)); }); }}>{source.type === 'message' ? 'Open message' : `${source.type.replaceAll('_', ' ')} · ${source.id}`}</button><button type="button" disabled={sourceLoading} aria-label={`Unlink ${source.type} ${source.id}`} onClick={() => { setEditor({ ...editor, sources: editor.sources.filter(item => item !== source) }); }}>Unlink</button></div>)}</fieldset> : null}
-      <fieldset><legend>Checklist</legend>{editor.checklist.map(item => <div className="todo-check" key={item.id}><input type="checkbox" aria-label={`Complete ${item.title}`} checked={item.done} onChange={event => { setEditor({ ...editor, checklist: editor.checklist.map(entry => entry.id === item.id ? { ...entry, done: event.target.checked } : entry) }); }} /><span>{item.title}</span><button type="button" onClick={() => { setEditor({ ...editor, checklist: editor.checklist.filter(entry => entry.id !== item.id) }); }} aria-label={`Remove ${item.title}`}>Remove</button></div>)}
+      {editor.sources.length ? <fieldset><legend>Linked items</legend>{sourceLoading ? <p role="status">Opening linked item…</p> : null}{editor.sources.map(source => <div className="todo-source-row" key={sourceKey(source)}><button type="button" className="todo-source" disabled={sourceLoading} onClick={() => { const index = editor.task.sources.indexOf(source); if (index >= 0) openSource(editor.task, index).catch((reason: unknown) => { if (!(reason instanceof DOMException && reason.name === 'AbortError')) setError(errorText(reason)); }); }}>{sourceLabels[sourceKey(source)] ?? sourceFallback(source)}</button><button type="button" disabled={sourceLoading} aria-label={`Unlink ${sourceLabels[sourceKey(source)] ?? sourceFallback(source)}`} onClick={() => { setEditor({ ...editor, sources: editor.sources.filter(item => item !== source) }); }}>Unlink</button></div>)}</fieldset> : null}
+      <fieldset><legend>Checklist</legend>{editor.checklist.map(item => <div className="todo-check" key={item.id}><label className="todo-check__toggle"><input type="checkbox" aria-label={`Complete ${item.title}`} checked={item.done} onChange={event => { setEditor({ ...editor, checklist: editor.checklist.map(entry => entry.id === item.id ? { ...entry, done: event.target.checked } : entry) }); }} /><span>{item.title}</span></label><button type="button" onClick={() => { setEditor({ ...editor, checklist: editor.checklist.filter(entry => entry.id !== item.id) }); }} aria-label={`Remove ${item.title}`}>Remove</button></div>)}
         <div className="todo-check-add"><label className="todo-sr-only" htmlFor="todo-check-new">New checklist item</label><input id="todo-check-new" maxLength={200} value={editor.newCheck} onChange={event => { setEditor({ ...editor, newCheck: event.target.value }); }} placeholder="Add a step" /><button type="button" disabled={!editor.newCheck.trim() || editor.checklist.length >= 100} onClick={() => { setEditor({ ...editor, newCheck: '', checklist: [...editor.checklist, { id: crypto.randomUUID(), title: editor.newCheck.trim(), done: false }] }); }}>Add step</button></div></fieldset>
-      <div className="todo-editor__actions"><button type="button" onClick={closeEditor} disabled={busy}>Cancel</button><button type="submit" disabled={busy || !editor.title.trim()}>Save changes</button></div>
+      <div className="todo-editor__actions todo-editor__actions--sticky"><button type="button" onClick={closeEditor} disabled={busy}>Cancel</button><button type="submit" disabled={busy || !editor.title.trim()}>Save changes</button></div>
     </form> : null}</Dialog>
-    <Dialog open={conversationTask !== undefined} title="Choose property context" onClose={() => { setConversationTask(undefined); }} presentation="editor">{conversationTask ? <div className="todo-editor"><p>Choose which property this conversation should work on.</p><label>Property<select value={conversationProperty} onChange={event => { setConversationProperty(event.target.value); }}>{conversationProperties.map(id => <option key={id} value={id}>{id}</option>)}</select></label><div className="todo-editor__actions"><button type="button" onClick={() => { setConversationTask(undefined); }}>Cancel</button><button type="button" onClick={() => { const task = conversationTask; const property = conversationProperty; setConversationTask(undefined); launchConversation(task, property).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Continue</button></div></div> : null}</Dialog>
-    <Dialog open={reviewLaunch !== undefined} title="Review previous conversation" onClose={() => { setReviewLaunch(undefined); }} presentation="editor">{reviewLaunch ? <div className="todo-editor"><p>{reviewLaunch.message}</p>{reviewLaunch.sessionId ? <button type="button" onClick={() => { if (reviewLaunch.sessionId) props.onLaunch({ sessionId: reviewLaunch.sessionId }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Open previous conversation</button> : <p>Review this to-do’s linked conversations before continuing.</p>}<div className="todo-editor__actions"><button type="button" onClick={() => { setReviewLaunch(undefined); }}>Cancel</button>{reviewLaunch.reason === 'expired' ? <button type="button" onClick={() => { const { task } = reviewLaunch; setReviewLaunch(undefined); startNewReviewedConversation(task).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Start a new conversation</button> : reviewLaunch.reason === 'uncertain' ? <button type="button" onClick={() => { const { task, propertyId } = reviewLaunch; setReviewLaunch(undefined); launchConversation(task, propertyId).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Retry conversation</button> : null}</div></div> : null}</Dialog>
-    <ConfirmDialog open={removing !== undefined} title="Delete to-do" onClose={() => { setRemoving(undefined); }} busy={busy} confirmLabel="Delete" destructive onConfirm={() => {
+    <Dialog open={conversationTask !== undefined} title="Choose property context" onClose={() => { setConversationTask(undefined); }} presentation="editor">{conversationTask ? <div className="todo-editor"><p>Choose which property this conversation should work on.</p><label>Property<select value={conversationProperty} onChange={event => { setConversationProperty(event.target.value); }}>{conversationProperties.map(property => <option key={property.id} value={property.id}>{property.label}</option>)}</select></label><div className="todo-editor__actions"><button type="button" onClick={() => { setConversationTask(undefined); }}>Cancel</button><button type="button" onClick={() => { const task = conversationTask; const property = conversationProperty; setConversationTask(undefined); launchConversation(task, property).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Continue</button></div></div> : null}</Dialog>
+    <Dialog open={reviewLaunch !== undefined} title="Review previous conversation" onClose={() => { setReviewLaunch(undefined); }} presentation="editor">{reviewLaunch ? <div className="todo-editor"><p>{reviewLaunch.message}</p>{error ? <p className="todo-error" role="alert">{error}</p> : null}{reviewLaunch.sessionId ? <button type="button" onClick={() => { if (reviewLaunch.sessionId) { setError(''); props.onLaunch({ sessionId: reviewLaunch.sessionId }).catch((reason: unknown) => { setError(errorText(reason)); }); } }}>Open previous conversation</button> : <p>Review this to-do’s linked conversations before continuing.</p>}<div className="todo-editor__actions"><button type="button" onClick={() => { setReviewLaunch(undefined); }}>Cancel</button>{reviewLaunch.reason === 'expired' ? <button type="button" onClick={() => { const { task } = reviewLaunch; setReviewLaunch(undefined); startNewReviewedConversation(task).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Start a new conversation</button> : reviewLaunch.reason === 'uncertain' ? <button type="button" onClick={() => { const { task, propertyId } = reviewLaunch; setReviewLaunch(undefined); launchConversation(task, propertyId).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Retry conversation</button> : null}</div></div> : null}</Dialog>
+    <ConfirmDialog open={removing !== undefined} title="Delete to-do" onClose={() => { setRemoving(undefined); }} busy={busy} confirmLabel="Delete" destructive {...error ? { error } : {}} onConfirm={() => {
       if (!removing) return; const target = removing; setBusy(true); setError('');
       client.remove(target).then(() => { setTasks(current => current.filter(task => task.id !== target.id)); setRemoving(undefined); }).finally(() => { setBusy(false); }).catch((reason: unknown) => { setError(errorText(reason)); });
     }}>This permanently deletes “{removing?.title}”.</ConfirmDialog>

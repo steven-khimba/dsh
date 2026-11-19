@@ -1,6 +1,23 @@
 export interface TodoMessageChoice { readonly sequence: number; readonly label: string }
 export interface TodoMessagePage { readonly messages: readonly TodoMessageChoice[]; readonly nextBefore: number | null }
 
+export interface TodoMessageExcerpt { readonly speaker: string; readonly text: string }
+
+/** Turn the bounded server label into a compact plain-text preview for the picker. */
+export function todoMessageExcerpt(label: string): TodoMessageExcerpt {
+  const match = label.match(/^\s*(You|User|Assistant)\s*:\s*/iu);
+  const speaker = match?.[1]?.toLocaleLowerCase() === 'assistant' ? 'Assistant' : match ? 'You' : 'Message';
+  const source = match ? label.slice(match[0].length) : label;
+  const text = source
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
+    .replace(/(?:\*\*|__|~~|`)/gu, '')
+    .replace(/^\s{0,3}(?:#{1,6}|>|[-+*])\s+/gmu, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  return { speaker, text: text || 'No text in this message.' };
+}
+
 /** Fetch one bounded, owner-filtered history page without mutating native chat state. */
 export async function todoMessagePage(sessionId: string, before: number | undefined, signal: AbortSignal): Promise<TodoMessagePage> {
   const query = new URLSearchParams({ sessionId, ...(before === undefined ? {} : { before: String(before) }) });

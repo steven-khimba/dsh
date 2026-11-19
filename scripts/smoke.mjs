@@ -67,6 +67,8 @@ const recoveryMarkers = {
   steered: resolve(dataRoot, 'workspace', 'recovery-steer-side-effect.txt'),
   early: resolve(dataRoot, 'workspace', 'recovery-early-steer-side-effect.txt'),
   rateLimit: resolve(dataRoot, 'workspace', 'recovery-rate-limit-side-effect.txt'),
+  malformed: resolve(dataRoot, 'workspace', 'recovery-malformed-side-effect.txt'),
+  malformedCap: resolve(dataRoot, 'workspace', 'recovery-malformed-cap-side-effect.txt'),
 };
 /** @type {Map<string, import('node:http').ServerResponse>} */
 const heldRecoveryStreams = new Map();
@@ -79,6 +81,9 @@ const recoveryState = {
   steerInterruptedStreams: 0,
   earlySteerPostToolRequests: 0,
   rateLimitPostToolRequests: 0,
+  malformedPostToolRequests: 0,
+  malformedRetryCompletions: 0,
+  malformedCapPostToolRequests: 0,
   staleToolResponses: 0,
   steeredRequests: 0,
   queuedRequests: 0,
@@ -88,6 +93,16 @@ const recoveryState = {
 };
 /** @param {import('node:http').ServerResponse} res @param {string} event @param {unknown} data */
 function sse(res, event, data) { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
+/** @param {import('node:http').ServerResponse} res */
+function malformedToolResponse(res) {
+  sse(res, 'message_start', { type: 'message_start', message: { id: 'msg_malformed', type: 'message', role: 'assistant', model: 'deepseek-flash', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
+  sse(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: `toolu_${crypto.randomUUID()}`, name: 'write', input: {} } });
+  sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"file_path":"/workspace/recovery-output.txt","content":"unterminated' } });
+  sse(res, 'content_block_stop', { type: 'content_block_stop', index: 0 });
+  sse(res, 'message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 8 } });
+  sse(res, 'message_stop', { type: 'message_stop' });
+  res.end();
+}
 /** @param {import('node:http').ServerResponse} res @param {unknown} contentBlock */
 function startResponse(res, contentBlock) {
   sse(res, 'message_start', { type: 'message_start', message: { id: `msg_${crypto.randomUUID()}`, type: 'message', role: 'assistant', model: 'deepseek-flash', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
@@ -141,6 +156,42 @@ const handleFixtureRequest = async (req, res) => {
       result = { deleted };
     }
     else if (url.pathname.startsWith('/files/')) { res.end(files.get(url.pathname.slice(7))?.body); return; }
+    else if (url.pathname === '/result-refs/present' && req.method === 'POST') {
+      if (!body?.sessionId || !body.event || !Array.isArray(body.artifacts) || body.artifacts.length < 1) {
+        throw new Error('Exact presentation fixture requires a session, event and artifact.');
+      }
+      const event = /** @type {{ seq?: unknown, type?: unknown, data?: { files?: Array<{ path?: unknown }> } }} */ (body.event);
+      if (!Number.isSafeInteger(event.seq) || event.type !== 'deliverables/presented'
+        || !Array.isArray(event.data?.files) || event.data.files.length !== body.artifacts.length) {
+        throw new Error('Exact presentation fixture received an invalid presentation event.');
+      }
+      const sessionId = body.sessionId;
+      const eventSeq = event.seq;
+      if (typeof eventSeq !== 'number') throw new Error('Exact presentation fixture received an invalid event sequence.');
+      for (let index = 0; index < body.artifacts.length; index += 1) {
+        const artifact = /** @type {{ artifactId?: unknown, artifactVersion?: unknown, filename?: unknown, contentType?: unknown, bytes?: unknown, digest?: unknown }} */ (body.artifacts[index]);
+        const saved = typeof artifact.artifactId === 'string' ? files.get(artifact.artifactId) : undefined;
+        if (!saved || saved.version !== artifact.artifactVersion || saved.filename !== artifact.filename
+          || saved.contentType !== artifact.contentType || saved.bytes !== artifact.bytes || saved.digest !== artifact.digest
+          || event.data.files[index]?.path !== `/workspace/${saved.filename}`) {
+          throw new Error('Exact presentation fixture could not verify the saved artifact.');
+        }
+      }
+      storage.transactionSync(() => {
+        const session = executeSql('SELECT next_seq FROM office_sessions WHERE id=?', sessionId).toArray()[0];
+        if (!session || typeof session.next_seq !== 'number') throw new Error('Exact presentation fixture session is unavailable.');
+        const encoded = JSON.stringify(event);
+        const existing = executeSql('SELECT event FROM office_events WHERE session_id=? AND seq=?', sessionId, eventSeq).toArray()[0];
+        if (existing) {
+          if (existing.event !== encoded) throw new Error('Exact presentation fixture history conflict.');
+          return;
+        }
+        if (eventSeq !== session.next_seq) throw new Error('Exact presentation fixture sequence gap.');
+        executeSql('INSERT INTO office_events VALUES(?,?,?)', sessionId, eventSeq, encoded);
+        executeSql('UPDATE office_sessions SET next_seq=? WHERE id=?', eventSeq + 1, sessionId);
+      });
+      result = { results: [] };
+    }
     else if (url.pathname.startsWith('/mcp/')) {
       if (req.method !== 'POST') { res.writeHead(405);res.end();return; }
       if (body?.id === undefined) { res.writeHead(202); res.end(); return; }
@@ -244,6 +295,21 @@ const handleFixtureRequest = async (req, res) => {
           textResponse(res, 'QUEUED_RECOVERY_OK');
           return;
         }
+        if (transcript.includes('tool_result') && transcript.includes('MALFORMED_RECOVERY')) {
+          recoveryState.malformedPostToolRequests++;
+          if (recoveryState.malformedPostToolRequests === 1) {
+            malformedToolResponse(res);
+            return;
+          }
+          recoveryState.malformedRetryCompletions++;
+          textResponse(res, 'MALFORMED_RECOVERY_OK');
+          return;
+        }
+        if (transcript.includes('tool_result') && transcript.includes('MALFORMED_CAP')) {
+          recoveryState.malformedCapPostToolRequests++;
+          malformedToolResponse(res);
+          return;
+        }
         if (transcript.includes('tool_result') && transcript.includes('AUTO_RECOVERY')) {
           recoveryState.autoPostToolRequests++;
           if (recoveryState.autoPostToolRequests === 1) {
@@ -280,9 +346,33 @@ const handleFixtureRequest = async (req, res) => {
           return;
         }
         const automatic = transcript.includes('AUTO_RECOVERY');
-        const marker = automatic ? 'auto-once' : 'steer-once';
-        const markerPath = automatic ? recoveryMarkers.automatic : recoveryMarkers[rateLimited ? 'rateLimit' : transcript.includes('EARLY_STEER_RECOVERY') ? 'early' : 'steered'];
+        const malformed = transcript.includes('MALFORMED_RECOVERY');
+        const malformedCap = transcript.includes('MALFORMED_CAP');
+        const marker = automatic ? 'auto-once' : malformed ? 'malformed-once' : malformedCap ? 'malformed-cap-once' : 'steer-once';
+        const markerPath = automatic ? recoveryMarkers.automatic : malformed ? recoveryMarkers.malformed : malformedCap ? recoveryMarkers.malformedCap : recoveryMarkers[rateLimited ? 'rateLimit' : transcript.includes('EARLY_STEER_RECOVERY') ? 'early' : 'steered'];
         toolResponse(res, 'Create the recovery marker once', `printf '${marker}\\n' >> ${JSON.stringify(markerPath)}`);
+        return;
+      }
+      if (messages.includes('VALUATION_RESTRICTION_RELEASE_FIXTURE')) {
+        textResponse(res, 'VALUATION_RESTRICTION_RELEASE_COMPLETE');
+        return;
+      }
+      if (messages.includes('VALUATION_WORKFLOW_FIXTURE')) {
+        if (!messages.includes('Enter property details')) {
+          throw new Error('Valuation workflow fixture did not receive the off-file skill instructions.');
+        }
+        if (messages.includes('Presented /workspace/valuation-qualification.docx')) {
+          textResponse(res, 'VALUATION_WORKFLOW_COMPLETE');
+        } else if (messages.includes('"type":"tool_result"') && messages.includes('VALUATION_BUILD_COMPLETE')) {
+          toolUseResponse(res, 'present', { files: [{
+            path: 'valuation-qualification.docx',
+            description: 'Synthetic off-file property valuation qualification report',
+          }] });
+        } else {
+          const command = process.env.OFFICE_SMOKE_VALUATION_COMMAND;
+          if (!command) throw new Error('Valuation workflow fixture command is unavailable.');
+          toolResponse(res, 'Build a staged off-file valuation report', command);
+        }
         return;
       }
       if (messages.includes('TODO_PREPARE_NATIVE_PROOF')) {

@@ -1,27 +1,122 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { UserQuestionError } from '@deepseek-ai/dsh-user-questions';
 import { estateValuationTools } from '../packages/estate-agents/src/index.js';
 
-const exec = { signal: new AbortController().signal } as any;
+const exec = { signal: new AbortController().signal, agent: { session: { id: 'session-1' } } } as any;
 afterEach(() => vi.unstubAllGlobals());
 
 describe('valuation learning runtime tools', () => {
   it('reads shared learning and sends mutations as JSON without accepting an agency argument', async () => {
     const request = vi.fn(async (_path: string, _options: unknown): Promise<any> => ({ revision: 2, memory: {} }));
-    const tools = estateValuationTools(request);
-    expect(tools.map(tool => tool.name)).toEqual(['estate_valuation_learning', 'estate_valuation_feedback', 'estate_valuation_outcome', 'estate_valuation_control']);
-    await tools[0]!.execute({}, exec);
+    const userQuestions = { ask: vi.fn() } as any;
+    const tools = estateValuationTools(userQuestions, request);
+    expect(tools.map(tool => tool.name)).toEqual(['estate_valuation_property_search', 'estate_valuation_learning', 'estate_valuation_feedback', 'estate_valuation_outcome', 'estate_valuation_control']);
+    await tools[1]!.execute({}, exec);
     const input = { operationId: 'feedback-0001', expectedRevision: 2, reportId: 'report-0001', propertyType: 'commercial', section: 'presentation', category: 'presentation', summary: 'Prefer smaller photo captions.', explicitReview: true };
-    await tools[1]!.execute({ input }, exec);
+    await tools[2]!.execute({ input }, exec);
     expect(request.mock.calls).toEqual([
       ['/estate-agents/valuations/learning', { signal: exec.signal }],
       ['/estate-agents/valuations/learning/feedback', { signal: exec.signal, method: 'POST', body: input }],
     ]);
   });
 
+  it('uses the native answer to read exactly the selected CRM candidate', async () => {
+    const request = vi.fn(async (path: string, _options: unknown): Promise<any> => path.includes('?q=')?{
+      candidates:[
+        {id:'crm.property:41',address:'1 Main Street',category:'residential',marketingType:'sale',factsStatus:'confirmed',revision:4,sourceRevision:4},
+        {id:'crm.property:42',address:'2 Main Street',category:'commercial',marketingType:'sale',factsStatus:'unconfirmed',revision:7,sourceRevision:7},
+      ],
+    }:{source:'crm',property:{id:'crm.property:42',address:'2 Main Street',facts:{area:{value:123}},revision:7,sourceRevision:7}});
+    const userQuestions = { ask: vi.fn(async () => ({answers:[{id:'valuation_property',selected:['2 Main Street']}]})) } as any;
+    const [search]=estateValuationTools(userQuestions, request);
+    await expect(search!.execute({query:'ab'},exec)).rejects.toThrow('3–200 characters');
+    const result=await search!.execute({query:'  Main Street  '},exec);
+    expect(result).toMatchObject({outcome:'selected',query:'Main Street',property:{id:'crm.property:42',sourceRevision:7},provenance:{source:'crm',sourceRevision:7,selection:'native_property_picker'}});
+    expect(userQuestions.ask).toHaveBeenCalledWith(expect.objectContaining({
+      signal:exec.signal,
+      questions:[expect.objectContaining({
+        id:'valuation_property',
+        options:[
+          expect.objectContaining({label:'1 Main Street'}),
+          expect.objectContaining({label:'2 Main Street'}),
+          expect.objectContaining({label:'Enter property details'}),
+        ],
+      })],
+    }));
+    expect(request.mock.calls).toEqual([
+      ['/estate-agents/valuations/properties?q=Main%20Street',{signal:exec.signal,sessionId:'session-1'}],
+      ['/estate-agents/valuations/properties/crm.property%3A42',{signal:exec.signal,sessionId:'session-1'}],
+    ]);
+  });
+
+  it('does not read CRM facts for no-match, manual or invalid selections', async () => {
+    const missingSessionRequest=vi.fn(async():Promise<any>=>({candidates:[]}));
+    const [missingSession]=estateValuationTools({ask:vi.fn()} as any,missingSessionRequest);
+    await expect(missingSession!.execute({query:'No session property'},{signal:exec.signal} as any)).resolves.toEqual({outcome:'unavailable',reason:'active_conversation_unavailable',query:'No session property',retrySearch:true});
+    expect(missingSessionRequest).not.toHaveBeenCalled();
+
+    const noMatchesRequest=vi.fn(async ():Promise<any>=>({candidates:[]}));
+    const noMatchesQuestions={ask:vi.fn()} as any;
+    const [noMatches]=estateValuationTools(noMatchesQuestions,noMatchesRequest);
+    await expect(noMatches!.execute({query:'No such property'},exec)).resolves.toEqual({outcome:'no_matches',query:'No such property',offFileSupported:true});
+    expect(noMatchesQuestions.ask).not.toHaveBeenCalled();
+
+    const candidateResponse={candidates:[{id:'p1',address:'1 Main Street',revision:1,sourceRevision:1}]};
+    const request=vi.fn(async ():Promise<any>=>candidateResponse);
+    const manualQuestions={ask:vi.fn(async()=>({answers:[{id:'valuation_property',selected:['Enter property details']}]}))} as any;
+    const [manual]=estateValuationTools(manualQuestions,request);
+    await expect(manual!.execute({query:'Main Street'},exec)).resolves.toEqual({outcome:'manual',query:'Main Street',offFileSupported:true});
+
+    const invalidQuestions={ask:vi.fn(async()=>({answers:[{id:'valuation_property',selected:['A model-invented property']}]}))} as any;
+    const [invalid]=estateValuationTools(invalidQuestions,request);
+    await expect(invalid!.execute({query:'Main Street'},exec)).resolves.toEqual({outcome:'unavailable',reason:'invalid_property_selection',query:'Main Street',retrySearch:true});
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses unique exact labels and refuses facts changed after the picker opened', async () => {
+    const request=vi.fn(async(path:string):Promise<any>=>path.includes('?q=')?{candidates:[
+      {id:'p1',address:'Same Address',revision:2,sourceRevision:2},
+      {id:'p2',address:'Same Address',revision:3,sourceRevision:3},
+    ]}:{source:'crm',property:{id:'p2',address:'Same Address',revision:4,sourceRevision:4,facts:{}}});
+    const userQuestions={ask:vi.fn(async(input:any)=>{
+      expect(input.questions[0].options.map((option:any)=>option.label)).toEqual(['Same Address — p1','Same Address — p2','Enter property details']);
+      return{answers:[{id:'valuation_property',selected:['Same Address — p2']}]};
+    })} as any;
+    const [search]=estateValuationTools(userQuestions,request);
+    await expect(search!.execute({query:'Same Address'},exec)).resolves.toEqual({outcome:'unavailable',reason:'property_changed',query:'Same Address',retrySearch:true});
+    expect(request.mock.calls[1]![0]).toBe('/estate-agents/valuations/properties/p2');
+  });
+
+  it('distinguishes a missing picker from cancellation', async () => {
+    const request=vi.fn(async():Promise<any>=>({candidates:[{id:'p1',address:'1 Main Street',revision:1,sourceRevision:1}]}));
+    const unavailable={ask:vi.fn(async()=>{throw new UserQuestionError('No picker','NO_PROVIDER');})} as any;
+    const [search]=estateValuationTools(unavailable,request);
+    await expect(search!.execute({query:'Main Street'},exec)).resolves.toEqual({outcome:'unavailable',reason:'property_picker_unavailable',query:'Main Street',retrySearch:true});
+
+    const aborted={ask:vi.fn(async()=>{throw new UserQuestionError('Stopped','ASK_ABORTED');})} as any;
+    const [cancelled]=estateValuationTools(aborted,request);
+    await expect(cancelled!.execute({query:'Main Street'},exec)).rejects.toMatchObject({code:'ASK_ABORTED'});
+  });
+
+  it('carries the live private conversation identity on production CRM search and detail reads', async () => {
+    const fetcher=vi.fn(async(input:URL|RequestInfo,_init?:RequestInit)=>{
+      const url=input instanceof URL?input:new URL(typeof input==='string'?input:input.url);
+      return url.search?Response.json({candidates:[{id:'p1',address:'1 Main Street',revision:2,sourceRevision:2}]}):Response.json({source:'crm',property:{id:'p1',address:'1 Main Street',revision:2,sourceRevision:2,facts:{}}});
+    });
+    vi.stubGlobal('fetch',fetcher);
+    const [search]=estateValuationTools({ask:vi.fn(async()=>({answers:[{id:'valuation_property',selected:['1 Main Street']}]}))} as any);
+    await expect(search!.execute({query:'Main Street'},exec)).resolves.toMatchObject({outcome:'selected'});
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    for(const call of fetcher.mock.calls){
+      const options=call[1] as RequestInit;
+      expect(new Headers(options.headers).get('x-office-session-id')).toBe('session-1');
+    }
+  });
+
   it('uses the production transport for writes and reports stale revisions as failures', async () => {
     const fetcher = vi.fn(async () => Response.json({ error: 'Learning changed. Read the latest revision.' }, { status: 409 }));
     vi.stubGlobal('fetch', fetcher);
-    const control = estateValuationTools()[3]!;
+    const control = estateValuationTools({ ask: vi.fn() } as any)[4]!;
     const input = { operationId: 'exclude-00001', expectedRevision: 1, action: 'exclude_report', reportId: 'report-0001' };
     await expect(control.execute({ input: { ...input, action: 'pause' } }, exec)).rejects.toThrow('invalid arguments');
     expect(fetcher).not.toHaveBeenCalled();

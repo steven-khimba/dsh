@@ -21,6 +21,7 @@ export function WebsitePage({ client, profile, hash, onNavigate }: FeatureProps)
   const elevated = role === 'owner' || role === 'admin';
   const section = hash === '#website/submissions' || !elevated ? 'submissions' : hash === '#website/news' ? 'news' : hash === '#website/settings' ? 'settings' : 'pages';
   const [intakeRevision, setIntakeRevision] = useState(0);
+  const [configurationFocused, setConfigurationFocused] = useState(false);
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set([section]));
   if (!visited.has(section)) setVisited(new Set([...visited, section]));
   const [website, setWebsite] = useState<{ organisationId: string; value: WebsiteConfigurationState | null }>();
@@ -58,9 +59,9 @@ export function WebsitePage({ client, profile, hash, onNavigate }: FeatureProps)
       {elevated ? <WebsiteIntakeCapabilityPanel client={client} peopleEnabled={profile.crmScope === 'full' || profile.crmPeopleEnabled === true}
         onChanged={() => { setIntakeRevision(value => value + 1); }} /> : null}
     </div> : null}
-    {elevated && visited.has('settings') ? <div hidden={section !== 'settings'}><h2>Website settings</h2><WebsiteConfigurationPanel client={client} />
-      <WebsiteRoutingPanel client={client} organisationId={profile.organisationId} />
-      <p>Manage property status and website publication in <a href="#properties" onClick={event => { event.preventDefault(); onNavigate('#properties'); }}>Properties</a>.</p>
+    {elevated && visited.has('settings') ? <div hidden={section !== 'settings'}><h2>Website settings</h2><WebsiteConfigurationPanel client={client} onFocusChange={setConfigurationFocused} />
+      <div hidden={configurationFocused}><WebsiteRoutingPanel client={client} organisationId={profile.organisationId} />
+        <p>Manage property status and website publication in <a href="#properties" onClick={event => { event.preventDefault(); onNavigate('#properties'); }}>Properties</a>.</p></div>
     </div> : null}
   </div>;
 }

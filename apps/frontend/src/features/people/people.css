@@ -416,3 +416,25 @@
   .staff-directory dl>div:last-child{grid-column:auto}
   .people-merge-review dl>div{grid-template-columns:1fr;gap:3px}
 }
+
+/* Keep names and record types distinct in selected-party rows. */
+.people-picker li>span{display:grid;gap:3px;min-width:0}
+.people-picker li>span>strong,.people-picker li>span>small{display:block;margin:0}
+
+/* Record metadata remains readable on a phone; only paired timestamps stay at 13px. */
+.people-badges span,.people-form label,.people-section label,.people-linker label,.people-search-row label,.people-directory-search label,.people-touchpoint-detail,.people-timeline small,.people-relationship-summary li small,.staff-directory dt,.staff-roles li{font-size:.875rem}
+.people-timeline time,.people-touchpoint-heading time{font-size:.8125rem}
+
+.people-record-administration{margin-top:24px;padding-top:18px;border-top:1px solid var(--line)}
+.people-record-administration h2{margin:0 0 8px;font-size:1rem}
+.people-administration-row{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 0;border-top:1px solid var(--line)}
+.people-administration-row:first-of-type{border-top:0}
+.people-administration-row>div{min-width:0}
+.people-administration-row p{margin:4px 0 0;color:var(--muted);font-size:.875rem;line-height:1.45}
+.people-administration-row button{flex:none}
+
+@media(max-width:420px){
+  .people-record-tabs{gap:8px}
+  .people-administration-row{align-items:stretch;flex-direction:column;gap:10px}
+  .people-administration-row button{align-self:flex-start;min-width:132px}
+}

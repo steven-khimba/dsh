@@ -35,6 +35,17 @@ export function MailboxView(props: { readonly controller: EmailController; reado
   const [aiDraftBusy, setAiDraftBusy] = useState(false);
   const [error, setError] = useState('');
   const actionRef = useRef(false);
+  const moreActionsRef = useRef<HTMLDetailsElement>(null);
+  const closeMoreActions = useCallback(() => { if (moreActionsRef.current) moreActionsRef.current.open = false; }, []);
+  useEffect(() => {
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      if (moreActionsRef.current?.open && event.target instanceof Node && !moreActionsRef.current.contains(event.target)) closeMoreActions();
+    };
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') closeMoreActions(); };
+    document.addEventListener('pointerdown', closeOnOutsidePointer);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => { document.removeEventListener('pointerdown', closeOnOutsidePointer); document.removeEventListener('keydown', closeOnEscape); };
+  }, [closeMoreActions]);
   useEffect(() => {
     const id = props.requestedMessageId;
     if (!id || !folder) return undefined;
@@ -200,12 +211,12 @@ export function MailboxView(props: { readonly controller: EmailController; reado
           {selectedRow?.flagsSupported !== false ? <button type="button" className="email-icon-action" aria-label={selectedRow?.flagged ? 'Unstar' : 'Star'} disabled={actionBusy} onClick={() => { run(() => mark(selectedRow?.flagged ? 'unstar' : 'star')).catch(() => undefined); }}>
             <svg viewBox="0 0 24 24" fill={selectedRow?.flagged ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z" /></svg>
           </button> : null}
-          <details className="email-more">
+          <details ref={moreActionsRef} className="email-more">
             <summary aria-label="More actions">
               <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
               <span className="email-more-label">More actions</span>
             </summary>
-            <div>{selectedRow?.flagsSupported !== false ? <button type="button" onClick={() => { run(() => mark(selectedRow?.seen ? 'unread' : 'read')).catch(() => undefined); }}>{selectedRow?.seen ? 'Mark unread' : 'Mark read'}</button> : null}<button type="button" onClick={() => { run(() => reply(true)).catch(() => undefined); }}>Reply all</button></div>
+            <div>{selectedRow?.flagsSupported !== false ? <button type="button" onClick={() => { closeMoreActions(); run(() => mark(selectedRow?.seen ? 'unread' : 'read')).catch(() => undefined); }}>{selectedRow?.seen ? 'Mark unread' : 'Mark read'}</button> : null}<button type="button" onClick={() => { closeMoreActions(); run(() => reply(true)).catch(() => undefined); }}>Reply all</button></div>
           </details>
         </div>
       </div> : <button type="button" className="email-reader-back" data-office-native-back={selected !== undefined ? '' : undefined} onClick={() => { setSelected(undefined); setDetail(undefined); setError(''); }}>← Back to messages</button>}
@@ -223,7 +234,7 @@ export function MailboxView(props: { readonly controller: EmailController; reado
     {manageFolders ? <MailFoldersDialog account={account} folders={folders} controller={props.controller} onClose={() => { setManageFolders(false); }} onChanged={refreshFolders} /> : null}
     <ConfirmDialog open={activeTrash !== undefined} title={`Move selected messages to ${activeTrash?.preview.target ?? 'Trash'}?`} confirmLabel="Confirm move" cancelLabel="Cancel" destructive busy={actionBusy} {...error ? { error } : {}}
       onClose={() => { setTrash(undefined); }} onConfirm={() => { run(confirmTrash).catch(() => undefined); }}>
-      {activeTrash ? <><p>Account: {activeTrash.selection.account} · Folder: {activeTrash.selection.folder}</p><ul>{activeTrash.preview.messages.map(message => <li key={String(message.uid)}>{message.subject || '(No subject)'} · UID {String(message.uid)}</li>)}</ul><p>This changes the provider mailbox. You can undo briefly after moving.</p></> : null}
+      {activeTrash ? <><p>Move {activeTrash.preview.messages.length} selected {activeTrash.preview.messages.length === 1 ? 'message' : 'messages'} from {activeTrash.selection.folder}?</p><ul>{activeTrash.preview.messages.map(message => <li key={String(message.uid)}>{message.subject || '(No subject)'}</li>)}</ul><p>You can undo briefly after moving.</p></> : null}
     </ConfirmDialog>
     {activeMoved ? <div className="email-toast" role="status">Moved {activeMoved.result.count} messages to {activeMoved.result.target}. {activeMoved.result.undo ? <button type="button" onClick={() => { run(undo).catch(() => undefined); }}>Undo</button> : null}</div> : null}
   </div>;

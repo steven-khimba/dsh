@@ -307,6 +307,42 @@ describe('workspace model gateway', () => {
     expect(output).not.toContain('private prompt');
   });
 
+  it('reports malformed client-tool JSON without exposing its content or claiming completion', async () => {
+    const diagnostics: ModelStreamDiagnostic[] = [];
+    const malformed = [
+      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-private","name":"write","input":{}}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"content\\":\\"private unterminated"}}\n\n',
+      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ].join('');
+    const output = await new Response(normaliseOpenRouterSse(
+      new Response(malformed).body!,
+      diagnostic => diagnostics.push(diagnostic),
+    )).text();
+
+    expect(diagnostics).toEqual([{ type: 'stream_malformed_tool_input', toolCalls: 1 }]);
+    expect(JSON.stringify(diagnostics)).not.toContain('private unterminated');
+    expect(output).toBe(malformed);
+  });
+
+  it('does not misclassify a max-token tool fragment as malformed provider output', async () => {
+    const diagnostics: ModelStreamDiagnostic[] = [];
+    const truncated = [
+      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-1","name":"write","input":{}}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"content\\":\\"truncated"}}\n\n',
+      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":2}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ].join('');
+    await new Response(normaliseOpenRouterSse(
+      new Response(truncated).body!, diagnostic => diagnostics.push(diagnostic),
+    )).text();
+    expect(diagnostics).toEqual([{ type: 'stream_completed' }]);
+  });
+
   it('rejects an oversized complete SSE frame before parsing or forwarding it', async () => {
     const frame = `data: ${'x'.repeat(4 * 1024 * 1024)}\n\n`;
     await expect(new Response(normaliseOpenRouterSse(new Response(frame).body!)).text())
@@ -379,6 +415,36 @@ describe('workspace model gateway', () => {
     });
     expect(warning).not.toHaveProperty('hostedToolSummary');
     expect(info.mock.calls.map(([entry]) => String(entry))).not.toEqual(expect.arrayContaining([expect.stringContaining('model_request_completed')]));
+  });
+
+  it('logs malformed client-tool input as a failed terminal request', async () => {
+    const { env, request } = await workspaceFixture();
+    configureOpenRouter(env);
+    const malformed = [
+      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-private","name":"write","input":{}}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"content\\":\\"private unterminated"}}\n\n',
+      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ].join('');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(malformed, { headers: { 'content-type': 'text/event-stream' } })));
+    const { info, warnings } = captureModelLogs();
+
+    const response = await request({
+      model: 'deepseek-flash', max_tokens: 8192, stream: true,
+      messages: [{ role: 'user', content: 'private request' }],
+    });
+    await response.text();
+
+    const terminal = warnings.mock.calls.map(([entry]) => JSON.parse(String(entry)))
+      .find(entry => entry.event === 'model_request_malformed_tool_input');
+    expect(terminal).toMatchObject({
+      diagnosticId: response.headers.get('x-dsh-model-diagnostic-id'), toolCalls: 1,
+    });
+    expect(JSON.stringify(terminal)).not.toContain('private unterminated');
+    expect(info.mock.calls.map(([entry]) => String(entry)))
+      .not.toEqual(expect.arrayContaining([expect.stringContaining('model_request_completed')]));
   });
 
   it('replays the captured OpenRouter stream through the pinned native adapter', async () => {

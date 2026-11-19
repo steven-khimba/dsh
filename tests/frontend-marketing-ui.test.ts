@@ -11,7 +11,7 @@ let closeServer: (() => Promise<void>) | undefined;
 let source = '';
 let styles = '';
 
-type HarnessMode = 'marketing' | 'marketing-blocked' | 'marketing-brand-blocked' | 'marketing-booleans' | 'create' | 'create-conflict' | 'create-recovery' | 'create-recovery-conflict' | 'create-uncertain' | 'marketing-job' | 'marketing-pending' | 'marketing-conflict' | 'marketing-conflict-same' | 'marketing-adoption-race' | 'marketing-video' | 'guided-campaign' | 'brand-job' | 'brand-review';
+type HarnessMode = 'marketing' | 'marketing-blocked' | 'marketing-brand-blocked' | 'marketing-booleans' | 'create' | 'create-conflict' | 'create-recovery' | 'create-recovery-conflict' | 'create-uncertain' | 'marketing-job' | 'marketing-pending' | 'marketing-conflict' | 'marketing-conflict-same' | 'marketing-adoption-race' | 'marketing-video' | 'marketing-video-disabled' | 'guided-campaign' | 'brand-job' | 'brand-review';
 const capture = async (page: Page, name: string): Promise<void> => {
   if (process.env['DSH_CAPTURE_MARKETING'] !== '1') return;
   await mkdir('/tmp/dsh-marketing-redesign', { recursive: true });
@@ -50,7 +50,7 @@ beforeAll(async () => {
         const detail = { property, assets, campaigns:[campaign], campaignPage:{hasMore:false,nextCursor:null}, jobs:[], history:[] };
         const profile = { authenticated:true, user:{id:'user-1',email:'user@example.test'}, organisationId:'org-1', organisations:[{id:'org-1',name:'Agency',role:'owner'}], agencyExperience:true, estateAgents:{enabled:true,voiceEnabled:false}, crmScope:'full' };
         const createKeys = [], createBodies = [], draftWrites = [], retryPaths = [], campaignUpdateRequests = [], factConfirmations = [], attachmentTargets = [], voiceTargets = [], navigations = [], brandActivationRequests = [];
-        let activeMode = '', propertyReads = 0, brandReads = 0, videoReads = 0, videoJobReads = 0, videoCreated = false, videoApproved = false,
+        let activeMode = '', propertyReads = 0, brandReads = 0, videoReads = 0, videoOptionsReads = 0, videoJobReads = 0, videoCreated = false, videoApproved = false,
         videoCreateBodies = [], videoApproveRequests = [], videoCampaignId = 'campaign-video', videoJobId = 'video-job-1', staleLoadAborts = 0, releaseStaleProperty, lastSavedCampaign, lastSavedJob, recoveryDraft, recoveryMaterialAttached = false, recoveryVoiceBinds = 0, recoveryDraftDeletes = 0, draftMaterialDeletes = 0, voiceDraftDeletes = 0, uncertainReloaded = false, propertyWasCreated = false, recoveryConflictTriggered = false, mountedRoot;
         const recoveryAsset = { id:'asset-recovery', kind:'particulars', filename:'recovery.pdf', contentType:'application/pdf', bytes:128 };
         const recoveryVoice = { id:'00000000-0000-4000-8000-000000000099', filename:'recovery.webm', contentType:'audio/webm', updatedAt:1, expectedChunks:1, uploadedChunks:1, complete:true };
@@ -66,6 +66,8 @@ beforeAll(async () => {
           async request(path, init = {}) {
             const method = init.method || 'GET';
             if (path === '/api/estate-agents/social-video/options') {
+              videoOptionsReads += 1;
+              if (activeMode === 'marketing-video-disabled') return { enabled:false };
               return { enabled:true, durations:[30,60], defaultDurations:[30,60], music:[{ id:'calm-01', name:'Calm Fixture', mood:'calm', durationSeconds:95 }], voices:[{ id:'21m00Tcm4TlvDq8ikWAM', name:'Rachel', accent:'American' }], narrationConfigured:true, limits:{ dailyGenerations:10 } };
             }
             if (path.startsWith('/api/estate-agents/social-video/music/')) {
@@ -232,7 +234,7 @@ beforeAll(async () => {
           navigations,
           brandActivationRequests,
           recovery: () => ({ recoveryDraft, recoveryMaterialAttached, recoveryVoiceBinds, recoveryDraftDeletes, draftMaterialDeletes, voiceDraftDeletes }),
-          counts: () => ({ propertyReads, brandReads, staleLoadAborts, videoReads, videoJobReads }),
+          counts: () => ({ propertyReads, brandReads, staleLoadAborts, videoReads, videoOptionsReads, videoJobReads }),
           video: () => ({ videoCreated, videoApproved, videoCreateBodies, videoApproveRequests }),
           releaseStale: () => { releaseStaleProperty?.(); },
           navigate: hash => { navigateJourney(hash); },
@@ -770,7 +772,8 @@ describe('frontend marketing browser interactions', () => {
       const approve = page.getByRole('button', { name: 'Approve social video' });
       await expect.poll(() => approve.count(), { timeout: 18_000 }).toBe(1);
       await expect.poll(() => approve.isEnabled(), { timeout: 14_000 }).toBe(true);
-      await expect.poll(() => page.locator('.mk-video-result video').count(), { timeout: 4_000 }).toBe(2);
+      await expect.poll(() => page.locator('.mk-video-result video').count(), { timeout: 4_000 }).toBe(1);
+      await expect.poll(() => page.locator('.mk-video-variants button').count(), { timeout: 4_000 }).toBe(2);
       await page.getByRole('button', { name: 'Edit and regenerate' }).click();
       const durationEditors = page.locator('.mk-video-editor-duration');
       await expect.poll(() => durationEditors.count()).toBe(2);
@@ -793,4 +796,15 @@ describe('frontend marketing browser interactions', () => {
       expect(created.videoCreateBodies[0]).toMatchObject({ revision: 4, durations: [30, 60], musicId: 'calm-01', narration: { enabled: true, voiceId: '21m00Tcm4TlvDq8ikWAM' } });
     } finally { await page.context().close(); }
   }, 45_000);
+
+  it('settles after one disabled social-video options read', async () => {
+    const page = await pageWithHarness('marketing-video-disabled');
+    try {
+      await page.getByRole('button', { name: '4. Social video' }).click();
+      await expect.poll(() => page.getByText('not enabled for this agency yet').count()).toBe(1);
+      await expect.poll(async () => page.evaluate(() => (window as unknown as { MarketingHarness: { counts(): { videoReads: number; videoOptionsReads: number } } }).MarketingHarness.counts())).toMatchObject({ videoReads: 1, videoOptionsReads: 1 });
+      await page.waitForTimeout(250);
+      expect(await page.evaluate(() => (window as unknown as { MarketingHarness: { counts(): { videoReads: number; videoOptionsReads: number } } }).MarketingHarness.counts())).toMatchObject({ videoReads: 1, videoOptionsReads: 1 });
+    } finally { await page.context().close(); }
+  });
 });

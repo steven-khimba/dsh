@@ -1,5 +1,6 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -9,6 +10,7 @@ const python = process.env.DSH_PRIMARY_RUNTIME
   : 'python3';
 const calculations = resolve('packages/estate-agents/skills/property-valuation/scripts/valuation_calculations.py');
 const builder = resolve('packages/estate-agents/skills/property-valuation/scripts/build_valuation_report.py');
+const staging = resolve('packages/estate-agents/skills/property-valuation/scripts/stage_valuation_report.py');
 const temporary: string[] = [];
 
 function directory(): string {
@@ -19,6 +21,22 @@ function directory(): string {
 
 function json(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+function execute(file: string, args: string[]): Promise<string> {
+  return new Promise((resolvePromise, reject) => {
+    execFile(file, args, { encoding: 'utf8' }, (error, stdout) => {
+      if (error) reject(error); else resolvePromise(stdout);
+    });
+  });
+}
+
+async function waitForFile(path: string): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    if (existsSync(path)) return;
+    await delay(10);
+  }
+  throw new Error(`Timed out waiting for ${path}`);
 }
 
 function baseReport(): any {
@@ -126,6 +144,8 @@ describe('property valuation Word report builder', () => {
     expect(content).toContain('Completed Sale');
     expect(content).toContain('measurement-1');
     expect(content).toContain('Please find enclosed our valuation report.');
+    expect(content).toMatch(/Covering Letter.*Property Valuation Report.*Instructions and Scope.*Valuation Conclusion.*Appendix 1 Valuation Evidence.*Appendix 2 Assumptions and Limitations/u);
+    expect(content).toMatch(/Signature +_+ Qualified Valuer Registered valuer/u);
     expect(content).toContain('Net Annual Rent');
     expect(content).toContain('€62,500.00');
     expect(content).not.toContain('Draft status');
@@ -167,6 +187,55 @@ describe('property valuation Word report builder', () => {
     expect(badSource.status).toBe(2);
     expect(badSource.stderr).toContain('must be HTTP or HTTPS');
     expect(spawnSync(python, [builder, input, join(dir, 'bad.pdf')], { encoding: 'utf8' }).status).toBe(2);
+  });
+
+  it('keeps a report draft until assignment and evidence provenance are complete', () => {
+    const dir = directory();
+    const input = join(dir, 'missing-provenance.json');
+    const output = join(dir, 'missing-provenance.docx');
+    const payload = baseReport();
+    payload.assignment.county = '';
+    payload.evidence[0].source = {};
+    json(input, payload);
+    const result = JSON.parse(execFileSync(python, [builder, input, output], { encoding: 'utf8' }));
+    expect(result.status).toBe('draft');
+    expect(result.issues).toEqual(expect.arrayContaining([
+      'Confirm assignment county.',
+      'Record the source title for evidence item 1.',
+      'Record the source date for evidence item 1.',
+    ]));
+  });
+
+  it('keeps a report draft when its calculation and conclusion currencies differ', () => {
+    const dir = directory();
+    const calculationInput = join(dir, 'calculation-input.json');
+    const calculationOutput = join(dir, 'calculation-output.json');
+    json(calculationInput, { currency: 'EUR', operations: [{ id: 'income-check', method: 'income_capitalisation',
+      inputs_confirmed: true, net_annual_rent: '62500', yield_percent: '5', evidence_refs: ['sale-1'] }] });
+    execFileSync(python, [calculations, calculationInput, '--output', calculationOutput]);
+    const reportInput = join(dir, 'currency-mismatch.json');
+    const reportOutput = join(dir, 'currency-mismatch.docx');
+    const payload = baseReport();
+    payload.valuation.currency = 'GBP';
+    json(reportInput, payload);
+    const result = JSON.parse(execFileSync(python, [builder, reportInput, reportOutput, '--calculations', calculationOutput],
+      { encoding: 'utf8' }));
+    expect(result.status).toBe('draft');
+    expect(result.issues).toContain('The calculation schedule currency does not match the valuation conclusion currency.');
+  });
+
+  it('returns a structured input error for text that cannot be written to Word XML', () => {
+    const dir = directory();
+    const input = join(dir, 'invalid-xml-text.json');
+    const output = join(dir, 'invalid-xml-text.docx');
+    const payload = baseReport();
+    payload.sections.location = 'Invalid vertical tab\u000btext';
+    json(input, payload);
+    const result = spawnSync(python, [builder, input, output], { encoding: 'utf8' });
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stderr)).toMatchObject({ ok: false });
+    expect(result.stderr).toContain('cannot be written to Word');
+    expect(result.stderr).not.toContain('Traceback');
   });
 
   it('rejects impossible calendar dates and non-ISO confirmation dates', () => {
@@ -288,5 +357,162 @@ describe('property valuation Word report builder', () => {
     expect(content).toContain('Completed sale');
     expect(content).toContain('0%');
     expect(content).not.toContain("['0']%");
+  });
+});
+
+describe('property valuation staged report generation', () => {
+  function stage(dir: string, section: string, value: unknown): void {
+    const input = join(dir, `${section}-input.json`);
+    json(input, value);
+    execFileSync(python, [staging, 'put', join(dir, 'staged'), section, input]);
+  }
+
+  it('checkpoints short sections and builds a report without repeating intake', () => {
+    const dir = directory();
+    const work = join(dir, 'staged');
+    const report = baseReport();
+    const initial = JSON.parse(execFileSync(python, [staging, 'init', work, '--report-id', 'report-opaque-1'], { encoding: 'utf8' }));
+    expect(initial).toMatchObject({ ok: true, readyForDraft: false, reportId: 'report-opaque-1' });
+    expect(initial.missingCoreSections).toEqual(['assignment', 'dates', 'inspection', 'property', 'sections']);
+    const premature = spawnSync(python, [staging, 'build', work, join(dir, 'premature.docx')], { encoding: 'utf8' });
+    expect(premature.status).toBe(2);
+    expect(premature.stderr).toContain('checkpoint the core report sections');
+
+    for (const [section, value] of Object.entries(report)) stage(dir, section, value);
+    const status = JSON.parse(execFileSync(python, [staging, 'status', work], { encoding: 'utf8' }));
+    expect(status).toMatchObject({ ok: true, readyForDraft: true, missingCoreSections: [] });
+
+    const output = join(dir, 'report.docx');
+    const built = JSON.parse(execFileSync(python, [staging, 'build', work, output], { encoding: 'utf8' }));
+    expect(built).toMatchObject({ ok: true, status: 'final', reportId: 'report-opaque-1' });
+    expect(built.output).toBe(output);
+    expect(documentText(output)).toContain('€1,250,000.00 (one million two hundred and fifty thousand euro)');
+
+    const manifest = execFileSync(python, ['-c', `print(open(${JSON.stringify(join(work, 'manifest.json'))}).read())`], { encoding: 'utf8' });
+    expect(manifest).toContain('report-opaque-1');
+    expect(manifest).not.toContain('Example Client Limited');
+    expect(manifest).not.toContain('1 Example Square');
+  });
+
+  it('serialises concurrent section updates and keeps private provenance out of the report', async () => {
+    const dir = directory();
+    const work = join(dir, 'staged');
+    const report = baseReport();
+    execFileSync(python, [staging, 'init', work, '--report-id', 'concurrent-1']);
+    for (const [section, value] of Object.entries(report)) {
+      if (section !== 'assignment' && section !== 'property') stage(dir, section, value);
+    }
+    const assignment = join(dir, 'concurrent-assignment.json');
+    const property = join(dir, 'concurrent-property.json');
+    json(assignment, report.assignment);
+    json(property, report.property);
+    await Promise.all([
+      execute(python, [staging, 'put', work, 'assignment', assignment]),
+      execute(python, [staging, 'put', work, 'property', property]),
+    ]);
+    stage(dir, 'private_metadata', { crm: null, source: 'manual intake', marker: 'PRIVATE-MARKER-DO-NOT-RENDER' });
+    const status = JSON.parse(execFileSync(python, [staging, 'status', work], { encoding: 'utf8' }));
+    expect(status.sections).toEqual(expect.arrayContaining(['assignment', 'property', 'private_metadata']));
+    const output = join(dir, 'concurrent.docx');
+    execFileSync(python, [staging, 'build', work, output]);
+    expect(documentText(output)).not.toContain('PRIVATE-MARKER-DO-NOT-RENDER');
+  });
+
+  it('preserves checkpoints and the last good DOCX when generation must be corrected and retried', () => {
+    const dir = directory();
+    const work = join(dir, 'staged');
+    const output = join(dir, 'report.docx');
+    const report = baseReport();
+    execFileSync(python, [staging, 'init', work, '--report-id', 'retry-1']);
+    for (const [section, value] of Object.entries(report)) stage(dir, section, value);
+    execFileSync(python, [staging, 'build', work, output]);
+    const goodText = documentText(output);
+
+    stage(dir, 'evidence', [{ ...report.evidence[0], status: 'invented-status' }]);
+    const failed = spawnSync(python, [staging, 'build', work, output], { encoding: 'utf8' });
+    expect(failed.status).toBe(2);
+    expect(JSON.parse(failed.stderr)).toMatchObject({ ok: false });
+    expect(documentText(output)).toBe(goodText);
+    expect(JSON.parse(execFileSync(python, [staging, 'status', work], { encoding: 'utf8' })).sections).toContain('assignment');
+
+    stage(dir, 'evidence', report.evidence);
+    const retried = JSON.parse(execFileSync(python, [staging, 'build', work, output], { encoding: 'utf8' }));
+    expect(retried.status).toBe('final');
+  });
+
+  it('does not let a slow stale build replace a report generated from newer checkpoints', async () => {
+    const dir = directory();
+    const work = join(dir, 'staged');
+    const output = join(dir, 'report.docx');
+    const report = baseReport();
+    execFileSync(python, [staging, 'init', work, '--report-id', 'stale-build-1']);
+    for (const [section, value] of Object.entries(report)) stage(dir, section, value);
+    execFileSync(python, [staging, 'build', work, output]);
+    const goodText = documentText(output);
+    const ready = join(dir, 'build-ready');
+    const resume = join(dir, 'build-resume');
+    const harness = [
+      'import importlib.util, json, pathlib, sys, time',
+      `script=pathlib.Path(${JSON.stringify(staging)})`,
+      "sys.path.insert(0, str(script.parent))",
+      "spec=importlib.util.spec_from_file_location('stage_valuation_report_test', script)",
+      'stage=importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(stage)',
+      'real_build=stage.build',
+      'def paused_build(payload, output, external):',
+      ` pathlib.Path(${JSON.stringify(ready)}).write_text('ready')`,
+      ` while not pathlib.Path(${JSON.stringify(resume)}).exists(): time.sleep(0.01)`,
+      ' return real_build(payload, output, external)',
+      'stage.build=paused_build',
+      'try:',
+      ` result=stage.build_report(pathlib.Path(${JSON.stringify(work)}), pathlib.Path(${JSON.stringify(output)}), None)`,
+      ' print(json.dumps(result))',
+      'except Exception as error:',
+      " print(json.dumps({'ok':False,'error':str(error)}), file=sys.stderr)",
+      ' raise SystemExit(2)',
+    ].join('\n');
+    const child = spawn(python, ['-c', harness], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => { stderr += String(chunk); });
+    const completed = new Promise<number | null>(resolvePromise => {
+      child.once('close', resolvePromise);
+    });
+    try {
+      await waitForFile(ready);
+      stage(dir, 'property', { ...report.property, address: '2 Newer Square, Dublin' });
+      writeFileSync(resume, 'resume');
+      expect(await completed).toBe(2);
+    } finally {
+      if (child.exitCode === null) child.kill();
+    }
+    expect(stderr).toContain('staged report changed while the document was being generated');
+    expect(documentText(output)).toBe(goodText);
+    const retried = JSON.parse(execFileSync(python, [staging, 'build', work, output], { encoding: 'utf8' }));
+    expect(retried.status).toBe('final');
+    expect(documentText(output)).toContain('2 Newer Square, Dublin');
+  });
+
+  it('rejects malformed section shapes, unsafe text and out-of-band checkpoint edits', () => {
+    const dir = directory();
+    const work = join(dir, 'staged');
+    execFileSync(python, [staging, 'init', work, '--report-id', 'integrity-1']);
+
+    const badShape = join(dir, 'bad-shape.json');
+    json(badShape, []);
+    expect(spawnSync(python, [staging, 'put', work, 'assignment', badShape], { encoding: 'utf8' }).status).toBe(2);
+    const badText = join(dir, 'bad-text.json');
+    json(badText, { location: 'bad\u000btext' });
+    const invalidXml = spawnSync(python, [staging, 'put', work, 'sections', badText], { encoding: 'utf8' });
+    expect(invalidXml.status).toBe(2);
+    expect(invalidXml.stderr).toContain('cannot be written to Word');
+
+    stage(dir, 'assignment', baseReport().assignment);
+    const manifest = JSON.parse(execFileSync(python, ['-c', `import json; print(json.dumps(json.load(open(${JSON.stringify(join(work, 'manifest.json'))}))))`], { encoding: 'utf8' }));
+    const assignmentCheckpoint = join(work, 'sections', `assignment-${manifest.sections.assignment.sha256}.json`);
+    writeFileSync(assignmentCheckpoint, '{"changed":true}\n');
+    const tampered = spawnSync(python, [staging, 'status', work], { encoding: 'utf8' });
+    expect(tampered.status).toBe(2);
+    expect(tampered.stderr).toContain('changed outside the staging helper');
   });
 });

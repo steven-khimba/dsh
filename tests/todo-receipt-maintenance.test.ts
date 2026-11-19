@@ -211,6 +211,9 @@ describe('To-Do receipt maintenance', () => {
       records.put('proactive:receipt:other', JSON.stringify({ sessionId: 'other', rootSessionId: 'other-root', before: { title: 'keep', conversations: ['unrelated'] } }));
       records.put('proactive:receipt:created', JSON.stringify({ sessionId: 'other', rootSessionId: 'other-root', before: null }));
       records.put('proactive:receipt:snapshot', JSON.stringify({ sessionId: 'other', rootSessionId: 'other-root', before: { conversations: ['deleted', 'unrelated'] } }));
+      records.put('proactive:receipt:message-source', JSON.stringify({ sessionId: 'other', rootSessionId: 'other-root', before: {
+        conversations: [], sources: [{ type: 'message', id: '1', parentId: 'deleted' }],
+      } }));
       records.put('proactive:receipt:malformed-snapshot', JSON.stringify({ sessionId: 'other', rootSessionId: 'other-root', before: { conversations: 'invalid' } }));
       records.put('proactive:receipt:broken', '{broken');
       records.put('proactive:receipt:missing-root', JSON.stringify({ sessionId: 'other', before: { title: 'unowned' } }));

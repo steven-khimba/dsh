@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { isDirectExecution } from './guard-filesystem.mjs';
 
 export const runtimeBaseFiles = [
   'runtime/Dockerfile.base',
@@ -60,4 +61,6 @@ export function ensureLocalRuntimeBase(imageTag = 'dsh-office-runtime-base:local
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`Runtime base image build failed (${String(result.signal ?? result.status)}).`);
 }
+
+if (isDirectExecution(import.meta.url)) ensureLocalRuntimeBase();
 

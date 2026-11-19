@@ -103,7 +103,7 @@ export function TodoCaptureDialog({ input, identity, client, onClose, onReview, 
       ? 'This earlier request cannot be retried safely. Check To-Do, then explicitly discard it before starting another.'
       : 'This to-do may already have been saved. Check To-Do before retrying or discarding the exact request.';
 
-  return <Dialog open title="Add to To-Do" presentation="editor" busy={busy} onClose={uncertain ? (onReview ?? onClose) : onClose}>
+  return <Dialog open title="Add to To-Do" presentation={input.source?.type === 'calendar' ? 'confirmation' : 'editor'} busy={busy} onClose={uncertain ? (onReview ?? onClose) : onClose}>
     <form onSubmit={event => { submit(event).catch(() => undefined); }}>
       <label>To-do<input required disabled={busy || uncertain} maxLength={200} value={title} onChange={event => { setTitle(event.currentTarget.value); }} /></label>
       {sources.length ? <p>Linked to the selected {sources[0]?.type.replaceAll('_', ' ')}.</p> : null}

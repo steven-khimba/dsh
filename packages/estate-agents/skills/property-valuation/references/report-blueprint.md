@@ -5,16 +5,14 @@ This is a de-identified structural starting point, distilled from a supplied com
 ## Document sequence
 
 1. **Covering letter** — recipient, client reference, property or portfolio identity, report date, enclosure wording and named signatory. Use singular or plural consistently. The builder accepts plain text or `{date, addressee, subject, body, closing, signatory, signatory_title}`.
-2. **Title page** — report type, property identity, instructed client, valuation date and status such as draft or final.
-3. **Executive result** — interest valued, basis, valuation date, amount and short statement of the principal assumptions and limitations. Do not put a value here until the valuer confirms it.
-4. **Instruction and scope** — client and addressee; intended use; reliance; identity and competence of valuer; conflicts and disclosures; terms of engagement; report, inspection and valuation dates; currency; extent of inspection, investigations and information relied upon.
-5. **Property identity and location** — canonical CRM ID and revision in working provenance, address, Eircode, county, folio or map reference where supplied, site boundary, locality, access, transport and material location factors with sources.
-6. **Property description** — use, construction, age, accommodation, site and floor areas with measurement basis, condition, access, parking, yards, loading, fixtures, services, BER and photographs. Separate observations from client-supplied facts.
-7. **Legal, planning and occupation** — interest valued, title evidence, easements, covenants, leases, rent and reviews, service or management charges, planning history, zoning, building control and statutory matters. Label assumptions clearly.
-8. **Market and evidence** — market context relevant to the valuation date; comparable schedule; provenance and evidence date; verification; differences and adjustments; rejected evidence and reasons.
-9. **Valuation analysis** — selected approach and rationale; inputs and units; calculations; reconciliation; sensitivity; limitations; agreed assumptions and special assumptions.
-10. **Opinion and signature** — confirmed amount in figures and words, currency and VAT/tax basis where applicable, interest, basis and valuation date; signatory and qualifications; report date.
-11. **Appendices** — definitions and concise standards citations; calculation schedules; comparable evidence; exclusions and assumptions tailored to work actually performed; maps; photographs and captions; lease or planning summaries; other source schedules.
+2. **Title page** — centred report title in a grey band, with the subject property, client, date and draft status below or in the title. Use the supplied report's restrained serif typography and put the report body on the following page.
+3. **Instruction and scope** — client and addressee, intended use, reliance, responsible valuer, conflicts and disclosures, terms of engagement, interest, basis and separate report, inspection and valuation dates.
+4. **Inspection, location and description** — inspection extent, investigations and sources. Record the exact property address, Eircode, county, boundaries and relevant local context. Describe the accommodation, measurements, condition, services and other material facts with their sources. Keep confirmed CRM identity and revision in private provenance when linked.
+5. **Tenure, planning and risk** — interest and occupation, title, applicable leases and outgoings, planning and building-control evidence and condition. Describe material assumptions and limits.
+6. **Valuation conclusion and review** — amount in figures and words, basis, interest, valuation date, currency, tax treatment and the valuer's confirmed review and signatory details. Label any supplied provisional amount clearly in a draft.
+7. **Appendix 1 when evidence is available** — verified sources and market evidence, evidence status, selected methods, adjustments, calculation schedules, reconciliation, sensitivity and concise standards references.
+8. **Assumptions and limitations appendix** — material assumptions, agreed exclusions and restrictions tailored to the work performed.
+9. **Photographs appendix when authorised images are supplied** — identification images and dated captions with their sources. Attach maps and further source schedules where material and permitted.
 
 ## Fidelity and correction rules
 

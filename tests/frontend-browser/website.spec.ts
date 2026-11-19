@@ -101,6 +101,7 @@ test('Submissions remains available to staff after the editorial hand-off', asyn
   const office = await mountWebsite(page, '', '320px');
   await expect(office.getByRole('heading', { name: 'Website submissions' })).toBeVisible();
   await expect(office.getByText('No website submissions found.')).toBeVisible();
+  await expect(office.getByRole('heading', { name: 'Online submissions' })).toHaveCount(0);
   await expect(office.getByRole('link', { name: 'News', exact: true })).toHaveCount(0);
   await expect.poll(() => office.locator('main').evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });

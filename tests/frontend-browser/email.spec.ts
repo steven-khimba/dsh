@@ -153,6 +153,40 @@ test('returning to Drafts does not restore a deleted draft from the initial list
   await expect(page.getByRole('button', { name: /Saved subject/u })).toHaveCount(0);
 });
 
+test('a lost send response reconciles a saved server receipt instead of offering another send', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/email-proof?send=lost-sent&preview-attachment');
+  await page.getByRole('button', { name: 'Open local drafts' }).click();
+  await page.getByRole('button', { name: /Saved subject/u }).click();
+  await page.getByRole('button', { name: 'Review before sending' }).click();
+  const attachment = page.getByRole('link', { name: 'Download to check' });
+  await expect(attachment).toHaveAttribute('href', '/api/dsh-email/drafts?workspace=proof-workspace&preview=preview-stored-draft&attachment=proof-attachment');
+  await expect(attachment).toHaveAttribute('download', 'Viewing notes.pdf');
+  await page.getByRole('checkbox', { name: /I checked the sender/u }).check();
+  await page.getByRole('button', { name: 'Confirm send', exact: true }).click();
+
+  await expect(page.getByRole('status').filter({ hasText: 'server receipt confirms that the email was submitted' })).toBeVisible();
+  await expect(page.getByText('Server receipt saved. This draft cannot send again.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm send', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('a rejected send brings its recovery message into view on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/email-proof?send=rejected');
+  await page.getByRole('button', { name: 'Open local drafts' }).click();
+  await page.getByRole('button', { name: /Saved subject/u }).click();
+  await page.getByRole('button', { name: 'Review before sending' }).click();
+  await page.getByRole('checkbox', { name: /I checked the sender/u }).check();
+  await page.getByRole('button', { name: 'Confirm send', exact: true }).click();
+
+  const recovery = page.getByRole('alert').filter({ hasText: 'The refreshed draft is still marked as unsent.' });
+  await expect(recovery).toBeInViewport();
+  await expect(recovery).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Confirm send', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Review before sending' })).toBeEnabled();
+});
+
 async function openEditedDraft(page: Page): Promise<void> {
   await page.goto('/email-proof');
   await page.getByRole('button', { name: 'Open local drafts' }).click();
@@ -213,6 +247,8 @@ test('desktop reader keeps secondary actions accessible and fits the workspace',
   await expect(page.getByRole('button', { name: 'Reply all', exact: true })).toBeHidden();
   await page.getByText('More actions', { exact: true }).click();
   await expect(page.getByRole('button', { name: 'Reply all', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Mark unread', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Reply all', exact: true })).toBeHidden();
   const bounds = await page.locator('.email-workbench').boundingBox();
   expect(bounds).not.toBeNull();
   expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(736);

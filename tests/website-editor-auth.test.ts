@@ -98,7 +98,7 @@ describe('website editor authorisation', () => {
     });
   });
 
-  it('exchanges and scopes editor grants on the shared production host', async () => {
+  it('does not consume a code for a wrong verifier and scopes the grant on the shared production host', async () => {
     const { env, db } = await environment(); configure(env);
     env.WORKSPACE_ROUTING = 'shared';
     const { response, verifier } = await authorise(env, 'pages');

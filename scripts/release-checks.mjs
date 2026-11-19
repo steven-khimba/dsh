@@ -41,11 +41,20 @@ export async function verifyReleaseChecks(sha, token, request = fetch) {
   console.log(`Verified GitHub Actions run ${String(run.id)} for ${sha}.`);
 }
 
-export async function verifyCurrentReleaseChecks() {
-  const sha = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).trim();
-  if (process.env.WORKERS_CI === '1' && process.env.WORKERS_CI_COMMIT_SHA !== sha) {
+/** @param {string} sha @param {NodeJS.ProcessEnv} [environment] */
+export function verifyWorkersBuildSource(sha, environment = process.env) {
+  if (environment.WORKERS_CI !== '1') return;
+  if (environment.WORKERS_CI_COMMIT_SHA !== sha) {
     throw new Error('The Cloudflare build commit does not match the checked-out Git commit.');
   }
+  if (environment.WORKERS_CI_BRANCH !== 'release/production') {
+    throw new Error('Production Workers Builds must run from the protected release/production branch.');
+  }
+}
+
+export async function verifyCurrentReleaseChecks() {
+  const sha = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).trim();
+  verifyWorkersBuildSource(sha);
   await verifyReleaseChecks(sha, process.env.DSH_GITHUB_ACTIONS_READ_TOKEN);
 }
 

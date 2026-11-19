@@ -24,11 +24,13 @@ const RECOVERY_CONTEXT = 'A model connection retry was cancelled because newer u
 export class SessionRecoveryGuard {
   static inject = ['agents'];
   private pending = new WeakMap<Agent, PendingRetry>();
+  private malformedRetry = new WeakMap<Agent, PendingRetry>();
 
   constructor(private ctx: Context) {
     ctx.on('session/event', (session, event) => {
       const agent = ctx.agents.get(session.id);
       if (!agent) return;
+      if (event.type === 'step/end' || event.type === 'turn/end') this.malformedRetry.delete(agent);
       // The retry plugin only emits this event after selecting a retry policy.
       if (event.type === 'llm/retry') {
         this.pending.set(agent, { turn: event.data.turn, step: event.data.step });
@@ -43,6 +45,19 @@ export class SessionRecoveryGuard {
 
     ctx.on('agent/inbox/inserted', ({ agent, message }) => {
       if (message.source.kind === 'user') this.cancelIfSteered(agent);
+    });
+
+    // A malformed provider response cannot execute tools because the agent loop
+    // validates and settles the whole assistant attempt before tool dispatch.
+    // Retry the same step once so previously completed steps remain durable and
+    // are not replayed. Keep this separate from transport recovery, whose two-
+    // retry policy must remain unchanged.
+    ctx.on('agent/request-error', async ({ agent, turn, step, failure, signal }, next) => {
+      if (failure.code !== 'MALFORMED_RESPONSE') return next();
+      const retried = this.malformedRetry.get(agent);
+      if (signal.aborted || (retried?.turn === turn && retried.step === step)) return next();
+      this.malformedRetry.set(agent, { turn, step });
+      return { kind: 'retry' };
     });
   }
 

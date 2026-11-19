@@ -22,6 +22,8 @@
 }
 
 .file-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   min-height: 72px;
   padding: 14px 0;
 }
@@ -33,28 +35,17 @@
   line-height: 1.4;
 }
 
-.file-list .row-button {
-  min-height: 0;
-  padding: 0;
-}
+.file-list li > span { grid-column:1; }
+.file-row-actions { grid-column:2; grid-row:1 / span 2; display:flex; align-items:center; gap:2px; }
+.file-row-actions .ghost-icon-button { color:var(--blue); }
+.file-row-actions .danger-text { color:light-dark(#a02216,#ffaca3); }
 
-.file-list li > .actions {
-  margin-top: 0;
-}
-
-.file-list li > .actions > a,
-.file-actions summary {
-  display: inline-flex;
-  min-height: 44px;
-  align-items: center;
-  color: var(--blue);
-  text-decoration: none;
-}
-
-.file-list li > .actions > a:hover,
-.file-actions summary:hover {
-  text-decoration: underline;
-}
+.work-header-actions { display:flex; align-items:center; gap:12px; }
+.work-runtime { display:flex; align-items:center; gap:8px; min-height:44px; color:var(--muted); font-size:.875rem; }
+.work-runtime .text-button { min-height:44px; }
+.work-starters .starter-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.work-starters .starter-grid > button { display:flex; align-items:center; justify-content:space-between; gap:16px; width:100%; min-height:52px; padding:10px 14px; text-align:left; }
+.work-starters .starter-grid > button span { color:var(--muted); font-size:1rem; }
 
 .files-empty {
   margin: 0;
@@ -75,4 +66,9 @@
     min-height: 0;
     padding: 16px 0;
   }
+
+  .work-header-actions { align-items:flex-end; flex-direction:column-reverse; gap:2px; }
+  .work-runtime { min-height:36px; }
+  .work-starters .starter-grid { grid-template-columns:1fr; gap:8px; }
+  .work-starters .starter-grid > button { min-height:48px; }
 }

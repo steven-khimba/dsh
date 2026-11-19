@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useId,
   useRef,
   useState,
@@ -24,12 +25,12 @@ export function PhotosPanel({
   property,
   client,
   onSaved,
-  onPreview,
+  onDirtyChange,
 }: {
   readonly property: CatalogueProperty;
   readonly client: PropertyClient;
   readonly onSaved: (property: CatalogueProperty) => void;
-  readonly onPreview?: () => void;
+  readonly onDirtyChange?: (dirty: boolean) => void;
 }) {
   const selectionId = useId();
   const [photos, setPhotos] = useState<EditablePhoto[]>(() =>
@@ -42,6 +43,7 @@ export function PhotosPanel({
   const [dirty, setDirty] = useState(false);
   const [failed, setFailed] = useState(false);
   const [reordering, setReordering] = useState(false);
+  const [selectingBrochure, setSelectingBrochure] = useState(false);
   const [actionUrl, setActionUrl] = useState<string>();
   const [roomLabel, setRoomLabel] = useState("");
   const savingRef = useRef(false);
@@ -62,16 +64,41 @@ export function PhotosPanel({
   const brochure = active.filter(
     (photo) => photo.brochureEligible && photo.includeInBrochure,
   );
+  const availableFilters = [
+    ...(active.length ? [["all", "All", active.length] as const] : []),
+    ...(brochure.length && brochure.length !== active.length
+      ? [["brochure", "Brochure", brochure.length] as const]
+      : []),
+    ...(archived.length
+      ? [["archived", "Archived", archived.length] as const]
+      : []),
+  ];
+  const effectiveFilter = availableFilters.some(([value]) => value === filter)
+    ? filter
+    : (availableFilters[0]?.[0] ?? "all");
+  const readOnly = Boolean(property.archivedAt);
+  const canSelectBrochure =
+    !readOnly &&
+    photos.length > 1 &&
+    active.some((photo) => photo.brochureEligible);
+  const canReorder = !readOnly && active.length > 1;
+  const effectiveReordering = reordering && canReorder;
   const visible =
-    filter === "archived"
+    effectiveFilter === "archived"
       ? archived
-      : filter === "brochure"
+      : effectiveFilter === "brochure"
         ? brochure
         : active;
-  const readOnly = Boolean(property.archivedAt);
   const actionPhoto = photos.find((photo) => photo.url === actionUrl);
+  useEffect(
+    () => () => {
+      onDirtyChange?.(false);
+    },
+    [onDirtyChange],
+  );
   const changed = () => {
     setDirty(true);
+    onDirtyChange?.(true);
     setFeedback("");
     setFailed(false);
   };
@@ -192,6 +219,7 @@ export function PhotosPanel({
       const updated = await client.get(property.id);
       pendingSave.current = undefined;
       setDirty(false);
+      onDirtyChange?.(false);
       onSaved(updated);
       setFeedback("Photo settings saved.");
     } catch (error) {
@@ -220,7 +248,7 @@ export function PhotosPanel({
   };
   return (
     <section
-      className="property-panel property-photos-panel"
+      className={`property-panel property-photos-panel${photos.length === 1 ? " property-photos-panel--single" : ""}`}
       aria-label="Property photos"
     >
       <header className="photo-section-heading">
@@ -229,27 +257,66 @@ export function PhotosPanel({
           {saving ? "Saving…" : readOnly ? "Read only" : "Unsaved changes"}
         </span></p> : null}
       </header>
-      <div className="photo-filters" role="group" aria-label="Photo filters">
-        {(
-          [
-            ["all", "All", active.length],
-            ["brochure", "Brochure", brochure.length],
-            ["archived", "Archived", archived.length],
-          ] as const
-        ).map(([value, label, count]) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={filter === value}
-            onClick={() => {
-              setFilter(value);
-            }}
-          >
-            {label} <span>{count}</span>
-          </button>
-        ))}
-      </div>
-      {reordering ? (
+      {availableFilters.length > 1 || canSelectBrochure || canReorder ? (
+        <div className="photo-toolbar">
+        {availableFilters.length > 1 ? (
+          <div className="photo-filters" role="group" aria-label="Photo filters">
+            {availableFilters.map(([value, label, count]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={effectiveFilter === value}
+                onClick={() => {
+                  setFilter(value);
+                  setSelectingBrochure(false);
+                  setReordering(false);
+                }}
+              >
+                {label} <span>{count}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {canSelectBrochure || canReorder ? (
+          <div className="photo-toolbar-actions">
+            {canSelectBrochure ? (
+              <button
+                type="button"
+                className="photo-brochure-select-toggle"
+                aria-pressed={selectingBrochure}
+                disabled={saving}
+                onClick={() => {
+                  setFilter("all");
+                  setReordering(false);
+                  setSelectingBrochure(!selectingBrochure);
+                }}
+              >
+                {selectingBrochure ? "Done selecting" : "Select brochure photos"}
+              </button>
+            ) : null}
+            {canReorder ? (
+              <button
+                type="button"
+                className="photo-reorder-toggle"
+                aria-pressed={effectiveReordering}
+                disabled={saving}
+                onClick={() => {
+                  setFilter("all");
+                  setSelectingBrochure(false);
+                  setReordering(!reordering);
+                }}
+              >
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M4 6h16M4 12h11M4 18h6" />
+                </svg>
+                {effectiveReordering ? "Done reordering" : "Reorder"}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        </div>
+      ) : null}
+      {effectiveReordering ? (
         <p className="photo-reorder-help" role="status">
           Drag the dotted handles, or use the arrows to change the photo order.
         </p>
@@ -258,9 +325,9 @@ export function PhotosPanel({
         <ul
           className="property-photos"
           aria-label={
-            filter === "archived"
+            effectiveFilter === "archived"
               ? "Archived photos"
-              : filter === "brochure"
+              : effectiveFilter === "brochure"
                 ? "Brochure photos"
                 : "Property photos"
           }
@@ -274,12 +341,19 @@ export function PhotosPanel({
             const activeIndex = active.findIndex(
               (item) => item.url === photo.url,
             );
-            const label =
-              photo.roomLabel || `Property photo ${String(index + 1)}`;
+            const accessibleLabel =
+              photo.roomLabel || `photo ${String(index + 1)}`;
+            const stateLabel = photo.archived
+              ? "Archived"
+              : brochure[0]?.url === photo.url
+                ? "Brochure cover"
+                : selected
+                  ? "In brochure"
+                  : null;
             return (
               <li
                 key={photo.url}
-                className={`property-photo${selected ? " is-selected" : ""}${photo.archived ? " is-archived" : ""}${draggedPhoto === photo.url ? " is-dragging" : ""}${dragTarget === photo.url && draggedPhoto !== photo.url ? " is-drag-target" : ""}`}
+                className={`property-photo${photo.archived ? " is-archived" : ""}${draggedPhoto === photo.url ? " is-dragging" : ""}${dragTarget === photo.url && draggedPhoto !== photo.url ? " is-drag-target" : ""}`}
                 data-photo-url={photo.url}
                 data-photo-active={photo.archived ? undefined : "true"}
               >
@@ -287,36 +361,24 @@ export function PhotosPanel({
                   {url ? (
                     <img
                       src={url}
-                      alt={label}
+                      alt={photo.roomLabel || "Property photo"}
                       draggable={false}
                       loading="lazy"
                     />
                   ) : (
                     <span className="photo-unavailable">Photo unavailable</span>
                   )}
-                  {photo.archived ? (
-                    <span className="photo-badge">Archived</span>
-                  ) : (
-                    <>
-                      {brochure[0]?.url === photo.url ? (
-                        <span className="photo-badge">Cover</span>
-                      ) : null}
+                  {selectingBrochure && !photo.archived && photo.brochureEligible ? (
                       <label
                         className="photo-check photo-check--overlay"
-                        title={
-                          photo.brochureEligible
-                            ? "Include this photo in the brochure"
-                            : "This photo cannot be included in the brochure"
-                        }
+                        title="Include this photo in the brochure"
                       >
                         <input
                           id={`${selectionId}-${String(index)}`}
                           type="checkbox"
-                          aria-label={`Include ${label} in brochure`}
+                          aria-label={`Include ${accessibleLabel} in brochure`}
                           checked={selected}
-                          disabled={
-                            !photo.brochureEligible || saving || readOnly
-                          }
+                          disabled={saving || readOnly}
                           onChange={(event) => {
                             update(photo.url, {
                               includeInBrochure: event.target.checked,
@@ -332,15 +394,14 @@ export function PhotosPanel({
                           </svg>
                         </span>
                       </label>
-                    </>
-                  )}
+                    ) : null}
                 </div>
                 <div className="photo-caption">
-                  {!photo.archived ? (
+                  {effectiveReordering && !photo.archived ? (
                     <button
                       type="button"
                       className="photo-drag-handle"
-                      aria-label={`Drag ${label} to reorder`}
+                      aria-label={`Drag ${accessibleLabel} to reorder`}
                       title="Drag to reorder"
                       disabled={saving || readOnly}
                       onPointerDown={(event) => {
@@ -370,14 +431,19 @@ export function PhotosPanel({
                         <circle cx="11" cy="19" r="1.6" />
                       </svg>
                     </button>
-                  ) : (
-                    <span className="photo-drag-spacer" />
-                  )}
-                  <span className="photo-room-label">{label}</span>
+                  ) : null}
+                  <span className="photo-caption-copy">
+                    {photo.roomLabel ? (
+                      <span className="photo-room-label">{photo.roomLabel}</span>
+                    ) : null}
+                    {stateLabel ? (
+                      <span className="photo-state-label">{stateLabel}</span>
+                    ) : null}
+                  </span>
                   <button
                     className="photo-options-button"
                     type="button"
-                    aria-label={`More actions for ${label}`}
+                    aria-label={`More actions for ${accessibleLabel}`}
                     disabled={saving}
                     onClick={() => {
                       showOptions(photo);
@@ -394,11 +460,11 @@ export function PhotosPanel({
                     </svg>
                   </button>
                 </div>
-                {reordering && !photo.archived ? (
+                {effectiveReordering && !photo.archived ? (
                   <div className="photo-reorder-actions">
                     <GhostIconButton
                       icon="up"
-                      label={`Move ${label} earlier`}
+                      label={`Move ${accessibleLabel} earlier`}
                       disabled={saving || readOnly || activeIndex === 0}
                       onClick={() => {
                         move(photo.url, -1);
@@ -409,7 +475,7 @@ export function PhotosPanel({
                     </span>
                     <GhostIconButton
                       icon="down"
-                      label={`Move ${label} later`}
+                      label={`Move ${accessibleLabel} later`}
                       disabled={
                         saving || readOnly || activeIndex === active.length - 1
                       }
@@ -423,36 +489,12 @@ export function PhotosPanel({
             );
           })}
         </ul>
-      ) : (
-        <p className="photo-empty">
-          {filter === "archived"
-            ? "No archived photos."
-            : filter === "brochure"
-              ? "Select photos from All to include them in the brochure."
-              : "No property photos recorded."}
-        </p>
-      )}
-      <footer className="photo-section-footer">
-        <button
-          type="button"
-          className="photo-reorder-toggle"
-          aria-pressed={reordering}
-          disabled={saving || readOnly || active.length < 2}
-          onClick={() => {
-            setFilter("all");
-            setReordering(!reordering);
-          }}
-        >
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M4 6h16M4 12h11M4 18h6" />
-          </svg>
-          {reordering ? "Done reordering" : "Reorder"}
-        </button>
-        <div className="photo-footer-actions">
-          {dirty ? (
+      ) : null}
+      {dirty ? (
+        <footer className="photo-section-footer">
+          <div className="photo-footer-actions">
             <button
               type="button"
-              className={onPreview ? "secondary" : undefined}
               disabled={saving || readOnly}
               onClick={() => {
                 save().catch((error: unknown) => {
@@ -463,24 +505,9 @@ export function PhotosPanel({
             >
               Save photo settings
             </button>
-          ) : null}
-          {onPreview ? (
-            <button
-              type="button"
-              className="photo-preview-button"
-              disabled={saving || dirty}
-              title={
-                dirty
-                  ? "Save photo settings before opening the brochure preview"
-                  : undefined
-              }
-              onClick={onPreview}
-            >
-              Brochure preview
-            </button>
-          ) : null}
-        </div>
-      </footer>
+          </div>
+        </footer>
+      ) : null}
       {feedback ? <Status message={feedback} error={failed} /> : null}
       <Dialog
         open={Boolean(actionPhoto)}
@@ -503,8 +530,25 @@ export function PhotosPanel({
                 }}
               />
             </label>
+            {photos.length === 1 &&
+            !actionPhoto.archived &&
+            actionPhoto.brochureEligible ? (
+              <label className="photo-dialog-selection">
+                <input
+                  type="checkbox"
+                  checked={actionPhoto.includeInBrochure}
+                  disabled={saving || readOnly}
+                  onChange={(event) => {
+                    update(actionPhoto.url, {
+                      includeInBrochure: event.target.checked,
+                    });
+                  }}
+                />
+                Include in brochure
+              </label>
+            ) : null}
             <div className="photo-dialog-actions">
-              {!actionPhoto.archived && actionPhoto.brochureEligible ? (
+              {photos.length > 1 && !actionPhoto.archived && actionPhoto.brochureEligible ? (
                 <button
                   className="secondary"
                   type="button"
@@ -526,6 +570,8 @@ export function PhotosPanel({
                 type="button"
                 disabled={saving || readOnly}
                 onClick={() => {
+                  setSelectingBrochure(false);
+                  setReordering(false);
                   update(actionPhoto.url, {
                     archived: !actionPhoto.archived,
                     includeInBrochure: false,

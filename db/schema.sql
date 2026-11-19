@@ -493,7 +493,6 @@ CREATE TABLE estate_website_pages (
   published_by TEXT REFERENCES users(id),
   published_at INTEGER,
   UNIQUE(id,organisation_id),
-  UNIQUE(organisation_id,slug),
   UNIQUE(site_id,slug),
   CHECK(length(site_id) BETWEEN 1 AND 100),
   CHECK(length(slug) BETWEEN 1 AND 80),

@@ -335,7 +335,8 @@ app.post('/api/workspace/launch', async c => {
     if (input.section === 'website' && input.destination !== '#website' && input.destination !== '#website/submissions') {
       await membership(c.env, p, ['owner', 'admin']);
     }
-    if (input.section === 'properties' && input.destination !== '#properties' && !propertyRecords
+    if (destination.fullCrm && crmAccess.crmScope !== 'full'
+      || input.section === 'properties' && input.destination !== '#properties' && !propertyRecords
       || input.section === 'people' && !crmAccess.crmPeopleEnabled
       || input.section === 'website' && !crmAccess.crmScope
       || input.section === 'agency-brand' && !estateEnabled

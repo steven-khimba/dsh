@@ -11,8 +11,8 @@
 .today-dashboard .today-section h2 { margin:0; font-size:18px; line-height:1.35; letter-spacing:-.025em; font-weight:600; }
 .today-section__count { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; font-weight:400; }
 .today-dashboard .section-heading p { margin:5px 0 0; font-size:13px; line-height:1.45; }
-.today-dashboard .today-section__action { display:inline-flex; flex:none; align-items:center; min-height:44px; padding:0; border:0; border-radius:0; background:transparent; color:var(--blue); font-size:13px; font-weight:500; text-decoration:none; white-space:nowrap; }
-.today-dashboard .today-section__action:hover { text-decoration:underline; }
+.today-dashboard .today-section__action { display:inline-flex; flex:none; align-items:center; min-height:44px; padding:0; border:0; background:transparent; color:var(--muted); font-size:13px; font-weight:500; text-decoration:none; white-space:nowrap; }
+.today-dashboard .today-section__action:hover { color:var(--blue); text-decoration:none; }
 .today-dashboard .today-empty { margin:0; padding:12px 0; color:var(--muted); font-size:14px; line-height:1.5; }
 .today-dashboard .work-list { margin:0; padding:0; list-style:none; }
 .today-dashboard .work-list > li { display:block; min-width:0; padding:0; border:0; }

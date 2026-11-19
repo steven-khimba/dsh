@@ -59,6 +59,8 @@ describe('frontend settings gates', () => {
     expect(owner).toContain('Email addresses');
     expect(owner).toContain('Your team');
     expect(owner).toContain('Office logo');
+    expect(owner).not.toContain('GOOGLE_CLIENT_SECRET');
+    expect(owner).not.toContain('MICROSOFT_CLIENT_SECRET');
     const ordinaryProfile = { ...base, crmScope: null, agencyExperience: false, officeLogoURL: null, organisations: [{ id: 'org-1', name: 'Estate Office', role: 'member' as const }] };
     const ordinary = focusedHashes.map(hash => renderToStaticMarkup(createElement(SettingsPage, { ...props, hash, profile: ordinaryProfile }))).join('');
     expect(ordinary).not.toContain('Brochure style');

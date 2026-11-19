@@ -21,12 +21,15 @@ h1 { max-width:720px; margin:0; font-size:clamp(2rem,3vw,2.5rem); line-height:1.
 .button { min-height:var(--control-min-size); display:inline-flex; align-items:center; justify-content:center; padding:0 18px; border-radius:var(--control-radius); background:var(--blue); color:var(--accent-label); text-decoration:none; font-weight:650 }
 .button:hover { translate:0 -1px }.button:active { translate:0 1px }
 .button:focus-within { outline:3px solid color-mix(in srgb,var(--blue) 75%,white); outline-offset:2px }
+.google-sign-in { gap:12px; border:1px solid #dadce0; background:#fff; color:#202124; box-shadow:0 1px 2px rgb(0 0 0 / .08) }
+.google-sign-in:hover { background:#f8faff }
+.google-sign-in img { width:18px; height:18px }
 .centred { min-height:100vh; min-height:100dvh; display:grid; align-content:center; justify-items:start; gap:18px }
 .account-loading { display:grid; gap:12px; max-width:720px }
 .account-loading>div { height:72px; border:1px solid var(--line); border-radius:var(--control-radius); background:var(--surface) }
 .account-loading>div:nth-child(3) { width:72% }
 :focus-visible { outline:3px solid color-mix(in srgb,var(--blue) 75%,white); outline-offset:2px }
-.section-heading,.dialog-heading { display:flex; align-items:start; justify-content:space-between; gap:16px; margin-bottom:18px }
+.section-heading { display:flex; align-items:start; justify-content:space-between; gap:16px; margin-bottom:18px }
 .section-heading h2 { margin:0; font-size:1rem }.section-heading p { margin:5px 0 0 }
 .actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:12px }
 .muted { color:var(--muted); font-size:.875rem; line-height:1.5 }
@@ -48,20 +51,11 @@ button:disabled { cursor:default; opacity:.55 }
 .file-links,.starter-grid { display:flex; gap:12px; flex-wrap:wrap }
 .error-panel { padding:14px; border-left:3px solid #b34134; background:color-mix(in srgb,#b34134 8%,var(--surface)) }
 .danger,.danger-text { color:light-dark(#a02216,#ffaca3) }.danger { background:light-dark(#fff0ed,#3f2420); border-color:currentColor }
-.office-dialog { width:min(640px,calc(100% - 32px)); max-height:calc(100dvh - 40px); overflow:auto; margin:auto; padding:24px; border:1px solid var(--line); border-radius:var(--control-radius); background:var(--surface); color:var(--ink) }
-.office-dialog::backdrop { background:rgb(0 0 0 / .48) }.dialog-heading h2 { margin:0;font-size:1.25rem }.dialog-copy { line-height:1.5 }
 @media(max-width:820px){main{padding:36px 18px}.today-grid{grid-template-columns:1fr}.section-heading{gap:8px}.section-heading>*{min-width:0}}
 .embedded-account > main:not(.calendar-main) { padding: 28px 40px; }
 @media(max-width:767px){.embedded-account > main:not(.calendar-main){padding:10px 20px 24px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition-duration:.01ms!important}}
 
-/* Shared editor and decision surfaces. Native dialog keeps focus and Escape. */
-.office-dialog { box-sizing:border-box; padding:0; overscroll-behavior:contain; }
-.office-dialog .dialog-heading { position:sticky; top:0; z-index:2; margin:0; padding:20px 24px; border-bottom:1px solid var(--line); background:var(--surface); }
-.office-dialog .dialog-heading > h2:focus { outline:none; }
-.dialog-body { padding:24px; min-width:0; }
-.dialog-body > .actions:last-child { position:sticky; bottom:-24px; padding:16px 0 0; background:var(--surface); }
-.office-dialog--editor { width:min(880px,calc(100% - 32px)); }
 .file-list li { grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:16px; }
 .file-list li > strong { overflow-wrap:anywhere; }
 .file-list li > span { grid-column:1; }
@@ -71,19 +65,8 @@ button:disabled { cursor:default; opacity:.55 }
 .file-actions[open] button { display:block; }
 @media(max-width:767px) {
   input,select,textarea { font-size:var(--mobile-field-font-size); }
-  .office-dialog { max-height:calc(100dvh - 24px); }
-  .office-dialog--editor { width:100%; max-height:100dvh; height:100dvh; border-radius:0; }
-  .office-dialog .dialog-heading { padding:16px 20px; }
-  .dialog-body { padding:20px; }
-  .dialog-body > .actions:last-child { bottom:-20px; }
   .file-list li { grid-template-columns:minmax(0,1fr); }
   .file-list li > .actions { grid-column:1; grid-row:auto; }
-}
-
-.office-dialog .settings-consent > .actions,
-.office-dialog .people-actions:last-child,
-.office-dialog .photo-dialog-actions {
-  position:sticky; bottom:0; z-index:2; padding-block:16px; background:var(--surface);
 }
 
 /* The workspace shell presents this page-level action in its mobile header. */

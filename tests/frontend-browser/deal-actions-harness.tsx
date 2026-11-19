@@ -5,7 +5,7 @@ import type {
   PropertyInstruction,
   WorkRecord,
 } from "../../apps/frontend/src/adapters/property-client.js";
-import { OfferActions } from "../../apps/frontend/src/features/properties/DealActions.js";
+import { OfferActions, TransactionActions, type DealActionChoices } from "../../apps/frontend/src/features/properties/DealActions.js";
 import "../../apps/frontend/src/features/properties/properties.css";
 
 interface Call {
@@ -21,12 +21,23 @@ interface Settlement {
 
 const calls: Call[] = [];
 const settlements: Settlement[] = [];
+let resolveSlowSearch: ((value: readonly { readonly id: string; readonly name: string; readonly detail?: string }[]) => void) | undefined;
 let saved = 0;
 const updateProof = () => {
   document.documentElement.dataset.dealCalls = JSON.stringify(calls);
   document.documentElement.dataset.dealSaved = String(saved);
 };
 const client = {
+  searchParties(query: string) {
+    if (query.toLowerCase().includes("slow")) {
+      return new Promise<readonly { readonly id: string; readonly name: string; readonly detail?: string }[]>((resolve) => {
+        resolveSlowSearch = resolve;
+      });
+    }
+    return Promise.resolve(query.toLowerCase().includes("buyer")
+      ? [{ id: "buyer-solicitor-1", name: "Buyer Legal", detail: "organisation · buyer@example.test" }]
+      : [{ id: "seller-solicitor-1", name: "Seller Legal", detail: "organisation · seller@example.test" }]);
+  },
   mutate(operation: string, input: JsonRecord, key?: string) {
     calls.push({ operation, input, key });
     updateProof();
@@ -58,14 +69,26 @@ const instruction: PropertyInstruction = {
   websiteEnabled: false,
   data: { clientPartyIds: ["seller-1"] },
 };
+const choices: DealActionChoices = {
+  people: [{ id: "seller-1", label: "Ada Seller", detail: "Seller" }],
+  documents: [{ id: "document-1", label: "Signed contract.pdf", detail: "Shared document" }],
+};
+const transaction: WorkRecord = {
+  id: "sale-1",
+  revision: 2,
+  kind: "sale_transaction",
+  updatedAt: "2026-11-12T12:30:00.000Z",
+  data: { stage: "closing_scheduled", targetClosingDate: "2026-12-01" },
+};
 
 const proof = {
   settleSuccess() { settlements.shift()?.resolve({ id: "transaction-1" }); },
   settleFailure() { settlements.shift()?.reject(new Error("Connection outcome unknown.")); },
+  settleSlowSearch() { resolveSlowSearch?.([{ id: "stale-solicitor", name: "Stale Legal" }]); },
 };
 (window as unknown as { dealActionsProof: typeof proof }).dealActionsProof = proof;
 updateProof();
 
 const root = document.querySelector("#root");
 if (!(root instanceof HTMLElement)) throw new Error("Deal actions proof root is missing.");
-createRoot(root).render(<OfferActions client={client} record={record} instruction={instruction} onSaved={() => { saved += 1; updateProof(); }} />);
+createRoot(root).render(<><OfferActions client={client} record={record} instruction={instruction} choices={choices} onSaved={() => { saved += 1; updateProof(); }} /><TransactionActions client={client} record={transaction} instruction={instruction} choices={choices} onSaved={() => { saved += 1; updateProof(); }} /></>);

@@ -79,7 +79,7 @@
 .mk-fact>small,.mk-fact>.mk-alternatives { grid-column:2 }.mk-fact>small { color:var(--muted) }.mk-fact--conflict { border-left:3px solid #ad751d; padding-left:14px }
 .mk-alternatives { display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; padding-top:4px }.mk-alternatives strong { width:100%; font-size:.8rem }
 .mk-previews { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:14px 0 24px }
-.mk-previews figure { min-width:0; margin:0; border:1px solid var(--line); border-radius:7px; overflow:hidden; background:var(--paper) }.mk-previews img { width:100%; height:240px; display:block; object-fit:contain; background:#fff }.mk-previews figcaption { padding:10px 12px; font-size:.78rem; overflow-wrap:anywhere }
+.mk-previews figure { min-width:0; margin:0; border:1px solid var(--line); border-radius:7px; overflow:hidden; background:var(--paper) }.mk-previews img { width:100%; height:240px; display:block; object-fit:contain; background:#fff }
 .mk-copy-grid { display:grid; grid-template-columns:1fr 1fr; gap:18px; margin-top:22px }.mk-copy-grid>.mk-field:first-child,.mk-copy-grid>.mk-actions { grid-column:1/-1 }
 .mk-create-property__flow { display:grid; gap:24px }
 .mk-create-property__flow>.mk-copy-grid { margin-top:0 }
@@ -141,7 +141,6 @@
 .mk-video-results{display:flex;flex-wrap:wrap;gap:1rem;margin-top:1rem}
 .mk-video-result{margin:0;max-width:220px}
 .mk-video-result video{width:100%;border-radius:12px;background:#000}
-.mk-video-result figcaption{font-size:.8rem;color:var(--text-muted,#667);margin-top:.3rem}
 .mk-video-editor{border-top:1px solid var(--border,#e3e8ee);margin-top:1.25rem;padding-top:1rem;display:flex;flex-direction:column;gap:1rem}
 .mk-video-editor-duration h4{margin:0 0 .5rem}
 .mk-video-scenes{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.75rem}
@@ -150,3 +149,23 @@
 .mk-video-scenes li>small{color:var(--text-muted,#667)}
 .mk-hint{margin:.2rem 0 0;color:var(--text-muted,#667);font-size:.85rem}
 @media (max-width:720px){.mk-video-scenes li{grid-template-columns:1fr}.mk-video-result{max-width:100%}}
+
+/* Approval media carries the decision; filenames stay in an adjacent control row. */
+.mk-media-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:0 0 12px;color:var(--muted);font-size:.875rem;line-height:1.45;overflow-wrap:anywhere}.mk-media-toolbar strong{color:var(--ink)}
+.mk-review-stage{margin:0;display:grid;place-items:center;min-height:360px;border:1px solid var(--line);border-radius:7px;overflow:hidden;background:var(--paper)}
+.mk-review-stage img{display:block;width:100%;height:min(68vh,720px);height:min(68dvh,720px);object-fit:contain;background:#fff}
+.mk-review-stage--brand{min-height:480px}.mk-review-stage--brand img{height:min(72vh,760px);height:min(72dvh,760px)}
+.mk-review-variants{display:flex;gap:10px;margin-top:12px;overflow-x:auto;padding:2px 2px 8px}.mk-review-variants button{flex:0 0 104px;height:78px;padding:3px;border:2px solid transparent;border-radius:6px;background:var(--paper);cursor:pointer}.mk-review-variants button[aria-pressed=true]{border-color:var(--blue)}.mk-review-variants img{display:block;width:100%;height:100%;object-fit:cover}
+
+/* Blocked campaign workspaces explain the one missing input without an empty second column. */
+.mk-campaign-workspace--blocked{grid-template-columns:minmax(0,760px)}.mk-campaign-workspace--blocked>.mk-campaign-editor-panel{grid-column:1}
+.mk-prerequisite-state{display:grid;gap:22px;max-width:720px;padding:24px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}.mk-prerequisite-state h3,.mk-prerequisite-state p{margin:0}.mk-prerequisite-state>div{display:grid;gap:8px}.mk-prerequisite-state dl{display:grid;margin:0;border-top:1px solid var(--line)}.mk-prerequisite-state dl>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;padding:13px 0;border-bottom:1px solid var(--line)}.mk-prerequisite-state :is(dt,dd){margin:0}.mk-prerequisite-state dd{color:var(--muted);text-align:right}
+
+/* Social-video review uses one large selected output and a compact duration switcher. */
+.mk-video-results{display:grid;justify-items:start;gap:12px;margin-top:24px}.mk-video-results>.mk-media-toolbar{width:min(100%,520px);margin:0}.mk-video-result{width:min(100%,520px);max-width:none;margin:0;display:grid;place-items:center;background:#000;border-radius:12px;overflow:hidden}.mk-video-result video{width:100%;height:min(72vh,760px);height:min(72dvh,760px);object-fit:contain;border-radius:0;background:#000}.mk-video-variants{display:flex;flex-wrap:wrap;gap:8px}.mk-video-variants button{min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink);font:inherit;cursor:pointer}.mk-video-variants button[aria-pressed=true]{border-color:var(--blue);background:color-mix(in srgb,var(--blue) 9%,var(--surface))}
+
+/* Supporting workflow text remains readable after repeated state labels are removed. */
+.mk-workflow-tabs button small,.mk-workflow-guidance>span,.mk-list small,.mk-check,.mk-badge,.mk-file-mark,.mk-version-list strong,.mk-hint,.mk-job p{font-size:.875rem;line-height:1.45}
+
+@media(max-width:820px){.mk-review-stage,.mk-review-stage--brand{min-height:280px}.mk-review-stage img,.mk-review-stage--brand img{height:auto;max-height:72dvh}.mk-campaign-workspace--blocked{grid-template-columns:1fr}}
+@media(max-width:620px){.mk-prerequisite-state{padding:18px}.mk-prerequisite-state dl>div{grid-template-columns:1fr;gap:3px}.mk-prerequisite-state dd{text-align:left}.mk-review-variants button{flex-basis:88px;height:68px}.mk-video-result video{height:min(68dvh,680px)}}

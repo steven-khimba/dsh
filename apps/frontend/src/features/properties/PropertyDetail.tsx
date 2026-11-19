@@ -1,6 +1,6 @@
 import { PageHeader } from '../../shared/PageHeader.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type {
   CatalogueProperty,
   PropertyClient,
@@ -87,7 +87,6 @@ export function formatArea(squareMetres: number, kind: "building" | "land"): str
 
 function Facts({ property }: { readonly property: CatalogueProperty }) {
   const facts: readonly [string, ReactNode][] = [
-    ["Status", propertyStatusLabel(property)],
     ["Marketing", humanise(property.marketingType ?? "Unspecified")],
     ["Type", humanise(property.subtype ?? property.category ?? "Property")],
     ["Bedrooms", property.bedrooms],
@@ -139,7 +138,6 @@ export function PropertyDetail({
   onDataChanged,
   onAccessLost,
 }: PropertyDetailProps) {
-  const brochureRef = useRef<HTMLDivElement>(null);
   const organisationRole = props.profile.organisations.find(item => item.id === route.organisationId)?.role;
   const canPublishWebsite = props.profile.crmScope === "full"
     && (organisationRole === "owner" || organisationRole === "admin");
@@ -156,6 +154,7 @@ export function PropertyDetail({
     readonly message: string;
   }>();
   const [editing, setEditing] = useState(false);
+  const [photoSettingsDirty, setPhotoSettingsDirty] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [archiveError, setArchiveError] = useState("");
@@ -366,6 +365,10 @@ export function PropertyDetail({
     );
   };
   const summary = propertySummary(property);
+  const metadata = [
+    summary.postalCode,
+    route.section === "overview" ? null : humanise(property.subtype ?? property.category ?? "Property"),
+  ].filter(Boolean).join(" · ");
   const availableSections = availablePropertySections(props.profile);
   const sectionAvailable = availableSections.includes(route.section);
   const refreshData = () => {
@@ -432,68 +435,64 @@ export function PropertyDetail({
       <header className="property-hero property-hero--field-notes">
         <div className="property-hero__identity">
           {summary.location ? <p className="property-hero__location">{summary.location}</p> : null}
-          <p className="property-hero__metadata">{[summary.postalCode, humanise(property.subtype ?? property.category ?? "Property")].filter(Boolean).join(" · ")}</p>
+          {metadata ? <p className="property-hero__metadata">{metadata}</p> : null}
           <div className="property-hero__pricing">
             <span>{propertyPriceLabel(property)}</span>
             <strong>{propertyStatusLabel(property)}</strong>
           </div>
         </div>
       </header>
-      <label className="property-section-select">
-        <span>Property section</span>
-        <select value={sectionAvailable ? route.section : "overview"} onChange={(event) => { navigate(event.target.value as PropertySection); }}>
-          {availableSections.map((section) => <option value={section} key={section}>{humanise(section)}</option>)}
-        </select>
-      </label>
-      <nav className="property-tabs" aria-label="Property work">
-        {availableSections.map((section) => (
-          <button
-            type="button"
-            key={section}
-            aria-current={route.section === section ? "page" : undefined}
-            onClick={() => {
-              navigate(section);
-            }}
-          >
-            {humanise(section)}
-            {work
-              ? Object.entries(work.counts)
-                  .filter(([key]) =>
-                    section === "work"
-                      ? [
-                          "tasks",
-                          "enquiries",
-                          "viewings",
-                          "offers",
-                          "transactions",
-                        ].includes(key)
-                      : section === "documents"
-                        ? key === "documents"
-                        : section === "activity"
-                          ? key === "activities"
-                          : false,
-                  )
-                  .reduce((total, [, count]) => total + count, 0) || ""
-              : ""}
-          </button>
-        ))}
-      </nav>
+      {availableSections.length > 1 ? (
+        <>
+          <label className="property-section-select">
+            <span>Property section</span>
+            <select value={sectionAvailable ? route.section : "overview"} onChange={(event) => { navigate(event.target.value as PropertySection); }}>
+              {availableSections.map((section) => <option value={section} key={section}>{humanise(section)}</option>)}
+            </select>
+          </label>
+          <nav className="property-tabs" aria-label="Property work">
+            {availableSections.map((section) => (
+              <button
+                type="button"
+                key={section}
+                aria-current={route.section === section ? "page" : undefined}
+                onClick={() => {
+                  navigate(section);
+                }}
+              >
+                {humanise(section)}
+                {work
+                  ? Object.entries(work.counts)
+                      .filter(([key]) =>
+                        section === "work"
+                          ? [
+                              "tasks",
+                              "enquiries",
+                              "viewings",
+                              "offers",
+                              "transactions",
+                            ].includes(key)
+                          : section === "documents"
+                            ? key === "documents"
+                            : section === "activity"
+                              ? key === "activities"
+                              : false,
+                      )
+                      .reduce((total, [, count]) => total + count, 0) || ""
+                  : ""}
+              </button>
+            ))}
+          </nav>
+        </>
+      ) : null}
       {!sectionAvailable ? <section className="property-panel property-section-unavailable" role="status">
         <h2>{humanise(route.section)} is unavailable</h2>
         <p>This agency’s current CRM connection does not provide this property section.</p>
         <button type="button" className="secondary" onClick={() => { navigate("overview", null); }}>Open overview</button>
       </section> : null}
-      {sectionAvailable && route.section === "overview" && (!selected || validatedInstruction) ? (
-        <div ref={brochureRef}>
-          <BrochurePanel client={client} property={property} instruction={validatedInstruction}
-            organisationId={route.organisationId} catalogueOnly={props.profile.crmScope !== "full"} />
-          {canReviewPropertyMarketing(props.profile.crmScope, property) ? <BrochureReviews
-            client={client} property={property} preferredInstruction={validatedInstruction} /> : null}
-        </div>
-      ) : null}
       {work && (route.section === "overview" || route.section === "work" || selected) ? (
         <details className="property-context" open={workContextOpen}>
-          <summary>{selected ? `Instruction context: ${humanise(selected.serviceType)} · ${humanise(selected.status)}` : "Instruction context: all property work"}</summary>
+          <summary>{selected ? `${humanise(selected.serviceType)} · ${humanise(selected.status)}` : "All property work"}</summary>
           <div className="property-section-heading">
             <div>
               <h2>Instruction context</h2>
@@ -503,25 +502,33 @@ export function PropertyDetail({
                   : "Choose an instruction or keep records across the whole property."}
               </p>
             </div>
-            <button
-              type="button"
-              disabled={Boolean(selected && !validatedInstruction)}
-              onClick={() => {
-                props
-                  .onLaunch({
-                    intent: "property",
-                    propertyId: property.id,
-                    ...(validatedInstruction
-                      ? { instructionId: validatedInstruction.id }
-                      : {}),
-                  })
-                  .catch((error: unknown) => {
-                    setFailureState({ client, message: errorMessage(error) });
-                  });
-              }}
-            >
-              Ask assistant
-            </button>
+            {[
+              { label: "Ask assistant" },
+              { label: "Start valuation", prompt: "/property-valuation" },
+            ].map(({ label, prompt }) => (
+              <button
+                type="button"
+                key={label}
+                className={prompt ? "secondary" : undefined}
+                disabled={Boolean(selected && !validatedInstruction)}
+                onClick={() => {
+                  props
+                    .onLaunch({
+                      intent: "property",
+                      propertyId: property.id,
+                      ...(validatedInstruction
+                        ? { instructionId: validatedInstruction.id }
+                        : {}),
+                      ...(prompt ? { prompt } : {}),
+                    })
+                    .catch((error: unknown) => {
+                      setFailureState({ client, message: errorMessage(error) });
+                    });
+                }}
+              >
+                {label}
+              </button>
+            ))}
           </div>
           {work.instructions.length ? (
             <label>
@@ -624,13 +631,12 @@ export function PropertyDetail({
                   (!selected || validatedInstruction) ? (
                     <button
                       type="button"
-                      className="property-inline-action"
+                      className="text-button"
                       aria-label="Edit property"
                       onClick={() => {
                         setEditing(true);
                       }}
                     >
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z" /><path d="m14 7 3 3" /></svg>
                       Edit
                     </button>
                   ) : null}
@@ -641,12 +647,19 @@ export function PropertyDetail({
                 key={`${property.id}-${String(property.revision)}`}
                 property={property}
                 client={client}
-                onPreview={() => { brochureRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}
+                onDirtyChange={setPhotoSettingsDirty}
                 onSaved={(updated) => {
                   updateProperty(updated);
                   refreshData();
                 }}
               /></div>
+              {!selected || validatedInstruction ? <div className="property-brochure-output">
+                <BrochurePanel client={client} property={property} instruction={validatedInstruction}
+                  organisationId={route.organisationId} catalogueOnly={props.profile.crmScope !== "full"}
+                  photoSettingsDirty={photoSettingsDirty} />
+                {canReviewPropertyMarketing(props.profile.crmScope, property) ? <BrochureReviews
+                  client={client} property={property} preferredInstruction={validatedInstruction} /> : null}
+              </div> : null}
               {props.profile.crmScope === "full" ||
               props.profile.crmPeopleEnabled === true ? (
                 <RelationshipsPanel
@@ -699,6 +712,7 @@ export function PropertyDetail({
           {validatedInstruction ? (
             <OfferComposer
               client={client}
+              propertyId={property.id}
               instruction={validatedInstruction}
               userId={props.profile.user.id}
               onSaved={refreshData}

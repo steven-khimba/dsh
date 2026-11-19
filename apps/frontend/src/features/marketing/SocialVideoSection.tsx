@@ -117,14 +117,12 @@ function ProgressPanel({ job }: { readonly job: EstateJob | null | undefined }) 
 function VideoResults({ campaign }: { readonly campaign: EstateCampaign }) {
   const videos = campaign.files.filter(file => file.kind === 'video');
   const covers = new Map(campaign.files.filter(file => file.kind === 'video-cover').map(file => [file.contentType === 'image/jpeg' ? file.filename.replace('-cover.jpg', '') : '', file]));
+  const [selectedVideoId, setSelectedVideoId] = useState(videos[0]?.id);
+  const selected = videos.find(file => file.id === selectedVideoId) ?? videos[0];
   if (!videos.length && campaign.status !== 'failed') return null;
-  return <div className="mk-video-results">{videos.map(file => {
-    const src = safeMarketingUrl(file.previewUrl), poster = safeMarketingUrl(covers.get(file.filename.replace('.mp4', ''))?.previewUrl);
-    return <figure key={file.id} className="mk-video-result">
-      {src ? <video controls playsInline preload="metadata" {...(poster ? { poster } : {})} src={src}/> : null}
-      <figcaption>{file.filename} · {formatBytes(file.bytes)}</figcaption>
-    </figure>;
-  })}</div>;
+  if (!selected) return null;
+  const src = safeMarketingUrl(selected.previewUrl), poster = safeMarketingUrl(covers.get(selected.filename.replace('.mp4', ''))?.previewUrl);
+  return <div className="mk-video-results"><div className="mk-media-toolbar"><strong>{selected.filename}</strong><span>{formatBytes(selected.bytes)}</span></div><figure className="mk-video-result">{src ? <video controls playsInline preload="metadata" {...(poster ? { poster } : {})} src={src}/> : null}</figure>{videos.length > 1 ? <div className="mk-video-variants" aria-label="Video versions">{videos.map(file => <button key={file.id} type="button" aria-pressed={file.id === selected.id} onClick={() => { setSelectedVideoId(file.id); }}>{file.filename.replace('.mp4', '').replaceAll('-', ' ')}</button>)}</div> : null}</div>;
 }
 
 export default function SocialVideoSection(props: FeatureProps & { readonly detail: PropertyMarketingDetail; readonly brandActive: boolean; readonly onNavigate: (hash: string) => void }) {
@@ -140,6 +138,7 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
   const [showEditor, setShowEditor] = useState(false);
   const [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>(), [confirmApproval, setConfirmApproval] = useState(false);
   const generation = useRef(0);
+  const optionsCache = useRef<{ readonly client: typeof client; readonly value: SocialVideoOptions } | undefined>(undefined);
   const editorTouched = useRef(false);
   const latest = campaigns[0];
   const activeJob = jobs.find(job => job.type === 'campaign_render' && (!latest || job.targetId === latest.id) && isActiveJob(job.status));
@@ -148,11 +147,14 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
     if (!property.id) return;
     const current = ++generation.current;
     try {
+      const cache = optionsCache.current;
+      const cachedOptions = cache && cache.client === client ? cache.value : undefined;
       const [value, opts] = await Promise.all([
         client.property(property.id, undefined, undefined, { campaignFamily: 'social_video' }),
-        options.enabled ? Promise.resolve(options) : client.socialVideoOptions(),
+        cachedOptions ? Promise.resolve(cachedOptions) : client.socialVideoOptions(),
       ]);
       if (current === generation.current) {
+        optionsCache.current = { client, value: opts };
         setCampaigns(value.campaigns.filter(campaign => campaign.family === 'social_video'));
         setPage(value.campaignPage);
         setJobs(value.jobs);
@@ -162,7 +164,7 @@ export default function SocialVideoSection(props: FeatureProps & { readonly deta
     } catch (error) {
       if (current === generation.current) setFailure(message(error));
     }
-  }, [client, property.id, options, photoIds]);
+  }, [client, property.id, photoIds]);
 
   useEffect(() => { queueMicrotask(() => { load().catch(() => undefined); }); }, [load]);
   // Poll while a video generation is active; progress survives refreshes because

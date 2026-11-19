@@ -12,7 +12,7 @@ const fixtureBase = 'http://127.0.0.1:8799';
 let smokeOutput = '';
 
 /** @typedef {{ type?: string, text?: string }} MessageBlock */
-/** @typedef {{ seq: number, type: string, data: { message?: { content?: MessageBlock[] }, failure?: { code?: string }, retry?: number, maxRetries?: number, name?: string, reason?: { kind?: string, reason?: { kind?: string } } } }} RuntimeEvent */
+/** @typedef {{ seq: number, type: string, data: { message?: { content?: MessageBlock[] }, failure?: { code?: string }, retry?: number, maxRetries?: number, name?: string, reason?: { kind?: string, reason?: { kind?: string }, error?: { code?: string } } } }} RuntimeEvent */
 /** @typedef {{ sessionId: string }} SessionValue */
 /** @typedef {{ result?: { ok?: boolean, error?: { code?: string, details?: { endpoint?: string } }, value?: SessionValue } }} RpcEnvelope */
 /** @typedef {{ id: string, filename: string }} FixtureFile */
@@ -208,6 +208,38 @@ try {
   assert.equal(rateLimitedEvents.filter(event => event.type === 'tool/call').length, 1);
   assert.equal(await readFile(resolve(dataRoot, 'workspace', 'recovery-rate-limit-side-effect.txt'), 'utf8'), 'steer-once\n');
 
+  const malformed = await rpc('session/create', { cwd: resolve(dataRoot, 'workspace') });
+  await rpc('session/prompt', {
+    sessionId: malformed.sessionId, requestId: crypto.randomUUID(), mode: 'queue',
+    content: [{ type: 'text', text: 'MALFORMED_RECOVERY: create the marker with bash, then recover from one malformed final write call.' }],
+  });
+  const malformedEvents = await waitFor('one malformed-response retry after a completed tool', async () => {
+    const history = await events(malformed.sessionId);
+    return history.some(event => event.type === 'assistant/message' && messageText(event) === 'MALFORMED_RECOVERY_OK') ? history : undefined;
+  });
+  assert.equal(malformedEvents.filter(event => event.type === 'tool/call' && event.data.name === 'bash').length, 1,
+    'Malformed response recovery must not replay the completed tool from the preceding step');
+  assert.equal(malformedEvents.filter(event => event.type === 'tool/result').length, 1);
+  assert.equal(malformedEvents.filter(event => event.type === 'assistant/attempt').length, 1,
+    'The malformed provider attempt must be durably recorded exactly once');
+  assert.equal(await readFile(resolve(dataRoot, 'workspace', 'recovery-malformed-side-effect.txt'), 'utf8'), 'malformed-once\n');
+
+  const malformedCap = await rpc('session/create', { cwd: resolve(dataRoot, 'workspace') });
+  await rpc('session/prompt', {
+    sessionId: malformedCap.sessionId, requestId: crypto.randomUUID(), mode: 'queue',
+    content: [{ type: 'text', text: 'MALFORMED_CAP: create the marker with bash, then return malformed tool input on every later attempt.' }],
+  });
+  const malformedCapEvents = await waitFor('the malformed-response retry cap', async () => {
+    const history = await events(malformedCap.sessionId);
+    return history.some(event => event.type === 'turn/end' && event.data.reason?.kind === 'error') ? history : undefined;
+  });
+  assert.equal(malformedCapEvents.filter(event => event.type === 'assistant/attempt').length, 2,
+    'One malformed response may be retried, while the second must end the turn');
+  assert.equal(malformedCapEvents.filter(event => event.type === 'tool/call' && event.data.name === 'bash').length, 1);
+  assert.equal(malformedCapEvents.filter(event => event.type === 'tool/result').length, 1);
+  assert.equal(malformedCapEvents.find(event => event.type === 'turn/end')?.data.reason?.error?.code, 'MALFORMED_RESPONSE');
+  assert.equal(await readFile(resolve(dataRoot, 'workspace', 'recovery-malformed-cap-side-effect.txt'), 'utf8'), 'malformed-cap-once\n');
+
   const cancelled = await rpc('session/create', { cwd: resolve(dataRoot, 'workspace') });
   await rpc('session/prompt', {
     sessionId: cancelled.sessionId, requestId: crypto.randomUUID(), mode: 'queue',
@@ -229,7 +261,7 @@ try {
 
   const state = /** @type {RecoveryState} */ (await (await fetch(`${fixtureBase}/fixture/recovery-state`)).json());
   assert.deepEqual(state, {
-    modelRequests: 14,
+    modelRequests: 20,
     autoPostToolRequests: 2,
     autoInterruptedStreams: 1,
     autoRetryCompletions: 1,
@@ -237,6 +269,9 @@ try {
     steerInterruptedStreams: 2,
     earlySteerPostToolRequests: 1,
     rateLimitPostToolRequests: 1,
+    malformedPostToolRequests: 2,
+    malformedRetryCompletions: 1,
+    malformedCapPostToolRequests: 2,
     staleToolResponses: 0,
     steeredRequests: 3,
     queuedRequests: 1,
@@ -313,7 +348,8 @@ try {
     passed: true, automaticSessionId: automatic.sessionId, steeredSessionId: steered.sessionId,
     durableRetry: true, retryCode: retry.data.failure?.code, retryLimit: retry.data.maxRetries,
     automaticRetryCompleted: automaticReplies[0],
-    completedToolCalls: 4, sideEffectLines: 4, latestInstruction: messageText(replies.at(-1)),
+    completedToolCalls: 5, sideEffectLines: 5, latestInstruction: messageText(replies.at(-1)),
+    malformedResponseRecoveredOnce: true,
     staleRetryToolPrevented: true, preRetrySteeringHonoured: true, rateLimitSteeringHonoured: true, queuedFollowupPreserved: true,
     cancellationStopsRetry: true, quiescentStopSaved: true,
     detachedJobStoppedAndSaved: true, detachedJobHeldLeaseUntilSaved: true, transientLeaseReleaseRetried: true,

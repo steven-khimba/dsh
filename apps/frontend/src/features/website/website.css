@@ -57,3 +57,9 @@
   .website-nav a{flex:1;padding-inline:4px;font-size:.86rem}
 }
 .website-settings-editor label .muted{font-size:.85em;font-weight:400}
+
+.website-submissions__identity>span,.website-submissions__identity time,.website-submissions__request small,.website-submissions__actions>span,.website-settings-index__site span{font-size:.875rem;line-height:1.45}
+
+/* Publication state and its action travel together through long focused editors. */
+.website-settings-publish{position:sticky;z-index:2;bottom:0;display:grid;gap:12px;padding:16px;border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--surface) 96%,transparent);box-shadow:0 -8px 24px color-mix(in srgb,var(--ink) 7%,transparent);backdrop-filter:blur(10px)}
+.website-settings-publish__state{margin:0;color:var(--muted);font-size:.875rem;line-height:1.45}.website-settings-publish>button{min-height:48px}

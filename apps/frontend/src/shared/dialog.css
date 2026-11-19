@@ -1,0 +1,68 @@
+.office-dialog {
+  box-sizing: border-box;
+  width: min(640px, calc(100% - 32px));
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius, 8px);
+  background: var(--surface, var(--paper));
+  color: var(--ink);
+}
+
+.office-dialog::backdrop { background: rgb(0 0 0 / .48); }
+.office-dialog .dialog-heading {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0;
+  padding: 20px 24px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface, var(--paper));
+}
+.office-dialog .dialog-heading h2 { margin: 0; font-size: 1.25rem; }
+.office-dialog .dialog-heading > h2:focus { outline: none; }
+.office-dialog .dialog-body { min-width: 0; padding: 24px; }
+.office-dialog .dialog-copy { line-height: 1.5; }
+.office-dialog .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.office-dialog .dialog-body > .actions:last-child { position: sticky; bottom: -24px; padding: 16px 0 0; background: var(--surface, var(--paper)); }
+.office-dialog--editor { width: min(880px, calc(100% - 32px)); }
+
+.office-dialog :where(button:not(.ghost-icon-button)) {
+  min-height: var(--control-min-size, 44px);
+  padding: 9px 16px;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius, 8px);
+  background: var(--blue, var(--accent));
+  color: var(--accent-label);
+  font: inherit;
+  cursor: pointer;
+}
+.office-dialog :where(button:not(.ghost-icon-button)):disabled { cursor: default; opacity: .55; }
+.office-dialog :where(button.secondary) { border-color: var(--line); background: var(--surface, var(--paper)); color: var(--ink); }
+.office-dialog :where(button.danger) { border-color: currentColor; background: light-dark(#fff0ed, #3f2420); color: light-dark(#a02216, #ffaca3); }
+.office-dialog .error-panel { padding: 14px; border-left: 3px solid #b34134; background: color-mix(in srgb, #b34134 8%, var(--surface, var(--paper))); }
+
+.office-dialog .settings-consent > .actions,
+.office-dialog .people-actions:last-child,
+.office-dialog .photo-dialog-actions {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  padding-block: 16px;
+  background: var(--surface, var(--paper));
+}
+
+@media (max-width: 767px) {
+  .office-dialog { max-height: calc(100dvh - 24px); }
+  .office-dialog--editor { width: 100%; max-height: 100dvh; height: 100dvh; border-radius: 0; }
+  .office-dialog .dialog-heading { padding: 16px 20px; }
+  .office-dialog .dialog-body { padding: 20px; }
+  .office-dialog .dialog-body > .actions:last-child { bottom: -20px; }
+}

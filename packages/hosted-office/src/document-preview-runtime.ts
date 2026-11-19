@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { inflateRawSync } from 'node:zlib';
 import { createConverter, type RenderedImage } from '@deepseek-ai/libreoffice-kit';
 import { SaxesParser } from 'saxes';
@@ -13,10 +15,12 @@ const MAX_REQUEST_BYTES = 28 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 100 * 1024 * 1024;
 const MAX_CACHE_BYTES = 256 * 1024 * 1024;
 const MAX_PAGES = 100;
+const MAX_PAGE_TEXT = 16_384;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const MAX_QUEUED = 4;
 const MAX_RECORDS = 256;
 const RENDERER_VERSION = 'document-preview-v1';
+const runCommand = promisify(execFile);
 const previewIdPattern = /^[A-Za-z0-9_-]{16,128}$/u;
 const digestPattern = /^[a-f0-9]{64}$/u;
 const supportedTypes = new Map([
@@ -43,6 +47,7 @@ export interface DocumentPreviewPage {
   height: number;
   filename: string;
   bytes: number;
+  text?: string;
 }
 
 interface PreviewRecord {
@@ -66,7 +71,7 @@ export interface PreviewStatus {
   rendererVersion: string;
   status: PreviewRecord['status'];
   pageCount?: number;
-  pages?: { page: number; width: number; height: number }[];
+  pages?: { page: number; width: number; height: number; text?: string }[];
   error?: string;
 }
 
@@ -240,6 +245,26 @@ function validateOfficeArchive(bytes: Uint8Array, contentType?: string): void {
   }
 }
 
+async function extractReadingText(pdf: string, pageCount: number, signal: AbortSignal): Promise<string[]> {
+  try {
+    const { stdout } = await runCommand('pdftotext', ['-q', '-enc', 'UTF-8', '-l', String(pageCount), pdf, '-'], {
+      encoding: 'utf8', signal, timeout: 8_000, maxBuffer: 512 * 1024,
+    });
+    const pages = stdout.split('\f');
+    if (pages.at(-1) === '') pages.pop();
+    if (pages.length !== pageCount) return [];
+    return pages.map(page => {
+      const text = page.trim();
+      const notice = '\nDownload the original for the rest of this page.';
+      return text.length <= MAX_PAGE_TEXT ? text : text.slice(0, MAX_PAGE_TEXT - notice.length) + notice;
+    });
+  } catch {
+    signal.throwIfAborted();
+    // Scans and documents without a usable text layer still have page images.
+    return [];
+  }
+}
+
 async function defaultRender(input: DocumentPreviewRenderInput, directory: string, signal: AbortSignal): Promise<DocumentPreviewPage[]> {
   const suffix = supportedTypes.get(input.contentType)!;
   const source = join(directory, `source${suffix}`);
@@ -271,7 +296,8 @@ async function defaultRender(input: DocumentPreviewRenderInput, directory: strin
         throw new PreviewRuntimeError(500, 'invalid_output', 'The renderer produced an invalid preview page.');
       }
     }
-    return pages;
+    const text = await extractReadingText(renderSource, pages.length, signal);
+    return pages.map((page, index) => ({ ...page, ...(text[index] ? { text: text[index] } : {}) }));
   } finally {
     await converter.dispose();
     await rm(source, { force: true });
@@ -379,7 +405,7 @@ export class DocumentPreviewRuntime {
   private publicStatus(record: PreviewRecord): PreviewStatus {
     return { previewId: record.previewId, filename: record.filename, contentType: record.contentType,
       rendererVersion: RENDERER_VERSION, status: record.status,
-      ...(record.pages ? { pageCount: record.pages.length, pages: record.pages.map(({ page, width, height }) => ({ page, width, height })) } : {}),
+      ...(record.pages ? { pageCount: record.pages.length, pages: record.pages.map(({ page, width, height, text }) => ({ page, width, height, ...(text ? { text } : {}) })) } : {}),
       ...(record.error ? { error: record.error } : {}) };
   }
 
@@ -403,7 +429,7 @@ export class DocumentPreviewRuntime {
       job.record.directory = directory;
       this.controller.signal.throwIfAborted();
       const pages = await this.render(job.input, directory, this.controller.signal);
-      const outputBytes = pages.reduce((sum, page) => sum + page.bytes, 0);
+      const outputBytes = pages.reduce((sum, page) => sum + page.bytes + Buffer.byteLength(page.text ?? ''), 0);
       if (!pages.length || pages.length > MAX_PAGES || outputBytes > MAX_OUTPUT_BYTES) throw new PreviewRuntimeError(413, 'invalid_output', 'The rendered preview exceeds its limits.');
       const manifest = { schemaVersion: 1, rendererVersion: RENDERER_VERSION, digest: job.record.digest,
         filename: job.record.filename, contentType: job.record.contentType, pages: pages.map(({ filename: _filename, bytes: _bytes, ...page }) => page) };

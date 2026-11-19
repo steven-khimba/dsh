@@ -339,18 +339,14 @@ export function RelationshipsPanel({
     }
   };
   return (
-    <section className="property-panel">
+    <section className="property-panel property-people">
       <div className="property-section-heading">
-        <div>
-          <h2>People</h2>
-          <p>
-            Owners, applicants and other people connected with this property.
-          </p>
-        </div>
+        <h2>People</h2>
         {readOnly ? null : (
           <button
             type="button"
-            className="secondary"
+            className="text-button"
+            aria-expanded={linking}
             onClick={() => {
               setLinking((value) => !value);
               searchGeneration.current += 1;
@@ -359,7 +355,7 @@ export function RelationshipsPanel({
               setQuery("");
             }}
           >
-            Link a party
+            Link contact
           </button>
         )}
       </div>

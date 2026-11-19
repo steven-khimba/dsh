@@ -23,7 +23,7 @@
 .calendar-view-switcher { display: inline-flex; padding: 3px; border-radius: 9px; background: color-mix(in srgb, var(--soft) 70%, transparent); }
 .calendar-view-switcher button { min-height: 32px; padding: 5px 11px; border: 0; border-radius: 6px; color: var(--calendar-muted); background: transparent; font-size: 12px; font-weight: 650; cursor: pointer; }
 .calendar-view-switcher button[aria-pressed="true"] { color: var(--ink); background: var(--paper); box-shadow: 0 1px 3px #0001; }
-.calendar-button { min-height: 40px; padding: 8px 14px; border: 1px solid var(--calendar-line); border-radius: 8px; color: var(--ink); background: var(--paper); font-size: 13px; font-weight: 600; cursor: pointer; transition: background .15s, transform .15s; }
+.calendar-button { min-height: var(--control-min-size, 44px); padding: 8px 14px; border: 1px solid var(--calendar-line); border-radius: 8px; color: var(--ink); background: var(--paper); font-size: 13px; font-weight: 600; cursor: pointer; transition: background .15s, transform .15s; }
 .calendar-button:hover:not(:disabled) { background: var(--soft); transform: translateY(-1px); }
 .calendar-button:active:not(:disabled) { transform: translateY(0); }
 .calendar-button.primary { border-color: var(--accent); color: var(--accent-label); background: var(--accent); }

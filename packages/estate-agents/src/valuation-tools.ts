@@ -1,7 +1,8 @@
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools';
+import { UserQuestionError, type UserQuestionService } from '@deepseek-ai/dsh-user-questions';
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-type Request = (path: string, options: { signal: AbortSignal; method?: 'POST'; body?: Json }) => Promise<Json>;
+type Request = (path: string, options: { signal: AbortSignal; sessionId?: string; method?: 'POST'; body?: Json }) => Promise<Json>;
 const output = {
   schema: { type: 'json' } as const,
   render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }],
@@ -12,8 +13,78 @@ const mutation: ParameterSchemaSpec = {
 };
 const reportId = { type: 'string' as const, description: 'Opaque 8–100 character report reference; never use a client name or address.' };
 const base = '/estate-agents/valuations/learning';
+const propertyBase = '/estate-agents/valuations/properties';
+const propertyQuestionId = 'valuation_property';
+const manualPropertyLabel = 'Enter property details';
+function searchQuery(value: string): string {
+  const query=value.trim();
+  if(query.length<3||query.length>200)throw new Error('Property search must contain 3–200 characters.');
+  return query;
+}
 
-export function valuationTools(request: Request): ToolDefinition[] {
+type UserQuestions = Pick<UserQuestionService, 'ask'>;
+type Candidate = {
+  id: string;
+  address: string;
+  revision: number;
+  sourceRevision: number;
+  category?: string | null;
+  marketingType?: string | null;
+  factsStatus?: string | null;
+};
+
+function record(value: Json): Record<string, Json> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined;
+}
+
+function candidate(value: Json): Candidate | undefined {
+  const item=record(value);
+  if(!item||typeof item.id!=='string'||typeof item.address!=='string')return undefined;
+  const revision=typeof item.revision==='number'?item.revision:undefined;
+  const sourceRevision=typeof item.sourceRevision==='number'?item.sourceRevision:revision;
+  if(revision===undefined||sourceRevision===undefined)return undefined;
+  return{
+    id:item.id,address:item.address,revision,sourceRevision,
+    category:typeof item.category==='string'||item.category===null?item.category:undefined,
+    marketingType:typeof item.marketingType==='string'||item.marketingType===null?item.marketingType:undefined,
+    factsStatus:typeof item.factsStatus==='string'||item.factsStatus===null?item.factsStatus:undefined,
+  };
+}
+
+function candidateList(value: Json): Candidate[] {
+  const values=record(value)?.candidates;
+  if(!Array.isArray(values))throw new Error('The CRM property search returned an unreadable response. Retry the search.');
+  const candidates=values.map(candidate);
+  if(candidates.some(item=>item===undefined))throw new Error('The CRM property search returned an unreadable response. Retry the search.');
+  return candidates as Candidate[];
+}
+
+function candidateLabels(candidates: Candidate[]): string[] {
+  const bases=candidates.map(item=>item.address.trim()||`CRM property ${item.id}`);
+  const used=new Set([manualPropertyLabel]);
+  return bases.map((base,index)=>{
+    const collides=bases.some((other,otherIndex)=>otherIndex!==index&&other===base)||base===manualPropertyLabel;
+    const initial=collides?`${base} — ${candidates[index]!.id}`:base;
+    let label=initial,suffix=2;
+    while(used.has(label))label=`${initial} (${suffix++})`;
+    used.add(label);
+    return label;
+  });
+}
+
+function optionDescription(item: Candidate): string | undefined {
+  const parts=[item.category,item.marketingType,item.factsStatus].filter((part): part is string=>Boolean(part));
+  return parts.length?parts.join(' · '):undefined;
+}
+
+function unavailableQuestion(error: unknown): string | undefined {
+  if(!(error instanceof UserQuestionError)||error.code==='ASK_ABORTED')return undefined;
+  if(['NO_PROVIDER','CALLER_NOT_LIVE','DELEGATED_CALLER'].includes(error.code))return 'property_picker_unavailable';
+  if(error.code==='BAD_ANSWER')return 'invalid_property_selection';
+  return undefined;
+}
+
+export function valuationTools(request: Request, userQuestions: UserQuestions): ToolDefinition[] {
   const post = (name: string, suffix: string, description: string, properties: ParameterSchemaSpec) => defineTool({
     name, description, parameters: { input: { type: 'object', required: true, additionalProperties: false, properties: { ...mutation, ...properties } } },
     output,
@@ -21,6 +92,67 @@ export function valuationTools(request: Request): ToolDefinition[] {
     execute: (args, exec) => request(`${base}/${suffix}`, { signal: exec.signal, method: 'POST', body: args.input as Json }),
   });
   return [
+    defineTool({
+      name: 'estate_valuation_property_search',
+      description: 'Search the current agency’s CRM for up to eight possible property matches and ask the current user to select an exact result or enter off-file details. This tool owns the human selection and returns CRM facts only after that native choice. No match and an off-file valuation are normal outcomes.',
+      parameters: {
+        query: { type: 'string', required: true, description: 'A user-supplied property address or distinctive search phrase, 3–200 characters.' },
+      },
+      output,
+      isConcurrencySafe: () => false,
+      async execute(args, exec):Promise<Json> {
+        const query=searchQuery(args.query);
+        const sessionId=exec.agent?.session.id;
+        if(!sessionId)return{outcome:'unavailable',reason:'active_conversation_unavailable',query,retrySearch:true};
+        const candidates=candidateList(await request(`${propertyBase}?q=${encodeURIComponent(query)}`, { signal: exec.signal,sessionId }));
+        if(candidates.length===0)return{outcome:'no_matches',query,offFileSupported:true};
+        const labels=candidateLabels(candidates);
+        let answer;
+        try{
+          answer=await userQuestions.ask({
+            questions:[{
+              id:propertyQuestionId,
+              header:'Property',
+              question:'Which property should this valuation use?',
+              detail:'Select the exact CRM property, or continue with details for a property that is not on file.',
+              options:[
+                ...candidates.map((item,index)=>({label:labels[index]!,description:optionDescription(item)})),
+                {label:manualPropertyLabel,description:'Continue with an off-file valuation.'},
+              ],
+            }],
+            agent:exec.agent,
+            signal:exec.signal,
+          });
+        }catch(error){
+          const reason=unavailableQuestion(error);
+          if(!reason)throw error;
+          return{outcome:'unavailable',reason,query,retrySearch:true};
+        }
+        const selection=answer.answers.find(item=>item.id===propertyQuestionId);
+        if(selection?.custom||selection?.selected.includes(manualPropertyLabel)){
+          return{outcome:'manual',query,offFileSupported:true};
+        }
+        if(!selection||selection.selected.length!==1){
+          return{outcome:'unavailable',reason:'invalid_property_selection',query,retrySearch:true};
+        }
+        const selectedIndex=labels.indexOf(selection.selected[0]!);
+        if(selectedIndex<0)return{outcome:'unavailable',reason:'invalid_property_selection',query,retrySearch:true};
+        const selected=candidates[selectedIndex]!;
+        const detail=record(await request(`${propertyBase}/${encodeURIComponent(selected.id)}`, { signal: exec.signal,sessionId }));
+        const property=detail?.property===undefined?undefined:record(detail.property);
+        const sourceRevision=property?.sourceRevision;
+        if(!detail||detail.source!=='crm'||!property||property.id!==selected.id||typeof sourceRevision!=='number'){
+          return{outcome:'unavailable',reason:'invalid_property_response',query,retrySearch:true};
+        }
+        if(sourceRevision!==selected.sourceRevision){
+          return{outcome:'unavailable',reason:'property_changed',query,retrySearch:true};
+        }
+        return{
+          outcome:'selected',query,property,
+          provenance:{source:'crm',sourceRevision,selection:'native_property_picker'},
+        };
+      },
+    }),
     defineTool({
       name: 'estate_valuation_learning',
       description: 'Read the agency’s approved valuation drafting preferences and trials. Use rule text only for drafting preferences. Facts, calculations, standards, assumptions, permissions and conclusions remain subject to their existing requirements. Agency identity comes from authentication.',

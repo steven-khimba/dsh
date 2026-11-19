@@ -43,6 +43,7 @@ const MAX_OPENROUTER_CITATIONS = 20;
 const MAX_OPENROUTER_OUTPUT_TEXT_CHARS = 256 * 1024;
 const MAX_REPORTED_SERVER_TOOL_CALLS = 10_000;
 const MAX_OPENROUTER_TRACKED_BLOCKS = MAX_REPORTED_SERVER_TOOL_CALLS;
+const MAX_TRACKED_CLIENT_TOOL_INPUT_CHARS = 1024 * 1024;
 const REDACTED_THINKING_SIGNATURE = '\u0000dsh:openrouter:redacted_thinking:';
 
 export type HostedWebTool = 'web_search' | 'web_fetch';
@@ -62,6 +63,7 @@ export type ModelStreamDiagnostic =
   | { type: 'hosted_tool_summary'; webSearchRequests: number; webFetchRequests: number; requested: number; executed: number }
   | { type: 'citations_collected'; count: number }
   | { type: 'stream_completed' }
+  | { type: 'stream_malformed_tool_input'; toolCalls: number }
   | { type: 'stream_incomplete'; hostedToolsStarted: number };
 
 export type ModelStreamDiagnosticSink = (diagnostic: Readonly<ModelStreamDiagnostic>) => void;
@@ -74,6 +76,9 @@ interface OpenRouterSseState {
   outputText: string;
   sourcesInjected: boolean;
   hostedToolStarts: Record<HostedWebTool, number>;
+  clientToolInputs: Map<number, { json: string; overflow: boolean; sawDelta: boolean }>;
+  malformedToolInputs: number;
+  stopReason?: string;
   summaryEmitted: boolean;
   stopped: boolean;
   onDiagnostic?: ModelStreamDiagnosticSink;
@@ -144,6 +149,22 @@ function trackBlockIndex(state: OpenRouterSseState, value: unknown): value is nu
   return true;
 }
 
+function finishClientToolInput(state: OpenRouterSseState, index: number): void {
+  const tracked = state.clientToolInputs.get(index);
+  if (!tracked) return;
+  state.clientToolInputs.delete(index);
+  if (tracked.overflow) {
+    state.malformedToolInputs += 1;
+    return;
+  }
+  try {
+    const input: unknown = JSON.parse(tracked.json);
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) state.malformedToolInputs += 1;
+  } catch {
+    state.malformedToolInputs += 1;
+  }
+}
+
 function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): string[] {
   const newline = frame.includes('\r\n') ? '\r\n' : frame.includes('\n') ? '\n' : '\r';
   const lines = frame.split(/\r\n|\n|\r/);
@@ -191,6 +212,14 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
     }
     if (block.type === 'thinking' && block.signature === null) { delete block.signature; changed = true; }
     if (block.type === 'text') appendOutputText(state, block.text);
+    if (block.type === 'tool_use' && trackedIndex) {
+      const initial = typeof block.input === 'object' && block.input !== null && !Array.isArray(block.input)
+        ? JSON.stringify(block.input)
+        : '';
+      state.clientToolInputs.set(payload.index as number, {
+        json: initial, overflow: initial.length > MAX_TRACKED_CLIENT_TOOL_INPUT_CHARS, sawDelta: false,
+      });
+    }
     const hostedTool = block.type === 'server_tool_use' ? hostedWebTool(block.name) : undefined;
     const progress = hostedTool === 'web_search'
       ? '_Web search requested…_'
@@ -213,6 +242,21 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
     && !Array.isArray(payload.delta)) {
     const delta = payload.delta as Record<string, unknown>;
     if (state.serverToolIndexes.has(payload.index as number) && delta.type === 'input_json_delta') return [];
+    const clientTool = state.clientToolInputs.get(payload.index as number);
+    if (clientTool && delta.type === 'input_json_delta') {
+      if (!clientTool.sawDelta) {
+        // The pinned adapter treats streamed JSON as replacing the start
+        // block's placeholder input, rather than appending to it.
+        clientTool.sawDelta = true;
+        clientTool.json = '';
+        clientTool.overflow = false;
+      }
+      if (typeof delta.partial_json !== 'string') clientTool.overflow = true;
+      else if (!clientTool.overflow) {
+        if (clientTool.json.length + delta.partial_json.length > MAX_TRACKED_CLIENT_TOOL_INPUT_CHARS) clientTool.overflow = true;
+        else clientTool.json += delta.partial_json;
+      }
+    }
     if (delta.type === 'text_delta') appendOutputText(state, delta.text);
     if (delta.type === 'citations_delta') {
       const citation = safeCitation(delta.citation);
@@ -222,8 +266,16 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
       return [];
     }
   }
+  if (payload.type === 'content_block_stop' && Number.isSafeInteger(payload.index)) {
+    finishClientToolInput(state, payload.index as number);
+  }
   const injected: string[] = [];
   if (payload.type === 'message_delta') emitToolSummary(state, payload.usage);
+  if (payload.type === 'message_delta'
+    && typeof payload.delta === 'object' && payload.delta !== null && !Array.isArray(payload.delta)
+    && typeof (payload.delta as Record<string, unknown>).stop_reason === 'string') {
+    state.stopReason = (payload.delta as Record<string, unknown>).stop_reason as string;
+  }
   if (payload.type === 'message_delta'
     && typeof payload.delta === 'object'
     && payload.delta !== null
@@ -244,7 +296,9 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
   if (payload.type === 'message_stop' && !state.stopped) {
     state.stopped = true;
     if (state.citations.size) emitDiagnostic(state, { type: 'citations_collected', count: state.citations.size });
-    emitDiagnostic(state, { type: 'stream_completed' });
+    if (state.malformedToolInputs && state.stopReason !== 'max_tokens') {
+      emitDiagnostic(state, { type: 'stream_malformed_tool_input', toolCalls: state.malformedToolInputs });
+    } else emitDiagnostic(state, { type: 'stream_completed' });
   }
   if (!changed) return [...injected, frame];
   const replacement = `data: ${JSON.stringify(payload)}`;
@@ -267,7 +321,8 @@ export function normaliseOpenRouterSse(source: ReadableStream<Uint8Array>, onDia
   let buffered = '';
   const state: OpenRouterSseState = {
     upstreamModel, serverToolIndexes: new Set(), blockIndexes: new Set(), citations: new Map(), outputText: '', sourcesInjected: false,
-    hostedToolStarts: { web_search: 0, web_fetch: 0 }, summaryEmitted: false, stopped: false, onDiagnostic,
+    hostedToolStarts: { web_search: 0, web_fetch: 0 }, clientToolInputs: new Map(), malformedToolInputs: 0,
+    summaryEmitted: false, stopped: false, onDiagnostic,
   };
   const drain = (controller: TransformStreamDefaultController<Uint8Array>) => {
     while (true) {

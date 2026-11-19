@@ -187,7 +187,8 @@ test("source-removed properties are labelled off market in the directory and det
   await expect(pricing.getByText("Removed from source catalogue", { exact: true })).toBeVisible();
   await expect(pricing.getByText("Off market", { exact: true })).toBeVisible();
   await expect(pricing.getByText("€500,000", { exact: true })).toHaveCount(0);
-  await expect(page.locator(".property-facts").getByText("Removed from source catalogue", { exact: true })).toBeVisible();
+  await expect(pricing.getByText("Removed from source catalogue", { exact: true })).toBeVisible();
+  await expect(page.locator(".property-facts").getByText("Removed from source catalogue", { exact: true })).toHaveCount(0);
 });
 
 browserTest("a live CRM scope downgrade discards full property state and prefetched work", async ({ page }) => {
@@ -879,6 +880,20 @@ test("catalogue-only property controls use the authorised projection without gen
   };
   const operations: string[] = [];
   const permitted = new Set(["property.catalogue.get", "brochure.list"]);
+  const draftPdfUrl = `/api/crm/properties/${detail.id}/draft-pdf?workspace=proof-org&instructionId=${selected.id}`;
+  let previewSource: unknown;
+  await page.route("**/api/document-previews", async (route) => {
+    previewSource = (route.request().postDataJSON() as { source: unknown }).source;
+    await route.fulfill({ headers: { "x-office-organisation": "proof-org" }, json: {
+      previewId: "preview-brochure", status: "ready", filename: "property-brochure.pdf", contentType: "application/pdf",
+      converted: false, spreadsheetLayout: false, downloadUrl: draftPdfUrl,
+      pageCount: 1, pages: [{ page: 1, width: 600, height: 800, url: "/preview-brochure.png", text: "Catalogue property brochure" }],
+    } });
+  });
+  await page.route("**/preview-brochure.png", (route) => route.fulfill({
+    contentType: "image/png",
+    body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB9sAAAAASUVORK5CYII=", "base64"),
+  }));
   await page.route("**/api/me", (route) =>
     route.fulfill({ json: catalogueProfile }),
   );
@@ -916,9 +931,20 @@ test("catalogue-only property controls use the authorised projection without gen
   await expect(page.getByRole("button", { name: "Edit property" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Edit property" })).toContainText("Edit");
   await expect(page.locator(".property-overview-grid")).toHaveClass(/property-overview-grid--without-photos/u);
-  await expect(page.getByRole("button", { name: "Open brochure" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Download brochure" })).toBeVisible();
+  await expect(page.getByLabel("Property section")).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "Property work" })).toHaveCount(0);
+  await expect(page.getByText("For sale", { exact: true })).toHaveCount(1);
+  const view = page.getByRole("button", { name: "View brochure" });
+  const more = page.locator("summary[aria-label='More brochure actions']");
+  const download = page.getByRole("link", { name: "Download brochure" });
+  await expect(view).toBeEnabled();
+  await expect(download).toBeHidden();
+  await more.press("Enter");
+  await expect(download).toHaveAttribute("href", draftPdfUrl);
   await expect(page.getByRole("button", { name: "Regenerate brochure" })).toBeVisible();
+  await download.press("Escape");
+  await expect(more).toBeFocused();
+  await expect(download).toBeHidden();
   await expect(page.getByRole("link", { name: "Open source listing" })).toHaveCount(0);
   await expect(page.getByText("Property PDF", { exact: true })).toHaveCount(0);
   for (const width of [1440, 1024, 768, 390, 320]) {
@@ -935,6 +961,12 @@ test("catalogue-only property controls use the authorised projection without gen
   }
   await expect(page.getByText("Brochure history")).toHaveCount(0);
   await expect(page.locator("iframe[title^='Brochure preview']")).toHaveCount(0);
+  await view.click();
+  const preview = page.getByRole("dialog", { name: "property-brochure.pdf" });
+  await expect(preview).toBeVisible();
+  await expect.poll(() => previewSource).toEqual({ owner: "crm-draft-brochure", propertyId: detail.id, instructionId: selected.id });
+  await expect(preview.getByText("Page 1 of 1")).toBeVisible();
+  await preview.getByRole("button", { name: "Close preview" }).click();
   await page.getByRole("button", { name: "Edit property" }).click();
   await expect(page.getByLabel("Listing title")).toHaveValue("Catalogue property");
   await page.locator("html").evaluate(() => {
@@ -1176,6 +1208,7 @@ test("photo drag order and brochure selection are saved together", async ({ page
   const cards = page.locator(".property-photos").first().locator(".property-photo");
   await expect(cards).toHaveCount(3);
   const front = cards.filter({ has: page.getByAltText("Front") });
+  await page.getByRole("button", { name: "Select brochure photos" }).click();
   const checkbox = front.getByRole("checkbox", { name: /brochure/iu });
   const photoBounds = await front.locator("img").boundingBox();
   const checkboxBounds = await checkbox.boundingBox();
@@ -1183,6 +1216,8 @@ test("photo drag order and brochure selection are saved together", async ({ page
     && checkboxBounds.x + checkboxBounds.width <= photoBounds.x + photoBounds.width
     && checkboxBounds.y + checkboxBounds.height <= photoBounds.y + photoBounds.height).toBe(true);
   await checkbox.uncheck();
+  await expect(page.getByRole("button", { name: "View brochure" })).toBeDisabled();
+  await page.getByRole("button", { name: "Reorder", exact: true }).click();
   const handle = front.getByRole("button", { name: "Drag Front to reorder" });
   const target = cards.filter({ has: page.getByAltText("Kitchen") });
   await handle.scrollIntoViewIfNeeded();
@@ -1196,7 +1231,6 @@ test("photo drag order and brochure selection are saved together", async ({ page
   await expect(cards.first()).toHaveAttribute("data-photo-url", imageUrls[1] ?? "");
   await expect(cards.nth(1)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
   await expect(cards.nth(2)).toHaveAttribute("data-photo-url", imageUrls[2] ?? "");
-  await page.getByRole("button", { name: "Reorder", exact: true }).click();
   await page.getByRole("button", { name: "Move Front later" }).click();
   await expect(cards.nth(2)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
   await page.getByRole("button", { name: "Move Front earlier" }).click();
@@ -1213,6 +1247,7 @@ test("photo drag order and brochure selection are saved together", async ({ page
   await expect(cards.nth(1)).toHaveAttribute("data-photo-url", imageUrls[0] ?? "");
   await expect(cards.nth(2)).toHaveAttribute("data-photo-url", imageUrls[2] ?? "");
   await page.getByRole("button", { name: "Save photo settings" }).click();
+  await expect(page.getByRole("button", { name: "View brochure" })).toBeEnabled();
   await expect.poll(() => saved).toBeDefined();
   expect(saved).toMatchObject({ id: "property-photos", expectedRevision: 4, photos: [
     { url: imageUrls[1], includeInBrochure: false, archived: false },
@@ -2356,6 +2391,37 @@ test("a successful letting mutation resets once and refreshes work", async ({
   expect(transactionListReads).toBeGreaterThanOrEqual(2);
 });
 
+test("starts a valuation draft with the selected property and instruction", async ({ page }) => {
+  const detail = property("property-valuation-proof", "Valuation property");
+  const selected = instruction("instruction-valuation-proof");
+  await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
+  await page.route("**/api/crm/operations/*", async (route) => {
+    const operation = new URL(route.request().url()).pathname.split("/").at(-1);
+    if (operation === "property.work.get") {
+      await fulfilOperation(route, { property: detail, instructions: [selected], selectedInstruction: selected, counts: {} });
+    } else if (operation === "instruction.get") {
+      await fulfilOperation(route, instructionRecord(selected, detail.id));
+    } else if (operation === "relationship.listFor") {
+      await fulfilOperation(route, { records: [], nextCursor: null });
+    } else {
+      await fulfilOperation(route, {});
+    }
+  });
+  await page.route("**/api/workspace/launch", (route) => route.fulfill({
+    json: { url: "/account-proof#properties" },
+  }));
+
+  await page.goto(`/account-proof#properties/proof-org/${detail.id}/instructions/${selected.id}/overview`);
+  const launch = page.waitForRequest("**/api/workspace/launch");
+  await page.getByRole("button", { name: "Start valuation" }).click();
+  expect((await launch).postDataJSON()).toEqual({
+    intent: "property",
+    propertyId: detail.id,
+    instructionId: selected.id,
+    prompt: "/property-valuation",
+  });
+});
+
 test("property-wide work and relationship pages remain reachable", async ({
   page,
 }: {
@@ -2514,6 +2580,7 @@ test("party searches discard stale selections and relationship retries retain th
     releaseSlowSearch = resolve;
   });
   let savedOfferingParty: unknown;
+  let savedOfferEvidence: unknown;
 
   await page.route("**/api/me", (route) => route.fulfill({ json: profile }));
   await page.route("**/api/crm/operations/*", async (route) => {
@@ -2542,7 +2609,16 @@ test("party searches discard stale selections and relationship retries retain th
       return;
     }
     if (operation === "property.work.list") {
-      await fulfilOperation(route, { items: [], next: null });
+      await fulfilOperation(route, body.input?.["collection"] === "documents" ? {
+        items: [{
+          id: "document-offer-email",
+          revision: 1,
+          kind: "document",
+          updatedAt: "2026-11-13T11:30:00.000Z",
+          data: { filename: "Offer email.pdf", status: "shared" },
+        }],
+        next: null,
+      } : { items: [], next: null });
       return;
     }
     if (operation === "party.search") {
@@ -2575,6 +2651,7 @@ test("party searches discard stale selections and relationship retries retain th
     if (operation === "offer.create") {
       const data = body.input?.["data"] as Record<string, unknown> | undefined;
       savedOfferingParty = data?.["offeringPartyId"];
+      savedOfferEvidence = (data?.["original"] as Record<string, unknown> | undefined)?.["evidenceDocumentIds"];
       await fulfilOperation(route, { id: "offer-created" });
       return;
     }
@@ -2589,7 +2666,7 @@ test("party searches discard stale selections and relationship retries retain th
   const relationships = page
     .locator("section.property-panel")
     .filter({ has: page.getByRole("heading", { name: "People" }) });
-  await relationships.getByRole("button", { name: "Link a party" }).click();
+  await relationships.getByRole("button", { name: "Link contact" }).click();
   await relationships.getByLabel("Search People").fill("Client");
   await relationships.getByRole("button", { name: "Search" }).click();
   await relationships.getByRole("button", { name: "Client Person" }).click();
@@ -2629,9 +2706,13 @@ test("party searches discard stale selections and relationship retries retain th
   await offer.getByLabel("Amount (€)").fill("510000");
   await offer.getByLabel("Received at").fill("2026-11-13T12:00");
   await offer.getByLabel("Channel").fill("email");
-  await offer.getByRole("checkbox").check();
+  const evidence = offer.getByRole("group", { name: "Evidence documents" });
+  await expect(evidence.getByText("document-offer-email", { exact: true })).toHaveCount(0);
+  await evidence.getByRole("checkbox", { name: /Offer email\.pdf/u }).check();
+  await offer.getByRole("checkbox", { name: /I confirm this offer/u }).check();
   await offer.getByRole("button", { name: "Record offer" }).click();
   await expect.poll(() => savedOfferingParty).toBe("person-final");
+  await expect.poll(() => savedOfferEvidence).toEqual(["document-offer-email"]);
 });
 
 test("relationship updates suppress duplicate submissions and retain retry identity", async ({

@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import '@deepseek-ai/dsh-agent';
+import '@deepseek-ai/dsh-subagent';
 import '@deepseek-ai/dsh-tools';
 import '@deepseek-ai/dsh-host-webserver';
 import '@deepseek-ai/dsh-workspace';
@@ -14,7 +15,7 @@ import { ReadOnlySettingsController } from './read-only-settings.js';
 import { renderAccountFooter } from './account-footer.js';
 import * as nativeDeliverables from '@deepseek-ai/dsh-client-ui-deliverables';
 import { SessionRecoveryGuard } from './session-recovery.js';
-import { runLeaseRetryDelay, shouldEndRunLease, shouldRetryRunLeaseCheckpoint } from './lifecycle.js';
+import { RunLeaseCheckpoint, runLeaseRetryDelay, shouldEndRunLease, shouldRecheckRunLeaseAfterTreeWork, shouldRetryRunLeaseCheckpoint } from './lifecycle.js';
 import { installHostedEmail } from './hosted-email.js';
 import { installExactPresent } from './present.js';
 import { TraceCorrelation } from './trace-correlation.js';
@@ -55,10 +56,11 @@ export async function apply(ctx: Context) {
   await ctx.inject(['workspaceRegistry'], async ctx => {
     if (!ctx.workspaceRegistry.list().length) await ctx.workspaceRegistry.create(process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace', 'My workspace');
   });
-  await ctx.inject(['sessionPersistence', 'webServer', 'agents', 'tools', 'jobs'], ctx => {
+  await ctx.inject(['sessionPersistence', 'webServer', 'agents', 'subagents', 'tools', 'jobs'], ctx => {
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const runGenerations = new Map<string, number>();
     const runOperations = new Map<string, Promise<void>>();
+    const runCheckpoints = new Map<string, RunLeaseCheckpoint>();
     const runRetryAttempts = new Map<string, number>();
     const runRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
     let runtimeOperations = new AbortController();
@@ -94,6 +96,11 @@ export async function apply(ctx: Context) {
       // those wakes before another model step can launch more detached work.
       if (quiescing) return { kind: 'reject' };
       clearRunRetry(agent.session.id);
+      const checkpoint = runCheckpoints.get(agent.session.id);
+      if (checkpoint) {
+        checkpoint.supersede();
+        runCheckpoints.delete(agent.session.id);
+      }
       runGenerations.set(agent.session.id, (runGenerations.get(agent.session.id) ?? 0) + 1);
       // Schedule deliveries use a typed source, set by the scheduler rather than
       // the model. Once a scheduled message enters a run, the gateway keeps the
@@ -146,12 +153,47 @@ export async function apply(ctx: Context) {
     const checkpointIdleRun = (sessionId: string, generation: number) => {
       const owner = ctx.agents.list().find(agent => agent.id === sessionId);
       if (!shouldRetryRunLeaseCheckpoint(quiescing, owner?.status, generation, runGenerations.get(sessionId) ?? 0)) return;
-      void queueRunOperation(sessionId, async signal => {
-        await flushPersistence(signal); await syncFiles(signal);
-        const current = ctx.agents.list().find(agent => agent.id === sessionId);
-        if (shouldEndRunLease(current?.status ?? 'idle', generation, runGenerations.get(sessionId) ?? 0, liveJobs(), sessionId)) {
+      if (runCheckpoints.has(sessionId)) return;
+      const checkpoint = new RunLeaseCheckpoint();
+      runCheckpoints.set(sessionId, checkpoint);
+      void queueRunOperation(sessionId, async runtimeSignal => {
+        // A newer turn can cut short the local tree wait. Let any admitted
+        // durability writes finish and keep lease RPCs ordered across turns.
+        await flushPersistence(runtimeSignal); await syncFiles(runtimeSignal);
+        if (checkpoint.superseded) return;
+        const treeSignal = AbortSignal.any([runtimeSignal, checkpoint.controller.signal]);
+        let current = ctx.agents.list().find(agent => agent.id === sessionId);
+        // Delegation tools return before their background children finish. Join
+        // the exact root's progressing tree and repeat until it is stably idle.
+        // A child can settle without waking its caller, while a delivered child
+        // result can race this checkpoint and advance the parent's sequence.
+        while (current) {
+          const observedSequence = current.session.seq;
+          let joined: boolean;
+          try { joined = await withinDeadline(ctx.subagents.waitForTreeWork(current), treeSignal); }
+          catch (error) {
+            if (checkpoint.superseded && !runtimeSignal.aborted) return;
+            throw error;
+          }
+          const latest = ctx.agents.list().find(agent => agent.id === sessionId);
+          if (!latest) { current = undefined; break; }
+          const currentGeneration = runGenerations.get(sessionId) ?? 0;
+          if (shouldRecheckRunLeaseAfterTreeWork(joined, latest.status, generation,
+            currentGeneration, observedSequence, latest.session.seq)) {
+            current = latest;
+            continue;
+          }
+          if (latest.status !== 'idle' || generation !== currentGeneration) {
+            clearRunRetry(sessionId);
+            return;
+          }
+          current = latest;
+          break;
+        }
+        if (shouldEndRunLease(current?.status ?? 'idle', generation, runGenerations.get(sessionId) ?? 0,
+          liveJobs(), sessionId)) {
           clearTimeout(timers.get(sessionId)); timers.delete(sessionId);
-          await rpc('/run/end', { sessionId }, signal);
+          await rpc('/run/end', { sessionId }, runtimeSignal);
         }
         clearRunRetry(sessionId);
       }).catch(() => {
@@ -170,6 +212,8 @@ export async function apply(ctx: Context) {
           } else clearRunRetry(sessionId);
         }, runLeaseRetryDelay(attempt));
         runRetryTimers.set(sessionId, timer);
+      }).finally(() => {
+        if (runCheckpoints.get(sessionId) === checkpoint) runCheckpoints.delete(sessionId);
       });
     };
     ctx.jobs.events.subscribe({ owners: 'all' }, event => {
@@ -256,6 +300,7 @@ export async function apply(ctx: Context) {
       clearRunRetries();
       runGenerations.clear();
       runOperations.clear();
+      runCheckpoints.clear();
       observedJobs.clear();
     });
   });

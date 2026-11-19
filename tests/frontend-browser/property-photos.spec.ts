@@ -147,13 +147,16 @@ test("photo filters, options and cover selection preserve one explicit revisione
   await expect(
     filters.getByRole("button", { name: "All 6", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
-  await expect(gallery.locator(".is-selected")).toHaveCount(4);
+  await expect(gallery.getByRole("checkbox")).toHaveCount(0);
   await expect(
     gallery
       .locator(".property-photo")
       .first()
-      .getByText("Cover", { exact: true }),
+      .getByText("Brochure cover", { exact: true }),
   ).toBeVisible();
+  await gallery
+    .getByRole("button", { name: "Select brochure photos" })
+    .click();
   const gardenSelection = gallery.getByRole("checkbox", { name: "Include Garden in brochure" });
   await gardenSelection.focus();
   await page.keyboard.press("Space");
@@ -165,10 +168,10 @@ test("photo filters, options and cover selection preserve one explicit revisione
     .getByRole("button", { name: "Brochure 4", exact: true })
     .click();
   await expect(gallery.locator(".property-photo")).toHaveCount(4);
-  await filters
-    .getByRole("button", { name: "Archived 0", exact: true })
-    .click();
-  await expect(gallery.getByText("No archived photos.")).toBeVisible();
+  await expect(gallery.getByRole("checkbox")).toHaveCount(0);
+  await expect(
+    filters.getByRole("button", { name: "Archived 0", exact: true }),
+  ).toHaveCount(0);
   await filters.getByRole("button", { name: "All 6", exact: true }).click();
 
   await gallery
@@ -180,9 +183,6 @@ test("photo filters, options and cover selection preserve one explicit revisione
   await expect(
     gallery.getByText("Main bedroom", { exact: true }),
   ).toBeVisible();
-  await expect(
-    gallery.getByRole("button", { name: "Brochure preview" }),
-  ).toBeDisabled();
   await gallery
     .getByRole("button", { name: "More actions for Main bedroom" })
     .click();
@@ -194,7 +194,7 @@ test("photo filters, options and cover selection preserve one explicit revisione
     gallery
       .locator(".property-photo")
       .first()
-      .getByText("Cover", { exact: true }),
+      .getByText("Brochure cover", { exact: true }),
   ).toBeVisible();
   await gallery
     .getByRole("button", { name: "More actions for Bathroom" })
@@ -214,6 +214,10 @@ test("photo filters, options and cover selection preserve one explicit revisione
   await expect(
     filters.getByRole("button", { name: "All 6", exact: true }),
   ).toBeVisible();
+  await expect(
+    filters.getByRole("button", { name: "Archived 1", exact: true }),
+  ).toHaveCount(0);
+  await expect(gallery.locator(".property-photo")).toHaveCount(6);
   expect(writes).toHaveLength(0);
   await gallery.getByRole("button", { name: "Save photo settings" }).click();
   await expect.poll(() => writes.length).toBe(1);
@@ -232,17 +236,15 @@ test("photo filters, options and cover selection preserve one explicit revisione
       { roomLabel: "Bathroom", includeInBrochure: false, archived: false },
     ],
   });
-  await expect(
-    gallery.getByRole("button", { name: "Brochure preview" }),
-  ).toBeEnabled();
-  await gallery.getByRole("button", { name: "Brochure preview" }).click();
-  await expect(page.getByRole("heading", { name: "Brochure", exact: true })).toBeInViewport();
 });
 
 test("failed photo saves retain edits and the exact retry identity", async ({
   page,
 }) => {
   const { gallery, writes } = await installGallery(page, { failSave: true });
+  await gallery
+    .getByRole("button", { name: "Select brochure photos" })
+    .click();
   await gallery
     .getByRole("checkbox", { name: "Include Garden in brochure" })
     .uncheck();
@@ -307,10 +309,10 @@ test("an archived property keeps photo settings read-only", async ({
   const { gallery, writes } = await installGallery(page, {
     archivedProperty: true,
   });
-  await expect(gallery.getByRole("checkbox").first()).toBeDisabled();
+  await expect(gallery.getByRole("checkbox")).toHaveCount(0);
   await expect(
     gallery.getByRole("button", { name: "Reorder", exact: true }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
   await gallery
     .getByRole("button", { name: "More actions for Front exterior" })
     .click();
@@ -320,4 +322,72 @@ test("an archived property keeps photo settings read-only", async ({
     options.getByRole("button", { name: "Archive photo" }),
   ).toBeDisabled();
   expect(writes).toHaveLength(0);
+});
+
+test("a single photo keeps only its real label and essential controls visible", async ({
+  page,
+}, testInfo) => {
+  const { gallery, writes } = await installGallery(page, { photoLabels: [""] });
+  const image = gallery.locator(".property-photo img");
+  await expect(image).toHaveJSProperty("complete", true);
+  await expect(gallery).toHaveClass(/property-photos-panel--single/u);
+  await expect(gallery.getByRole("group", { name: "Photo filters" })).toHaveCount(0);
+  await expect(gallery.getByRole("button", { name: "Reorder", exact: true })).toHaveCount(0);
+  await expect(gallery.getByRole("checkbox")).toHaveCount(0);
+  await expect(
+    gallery.getByRole("button", { name: "Select brochure photos" }),
+  ).toHaveCount(0);
+  await expect(gallery.locator(".photo-room-label")).toHaveCount(0);
+  await expect(gallery.getByText("Brochure cover", { exact: true })).toBeVisible();
+  await expect(gallery.getByRole("button", { name: "More actions for photo 1" })).toBeVisible();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
+    await page.getByRole("heading", { name: "Property facts" }).evaluate((heading) => {
+      heading.scrollIntoView({ block: "start" });
+    });
+    await page.screenshot({
+      path: testInfo.outputPath(`single-photo-${String(width)}.png`),
+      fullPage: true,
+    });
+  }
+  await gallery.getByRole("button", { name: "More actions for photo 1" }).click();
+  const options = page.getByRole("dialog", { name: "Photo options" });
+  const brochureSelection = options.getByRole("checkbox", {
+    name: "Include in brochure",
+  });
+  await expect(brochureSelection).toBeChecked();
+  await brochureSelection.uncheck();
+  expect(writes).toHaveLength(0);
+  await page.keyboard.press("Escape");
+  await expect(gallery.getByRole("button", { name: "Save photo settings" })).toBeVisible();
+});
+
+test("archiving while reordering returns to a valid quiet photo view", async ({
+  page,
+}) => {
+  const { gallery } = await installGallery(page, {
+    photoLabels: ["Front exterior", "Garden"],
+  });
+  await gallery.getByRole("button", { name: "Reorder", exact: true }).click();
+  await expect(
+    gallery.getByRole("button", { name: "Drag Front exterior to reorder" }),
+  ).toBeVisible();
+  await gallery
+    .getByRole("button", { name: "More actions for Garden" })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Photo options" })
+    .getByRole("button", { name: "Archive photo" })
+    .click();
+  await expect(gallery.getByRole("button", { name: "Done reordering" })).toHaveCount(0);
+  await expect(gallery.getByRole("button", { name: /Drag .* to reorder/u })).toHaveCount(0);
+  await expect(gallery.getByRole("button", { name: "Reorder", exact: true })).toHaveCount(0);
+  const filters = gallery.getByRole("group", { name: "Photo filters" });
+  await expect(filters.getByRole("button", { name: "All 1", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(
+    filters.getByRole("button", { name: "Archived 1", exact: true }),
+  ).toBeVisible();
 });

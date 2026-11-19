@@ -1,5 +1,17 @@
 /** Direct staff operations that DSH may mark as coming from its human account UI. */
 export const dshHumanConfirmationOperations: ReadonlySet<string> = new Set([
+  'prospect.list',
+  'prospect.get',
+  'prospect.save',
+  'prospect.convert',
+  'valuation.case.list',
+  'valuation.case.get',
+  'valuation.case.create',
+  'valuation.case.update',
+  'valuation.case.cancel',
+  'valuation.version.submit',
+  'valuation.version.review',
+  'valuation.version.issue',
   'property.archive',
   'person.archive',
   'demo.catalogue.import',

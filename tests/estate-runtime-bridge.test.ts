@@ -2,10 +2,12 @@ import { describe,expect,it,vi } from 'vitest';
 import { handleEstateRuntimeRequest } from '../apps/gateway/src/estate-runtime-bridge.js';
 import { now } from '../apps/gateway/src/security.js';
 import type { WorkspaceRecord } from '../apps/gateway/src/types.js';
+import type { PropertyWorkBinding } from '../apps/gateway/src/property-work-scope.js';
 import { environment as baseEnvironment } from './helpers.js';
 
 const workspace:WorkspaceRecord={id:'a'.repeat(32),organisation_id:'org-a',user_id:'alice',deleted_at:null};
-const call=(env:any,path:string,method='GET',body?:unknown)=>handleEstateRuntimeRequest(new Request(`http://office.internal${path}`,{method,headers:{'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}),env,workspace);
+const sessionId='valuation-session';
+const call=(env:any,path:string,method='GET',body?:unknown,binding:PropertyWorkBinding|null=null)=>handleEstateRuntimeRequest(new Request(`http://office.internal${path}`,{method,headers:{'content-type':'application/json','x-office-session-id':sessionId},body:body===undefined?undefined:JSON.stringify(body)}),env,workspace,{sessionId,binding});
 const enable=(db:any)=>db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,1,?,?)').run('org-a',now(),'alice');
 const brand=(db:any)=>db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(now());
 
@@ -43,6 +45,51 @@ const actionUrlCases=[
 ];
 
 describe('estate agents private-workspace bridge',()=>{
+  it('searches a bounded agency CRM candidate set without requiring Marketing enablement and reads only the selected property',async()=>{
+    const {env}=await environment();
+    property(env,'p1','confirmed',{address:'1 Main Street',facts_json:'{"bedrooms":{"value":3}}'});
+    property(env,'p2','unconfirmed',{address:'11 Main Street',facts_json:'{"private":"candidate facts"}'});
+    property(env,'other','confirmed',{organisation_id:'org-b',address:'1 Main Street, Other Agency',facts_json:'{"secret":true}'});
+    for(let index=3;index<=12;index+=1)property(env,`p${index}`,'unconfirmed',{address:`${index} Main Street`});
+    const search=await call(env,'/estate-agents/valuations/properties?q=Main%20Street'),listed=await search.json() as any;
+    expect(search.status).toBe(200);
+    expect(listed).toMatchObject({selectionRequired:true,offFileSupported:true});
+    expect(listed.candidates).toHaveLength(8);
+    expect(listed.candidates.map((candidate:any)=>candidate.id)).not.toContain('other');
+    expect(listed.candidates.every((candidate:any)=>!Object.hasOwn(candidate,'facts'))).toBe(true);
+    const selected=await call(env,'/estate-agents/valuations/properties/p1'),detail=await selected.json() as any;
+    expect(selected.status).toBe(200);
+    expect(detail).toMatchObject({source:'crm',selectionPolicy:'explicit_user_choice',property:{id:'p1',revision:2,sourceRevision:2,facts:{bedrooms:{value:3}}}});
+  });
+
+  it('rejects broad, malformed and cross-agency valuation property reads',async()=>{
+    const {env}=await environment();property(env,'other','confirmed',{organisation_id:'org-b'});
+    expect((await call(env,'/estate-agents/valuations/properties?q=ab')).status).toBe(400);
+    expect((await call(env,'/estate-agents/valuations/properties?q=Main%20Street&limit=200')).status).toBe(400);
+    expect((await call(env,'/estate-agents/valuations/properties/%2E%2E%2Fother')).status).toBe(400);
+    expect((await call(env,'/estate-agents/valuations/properties/%E0%A4%A')).status).toBe(400);
+    expect((await call(env,'/estate-agents/valuations/properties/other')).status).toBe(404);
+  });
+
+  it('supports exact CRM ids while keeping property-bound conversations within their immutable context',async()=>{
+    const {env}=await environment();property(env,'internal.ref:42','confirmed',{address:'Reference Match'});property(env,'p2','confirmed',{address:'Another Property'});
+    const exact=await (await call(env,'/estate-agents/valuations/properties?q=internal.ref%3A42')).json() as any;
+    expect(exact.candidates[0]).toMatchObject({id:'internal.ref:42',address:'Reference Match'});
+    const binding={propertyId:'internal.ref:42',instructionId:null};
+    const search=await call(env,'/estate-agents/valuations/properties?q=Another%20Property','GET',undefined,binding);
+    expect(search.status).toBe(403);expect(await search.json()).toMatchObject({code:'property_context_bound'});
+    const selected=await call(env,'/estate-agents/valuations/properties/internal.ref%3A42','GET',undefined,binding);
+    expect(selected.status).toBe(200);expect((await selected.json() as any).property.id).toBe('internal.ref:42');
+    const mismatched=await call(env,'/estate-agents/valuations/properties/p2','GET',undefined,binding);
+    expect(mismatched.status).toBe(403);expect(await mismatched.json()).toMatchObject({code:'property_context_mismatch'});
+  });
+
+  it('requires an attested active conversation for valuation property operations',async()=>{
+    const {env}=await environment();property(env,'p1');
+    const request=new Request('http://office.internal/estate-agents/valuations/properties?q=Main%20Street');
+    expect((await handleEstateRuntimeRequest(request,env,workspace)).status).toBe(403);
+  });
+
   it.each(actionUrlCases)('returns an actionable Properties link when the plugin is disabled ($routing)',async({routing,expected})=>{
     const {env}=await environment();
     env.WORKSPACE_ROUTING=routing;

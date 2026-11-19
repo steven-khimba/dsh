@@ -61,6 +61,12 @@ test('To-Do supports its list, editing and archived tasks on desktop and mobile'
   await page.getByRole('button', { name: 'Archive', exact: true }).click();
   await page.getByRole('button', { name: 'Call the vendor', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Restore' })).toBeVisible();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  const deleteDialog = page.getByRole('alertdialog', { name: 'Delete to-do' });
+  await deleteDialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(deleteDialog.getByRole('alert')).toHaveText('Not found');
+  await deleteDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Call the vendor', exact: true }).click();
   await page.getByRole('button', { name: 'Restore' }).click();
   await page.getByRole('button', { name: 'Back to tasks' }).click();
   await expect(page.getByRole('button', { name: 'Call the vendor', exact: true })).toBeVisible();
@@ -227,6 +233,11 @@ for (const origin of ['button', 'agent'] as const) test(`parentless campaign cho
   const task = { id, title: 'Follow up', notes: '', dueDate: null, priority: 'normal', status: 'todo', checklist: [], sources: [{ type: 'marketing', id: 'campaign-1' }, { type: 'property', id: 'property-2' }], conversations: [], archived: false, revision: 1, createdAt: '2026-11-17T09:00:00.000Z', updatedAt: '2026-11-17T09:00:00.000Z' };
   const headers = { 'x-office-organisation': 'proof-org' };
   let linked = 0;
+  await page.route('**/api/crm/operations/property.catalogue.get', route => {
+    const input = (route.request().postDataJSON() as { input: { id: string } }).input;
+    const address = input.id === 'property-1' ? 'Coach House Yard, Johnstown' : 'Willow Park, Maynooth';
+    return route.fulfill({ headers, json: { result: { property: { id: input.id, revision: 1, title: address, address, editor: null } } } });
+  });
   await page.route('**/api/estate-agents/campaigns/campaign-1', route => route.fulfill({ headers, json: { campaign: { id: 'campaign-1', propertyId: 'property-1', revision: 1, version: 1, content: {} } } }));
   await page.route('**/api/todo/**', async route => {
     const path = new URL(route.request().url()).pathname;
@@ -259,7 +270,7 @@ for (const origin of ['button', 'agent'] as const) test(`parentless campaign cho
   if (origin === 'button') await page.getByRole('button', { name: 'Start conversation' }).click();
   const choice = page.getByRole('dialog', { name: 'Choose property context' });
   await expect(choice).toBeVisible();
-  await expect(choice.getByRole('combobox').locator('option')).toHaveText(['property-1', 'property-2']);
+  await expect(choice.getByRole('combobox').locator('option')).toHaveText(['Coach House Yard, Johnstown', 'Willow Park, Maynooth']);
   await choice.getByRole('combobox').selectOption('property-1');
   await choice.getByRole('button', { name: 'Continue' }).click();
   await expect.poll(() => linked).toBe(1);

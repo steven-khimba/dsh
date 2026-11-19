@@ -24,6 +24,18 @@ new store. The ownership inventory cannot grant approval by itself.
 
 ## New approvals
 
+### 2026-11-17 — Website page identity migration
+
+Exact user approval: **“Approve this migration table”**, responding to the
+request for `estate_website_pages_site_scope_migration`.
+
+DSH Marketing may use this helper only within one atomic migration of the
+existing website page and page-version tables. It may temporarily hold those
+rows while the migration removes organisation-only slug uniqueness and retains
+site-scoped uniqueness. Preserve page IDs, version history, publication
+pointers, ownership and relationships. Remove the helper in the same migration
+and retain no data in it. This adds no durable entity or additional table name.
+
 ### 2026-11-16 — Consumer website News media
 
 Exact user approval: **“Approve this table”**, responding to the explicit

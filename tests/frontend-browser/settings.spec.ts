@@ -91,7 +91,9 @@ for (const access of [
     await expect(page.getByText('CRM audit history', { exact: true })).toHaveCount(access.elevated ? 1 : 0);
     await expect(page.getByText('No saved conversations yet', { exact: true })).toBeVisible();
     await page.getByRole('link', { name: 'Advanced', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'Connector setup' })).toHaveCount(access.elevated ? 1 : 0);
+    await expect(page.getByRole('heading', { name: 'Connector setup' })).toHaveCount(0);
+    await expect(page.getByText('GOOGLE_CLIENT_SECRET')).toHaveCount(0);
+    await expect(page.getByText('MICROSOFT_CLIENT_SECRET')).toHaveCount(0);
     if (!access.elevated) {
       await page.getByRole('link', { name: 'Connections', exact: true }).click();
       await expect(page.getByText('Your administrator has not enabled this provider.')).toBeVisible();
@@ -299,11 +301,8 @@ test('provider consent is explicit and disconnect requires confirmation', async 
   await consent.getByRole('button', { name: 'Cancel' }).click();
 
   await page.getByRole('link', { name: 'Advanced', exact: true }).click();
-  const setup = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Connector setup' }) });
-  await setup.getByText('Set up Google Workspace', { exact: true }).click();
-  await expect(setup.getByText(/^http:\/\/localhost:\d+\/connections\/google\/callback$/u)).toBeVisible();
-  await setup.getByText('Set up Microsoft 365', { exact: true }).click();
-  await expect(setup.getByText(/^http:\/\/localhost:\d+\/connections\/microsoft\/callback$/u)).toBeVisible();
+  await expect(page.getByText('GOOGLE_CLIENT_SECRET')).toHaveCount(0);
+  await expect(page.getByText('MICROSOFT_CLIENT_SECRET')).toHaveCount(0);
 });
 
 test('provider connection submits only the consent choices selected by the user', async ({ page }) => {
@@ -550,12 +549,10 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
     await page.getByLabel('Settings section', { exact: true }).selectOption('team');
     await expect(page.getByText('colleague@example.test', { exact: true })).toBeVisible();
     await page.getByLabel('Settings section', { exact: true }).selectOption('advanced');
-    const connectorSetup = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Connector setup' }) });
-    await connectorSetup.getByText('Set up Google Workspace', { exact: true }).click();
-    const callbackURI = connectorSetup.locator('.settings-setup[open] .settings-callback-uri');
-    await expect(callbackURI).toBeVisible();
-    expect(await callbackURI.evaluate(element => element.getBoundingClientRect().right <= document.documentElement.clientWidth), `${String(width)}px callback URI stays within the viewport`).toBe(true);
-    await expectNoHorizontalOverflow(page, `${String(width)}px connector setup`);
+    await expect(page.getByText(/Frontend build:/u)).toBeVisible();
+    await expect(page.getByText('GOOGLE_CLIENT_SECRET')).toHaveCount(0);
+    await expect(page.getByText('MICROSOFT_CLIENT_SECRET')).toHaveCount(0);
+    await expectNoHorizontalOverflow(page, `${String(width)}px advanced settings`);
     await page.getByLabel('Settings section', { exact: true }).selectOption('team');
     const roleSelect = page.getByLabel('Role');
     await expect(roleSelect).toBeVisible();

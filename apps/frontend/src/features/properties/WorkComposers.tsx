@@ -1,12 +1,14 @@
-import { useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import type {
   CatalogueProperty,
   PropertyClient,
   PropertyInstruction,
+  WorkRecord,
 } from "../../adapters/property-client.js";
 import { localDateTimeInputIso } from "../../shared/date-time.js";
-import { splitIds } from "./model.js";
+import { recordMeta, recordTitle, splitIds } from "./model.js";
 import { errorMessage, formText, Status } from "./internal.js";
+import { DocumentChoices, type DealNamedChoice } from "./DealActions.js";
 import {
   preparePendingCreate,
   type PendingCreate,
@@ -165,11 +167,13 @@ export function Composer({
 
 export function OfferComposer({
   client,
+  propertyId,
   instruction,
   userId,
   onSaved,
 }: {
   readonly client: PropertyClient;
+  readonly propertyId: string;
   readonly instruction: PropertyInstruction;
   readonly userId: string;
   readonly onSaved: () => void;
@@ -187,6 +191,59 @@ export function OfferComposer({
   const creatingRef = useRef(false);
   const pending = useRef<PendingCreate | undefined>(undefined);
   const searchGeneration = useRef(0);
+  const documentScope = `${propertyId}\u0000${instruction.id}`;
+  const [documentState, setDocumentState] = useState<{
+    readonly scope: string;
+    readonly choices: readonly DealNamedChoice[];
+    readonly failure?: string;
+  }>();
+  useEffect(() => {
+    if (instruction.serviceType !== "sale") return;
+    let active = true;
+    const controller = new AbortController();
+    const load = async (): Promise<readonly DealNamedChoice[]> => {
+      const documents: WorkRecord[] = [];
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const next = await client.listWork(
+          propertyId,
+          "documents",
+          instruction.id,
+          cursor,
+          controller.signal,
+        );
+        if (!active) return [];
+        documents.push(...next.items.filter((item) => item.kind === "document"));
+        cursor = next.next ?? undefined;
+        if (cursor) {
+          if (cursors.has(cursor)) throw new Error("The CRM repeated a document page cursor.");
+          cursors.add(cursor);
+        }
+      } while (cursor);
+      return documents.map((item) => ({
+        id: item.id,
+        label: typeof item.data["filename"] === "string" ? item.data["filename"] : recordTitle(item),
+        detail: recordMeta(item),
+      }));
+    };
+    load().then((choices) => {
+      if (active) setDocumentState({ scope: documentScope, choices });
+    }).catch((error: unknown) => {
+      if (active) setDocumentState({ scope: documentScope, choices: [], failure: errorMessage(error) });
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [client, documentScope, instruction.id, instruction.serviceType, propertyId]);
+  const documentChoices = documentState?.scope === documentScope
+    ? documentState.choices
+    : [];
+  const documentFailure = documentState?.scope === documentScope
+    ? documentState.failure
+    : undefined;
+  const documentsLoading = documentState?.scope !== documentScope;
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (creatingRef.current) return;
@@ -229,7 +286,9 @@ export function OfferComposer({
         expiresAt,
         recordedAt: receivedAt,
         recordedBy: userId,
-        evidenceDocumentIds: splitIds(formText(values, "evidence")),
+        evidenceDocumentIds: values
+          .getAll("evidence")
+          .filter((value): value is string => typeof value === "string" && value.length > 0),
       },
       amendments: [],
       writtenAcknowledgements: [],
@@ -368,10 +427,14 @@ export function OfferComposer({
           Conditions
           <textarea name="conditions" rows={3} disabled={creating} />
         </label>
-        <label>
-          Evidence document IDs
-          <input name="evidence" disabled={creating} />
-        </label>
+        {documentsLoading ? <Status message="Loading named evidence documents…" /> : null}
+        {documentFailure ? <Status message={documentFailure} error /> : null}
+        <DocumentChoices
+          name="evidence"
+          label="Evidence documents"
+          choices={documentChoices}
+          disabled={creating}
+        />
         <label className="confirm-field">
           <input type="checkbox" required disabled={creating} />I confirm this
           offer and its terms were received from the selected party.

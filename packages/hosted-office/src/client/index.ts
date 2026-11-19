@@ -34,7 +34,7 @@ import {
 import { observePresentedResults, resultsAfterPresentation } from './property-result-refresh.js';
 import { observeRunningToolResults } from './todo-agent-refresh.js';
 import { acquireReservedTodoSession, openReservedTodoSession, todoDraftAccepted, todoReservationLease } from './todo-draft.js';
-import { todoMessagePage, type TodoMessageChoice } from './todo-message-capture.js';
+import { todoMessageExcerpt, todoMessagePage, type TodoMessageChoice } from './todo-message-capture.js';
 import { createTodoMessageNavigationGuard, observeTodoMessageNavigation, todoMessageNavigationOutcome } from './todo-message-navigation.js';
 import { latestTodoPrepareAction } from './todo-prepare-action.js';
 import {
@@ -128,8 +128,13 @@ const STYLE_ID = '@dsh-office/hosted-office/client';
 const OFFICE_CSS = `
 ${VOICE_COMPOSER_CSS}
 .dsh-todo-global{border:1px solid var(--dsw-alias-border-l3);border-radius:12px;padding:24px;width:min(430px,calc(100vw - 32px));box-sizing:border-box;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:14px/1.5 var(--dsh-font-family-text,system-ui)}
-.dsh-todo-global::backdrop{background:rgb(0 0 0 / .48)}.dsh-todo-global h2{margin:0 0 16px;font-size:20px}.dsh-todo-global label{display:grid;gap:6px}.dsh-todo-global input{box-sizing:border-box;width:100%;min-height:44px;padding:8px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:transparent;color:inherit;font:inherit}.dsh-todo-global__actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}.dsh-todo-global button,.dsh-todo-global-trigger{min-height:44px;padding:0 14px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-button-elevated-fill);color:inherit;font:inherit;cursor:pointer}
-.dsh-todo-message-picker{box-sizing:border-box;max-width:calc(100vw - 32px);width:480px;max-height:65vh;overflow:auto;padding:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l3);border-radius:8px;box-shadow:0 8px 32px #0004}.dsh-todo-message-picker::backdrop{background:rgb(0 0 0 / .48)}.dsh-todo-message-picker button{display:block;width:100%;min-height:44px;text-align:left;white-space:normal}
+.dsh-todo-global::backdrop{background:rgb(0 0 0 / .48)}.dsh-todo-global h2{margin:0 0 16px;font-size:20px}.dsh-todo-global label{display:grid;gap:6px}.dsh-todo-global input{box-sizing:border-box;width:100%;min-height:44px;padding:8px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:transparent;color:inherit;font:inherit}.dsh-todo-global__actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}.dsh-todo-global button,.dsh-todo-global-trigger{min-height:44px;padding:0 14px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-button-elevated-fill);color:inherit;font:inherit;cursor:pointer}.dsh-todo-global__actions button:first-child{border-color:transparent;background:transparent}.dsh-todo-global__actions button:last-child{border-color:transparent;background:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--accent-label,#fff);font-weight:650}.dsh-todo-global button:disabled{cursor:default;opacity:.55}
+.dsh-todo-message-trigger{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px}.dsh-todo-message-trigger svg{display:none}
+.dsh-todo-message-picker{box-sizing:border-box;grid-template-rows:auto minmax(0,1fr) auto;max-width:calc(100vw - 32px);width:500px;max-height:min(680px,calc(100dvh - 32px));padding:0;overflow:hidden;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l3);border-radius:14px;box-shadow:0 16px 48px #0005}.dsh-todo-message-picker[open]{display:grid}.dsh-todo-message-picker::backdrop{background:rgb(0 0 0 / .48)}
+.dsh-todo-message-picker__header{padding:20px 20px 14px;border-bottom:1px solid var(--dsw-alias-border-l3)}.dsh-todo-message-picker__header h2{margin:0;font-size:18px;line-height:24px}.dsh-todo-message-picker__header p{margin:4px 0 0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:19px}
+.dsh-todo-message-picker__body{min-height:120px;padding:10px;overflow:auto}.dsh-todo-message-picker__state{display:grid;place-items:center;min-height:120px;margin:0;padding:20px;color:var(--dsw-alias-label-secondary);text-align:center}.dsh-todo-message-picker__state[role="alert"]{color:var(--dsw-alias-state-error-primary,var(--dsw-alias-state-error))}
+.dsh-todo-message-picker__list{display:grid;gap:4px;margin:0;padding:0;list-style:none}.dsh-todo-message-picker__choice{display:grid;width:100%;min-height:64px;padding:10px 12px;border:0;border-radius:9px;background:transparent;color:inherit;text-align:left;cursor:pointer}.dsh-todo-message-picker__choice:hover{background:var(--dsw-alias-interactive-bg-hover)}.dsh-todo-message-picker__speaker{color:var(--office-accent,var(--dsw-alias-state-business-primary));font-size:11px;font-weight:700;line-height:16px}.dsh-todo-message-picker__excerpt{display:-webkit-box;overflow:hidden;margin-top:2px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:19px;-webkit-box-orient:vertical;-webkit-line-clamp:3}
+.dsh-todo-message-picker__footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-top:1px solid var(--dsw-alias-border-l3)}.dsh-todo-message-picker__paging{display:flex;gap:4px}.dsh-todo-message-picker__footer button{min-height:44px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:600 13px/18px var(--dsh-font-family-text,system-ui);cursor:pointer}.dsh-todo-message-picker__footer button:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.dsh-todo-message-picker button:disabled{cursor:default;opacity:.55}
 .dsh-todo-prepare-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px}.dsh-todo-prepare-card button{min-height:44px;padding:0 12px}
 [data-chat-node-key][data-dsh-office-message-target]{outline:2px solid var(--office-accent,var(--dsw-focus-ring-color));outline-offset:4px;border-radius:6px}
 .dsh-office-mark{box-sizing:border-box;display:inline-grid;place-items:center;flex:none;border-radius:6px;background:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--accent-label,#fff);font:700 9px/1 var(--dsh-font-family-text,system-ui);letter-spacing:-.04em}
@@ -140,7 +145,7 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-office-hero-title{font:600 clamp(22px,3vw,30px)/1.2 var(--dsh-font-family-text,system-ui);letter-spacing:-.025em}
 [data-office-new-task]{font:500 14px/20px var(--dsh-font-family-text,system-ui)}
 .dsh-office-starters{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:4px auto 2px;max-width:720px}
-.dsh-office-starter{appearance:none;border:.5px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-button-elevated-fill);color:var(--dsw-alias-label-secondary);cursor:pointer;padding:7px 12px;font:500 12px/18px var(--dsh-font-family-text,system-ui)}
+.dsh-office-starter{appearance:none;min-height:44px;border:.5px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-button-elevated-fill);color:var(--dsw-alias-label-secondary);cursor:pointer;padding:7px 12px;font:500 12px/18px var(--dsh-font-family-text,system-ui)}
 .dsh-office-starter:hover{border-color:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--office-accent,var(--dsw-alias-state-business-primary));background:var(--office-tint,var(--dsw-alias-interactive-bg-hover))}
 .dsh-office-starter:focus-visible{outline:2px solid var(--office-accent,var(--dsw-focus-ring-color));outline-offset:2px}
 [data-composer-dock] button[aria-label$="of context used" i],[data-composer-dock] button[aria-label^="Usage" i]{display:none!important}
@@ -179,6 +184,9 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
   .dsh-mobile-more__label{display:block;padding:6px 8px;color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase}
   .dsh-mobile-more button{display:flex;align-items:center;gap:12px;width:100%;min-height:46px;padding:9px 10px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary);font:500 14px/20px inherit;text-align:left;cursor:pointer}
   .dsh-mobile-more button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dsh-mobile-more button svg{flex:none}.dsh-mobile-more button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dsh-todo-message-trigger{width:44px;min-width:44px;height:44px;padding:0;border:0;border-radius:9px;background:transparent}.dsh-todo-message-trigger svg{display:block;width:20px;height:20px}.dsh-todo-message-trigger__label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+  [data-composer-dock] button{min-width:44px;min-height:44px}
+  :has(> [data-conversation-header-corner]) button,[data-chat-node-key] button{min-width:44px;min-height:44px}
   html:has(.dsh-mobile-shell) [data-office-native-back-active]{display:none!important}
   [data-sidebar-right-guide-entry="terminal"]{display:none!important}
   [data-sidebar-right-guide-entry] kbd{display:none!important}
@@ -282,7 +290,7 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-account-menu__identity-text span{color:var(--dsw-alias-label-secondary);font-size:12px}
 .dsh-account-menu__group{padding:6px}
 .dsh-account-menu__group+.dsh-account-menu__group{border-top:1px solid var(--dsw-alias-border-l3)}
-.dsh-account-menu__item{box-sizing:border-box;display:flex;align-items:center;gap:12px;width:100%;min-height:42px;padding:9px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:500 14px/20px var(--dsh-font-family-text,system-ui);text-align:left;cursor:pointer}
+.dsh-account-menu__item{box-sizing:border-box;display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:9px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:500 14px/20px var(--dsh-font-family-text,system-ui);text-align:left;cursor:pointer}
 .dsh-account-menu__item:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dsh-account-menu__item:focus-visible{outline:2px solid var(--dsw-focus-ring-color);outline-offset:-2px}
 .dsh-account-menu__item-label{flex:1}
@@ -649,17 +657,27 @@ moduleWindow.__ModuleLoader__.load({
           .finally(() => { if (current === generation.current) { request.current = undefined; pending.current = false; setLoading(false); } });
       };
       return h('div', null,
-        h('button', { type: 'button', onClick: load, disabled: loading && showingPicker, 'aria-label': 'Add a message to To-Do' }, 'Add message to To-Do'),
-        h('dialog', { ref: dialog, 'aria-label': 'Choose a conversation message', className: 'dsh-todo-message-picker', onCancel: (event: Event) => { event.preventDefault(); close(); } },
-          showingPicker && picker ? h('p', null, loading ? 'Loading messages…' : picker.messages.length ? 'Choose a message' : picker.nextBefore !== null ? 'No messages on this page.' : 'No messages are available.') : null,
-          error ? h('p', { role: 'alert' }, error) : null,
-          ...(showingPicker && picker ? picker.messages : []).map(choice => h('button', { type: 'button', key: choice.sequence, disabled: loading, onClick: () => {
-            close();
-            window.dispatchEvent(new CustomEvent('dsh-office:open-todo-capture', { detail: { title: choice.label.slice(0, 200), source: { type: 'message', id: String(choice.sequence), parentId: sessionId } } }));
-          } }, choice.label)),
-          showingPicker && picker?.previous.length ? h('button', { type: 'button', disabled: loading, onClick: () => { page(picker.previous.at(-1), picker.previous.slice(0, -1)); } }, 'Newer messages') : null,
-          showingPicker && picker?.nextBefore !== null && picker?.nextBefore !== undefined ? h('button', { type: 'button', disabled: loading, onClick: () => { page(picker.nextBefore ?? undefined, [...picker.previous, picker.before]); } }, loading ? 'Loading…' : 'Older messages') : null,
-          h('button', { type: 'button', onClick: close }, 'Cancel')));
+        h('button', { type: 'button', className: 'dsh-todo-message-trigger', onClick: load, disabled: loading && showingPicker, 'aria-label': 'Add a message to To-Do', title: 'Add a message to To-Do' },
+          h(TodoIcon, { size: 20 }), h('span', { className: 'dsh-todo-message-trigger__label' }, 'Add message to To-Do')),
+        h('dialog', { ref: dialog, 'aria-labelledby': 'dsh-todo-message-picker-title', 'aria-describedby': 'dsh-todo-message-picker-description', className: 'dsh-todo-message-picker', onCancel: (event: Event) => { event.preventDefault(); close(); } },
+          h('header', { className: 'dsh-todo-message-picker__header' },
+            h('h2', { id: 'dsh-todo-message-picker-title' }, 'Add a message to To-Do'),
+            h('p', { id: 'dsh-todo-message-picker-description' }, 'Choose the message that the to-do should link back to.')),
+          h('div', { className: 'dsh-todo-message-picker__body' },
+            error ? h('p', { className: 'dsh-todo-message-picker__state', role: 'alert' }, error)
+              : loading && (!showingPicker || !picker?.messages.length) ? h('p', { className: 'dsh-todo-message-picker__state', role: 'status' }, 'Loading messages…')
+                : showingPicker && picker?.messages.length ? h('ul', { className: 'dsh-todo-message-picker__list' }, ...picker.messages.map(choice => {
+                  const excerpt = todoMessageExcerpt(choice.label);
+                  return h('li', { key: choice.sequence }, h('button', { className: 'dsh-todo-message-picker__choice', type: 'button', disabled: loading, onClick: () => {
+                    close();
+                    window.dispatchEvent(new CustomEvent('dsh-office:open-todo-capture', { detail: { title: excerpt.text.slice(0, 200), source: { type: 'message', id: String(choice.sequence), parentId: sessionId } } }));
+                  } }, h('span', { className: 'dsh-todo-message-picker__speaker' }, excerpt.speaker), h('span', { className: 'dsh-todo-message-picker__excerpt' }, excerpt.text)));
+                })) : h('p', { className: 'dsh-todo-message-picker__state', role: 'status' }, picker?.nextBefore !== null ? 'There are no messages on this page.' : 'There are no messages to add yet.')),
+          h('footer', { className: 'dsh-todo-message-picker__footer' },
+            h('div', { className: 'dsh-todo-message-picker__paging' },
+              showingPicker && picker?.previous.length ? h('button', { type: 'button', disabled: loading, onClick: () => { page(picker.previous.at(-1), picker.previous.slice(0, -1)); } }, 'Newer') : null,
+              showingPicker && picker?.nextBefore !== null && picker?.nextBefore !== undefined ? h('button', { type: 'button', disabled: loading, onClick: () => { page(picker.nextBefore ?? undefined, [...picker.previous, picker.before]); } }, loading ? 'Loading…' : 'Older') : null),
+            h('button', { type: 'button', onClick: close }, 'Cancel'))));
     };
     const ConversationTodoPrepareCard = (ctx: ClientContext) => (props: Record<string, unknown>) => {
       const sessionId = typeof props.sessionId === 'string' ? props.sessionId : '';
@@ -1011,9 +1029,9 @@ moduleWindow.__ModuleLoader__.load({
               h('button', { type: 'button', role: 'menuitem', onClick: () => { select('dsh-email.workbench'); } }, h(EmailIcon, { size: 19 }), h('span', null, 'Email')),
               h('button', { type: 'button', role: 'menuitem', onClick: () => { select('schedules'); } }, h(ScheduleIcon, { size: 19 }), h('span', null, 'Scheduled tasks')),
             ),
-            model.recent.length > 0 && h('div', { className: 'dsh-mobile-more__section' }, h('span', { className: 'dsh-mobile-more__label' }, 'Recent chats'),
-              ...model.recent.map(([id, session]) => h('button', { key: id, type: 'button', role: 'menuitem', onClick: () => { setMoreOpen(false); ctx.uiWorkspace.openSession(id); } }, h('span', null, session.displayTitle?.trim() || 'Untitled chat')))),
-            h('div', { className: 'dsh-mobile-more__section' }, h('button', { type: 'button', role: 'menuitem', onClick: () => { select('office-settings'); } }, h(SettingsIcon, { size: 19 }), h('span', null, context.accountName?.trim() || 'Account settings'))),
+            model.conversations.length > 0 && h('div', { className: 'dsh-mobile-more__section' }, h('span', { className: 'dsh-mobile-more__label' }, 'All conversations'),
+              ...model.conversations.map(([id, session]) => h('button', { key: id, type: 'button', role: 'menuitem', onClick: () => { setMoreOpen(false); ctx.uiWorkspace.openSession(id); } }, h('span', null, session.displayTitle?.trim() || 'Untitled chat')))),
+            h('div', { className: 'dsh-mobile-more__section' }, h('button', { type: 'button', role: 'menuitem', onClick: () => { select('office-settings'); } }, h(SettingsIcon, { size: 19 }), h('span', null, 'Account settings'))),
           ),
           h('nav', { className: 'dsh-mobile-nav', 'aria-label': 'Primary' },
             tab('office-today', 'Today', TodayIcon), tab('estate-properties', 'Properties', PropertiesIcon),

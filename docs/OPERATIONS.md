@@ -70,6 +70,36 @@ Use `production` to verify the production target. This read-only command checks 
 
 `scripts/deploy.mjs` generates the selected environment's Wrangler configuration and checks DSH-owned D1 tables and their attached objects against `db/schema.sql` before uploading the Worker and Linux/amd64 images. The schema check reads metadata only. CRM's separately migrated directory/coordination objects share this database and remain under their own schema owner; see [Data ownership](DATA-OWNERSHIP.md). An unexpected column, index or trigger on a DSH-owned table still blocks deployment, as does the retired property master. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
 
+### Website page site-scope schema upgrade
+
+Older databases enforce both `UNIQUE (organisation_id, slug)` and
+`UNIQUE (site_id, slug)` on website pages. The organisation constraint prevents
+an agency from using the same ordinary slug on two separate CRM sites. Inspect
+the target without changing it with
+`node scripts/upgrade-estate-website-page-site-scope.mjs production`. A current
+database is verified and left unchanged.
+
+Apply only as part of the coordinated website release with
+`node scripts/upgrade-estate-website-page-site-scope.mjs production --apply
+--maintenance-gate-confirmed`. Pause website editorial writes, allow active draft
+and publication requests to drain, and keep that gate closed through migration,
+deployment and signed-in acceptance. The explicit flag records that operator
+confirmation; the pre-upgrade counts and post-upgrade checks are separate D1
+reads and require the write pause to remain meaningful.
+The command records a D1 Time Travel bookmark and row counts, then submits
+`db/operations/upgrade-estate-website-page-site-scope.sql` as one atomic D1
+batch. That batch stages parent and child rows in the single explicitly approved
+helper, rejects unexpected inbound foreign keys or attached schema objects in the
+shared database, drops the child before its parent, rebuilds both canonical
+tables, restores raw version content and publication pointers, verifies complete
+row equivalence, restores the indexes and guards, and removes the helper. The
+preflight also requires the exact expected legacy schema. Post-checks require unchanged
+counts, the exact site-scoped constraint, clean foreign keys, `PRAGMA quick_check`
+and the normal canonical schema. Retain the bookmark and count receipt with the
+release evidence. If the operation or verification fails, review the atomic
+rollback state and bookmark before retrying or deploying. Do not apply the file
+as individual statements.
+
 ### Brochure table-name schema upgrade
 
 Existing databases created with the misleading `crm_brochure_*` names must rename
@@ -194,7 +224,7 @@ The gateway permits at most three searches and five fetches in one model request
 
 ### Model request diagnostics
 
-The Worker records metadata-only start and terminal entries for model requests. A generated diagnostic ID links the entries, while the session correlation value is hashed. Entries include the effective provider, upstream model, hosted-tool availability and provider-reported search/fetch counts; they exclude prompts, tool arguments, source URLs, credentials and raw session IDs. Only an observed OpenRouter `message_stop` is labelled completed. EOF on an uninspected legacy stream is labelled transport-finished, and an empty or prematurely closed inspected stream is labelled incomplete. Safe response headers expose the diagnostic ID and effective provider/model/tool configuration to the authenticated runtime.
+The Worker records metadata-only start and terminal entries for model requests. A generated diagnostic ID links the entries, while the session correlation value is hashed. Entries include the effective provider, upstream model, hosted-tool availability and provider-reported search/fetch counts; they exclude prompts, tool arguments, source URLs, credentials and raw session IDs. An observed OpenRouter `message_stop` is labelled completed only after the streamed client-tool inputs are valid JSON objects. Malformed tool input is recorded as a failed terminal event with its tool-call count and without its arguments; the hosted runtime retries that model step once before surfacing the failure. EOF on an uninspected legacy stream is labelled transport-finished, and an empty or prematurely closed inspected stream is labelled incomplete. Safe response headers expose the diagnostic ID and effective provider/model/tool configuration to the authenticated runtime.
 
 These diagnostics live in Worker logs and are not inserted into the versioned conversation event stream or session ZIP. Use the diagnostic ID when correlating a reported failure with Worker logs. Do not infer that a tool succeeded from a start record alone; use the terminal provider-reported executed counts and the cited output.
 
@@ -405,7 +435,7 @@ Dependency or toolchain changes create a new base fingerprint. To refresh operat
 
 Workers Builds installs npm dependencies automatically. `.node-version` and `.python-version` pin the same Node and Python versions as repository CI. Set the build command to empty and the deploy command to `node scripts/release-checks.mjs && node scripts/workers-build.mjs`. The separate first command prevents a build of an older commit without the gate from deploying. Deployment does not install browser test dependencies or repeat the full repository checks.
 
-The Workers Builds secret `DSH_DEPLOYMENT_SETTINGS_JSON` holds the production deployment settings, with `environment: "production"` and `preserveRemoteSecrets: true`. Keep provider and encryption secrets in the Worker, not in this build setting; preflight checks their names. `DSH_GITHUB_ACTIONS_READ_TOKEN` must be a fine-grained GitHub token scoped to this repository with Actions read access. Rotate it before expiry. The deploy entrypoint checks GitHub for a successful `Repository checks` push run on `main` for its exact checkout, and requires the `check`, `browser`, and `runtime` jobs to have succeeded. A missing token, missing or unsuccessful run, or GitHub API error blocks deployment. This also guards dashboard rebuilds that do not update the protected branch. Direct use of Wrangler or local deployment outside Workers Builds does not use this GitHub gate; the normal local deployment script still runs `npm run check`.
+The Workers Builds secret `DSH_DEPLOYMENT_SETTINGS_JSON` holds the production deployment settings, with `environment: "production"` and `preserveRemoteSecrets: true`. Keep provider and encryption secrets in the Worker, not in this build setting; preflight checks their names. `DSH_GITHUB_ACTIONS_READ_TOKEN` must be a fine-grained GitHub token scoped to this repository with Actions read access. Rotate it before expiry. The deploy entrypoint requires Workers Builds to be running the exact checkout from `release/production`, checks GitHub for a successful `Repository checks` push run on `main` for that commit, and requires the `check`, `browser`, and `runtime` jobs to have succeeded. A missing token, wrong build branch, missing or unsuccessful run, or GitHub API error blocks deployment. This also guards dashboard rebuilds that do not update the protected branch. Direct use of Wrangler or local deployment outside Workers Builds does not use this GitHub gate; the normal local deployment script still runs `npm run check`.
 
 The entrypoint writes the supplied settings to a new, owner-only temporary file and verifies the exact-commit GitHub gate. Production preflight verifies the D1 schema and remote secret names. Under one build lock, the release builds packages once, builds the Linux/amd64 image with the browser policy enabled, and runs `runtime/verify-office.py` inside it. It pushes that qualified image to the Cloudflare registry and pins both containers in the generated deployment configuration to its immutable digest. The release audits the same assets, then Wrangler uploads them and uses the prebuilt image without rebuilding packages or the image. The temporary settings file is removed on completion or a caught failure. Record the deployed Worker version and container digests, wait for both rollouts, and perform signed-in production acceptance checks. Worker health alone does not qualify either container.
 

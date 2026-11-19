@@ -150,12 +150,31 @@ export interface RelationshipPage {
   readonly nextCursor: string | null;
 }
 
+export interface PropertyPartyChoice {
+  readonly id: string;
+  readonly name: string;
+  readonly detail?: string;
+}
+
 const object = (value: unknown): JsonRecord | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as JsonRecord)
     : undefined;
 const text = (value: unknown): string | null =>
   typeof value === "string" ? value : null;
+const partyChoiceDetail = (kind: string | null, data: JsonRecord): string | undefined => {
+  const kindLabel = kind?.replaceAll("_", " ");
+  for (const field of ["emails", "telephones"] as const) {
+    const contacts = data[field];
+    if (!Array.isArray(contacts)) continue;
+    const contactValues = contacts as readonly unknown[];
+    const preferred = contactValues.find((value) => object(value)?.["preferred"] === true);
+    const contact = object(preferred) ?? object(contactValues[0]);
+    const value = text(contact?.["value"]);
+    if (value) return kindLabel ? `${kindLabel} · ${value}` : value;
+  }
+  return kindLabel ?? undefined;
+};
 const number = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 const requiredText = (value: unknown, name: string): string => {
@@ -472,14 +491,18 @@ export interface PropertyClient {
     collection: WorkCollection,
     instructionId?: string,
     after?: string,
+    signal?: AbortSignal,
   ): Promise<WorkPage>;
   listRelationships(
     propertyId: string,
     after?: string,
+    signal?: AbortSignal,
   ): Promise<RelationshipPage>;
   searchParties(
     query: string,
-  ): Promise<readonly { readonly id: string; readonly name: string }[]>;
+    signal?: AbortSignal,
+  ): Promise<readonly PropertyPartyChoice[]>;
+  resolveParties(ids: readonly string[], signal?: AbortSignal): Promise<readonly PropertyPartyChoice[]>;
   mutate<T = unknown>(
     operation: string,
     input: JsonRecord,
@@ -776,7 +799,7 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
         throw new Error("The CRM returned invalid selected instruction details.");
       return { ...instruction, ...full, priceDisplay: instruction.priceDisplay };
     },
-    async listWork(propertyId, collection, instructionId, after) {
+    async listWork(propertyId, collection, instructionId, after, signal) {
       const result = object(
         await operation("property.work.list", {
           propertyId,
@@ -784,7 +807,7 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
           limit: 50,
           ...(instructionId ? { instructionId } : {}),
           ...(after ? { after } : {}),
-        }),
+        }, undefined, signal),
       );
       if (!result || !Array.isArray(result["items"]))
         throw new Error("The CRM returned invalid property work.");
@@ -793,14 +816,14 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
         next: text(result["next"]),
       };
     },
-    async listRelationships(propertyId, after) {
+    async listRelationships(propertyId, after, signal) {
       const result = object(
         await operation("relationship.listFor", {
           kind: "property",
           id: propertyId,
           limit: 100,
           ...(after ? { after } : {}),
-        }),
+        }, undefined, signal),
       );
       if (!result || !Array.isArray(result["records"]))
         throw new Error("The CRM returned invalid property relationships.");
@@ -821,14 +844,16 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
         nextCursor: text(result["nextCursor"]),
       };
     },
-    async searchParties(query) {
-      const result = await operation("party.search", { query, limit: 20 });
+    async searchParties(query, signal) {
+      const result = await operation("party.search", { query, limit: 20 }, undefined, signal);
       if (!Array.isArray(result))
         throw new Error("The CRM returned invalid People search results.");
       return result.map((value) => {
         const item = object(value);
         if (!item) throw new Error("The CRM returned an invalid Person.");
         const data = object(item["data"]) ?? item;
+        const kind = text(item["kind"]);
+        const detail = partyChoiceDetail(kind, data);
         return {
           id: requiredText(item["id"], "Person identifier"),
           name:
@@ -836,8 +861,36 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
             text(data["legalName"]) ??
             text(data["name"]) ??
             "Unnamed party",
+          ...(detail ? { detail } : {}),
         };
       });
+    },
+    async resolveParties(ids, signal) {
+      const unique = [...new Set(ids)];
+      const resolved: PropertyPartyChoice[] = [];
+      const batchSize = 10;
+      for (let offset = 0; offset < unique.length; offset += batchSize) {
+        signal?.throwIfAborted();
+        const settled = await Promise.allSettled(
+          unique.slice(offset, offset + batchSize).map(async (id): Promise<PropertyPartyChoice> => {
+            const result = object(await operation("party.detail.get", { id }, undefined, signal));
+            const record = object(result?.["record"]);
+            if (!record || record["id"] !== id)
+              throw new Error("The CRM returned an invalid People record.");
+            const data = object(record["data"]) ?? record;
+            const kind = text(record["kind"]);
+            const detail = partyChoiceDetail(kind, data);
+            return {
+              id,
+              name: text(record["name"]) ?? text(data["displayName"]) ?? text(data["legalName"]) ?? "Unnamed party",
+              ...(detail ? { detail } : {}),
+            };
+          }),
+        );
+        signal?.throwIfAborted();
+        resolved.push(...settled.flatMap((result) => result.status === "fulfilled" ? [result.value] : []));
+      }
+      return resolved;
     },
     async mutate<T>(
       name: string,

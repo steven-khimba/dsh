@@ -29,6 +29,12 @@
   "baselineDynamicDeclarations": [],
   "approvals": [
     {
+      "name": "estate_website_pages_site_scope_migration",
+      "purpose": "Temporarily stage existing DSH Marketing website page and version rows while removing organisation-only slug uniqueness and preserving site-scoped uniqueness in one atomic migration.",
+      "approvedAt": "2026-11-17",
+      "userApproval": "Approve this migration table"
+    },
+    {
       "name": "estate_website_media",
       "purpose": "Track agency scoped private Consumer Website News hero image objects and their upload reservation, verification and retryable deletion lifecycle for DSH Marketing.",
       "approvedAt": "2026-11-16",

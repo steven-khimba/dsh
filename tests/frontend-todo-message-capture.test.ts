@@ -1,9 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { todoMessagePage } from '../packages/hosted-office/src/client/todo-message-capture.js';
+import { todoMessageExcerpt, todoMessagePage } from '../packages/hosted-office/src/client/todo-message-capture.js';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('conversation message capture', () => {
+  it('creates readable speaker-labelled excerpts without exposing Markdown syntax', () => {
+    expect(todoMessageExcerpt('Assistant: **Review** the [valuation](https://example.test)\n- Confirm BER')).toEqual({
+      speaker: 'Assistant',
+      text: 'Review the valuation Confirm BER',
+    });
+    expect(todoMessageExcerpt('You: `Call John`')).toEqual({ speaker: 'You', text: 'Call John' });
+    expect(todoMessageExcerpt('System-generated note')).toEqual({ speaker: 'Message', text: 'System-generated note' });
+  });
+
   it('requests one bounded owner page and retains exact cursor and message identity', async () => {
     const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ messages: [{ sequence: 91, label: 'You: Call the vendor' }], nextBefore: 80 })));
     vi.stubGlobal('fetch', fetcher);

@@ -4,7 +4,7 @@ import { ConfirmDialog as SharedConfirmDialog, Dialog } from '../../shared/Dialo
 import { errorMessage } from '../../shared/Status.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import {
-  brochureLogoData, connectionCallback, createSettingsClient, openConnection,
+  brochureLogoData, createSettingsClient, openConnection,
   type AgencyEmailAddress, type Appearance, type BrochureStyle, type ConnectionCapability, type ConnectionProvider, type OfficeConnection,
   type OfficeMember, type VersionedBrochureStyle, type WorkspaceConversation,
 } from '../../adapters/settings-client.js';
@@ -41,10 +41,9 @@ function SettingsPanel({ title, description, children, className = '' }: { reado
   return <section className={`settings-card ${className}`}><header><h2>{title}</h2>{description ? <p>{description}</p> : null}</header>{children}</section>;
 }
 
-function ConnectionCard({ provider, configured, connection, elevated, busy, onConnect, onDisconnect, onOpenSetup }: {
+function ConnectionCard({ provider, configured, connection, elevated, busy, onConnect, onDisconnect }: {
   readonly provider: ConnectionProvider; readonly configured: boolean; readonly connection: OfficeConnection | undefined; readonly elevated: boolean; readonly busy: boolean;
   readonly onConnect: (provider: ConnectionProvider) => void; readonly onDisconnect: (provider: ConnectionProvider) => void;
-  readonly onOpenSetup: (provider: ConnectionProvider) => void;
 }) {
   const title = provider === 'google' ? 'Google Workspace' : 'Microsoft 365';
   const active = connection?.status === 'connected';
@@ -55,9 +54,9 @@ function ConnectionCard({ provider, configured, connection, elevated, busy, onCo
     <div className="settings-connection-access">
       {active || problem ? <p className="settings-account">{connection.email}</p> : null}
       {connection?.scopes.length ? <details><summary>Granted access</summary><ul>{connection.scopes.map(scope => <li key={scope}>{scope}</li>)}</ul></details> : null}
-      {!configured ? <p className="settings-help">{elevated ? 'Not configured for this deployment.' : 'Your administrator has not enabled this provider.'}</p> : null}
+      {!configured ? <p className="settings-help">{elevated ? 'Ask your DSH operator to enable this provider.' : 'Your administrator has not enabled this provider.'}</p> : null}
     </div>
-    <div className="settings-actions">{configured ? <button type="button" className="settings-button quiet" disabled={busy} onClick={() => { onConnect(provider); }}>{active ? 'Manage access' : problem ? 'Reconnect' : 'Connect'}</button> : elevated ? <button type="button" className="settings-button quiet" onClick={() => { onOpenSetup(provider); }}>View setup instructions</button> : null}{active || problem ? <button type="button" className="settings-button text danger-text" disabled={busy} onClick={() => { onDisconnect(provider); }}>Disconnect</button> : null}</div>
+    <div className="settings-actions">{configured ? <button type="button" className="settings-button quiet" disabled={busy} onClick={() => { onConnect(provider); }}>{active ? 'Manage access' : problem ? 'Reconnect' : 'Connect'}</button> : null}{active || problem ? <button type="button" className="settings-button text danger-text" disabled={busy} onClick={() => { onDisconnect(provider); }}>Disconnect</button> : null}</div>
   </article>;
 }
 
@@ -187,7 +186,6 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
   const [invite, setInvite] = useState<InviteResult>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [consent, setConsent] = useState<ConnectionProvider>();
-  const [setupProvider, setSetupProvider] = useState<ConnectionProvider>();
   const [committedOrganisationSwitch, setCommittedOrganisationSwitch] = useState<CommittedOrganisationSwitch>();
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState<string>();
@@ -330,8 +328,7 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
     {committedOrganisationSwitch.refreshing ? <p role="status">Refreshing your organisation…</p> : <><p role="alert">The organisation changed, but its workspace couldn’t be loaded. {committedOrganisationSwitch.error}</p><button type="button" className="settings-button quiet" onClick={retryCommittedOrganisation}>Try again</button></>}
   </section> : null}<div ref={page} className="settings-page" aria-busy={busy.has('organisation')}
     style={committedOrganisationSwitch ? { display: 'none' } : undefined}>
-    <PageHeader title="Settings" description="Manage your organisation, team and saved data." />
-    <p className="settings-build">Frontend build: {buildTime ? <time dateTime={buildTime}>{new Date(buildTime).toLocaleString('en-IE', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' })} UTC</time> : 'Development'}</p>
+    <PageHeader title="Settings" description="Manage your organisation, team and saved data." mobileShellTitle />
     <div className="settings-layout">
     <nav className="settings-navigation" aria-label="Settings sections">{settingsSections.map(([section, label]) => <a id={`settings-nav-${section}`} key={section} href={`#settings/${section}`} aria-current={activeSection === section ? 'page' : undefined} onClick={event => { event.preventDefault(); onNavigate(`#settings/${section}`); }}>{label}</a>)}</nav>
     <div className="settings-mobile-section"><label htmlFor="settings-section-select">Settings section</label><select id="settings-section-select" value={activeSection} onChange={event => { onNavigate(`#settings/${event.target.value}`); }}>{settingsSections.map(([section, label]) => <option key={section} value={section}>{label}</option>)}</select></div>
@@ -354,7 +351,7 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
     </div> : null}
     </div>
     <div className="settings-section" hidden={!show('connections')}>
-    <SettingsPanel title="Connections" description="Choose which email, calendar and document sources DSH can use.">{connections ? <><div className="settings-connection-list">{(['google', 'microsoft'] as const).map(provider => <ConnectionCard key={provider} provider={provider} configured={profile.providers?.[provider] ?? false} connection={connection(provider)} elevated={elevated} busy={busy.has(`connection-${provider}`)} onConnect={setConsent} onOpenSetup={provider => { setSetupProvider(provider); onNavigate('#settings/advanced'); }} onDisconnect={provider => { consume(run(`connection-${provider}`, async () => { if (!await confirm('Disconnect this account?', 'DSH will lose access to these sources. Files already saved remain until you delete them.', 'Disconnect')) return; const result = await settings.disconnect(provider); await refreshConnections(); setNotice(result); })); }} />)}</div><p className="settings-connection-note">Changes to designated calendars require separate consent when Estate CRM requests them.</p></> : connectionsError ? <><p role="alert">Connections couldn’t be loaded. {connectionsError}</p><button type="button" className="settings-button quiet" onClick={() => { consume(refreshConnections()); }}>Try again</button></> : <p role="status">Loading connections…</p>}</SettingsPanel>
+    <SettingsPanel title="Connections" description="Choose which email, calendar and document sources DSH can use.">{connections ? <><div className="settings-connection-list">{(['google', 'microsoft'] as const).map(provider => <ConnectionCard key={provider} provider={provider} configured={profile.providers?.[provider] ?? false} connection={connection(provider)} elevated={elevated} busy={busy.has(`connection-${provider}`)} onConnect={setConsent} onDisconnect={provider => { consume(run(`connection-${provider}`, async () => { if (!await confirm('Disconnect this account?', 'DSH will lose access to these sources. Files already saved remain until you delete them.', 'Disconnect')) return; const result = await settings.disconnect(provider); await refreshConnections(); setNotice(result); })); }} />)}</div><p className="settings-connection-note">Changes to designated calendars require separate consent when Estate CRM requests them.</p></> : connectionsError ? <><p role="alert">Connections couldn’t be loaded. {connectionsError}</p><button type="button" className="settings-button quiet" onClick={() => { consume(refreshConnections()); }}>Try again</button></> : <p role="status">Loading connections…</p>}</SettingsPanel>
     </div>
     <div className="settings-section" hidden={!show('team')}>
     {elevated ? <SettingsPanel title="Your team" description="Invite a colleague with a private link. Each person gets their own workspace."><InviteForm owner={role === 'owner'} busy={busy.has('invite')} onSubmit={(email, inviteRole) => run('invite', async () => { setInvite(await settings.createInvitation(email, inviteRole)); })} />{invite ? <div className="settings-result"><strong>Invitation ready</strong><p>Share this link with your colleague. It expires in {invite.expiresInDays} days and only works for the invited email.</p><a href={invite.url}>{invite.url}</a></div> : null}{members ? <ul className="settings-member-list">{members.map(member => <li key={member.id}><span><strong>{member.email}</strong><small>{member.role}</small></span>{canRemoveMember(role, member) ? <button type="button" className="settings-button text danger-text" disabled={busy.has(`member-${member.id}`)} onClick={() => { consume(run(`member-${member.id}`, async () => { if (!await confirm('Remove this person’s access?', 'Their active sessions and tasks will stop. Their saved work stays retained.', 'Remove access')) return; await settings.removeMember(member.id); await refreshMembers(); })); }}>Remove access</button> : null}</li>)}</ul> : membersError ? <><p role="alert">Team members couldn’t be loaded. {membersError}</p><button type="button" className="settings-button quiet" onClick={() => { consume(refreshMembers()); }}>Try again</button></> : <p role="status">Loading team members…</p>}</SettingsPanel> : null}
@@ -364,8 +361,8 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
     {historyAvailable ? conversations.length > 0 ? <SettingsPanel title="Conversation history" description="Delete an individual saved conversation."><ul className="settings-member-list">{conversations.map(item => <li key={item.id}><span><strong>{item.title}</strong><small>{new Date(item.createdAt).toLocaleString('en-IE')}</small></span><button type="button" className="settings-button text danger-text" disabled={busy.has(`conversation-${item.id}`)} onClick={() => { consume(run(`conversation-${item.id}`, async () => { if (!await confirm('Delete this conversation?', 'Its history will be permanently removed. Any active task will stop.', 'Delete conversation')) return; await settings.deleteConversation(item.id); await refreshHistory(); setNotice('Conversation deleted.'); })); }}>Delete</button></li>)}</ul></SettingsPanel> : <SettingsPanel title="Conversation history"><div className="settings-empty"><strong>No saved conversations yet</strong><p>Conversations you keep will appear here with their saved date.</p></div></SettingsPanel> : <SettingsPanel title="Conversation history"><p role="alert">Saved conversations couldn’t be loaded.</p><button type="button" className="settings-button quiet" onClick={() => { consume(refreshHistory()); }}>Try again</button></SettingsPanel>}
     </div>
     <div className="settings-section" hidden={!show('advanced')}>
+    <p className="settings-build">Frontend build: {buildTime ? <time dateTime={buildTime}>{new Date(buildTime).toLocaleString('en-IE', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' })} UTC</time> : 'Development'}</p>
     <details className="settings-card settings-details"><summary>Workspace troubleshooting</summary><p>Restart if your workspace is not reconnecting or has not picked up an update. Saved files and conversations stay available.</p><button type="button" className="settings-button quiet" disabled={busy.has('restart')} onClick={() => { consume(run('restart', async () => { if (!await confirm('Restart workspace?', 'Any active task will stop. Your saved files and conversations will be kept.', 'Restart workspace')) return; await settings.stopWorkspace(); await onLaunch({}); })); }}>Restart workspace</button></details>
-    {elevated ? <ConnectorSetup key={setupProvider ?? 'connector-setup'} provider={setupProvider} /> : null}
     <SettingsPanel title="Delete saved work" description="Permanently remove files and conversation history from this organisation’s workspace. Your account and connections remain." className="settings-danger-zone"><button type="button" className="settings-button danger" disabled={busy.has('delete-workspace')} onClick={() => { consume(run('delete-workspace', async () => { if (!await confirm('Delete all saved work?', 'This permanently removes files and conversation history. Any active task will stop. Your account and office connections stay available.', 'Delete all saved work')) return; await settings.deleteWorkspace(); onNavigate(profile.agencyExperience ? '#today' : '#work'); setNotice('Workspace data deleted. A new empty workspace is ready.'); })); }}>Delete workspace data</button></SettingsPanel>
     </div>
     </div>
@@ -374,17 +371,6 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
     <ConsentDialog key={consent ?? 'closed'} provider={consent} connection={consent ? connection(consent) : undefined} elevated={elevated} close={() => { setConsent(undefined); }} submit={capabilities => { const provider = consent; setConsent(undefined); if (!provider) return; consume(run(`connection-${provider}`, async () => { openConnection(await settings.beginConnection(provider, capabilities)); })); }} />
     <SettingsConfirmDialog value={confirmation} close={closeConfirmation} />
   </div></>;
-}
-
-function ConnectorSetup({ provider }: { readonly provider: ConnectionProvider | undefined }) {
-  return <SettingsPanel title="Connector setup" description="Deployment administrators can enable either provider. Client secrets stay in deployment secrets and are never entered or displayed here.">
-    <details className="settings-setup" open={provider === 'google' || undefined}><summary>Set up Google Workspace</summary><ol><li>Create a Google OAuth Web application and enable the Gmail, Calendar, Drive, Docs, Sheets and Slides APIs.</li><li>Add this exact authorised redirect URI:<CallbackURI>{connectionCallback('google')}</CallbackURI></li><li>Configure <code>googleClientId</code> and the <code>GOOGLE_CLIENT_SECRET</code> deployment secret, then redeploy.</li></ol></details>
-    <details className="settings-setup" open={provider === 'microsoft' || undefined}><summary>Set up Microsoft 365</summary><ol><li>Register a confidential web application with delegated permissions.</li><li>Add this exact redirect URI:<CallbackURI>{connectionCallback('microsoft')}</CallbackURI></li><li>Configure <code>microsoftClientId</code>, <code>microsoftTenant</code> and the <code>MICROSOFT_CLIENT_SECRET</code> deployment secret, then redeploy.</li></ol></details>
-  </SettingsPanel>;
-}
-
-function CallbackURI({ children }: { readonly children: string }) {
-  return <code className="settings-callback-uri">{children}</code>;
 }
 
 function InviteForm({ owner, busy, onSubmit }: { readonly owner: boolean; readonly busy: boolean; readonly onSubmit: (email: string, role: 'admin' | 'member') => Promise<void> }) {

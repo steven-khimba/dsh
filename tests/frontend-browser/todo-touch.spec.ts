@@ -7,7 +7,7 @@ test('short task titles have usable touch targets in the list view', async ({ pa
     organisations: [{ id: 'proof-org', name: 'Oak & Field', role: 'owner' }], agencyExperience: true, modelConfigured: true,
   } }));
   const headers = { 'x-office-organisation': 'proof-org' };
-  const task = { id: '11111111-1111-4111-8111-111111111111', title: 'Go', notes: '', dueDate: null, priority: 'normal', status: 'todo', checklist: [], sources: [], conversations: [], archived: false, revision: 1, createdAt: '2026-11-17T09:00:00.000Z', updatedAt: '2026-11-17T09:00:00.000Z' };
+  const task = { id: '11111111-1111-4111-8111-111111111111', title: 'Go', notes: '', dueDate: null, priority: 'normal', status: 'todo', checklist: Array.from({ length: 8 }, (_, index) => ({ id: `step-${String(index)}`, title: index === 0 ? 'Confirm time' : `Checklist step ${String(index + 1)}`, done: false })), sources: [], conversations: [], archived: false, revision: 1, createdAt: '2026-11-17T09:00:00.000Z', updatedAt: '2026-11-17T09:00:00.000Z' };
   const tasks = [task, ...['Send brochure', 'Confirm viewing', 'Call solicitor', 'Review photographs', 'Follow up enquiry', 'Check offer details', 'Prepare valuation'].map((title, index) => ({ ...task, id: `compact-${String(index)}`, title }))];
   let preferences = { proactive: true, view: 'board', timeZone: 'Europe/Dublin' };
   await page.route('**/api/todo/**', async route => {
@@ -31,14 +31,23 @@ test('short task titles have usable touch targets in the list view', async ({ pa
     expect(box!.height).toBeGreaterThanOrEqual(44);
     expect(box!.y).toBeLessThan(240);
     const row = await page.locator('.todo-list .todo-card').first().boundingBox();
-    expect(row!.height).toBeLessThanOrEqual(80);
+    expect(row!.height).toBeLessThanOrEqual(84);
     await expect(page.getByLabel('Filter by due date')).not.toBeVisible();
     await expect(page.getByLabel('Workspace time zone')).not.toBeVisible();
     await expect.poll(() => page.locator('html').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
     await title.focus();
     await expect(title).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('dialog', { name: 'Edit to-do' })).toBeVisible();
+    const editor = page.getByRole('dialog', { name: 'Edit to-do' });
+    await expect(editor).toBeVisible();
+    const checklistTarget = editor.locator('.todo-check__toggle').first();
+    const targetBox = await checklistTarget.boundingBox();
+    expect(targetBox!.height).toBeGreaterThanOrEqual(44);
+    await checklistTarget.getByText('Confirm time', { exact: true }).click();
+    await expect(editor.getByRole('checkbox', { name: 'Complete Confirm time' })).toBeChecked();
+    const saveBox = await editor.getByRole('button', { name: 'Save changes' }).boundingBox();
+    expect(saveBox).not.toBeNull();
+    expect(saveBox!.y + saveBox!.height).toBeLessThanOrEqual(740);
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   }
   await page.setViewportSize({ width: 390, height: 844 });
