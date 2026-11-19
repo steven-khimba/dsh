@@ -23,7 +23,7 @@ import {
 } from '../../adapters/todo-create-recovery.js';
 import './todo.css';
 
-const columns: readonly { id: TodoStatus; label: string }[] = [
+const statuses: readonly { id: TodoStatus; label: string }[] = [
   { id: 'todo', label: 'To do' }, { id: 'in_progress', label: 'In progress' },
   { id: 'waiting', label: 'Waiting' }, { id: 'done', label: 'Done' },
 ];
@@ -68,7 +68,7 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
   const [statusFilter, setStatusFilter] = useState<TodoStatus | 'all'>('all');
   const [priorityFilter, setPriorityFilter] = useState<TodoPriority | 'all'>('all');
   const [archived, setArchived] = useState(false);
-  const [view, setView] = useState<'board' | 'list'>('list');
+  const [compactList, setCompactList] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -91,6 +91,12 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
   const [reviewLaunch, setReviewLaunch] = useState<{ task: TodoTask; message: string; reason: TodoLaunchReviewRequired['reason']; propertyId?: string; sessionId?: string }>();
   const closeEditor = () => { sourceGeneration.current += 1; sourceRequest.current?.abort(); sourceRequest.current = undefined; setSourceLoading(false); setSourceDetail(undefined); setEditor(undefined); };
   useEffect(() => () => { sourceRequest.current?.abort(); }, []);
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 700px)');
+    const update = () => { setCompactList(media.matches); };
+    update(); media.addEventListener('change', update);
+    return () => { media.removeEventListener('change', update); };
+  }, []);
 
   const load = useCallback(async (cursor?: string) => {
     const generation = ++loadGeneration.current;
@@ -132,7 +138,7 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
     finally { if (generation === historyGeneration.current) setHistoryLoading(false); }
   };
   useEffect(() => { if (!active) return; let cancelled = false; queueMicrotask(() => { if (!cancelled) load().catch((reason: unknown) => { setError(errorText(reason)); }); }); return () => { cancelled = true; loadGeneration.current += 1; historyGeneration.current += 1; }; }, [active, load]);
-  useEffect(() => { let cancelled = false; client.preferences().then(result => { if (!cancelled) { setView(result.view); setProactive(result.proactive); setTimeZone(result.timeZone); setZoneDraft(result.timeZone); } }).catch((reason: unknown) => { if (!cancelled) setError(errorText(reason)); }); return () => { cancelled = true; }; }, [client]);
+  useEffect(() => { let cancelled = false; client.preferences().then(result => { if (!cancelled) { setProactive(result.proactive); setTimeZone(result.timeZone); setZoneDraft(result.timeZone); } }).catch((reason: unknown) => { if (!cancelled) setError(errorText(reason)); }); return () => { cancelled = true; }; }, [client]);
   useEffect(() => subscribeTodoInvalidation(() => { if (active) load().catch((reason: unknown) => { setError(errorText(reason)); }); }), [active, load]);
   const replace = (task: TodoTask) => {
     setTasks(current => task.archived === archived ? current.map(item => item.id === task.id ? task : item) : current.filter(item => item.id !== task.id));
@@ -173,7 +179,6 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
       const payload: TodoCreatePayload = createView.receipt?.payload ?? { title: value };
       receipt = createRecovery.reserve(payload, createView.receipt?.requestId ?? null);
       receipt = createRecovery.beginAttempt(receipt.requestId);
-      setCreateView({ inspection: { state: 'retryable', receipt }, receipt }); setTitle(receipt.payload.title);
       const task = await client.create(receipt.payload.title, receipt.payload.sources, receipt.requestId);
       createRecovery.confirm(receipt.requestId);
       setTasks(current => task.archived === archived ? [task, ...current.filter(item => item.id !== task.id)] : current);
@@ -213,8 +218,8 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
     || JSON.stringify(editor.checklist) !== JSON.stringify(editableChecklist(editor.task.checklist))
     || JSON.stringify(editor.sources) !== JSON.stringify(editor.task.sources) : false;
   const neighbours = new Map<string, { previous: TodoTask | undefined; next: TodoTask | undefined; afterNext: TodoTask | undefined }>();
-  for (const column of columns) {
-    const items = visible.filter(task => task.status === column.id);
+  for (const status of statuses) {
+    const items = visible.filter(task => task.status === status.id);
     items.forEach((task, index) => { neighbours.set(task.id, { previous: items[index - 1], next: items[index + 1], afterNext: items[index + 2] }); });
   }
   const openSource = async (task: TodoTask, index: number) => {
@@ -328,17 +333,13 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
     }).catch((reason: unknown) => { if (!controller.signal.aborted) { conversationPending.current = false; setBusy(false); handled.add(prepareRequest); consumePrepare?.(); setError(errorText(reason)); } });
     return () => { controller.abort(); if (!handled.has(prepareRequest)) conversationPending.current = false; };
   }, [busy, client, prepareConversation, prepareId, prepareRequest, consumePrepare, startConversation]);
-  const changeView = (value: 'board' | 'list') => {
-    client.setPreferences({ view: value }).then(result => { setView(result.view); }).catch((reason: unknown) => { setError(errorText(reason)); });
-  };
-  const card = (task: TodoTask) => <article className={`todo-card todo-card--${view}`} key={task.id} draggable={canReorder && !busy && !loading}
+  const card = (task: TodoTask) => <article className="todo-card" key={task.id} draggable={!compactList && canReorder && !busy && !loading}
     onDragStart={() => { setDragged(task.id); }} onDragEnd={() => { setDragged(undefined); }}
     onDragOver={event => { if (canReorder && !busy && !loading) event.preventDefault(); }} onDrop={event => { event.preventDefault(); event.stopPropagation(); const moving = tasks.find(item => item.id === dragged); setDragged(undefined); if (canReorder && !busy && !loading && moving) move(moving, task.status, task.id).catch((reason: unknown) => { setError(errorText(reason)); }); }}>
     {!archived ? <label className="todo-card__check"><input type="checkbox" aria-label={`Complete ${task.title}`} checked={task.status === 'done'} disabled={busy}
       onChange={event => { mutate(task, { status: event.target.checked ? 'done' : 'todo' }).catch((reason: unknown) => { setError(errorText(reason)); }); }} /></label> : <span className="todo-card__archived" aria-hidden="true" />}
     <div className="todo-card__content"><button type="button" className="todo-card__title" onClick={() => { sourceGeneration.current += 1; setSourceLoading(false); setSourceDetail(undefined); setEditor(editorFor(task)); }}>{task.title}</button>
-    {view === 'board' && task.notes ? <p className="todo-card__notes">{task.notes}</p> : null}
-    <div className="todo-card__meta">{task.status !== 'todo' && !archived ? <span>{columns.find(column => column.id === task.status)?.label}</span> : null}{task.dueDate ? <span className={task.status !== 'done' && task.dueDate < dateInTimeZone(new Date(), timeZone) ? 'todo-card__overdue' : ''}>{task.dueDate}</span> : null}
+    <div className="todo-card__meta">{task.status !== 'todo' && !archived ? <span>{statuses.find(status => status.id === task.status)?.label}</span> : null}{task.dueDate ? <span className={task.status !== 'done' && task.dueDate < dateInTimeZone(new Date(), timeZone) ? 'todo-card__overdue' : ''}>{task.dueDate}</span> : null}
       {task.priority === 'high' ? <span className="todo-card__priority">High priority</span> : null}
       {task.checklist.length ? <span>{task.checklist.filter(item => item.done).length}/{task.checklist.length} steps</span> : null}
       {task.sources.length ? <span>{task.sources.length} linked</span> : null}</div></div>
@@ -351,19 +352,14 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
         <GhostIconButton icon="search" label="Search" aria-pressed={searchOpen || Boolean(query)} onClick={() => { setSearchOpen(value => !value); }} />
         <GhostIconButton className={filter !== 'all' || statusFilter !== 'all' || priorityFilter !== 'all' ? 'todo-icon--active' : ''} icon="filter" label="Filters" aria-pressed={filtersOpen || filter !== 'all' || statusFilter !== 'all' || priorityFilter !== 'all'} onClick={() => { setFiltersOpen(true); }} />
         <GhostIconButton icon="settings" label="To-Do settings" aria-pressed={settingsOpen} onClick={() => { setSettingsOpen(true); }} />
+        <GhostIconButton icon={archived ? 'left' : 'archive'} label={archived ? 'Back to tasks' : 'Archive'} disabled={busy} aria-pressed={archived} onClick={() => { setArchived(value => !value); }} />
       </div>
     </header>
     {searchOpen || query ? <div className="todo-search"><label><span className="todo-sr-only">Search to-dos</span><input type="search" value={query} onChange={event => { setQuery(event.target.value); }} placeholder="Search to-dos" /></label>{query ? <GhostIconButton icon="close" label="Clear search" onClick={() => { setQuery(''); }} /> : null}</div> : null}
-    <div className="todo-toolbar"><div className="todo-toolbar__views" role="group" aria-label="To-Do view">
-      <GhostIconButton icon="list" label="List" aria-pressed={view === 'list'} onClick={() => { changeView('list'); }} />
-      <GhostIconButton icon="board" label="Board" aria-pressed={view === 'board'} onClick={() => { changeView('board'); }} />
-    </div>
-      <GhostIconButton className="todo-archive-toggle" icon={archived ? 'left' : 'archive'} label={archived ? 'Back to tasks' : 'Archive'} disabled={busy} aria-pressed={archived} onClick={() => { setArchived(value => !value); }} />
-    </div>
-    {!archived ? <form className="todo-quick" onSubmit={event => { add(event).catch((reason: unknown) => { setError(errorText(reason)); }); }}><label className="todo-sr-only" htmlFor="todo-quick-title">New to-do</label><input id="todo-quick-title" maxLength={200} disabled={busy || createUncertain} value={title} onChange={event => { setTitle(event.target.value); }} placeholder="Add a to-do…" /><GhostIconButton icon="add" label={createRetryable ? 'Retry same to-do' : 'Add to-do'} type="submit" disabled={busy || createExpired || !title.trim()} /></form> : null}
+    {!archived ? <form className="todo-quick" onSubmit={event => { add(event).catch((reason: unknown) => { setError(errorText(reason)); }); }}><label className="todo-sr-only" htmlFor="todo-quick-title">New to-do</label><input id="todo-quick-title" autoComplete="off" maxLength={200} disabled={busy || createUncertain} value={title} onChange={event => { setTitle(event.target.value); }} placeholder="Add a to-do…" /><GhostIconButton icon="add" label={createRetryable ? 'Retry same to-do' : 'Add to-do'} type="submit" disabled={busy || createExpired || !title.trim()} /></form> : null}
     {createUncertain ? <p className="todo-error" role="status">{createView.inspection.state === 'review'
-      ? 'This earlier request cannot be retried safely. Check the board, then explicitly discard it before starting another.'
-      : 'This to-do may already have been saved. Check the board before retrying or discarding the exact request.'} <button type="button" disabled={busy || createView.storageError !== undefined} onClick={() => {
+      ? 'This earlier request cannot be retried safely. Check your to-dos, then discard it before starting another.'
+      : 'This to-do may already have been saved. Check your to-dos before retrying or discarding the request.'} <button type="button" disabled={busy || createView.storageError !== undefined} onClick={() => {
       if (!createRecovery) return;
       try {
         const receipt = createView.receipt;
@@ -379,18 +375,14 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
     <p className="todo-sr-only" role="status">{orderAnnouncement}</p>
     {!archived && !canReorder ? <p className="todo-sr-only">Clear search, date and priority filters to reorder.</p> : null}
     {loading && !tasks.length ? <p className="todo-message" role="status">Loading your to-dos…</p> : null}
-    {!loading && !visible.length ? <p className="todo-message">{query || filter !== 'all' || statusFilter !== 'all' || priorityFilter !== 'all' ? 'No to-dos match these filters.' : archived ? 'No archived to-dos.' : 'Your board is clear. Add a to-do to get started.'}</p> : null}
-    {view === 'board' && !archived ? <>{statusFilter === 'all' ? <p className="todo-board-hint">Swipe to see all columns</p> : null}<div className={`todo-board${statusFilter === 'all' ? '' : ' todo-board--filtered'}`} role="region" aria-label="To-do board" tabIndex={0}>{columns.filter(column => statusFilter === 'all' || column.id === statusFilter).map(column => {
-      const items = visible.filter(task => task.status === column.id);
-      return <section className={`todo-column todo-column--${column.id}`} key={column.id} onDragOver={event => { if (canReorder && !busy && !loading && !next) event.preventDefault(); }} onDrop={event => { event.preventDefault(); const task = tasks.find(item => item.id === dragged); setDragged(undefined); if (canReorder && !busy && !loading && !next && task) move(task, column.id, null).catch((reason: unknown) => { setError(errorText(reason)); }); }}>
-        <header><h2>{column.label}</h2><span aria-label={`${String(items.length)} shown`}>{items.length}{next ? ' shown' : ''}</span></header><div className="todo-column__items">{items.map(card)}</div></section>;
-    })}</div></> : <div className="todo-list">{visible.map(card)}</div>}
+    {!loading && !visible.length ? <p className="todo-message">{query || filter !== 'all' || statusFilter !== 'all' || priorityFilter !== 'all' ? 'No to-dos match these filters.' : archived ? 'No archived to-dos.' : 'No to-dos yet.'}</p> : null}
+    <div className="todo-list">{visible.map(card)}</div>
     {changes.length ? <details className="todo-changes"><summary>Recent assistant changes</summary><ul>{changes.map(change => <li key={change.receiptId}><span>{change.title} <button type="button" onClick={() => { props.onLaunch({ sessionId: change.rootSessionId }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>From conversation</button></span><time dateTime={change.createdAt}>{new Date(change.createdAt).toLocaleDateString('en-IE')}</time>{change.undoable ? <button type="button" disabled={busy} onClick={() => { setBusy(true); client.undo(change.receiptId).then(() => load()).catch((reason: unknown) => { setError(errorText(reason)); }).finally(() => { setBusy(false); }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>Undo</button> : null}</li>)}</ul>{historyCursor ? <button type="button" disabled={historyLoading} onClick={() => { loadMoreHistory().catch((reason: unknown) => { setError(errorText(reason)); }); }}>{historyLoading ? 'Loading…' : 'Load more changes'}</button> : null}</details> : null}
     {next ? <button type="button" className="todo-more" disabled={loading} onClick={() => { load(next).catch((reason: unknown) => { setError(errorText(reason)); }); }}>{loading ? 'Loading…' : 'Load more'}</button> : null}
     <Dialog open={filtersOpen} title="Filter to-dos" onClose={() => { setFiltersOpen(false); }} presentation="editor">
       <div className="todo-panel-form">
         <label>Due date<select aria-label="Filter by due date" value={filter} onChange={event => { setFilter(event.target.value as Filter); }}><option value="all">All dates</option><option value="today">Due today</option><option value="overdue">Overdue</option></select></label>
-        <label>Status<select aria-label="Filter by status" value={statusFilter} onChange={event => { setStatusFilter(event.target.value as TodoStatus | 'all'); }}><option value="all">All statuses</option>{columns.map(column => <option key={column.id} value={column.id}>{column.label}</option>)}</select></label>
+        <label>Status<select aria-label="Filter by status" value={statusFilter} onChange={event => { setStatusFilter(event.target.value as TodoStatus | 'all'); }}><option value="all">All statuses</option>{statuses.map(status => <option key={status.id} value={status.id}>{status.label}</option>)}</select></label>
         <label>Priority<select aria-label="Filter by priority" value={priorityFilter} onChange={event => { setPriorityFilter(event.target.value as TodoPriority | 'all'); }}><option value="all">All priorities</option><option value="low">Low priority</option><option value="normal">Normal priority</option><option value="high">High priority</option></select></label>
         <div className="todo-panel-form__actions"><button type="button" disabled={filter === 'all' && statusFilter === 'all' && priorityFilter === 'all'} onClick={() => { setFilter('all'); setStatusFilter('all'); setPriorityFilter('all'); }}>Clear filters</button><button type="button" onClick={() => { setFiltersOpen(false); }}>Done</button></div>
       </div>
@@ -413,7 +405,7 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
     }} /> : editor ? <form className="todo-editor" onSubmit={event => { save(event).catch((reason: unknown) => { setError(errorText(reason)); }); }}>
       {error ? <p className="todo-error" role="alert">{error}</p> : null}
       <div className="todo-editor__task-actions">
-        {!archived ? <label><span>Move {editor.task.title}</span><select aria-label={`Move ${editor.task.title}`} value={editor.task.status} disabled={busy} onChange={event => { mutate(editor.task, { status: event.target.value as TodoStatus }).then(updated => { if (updated) setEditor(current => current ? { ...current, task: updated } : current); }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>{columns.map(column => <option key={column.id} value={column.id}>{column.label}</option>)}</select></label> : null}
+        {!archived ? <label><span>Move {editor.task.title}</span><select aria-label={`Move ${editor.task.title}`} value={editor.task.status} disabled={busy} onChange={event => { mutate(editor.task, { status: event.target.value as TodoStatus }).then(updated => { if (updated) setEditor(current => current ? { ...current, task: updated } : current); }).catch((reason: unknown) => { setError(errorText(reason)); }); }}>{statuses.map(status => <option key={status.id} value={status.id}>{status.label}</option>)}</select></label> : null}
         {!archived ? <div className="todo-editor__icon-actions" role="group" aria-label={`Actions for ${editor.task.title}`}>
           <GhostIconButton icon="up" label={`Move ${editor.task.title} earlier`} disabled={editorDirty || !canReorder || busy || loading || !neighbours.get(editor.task.id)?.previous} onClick={() => { const previous = neighbours.get(editor.task.id)?.previous; if (previous) move(editor.task, editor.task.status, previous.id).then(moved => { if (moved) closeEditor(); }).catch((reason: unknown) => { setError(errorText(reason)); }); }} />
           <GhostIconButton icon="down" label={`Move ${editor.task.title} later`} disabled={editorDirty || !canReorder || busy || loading || !neighbours.get(editor.task.id)?.next || Boolean(next && !neighbours.get(editor.task.id)?.afterNext)} onClick={() => { const sibling = neighbours.get(editor.task.id); if (sibling?.next && (!next || sibling.afterNext)) move(editor.task, editor.task.status, sibling.afterNext?.id ?? null).then(moved => { if (moved) closeEditor(); }).catch((reason: unknown) => { setError(errorText(reason)); }); }} />

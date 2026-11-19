@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import { test } from './embedded-office.js';
 
-test('short task titles have usable touch targets in board and list views', async ({ page }) => {
+test('short task titles have usable touch targets in the list view', async ({ page }) => {
   await page.route('**/api/me', route => route.fulfill({ json: {
     authenticated: true, user: { id: 'proof-user', email: 'proof@example.test', name: 'Alex Morgan' }, organisationId: 'proof-org',
     organisations: [{ id: 'proof-org', name: 'Oak & Field', role: 'owner' }], agencyExperience: true, modelConfigured: true,
@@ -25,32 +25,28 @@ test('short task titles have usable touch targets in board and list views', asyn
   await expect(title).toBeVisible();
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 740 });
-    for (const mode of ['Board', 'List'] as const) {
-      await page.getByRole('button', { name: mode, exact: true }).click();
-      await expect(page.getByRole('button', { name: mode, exact: true })).toHaveAttribute('aria-pressed', 'true');
-      const box = await title.boundingBox();
-      expect(box).not.toBeNull();
-      expect(box!.width).toBeGreaterThanOrEqual(44);
-      expect(box!.height).toBeGreaterThanOrEqual(44);
-      if (mode === 'List') {
-        expect(box!.y).toBeLessThan(240);
-        const row = await page.locator('.todo-list .todo-card').first().boundingBox();
-        expect(row!.height).toBeLessThanOrEqual(80);
-        await expect(page.getByLabel('Filter by due date')).not.toBeVisible();
-        await expect(page.getByLabel('Workspace time zone')).not.toBeVisible();
-        await expect.poll(() => page.locator('html').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
-      }
-      await title.focus();
-      await expect(title).toBeFocused();
-      await page.keyboard.press('Enter');
-      await expect(page.getByRole('dialog', { name: 'Edit to-do' })).toBeVisible();
-      await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-    }
+    const box = await title.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThanOrEqual(44);
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+    expect(box!.y).toBeLessThan(240);
+    const row = await page.locator('.todo-list .todo-card').first().boundingBox();
+    expect(row!.height).toBeLessThanOrEqual(80);
+    await expect(page.getByLabel('Filter by due date')).not.toBeVisible();
+    await expect(page.getByLabel('Workspace time zone')).not.toBeVisible();
+    await expect.poll(() => page.locator('html').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    await title.focus();
+    await expect(title).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'Edit to-do' })).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('heading', { name: 'To-Do', exact: true }).click();
   await page.screenshot({ path: 'output/playwright/todo-compact-mobile.png' });
-  for (const name of ['Search', 'Filters', 'To-Do settings', 'Board', 'List', 'Archive']) {
+  await expect(page.getByRole('button', { name: 'Board', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'List', exact: true })).toHaveCount(0);
+  for (const name of ['Search', 'Filters', 'To-Do settings', 'Archive']) {
     const box = await page.getByRole('button', { name, exact: true }).boundingBox();
     expect(box!.width).toBeGreaterThanOrEqual(44);
     expect(box!.height).toBeGreaterThanOrEqual(44);

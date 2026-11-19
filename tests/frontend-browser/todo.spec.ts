@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import { test } from './embedded-office.js';
 
-test('To-Do supports board, list, editing and archived tasks on desktop and mobile', async ({ page }) => {
+test('To-Do supports its list, editing and archived tasks on desktop and mobile', async ({ page }) => {
   await page.route('**/api/me', route => route.fulfill({ json: {
     authenticated: true, user: { id: 'proof-user', email: 'proof@example.test', name: 'Alex Morgan' }, organisationId: 'proof-org',
     organisations: [{ id: 'proof-org', name: 'Oak & Field', role: 'owner' }], agencyExperience: true, modelConfigured: true,
@@ -9,14 +9,12 @@ test('To-Do supports board, list, editing and archived tasks on desktop and mobi
   let task = { id: '11111111-1111-4111-8111-111111111111', title: 'Call the vendor', notes: '', dueDate: null as string | null,
     priority: 'normal', status: 'todo', checklist: [] as { id: string; title: string; done: boolean }[], sources: [], conversations: ['private-chat-one'],
     archived: false, revision: 1, createdAt: '2026-11-17T09:00:00.000Z', updatedAt: '2026-11-17T09:00:00.000Z' };
-  let view = 'board';
   const headers = { 'x-office-organisation': 'proof-org' };
   await page.route('**/api/todo/**', async route => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     if (url.pathname.endsWith('/preferences')) {
-      if (method === 'PATCH') view = (route.request().postDataJSON() as { view?: string }).view ?? view;
-      await route.fulfill({ headers, json: { proactive: true, view, timeZone: 'Europe/Dublin' } }); return;
+      await route.fulfill({ headers, json: { proactive: true, view: 'board', timeZone: 'Europe/Dublin' } }); return;
     }
     if (url.pathname.endsWith('/recent')) { await route.fulfill({ headers, json: { changes: [] } }); return; }
     if (url.pathname.endsWith('/tasks') && method === 'GET') {
@@ -34,6 +32,9 @@ test('To-Do supports board, list, editing and archived tasks on desktop and mobi
   });
   await page.goto('/account-proof#todo');
   await expect(page.getByRole('heading', { name: 'To-Do' })).toBeVisible();
+  await expect(page.locator('.todo-list .todo-card')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Board', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'List', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Call the vendor', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Open conversation 1' })).toBeVisible();
   await page.getByLabel('Notes').fill('Ask about the viewing.');
@@ -49,14 +50,14 @@ test('To-Do supports board, list, editing and archived tasks on desktop and mobi
   await expect(page.getByLabel('Move Call the vendor', { exact: true })).toHaveValue('waiting');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByText('0/1 steps')).toBeVisible();
-  await page.getByRole('button', { name: 'List', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'List', exact: true })).toHaveAttribute('aria-pressed', 'true');
   for (const width of [1440, 768, 390, 320]) {
     await page.setViewportSize({ width, height: width < 768 ? 740 : 900 });
     await expect.poll(() => page.locator('html').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
   }
   await page.getByRole('button', { name: 'Call the vendor', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Edit to-do' }).getByRole('button', { name: 'Archive', exact: true }).click();
+  const editorDialog = page.getByRole('dialog', { name: 'Edit to-do' });
+  await editorDialog.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(editorDialog).toHaveCount(0);
   await page.getByRole('button', { name: 'Archive', exact: true }).click();
   await page.getByRole('button', { name: 'Call the vendor', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Restore' })).toBeVisible();
