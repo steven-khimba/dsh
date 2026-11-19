@@ -92,7 +92,8 @@ describe('website page site-scope migration', () => {
   it('stages both tables in one approved helper and removes it in the same operation', () => {
     expect(operation.match(/CREATE TABLE estate_website_pages_site_scope_migration/gu)).toHaveLength(1);
     expect(operation).toContain('DROP TABLE estate_website_pages_site_scope_migration;');
-    expect(operation).toContain('pragma_foreign_key_list(owner.name)');
+    expect(operation).toMatch(/candidate_owners AS MATERIALIZED \([^)]*name<>'_cf_KV'/u);
+    expect(operation).toContain('FROM candidate_owners owner, pragma_foreign_key_list(owner.name)');
     expect(operation.indexOf('DROP TABLE estate_website_page_versions;'))
       .toBeLessThan(operation.indexOf('DROP TABLE estate_website_pages;'));
     expect(operation.indexOf("WHERE row_kind='version';"))

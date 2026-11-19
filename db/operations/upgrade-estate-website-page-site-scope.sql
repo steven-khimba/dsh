@@ -58,11 +58,15 @@ FROM estate_website_page_versions;
 -- DSH shares this database with CRM. Refuse to drop either canonical table if
 -- another owner has introduced an inbound relationship. The only supported
 -- inbound foreign key is the staged version child pointing to its page parent.
+-- Filter D1 internal tables before invoking the table-valued PRAGMA.
+WITH candidate_owners AS MATERIALIZED (
+  SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'_cf_KV'
+)
 INSERT INTO estate_website_pages_site_scope_migration(row_kind,id,organisation_id,created_by,created_at)
 SELECT 'invalid','unexpected-inbound-foreign-key','','',0 WHERE EXISTS(
   SELECT 1
-  FROM sqlite_schema owner, pragma_foreign_key_list(owner.name) foreign_key
-  WHERE owner.type='table' AND owner.name NOT LIKE 'sqlite_%' AND (
+  FROM candidate_owners owner, pragma_foreign_key_list(owner.name) foreign_key
+  WHERE (
     (foreign_key."table"='estate_website_pages' AND owner.name<>'estate_website_page_versions')
     OR foreign_key."table"='estate_website_page_versions'
   )

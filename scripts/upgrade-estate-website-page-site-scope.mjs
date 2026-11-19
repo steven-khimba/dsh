@@ -11,7 +11,12 @@ const legacySchema = canonicalSchema.replace(
   '  UNIQUE(id,organisation_id),\n  UNIQUE(site_id,slug),',
   '  UNIQUE(id,organisation_id),\n  UNIQUE(organisation_id,slug),\n  UNIQUE(site_id,slug),',
 );
-const inspectionSql = `SELECT
+// D1 denies PRAGMAs against _cf_KV. Materialisation filters internal tables
+// before the table-valued PRAGMA is evaluated.
+const inspectionSql = `WITH candidate_owners AS MATERIALIZED (
+  SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'_cf_KV'
+)
+SELECT
   (SELECT COUNT(*) FROM estate_website_pages) AS pages,
   (SELECT COUNT(*) FROM estate_website_page_versions) AS versions,
   (SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='estate_website_pages_site_scope_migration') AS helper_tables,
@@ -20,8 +25,8 @@ const inspectionSql = `SELECT
   (SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name='estate_website_page_versions_page') AS version_indexes,
   (SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND name='estate_website_page_publish_guard') AS publish_guards,
   (SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND name='estate_website_version_media_guard') AS media_guards,
-  (SELECT COUNT(*) FROM sqlite_schema owner, pragma_foreign_key_list(owner.name) foreign_key
-    WHERE owner.type='table' AND owner.name NOT LIKE 'sqlite_%' AND (
+  (SELECT COUNT(*) FROM candidate_owners owner, pragma_foreign_key_list(owner.name) foreign_key
+    WHERE (
       (foreign_key."table"='estate_website_pages' AND owner.name<>'estate_website_page_versions')
       OR foreign_key."table"='estate_website_page_versions'
     )) AS unexpected_inbound_foreign_keys,
