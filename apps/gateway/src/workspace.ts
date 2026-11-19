@@ -1765,7 +1765,7 @@ export class Workspace extends Container<Env> {
       const isEventStream = upstream.ok && upstream.headers.get('content-type')?.toLowerCase().includes('text/event-stream');
       const shouldNormalise = connection.provider === 'openrouter' && isEventStream;
       const inspectedBody = shouldNormalise
-        ? normaliseOpenRouterSse(byteStream(upstream.body), onDiagnostic)
+        ? normaliseOpenRouterSse(byteStream(upstream.body), onDiagnostic, connection.upstreamModel)
         : isEventStream
           ? observeAnthropicSse(byteStream(upstream.body), onDiagnostic)
           : byteStream(upstream.body);

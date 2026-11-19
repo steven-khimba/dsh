@@ -403,6 +403,94 @@ describe('workspace model gateway', () => {
     expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'tool-calls' } });
   });
 
+  it('replays opaque OpenRouter thinking only to the same upstream model', async () => {
+    const opaqueThinking = 'opaque-google-signature';
+    const upstreamModel = 'google/gemini-4-neon';
+    const events = [
+      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":12}}}\n\n',
+      `event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'redacted_thinking', data: opaqueThinking } })}\n\n`,
+      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tool_neon_1","name":"record_check","input":{}}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"passed\\":true}"}}\n\n',
+      'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ].join('');
+    const terminal = [
+      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"done"}}\n\n',
+      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ].join('');
+    let replayRequest: Record<string, unknown> | undefined;
+    const fetch = vi.fn(async (_url: string | URL | Request, init: RequestInit = {}) => {
+      if (fetch.mock.calls.length === 1) {
+        return new Response(normaliseOpenRouterSse(new Response(events).body!, undefined, upstreamModel), {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      replayRequest = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return new Response(terminal, { headers: { 'content-type': 'text/event-stream' } });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const connection = resolveAdapterOptions({
+      baseURL: 'https://model.test/anthropic/v1', models: [{ id: 'deepseek-flash' }],
+    }, undefined);
+    const adapter = new DeepSeekAdapter({
+      options: () => connection,
+      resolveAuth: async () => ({ headers: { 'x-api-key': 'test-key' } }),
+      resolveUserId: () => '00000000-0000-4000-8000-000000000000' as never,
+      prepareExtensions: async () => ({ fields: {}, accept: async () => {} }),
+    });
+    const chunks = [];
+    for await (const chunk of adapter.stream({
+      provider: 'deepseek-official', model: 'deepseek-flash',
+      maxTokens: 8192,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Check it' }] }],
+      tools: [{ name: 'record_check', description: 'Record a check', parameters: { type: 'object' } }],
+    })) chunks.push(chunk);
+    const finish = chunks.find(chunk => chunk.type === 'finish');
+    const blocks = chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block);
+    expect(blocks).toEqual([
+      { type: 'reasoning', text: '' },
+      { type: 'tool-call', id: 'tool_neon_1', name: 'record_check', arguments: '{"passed":true}' },
+    ]);
+    const visibleText = chunks
+      .filter(chunk => chunk.type === 'text-delta' || chunk.type === 'reasoning-delta')
+      .map(chunk => chunk.text).join('');
+    expect(visibleText).not.toContain(opaqueThinking);
+    expect(finish).toMatchObject({ type: 'finish', reason: { kind: 'tool-calls' } });
+
+    for await (const _chunk of adapter.stream({
+      provider: 'deepseek-official', model: 'deepseek-flash',
+      maxTokens: 8192,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Check it' }] },
+        { id: 'assistant-neon' as never, role: 'assistant', content: blocks, source: {
+          kind: 'model', provider: 'deepseek-official', model: 'deepseek-flash', replayState: finish?.type === 'finish' ? finish.replayState : undefined,
+        } },
+        { id: 'tool-neon' as never, role: 'tool', toolCallId: 'tool_neon_1' as never,
+          content: [{ type: 'text', text: 'Recorded' }], source: { kind: 'tool', callId: 'tool_neon_1' as never } },
+        { role: 'user', content: [{ type: 'text', text: 'Continue' }] },
+      ],
+      tools: [{ name: 'record_check', description: 'Record a check', parameters: { type: 'object' } }],
+    })) { /* consume the replay request */ }
+
+    expect(replayRequest).toBeDefined();
+    const openRouterEnv = { MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', DEEPSEEK_API_KEY: '', OPENROUTER_API_KEY: 'test', OPENROUTER_MODEL: upstreamModel };
+    const sameModel = modelRequestBody(replayRequest, openRouterEnv, modelConnection(openRouterEnv)!);
+    expect(sameModel.messages).toEqual(expect.arrayContaining([expect.objectContaining({
+      role: 'assistant', content: expect.arrayContaining([{ type: 'redacted_thinking', data: opaqueThinking }]),
+    })]));
+
+    const otherEnv = { ...openRouterEnv, OPENROUTER_MODEL: 'google/gemini-4-hydrogen' };
+    const otherModel = modelRequestBody(replayRequest, otherEnv, modelConnection(otherEnv)!);
+    expect(JSON.stringify(otherModel.messages)).not.toContain(opaqueThinking);
+    expect(JSON.stringify(otherModel.messages)).not.toContain('redacted_thinking');
+    expect(JSON.stringify(otherModel.messages)).toContain('tool_neon_1');
+  });
+
   it('pins OpenRouter model and credentials while streaming a tool response unchanged', async () => {
     const { env, request } = await workspaceFixture();
     configureOpenRouter(env);
