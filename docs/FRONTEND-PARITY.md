@@ -22,7 +22,7 @@ Local implementation and fixture coverage do not establish signed-in staging par
 | Calendar (authorised expansion, 13 November 2026) | Day, week and month views of private mock calendar sources; per-user preset read/write access enforced for UI and AI event tools; future multi-account Google/Outlook integration | Workspace owns synthetic calendar data; no live provider changes | `apps/frontend/src/features/calendar/` | Local qualification pending |
 | Scheduled tasks | Account summary/launcher plus native catalogue, create/edit, pause/resume, run, delete/clear ended, destination selection, history and task detail; chat cards and sidebar marks share the catalogue | Model-configured private workspace and schedule access; runtime owns schedules | `packages/hosted-office/src/client/schedule-page.ts` and owned account launcher | Implemented; staging acceptance pending |
 | Settings | Organisation switcher; brochure style for CRM owner; agency brand; office logo; admin voice toggle; staff valuation proposal review and rule approval for owners/admins; System/Light/Dark appearance; Google/Microsoft connect/manage/disconnect; CRM audit search for owners/admins; workspace restart; admin invitations/members; conversation deletion; workspace-data deletion | Individual controls use owner/admin, agency, CRM and provider-configuration gates. Valuation decisions use the signed-in account session and revision-checked estate settings. Their existing services remain owners | `apps/frontend/src/features/settings/` | Implemented; staging acceptance pending |
-| Retained native chat | New/resumed/property-linked conversations, drafts, send/stream/cancel/reconnect/reload, attachments, tools, questions and deliverables | Authenticated private workspace; Harness and its controllers own the surface | Pinned Harness client and controllers | Retained; local browser/recovery proof passed; staging pending |
+| Retained native chat | New/resumed/property-linked conversations, drafts, send/stream/cancel/reconnect/reload, direct file selection, voice note recording and review before attachment, `@` references, tools, questions and deliverables | Authenticated private workspace; Harness and its controllers own the surface and enforce attachment access | Pinned Harness client and controllers, with the hosted Office voice recording control | Retained; staging pending |
 
 ## Routes and compatibility
 
@@ -73,7 +73,7 @@ It also does not expose plugin management,
 model/settings editors or any other latent plugin/backend operation merely
 because the installed package implements it.
 
-New navigation and record types beyond the explicitly authorised Calendar and Website features, voice capabilities beyond the existing gated flow, and unapproved CRM or Marketing persistence are outside parity.
+New navigation and record types beyond the explicitly authorised Calendar and Website features, voice capabilities beyond the gated marketing flow and private chat attachments, and unapproved CRM or Marketing persistence are outside parity.
 
 ## Evidence required to change a status
 

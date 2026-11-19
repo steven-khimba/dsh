@@ -31,6 +31,12 @@ streaming, reconnects, cancellation, attachments, tool results, questions and
 chat deliverables. DSH code must not project session events, recreate
 `remote.mux` or maintain a second chat state machine.
 
+The hosted chat composer offers direct file selection and an optional microphone
+recording. Audio stays in browser memory until the user attaches the reviewed
+recording through the native file intake. The existing workspace attachment
+permission, upload limits and session ownership apply. Slash-prefixed messages
+are plain text and `@` references use the native picker.
+
 ## Dependency direction
 
 The frontend is organised into four layers:

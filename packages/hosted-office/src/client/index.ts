@@ -48,6 +48,7 @@ import { frameCoalescer } from './frame-coalescer.js';
 import { mobileShellModel } from './mobile-shell.js';
 import { createMobileBackStore } from './mobile-back.js';
 import { collapseMobileGuide } from './mobile-guide.js';
+import { createComposerVoiceAction, VOICE_COMPOSER_CSS } from './composer-voice.js';
 
 type ModuleRequire = (id: string) => Record<string, unknown>;
 
@@ -107,7 +108,7 @@ interface ClientContext extends LaunchContext {
   };
 }
 
-interface ReactModule {
+export interface ReactModule {
   Fragment: unknown;
   createElement(type: unknown, props?: Record<string, unknown> | null, ...children: unknown[]): unknown;
   useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
@@ -125,6 +126,7 @@ interface ReactModule {
 
 const STYLE_ID = '@dsh-office/hosted-office/client';
 const OFFICE_CSS = `
+${VOICE_COMPOSER_CSS}
 .dsh-todo-global{border:1px solid var(--dsw-alias-border-l3);border-radius:12px;padding:24px;width:min(430px,calc(100vw - 32px));box-sizing:border-box;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:14px/1.5 var(--dsh-font-family-text,system-ui)}
 .dsh-todo-global::backdrop{background:rgb(0 0 0 / .48)}.dsh-todo-global h2{margin:0 0 16px;font-size:20px}.dsh-todo-global label{display:grid;gap:6px}.dsh-todo-global input{box-sizing:border-box;width:100%;min-height:44px;padding:8px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:transparent;color:inherit;font:inherit}.dsh-todo-global__actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}.dsh-todo-global button,.dsh-todo-global-trigger{min-height:44px;padding:0 14px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-button-elevated-fill);color:inherit;font:inherit;cursor:pointer}
 .dsh-todo-message-picker{box-sizing:border-box;max-width:calc(100vw - 32px);width:480px;max-height:65vh;overflow:auto;padding:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l3);border-radius:8px;box-shadow:0 8px 32px #0004}.dsh-todo-message-picker::backdrop{background:rgb(0 0 0 / .48)}.dsh-todo-message-picker button{display:block;width:100%;min-height:44px;text-align:left;white-space:normal}
@@ -2797,6 +2799,8 @@ moduleWindow.__ModuleLoader__.load({
 
         ctx.slots.inject('conversation.input.permission', () => ctx.slots.register({ name: 'conversation.input.permission', priority: -100 }, Empty));
         ctx.slots.inject('conversation.input.model', () => ctx.slots.register({ name: 'conversation.input.model', priority: -100 }, Empty));
+        const ComposerVoiceAction = createComposerVoiceAction(React, ctx.layout.panelInfo);
+        ctx.slots.inject('conversation.input.voice', () => ctx.slots.register({ name: 'conversation.input.voice' }, ComposerVoiceAction));
         ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock', id: 'activity', order: 0, priority: -100,
         }, Empty));
