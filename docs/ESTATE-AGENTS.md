@@ -3,6 +3,9 @@
 ## Property valuations
 
 The bundled `property-valuation` skill prepares Irish valuation reports in chat.
+Type `/` in the chat box and select **property-valuation**, or type
+`/property-valuation` at the start of your message. Add your instructions and
+attach any existing report or evidence before sending.
 It reads authorised CRM facts and supplied evidence, researches public sources
 when the current model provides web tools, and asks only relevant unresolved
 questions. Its [question catalogue](../packages/estate-agents/skills/property-valuation/references/question-catalogue.md)

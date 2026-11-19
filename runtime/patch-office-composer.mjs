@@ -1,8 +1,10 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { Script } from 'node:vm';
 
-const TRIGGER_MARKER = 'DSH_OFFICE_SLASH_SOURCES_DISABLED_V1';
+const PREVIOUS_TRIGGER_MARKER = 'DSH_OFFICE_SLASH_SOURCES_DISABLED_V1';
+const TRIGGER_MARKER = 'DSH_OFFICE_VALUATION_SLASH_SOURCE_V1';
 const CONVERSATION_MARKER = 'DSH_OFFICE_COMPOSER_VOICE_V1';
+const triggerGuard = 'if(src.trigger===`/`&&src.name!==`property-valuation`)return()=>{};';
 
 /** @param {string} source @param {string} before @param {string} after @param {string} label */
 function replaceExactlyOnce(source, before, after, label) {
@@ -29,7 +31,7 @@ function verifyRemoved(source, forbidden, target) {
 
 const triggerSentinels = [
   TRIGGER_MARKER,
-  'if(src.trigger===`/`)return()=>{};',
+  triggerGuard,
 ];
 
 const conversationSentinels = [
@@ -77,8 +79,8 @@ const localeReplacements = [
 ];
 
 /**
- * Remove composer command affordances from the pinned native clients and expose
- * one session-scoped voice control immediately before the send control.
+ * Show the valuation skill in the native slash menu and expose a session-scoped
+ * voice control immediately before the send control.
  *
  * @param {string | URL} triggerPath
  * @param {string | URL} conversationPath
@@ -93,16 +95,18 @@ export async function patchOfficeComposer(
   ]);
 
   let trigger = triggerOriginal;
-  if (trigger.includes(TRIGGER_MARKER)) verifyPatched(trigger, triggerSentinels, 'input-trigger');
-  else {
+  if (!trigger.includes(TRIGGER_MARKER)) {
+    const anchor = trigger.includes(PREVIOUS_TRIGGER_MARKER)
+      ? `registerSource(src){const ${PREVIOUS_TRIGGER_MARKER}=true;if(src.trigger===\`/\`)return()=>{};const{live}=this;`
+      : 'registerSource(src){const{live}=this;';
     trigger = replaceExactlyOnce(
       trigger,
-      'registerSource(src){const{live}=this;',
-      `registerSource(src){const ${TRIGGER_MARKER}=true;if(src.trigger===\`/\`)return()=>{};const{live}=this;`,
+      anchor,
+      `registerSource(src){const ${TRIGGER_MARKER}=true;${triggerGuard}const{live}=this;`,
       'input-trigger source registration',
     );
-    verifyPatched(trigger, triggerSentinels, 'input-trigger');
   }
+  verifyPatched(trigger, triggerSentinels, 'input-trigger');
 
   let conversation = conversationOriginal;
   if (conversation.includes(CONVERSATION_MARKER)) verifyPatched(conversation, conversationSentinels, 'conversation');

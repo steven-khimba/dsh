@@ -325,10 +325,13 @@ const handleFixtureRequest = async (req, res) => {
       const fixtureText = messages.includes('SCROLL_TABLE_PROOF')
         ? `The local integration test completed successfully.\n\n| Property | Type | Beds | Baths | Price | Area | County | Town | Status | Stage | Agent | Final column |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| Example | House | 3 | 2 | 450000 | 110 | Kildare | Maynooth | For sale | Review | Agent | Table end |`
         : 'The local integration test completed successfully.';
+      const valuationSkillProof = messages.includes('VALUATION_SLASH_PROOF')
+        && messages.includes('Stop and ask the user to reconcile contradictions that affect identity, scope, basis, inspection, calculations or the conclusion.')
+        ? '\n\nThe model received the valuation skill instructions.' : '';
       const events = [
         ['message_start',{type:'message_start',message:{id:'msg_fixture',type:'message',role:'assistant',model:'deepseek-flash',content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:1,output_tokens:0}}}],
         ['content_block_start',{type:'content_block_start',index:0,content_block:{type:'text',text:''}}],
-        ['content_block_delta',{type:'content_block_delta',index:0,delta:{type:'text_delta',text:fixtureText}}],
+        ['content_block_delta',{type:'content_block_delta',index:0,delta:{type:'text_delta',text:fixtureText + valuationSkillProof}}],
         ['content_block_stop',{type:'content_block_stop',index:0}],
         ['message_delta',{type:'message_delta',delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:8}}],
         ['message_stop',{type:'message_stop'}],

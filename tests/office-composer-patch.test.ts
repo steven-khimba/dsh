@@ -9,7 +9,7 @@ const triggerSource = new URL('../node_modules/@deepseek-ai/dsh-client-ui-input-
 const conversationSource = new URL('../node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js', import.meta.url);
 
 describe('native Office composer patch', () => {
-  it('removes slash commands, adds direct attachments and exposes the gated voice slot', async () => {
+  it('allows the valuation slash source, adds direct attachments and exposes the gated voice slot', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-office-composer-'));
     const triggerPath = join(directory, 'input-trigger.js');
     const conversationPath = join(directory, 'conversation.js');
@@ -20,7 +20,7 @@ describe('native Office composer patch', () => {
       const firstTrigger = await readFile(triggerPath, 'utf8');
       const firstConversation = await readFile(conversationPath, 'utf8');
 
-      expect(firstTrigger).toContain('if(src.trigger===`/`)return()=>{};');
+      expect(firstTrigger).toContain('if(src.trigger===`/`&&src.name!==`property-valuation`)return()=>{};');
       expect(firstTrigger).toContain('live.sources.push(src)');
       expect(firstConversation).not.toContain('if(trimmed.startsWith(`/`)){this.phase=`adjudicating`');
       expect(firstConversation).not.toContain('{id:`fixed.slash`');

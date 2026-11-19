@@ -1191,12 +1191,19 @@ try {
   await sessionItem.click();
   const composer = page.getByRole('textbox').last();
   await composer.waitFor({ state: 'visible' });
+  await composer.fill('');
   await composer.click();
   await page.keyboard.type('/');
-  assert.equal(await page.locator('[data-composer-overlay] [role="listbox"]:visible').count(), 0, 'Typing a slash opened a command picker');
-  await composer.fill('/compact Verify the assembled workspace UI with one brief response. SCROLL_TABLE_PROOF');
+  const slashMenu = page.getByRole('listbox', { name: 'Trigger suggestions' });
+  const valuationOption = slashMenu.getByRole('option', { name: /^property-valuation\b/u });
+  await valuationOption.waitFor({ state: 'visible' });
+  assert.equal(await slashMenu.getByRole('option').count(), 1);
+  await valuationOption.click();
+  await waitFor('valuation command in the draft', async () => (await composer.textContent())?.trim() === '/property-valuation');
+  await page.keyboard.type('Verify the assembled workspace UI with one brief response. SCROLL_TABLE_PROOF VALUATION_SLASH_PROOF');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await page.getByText('The local integration test completed successfully.', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
+  await page.getByText('The model received the valuation skill instructions.', { exact: true }).waitFor({ state: 'visible' });
 
   const tableScroll = page.locator('.md-table-wide[tabindex]').last();
   await tableScroll.waitFor({ state: 'visible' });
@@ -2017,6 +2024,7 @@ try {
     chat: {
       nativeSessionSelected: true,
       fakeModelCompleted: true,
+      valuationSlashCommand: true,
       todoPrepareAction: true,
       ...(process.env.DSH_VERIFY_TODO_HISTORY === '1' ? { todoHistoryPagingAndMessageJumps: true } : {}),
       firstUseWorkspaceInitialised: true,
