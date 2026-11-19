@@ -11,6 +11,20 @@ const legacySchema = canonicalSchema.replace(
   '  UNIQUE(id,organisation_id),\n  UNIQUE(site_id,slug),',
   '  UNIQUE(id,organisation_id),\n  UNIQUE(organisation_id,slug),\n  UNIQUE(site_id,slug),',
 );
+const websitePauseTriggers = ['estate_website_pages', 'estate_website_page_versions'].flatMap(table =>
+  ['insert', 'update', 'delete'].map(operation => {
+    const name = `${table}_migration_pause_${operation}`;
+    return {
+      name,
+      table,
+      definition: `CREATE TRIGGER ${name} BEFORE ${operation.toUpperCase()} ON ${table}\nBEGIN SELECT RAISE(ABORT,'Estate website page migration in progress'); END`,
+    };
+  }));
+/** @param {string} value */
+const sqlLiteral = value => `'${value.replaceAll("'", "''")}'`;
+const exactPausePredicate = websitePauseTriggers.map(trigger =>
+  `(name=${sqlLiteral(trigger.name)} AND tbl_name=${sqlLiteral(trigger.table)} AND sql=${sqlLiteral(trigger.definition)})`).join(' OR ');
+const pauseCandidatePredicate = websitePauseTriggers.map(trigger => `name=${sqlLiteral(trigger.name)}`).join(' OR ');
 // D1 denies PRAGMAs against _cf_KV. Materialisation filters internal tables
 // before the table-valued PRAGMA is evaluated.
 const inspectionSql = `WITH candidate_owners AS MATERIALIZED (
@@ -25,6 +39,8 @@ SELECT
   (SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name='estate_website_page_versions_page') AS version_indexes,
   (SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND name='estate_website_page_publish_guard') AS publish_guards,
   (SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND name='estate_website_version_media_guard') AS media_guards,
+  (SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND (${exactPausePredicate})) AS pause_guards,
+  (SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND (${pauseCandidatePredicate})) AS pause_candidates,
   (SELECT COUNT(*) FROM candidate_owners owner, pragma_foreign_key_list(owner.name) foreign_key
     WHERE (
       (foreign_key."table"='estate_website_pages' AND owner.name<>'estate_website_page_versions')
@@ -70,11 +86,26 @@ export function inspectWebsitePageSiteScope(row) {
   if (integer(row, 'unexpected_inbound_foreign_keys') !== 0) {
     throw new Error('Unexpected inbound foreign keys reference the website page tables.');
   }
+  const pauseGuards = integer(row, 'pause_guards');
+  const pauseCandidates = integer(row, 'pause_candidates');
+  if (pauseCandidates !== pauseGuards || (pauseGuards !== 0 && pauseGuards !== websitePauseTriggers.length)) {
+    throw new Error(`The database website write pause is incomplete or altered: expected 0 or ${websitePauseTriggers.length} exact guards, found ${pauseGuards}.`);
+  }
   return {
     state: organisationScoped ? /** @type {const} */ ('needed') : /** @type {const} */ ('current'),
     pages: integer(row, 'pages'),
     versions: integer(row, 'versions'),
+    pauseGuards,
   };
+}
+
+/** @param {Record<string, unknown>} row */
+export function assertWebsitePageSiteScopeReady(row) {
+  const inspected = inspectWebsitePageSiteScope(row);
+  if (inspected.state === 'needed' && inspected.pauseGuards !== websitePauseTriggers.length) {
+    throw new Error(`The database website write pause is incomplete: expected ${websitePauseTriggers.length} exact guards, found ${inspected.pauseGuards}.`);
+  }
+  return inspected;
 }
 
 /** @param {unknown} metadata */
@@ -97,6 +128,9 @@ export function assertWebsitePageSiteScopeVerified(results, before) {
   const row = record(Array.isArray(first.results) ? first.results[0] : undefined);
   const after = inspectWebsitePageSiteScope(row);
   if (after.state !== 'current') throw new Error('The legacy organisation-scoped website page constraint remains.');
+  if (after.pauseGuards !== websitePauseTriggers.length) {
+    throw new Error(`The database website write pause did not survive the table rebuild: expected ${websitePauseTriggers.length} exact guards, found ${after.pauseGuards}.`);
+  }
   for (const name of ['pages', 'versions']) {
     if (after[name] !== before[name]) throw new Error(`Website page ${name} count changed from ${before[name]} to ${after[name]}.`);
   }
@@ -147,7 +181,7 @@ export async function websitePageSiteScopeUpgrade(argv = process.argv.slice(2)) 
     throw new Error('Website page schema metadata inspection returned an unexpected D1 response.');
   }
   const schemaState = assertWebsitePageSiteScopeSchemaState(metadataResult[0].results);
-  const before = inspectWebsitePageSiteScope(firstRow(execute(inspectionSql), 'Website page schema inspection'));
+  const before = assertWebsitePageSiteScopeReady(firstRow(execute(inspectionSql), 'Website page schema inspection'));
   if (before.state !== schemaState) throw new Error('Website page schema inspections disagree.');
   if (before.state === 'current') {
     await verifyDatabaseSchema(path);

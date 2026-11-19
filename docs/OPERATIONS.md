@@ -74,10 +74,21 @@ Use `production` to verify the production target. This read-only command checks 
 
 Older databases enforce both `UNIQUE (organisation_id, slug)` and
 `UNIQUE (site_id, slug)` on website pages. The organisation constraint prevents
-an agency from using the same ordinary slug on two separate CRM sites. Inspect
-the target without changing it with
+an agency from using the same ordinary slug on two separate CRM sites. The
+deployment setting `websiteEditorPaused: true` (`WEBSITE_EDITOR_PAUSED=true` in
+the Worker) pauses the public-site editor, but it
+does not cover every legacy signed-in website write route. For a site with
+the public-site editor enabled, set that Worker gate and allow active draft
+and publication requests to drain. Before rebuilding the database, execute
+`db/operations/pause-estate-website-page-writes.sql` as one remote D1 batch. Its
+six exact `BEFORE INSERT`, `UPDATE` and `DELETE` triggers block writes to both
+website page tables, including requests already past the Worker check.
+
+With the database pause active, inspect the target without rebuilding it with
 `node scripts/upgrade-estate-website-page-site-scope.mjs production`. A current
-database is verified and left unchanged.
+database is verified and left unchanged. A legacy database is reported ready
+only when all six exact guards are present; partial or altered guards fail the
+preflight.
 
 Apply only as part of the coordinated website release with
 `node scripts/upgrade-estate-website-page-site-scope.mjs production --apply
@@ -92,13 +103,17 @@ batch. That batch stages parent and child rows in the single explicitly approved
 helper, rejects unexpected inbound foreign keys or attached schema objects in the
 shared database, drops the child before its parent, rebuilds both canonical
 tables, restores raw version content and publication pointers, verifies complete
-row equivalence, restores the indexes and guards, and removes the helper. The
+row equivalence, restores the indexes and guards, recreates all six write-pause
+triggers in the same transaction, and removes the helper. The
 preflight also requires the exact expected legacy schema. Post-checks require unchanged
 counts, the exact site-scoped constraint, clean foreign keys, `PRAGMA quick_check`
-and the normal canonical schema. Retain the bookmark and count receipt with the
-release evidence. If the operation or verification fails, review the atomic
-rollback state and bookmark before retrying or deploying. Do not apply the file
-as individual statements.
+and the normal canonical schema, including the exact database pause. Retain the
+bookmark and count receipt with the release evidence. Keep both gates closed
+through deployment and signed-in acceptance. Only after acceptance, execute
+`db/operations/resume-estate-website-page-writes.sql` as one D1 batch and restore
+the Worker setting. If the operation or verification fails, leave both gates
+closed and review the atomic rollback state and bookmark before retrying or
+deploying. Do not apply either operation file as individual statements.
 
 ### Brochure table-name schema upgrade
 

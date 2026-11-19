@@ -55,6 +55,39 @@ SELECT
   'version',id,organisation_id,created_by,created_at,page_id,version,content_json
 FROM estate_website_page_versions;
 
+-- The Worker-level editor pause does not cover legacy signed-in write routes.
+-- Require the exact database guards before touching either canonical table.
+WITH expected(name,table_name,definition) AS (
+  VALUES
+    ('estate_website_pages_migration_pause_insert','estate_website_pages',
+      'CREATE TRIGGER estate_website_pages_migration_pause_insert BEFORE INSERT ON estate_website_pages' || char(10) ||
+      'BEGIN SELECT RAISE(ABORT,''Estate website page migration in progress''); END'),
+    ('estate_website_pages_migration_pause_update','estate_website_pages',
+      'CREATE TRIGGER estate_website_pages_migration_pause_update BEFORE UPDATE ON estate_website_pages' || char(10) ||
+      'BEGIN SELECT RAISE(ABORT,''Estate website page migration in progress''); END'),
+    ('estate_website_pages_migration_pause_delete','estate_website_pages',
+      'CREATE TRIGGER estate_website_pages_migration_pause_delete BEFORE DELETE ON estate_website_pages' || char(10) ||
+      'BEGIN SELECT RAISE(ABORT,''Estate website page migration in progress''); END'),
+    ('estate_website_page_versions_migration_pause_insert','estate_website_page_versions',
+      'CREATE TRIGGER estate_website_page_versions_migration_pause_insert BEFORE INSERT ON estate_website_page_versions' || char(10) ||
+      'BEGIN SELECT RAISE(ABORT,''Estate website page migration in progress''); END'),
+    ('estate_website_page_versions_migration_pause_update','estate_website_page_versions',
+      'CREATE TRIGGER estate_website_page_versions_migration_pause_update BEFORE UPDATE ON estate_website_page_versions' || char(10) ||
+      'BEGIN SELECT RAISE(ABORT,''Estate website page migration in progress''); END'),
+    ('estate_website_page_versions_migration_pause_delete','estate_website_page_versions',
+      'CREATE TRIGGER estate_website_page_versions_migration_pause_delete BEFORE DELETE ON estate_website_page_versions' || char(10) ||
+      'BEGIN SELECT RAISE(ABORT,''Estate website page migration in progress''); END')
+)
+INSERT INTO estate_website_pages_site_scope_migration(row_kind,id,organisation_id,created_by,created_at)
+SELECT 'invalid','website-write-pause-incomplete','','',0 WHERE EXISTS(
+  SELECT 1 FROM expected
+  WHERE NOT EXISTS(
+    SELECT 1 FROM sqlite_schema object
+    WHERE object.type='trigger' AND object.name=expected.name
+      AND object.tbl_name=expected.table_name AND object.sql=expected.definition
+  )
+);
+
 -- DSH shares this database with CRM. Refuse to drop either canonical table if
 -- another owner has introduced an inbound relationship. The only supported
 -- inbound foreign key is the staged version child pointing to its page parent.
@@ -82,7 +115,13 @@ SELECT 'invalid','unexpected-attached-schema-object','','',0 WHERE EXISTS(
     AND object.name NOT LIKE 'sqlite_autoindex_%'
     AND object.name NOT IN (
       'estate_website_pages_site','estate_website_page_versions_page',
-      'estate_website_page_publish_guard','estate_website_version_media_guard'
+      'estate_website_page_publish_guard','estate_website_version_media_guard',
+      'estate_website_pages_migration_pause_insert',
+      'estate_website_pages_migration_pause_update',
+      'estate_website_pages_migration_pause_delete',
+      'estate_website_page_versions_migration_pause_insert',
+      'estate_website_page_versions_migration_pause_update',
+      'estate_website_page_versions_migration_pause_delete'
     )
 );
 
@@ -217,6 +256,21 @@ WHEN json_type(NEW.content_json,'$.heroImage') IS NOT NULL AND NOT EXISTS(
     AND media.organisation_id=NEW.organisation_id AND media.kind='news_hero' AND media.state='ready'
 )
 BEGIN SELECT RAISE(ABORT,'Website media is unavailable'); END;
+
+-- Keep the database-level pause active through post-migration verification,
+-- deployment and signed-in acceptance. The resume operation removes it.
+CREATE TRIGGER estate_website_pages_migration_pause_insert BEFORE INSERT ON estate_website_pages
+BEGIN SELECT RAISE(ABORT,'Estate website page migration in progress'); END;
+CREATE TRIGGER estate_website_pages_migration_pause_update BEFORE UPDATE ON estate_website_pages
+BEGIN SELECT RAISE(ABORT,'Estate website page migration in progress'); END;
+CREATE TRIGGER estate_website_pages_migration_pause_delete BEFORE DELETE ON estate_website_pages
+BEGIN SELECT RAISE(ABORT,'Estate website page migration in progress'); END;
+CREATE TRIGGER estate_website_page_versions_migration_pause_insert BEFORE INSERT ON estate_website_page_versions
+BEGIN SELECT RAISE(ABORT,'Estate website page migration in progress'); END;
+CREATE TRIGGER estate_website_page_versions_migration_pause_update BEFORE UPDATE ON estate_website_page_versions
+BEGIN SELECT RAISE(ABORT,'Estate website page migration in progress'); END;
+CREATE TRIGGER estate_website_page_versions_migration_pause_delete BEFORE DELETE ON estate_website_page_versions
+BEGIN SELECT RAISE(ABORT,'Estate website page migration in progress'); END;
 
 PRAGMA foreign_key_check;
 PRAGMA quick_check;

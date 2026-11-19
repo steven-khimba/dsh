@@ -1,0 +1,6 @@
+DROP TRIGGER estate_website_pages_migration_pause_insert;
+DROP TRIGGER estate_website_pages_migration_pause_update;
+DROP TRIGGER estate_website_pages_migration_pause_delete;
+DROP TRIGGER estate_website_page_versions_migration_pause_insert;
+DROP TRIGGER estate_website_page_versions_migration_pause_update;
+DROP TRIGGER estate_website_page_versions_migration_pause_delete;
