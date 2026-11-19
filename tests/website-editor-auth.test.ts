@@ -98,8 +98,9 @@ describe('website editor authorisation', () => {
     });
   });
 
-  it('does not consume a code for a wrong verifier and scopes the resulting grant', async () => {
+  it('exchanges and scopes editor grants on the shared production host', async () => {
     const { env, db } = await environment(); configure(env);
+    env.WORKSPACE_ROUTING = 'shared';
     const { response, verifier } = await authorise(env, 'pages');
     const code = new URL(response.headers.get('location')!).searchParams.get('code')!;
     expect((await exchange(env, code, verifier, 'x'.repeat(43))).status).toBe(401);
