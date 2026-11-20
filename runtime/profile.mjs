@@ -17,6 +17,12 @@ export async function prepareProfile(home, root, gateway) {
   const patch = disabled.map(id => ({ id, disabled: true }));
   patch.push({ id: 'storage-domain', inject: ['storage.backend.hosted'], config: { backend: 'hosted' } });
   patch.push({ id: 'workspace-controller', config: { documentsDirectory: process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace' } });
+  // Bound font discovery to the families installed for this hosted runtime.
+  // Unbounded host discovery can stall document rendering on large font sets.
+  const fontDirectories = process.platform === 'darwin'
+    ? ['/System/Library/Fonts/Supplemental']
+    : ['/usr/share/fonts/truetype/liberation', '/usr/share/fonts/truetype/dejavu'];
+  patch.push({ id: 'office-kit', config: { fontDirectories } });
   patch.push({ id: 'llm-deepseek', config: {
     baseURL: `${gateway}/anthropic`, apiKeyEnv: 'OFFICE_GATEWAY_PLACEHOLDER', maxTokens: 8192, defaultContextWindow: 131072,
     retryPolicy: {
@@ -35,7 +41,11 @@ export async function prepareProfile(home, root, gateway) {
     plugin('persona', { prefix: officePersona }),
     plugin('time-context'), plugin('tool-bash'), plugin('tool-fs', { applyPatch: true }), plugin('tool-fs-search', { sampleOverCapGlobResults: false }), plugin('tool-jobs'), plugin('tool-schedule'),
     plugin('skill-filesystem', { includeDefaultRoots: false, customSkillDirs: [resolve(root, 'runtime/skills'), resolve(root, 'packages/estate-agents/skills')], watch: false }),
-    plugin('skill-office'), plugin('tool-skill'), plugin('tool-workspace-dependencies', { source: process.env.DSH_PRIMARY_RUNTIME ?? '/opt/primary-runtime' }),
+    plugin('skill-office'), plugin('tool-skill'),
+    // The Web bundle mounts the Office kit globally. Mount its model-facing
+    // tool in this preset so an Office skill load can activate rendering.
+    plugin('tool-office', { maxImages: 20 }),
+    plugin('tool-workspace-dependencies', { source: process.env.DSH_PRIMARY_RUNTIME ?? '/opt/primary-runtime' }),
     // Let unanswered forms persist in the conversation and wake a new turn on reply.
     plugin('tool-ask-user', { mode: 'timed', timeout: 45 }), plugin('tool-todo', { allowParallelInProgress: true }),
     { id: 'compaction', name: 'cordis:group', group: true, isolate: { compaction: true, toolResultPruner: true }, config: [plugin('compaction-basic'), plugin('command-compact'), plugin('compaction-tool-result-pruner')] },

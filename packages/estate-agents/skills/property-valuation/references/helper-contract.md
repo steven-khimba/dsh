@@ -17,8 +17,27 @@ Rendering and visual review remain separate required steps. Optional
 `--calculations calculations.json` accepts only a schedule whose confirmed inputs
 recompute to exactly the supplied results; it does not trust supplied totals.
 
-For a report assembled over several model steps, checkpoint bounded sections in
-the private workspace instead of writing one large JSON document in a tool call:
+For a typical draft, start from the complete structural example at
+`references/report-sections.example.json`, replace its synthetic values and
+checkpoint the prepared sections in one validation pass:
+
+```sh
+REPORT_WORK="/workspace/.valuation-reports/opaque-report-id"
+"$PYTHON_BIN" "$SKILL_DIR/scripts/stage_valuation_report.py" checkpoint "$REPORT_WORK" report-sections.json --report-id opaque-report-id
+"$PYTHON_BIN" "$SKILL_DIR/scripts/stage_valuation_report.py" build "$REPORT_WORK" report.docx
+```
+
+`checkpoint` accepts one object keyed by supported section name. It validates
+every supplied section before publishing the new manifest, initialises the work
+directory when needed and preserves omitted existing sections on a later call.
+This makes one prepared batch suitable for the initial draft and smaller batches
+suitable for corrections. Write the batch in one file operation only when its
+content is comfortably inside the file tool's input limit. Keep longer sections
+in separate files and use `put` so a truncated tool argument cannot become the
+report source.
+
+The lower-level commands remain available for a report assembled over several
+model steps or for an unusually large section:
 
 ```sh
 REPORT_WORK="/workspace/.valuation-reports/opaque-report-id"
@@ -46,7 +65,9 @@ checkpoints intact after either success or failure, so correction and generation
 can be retried without repeating intake. A successful build may still be a draft;
 read its `status` and `issues`. Do not edit checkpoint files directly. The staging
 helper deliberately does not store CRM data elsewhere or create a property record.
-Concurrent updates are serialised with a local file lock. Section checkpoints are
+Concurrent updates are serialised with a local file lock. Batch checkpoints are
+published together at the manifest boundary, and an invalid section prevents the
+entire batch from being published. Section checkpoints are
 immutable and content-addressed; a completed section write cannot invalidate the
 last committed manifest if a process stops before publishing its replacement.
 

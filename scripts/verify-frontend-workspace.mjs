@@ -233,19 +233,19 @@ async function verifyValuationIntakeResume(page, browserRequests, fixturePort, w
   });
   const sessionId = sessionKey.slice('session:'.length);
   const composer = page.getByRole('textbox').last();
-  await composer.fill('/property-valuation VALUATION_INTAKE_RESUME_FIXTURE fixture-no-match');
+  await composer.fill('/property-valuation VALUATION_INTAKE_RESUME_FIXTURE W91 X0T2, Example House, Sampletown. I confirm the address and report a BER A2.');
   const send = page.getByRole('button', { name: 'Send message', exact: true });
   await waitFor('valuation intake composer readiness', async () => send.isEnabled());
   await send.click();
 
-  await page.getByRole('heading', { name: 'No CRM property matched fixture-no-match. How would you like to proceed?', exact: true })
+  await page.getByRole('heading', { name: 'No CRM property matched W91 X0T2. How would you like to proceed?', exact: true })
     .waitFor({ state: 'visible', timeout: 30_000 }).catch(async error => {
       throw new Error(`The CRM no-match question did not open: ${error instanceof Error ? error.message : String(error)}\n${(await page.locator('body').innerText()).slice(0, 4_000)}\nRuntime: ${smokeOutput}`);
     });
   assert.equal(await page.getByRole('radio', { name: 'Use a property from CRM', exact: true }).count(), 0);
   await page.getByRole('radio', { name: 'Enter property details manually (unlinked)', exact: true }).last().click();
   await page.getByRole('button', { name: 'Submit', exact: true }).last().click();
-  const detailsQuestion = 'What is the full address and property type?';
+  const detailsQuestion = 'What inspection scope should the draft use for Example House?';
   await page.getByRole('heading', { name: detailsQuestion, exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
 
   const history = async () => {
@@ -281,13 +281,13 @@ async function verifyValuationIntakeResume(page, browserRequests, fixturePort, w
   await session.click();
   const continuedQuestion = page.locator('[data-question-key]').filter({ hasText: detailsQuestion }).last();
   await continuedQuestion.waitFor({ state: 'visible', timeout: 30_000 });
-  await continuedQuestion.getByRole('textbox').fill('Example House, Sampletown, Co. Kildare — detached residential house');
+  await continuedQuestion.getByRole('textbox').fill('Desktop review only');
   await continuedQuestion.getByRole('button', { name: 'Submit', exact: true }).click();
   await page.getByText('VALUATION_INTAKE_RESUMED', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
   const resumedHistory = await history();
   assert(resumedHistory.some(event => event.type === 'user/message'
     && JSON.stringify(event.data).includes('answer_to_pending_question')
-    && JSON.stringify(event.data).includes('Example House, Sampletown')),
+    && JSON.stringify(event.data).includes('Desktop review only')),
   'The late valuation answer was not admitted as a resumed user turn');
   const resumedHeader = resumedHistory.filter(event => event.type === 'request/header').at(-1);
   const resumedTools = /** @type {{ header?: { tools?: Array<{ name?: string }> } } | undefined} */ (resumedHeader?.data)?.header?.tools ?? [];

@@ -21,6 +21,7 @@ from build_valuation_report import CalculationError, ReportError, build, load_js
 VERSION = 1
 MAX_SECTION_BYTES = 512 * 1024
 MAX_REPORT_BYTES = 5 * 1024 * 1024
+MAX_BATCH_BYTES = MAX_REPORT_BYTES + MAX_SECTION_BYTES
 OBJECT_SECTIONS = frozenset(
     {
         "assignment",
@@ -123,13 +124,7 @@ def safe_section_name(section: str) -> str:
     return section
 
 
-def load_section_input(path: Path, section: str) -> Any:
-    if not path.is_file() or path.is_symlink() or path.stat().st_size > MAX_SECTION_BYTES:
-        raise StageError("section JSON is unavailable, is a symbolic link or exceeds 512 KiB")
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise StageError(f"could not read section JSON: {error}") from error
+def validate_section_value(value: Any, section: str) -> bytes:
     if section in OBJECT_SECTIONS and not isinstance(value, dict):
         raise StageError(f"{section} must be a JSON object")
     if section in OBJECT_OR_TEXT_SECTIONS and not isinstance(value, (dict, str)):
@@ -140,7 +135,34 @@ def load_section_input(path: Path, section: str) -> Any:
         validate_xml_text(value, section)
     except ReportError as error:
         raise StageError(str(error)) from error
-    return value
+    data = encoded(value)
+    if len(data) > MAX_SECTION_BYTES:
+        raise StageError(f"normalised {section} JSON exceeds 512 KiB")
+    return data
+
+
+def load_json_file(path: Path, *, maximum: int, description: str) -> Any:
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > maximum:
+        raise StageError(f"{description} is unavailable, is a symbolic link or exceeds its size limit")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise StageError(f"could not read {description}: {error}") from error
+
+
+def load_section_input(path: Path, section: str) -> bytes:
+    value = load_json_file(path, maximum=MAX_SECTION_BYTES, description="section JSON")
+    return validate_section_value(value, section)
+
+
+def load_batch_input(path: Path) -> dict[str, bytes]:
+    value = load_json_file(path, maximum=MAX_BATCH_BYTES, description="report sections JSON")
+    if not isinstance(value, dict) or not value:
+        raise StageError("report sections JSON must be a non-empty object keyed by section name")
+    unknown = sorted(set(value) - ALLOWED_SECTIONS)
+    if unknown:
+        raise StageError(f"report sections JSON contains unknown sections: {', '.join(unknown)}")
+    return {name: validate_section_value(section_value, name) for name, section_value in value.items()}
 
 
 def section_path(work: Path, section: str, checksum: str) -> Path:
@@ -197,6 +219,17 @@ def manifest_generation(manifest: dict[str, Any]) -> tuple[str, tuple[tuple[str,
     return manifest["reportId"], tuple(sorted(sections))
 
 
+def new_manifest(report_id: str) -> dict[str, Any]:
+    now = utc_now()
+    return {
+        "version": VERSION,
+        "reportId": report_id,
+        "createdAt": now,
+        "updatedAt": now,
+        "sections": {},
+    }
+
+
 def initialise(work: Path, report_id: str) -> dict[str, Any]:
     if not REPORT_ID.fullmatch(report_id):
         raise StageError("report id must be an opaque 1 to 128 character identifier")
@@ -208,43 +241,71 @@ def initialise(work: Path, report_id: str) -> dict[str, Any]:
             if manifest["reportId"] != report_id:
                 raise StageError("work directory already belongs to another report id")
             return summary(work, manifest)
-        now = utc_now()
-        manifest = {
-            "version": VERSION,
-            "reportId": report_id,
-            "createdAt": now,
-            "updatedAt": now,
-            "sections": {},
-        }
+        manifest = new_manifest(report_id)
         atomic_write(path, encoded(manifest))
+        return summary(work, manifest)
+
+
+def publish_sections(
+    work: Path,
+    updates: dict[str, bytes],
+    *,
+    report_id: str | None = None,
+    create: bool = False,
+) -> dict[str, Any]:
+    work = state_directory(work, create=create)
+    with report_lock(work, exclusive=True):
+        path = manifest_path(work)
+        if path.exists():
+            manifest = load_manifest(work)
+            if report_id is not None and manifest["reportId"] != report_id:
+                raise StageError("work directory already belongs to another report id")
+            prospective = verify_and_assemble(work, manifest)
+        else:
+            if not create or report_id is None:
+                raise StageError("staged report manifest is unavailable or invalid")
+            manifest = new_manifest(report_id)
+            prospective = {}
+
+        for name, data in updates.items():
+            if name != "private_metadata":
+                prospective[name] = json.loads(data)
+        if len(encoded(prospective)) > MAX_REPORT_BYTES:
+            raise StageError("assembled report input exceeds 5 MiB")
+
+        previous = {name: manifest["sections"].get(name) for name in updates}
+        for name, data in updates.items():
+            checksum = digest(data)
+            section_file = section_path(work, name, checksum)
+            if section_file.exists():
+                if section_file.is_symlink() or section_file.read_bytes() != data:
+                    raise StageError(f"content-addressed checkpoint for {name} is invalid")
+            else:
+                atomic_write(section_file, data)
+            manifest["sections"][name] = {"sha256": checksum, "bytes": len(data)}
+
+        manifest["updatedAt"] = utc_now()
+        atomic_write(path, encoded(manifest))
+        for name, metadata in previous.items():
+            checksum = metadata.get("sha256") if isinstance(metadata, dict) else None
+            if checksum and checksum != manifest["sections"][name]["sha256"]:
+                with suppress(OSError):
+                    section_path(work, name, checksum).unlink(missing_ok=True)
         return summary(work, manifest)
 
 
 def put(work: Path, section: str, input_path: Path) -> dict[str, Any]:
     section = safe_section_name(section)
-    value = load_section_input(input_path, section)
-    data = encoded(value)
-    if len(data) > MAX_SECTION_BYTES:
-        raise StageError("normalised section JSON exceeds 512 KiB")
-    work = state_directory(work)
-    with report_lock(work, exclusive=True):
-        manifest = load_manifest(work)
-        verify_and_assemble(work, manifest)
-        checksum = digest(data)
-        path = section_path(work, section, checksum)
-        if path.exists():
-            if path.is_symlink() or path.read_bytes() != data:
-                raise StageError(f"content-addressed checkpoint for {section} is invalid")
-        else:
-            atomic_write(path, data)
-        previous = manifest["sections"].get(section)
-        manifest["sections"][section] = {"sha256": checksum, "bytes": len(data)}
-        manifest["updatedAt"] = utc_now()
-        atomic_write(manifest_path(work), encoded(manifest))
-        if isinstance(previous, dict) and previous.get("sha256") != checksum:
-            with suppress(OSError):
-                section_path(work, section, previous.get("sha256", "")).unlink(missing_ok=True)
-        return {**summary(work, manifest), "updatedSection": section}
+    result = publish_sections(work, {section: load_section_input(input_path, section)})
+    return {**result, "updatedSection": section}
+
+
+def checkpoint(work: Path, input_path: Path, report_id: str) -> dict[str, Any]:
+    if not REPORT_ID.fullmatch(report_id):
+        raise StageError("report id must be an opaque 1 to 128 character identifier")
+    updates = load_batch_input(input_path)
+    result = publish_sections(work, updates, report_id=report_id, create=True)
+    return {**result, "updatedSections": sorted(updates)}
 
 
 def build_report(work: Path, output: Path, calculation_path: Path | None) -> dict[str, Any]:
@@ -294,6 +355,12 @@ def parser() -> argparse.ArgumentParser:
     put_parser.add_argument("work", type=Path)
     put_parser.add_argument("section", choices=sorted(ALLOWED_SECTIONS))
     put_parser.add_argument("input", type=Path)
+    checkpoint_parser = commands.add_parser(
+        "checkpoint", help="validate and atomically checkpoint several report sections"
+    )
+    checkpoint_parser.add_argument("work", type=Path)
+    checkpoint_parser.add_argument("input", type=Path)
+    checkpoint_parser.add_argument("--report-id", required=True)
     status_parser = commands.add_parser("status", help="verify checkpoints and report staged progress")
     status_parser.add_argument("work", type=Path)
     build_parser = commands.add_parser("build", help="atomically generate Word from current checkpoints")
@@ -310,6 +377,8 @@ def main() -> int:
             result = initialise(args.work, args.report_id)
         elif args.command == "put":
             result = put(args.work, args.section, args.input)
+        elif args.command == "checkpoint":
+            result = checkpoint(args.work, args.input, args.report_id)
         elif args.command == "status":
             work = state_directory(args.work)
             with report_lock(work, exclusive=False):

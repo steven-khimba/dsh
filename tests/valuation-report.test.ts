@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -11,6 +11,9 @@ const python = process.env.DSH_PRIMARY_RUNTIME
 const calculations = resolve('packages/estate-agents/skills/property-valuation/scripts/valuation_calculations.py');
 const builder = resolve('packages/estate-agents/skills/property-valuation/scripts/build_valuation_report.py');
 const staging = resolve('packages/estate-agents/skills/property-valuation/scripts/stage_valuation_report.py');
+const stagedExample = resolve(
+  'packages/estate-agents/skills/property-valuation/references/report-sections.example.json',
+);
 const temporary: string[] = [];
 
 function directory(): string {
@@ -366,6 +369,122 @@ describe('property valuation staged report generation', () => {
     json(input, value);
     execFileSync(python, [staging, 'put', join(dir, 'staged'), section, input]);
   }
+
+  it('keeps the single-section command initialisation and response contract', () => {
+    const dir = directory();
+    const work = join(dir, 'staged');
+    const assignment = join(dir, 'assignment.json');
+    json(assignment, baseReport().assignment);
+    const beforeInit = spawnSync(python, [staging, 'put', work, 'assignment', assignment], { encoding: 'utf8' });
+    expect(beforeInit.status).toBe(2);
+    expect(beforeInit.stderr).toContain('work directory has not been initialised');
+
+    execFileSync(python, [staging, 'init', work, '--report-id', 'put-contract-1']);
+    const updated = JSON.parse(execFileSync(python, [
+      staging, 'put', work, 'assignment', assignment,
+    ], { encoding: 'utf8' }));
+    expect(updated).toMatchObject({ ok: true, reportId: 'put-contract-1', updatedSection: 'assignment' });
+    expect(updated).not.toHaveProperty('updatedSections');
+  });
+
+  it('checkpoints the complete example in one pass and builds a draft', () => {
+    const dir = directory();
+    const work = join(dir, 'staged');
+    const checkpointed = JSON.parse(execFileSync(python, [
+      staging, 'checkpoint', work, stagedExample, '--report-id', 'batch-example-1',
+    ], { encoding: 'utf8' }));
+    expect(checkpointed).toMatchObject({
+      ok: true,
+      reportId: 'batch-example-1',
+      readyForDraft: true,
+    });
+    expect(checkpointed.updatedSections).toEqual(expect.arrayContaining([
+      'assignment', 'property', 'dates', 'inspection', 'sections', 'private_metadata',
+    ]));
+
+    const output = join(dir, 'example.docx');
+    const built = JSON.parse(execFileSync(python, [staging, 'build', work, output], { encoding: 'utf8' }));
+    expect(built.status).toBe('draft');
+    expect(documentText(output)).toContain('1 Example Road, Naas, Co. Kildare');
+    expect(documentText(output)).not.toContain('opaque-report-id');
+  });
+
+  it('updates a partial batch without dropping previous checkpoints', () => {
+    const dir = directory();
+    const work = join(dir, 'staged');
+    const initialInput = join(dir, 'initial.json');
+    json(initialInput, { ...baseReport(), private_metadata: { crm: null, source: 'manual intake' } });
+    execFileSync(python, [staging, 'checkpoint', work, initialInput, '--report-id', 'batch-resume-1']);
+
+    const correction = join(dir, 'correction.json');
+    json(correction, { property: { ...baseReport().property, address: '2 Corrected Square, Dublin' } });
+    const corrected = JSON.parse(execFileSync(python, [
+      staging, 'checkpoint', work, correction, '--report-id', 'batch-resume-1',
+    ], { encoding: 'utf8' }));
+    expect(corrected.updatedSections).toEqual(['property']);
+    expect(corrected.sections).toEqual(expect.arrayContaining([
+      'assignment', 'property', 'dates', 'inspection', 'sections', 'private_metadata',
+    ]));
+
+    const output = join(dir, 'corrected.docx');
+    execFileSync(python, [staging, 'build', work, output]);
+    expect(documentText(output)).toContain('2 Corrected Square, Dublin');
+  });
+
+  it('publishes none of a batch when any supplied section is invalid', () => {
+    const dir = directory();
+    const work = join(dir, 'staged');
+    const initialInput = join(dir, 'initial.json');
+    json(initialInput, baseReport());
+    execFileSync(python, [staging, 'checkpoint', work, initialInput, '--report-id', 'batch-atomic-1']);
+    const manifestPath = join(work, 'manifest.json');
+    const before = readFileSync(manifestPath, 'utf8');
+
+    const invalidInput = join(dir, 'invalid.json');
+    json(invalidInput, {
+      assignment: { ...baseReport().assignment, client_name: 'Should not publish' },
+      property: [],
+    });
+    const failed = spawnSync(python, [
+      staging, 'checkpoint', work, invalidInput, '--report-id', 'batch-atomic-1',
+    ], { encoding: 'utf8' });
+    expect(failed.status).toBe(2);
+    expect(failed.stderr).toContain('property must be a JSON object');
+    expect(readFileSync(manifestPath, 'utf8')).toBe(before);
+  });
+
+  it('refuses a single put that would exceed the aggregate limit without changing the manifest', () => {
+    const dir = directory();
+    const work = join(dir, 'staged');
+    const initialInput = join(dir, 'large-initial.json');
+    const padding = 'x'.repeat(498_000);
+    json(initialInput, {
+      assignment: { padding },
+      property: { padding },
+      dates: { padding },
+      inspection: { padding },
+      sections: { padding },
+      valuation: { padding },
+      professional_review: { padding },
+      covering_letter: padding,
+      evidence: [padding],
+      calculations: [padding],
+    });
+    execFileSync(python, [staging, 'checkpoint', work, initialInput, '--report-id', 'aggregate-limit-1']);
+    const manifestPath = join(work, 'manifest.json');
+    const before = readFileSync(manifestPath, 'utf8');
+    const oversizedAggregateSection = join(dir, 'limitations.json');
+    json(oversizedAggregateSection, ['y'.repeat(400_000)]);
+
+    const failed = spawnSync(python, [
+      staging, 'put', work, 'limitations', oversizedAggregateSection,
+    ], { encoding: 'utf8' });
+    expect(failed.status).toBe(2);
+    expect(failed.stderr).toContain('assembled report input exceeds 5 MiB');
+    expect(readFileSync(manifestPath, 'utf8')).toBe(before);
+    expect(JSON.parse(execFileSync(python, [staging, 'status', work], { encoding: 'utf8' })).sections)
+      .not.toContain('limitations');
+  });
 
   it('checkpoints short sections and builds a report without repeating intake', () => {
     const dir = directory();

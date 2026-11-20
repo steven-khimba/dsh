@@ -2,7 +2,7 @@
 
 Use the structured companion `question-bank.json` to select and track answers. This catalogue explains why each group exists and gives the complete human-readable prompt set. Questions marked **core** must be resolved or recorded as an explicit limitation before a report is final. **Conditional** questions apply only when their `applies when` condition is true. **Optional** questions improve the report but do not block it unless the valuer makes them material.
 
-Ask in short groups, starting with identity, scope and material contradictions. Pre-fill answers from current authorised CRM facts and source evidence, but show the source and ask for confirmation when the answer controls the valuation. Never turn an unanswered prompt into an assumption automatically.
+Ask in short groups, starting with identity, scope and material contradictions. Carry forward every accepted answer and supplied identifier. For example, preserve an Eircode used in an unsuccessful CRM search and ask only for the missing address or a short confirmation of a sourced candidate. Pre-fill answers from current authorised CRM facts and source evidence, but show the source and ask for confirmation when the answer controls the valuation. Keep each prompt to one coherent decision or related fact group and omit sign-off questions that do not affect a requested working draft. Never turn an unanswered prompt into an assumption automatically.
 
 ## Assignment and authority
 
@@ -65,7 +65,7 @@ Ask in short groups, starting with identity, scope and material contradictions. 
 - `property.access_parking` **conditional** — What access, parking, yard, loading, circulation or rights serve the property?
 - `property.fixtures` **conditional** — Which fixtures, plant, machinery, trade equipment, contents or tenant improvements are included or excluded?
 - `property.services` **core** — Which water, drainage, electricity, gas, heating, telecoms and other services are connected, and were they tested?
-- `property.energy` **conditional** — What BER or other energy and sustainability evidence exists, and does it materially affect marketability or value?
+- `property.energy` **conditional** — What BER or other energy and sustainability evidence exists, who supplied or verified it, and does it materially affect marketability or value? A BER alone does not evidence heating, renewable-energy equipment, construction, condition, operating costs or value.
 - `property.accessibility` **optional** — Are accessibility constraints or adaptations material?
 - `property.hazards` **core** — Is there evidence of asbestos, pyrite, mica, radon, contamination, invasive species, flooding or other hazards?
 - `property.highest_best_use` **core** — What existing or alternative use is physically possible, legally permissible and financially feasible, based on evidence?
@@ -161,6 +161,8 @@ Ask in short groups, starting with identity, scope and material contradictions. 
 - `evidence.special_terms` **conditional** — Do financing terms, sale-and-leaseback arrangements, connected parties, concessions or a special purchaser affect the observed price or its comparability?
 
 ## Final review and feedback
+
+The feedback items are optional follow-ups for an explicit review or revision. Do not append them to the report-delivery message or ask them merely because a draft was generated.
 
 - `review.identity` **core** — Do the letter, title, body, calculations and appendices agree on property identity, county, asset count and interest?
 - `review.dates_scope` **core** — Do the inspection, valuation and report dates and investigation scope agree everywhere?

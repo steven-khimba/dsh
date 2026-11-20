@@ -9,9 +9,11 @@ attach any existing report or evidence before sending. **Start valuation** on a
 property prepares the command in its private property conversation. In a general
 chat, include the address, Eircode, reference or property name so the valuation
 can search CRM straight away. Confirm a matching result. If there is no match,
-provide a better identifier or enter the details for an unlinked draft.
-The skill asks about unresolved material facts, keeps its working sections in the
-private workspace and can regenerate the Word document from those sections. Its [question catalogue](../packages/estate-agents/skills/property-valuation/references/question-catalogue.md)
+provide a better identifier or continue with an unlinked draft. The chat keeps
+the supplied Eircode and asks you to confirm a candidate address when it finds one.
+The skill asks about the facts needed for the requested draft and labels
+user-supplied details, including the BER, by source. It saves report sections
+together in the private workspace and renders the resulting Word pages for review. Its [question catalogue](../packages/estate-agents/skills/property-valuation/references/question-catalogue.md)
 also covers residential, investment, agricultural and development instructions.
 Valuation calculations and evidence schedules are included in the editable Word
 report. The valuer confirms the methodology, material assumptions and conclusion;

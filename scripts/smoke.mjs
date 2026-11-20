@@ -137,7 +137,7 @@ const handleFixtureRequest = async (req, res) => {
   try {
     const url = new URL(req.url ?? '/', 'http://localhost'); const chunks = []; for await (const chunk of req) chunks.push(chunk); const bytes = Buffer.concat(chunks);
     const body = bytes.length && req.headers['content-type']?.startsWith('application/json')
-      ? /** @type {Record<string, unknown> & { id?: unknown, method?: string, sessionId?: string, messages?: unknown[] }} */ (JSON.parse(bytes.toString('utf8')))
+      ? /** @type {Record<string, unknown> & { id?: unknown, method?: string, sessionId?: string, messages?: unknown[], tools?: Array<{ name?: string }> }} */ (JSON.parse(bytes.toString('utf8')))
       : undefined;
     let result;
     if (url.pathname.startsWith('/email-demo/')) {
@@ -244,7 +244,7 @@ const handleFixtureRequest = async (req, res) => {
       result = { held: Boolean(stream) };
     }
     else if (url.pathname === '/estate-agents/valuations/properties' && req.method === 'GET') {
-      if (url.searchParams.get('q') !== 'fixture-no-match') throw new Error('Valuation intake fixture received an unexpected CRM search.');
+      if (url.searchParams.get('q') !== 'W91 X0T2') throw new Error('Valuation intake fixture received an unexpected CRM search.');
       result = { candidates: [] };
     }
     else if (url.pathname.endsWith('/messages')) {
@@ -372,9 +372,9 @@ const handleFixtureRequest = async (req, res) => {
       }
       if (messages.includes('VALUATION_INTAKE_RESUME_FIXTURE')) {
         if (pendingQuestionReply) {
-          if (!messages.includes('fixture-no-match') || !messages.includes('no_matches')
+          if (!messages.includes('W91 X0T2') || !messages.includes('no_matches')
             || !messages.includes('no_match_next_step') || !messages.includes('Enter property details manually (unlinked)')
-            || !lastText.includes('"id":"property_details"') || !lastText.includes('Example House, Sampletown')) {
+            || !lastText.includes('"id":"inspection_scope"') || !lastText.includes('Desktop review only') || !messages.includes('BER A2')) {
             throw new Error('Valuation intake did not retain the CRM miss, manual choice and resumed property details.');
           }
           textResponse(res, 'VALUATION_INTAKE_RESUMED');
@@ -383,8 +383,8 @@ const handleFixtureRequest = async (req, res) => {
         } else if (lastToolResultText.includes('no_match_next_step')) {
           toolUseResponse(res, 'ask_user_question', {
             questions: [{
-              id: 'property_details', header: 'Property details',
-              question: 'What is the full address and property type?',
+              id: 'inspection_scope', header: 'Inspection scope',
+              question: 'What inspection scope should the draft use for Example House?',
             }],
             timeout: 1,
           });
@@ -392,7 +392,7 @@ const handleFixtureRequest = async (req, res) => {
           toolUseResponse(res, 'ask_user_question', {
             questions: [{
               id: 'no_match_next_step', header: 'No CRM match',
-              question: 'No CRM property matched fixture-no-match. How would you like to proceed?',
+              question: 'No CRM property matched W91 X0T2. How would you like to proceed?',
               options: [
                 { label: 'Try a different CRM search term' },
                 { label: 'Enter property details manually (unlinked)' },
@@ -400,7 +400,7 @@ const handleFixtureRequest = async (req, res) => {
             }],
           });
         } else {
-          toolUseResponse(res, 'estate_valuation_property_search', { query: 'fixture-no-match' });
+          toolUseResponse(res, 'estate_valuation_property_search', { query: 'W91 X0T2' });
         }
         return;
       }
@@ -414,15 +414,26 @@ const handleFixtureRequest = async (req, res) => {
         }
         if (messages.includes('Presented /workspace/valuation-qualification.docx')) {
           textResponse(res, 'VALUATION_WORKFLOW_COMPLETE');
-        } else if (messages.includes('"type":"tool_result"') && messages.includes('VALUATION_BUILD_COMPLETE')) {
+        } else if (/Rendered \d+ images? of /u.test(lastToolResultText)) {
+          if (!lastToolResultText.includes('"type":"image"')) throw new Error('Rendered pages did not reach the model.');
           toolUseResponse(res, 'present', { files: [{
             path: 'valuation-qualification.docx',
             description: 'Synthetic off-file property valuation qualification report',
           }] });
-        } else {
+        } else if (lastToolResultText.includes('VALUATION_BUILD_COMPLETE')) {
+          toolUseResponse(res, 'skill', { name: 'office' });
+        } else if (messages.includes('VALUATION_BUILD_COMPLETE')) {
+          if (!body?.tools?.some(tool => tool.name === 'office_render')) throw new Error('Loading Office did not expose the renderer.');
+          if (lastToolResultText.includes('"is_error":true')) throw new Error(`Valuation render failed: ${lastToolResultText.slice(0, 600)}`);
+          toolUseResponse(res, 'office_render', { input: 'valuation-qualification.docx', dpi: 96 });
+        } else if (lastToolResultText.includes('Created file')) {
           const command = process.env.OFFICE_SMOKE_VALUATION_COMMAND;
           if (!command) throw new Error('Valuation workflow fixture command is unavailable.');
           toolResponse(res, 'Build a staged off-file valuation report', command);
+        } else {
+          const inputPath = process.env.OFFICE_SMOKE_VALUATION_INPUT;
+          if (!inputPath) throw new Error('Valuation workflow fixture input is unavailable.');
+          toolUseResponse(res, 'write', { file_path: 'valuation-inputs/report.json', content: await readFile(inputPath, 'utf8') });
         }
         return;
       }
