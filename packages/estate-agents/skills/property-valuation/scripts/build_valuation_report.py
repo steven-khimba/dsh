@@ -83,10 +83,11 @@ def list_value(value: Any, label: str, *, maximum: int = 100) -> list[Any]:
     return value
 
 
-def date_value(value: Any, label: str, issues: list[str]) -> str:
+def date_value(value: Any, label: str, issues: list[str], *, required: bool = True) -> str:
     result = text(value, label)
     if not result:
-        issues.append(f"Confirm {label.replace('_', ' ')}.")
+        if required:
+            issues.append(f"Confirm {label.replace('_', ' ')}.")
     elif not DATE_RE.fullmatch(result):
         raise ReportError(f"{label} must use YYYY-MM-DD")
     else:
@@ -365,11 +366,21 @@ def validate(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
     professional_review = object_value(payload.get("professional_review", {}), "professional_review")
     issues: list[str] = []
     dates = object_value(payload.get("dates", {}), "dates")
-    inspection_date = date_value(dates.get("inspection"), "inspection_date", issues)
+    inspection_type = text(inspection.get("type"), "inspection type")
+    desktop = inspection_type == "desktop"
+    inspection_date = date_value(dates.get("inspection"), "inspection_date", issues, required=not desktop)
+    instruction_date = date_value(dates.get("instruction"), "instruction_date", issues, required=False)
+    desktop_review_date = date_value(dates.get("desktop_review"), "desktop_review_date", issues, required=False)
     valuation_date = date_value(dates.get("valuation"), "valuation_date", issues)
     report_date = date_value(dates.get("report"), "report_date", issues)
-    if inspection.get("type") == "desktop" and inspection.get("physical_inspection") is True:
-        issues.append("Resolve the contradiction between a desktop instruction and a physical inspection.")
+    inspection_date_display = inspection_date or "Not confirmed"
+    if desktop:
+        inspection_date_display = "No inspection carried out"
+        if inspection.get("physical_inspection") is True:
+            issues.append("Resolve the contradiction between a desktop instruction and a physical inspection.")
+            inspection_date_display = "Not confirmed"
+        if inspection_date:
+            issues.append("Leave the inspection date blank for a desktop instruction. Record the instruction or desktop review date separately.")
     property_count = assignment.get("property_count")
     if isinstance(property_count, bool) or not isinstance(property_count, int) or property_count < 1:
         raise ReportError("assignment.property_count must be a positive integer")
@@ -402,7 +413,7 @@ def validate(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
                         ("basis of value", valuation.get("basis")), ("tax treatment", valuation.get("tax_treatment"))):
         if not text(value, name):
             issues.append(f"Confirm {name}.")
-    if text(inspection.get("type"), "inspection type") not in {"physical", "desktop", "external"}:
+    if inspection_type not in {"physical", "desktop", "external"}:
         issues.append("Inspection type must be physical, desktop or external.")
     if valuation.get("methodology_confirmed") is not True:
         issues.append("The qualified valuer has not confirmed the valuation methodology.")
@@ -412,21 +423,37 @@ def validate(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
     if not evidence:
         issues.append("Record the evidence supporting the valuation conclusion.")
     evidence_ids: set[str] = set()
+    evidence_rows: list[list[str]] = []
     for index, item in enumerate(evidence):
-        if not isinstance(item, dict):
-            raise ReportError(f"evidence[{index}] must be an object")
-        evidence_id = text(item.get("id"), f"evidence[{index}].id")
+        field = f"evidence[{index}]"
+        item = object_value(item, field)
+        evidence_id = text(item.get("id"), f"{field}.id")
         if not evidence_id:
             issues.append(f"Record a stable identifier for evidence item {index + 1}.")
         elif evidence_id in evidence_ids:
             raise ReportError("evidence identifiers must be unique")
         else:
             evidence_ids.add(evidence_id)
-        source = object_value(item.get("source", {}), f"evidence[{index}].source")
-        if not text(source.get("title"), f"evidence[{index}].source.title"):
+        status = item.get("status")
+        if not isinstance(status, str) or status not in EVIDENCE_STATUSES:
+            raise ReportError(f"{field}.status must be supplied, observed, assumption or calculated")
+        transaction_status = item.get("transaction_status", "not_applicable")
+        if not isinstance(transaction_status, str) or transaction_status not in TRANSACTION_STATUSES:
+            raise ReportError(f"{field}.transaction_status must be completed_sale, asking_price, agreed_sale, letting, asking_rent or not_applicable")
+        source = object_value(item.get("source", {}), f"{field}.source")
+        source_label = text(source.get("title"), f"{field}.source.title")
+        source_date = text(source.get("date"), f"{field}.source.date")
+        if not source_label:
             issues.append(f"Record the source title for evidence item {index + 1}.")
-        if not text(source.get("date"), f"evidence[{index}].source.date"):
+        if not source_date:
             issues.append(f"Record the source date for evidence item {index + 1}.")
+        source_url = text(source.get("url"), f"{field}.source.url", maximum=2_000)
+        if source_url and not re.match(r"^https?://", source_url, re.I):
+            raise ReportError(f"{field}.source.url must be HTTP or HTTPS")
+        citation = " | ".join(value for value in (source_label, source_date, source_url) if value) or "No source recorded"
+        description = text(item.get("description"), f"{field}.description", required=True)
+        evidence_rows.append([f"{evidence_id}\n{description}" if evidence_id else description,
+                              status.replace("_", " ").title(), transaction_status.replace("_", " ").title(), citation])
     review_flags = {
         "review_confirmed": "the full report",
         "material_facts_confirmed": "all material facts and prior supplied facts",
@@ -494,8 +521,10 @@ def validate(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
             raise ReportError("valuation.confirmed_at must be a valid YYYY-MM-DD calendar date") from error
     is_final = not issues
     return {"assignment": assignment, "property": property_data, "valuation": valuation, "inspection": inspection,
-            "professional_review": professional_review, "evidence_ids": evidence_ids,
-            "dates": {"inspection": inspection_date, "valuation": valuation_date, "report": report_date},
+            "professional_review": professional_review, "evidence_ids": evidence_ids, "evidence_rows": evidence_rows,
+            "inspection_date_display": inspection_date_display,
+            "dates": {"instruction": instruction_date, "desktop_review": desktop_review_date,
+                      "valuation": valuation_date, "report": report_date},
             "amount": amount, "currency": currency, "assumptions": assumptions}, issues, is_final
 
 
@@ -613,15 +642,22 @@ def build(payload: dict[str, Any], output: Path, external_calculations: dict[str
         add_heading(document, "Items requiring confirmation", 2)
         for issue in dict.fromkeys(issues):
             document.add_paragraph(issue, style="List Bullet")
-    add_table(document, ["Item", "Details"], [
+    scope_rows = [
         ["Client", text(assignment.get("client_name"), "client name") or "Not confirmed"],
         ["Addressee", text(assignment.get("addressee"), "addressee") or "Not confirmed"],
         ["Interest valued", text(property_data.get("interest"), "interest") or "Not confirmed"],
         ["Basis of value", text(valuation.get("basis"), "basis") or "Not confirmed"],
-        ["Inspection date", dates["inspection"] or "Not confirmed"],
+        ["Inspection date", validated["inspection_date_display"]],
+    ]
+    if dates["instruction"]:
+        scope_rows.append(["Instruction date", dates["instruction"]])
+    if dates["desktop_review"]:
+        scope_rows.append(["Desktop review date", dates["desktop_review"]])
+    scope_rows.extend([
         ["Valuation date", dates["valuation"] or "Not confirmed"],
         ["Report date", dates["report"] or "Not confirmed"],
-    ], widths=[1.7, 4.9])
+    ])
+    add_table(document, ["Item", "Details"], scope_rows, widths=[1.7, 4.9])
     add_heading(document, "Inspection")
     inspection_type = text(validated["inspection"].get("type"), "inspection.type") or "Not confirmed"
     add_labelled(document, "Inspection type", inspection_type.capitalize())
@@ -672,34 +708,15 @@ def build(payload: dict[str, Any], output: Path, external_calculations: dict[str
         name_paragraph.paragraph_format.keep_with_next = True
         name_paragraph.runs[0].bold = True
         document.add_paragraph(title)
-    evidence = list_value(payload.get("evidence"), "evidence", maximum=100)
+    evidence_rows = validated["evidence_rows"]
     standards = list_value(payload.get("standards"), "standards", maximum=20)
     appendix_number = 1
-    if evidence or standards or (calculations and calculations.get("results")):
+    if evidence_rows or standards or (calculations and calculations.get("results")):
         heading = document.add_heading(f"Appendix {appendix_number} Valuation Evidence", level=1)
         heading.paragraph_format.page_break_before = True
         appendix_number += 1
-    if evidence:
+    if evidence_rows:
         add_heading(document, "Evidence", 2)
-        evidence_rows = []
-        for index, item in enumerate(evidence):
-            if not isinstance(item, dict):
-                raise ReportError(f"evidence[{index}] must be an object")
-            status = item.get("status")
-            transaction_status = item.get("transaction_status", "not_applicable")
-            if status not in EVIDENCE_STATUSES or transaction_status not in TRANSACTION_STATUSES:
-                raise ReportError(f"evidence[{index}] has an invalid status")
-            source = object_value(item.get("source", {}), f"evidence[{index}].source")
-            source_label = text(source.get("title"), "source title")
-            source_date = text(source.get("date"), "source date")
-            source_url = text(source.get("url"), "source url", maximum=2_000)
-            if source_url and not re.match(r"^https?://", source_url, re.I):
-                raise ReportError(f"evidence[{index}].source.url must be HTTP or HTTPS")
-            citation = " | ".join(value for value in (source_label, source_date, source_url) if value) or "No source recorded"
-            description = text(item.get("description"), "evidence description", required=True)
-            evidence_id = text(item.get("id"), "evidence id")
-            evidence_rows.append([f"{evidence_id}\n{description}" if evidence_id else description,
-                                  str(status).replace("_", " ").title(), str(transaction_status).replace("_", " ").title(), citation])
         add_table(document, ["Evidence", "Status", "Market status", "Source and date"], evidence_rows,
                   widths=[2.25, 1.0, 1.05, 2.3])
     if calculations and calculations.get("results"):

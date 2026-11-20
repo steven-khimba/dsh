@@ -100,8 +100,9 @@ async function rpc(port, method, request) {
   return /** @type {T} */ (envelope.result.value);
 }
 
-/** @typedef {{ type?: string, data?: { name?: string, reason?: { kind?: string }, message?: { content?: Array<{ type?: string, text?: string }> }, header?: { tools?: Array<{ name?: string }> } } }} RuntimeEvent */
+/** @typedef {{ type?: string, data?: { name?: string, callId?: string, reason?: { kind?: string }, message?: { toolCallId?: string, content?: Array<{ type?: string, text?: string }> }, header?: { tools?: Array<{ name?: string }> } } }} RuntimeEvent */
 /** @typedef {{ id: string, filename: string }} HostedFile */
+/** @typedef {{ header: { id: string, origin?: string, parentSession?: string }, inheritedEventCount: number }} HostedSession */
 
 /** @param {string} python @param {Record<string, unknown>} report */
 async function qualifyHostedSkill(python, report) {
@@ -144,18 +145,43 @@ async function qualifyHostedSkill(python, report) {
       sessionId: session.sessionId,
       requestId: randomUUID(),
       mode: 'queue',
-      content: [{ type: 'text', text: '/property-valuation Create the supplied off-file qualification report. VALUATION_WORKFLOW_FIXTURE' }],
+      content: [{ type: 'text', text: '/property-valuation Create the supplied off-file qualification report. VALUATION_WORKFLOW_FIXTURE PARENT_ONLY_VALUATION_PRIVATE_PROOF' }],
     });
-    await waitFor('hosted valuation report presentation', async () => {
+    const firstHistory = await waitFor('hosted valuation turn to end', async () => {
       const response = await fetch(`http://127.0.0.1:${fixturePort}/sessions/${session.sessionId}/events?offset=0&limit=1000`);
       if (!response.ok) return undefined;
       const events = /** @type {RuntimeEvent[]} */ (await response.json());
-      return events.some(event => event.type === 'assistant/message'
-        && event.data?.message?.content?.some(block => block.type === 'text'
-          && block.text?.includes('VALUATION_WORKFLOW_COMPLETE')))
-        && events.some(event => event.type === 'deliverables/presented')
-        && events.some(event => event.type === 'turn/end' && event.data?.reason?.kind === 'completed') ? events : undefined;
+      return events.some(event => event.type === 'turn/end') ? events : undefined;
     }, 150_000);
+    assert.equal(firstHistory.find(event => event.type === 'turn/end')?.data?.reason?.kind, 'completed');
+    assert(firstHistory.some(event => event.type === 'assistant/message'
+      && event.data?.message?.content?.some(block => block.type === 'text'
+        && block.text?.includes('VALUATION_WORKFLOW_COMPLETE'))));
+    assert(firstHistory.some(event => event.type === 'deliverables/presented'));
+    const sessionListResponse = await fetch(`http://127.0.0.1:${fixturePort}/sessions`);
+    assert.equal(sessionListResponse.ok, true);
+    const sessions = /** @type {HostedSession[]} */ (await sessionListResponse.json());
+    const researchChildren = sessions.filter(candidate => candidate.header.id.startsWith('session-valuation-comparables-'));
+    assert.equal(researchChildren.length, 1);
+    assert.equal(researchChildren[0].header.origin, 'subagent');
+    assert.equal(researchChildren[0].header.parentSession, session.sessionId);
+    assert.equal(researchChildren[0].inheritedEventCount, 0);
+    const collected = firstHistory.find(event => event.type === 'tool/call'
+      && event.data?.name === 'estate_valuation_comparables_collect');
+    assert(collected?.data?.callId);
+    const evidence = firstHistory.find(event => event.type === 'tool/result'
+      && event.data?.message?.toolCallId === collected.data?.callId)?.data?.message?.content
+      ?.find(block => block.type === 'text')?.text;
+    assert(evidence);
+    assert.deepEqual(JSON.parse(evidence), { outcome: 'completed', evidence: { candidates: [{
+      address: 'Synthetic nearby sales address',
+      sale_date: '2026-02-03',
+      price_eur: 475000,
+      sale_source_url: 'https://example.com/sale',
+      sale_source_kind: 'secondary',
+      market_price_flag: 'unknown',
+      comparison_notes: 'Synthetic example only.',
+    }], limitations: [] } });
     await rpc(runtimePort, 'session/prompt', {
       sessionId: session.sessionId,
       requestId: randomUUID(),
@@ -172,7 +198,8 @@ async function qualifyHostedSkill(python, report) {
           && block.text?.includes('VALUATION_RESTRICTION_RELEASE_COMPLETE'))) ? events : undefined;
     });
     const calls = restoredHistory.filter(event => event.type === 'tool/call').map(event => event.data?.name);
-    assert.deepEqual(calls, ['write', 'bash', 'skill', 'office_render', 'present']);
+    const researchTools = ['estate_valuation_comparables_start', 'estate_valuation_comparables_collect'];
+    assert.deepEqual(calls, [researchTools[0], 'write', researchTools[1], 'bash', 'skill', 'office_render', 'present']);
     const renderResult = restoredHistory.find(event => event.type === 'tool/result'
       && event.data?.message?.content?.some(block => block.type === 'text' && /^Rendered \d+ images? of /u.test(block.text ?? '')));
     const renderBlocks = renderResult?.data?.message?.content ?? [];
@@ -192,6 +219,7 @@ async function qualifyHostedSkill(python, report) {
       assert(names.includes('bash'));
       assert(names.includes('present'));
       assert(names.includes('estate_valuation_property_search'));
+      assert(researchTools.every(tool => names.includes(tool)));
       for (const forbidden of ['estate_brochure_context', 'email_search', 'calendar_events', 'todo_list']) {
         assert.equal(names.includes(forbidden), false);
       }
@@ -199,6 +227,7 @@ async function qualifyHostedSkill(python, report) {
     for (const restored of ['estate_brochure_context', 'email_search', 'calendar_events', 'todo_list']) {
       assert(restoredNames.includes(restored));
     }
+    assert(researchTools.every(tool => !restoredNames.includes(tool)));
     for (const forbidden of ['estate_brochure_context', 'email_search', 'calendar_events', 'todo_list']) {
       assert.equal(calls.includes(forbidden), false);
     }
@@ -217,6 +246,7 @@ async function qualifyHostedSkill(python, report) {
       sessionId: session.sessionId,
       calls,
       renderedPages: pageCount,
+      research: { isolatedChild: true, collectedAfterReportPreparation: true },
       toolInventory: {
         focusedCount: focusedNames.length,
         restoredCount: restoredNames.length,

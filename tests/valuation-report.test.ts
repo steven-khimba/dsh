@@ -180,6 +180,82 @@ describe('property valuation Word report builder', () => {
     expect(content).toContain('must not be signed or relied upon');
   });
 
+  it('renders desktop instructions without an inspection date and labels other dates separately', () => {
+    const dir = directory();
+    const input = join(dir, 'desktop.json');
+    const output = join(dir, 'desktop.docx');
+    const payload = baseReport();
+    payload.inspection = { type: 'desktop', physical_inspection: false };
+    payload.dates.inspection = '';
+    payload.dates.instruction = '2026-09-27';
+    payload.dates.desktop_review = '2026-10-02';
+    payload.valuation.confirmed = false;
+    json(input, payload);
+
+    const result = JSON.parse(execFileSync(python, [builder, input, output], { encoding: 'utf8' }));
+    expect(result.status).toBe('draft');
+    expect(result.issues).not.toContain('Confirm inspection date.');
+    expect(documentText(output)).toContain(
+      'Inspection date No inspection carried out Instruction date 2026-09-27 Desktop review date 2026-10-02 Valuation date 2026-10-01',
+    );
+  });
+
+  it('flags a populated inspection date for a desktop instruction and omits it from the draft', () => {
+    const dir = directory();
+    const input = join(dir, 'desktop-date.json');
+    const output = join(dir, 'desktop-date.docx');
+    const payload = baseReport();
+    payload.inspection = { type: 'desktop', physical_inspection: false };
+    payload.dates.inspection = '2026-09-29';
+    json(input, payload);
+
+    const result = JSON.parse(execFileSync(python, [builder, input, output], { encoding: 'utf8' }));
+    expect(result.status).toBe('draft');
+    expect(result.issues).toContain(
+      'Leave the inspection date blank for a desktop instruction. Record the instruction or desktop review date separately.',
+    );
+    const content = documentText(output);
+    expect(content).toContain('Inspection date No inspection carried out');
+    expect(content).not.toContain('2026-09-29');
+  });
+
+  it.each(['physical', 'external'])('requires an inspection date for a %s instruction', (type) => {
+    const dir = directory();
+    const input = join(dir, 'missing-inspection-date.json');
+    const output = join(dir, 'missing-inspection-date.docx');
+    const payload = baseReport();
+    payload.inspection = { type };
+    delete payload.dates.inspection;
+    json(input, payload);
+
+    const result = JSON.parse(execFileSync(python, [builder, input, output], { encoding: 'utf8' }));
+    expect(result.status).toBe('draft');
+    expect(result.issues).toContain('Confirm inspection date.');
+    expect(documentText(output)).toContain('Inspection date Not confirmed');
+  });
+
+  it.each([
+    ['status', 'completed_sale'],
+    ['status', []],
+    ['transaction_status', 'observed'],
+    ['transaction_status', {}],
+  ])('rejects an invalid evidence %s value before writing the report', (field, value) => {
+    const dir = directory();
+    const input = join(dir, 'invalid-evidence.json');
+    const output = join(dir, 'invalid-evidence.docx');
+    const payload = baseReport();
+    payload.evidence[0][field] = value;
+    json(input, payload);
+
+    const result = spawnSync(python, [builder, input, output], { encoding: 'utf8' });
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stderr)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`evidence[0].${field} must be`),
+    });
+    expect(existsSync(output)).toBe(false);
+  });
+
   it('rejects malformed source URLs and non-Word output paths', () => {
     const dir = directory();
     const input = join(dir, 'bad.json');

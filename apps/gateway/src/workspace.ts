@@ -2,6 +2,7 @@ import upstreamVersion from '../../../upstream.lock.json';
 import { TraceArchive, traceAttachmentIdentity } from './trace-archive.js';
 import { Container, ContainerProxy } from '@cloudflare/containers';
 import { z } from 'zod';
+import { isValuationComparableSession } from '@dsh-office/estate-agents/contracts';
 import type { Env, WorkspaceRecord } from './types.js';
 import { WorkspaceStore, type PropertyResultReference, type PropertySessionBinding, type PropertySessionBindingInput } from './workspace-store.js';
 import { boundedBody, integerLimit, now, randomToken, hash, safeFilename, sha256Hex, privateFileResponse } from './security.js';
@@ -1711,7 +1712,9 @@ export class Workspace extends Container<Env> {
     catch { return new Response('Model requests require the active private conversation', { status: 403 }); }
     if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
     let currentPropertyWork;
-    if (binding) {
+    // Admission still requires the root's live lease. This specialist only
+    // needs public research criteria, so do not append the parent's CRM data.
+    if (binding && !isValuationComparableSession(this.store.session(claimedSessionId)?.header)) {
       try { currentPropertyWork = await currentPropertyWorkModelContext(this.env, workspace, binding, request.signal); }
       catch (error) {
         const status = error instanceof CurrentPropertyWorkUnavailable ? error.status : 503;

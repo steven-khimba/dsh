@@ -3,11 +3,13 @@ import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { isTimedAskUserQuestionSchema, UserQuestionError, type UserQuestionService } from '@deepseek-ai/dsh-user-questions';
 import { z } from 'zod';
+import { isValuationComparableSession } from './contracts.js';
+import { valuationComparableResearch } from './valuation-comparable-research.js';
 import { valuationTools } from './valuation-tools.js';
 
 /** Server entry: shared property APIs and jobs are enforced by the account gateway. */
 export const name = 'estate-agents';
-export const inject = ['agents', 'tools', 'userQuestions', 'sessionProjections'];
+export const inject = ['agents', 'tools', 'userQuestions', 'sessionProjections', 'subagents'];
 
 const gateway = () => process.env.OFFICE_GATEWAY ?? 'http://office.internal';
 
@@ -150,17 +152,30 @@ function valuationQuestionScope(capabilities: ReadonlySet<string>): QuestionScop
 
 export async function apply(ctx: Context): Promise<void> {
   const valuation = estateValuationTools(ctx.userQuestions);
+  const restrictions = new Map<string, () => void>();
+  const research = valuationComparableResearch(ctx, id => restrictions.has(id));
   for (const tool of [...estateBrochureTools(), ...valuation]) ctx.tools.register(tool);
+  for (const tool of [research.start, research.collect]) {
+    ctx.tools.register(tool, { when: ({ agent }) => research.admitted(agent.session.id) });
+  }
+  ctx.on('agent/created', ({ agent }) => {
+    if (!isValuationComparableSession(agent.session.header)) return;
+    // Keep the child-local structured output tool and the gateway's public web
+    // tools. Remove inherited CRM, connector, filesystem and delegation tools.
+    agent.ctx.tools.restrict({ allow: [] });
+    agent.ctx.tools.guard(exec => exec.name === 'structured_output' ? undefined : 'This comparable-sales subagent can only return structured evidence.');
+  });
 
   const valuationCapabilities = new Set([
     ...valuation.map(tool => tool.name),
+    research.start.name, research.collect.name,
     'ask_user_question', 'skill', 'load_workspace_dependencies',
     'read', 'read_image', 'write', 'edit', 'bash',
     'job_output', 'job_list', 'job_kill', 'office_render', 'office_convert', 'present',
   ]);
   const questionScopes = await ctx.sessionProjections.register(valuationQuestionScope(valuationCapabilities));
-  const restrictions = new Map<string, () => void>();
   function release(id: string): void {
+    research.cancel(id);
     restrictions.get(id)?.();
     restrictions.delete(id);
   }

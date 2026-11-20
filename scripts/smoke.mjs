@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { build } from 'esbuild';
 const dataRoot=resolve(process.env.OFFICE_SMOKE_DATA??'.data/smoke');
 await mkdir(dataRoot, { recursive: true });
@@ -62,6 +63,11 @@ const saveFixtureFiles = () => writeFile(fixtureFilesPath, `${JSON.stringify([..
 const recoveryEnabled = process.env.OFFICE_SMOKE_RECOVERY === '1';
 const fixturePort = Number(process.env.OFFICE_SMOKE_GATEWAY_PORT ?? 8799);
 const bridgePort = Number(process.env.OFFICE_BRIDGE_PORT ?? 8080);
+/** @type {(() => void) | undefined} */
+let releaseValuationResearch;
+const valuationParentPrepared = new Promise(resolvePrepared => {
+  releaseValuationResearch = () => resolvePrepared(undefined);
+});
 const recoveryMarkers = {
   automatic: resolve(dataRoot, 'workspace', 'recovery-auto-side-effect.txt'),
   steered: resolve(dataRoot, 'workspace', 'recovery-steer-side-effect.txt'),
@@ -257,6 +263,41 @@ const handleFixtureRequest = async (req, res) => {
         ? lastMessage.content.find(block => block.type === 'tool_result')
         : undefined;
       const lastToolResultText = JSON.stringify(lastToolResult ?? null);
+      const modelSession = req.headers['x-deepseek-harness-session-id'];
+      if (process.env.OFFICE_SMOKE_VALUATION_INPUT && typeof modelSession === 'string'
+        && modelSession.startsWith('session-valuation-comparables-')) {
+        const names = body?.tools?.map(tool => tool.name) ?? [];
+        if (names.length !== 1 || names[0] !== 'structured_output') {
+          throw new Error(`The comparable research child received the wrong tool inventory: ${names.join(', ')}`);
+        }
+        if (!messages.includes('Research completed residential sales using public web search and fetch.')
+          || !messages.includes('Naas') || !messages.includes('Kildare')
+          || JSON.stringify(body).includes('PARENT_ONLY_VALUATION_PRIVATE_PROOF')) {
+          throw new Error('The comparable research child did not receive only the expected public criteria.');
+        }
+        // Make overlap observable: the child cannot deliver until the parent has
+        // independently written report inputs and requested its next model step.
+        const deadline = new AbortController();
+        try {
+          await Promise.race([
+            valuationParentPrepared,
+            delay(20_000, undefined, { signal: deadline.signal }).then(() => {
+              throw new Error('The parent did not prepare the report inputs while comparable research was pending.');
+            }),
+          ]);
+        } finally { deadline.abort(); }
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        toolUseResponse(res, 'structured_output', { candidates: [{
+          address: 'Synthetic nearby sales address',
+          sale_date: '2026-02-03',
+          price_eur: 475000,
+          sale_source_url: 'https://example.com/sale',
+          sale_source_kind: 'secondary',
+          market_price_flag: 'unknown',
+          comparison_notes: 'Synthetic example only.',
+        }], limitations: [] });
+        return;
+      }
       let pendingQuestionReply;
       try {
         const candidate = JSON.parse(lastText);
@@ -412,6 +453,9 @@ const handleFixtureRequest = async (req, res) => {
         if (!messages.includes('Enter property details')) {
           throw new Error('Valuation workflow fixture did not receive the off-file skill instructions.');
         }
+        const history = /** @type {Array<{ role?: string, content?: Array<{type?: string, name?: string}> }>} */ (body?.messages ?? []);
+        const researchStarted = history.some(message => message.role === 'assistant' && Array.isArray(message.content)
+          && message.content.some(block => block.type === 'tool_use' && block.name === 'estate_valuation_comparables_start'));
         if (messages.includes('Presented /workspace/valuation-qualification.docx')) {
           textResponse(res, 'VALUATION_WORKFLOW_COMPLETE');
         } else if (/Rendered \d+ images? of /u.test(lastToolResultText)) {
@@ -426,14 +470,26 @@ const handleFixtureRequest = async (req, res) => {
           if (!body?.tools?.some(tool => tool.name === 'office_render')) throw new Error('Loading Office did not expose the renderer.');
           if (lastToolResultText.includes('"is_error":true')) throw new Error(`Valuation render failed: ${lastToolResultText.slice(0, 600)}`);
           toolUseResponse(res, 'office_render', { input: 'valuation-qualification.docx', dpi: 96 });
-        } else if (lastToolResultText.includes('Created file')) {
+        } else if (lastToolResultText.includes('Synthetic nearby sales address') && lastToolResultText.includes('completed')) {
           const command = process.env.OFFICE_SMOKE_VALUATION_COMMAND;
           if (!command) throw new Error('Valuation workflow fixture command is unavailable.');
           toolResponse(res, 'Build a staged off-file valuation report', command);
-        } else {
+        } else if (lastToolResultText.includes('Created file')) {
+          releaseValuationResearch?.();
+          toolUseResponse(res, 'estate_valuation_comparables_collect', {});
+        } else if (researchStarted && lastToolResultText.includes('started')) {
           const inputPath = process.env.OFFICE_SMOKE_VALUATION_INPUT;
           if (!inputPath) throw new Error('Valuation workflow fixture input is unavailable.');
           toolUseResponse(res, 'write', { file_path: 'valuation-inputs/report.json', content: await readFile(inputPath, 'utf8') });
+        } else if (!researchStarted) {
+          if (!body?.tools?.some(tool => tool.name === 'estate_valuation_comparables_start')) {
+            throw new Error('The valuation skill did not expose its comparable research tool.');
+          }
+          toolUseResponse(res, 'estate_valuation_comparables_start', {
+            locality: 'Naas', county: 'Kildare', valuation_date: '2026-11-20', property_type: 'detached', bedrooms: 5,
+          });
+        } else {
+          throw new Error(`Unexpected valuation research result: ${lastToolResultText.slice(0, 600)}`);
         }
         return;
       }
