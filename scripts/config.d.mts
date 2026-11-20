@@ -13,7 +13,7 @@ export interface DeploymentSettings {
   traceBucketJurisdiction: 'eu' | 'fedramp';
   googleClientId: string;
   googleLoginClientId: string;
-  websiteEditorAreas?: Record<string, Array<'news' | 'pages'>>;
+  websiteEditorAreas?: Record<string, Array<'news' | 'pages' | 'settings'>>;
   websiteEditorPaused: boolean;
   microsoftClientId: string;
   appOrigin: string;

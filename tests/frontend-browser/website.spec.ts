@@ -36,7 +36,7 @@ test('enabled Pages and News tabs hand off to the website editor without calling
   let legacyEditorialCalls = 0;
   await routeOwner(page);
   await page.route('**/api/crm/website-public-configuration', route => route.fulfill({ headers, json: { result: {
-    siteId, configuration: null, configurationSha256: null, publicOrigin: 'https://example.com', editorAreas: { news: true, pages: true },
+    siteId, configuration: null, configurationSha256: null, publicOrigin: 'https://example.com', editorAreas: { news: true, pages: true, settings: true },
   } } }));
   await page.route('**/api/website-pages**', route => {
     legacyEditorialCalls += 1;
@@ -56,7 +56,7 @@ test('disabled Pages and News bookmarks fail closed without calling the retired 
   let legacyEditorialCalls = 0;
   await routeOwner(page);
   await page.route('**/api/crm/website-public-configuration', route => route.fulfill({ headers, json: { result: {
-    siteId, configuration: null, configurationSha256: null, publicOrigin: 'https://example.com', editorAreas: { news: false, pages: false },
+    siteId, configuration: null, configurationSha256: null, publicOrigin: 'https://example.com', editorAreas: { news: false, pages: false, settings: false },
   } } }));
   await page.route('**/api/website-pages**', route => {
     legacyEditorialCalls += 1;
@@ -70,13 +70,17 @@ test('disabled Pages and News bookmarks fail closed without calling the retired 
   expect(legacyEditorialCalls).toBe(0);
 });
 
-test('Website Settings remains in Reagent after the editorial hand-off', async ({ page }) => {
+test('Website Settings hands public details to the site while keeping request assignment in Reagent', async ({ page }) => {
   const headers = { 'x-office-organisation': organisationId };
+  let publicSettingsWrites = 0;
   await routeOwner(page);
-  await page.route('**/api/crm/website-public-configuration', route => route.fulfill({ headers, json: { result: {
+  await page.route('**/api/crm/website-public-configuration', route => {
+    if (route.request().method() !== 'GET') publicSettingsWrites += 1;
+    return route.fulfill({ headers, json: { result: {
     siteId, configuration: { name: 'Proof agency', offices: [{ id: 'main', name: 'Main office', address: 'Main Street' }] },
-    configurationSha256: 'a'.repeat(64), publicOrigin: 'https://example.com', editorAreas: { pages: true, news: true },
-  } } }));
+    configurationSha256: 'a'.repeat(64), publicOrigin: 'https://example.com', editorAreas: { pages: true, news: true, settings: true },
+  } } });
+  });
   await page.route('**/api/crm/website-routing', route => route.fulfill({ headers, json: { result: {
     siteId, revision: 0, assignees: { enquiry: null, valuation_request: null, viewing_request: null },
   } } }));
@@ -84,8 +88,11 @@ test('Website Settings remains in Reagent after the editorial hand-off', async (
     { id: 'proof-user', name: 'Owner', email: 'owner@example.test', role: 'owner', status: 'active' },
   ] } }));
   const office = await mountWebsite(page, 'settings', '390px');
-  await expect(office.getByRole('navigation', { name: 'Public website settings' }).getByRole('button')).toHaveCount(4);
+  await expect(office.getByRole('link', { name: 'Open website settings' }))
+    .toHaveAttribute('href', 'https://example.com/staff/editor/settings');
+  await expect(office.getByRole('button', { name: 'Publish website details' })).toHaveCount(0);
   await expect(office.getByRole('heading', { name: 'Request assignment' })).toBeVisible();
+  expect(publicSettingsWrites).toBe(0);
   await expect.poll(() => office.locator('main').evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });
 

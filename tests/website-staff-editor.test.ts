@@ -25,8 +25,15 @@ const fixed = {
 function configureCrm(env: Env) {
   env.CRM = { fetch: async (request: Request) => {
     const path = new URL(request.url).pathname;
+    if (path === '/crm/v1/operations/agency.access.get') {
+      return Response.json({ result: { releaseScope: 'catalogue_demo', peopleEnabled: false } });
+    }
     if (path === '/crm/v1/operations/website.site.configuration.get') {
-      return Response.json({ result: { siteId: request.headers.get('x-crm-agency-id') === 'org-a' ? 'site-a' : 'site-b' } });
+      return Response.json({ result: {
+        siteId: request.headers.get('x-crm-agency-id') === 'org-a' ? 'site-a' : 'site-b',
+        configuration: { name: 'Fixture Agency', offices: [{ id: 'main', name: 'Main office', address: 'Main Street' }] },
+        configurationSha256: 'a'.repeat(64),
+      } });
     }
     if (path === '/crm/v1/website/catalogue/site' && request.headers.get('authorization') === publicHeaders.authorization) {
       return Response.json({ result: { siteId: 'site-a', name: 'Fixture Agency',
@@ -36,13 +43,13 @@ function configureCrm(env: Env) {
   } } as unknown as Env['CRM'];
 }
 
-function enableEditor(env: Env, ...areas: Array<'pages' | 'news'>) {
+function enableEditor(env: Env, ...areas: Array<'pages' | 'news' | 'settings'>) {
   env.WEBSITE_PUBLIC_ORIGINS = JSON.stringify({ 'site-a': websiteOrigin });
   env.WEBSITE_EDITOR_AREAS = JSON.stringify({ 'site-a': areas });
   env.WEBSITE_EDITOR_CLIENTS = JSON.stringify({ 'site-a': credential });
 }
 
-async function staff(env: Env, area: 'pages' | 'news') {
+async function staff(env: Env, area: 'pages' | 'news' | 'settings') {
   const verifier = randomToken();
   const query = new URLSearchParams({ siteId: 'site-a', area, state: randomToken(), codeChallenge: await hash(verifier) });
   const authorise = await app.fetch(accountRequest(`/auth/website-editor/authorize?${query}`), env);
@@ -79,6 +86,60 @@ interface Draft {
 }
 
 describe('website staff editorial cutover', () => {
+  it('moves revision-bound public settings through the exact-site staff grant on the shared host', async () => {
+    const { env } = await environment();
+    configureCrm(env);
+    env.WORKSPACE_ROUTING = 'shared';
+    enableEditor(env, 'settings');
+    const edit = await staff(env, 'settings');
+    const loaded = await edit('/settings');
+    expect(loaded.status).toBe(200);
+    expect(await loaded.json()).toMatchObject({ result: {
+      siteId: 'site-a', configuration: { name: 'Fixture Agency' }, configurationSha256: 'a'.repeat(64),
+      publicOrigin: websiteOrigin, editorAreas: { pages: false, news: false, settings: true },
+    } });
+
+    const calls: Array<{ path: string; human: string | null; body: unknown }> = [];
+    env.CRM = { fetch: async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path === '/crm/v1/operations/agency.access.get') {
+        return Response.json({ result: { releaseScope: 'catalogue_demo', peopleEnabled: false } });
+      }
+      if (path === '/crm/v1/operations/website.site.configuration.get') {
+        return Response.json({ result: { siteId: 'site-a' } });
+      }
+      const body = await request.json();
+      calls.push({ path, human: request.headers.get('x-crm-human-confirmation'), body });
+      const input = (body as { input: Record<string, unknown> }).input;
+      return Response.json({ result: { ...input, configurationSha256: 'b'.repeat(64) } });
+    } } as unknown as Env['CRM'];
+    const configuration = { name: 'Fixture Agency', description: 'Updated on the website.',
+      offices: [{ id: 'main', name: 'Main office', address: 'Main Street' }] };
+    const input = { siteId: 'site-a', configuration, expectedConfigurationSha256: 'a'.repeat(64) };
+    const saved = await edit('/settings', { method: 'PUT', body: { confirmed: true, input } });
+    expect(saved.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ path: '/crm/v1/operations/website.site.configuration.set', human: '1', body: { input } });
+    expect((calls[0]!.body as { idempotencyKey: string }).idempotencyKey)
+      .toMatch(/^website-site-configuration:[a-f0-9]{64}$/u);
+    expect((await edit('/settings', { method: 'PUT', body: {
+      confirmed: true, input: { ...input, siteId: 'site-b' },
+    } })).status).toBe(403);
+    expect((await edit('/settings', { method: 'PUT', body: { confirmed: false, input } })).status).toBe(400);
+    expect(calls).toHaveLength(1);
+
+    let configurationReads = 0;
+    env.CRM = { fetch: async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path === '/crm/v1/operations/agency.access.get') {
+        return Response.json({ result: { releaseScope: 'catalogue_demo', peopleEnabled: false } });
+      }
+      configurationReads += 1;
+      return Response.json({ result: { siteId: configurationReads === 1 ? 'site-a' : 'site-b' } });
+    } } as unknown as Env['CRM'];
+    expect((await edit('/settings')).status).toBe(403);
+  });
+
   it('preserves legacy copy and publishes an exact, current fixed template version', async () => {
     const { env } = await environment();
     configureCrm(env);

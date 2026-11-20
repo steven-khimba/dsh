@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { localConnectionScopes } from './providers.js';
@@ -372,7 +372,12 @@ const websiteRoutingEnvelope = z.object({
   idempotencyKey: propertyWorkflowKey,
 }).strict();
 
-async function websiteConfigurationResponse(upstream: Response, env: Env, agencyId: string): Promise<Response> {
+async function websiteConfigurationResponse(
+  upstream: Response,
+  env: Env,
+  agencyId: string,
+  expectedSiteId?: string,
+): Promise<Response> {
   if (!upstream.ok) return accountResponse(upstream, agencyId);
   try {
     const decoded: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(upstream, 64 * 1024)));
@@ -384,15 +389,78 @@ async function websiteConfigurationResponse(upstream: Response, env: Env, agency
     headers.set('cache-control', 'private, no-store');
     headers.set('x-office-organisation', agencyId);
     const { siteId } = parsed.data.result;
+    if (expectedSiteId !== undefined && siteId !== expectedSiteId) {
+      return accountResponse(json({ error: 'This website belongs to another agency.' }, 403), agencyId);
+    }
     const publicOrigin = websitePublicOrigin(env, siteId);
     const editorAreas = websiteEditorAreas(env, siteId);
     return new Response(JSON.stringify({ ...parsed.data, result: { ...parsed.data.result,
-      ...(editorAreas.pages || editorAreas.news ? { editorAreas } : {}),
+      ...(editorAreas.pages || editorAreas.news || editorAreas.settings ? { editorAreas } : {}),
       ...(publicOrigin === null ? {} : { publicOrigin }) } }),
     { status: upstream.status, headers });
   } catch {
     return accountResponse(json({ error: 'The CRM returned an invalid website configuration.' }, 502), agencyId);
   }
+}
+
+async function loadWebsiteConfiguration(
+  c: Context<AppBindings>,
+  options: { readonly requireActiveCrmMembership: boolean; readonly expectedSiteId?: string },
+) {
+  const principal = c.get('principal');
+  const current = actor(principal, options.requireActiveCrmMembership);
+  await membership(c.env, principal, ['owner', 'admin']);
+  if (!await getCrmScope(c.env, principal)) {
+    return accountResponse(json({ error: 'Website configuration is unavailable for this workspace.' }, 403), current.agencyId);
+  }
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify({ input: {} }),
+  });
+  return websiteConfigurationResponse(await crmFetch(c.env, crmRequest(request, current, false,
+    '/crm/v1/operations/website.site.configuration.get')), c.env, current.agencyId, options.expectedSiteId);
+}
+
+async function saveWebsiteConfiguration(
+  c: Context<AppBindings>,
+  options: {
+    readonly requireAccountOrigin: boolean;
+    readonly requireActiveCrmMembership: boolean;
+    readonly expectedSiteId?: string;
+  },
+) {
+  if (options.requireAccountOrigin) requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  const principal = c.get('principal');
+  const current = actor(principal, options.requireActiveCrmMembership);
+  await membership(c.env, principal, ['owner', 'admin']);
+  if (!await getCrmScope(c.env, principal)) {
+    return accountResponse(json({ error: 'Website configuration is unavailable for this workspace.' }, 403), current.agencyId);
+  }
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 32 * 1024))); }
+  catch { return accountResponse(json({ error: 'Enter valid public website details.' }, 400), current.agencyId); }
+  const parsed = z.object({
+    confirmed: z.literal(true),
+    input: z.object({
+      siteId: websiteIdentifier,
+      configuration: websiteConfiguration,
+      expectedConfigurationSha256: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
+    }).strict(),
+  }).strict().safeParse(body);
+  if (!parsed.success) {
+    return accountResponse(json({ error: 'Review and explicitly confirm valid public website details.' }, 400), current.agencyId);
+  }
+  if (options.expectedSiteId !== undefined && parsed.data.input.siteId !== options.expectedSiteId) {
+    return accountResponse(json({ error: 'This website editing session is scoped to another site.' }, 403), current.agencyId);
+  }
+  const canonical = JSON.stringify(parsed.data.input);
+  const idempotencyKey = `website-site-configuration:${await sha256Hex(new TextEncoder().encode(canonical))}`;
+  const request = new Request(c.req.url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    body: JSON.stringify({ input: parsed.data.input, idempotencyKey }),
+  });
+  return websiteConfigurationResponse(await crmFetch(c.env, crmRequest(request, current, true,
+    '/crm/v1/operations/website.site.configuration.set')), c.env, current.agencyId, options.expectedSiteId);
 }
 
 async function websiteIntakeAvailable(env: Env, principal: Principal): Promise<boolean> {
@@ -679,50 +747,28 @@ crmAccountRoutes.post('/catalogue-manifests/:action', async c => {
   });
   return accountResponse(await crmFetch(c.env, crmRequest(request, current, true, `/crm/v1/operations/${operation}`)), current.agencyId);
 });
-crmAccountRoutes.get('/website-public-configuration', async c => {
-  const principal = c.get('principal');
-  const current = actor(principal, true);
-  await membership(c.env, principal, ['owner', 'admin']);
-  if (!await getCrmScope(c.env, principal)) {
-    return accountResponse(json({ error: 'Website configuration is unavailable for this workspace.' }, 403), current.agencyId);
-  }
-  const request = new Request(c.req.url, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
-    body: JSON.stringify({ input: {} }),
-  });
-  return websiteConfigurationResponse(await crmFetch(c.env, crmRequest(request, current, false,
-    '/crm/v1/operations/website.site.configuration.get')), c.env, current.agencyId);
+crmAccountRoutes.get('/website-public-configuration', c => loadWebsiteConfiguration(c, {
+  requireActiveCrmMembership: true,
+}));
+crmAccountRoutes.put('/website-public-configuration', c => saveWebsiteConfiguration(c, {
+  requireAccountOrigin: true, requireActiveCrmMembership: true,
+}));
+
+/** Website-owned staff surface. Authentication middleware binds the live Reagent session to one exact site and area. */
+export const staffWebsiteSettings = new Hono<AppBindings>();
+staffWebsiteSettings.get('/settings', c => {
+  if (new URL(c.req.url).pathname !== '/website/v1/staff/editor/settings') return c.notFound();
+  const editor = c.get('websiteEditor');
+  if (!editor || editor.area !== 'settings') throw new HTTPException(403, { message: 'This website editing session is out of scope.' });
+  return loadWebsiteConfiguration(c, { requireActiveCrmMembership: false, expectedSiteId: editor.siteId });
 });
-crmAccountRoutes.put('/website-public-configuration', async c => {
-  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
-  const principal = c.get('principal');
-  const current = actor(principal, true);
-  await membership(c.env, principal, ['owner', 'admin']);
-  if (!await getCrmScope(c.env, principal)) {
-    return accountResponse(json({ error: 'Website configuration is unavailable for this workspace.' }, 403), current.agencyId);
-  }
-  let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 32 * 1024))); }
-  catch { return accountResponse(json({ error: 'Enter valid public website details.' }, 400), current.agencyId); }
-  const parsed = z.object({
-    confirmed: z.literal(true),
-    input: z.object({
-      siteId: websiteIdentifier,
-      configuration: websiteConfiguration,
-      expectedConfigurationSha256: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
-    }).strict(),
-  }).strict().safeParse(body);
-  if (!parsed.success) {
-    return accountResponse(json({ error: 'Review and explicitly confirm valid public website details.' }, 400), current.agencyId);
-  }
-  const canonical = JSON.stringify(parsed.data.input);
-  const idempotencyKey = `website-site-configuration:${await sha256Hex(new TextEncoder().encode(canonical))}`;
-  const request = new Request(c.req.url, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
-    body: JSON.stringify({ input: parsed.data.input, idempotencyKey }),
+staffWebsiteSettings.put('/settings', c => {
+  if (new URL(c.req.url).pathname !== '/website/v1/staff/editor/settings') return c.notFound();
+  const editor = c.get('websiteEditor');
+  if (!editor || editor.area !== 'settings') throw new HTTPException(403, { message: 'This website editing session is out of scope.' });
+  return saveWebsiteConfiguration(c, {
+    requireAccountOrigin: false, requireActiveCrmMembership: false, expectedSiteId: editor.siteId,
   });
-  return websiteConfigurationResponse(await crmFetch(c.env, crmRequest(request, current, true,
-    '/crm/v1/operations/website.site.configuration.set')), c.env, current.agencyId);
 });
 crmAccountRoutes.get('/website-routing', async c => {
   const principal = c.get('principal');

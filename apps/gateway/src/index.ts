@@ -4,7 +4,7 @@ import { estateVoiceEnabled, purgeEstateVoiceDrafts } from './estate-voice.js';
 import { estateTodayAttention } from './estate-workflow.js';
 import { estateAgents, processEstateJobs } from './estate-agents.js';
 import { pruneValuationLearning } from './valuation-learning.js';
-import { crmAccountRoutes, processCrmBrochureJobs } from './crm-integration.js';
+import { crmAccountRoutes, processCrmBrochureJobs, staffWebsiteSettings } from './crm-integration.js';
 import { getCrmAccess } from './crm-access.js';
 import {
   forwardWebsiteCatalogue, forwardWebsiteIntake, forwardWebsiteSite, websiteCataloguePaths,
@@ -171,6 +171,7 @@ app.route('/website/v1/staff/exchange', websiteEditorExchange);
 app.use('/website/v1/staff/editor/*', websiteEditorAuthenticated);
 app.get('/website/v1/staff/editor/session', c => c.json(c.get('websiteEditor')));
 app.route('/website/v1/staff/editor', staffWebsitePages);
+app.route('/website/v1/staff/editor', staffWebsiteSettings);
 for (const path of websiteCataloguePaths) {
   app.all(path, c => forwardWebsiteCatalogue(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 }
