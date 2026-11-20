@@ -1,11 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis';
+import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
-import type { UserQuestionService } from '@deepseek-ai/dsh-user-questions';
+import { isTimedAskUserQuestionSchema, UserQuestionError, type UserQuestionService } from '@deepseek-ai/dsh-user-questions';
+import { z } from 'zod';
 import { valuationTools } from './valuation-tools.js';
 
 /** Server entry: shared property APIs and jobs are enforced by the account gateway. */
 export const name = 'estate-agents';
-export const inject = ['agents', 'tools', 'userQuestions'];
+export const inject = ['agents', 'tools', 'userQuestions', 'sessionProjections'];
 
 const gateway = () => process.env.OFFICE_GATEWAY ?? 'http://office.internal';
 
@@ -106,7 +108,47 @@ export function estateBrochureTools(request = estateRequest): ToolDefinition[] {
   ];
 }
 
-export function apply(ctx: Context): void {
+const questionScopeSchema = z.object({ inheritedEvents: z.number().int().nonnegative(), scoped: z.boolean(), calls: z.array(z.string()) });
+type QuestionScope = ProjectionDefinition<'officeValuationQuestions', z.infer<typeof questionScopeSchema>>;
+
+function valuationQuestionScope(capabilities: ReadonlySet<string>): QuestionScope {
+  return {
+    key: 'officeValuationQuestions',
+    stateVersion: 1,
+    // The pinned Harness projection consumes Zod 4.6.6 while Office uses 4.6.7.
+    stateSchema: questionScopeSchema as unknown as QuestionScope['stateSchema'],
+    init: (_header, inheritedEvents) => ({ inheritedEvents, scoped: false, calls: [] }),
+    apply(state, event) {
+      if (event.seq < state.inheritedEvents) return state;
+      if (event.type === 'request/header') {
+        const tools = event.data.header.tools ?? [];
+        const scoped = tools.some(tool => tool.name === 'estate_valuation_property_search')
+          && tools.every(tool => capabilities.has(tool.name)) && tools.some(isTimedAskUserQuestionSchema);
+        return scoped === state.scoped ? state : { ...state, scoped };
+      }
+      if (event.type === 'tool/call' && state.scoped && event.data.name === 'ask_user_question') {
+        return { ...state, calls: [...state.calls, event.data.callId] };
+      }
+      if (event.type === 'user/message' && event.data.source.kind === 'user-question-reply') {
+        const { callId } = event.data.source;
+        if (state.calls.includes(callId)) return { ...state, calls: state.calls.filter(id => id !== callId) };
+      }
+      if (event.type === 'tool/result' && event.data.error?.code !== 'TOOL_OUTCOME_UNKNOWN') {
+        const { toolCallId, content } = event.data.message;
+        if (!state.calls.includes(toolCallId)) return state;
+        const text = content.find(block => block.type === 'text')?.text;
+        try {
+          const result: unknown = text && JSON.parse(text);
+          if (result && typeof result === 'object' && 'pending' in result && result.pending === true) return state;
+        } catch { /* ordinary error result */ }
+        return { ...state, calls: state.calls.filter(id => id !== toolCallId) };
+      }
+      return state;
+    },
+  };
+}
+
+export async function apply(ctx: Context): Promise<void> {
   const valuation = estateValuationTools(ctx.userQuestions);
   for (const tool of [...estateBrochureTools(), ...valuation]) ctx.tools.register(tool);
 
@@ -116,6 +158,7 @@ export function apply(ctx: Context): void {
     'read', 'read_image', 'write', 'edit', 'bash',
     'job_output', 'job_list', 'job_kill', 'office_render', 'office_convert', 'present',
   ]);
+  const questionScopes = await ctx.sessionProjections.register(valuationQuestionScope(valuationCapabilities));
   const restrictions = new Map<string, () => void>();
   function release(id: string): void {
     restrictions.get(id)?.();
@@ -132,8 +175,16 @@ export function apply(ctx: Context): void {
     if (event.type === 'turn/start') {
       // The initial tool snapshot is resolved before slash skill instructions are projected.
       const next = agent.inbox.nextTurn[0];
-      if (next?.source.kind !== 'user' || !next.content.some(block => block.type === 'text'
-        && /^\s*\/property-valuation(?=\s|$)/u.test(block.text))) return;
+      const invokesValuation = next?.source.kind === 'user' && next.content.some(block => block.type === 'text'
+        && /^\s*\/property-valuation(?=\s|$)/u.test(block.text));
+      const replyIds = [...agent.inbox.nextStep, ...(next ? [next] : [])].flatMap(message =>
+        message.source.kind === 'user-question-reply' ? [message.source.callId] : []);
+      if (!invokesValuation) {
+        if (!replyIds.length) return;
+        // The persisted question's original scope survives intervening turns and restarts.
+        const { calls } = questionScopes.stateOf(session);
+        if (!replyIds.some(callId => calls.includes(callId))) return;
+      }
     } else {
       const source: unknown = event.data.source;
       if (!source || typeof source !== 'object' || !('kind' in source) || source.kind !== 'skill-invocation'
@@ -142,6 +193,17 @@ export function apply(ctx: Context): void {
     const allow = agent.ctx.tools.definitions(agent).map(tool => tool.name).filter(name => valuationCapabilities.has(name));
     restrictions.set(session.id, agent.ctx.tools.restrict({ allow }));
   });
+  ctx.on('user-questions/request', async (request, next) => {
+    if (!request.wait?.timed || !request.agent || !restrictions.has(request.agent.session.id)) return next();
+    // The client can pause its countdown while editing. Release the active run
+    // anyway so the persisted question stays answerable beyond the task limit.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_, reject) => {
+      deadline = setTimeout(() => reject(new UserQuestionError('The valuation question is still open.', 'ASK_TIMED_OUT')), 60_000);
+    });
+    try { return await Promise.race([next(), expired]); }
+    finally { clearTimeout(deadline); }
+  }, { prepend: true, global: true });
   ctx.on('agent/disposed', ({ agent }) => { release(agent.session.id); });
   ctx.effect(() => () => { for (const id of restrictions.keys()) release(id); });
 }

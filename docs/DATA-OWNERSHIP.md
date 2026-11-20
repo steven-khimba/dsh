@@ -110,6 +110,11 @@ explicitly approved CRM records, and survive deletion of the private conversatio
 Publication records exact source bytes and identity and does not make private
 runtime storage available to other agency members.
 
+Pending valuation questions and submitted answers belong to the originating
+private conversation. The runtime derives which pending questions carry
+valuation tool restrictions from that conversation’s existing event log.
+It uses the session projection cache for replay and follows session retention.
+
 Visualization cards are derived private conversation artefacts owned by that
 same individual organisation-scoped runtime. Their HTML, image bytes and patch
 manifests are stored under the runtime's private visualization directory and

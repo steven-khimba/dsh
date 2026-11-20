@@ -12,8 +12,10 @@ it('discovers the valuation skill through the actual hosted profile and resolves
   const controller = new AbortController();
   try {
     const profile = await prepareProfile(home, process.cwd(), 'http://office.internal');
-    const patch = parse(await readFile(join(profile, 'cordis.patch.yml'), 'utf8')) as Array<{ id: string; config?: { plugins?: Array<{ id: string; config?: { includeDefaultRoots?: boolean; customSkillDirs?: string[]; watch?: boolean } }> } }>;
-    const config = patch.find(item => item.id === 'preset-standard')?.config?.plugins?.find(item => item.id === 'skill-filesystem')?.config;
+    const patch = parse(await readFile(join(profile, 'cordis.patch.yml'), 'utf8')) as Array<{ id: string; config?: { plugins?: Array<{ id: string; config?: { includeDefaultRoots?: boolean; customSkillDirs?: string[]; watch?: boolean; mode?: string; timeout?: number } }> } }>;
+    const plugins = patch.find(item => item.id === 'preset-standard')?.config?.plugins;
+    expect(plugins?.find(item => item.id === 'tool-ask-user')?.config).toEqual({ mode: 'timed', timeout: 45 });
+    const config = plugins?.find(item => item.id === 'skill-filesystem')?.config;
     expect(config).toBeDefined();
     const provider = new FileSystemSkillProvider(new Context(), { signal: controller.signal, invalidate: () => {} }, config);
     const observation = await provider.list({ cwd: home });
@@ -52,4 +54,18 @@ it('keeps the structured interview and human catalogue in agreement', async () =
     for (const field of [question.section, question.prompt, question.answer, question.appliesWhen]) expect(field.trim()).not.toBe('');
     expect(question.evidence.length).toBeGreaterThan(0);
   }
+});
+
+it('searches CRM first and keeps off-file valuation intake compact and resumable', async () => {
+  const skill = await readFile(resolve('packages/estate-agents/skills/property-valuation/SKILL.md'), 'utf8');
+  expect(skill).toContain('call `estate_valuation_property_search` as the first tool with that identifier');
+  expect(skill).toContain('If no usable identifier is available, ask for one and then search.');
+  expect(skill).not.toContain('Where should I take the property details from?');
+  expect(skill).toContain('After the user selects manual intake, do not search CRM again.');
+  expect(skill).toContain('Treat the unsuccessful query only as a user-supplied clue to be confirmed');
+  expect(skill).toContain('Start with one compact `ask_user_question` call containing no more than three free-text items');
+  expect(skill).toContain('Do not ask the user to repeat an accepted answer.');
+  expect(skill).toContain('Use the native `ask_user_question` default wait and omit a timeout override.');
+  expect(skill).toContain('Treat a later `answer_to_pending_question` message as resumption of that exact batch');
+  expect(skill).toContain('Do not read the question catalogue, question bank or standards reference while the initial manual-intake batch is unresolved.');
 });

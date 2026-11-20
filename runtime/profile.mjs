@@ -35,7 +35,9 @@ export async function prepareProfile(home, root, gateway) {
     plugin('persona', { prefix: officePersona }),
     plugin('time-context'), plugin('tool-bash'), plugin('tool-fs', { applyPatch: true }), plugin('tool-fs-search', { sampleOverCapGlobResults: false }), plugin('tool-jobs'), plugin('tool-schedule'),
     plugin('skill-filesystem', { includeDefaultRoots: false, customSkillDirs: [resolve(root, 'runtime/skills'), resolve(root, 'packages/estate-agents/skills')], watch: false }),
-    plugin('skill-office'), plugin('tool-skill'), plugin('tool-workspace-dependencies', { source: process.env.DSH_PRIMARY_RUNTIME ?? '/opt/primary-runtime' }), plugin('tool-ask-user'), plugin('tool-todo', { allowParallelInProgress: true }),
+    plugin('skill-office'), plugin('tool-skill'), plugin('tool-workspace-dependencies', { source: process.env.DSH_PRIMARY_RUNTIME ?? '/opt/primary-runtime' }),
+    // Let unanswered forms persist in the conversation and wake a new turn on reply.
+    plugin('tool-ask-user', { mode: 'timed', timeout: 45 }), plugin('tool-todo', { allowParallelInProgress: true }),
     { id: 'compaction', name: 'cordis:group', group: true, isolate: { compaction: true, toolResultPruner: true }, config: [plugin('compaction-basic'), plugin('command-compact'), plugin('compaction-tool-result-pruner')] },
     ...['google', 'microsoft'].map(provider => ({ id: `office-${provider}`, name: '@deepseek-ai/dsh-mcp-client', config: { transport: 'streamable-http', serverName: provider, url: `${gateway}/mcp/${provider}`, failOnStartupError: true, toolCallTimeoutMs: 60000 } })),
   ];

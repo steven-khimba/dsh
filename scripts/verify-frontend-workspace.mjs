@@ -14,6 +14,7 @@ const require = createRequire(import.meta.url);
 const gatewayPath = require.resolve('@deepseek-ai/dsh-api-gateway');
 const connectionPath = require.resolve('@deepseek-ai/dsh-client-connection');
 const policyEnabled = process.argv.includes('--browser-policy');
+const valuationIntakeOnly = process.argv.includes('--valuation-intake');
 const mobileOnly = process.env.DSH_VERIFY_MOBILE_ONLY === '1';
 const webkitBrowser = process.env.DSH_VERIFY_BROWSER === 'webkit';
 const agencyShellEnabled = process.env.DSH_VERIFY_AGENCY_SHELL === '1';
@@ -208,6 +209,95 @@ async function sha256(path) {
   return createHash('sha256').update(await readFile(path)).digest('hex');
 }
 
+/**
+ * Qualify a CRM miss, manual intake and a late answer through the assembled
+ * native question UI. The final question deliberately becomes pending before
+ * it is answered, which proves that a turn and its run lease can finish first.
+ * @param {import('playwright').Page} page
+ * @param {Array<{ method: string, path: string }>} browserRequests
+ * @param {number} fixturePort
+ * @param {string} workspaceName
+ */
+async function verifyValuationIntakeResume(page, browserRequests, fixturePort, workspaceName) {
+  const workspaceItem = page.getByRole('treeitem').filter({ hasText: workspaceName });
+  const createCount = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length;
+  const selectedSession = page.locator('[role="treeitem"][aria-selected="true"][data-row-key^="session:"]');
+  const previousKey = await selectedSession.count() ? await selectedSession.getAttribute('data-row-key') : null;
+  await workspaceItem.hover();
+  await workspaceItem.getByRole('button', { name: `New session in ${workspaceName}`, exact: true }).click();
+  await waitFor('valuation intake session creation', () => browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length > createCount);
+  let session = page.locator('[role="treeitem"][aria-selected="true"][data-row-key^="session:"]');
+  const sessionKey = await waitFor('valuation intake session selection', async () => {
+    const key = await session.getAttribute('data-row-key');
+    return key !== null && key !== previousKey ? key : undefined;
+  });
+  const sessionId = sessionKey.slice('session:'.length);
+  const composer = page.getByRole('textbox').last();
+  await composer.fill('/property-valuation VALUATION_INTAKE_RESUME_FIXTURE fixture-no-match');
+  const send = page.getByRole('button', { name: 'Send message', exact: true });
+  await waitFor('valuation intake composer readiness', async () => send.isEnabled());
+  await send.click();
+
+  await page.getByRole('heading', { name: 'No CRM property matched fixture-no-match. How would you like to proceed?', exact: true })
+    .waitFor({ state: 'visible', timeout: 30_000 }).catch(async error => {
+      throw new Error(`The CRM no-match question did not open: ${error instanceof Error ? error.message : String(error)}\n${(await page.locator('body').innerText()).slice(0, 4_000)}\nRuntime: ${smokeOutput}`);
+    });
+  assert.equal(await page.getByRole('radio', { name: 'Use a property from CRM', exact: true }).count(), 0);
+  await page.getByRole('radio', { name: 'Enter property details manually (unlinked)', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Submit', exact: true }).last().click();
+  const detailsQuestion = 'What is the full address and property type?';
+  await page.getByRole('heading', { name: detailsQuestion, exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
+
+  const history = async () => {
+    const response = await fetch(`http://127.0.0.1:${fixturePort}/sessions/${encodeURIComponent(sessionId)}/events?offset=0&limit=1000`);
+    if (!response.ok) return [];
+    const events = await response.json();
+    return /** @type {Array<{type?: string, data?: unknown}>} */ (events);
+  };
+  const pendingHistory = await waitFor('durable pending valuation question', async () => {
+    const events = await history();
+    const pending = events.some(event => {
+      const result = JSON.stringify(event.data);
+      return event.type === 'tool/result' && result.includes('pending') && result.includes('callId');
+    });
+    const completed = events.some(event => event.type === 'turn/end' && JSON.stringify(event.data).includes('"kind":"completed"'));
+    return pending && completed ? events : undefined;
+  });
+  assert.equal(pendingHistory.some(event => JSON.stringify(event.data).includes('15 minute task limit')), false,
+    'The timed valuation question reached the global task limit');
+  const intakeTools = pendingHistory.filter(event => event.type === 'tool/call')
+    .map(event => (/** @type {{ name?: string }} */ (event.data)).name);
+  assert.deepEqual(intakeTools, ['estate_valuation_property_search', 'ask_user_question', 'ask_user_question']);
+  await waitFor('valuation run lease release while awaiting details', async () => {
+    const response = await fetch(`http://127.0.0.1:${fixturePort}/fixture/run-leases`);
+    return response.ok && !(/** @type {string[]} */ (await response.json())).includes(sessionId);
+  });
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
+  await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
+  session = page.locator(`[role="treeitem"][data-row-key="${sessionKey}"]`);
+  await session.waitFor({ state: 'visible' });
+  await session.click();
+  const continuedQuestion = page.locator('[data-question-key]').filter({ hasText: detailsQuestion }).last();
+  await continuedQuestion.waitFor({ state: 'visible', timeout: 30_000 });
+  await continuedQuestion.getByRole('textbox').fill('Example House, Sampletown, Co. Kildare — detached residential house');
+  await continuedQuestion.getByRole('button', { name: 'Submit', exact: true }).click();
+  await page.getByText('VALUATION_INTAKE_RESUMED', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
+  const resumedHistory = await history();
+  assert(resumedHistory.some(event => event.type === 'user/message'
+    && JSON.stringify(event.data).includes('answer_to_pending_question')
+    && JSON.stringify(event.data).includes('Example House, Sampletown')),
+  'The late valuation answer was not admitted as a resumed user turn');
+  const resumedHeader = resumedHistory.filter(event => event.type === 'request/header').at(-1);
+  const resumedTools = /** @type {{ header?: { tools?: Array<{ name?: string }> } } | undefined} */ (resumedHeader?.data)?.header?.tools ?? [];
+  const resumedToolNames = resumedTools.map(tool => tool.name).filter(name => name !== undefined);
+  for (const required of ['ask_user_question', 'estate_valuation_property_search']) assert(resumedToolNames.includes(required));
+  for (const forbidden of ['estate_brochure_context', 'email_search', 'calendar_events', 'todo_list']) {
+    assert.equal(resumedToolNames.includes(forbidden), false, `Resumed valuation exposed ${forbidden}`);
+  }
+}
+
 /** @param {import('playwright').Page} page @param {import('playwright').Locator} heading */
 async function verifyMobilePageHeader(page, heading) {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -257,6 +347,7 @@ try {
 
   runtimePort = await freePort();
   fixturePort = await freePort();
+  const nativePort = await freePort();
   smoke = capture(spawn(process.execPath, ['scripts/smoke.mjs'], {
     cwd: projectRoot,
     env: {
@@ -264,6 +355,7 @@ try {
       ...(policyEnabled ? { DSH_ENABLE_BROWSER_PRODUCT_POLICY: '1' } : {}),
       OFFICE_SMOKE_DATA: dataRoot,
       OFFICE_BRIDGE_PORT: String(runtimePort),
+      OFFICE_NATIVE_PORT: String(nativePort),
       OFFICE_SMOKE_GATEWAY_PORT: String(fixturePort),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -407,6 +499,14 @@ try {
   // HTML rewriter. Load the same Paper assets that production injects.
   await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
   await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
+  if (valuationIntakeOnly) {
+    await verifyValuationIntakeResume(page, browserRequests, fixturePort, 'My workspace');
+    assert.deepEqual(pageErrors, [], `Valuation intake page errors: ${pageErrors.join(' | ')}`);
+    const moduleErrors = consoleMessages.filter(message => /(?:jsx-runtime|invalid hook|react|module not found|cannot find module|referenceerror|typeerror)/iu.test(message));
+    assert.deepEqual(moduleErrors, [], `Valuation intake React/module errors: ${moduleErrors.join(' | ')}`);
+    console.log(JSON.stringify({ passed: true, valuationIntakeResume: true, pageErrors }));
+    return;
+  }
   // Exercise the native shell modal, not a replica inside the account fixture.
   const captureButton = page.getByRole('button', { name: 'Add to-do', exact: true });
   await captureButton.click();
@@ -1344,6 +1444,9 @@ try {
     await waitFor('completed reorderable workspace session', async () => row.getAttribute('draggable').then(value => value === 'true'));
     return { key: /** @type {string} */ (key), row };
   };
+
+  await verifyValuationIntakeResume(page, browserRequests, fixturePort, 'Frontend proof workspace');
+
   // Exercise the real native tool/result projection, card and parent-to-panel
   // intent. The model is a local fixture and the task is created and read via
   // the real To-Do owner on a temporary store; no customer data is involved.
@@ -2025,6 +2128,7 @@ try {
       nativeSessionSelected: true,
       fakeModelCompleted: true,
       valuationSlashCommand: true,
+      valuationIntakeResumedAfterPendingQuestion: true,
       todoPrepareAction: true,
       ...(process.env.DSH_VERIFY_TODO_HISTORY === '1' ? { todoHistoryPagingAndMessageJumps: true } : {}),
       firstUseWorkspaceInitialised: true,

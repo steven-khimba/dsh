@@ -231,7 +231,7 @@ const handleFixtureRequest = async (req, res) => {
     }
     else if (url.pathname === '/models') result = { data: [{ id: 'deepseek-flash' }] };
     else if (url.pathname === '/fixture/recovery-state' && recoveryEnabled) result = recoveryState;
-    else if (url.pathname === '/fixture/run-leases' && recoveryEnabled) result = [...runLeases];
+    else if (url.pathname === '/fixture/run-leases') result = [...runLeases];
     else if (url.pathname === '/fixture/fail-run-end' && recoveryEnabled && req.method === 'POST') {
       if (!body?.sessionId) throw new Error('Run-end failure fixture requires a session id.');
       failNextRunEnd.add(body.sessionId); result = { ok: true };
@@ -243,8 +243,25 @@ const handleFixtureRequest = async (req, res) => {
       if (req.method === 'POST' && stream) stream.end();
       result = { held: Boolean(stream) };
     }
+    else if (url.pathname === '/estate-agents/valuations/properties' && req.method === 'GET') {
+      if (url.searchParams.get('q') !== 'fixture-no-match') throw new Error('Valuation intake fixture received an unexpected CRM search.');
+      result = { candidates: [] };
+    }
     else if (url.pathname.endsWith('/messages')) {
       const messages = JSON.stringify(body?.messages ?? []);
+      const lastMessage = /** @type {{ content?: Array<{ type?: string, text?: string }> }} */ (body?.messages?.at(-1));
+      const lastText = Array.isArray(lastMessage?.content)
+        ? lastMessage.content.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
+        : '';
+      const lastToolResult = Array.isArray(lastMessage?.content)
+        ? lastMessage.content.find(block => block.type === 'tool_result')
+        : undefined;
+      const lastToolResultText = JSON.stringify(lastToolResult ?? null);
+      let pendingQuestionReply;
+      try {
+        const candidate = JSON.parse(lastText);
+        if (candidate && typeof candidate === 'object' && candidate.kind === 'answer_to_pending_question') pendingQuestionReply = candidate;
+      } catch { /* Ordinary prompts and injected instructions are not reply envelopes. */ }
       const transcript = recoveryEnabled ? messages : '';
       const rateLimited = transcript.includes('RATE_LIMIT_STEER_RECOVERY');
       const rateLimitPostTool = rateLimited && transcript.includes('tool_result') && !transcript.includes('STEERED_OK');
@@ -351,6 +368,40 @@ const handleFixtureRequest = async (req, res) => {
         const marker = automatic ? 'auto-once' : malformed ? 'malformed-once' : malformedCap ? 'malformed-cap-once' : 'steer-once';
         const markerPath = automatic ? recoveryMarkers.automatic : malformed ? recoveryMarkers.malformed : malformedCap ? recoveryMarkers.malformedCap : recoveryMarkers[rateLimited ? 'rateLimit' : transcript.includes('EARLY_STEER_RECOVERY') ? 'early' : 'steered'];
         toolResponse(res, 'Create the recovery marker once', `printf '${marker}\\n' >> ${JSON.stringify(markerPath)}`);
+        return;
+      }
+      if (messages.includes('VALUATION_INTAKE_RESUME_FIXTURE')) {
+        if (pendingQuestionReply) {
+          if (!messages.includes('fixture-no-match') || !messages.includes('no_matches')
+            || !messages.includes('no_match_next_step') || !messages.includes('Enter property details manually (unlinked)')
+            || !lastText.includes('"id":"property_details"') || !lastText.includes('Example House, Sampletown')) {
+            throw new Error('Valuation intake did not retain the CRM miss, manual choice and resumed property details.');
+          }
+          textResponse(res, 'VALUATION_INTAKE_RESUMED');
+        } else if (lastToolResultText.includes('pending') && lastToolResultText.includes('callId')) {
+          textResponse(res, 'VALUATION_INTAKE_PENDING');
+        } else if (lastToolResultText.includes('no_match_next_step')) {
+          toolUseResponse(res, 'ask_user_question', {
+            questions: [{
+              id: 'property_details', header: 'Property details',
+              question: 'What is the full address and property type?',
+            }],
+            timeout: 1,
+          });
+        } else if (lastToolResultText.includes('no_matches')) {
+          toolUseResponse(res, 'ask_user_question', {
+            questions: [{
+              id: 'no_match_next_step', header: 'No CRM match',
+              question: 'No CRM property matched fixture-no-match. How would you like to proceed?',
+              options: [
+                { label: 'Try a different CRM search term' },
+                { label: 'Enter property details manually (unlinked)' },
+              ],
+            }],
+          });
+        } else {
+          toolUseResponse(res, 'estate_valuation_property_search', { query: 'fixture-no-match' });
+        }
         return;
       }
       if (messages.includes('VALUATION_RESTRICTION_RELEASE_FIXTURE')) {

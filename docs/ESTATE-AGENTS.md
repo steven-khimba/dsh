@@ -7,8 +7,9 @@ Type `/` in the chat box and select **property-valuation**, or type
 `/property-valuation` at the start of your message. Add your instructions and
 attach any existing report or evidence before sending. **Start valuation** on a
 property prepares the command in its private property conversation. In a general
-chat, choose **Use a property from CRM** or **Enter property details**. Confirm a
-CRM search result before using it, or enter details to produce an unlinked draft.
+chat, include the address, Eircode, reference or property name so the valuation
+can search CRM straight away. Confirm a matching result. If there is no match,
+provide a better identifier or enter the details for an unlinked draft.
 The skill asks about unresolved material facts, keeps its working sections in the
 private workspace and can regenerate the Word document from those sections. Its [question catalogue](../packages/estate-agents/skills/property-valuation/references/question-catalogue.md)
 also covers residential, investment, agricultural and development instructions.
