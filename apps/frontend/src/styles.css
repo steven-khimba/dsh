@@ -1,6 +1,6 @@
 :root { --control-min-size:44px; --control-radius:8px; --mobile-field-font-size:16px; color-scheme: light dark; --surface:var(--paper); --blue:var(--accent); font-family:var(--paper-font); background:var(--canvas); color:var(--ink) }
 * { box-sizing:border-box }
-body { margin:0; min-width:320px; background:var(--canvas) }
+body { margin:0; min-width:0; background:var(--canvas) }
 a { color:inherit }
 .skip-link { position:fixed; z-index:10; top:8px; left:8px; translate:0 -160%; padding:10px 14px; background:var(--surface); border:1px solid var(--line) }
 .skip-link:focus { translate:0 }

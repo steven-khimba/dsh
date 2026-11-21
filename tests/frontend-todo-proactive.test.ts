@@ -8,9 +8,16 @@ describe('To-Do recent changes contract', () => {
     const owner = await import(ownerPath) as { handleTodoProactiveRequest(request: Request, store: unknown, actor?: { sessionId: string; rootSessionId: string; callId: string; rootCallId: string; turnStartSeq: number }): Promise<Response> };
     const { handleTodoProactiveRequest } = owner;
     const data = new Map<string, string>();
-    const store = { todoTransaction<T>(fn: (r: { get(key: string): string | undefined; put(key: string, value: string): void; remove(key: string): void; list(prefix: string): { key: string; value: string }[] }) => T): T {
-      return fn({ get: key => data.get(key), put: (key, value) => { data.set(key, value); }, remove: key => { data.delete(key); }, list: prefix => [...data].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })) });
-    } };
+    const list = (prefix: string) => [...data].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => ({ key, value }));
+    const records = {
+      get: (key: string) => data.get(key),
+      put: (key: string, value: string) => { data.set(key, value); },
+      remove: (key: string) => { data.delete(key); },
+      list,
+      listPage: (prefix: string, after: string, limit: number) => list(prefix).filter(({ key }) => key > after).slice(0, limit),
+      count: (prefix: string) => list(prefix).length,
+    };
+    const store = { todoTransaction: <T>(fn: (r: typeof records) => T): T => fn(records) };
     const requestId = crypto.randomUUID();
     const actor = { sessionId: 'child', rootSessionId: 'root', callId: 'call-1', rootCallId: 'call-1', turnStartSeq: 3 };
     const created = await handleTodoProactiveRequest(new Request('https://office.invalid/todo/proactive', { method: 'POST', body: JSON.stringify({ operation: 'create', requestId, title: 'Call the seller' }) }), store, actor);

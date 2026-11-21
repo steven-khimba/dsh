@@ -3,7 +3,6 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { URL } from 'node:url';
 import { expect, it } from 'vitest';
 
 it('enforces the 1,000-line limit on tracked and new files', () => {

@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { EstateContainer } from '../apps/gateway/src/estate-container.js';
 import { sha256Hex } from '../apps/gateway/src/security.js';
 import type { Env } from '../apps/gateway/src/types.js';
-import type { Env } from '../apps/gateway/src/types.js';
 
 const mp4Bytes = (): Uint8Array => {
   const bytes = new Uint8Array(48);
