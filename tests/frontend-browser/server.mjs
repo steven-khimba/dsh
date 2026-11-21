@@ -21,7 +21,7 @@ const appBuild = await build({
   entryPoints: [fileURLToPath(new URL('../../apps/frontend/src/account.tsx', import.meta.url))],
   bundle: true, platform: 'browser', format: 'esm', target: 'es2022',
   outfile: 'proof.js', write: false,
-  define: { 'process.env.NODE_ENV': '"development"' },
+  define: { 'process.env.NODE_ENV': '"development"', DSH_FRONTEND_BUILD_TIME: JSON.stringify('2026-01-02T03:04:05.000Z') },
 });
 const appScript = appBuild.outputFiles.find(file => file.path.endsWith('.js'))?.text;
 const appStyle = appBuild.outputFiles.find(file => file.path.endsWith('.css'))?.text;

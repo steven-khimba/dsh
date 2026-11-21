@@ -532,7 +532,17 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
 
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });
-    await page.goto('/account-proof#/settings/agency');
+    await page.goto('/account-proof#/settings');
+    const title = page.getByRole('heading', { name: 'Settings', exact: true });
+    await expect(title).not.toBeInViewport();
+    await expect(page.getByText('Manage your organisation, team and saved data.')).toHaveCount(0);
+    const build = page.getByText(/Frontend build:/u).locator('time');
+    await expect(build).toBeInViewport();
+    await expect(build).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T.*Z$/u);
+    await expect(build).toContainText('UTC');
+    await expectNoHorizontalOverflow(page, `${String(width)}px account settings`);
+
+    await page.getByLabel('Settings section', { exact: true }).selectOption('agency');
     await page.getByText('Brochure style', { exact: true }).click();
     await expect(page.getByAltText('Proof agency office logo')).toBeVisible();
     await expect(page.getByLabel('Brand name')).toBeVisible();
@@ -549,7 +559,6 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
     await page.getByLabel('Settings section', { exact: true }).selectOption('team');
     await expect(page.getByText('colleague@example.test', { exact: true })).toBeVisible();
     await page.getByLabel('Settings section', { exact: true }).selectOption('advanced');
-    await expect(page.getByText(/Frontend build:/u)).toBeVisible();
     await expect(page.getByText('GOOGLE_CLIENT_SECRET')).toHaveCount(0);
     await expect(page.getByText('MICROSOFT_CLIENT_SECRET')).toHaveCount(0);
     await expectNoHorizontalOverflow(page, `${String(width)}px advanced settings`);
