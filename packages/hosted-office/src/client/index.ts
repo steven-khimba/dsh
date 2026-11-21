@@ -168,7 +168,15 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
 .dsh-mobile-shell{display:none}
 .dsh-mobile-topbar,.dsh-mobile-nav,.dsh-mobile-more{box-sizing:border-box;font-family:var(--dsh-font-family-text,system-ui)}
 @media(max-width:767px){
-  :root{--dsh-mobile-safe-top:env(safe-area-inset-top,0px);--dsh-mobile-safe-bottom:env(safe-area-inset-bottom,0px);--dsh-frame-header-inset:calc(52px + var(--dsh-mobile-safe-top));--dsh-frame-footer-inset:calc(62px + var(--dsh-mobile-safe-bottom));--dsh-frame-leading-clearance:0px}
+  :root{
+    --dsh-mobile-safe-top:env(safe-area-inset-top,0px);
+    --dsh-mobile-safe-bottom:env(safe-area-inset-bottom,0px);
+    --dsh-mobile-safe-left:env(safe-area-inset-left,0px);
+    --dsh-mobile-safe-right:env(safe-area-inset-right,0px);
+    --dsh-frame-header-inset:calc(54px + var(--dsh-mobile-safe-top));
+    --dsh-frame-footer-inset:calc(58px + var(--dsh-mobile-safe-bottom));
+    --dsh-frame-leading-clearance:0px;
+  }
   html:has(.dsh-mobile-shell) [data-shell-leading]{display:none!important}
   html:has(.dsh-mobile-shell) [data-sidebar-mask],
   html:has(.dsh-mobile-shell) [data-sidebar-mask]+div{display:none!important}
@@ -176,18 +184,51 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
      chrome to that row and let it paint across the frame; fixed descendants of
      the scrolling row are clipped or offset by iOS Safari. */
   html:has(.dsh-mobile-shell) [data-shell-bottom]{overflow:visible!important}
-  html:has(.dsh-mobile-shell) [data-center-col],html:has(.dsh-mobile-shell) [data-rightbar-col]{padding-top:var(--dsh-frame-header-inset);min-height:0}
+  html:has(.dsh-mobile-shell) :is([data-center-col],[data-rightbar-col]){
+    min-height:0;
+    padding:var(--dsh-frame-header-inset) var(--dsh-mobile-safe-right) 0 var(--dsh-mobile-safe-left);
+  }
   .dsh-mobile-shell{display:block;position:relative;z-index:40;min-height:var(--dsh-frame-footer-inset);background:var(--dsw-alias-bg-layer-1)}
-  .dsh-mobile-topbar{position:absolute;z-index:42;right:0;bottom:calc(100vh - var(--dsh-frame-header-inset));bottom:calc(100dvh - var(--dsh-frame-header-inset));left:0;display:flex;align-items:center;justify-content:space-between;gap:12px;height:var(--dsh-frame-header-inset);padding:calc(4px + var(--dsh-mobile-safe-top)) max(16px,env(safe-area-inset-right,0px)) 4px max(18px,env(safe-area-inset-left,0px));border-bottom:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 96%,transparent);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
-  .dsh-mobile-topbar__leading{display:flex;align-items:center;min-width:0;gap:2px;flex:1}.dsh-mobile-topbar__back-space{display:grid;place-items:center;flex:none;width:44px;height:44px;margin-left:-10px}.dsh-mobile-topbar__back-space .dsh-mobile-topbar__back{display:grid;place-items:center;width:44px;height:44px;padding:0;background:transparent}.dsh-mobile-topbar__back svg{width:22px;height:22px}
-  .dsh-mobile-topbar h1{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:17px;line-height:22px;font-weight:700;letter-spacing:-.02em}
-  .dsh-mobile-topbar button{flex:none;min-width:44px;min-height:44px;padding:0 12px;border:0;border-radius:10px;background:color-mix(in srgb,var(--office-accent,var(--dsw-alias-state-business-primary)) 9%,transparent);color:var(--office-accent,var(--dsw-alias-state-business-primary));font-family:inherit;font-size:13px;font-weight:650;line-height:18px;cursor:pointer}
+  .dsh-mobile-topbar{
+    position:absolute;z-index:42;right:0;left:0;
+    bottom:calc(100vh - var(--dsh-frame-header-inset));
+    bottom:calc(100dvh - var(--dsh-frame-header-inset));
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    height:var(--dsh-frame-header-inset);
+    padding:var(--dsh-mobile-safe-top) calc(18px + var(--dsh-mobile-safe-right)) 0 calc(18px + var(--dsh-mobile-safe-left));
+    border-bottom:.5px solid var(--dsw-alias-border-l1);
+    background:var(--dsw-alias-bg-layer-1);
+  }
+  .dsh-mobile-topbar__leading{display:flex;align-items:center;min-width:0;flex:1}
+  .dsh-mobile-topbar h1{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary);font-size:20px;line-height:26px;font-weight:700;letter-spacing:-.025em}
+  .dsh-mobile-topbar button{
+    display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;
+    min-width:44px;min-height:44px;padding:0 12px;border:0;border-radius:22px;
+    background:var(--dsw-alias-bg-layer-2);color:var(--office-accent,var(--dsw-alias-state-business-primary));
+    font:650 13px/18px var(--dsh-font-family-text,system-ui);white-space:nowrap;cursor:pointer;
+  }
+  .dsh-mobile-topbar .dsh-mobile-topbar__back{width:44px;margin-left:-10px;padding:0;background:transparent}
   @media(hover:hover){.dsh-mobile-topbar button:hover{background:var(--dsw-alias-interactive-bg-hover)}}
-  .dsh-mobile-nav{position:absolute;z-index:42;right:0;bottom:0;left:0;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;align-items:start;min-height:var(--dsh-frame-footer-inset);padding:3px max(8px,env(safe-area-inset-right,0px)) var(--dsh-mobile-safe-bottom) max(8px,env(safe-area-inset-left,0px));border-top:.5px solid var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 97%,transparent);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
-  .dsh-mobile-nav__item{display:grid;place-items:center;align-content:center;gap:1px;min-width:0;min-height:56px;padding:2px;border:0;border-radius:10px;background:transparent;color:var(--dsw-alias-label-secondary);font-family:inherit;font-size:10px;font-weight:600;line-height:14px;cursor:pointer}
-  .dsh-mobile-nav__item svg{box-sizing:content-box;width:20px;height:20px;padding:3px 13px;border-radius:9px}.dsh-mobile-nav__item:not([aria-current="page"]),.dsh-mobile-nav__item:not([aria-current="page"]):hover{color:var(--dsw-alias-label-secondary)!important;background:transparent!important}.dsh-mobile-nav__item[aria-current="page"]{color:var(--office-accent,var(--dsw-alias-state-business-primary));background:transparent}.dsh-mobile-nav__item[aria-current="page"] svg{background:color-mix(in srgb,var(--office-accent,var(--dsw-alias-state-business-primary)) 14%,transparent)}
+  .dsh-mobile-topbar button:active{background:var(--dsw-alias-interactive-bg-hover)}
+  .dsh-mobile-nav{
+    position:absolute;z-index:42;inset:auto 0 0;
+    display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;
+    min-height:var(--dsh-frame-footer-inset);
+    padding:4px calc(10px + var(--dsh-mobile-safe-right)) calc(5px + var(--dsh-mobile-safe-bottom)) calc(10px + var(--dsh-mobile-safe-left));
+    border-top:.5px solid var(--dsw-alias-border-l1);
+    background:var(--dsw-alias-bg-layer-1);
+  }
+  .dsh-mobile-nav .dsh-mobile-nav__item{
+    display:grid;place-items:center;align-content:center;justify-self:center;gap:2px;
+    width:min(100%,88px);min-width:0;min-height:48px;padding:2px;
+    border:0;border-radius:18px;background:transparent;color:var(--dsw-alias-label-secondary);
+    font:600 11px/14px var(--dsh-font-family-text,system-ui);cursor:pointer;
+  }
+  .dsh-mobile-nav__item svg{width:22px;height:22px}
+  .dsh-mobile-nav .dsh-mobile-nav__item:active{background:var(--dsw-alias-interactive-bg-hover)}
+  .dsh-mobile-nav .dsh-mobile-nav__item:is([aria-current="page"],[aria-expanded="true"]){color:var(--office-accent,var(--dsw-alias-state-business-primary));background:var(--office-tint,var(--dsw-alias-interactive-bg-active))}
   .dsh-mobile-nav__item:focus-visible,.dsh-mobile-topbar button:focus-visible,.dsh-mobile-more button:focus-visible{outline:2px solid var(--dsw-focus-ring-color);outline-offset:-2px}
-  .dsh-mobile-more{position:absolute;z-index:43;right:10px;bottom:calc(var(--dsh-frame-footer-inset) + 8px);left:10px;max-height:calc(100vh - var(--dsh-frame-header-inset) - var(--dsh-frame-footer-inset) - 16px);max-height:calc(100dvh - var(--dsh-frame-header-inset) - var(--dsh-frame-footer-inset) - 16px);padding:8px;overflow:auto;border:1px solid var(--dsw-alias-border-l3);border-radius:16px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 16px 48px rgb(0 0 0/.28)}
+  .dsh-mobile-more{position:absolute;z-index:43;right:calc(10px + var(--dsh-mobile-safe-right));bottom:calc(var(--dsh-frame-footer-inset) + 8px);left:calc(10px + var(--dsh-mobile-safe-left));max-height:calc(100vh - var(--dsh-frame-header-inset) - var(--dsh-frame-footer-inset) - 16px);max-height:calc(100dvh - var(--dsh-frame-header-inset) - var(--dsh-frame-footer-inset) - 16px);padding:8px;overflow:auto;border:1px solid var(--dsw-alias-border-l3);border-radius:16px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 16px 48px rgb(0 0 0/.28)}
   .dsh-mobile-more__section{padding:5px}.dsh-mobile-more__section+.dsh-mobile-more__section{border-top:1px solid var(--dsw-alias-border-l3)}
   .dsh-mobile-more__label{display:block;padding:6px 8px;color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase}
   .dsh-mobile-more button{display:flex;align-items:center;gap:12px;width:100%;min-height:46px;padding:9px 10px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary);font:500 14px/20px inherit;text-align:left;cursor:pointer}
@@ -947,8 +988,18 @@ moduleWindow.__ModuleLoader__.load({
           });
         },
       ));
-      function HelpTurnCard({ result }: { result: HelpResult }): unknown {
-        return h(HelpCard, { result, canUseEstate: canUseEstate(useProfile()), onOpenGuide: selectHelp, onNavigate, guideHref });
+      ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
+        { name: 'conversation.session.header.actions', id: 'office-help-workspace-title', order: 0 },
+        () => h('h1', { className: 'dsh-help-workspace-title' }, 'Workspace'),
+      ));
+      ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register(
+        { name: 'conversation.session.header.utilities', id: 'office-help-new-chat', order: 0 },
+        () => h('button', {
+          className: 'dsh-help-new-chat', type: 'button', onClick: () => { ctx.uiWorkspace.startSession(); },
+        }, 'New chat'),
+      ));
+      function HelpTurnCard({ result, completed }: { result: HelpResult; completed: boolean }): unknown {
+        return h(HelpCard, { result, completed, canUseEstate: canUseEstate(useProfile()), onOpenGuide: selectHelp, onNavigate, guideHref });
       }
       ctx.slots.inject('conversation.chat.turnTail', () => {
         const unregisterDefinition = ctx.uiConversation.events.register(helpTurnDefinition);
@@ -956,7 +1007,7 @@ moduleWindow.__ModuleLoader__.load({
           const { turn, seq } = props as unknown as TurnTailOwnerProps;
           const source = turn.data.source(HELP_TURN_KEY);
           const help = React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
-          return help && help.seq < seq ? h(HelpTurnCard, { result: help.result }) : null;
+          return help && help.seq < seq ? h(HelpTurnCard, { result: help.result, completed: turn.end?.data.reason.kind === 'completed' }) : null;
         });
         return () => { unregisterSlot(); unregisterDefinition(); };
       });
@@ -1014,7 +1065,8 @@ moduleWindow.__ModuleLoader__.load({
     const ChevronIcon = createIcon('m9 6 6 6-6 6');
     const PropertiesIcon = createIcon('M3 11.5 12 4l9 7.5 M5 10v10h14V10 M9 20v-6h6v6');
     const EmailIcon = createIcon('M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M2 7l10 7L22 7');
-    const MoreIcon = createIcon('M5 12h.01 M12 12h.01 M19 12h.01');
+    const MoreIcon = createIcon('M6 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0z M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0z M20 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0z');
+    const ComposeIcon = createIcon('M12 7H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6 M17 4l3 3 M10 14l1-4 7-7 3 3-7 7-4 1z');
 
     function AccountFooter(ctx: ClientContext): (props: Record<string, unknown>) => unknown {
       return function OfficeAccountFooter({ wide }: Record<string, unknown>): unknown {
@@ -1147,15 +1199,15 @@ moduleWindow.__ModuleLoader__.load({
           key: id, type: 'button', className: 'dsh-mobile-nav__item', 'aria-current': active === id ? 'page' : undefined,
           onClick: () => { select(id); },
         }, h(Icon, { size: 21 }), h('span', null, label));
-        return h('div', { className: 'dsh-mobile-shell' },
+        return h('div', { className: 'dsh-mobile-shell', 'data-office-chat-active': active === null ? '' : undefined },
           generation === undefined && h('div', { className: 'dsh-office-startup-status', role: 'status', 'aria-live': 'polite' }, 'Connecting to your workspace…'),
           h('header', { className: 'dsh-mobile-topbar' }, h('div', { className: 'dsh-mobile-topbar__leading' },
-            h('span', { className: 'dsh-mobile-topbar__back-space' }, mobileBack.has(active) ? h('button', {
+            mobileBack.has(active) ? h('button', {
               type: 'button', className: 'dsh-mobile-topbar__back', 'aria-label': 'Back', onClick: () => { mobileBack.invoke(active); },
-            }, h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm15 18-6-6 6-6' }))) : null),
+            }, h('svg', { width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm15 18-6-6 6-6' }))) : null,
             h('h1', null, model.title)), h('button', {
             type: 'button', onClick: () => { setMoreOpen(false); ctx.uiWorkspace.startSession(); },
-          }, 'New chat')),
+          }, h(ComposeIcon, { size: 16 }), 'New chat')),
           moreOpen && h('div', { id: moreId, ref: moreMenu, className: 'dsh-mobile-more', role: 'menu', 'aria-label': 'More', onKeyDown: (event: KeyboardEvent) => {
             if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
             const items = Array.from(moreMenu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);

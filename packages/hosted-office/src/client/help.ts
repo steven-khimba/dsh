@@ -6,6 +6,7 @@ export type HelpDestination = NonNullable<HelpGuide['destination']>;
 export interface HelpCardProps {
   readonly result: HelpResult;
   readonly canUseEstate: boolean;
+  readonly completed: boolean;
   onOpenGuide(guideId: string): void;
   guideHref?(guideId: string): string;
   onNavigate?(destination: HelpDestination): Promise<void>;
@@ -40,6 +41,13 @@ type ClickEvent = {
   preventDefault(): void;
 };
 type Focusable = { focus(options?: { preventScroll?: boolean }): void; readonly isConnected?: boolean };
+// Navigation glyphs adapted from Lucide (ISC): /office-assets/lucide-license.txt
+const guideIcons: Readonly<Partial<Record<string, string>>> = {
+  'prepare-approve-marketing-pack': 'M4 5.5 9 4l6 1.5L20 4v14.5L15 20l-6-1.5L4 20zM9 4v14.5M15 5.5V20',
+  'start-property-valuation': 'm3 10 9-7 9 7M5 9v11h14V9M9 16l2-2 2 1 2-3',
+  'set-up-agency-brand': 'm4 20 6-16 6 16M6 15h8m3-5h3m-1.5-1.5v3',
+  'connect-work-email': 'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm0 2 8 6 8-6',
+};
 const layouts: ReadonlyArray<{ readonly id: 'auto' | HelpLayout; readonly label: string }> = [
   { id: 'auto', label: 'Auto' }, { id: 'phone', label: 'Phone' }, { id: 'tablet', label: 'Tablet' }, { id: 'desktop', label: 'Desktop' },
 ];
@@ -63,9 +71,35 @@ function orderedGuides(section: string | undefined, canUseEstate: boolean): read
 }
 function screenLabel(layout: HelpLayout): string { return layout === 'phone' ? 'Phone screen' : layout === 'tablet' ? 'Tablet screen' : 'Desktop screen'; }
 
+function followGuideLink(event: ClickEvent, guideId: string, onOpenGuide?: (guideId: string) => void): void {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !onOpenGuide) return;
+  event.preventDefault();
+  event.currentTarget.focus({ preventScroll: true });
+  onOpenGuide(guideId);
+}
+
+function isCatalogueReply(text: string, guides: readonly HelpGuide[]): boolean {
+  const normalize = (value: string) => value.replaceAll(/\s+/gu, '').replaceAll('’', "'");
+  const knownReply = [
+    "I've opened the DSH help guides. Choose the card that matches what you need:",
+    ...guides.map(guide => guide.title),
+    'If none of these covers your question, tell me which screen or task you need help with.',
+  ].join(' ');
+  const reply = normalize(text);
+  return reply === 'Chooseaguide.' || reply === normalize(knownReply);
+}
+
 export function createOfficeHelp(React: ReactModule) {
   const h = React.createElement;
   function useHelpLayout(): HelpLayout { return React.useSyncExternalStore(subscribeViewport, viewportLayout, () => 'desktop'); }
+
+  function guideIcon(path: string, className: string): unknown {
+    return h('svg', {
+      className, width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none',
+      stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round',
+      'aria-hidden': 'true', focusable: 'false',
+    }, h('path', { d: path }));
+  }
 
   function LayoutControl({ value, onChange }: { readonly value: 'auto' | HelpLayout; readonly onChange: (value: 'auto' | HelpLayout) => void }): unknown {
     return h('fieldset', { className: 'dsh-help-layout', 'data-help-layout-selector': '' },
@@ -113,12 +147,6 @@ export function createOfficeHelp(React: ReactModule) {
       onNavigate(guide.destination).catch(() => { setNavigationError('That screen could not be opened. Try again from the DSH navigation.'); });
     };
     const href = guideHref?.(guide.id) ?? `?help=${encodeURIComponent(guide.id)}`;
-    const openGuide = (event: ClickEvent) => {
-      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !onOpenGuide) return;
-      event.preventDefault();
-      event.currentTarget.focus({ preventScroll: true });
-      onOpenGuide(guide.id);
-    };
     return h('article', { className: 'dsh-help-guide', 'data-help-guide': guide.id },
       h('header', { className: 'dsh-help-guide__header' },
         h('div', null, h('p', { className: 'dsh-help-eyebrow dsh-help-guide__eyebrow' }, 'DSH Help'), h('h2', null, guide.title), h('p', null, guide.summary)),
@@ -150,18 +178,60 @@ export function createOfficeHelp(React: ReactModule) {
           h('p', null, candidate.body),
           h('p', null, candidate.layouts[shownLayout].instruction),
         )))),
-      compact ? h('a', { className: 'dsh-help-open', href, onClick: openGuide }, 'Open full guide') : null,
+      compact ? h('a', { className: 'dsh-help-open', href, onClick: (event: ClickEvent) => { followGuideLink(event, guide.id, onOpenGuide); } }, 'Open full guide') : null,
     );
   }
 
-  function HelpCard({ result, canUseEstate, onOpenGuide, guideHref, onNavigate }: HelpCardProps): unknown {
+  function HelpIndex({ guides, completed, guideHref, onOpenGuide }: {
+    readonly guides: readonly HelpGuide[];
+    readonly completed: boolean;
+    readonly guideHref?: HelpCardProps['guideHref'];
+    readonly onOpenGuide: HelpCardProps['onOpenGuide'];
+  }): unknown {
+    const ref = React.useRef<HTMLElement | null>(null);
+    React.useLayoutEffect(() => {
+      if (!completed) return;
+      const tail = ref.current?.closest<HTMLElement>('[data-turn-tail]');
+      const flow = tail?.closest<HTMLElement>('[data-chat-turn]');
+      if (!tail || !flow) return;
+      let closingReply: HTMLElement | undefined;
+      let runSummary: HTMLElement | undefined;
+      for (let row = flow.previousElementSibling; row instanceof HTMLElement && row.dataset.chatTurn === flow.dataset.chatTurn; row = row.previousElementSibling) {
+        if (row.dataset.chatFlowKind === 'turn-process') runSummary = row;
+        if (!closingReply && row.dataset.chatFlowKind === 'assistant-step' && row.dataset.chatGroupPart === 'response') closingReply = row;
+      }
+      // Retain any substantive answer and the run details that accompany it.
+      if (!closingReply || !isCatalogueReply(closingReply.textContent, guides)) return;
+      closingReply.setAttribute('data-dsh-help-redundant-reply', '');
+      tail.setAttribute('data-dsh-help-catalogue-tail', '');
+      runSummary?.setAttribute('data-dsh-help-run-summary', '');
+      return () => {
+        closingReply.removeAttribute('data-dsh-help-redundant-reply');
+        tail.removeAttribute('data-dsh-help-catalogue-tail');
+        runSummary?.removeAttribute('data-dsh-help-run-summary');
+      };
+    }, [completed, guides]);
+    return h('section', { ref, className: 'dsh-help-card dsh-help-index', 'data-help-card': '', 'data-help-index': '' },
+      h('h2', null, 'Help guides'),
+      h('ul', { className: 'dsh-help-index__list' }, ...guides.map(guide => h('li', { key: guide.id },
+        h('a', {
+          className: 'dsh-help-index__link',
+          href: guideHref?.(guide.id) ?? `?help=${encodeURIComponent(guide.id)}`,
+          onClick: (event: ClickEvent) => { followGuideLink(event, guide.id, onOpenGuide); },
+        },
+        guideIcon(guideIcons[guide.id] ?? 'M5 4h14v16H5zm4 5h6m-6 5h6', 'dsh-help-index__icon'),
+        h('span', null, guide.listTitle ?? guide.title),
+        guideIcon('m9 6 6 6-6 6', 'dsh-help-index__chevron'))))));
+  }
+
+  function HelpCard({ result, canUseEstate, completed, onOpenGuide, guideHref, onNavigate }: HelpCardProps): unknown {
     const resultGuides = result.guideIds.map(getHelpGuide).filter((guide): guide is HelpGuide => guide !== undefined);
-    const [guideId, setGuideId] = React.useState(resultGuides[0]?.id ?? '');
-    React.useEffect(() => { setGuideId(resultGuides[0]?.id ?? ''); }, [result.guideIds.join('|')]);
-    const guide = resultGuides.find(candidate => candidate.id === guideId) ?? resultGuides[0];
+    const guide = resultGuides[0];
     if (!guide) return h('div', { className: 'dsh-help-empty', 'data-help-empty': '', role: 'status' }, 'I could not find a guide for that yet. Open DSH Help to browse the available guides.');
+    if (resultGuides.length > 1) {
+      return h(HelpIndex, { guides: resultGuides, completed, guideHref, onOpenGuide });
+    }
     return h('div', { className: 'dsh-help-card', 'data-help-card': '' },
-      resultGuides.length > 1 ? h('label', { className: 'dsh-help-card__guide' }, h('span', null, 'Guide'), h('select', { value: guide.id, onChange: (event: ChangeEvent) => { setGuideId(event.currentTarget.value); } }, ...resultGuides.map(candidate => h('option', { key: candidate.id, value: candidate.id }, candidate.title)))) : null,
       h(GuideSelection, { guide, available: guideAvailable(guide, canUseEstate), initialStepId: result.stepId, fixedLayout: result.layout, compact: true, onOpenGuide, guideHref, onNavigate }));
   }
 

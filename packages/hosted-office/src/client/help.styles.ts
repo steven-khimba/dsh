@@ -19,28 +19,62 @@ export const OFFICE_HELP_CSS = `
   background:var(--dsw-alias-bg-layer-1);
 }
 
-.dsh-help-card button,.dsh-help-card select,.dsh-help-panel button,.dsh-help-panel input {
+.dsh-help-card button,.dsh-help-panel button,.dsh-help-panel input {
   font:inherit;
 }
 
-.dsh-help-card__guide {
-  display:grid;
-  grid-template-columns:auto minmax(0,1fr);
-  align-items:center;
-  gap:10px;
-  margin-bottom:14px;
-  color:var(--dsw-alias-label-secondary);
-  font-size:12px;
-  font-weight:650;
+.dsh-help-card.dsh-help-index {
+  padding:0;
+  border:0;
+  border-radius:0;
+  background:none;
 }
 
-.dsh-help-card__guide select {
-  min-height:40px;
-  padding:7px 10px;
-  border:1px solid var(--dsw-alias-border-l3);
+.dsh-help-index h2 {
+  margin:0 0 10px;
+  font-size:27px;
+  line-height:1.15;
+  font-weight:680;
+  letter-spacing:-.035em;
+}
+
+.dsh-help-index__list {
+  margin:0;
+  padding:0;
+  list-style:none;
+}
+
+.dsh-help-index__list li + li {
+  border-top:1px solid var(--dsw-alias-border-l3);
+}
+
+.dsh-help-index__link {
+  display:grid;
+  grid-template-columns:20px minmax(0,1fr) 16px;
+  align-items:center;
+  gap:12px;
+  min-height:54px;
+  padding:8px 4px;
   border-radius:8px;
-  background:var(--dsw-alias-bg-base);
-  color:var(--dsw-alias-label-primary);
+  color:inherit;
+  text-decoration:none;
+  font-size:15px;
+  line-height:1.35;
+  font-weight:600;
+}
+
+.dsh-help-index__icon {
+  color:var(--help-accent);
+}
+
+.dsh-help-index__chevron {
+  width:16px;
+  height:16px;
+  color:var(--dsw-alias-label-secondary);
+}
+
+.dsh-help-workspace-title,.dsh-help-new-chat {
+  display:none;
 }
 
 .dsh-help-eyebrow {
@@ -602,18 +636,124 @@ export const OFFICE_HELP_CSS = `
   color:var(--dsw-alias-label-secondary);
 }
 
-.dsh-help-card button:focus-visible,.dsh-help-card select:focus-visible,.dsh-help-card a:focus-visible,.dsh-help-panel button:focus-visible,.dsh-help-panel input:focus-visible,.dsh-help-panel summary:focus-visible {
+.dsh-help-card button:focus-visible,.dsh-help-card a:focus-visible,.dsh-help-panel button:focus-visible,.dsh-help-panel input:focus-visible,.dsh-help-panel summary:focus-visible {
   outline:2px solid var(--dsw-focus-ring-color);
   outline-offset:2px;
 }
 
 @media(hover:hover) {
-  .dsh-help-flow__step:hover,.dsh-help-layout__option:hover,.dsh-help-step__actions button:hover,.dsh-help-open:hover,.dsh-help-close:hover {
+  .dsh-help-flow__step:hover,.dsh-help-layout__option:hover,.dsh-help-step__actions button:hover,.dsh-help-open:hover,.dsh-help-close:hover,.dsh-help-index__link:hover {
     background:var(--dsw-alias-interactive-bg-hover);
   }
 }
 
 @media(max-width:767px) {
+  [data-dsh-help-redundant-reply],
+  [data-dsh-help-run-summary]:not(:has([data-turn-process][aria-expanded="true"])),
+  [data-dsh-help-catalogue-tail] > :last-child:not([data-help-index],:has([data-help-index])) {
+    display:none;
+  }
+
+  /* The native header keeps the conversation actions reachable in one row. */
+  html:has(.dsh-mobile-shell[data-office-chat-active]):has([data-center-col] [data-help-index]:not([hidden] *)) .dsh-mobile-topbar {
+    display:none;
+  }
+  html:has(.dsh-mobile-shell[data-office-chat-active]) [data-center-col]:has([data-help-index]:not([hidden] *)) {
+    padding-top:0;
+  }
+  html:has(.dsh-mobile-shell[data-office-chat-active]) [data-center-col]:has([data-help-index]:not([hidden] *)) header:has(> [data-conversation-header-leading]) {
+    min-height:var(--dsh-frame-header-inset);
+    padding:var(--dsh-mobile-safe-top) 12px 0 18px;
+  }
+  html:has(.dsh-mobile-shell[data-office-chat-active]) [data-center-col]:has([data-help-index]:not([hidden] *)) div:has(> nav):has(.dsh-help-workspace-title) {
+    margin:0;
+    padding:0;
+    mask-image:none;
+  }
+  html:has(.dsh-mobile-shell[data-office-chat-active]) [data-center-col]:has([data-help-index]:not([hidden] *)) div:has(> nav):has(.dsh-help-workspace-title) > nav {
+    display:none;
+  }
+  html:has(.dsh-mobile-shell[data-office-chat-active]) [data-center-col]:has([data-help-index]:not([hidden] *)) div:has(> nav):has(.dsh-help-workspace-title) + div {
+    gap:4px;
+    margin-inline-start:6px;
+  }
+  html:has(.dsh-mobile-shell[data-office-chat-active]) [data-center-col]:has([data-help-index]:not([hidden] *)) .dsh-help-workspace-title {
+    display:block;
+    margin:0;
+    color:var(--dsw-alias-label-primary);
+    font-size:15px;
+    font-weight:680;
+  }
+  html:has(.dsh-mobile-shell[data-office-chat-active]) [data-center-col]:has([data-help-index]:not([hidden] *)) [data-conversation-header-corner] {
+    margin:0;
+  }
+  html:has(.dsh-mobile-shell[data-office-chat-active]) [data-center-col]:has([data-help-index]:not([hidden] *)) .dsh-help-new-chat {
+    display:block;
+    margin:0;
+    min-height:44px;
+    padding:0 9px;
+    border:0;
+    border-radius:8px;
+    background:transparent;
+    color:var(--office-accent,var(--dsw-alias-state-business-primary));
+    font:650 13px/1 var(--dsh-font-family-text,system-ui);
+    white-space:nowrap;
+  }
+  html:has(.dsh-mobile-shell[data-office-chat-active]) [data-center-col]:has([data-help-index]:not([hidden] *)) .dsh-help-new-chat:is(:hover,:focus-visible) {
+    background:var(--dsw-alias-interactive-bg-hover);
+  }
+
+  /* The editor and its normal control row share a track when the draft is empty. */
+  [data-conversation-content]:has([data-help-index]) [data-composer-card]:has(> [data-input-scroll] [data-composer-placeholder]) {
+    --help-composer-trailing:50px;
+    position:relative;
+    display:grid;
+    align-items:center;
+    min-height:52px;
+    border:1px solid var(--dsw-alias-border-l3);
+    border-radius:14px;
+    box-shadow:none;
+  }
+  [data-conversation-content]:has([data-help-index]) [data-composer-card]:has(> [data-input-scroll] [data-composer-placeholder]):has(.dsh-composer-mic) {
+    --help-composer-trailing:96px;
+  }
+  [data-conversation-content]:has([data-help-index]) [data-composer-card]:has(> [data-input-scroll] [data-composer-placeholder]) > [data-input-scroll] {
+    z-index:1;
+    grid-area:1/1;
+    margin:0 var(--help-composer-trailing) 0 48px;
+  }
+  [data-conversation-content]:has([data-help-index]) [data-composer-card]:has(> [data-input-scroll] [data-composer-placeholder]) > [data-input-scroll] + div {
+    grid-area:1/1;
+    gap:4px;
+    padding:3px;
+    pointer-events:none;
+  }
+  [data-conversation-content]:has([data-help-index]) [data-composer-card]:has(> [data-input-scroll] [data-composer-placeholder]) > [data-input-scroll] + div > div {
+    gap:2px;
+    pointer-events:auto;
+  }
+  [data-conversation-content]:has([data-help-index]) [data-composer-card]:has(> [data-input-scroll] [data-composer-placeholder]) > [data-input-scroll] + div > div > button {
+    min-width:44px;
+    min-height:44px;
+    border-radius:10px;
+    transform:none;
+  }
+  [data-conversation-content]:has([data-help-index]) [data-composer-card] :is([data-composer-input],[data-composer-placeholder]) {
+    padding-inline-start:4px;
+  }
+  [data-conversation-content]:has([data-help-index]) [data-composer-placeholder] {
+    inset-inline-start:0;
+    font-size:0;
+  }
+  [data-conversation-content]:has([data-help-index]) [data-composer-placeholder]::before {
+    content:"Message DSH…";
+    font-size:15px;
+  }
+  [data-conversation-content]:has([data-help-index]) [data-composer-dock] {
+    min-height:0;
+    padding-top:0;
+  }
+
   .dsh-help-panel {
     inset:0;
     width:100vw;
@@ -692,12 +832,16 @@ export const OFFICE_HELP_CSS = `
     padding:14px;
     border-radius:12px;
   }
-  .dsh-help-card__guide {
-    grid-template-columns:1fr;
-  }
   .dsh-help-step__actions button {
     flex:1 1 auto;
     min-height:44px;
+  }
+}
+
+@media(max-width:360px) {
+  .dsh-help-index__link {
+    min-height:49px;
+    padding-block:6px;
   }
 }
 

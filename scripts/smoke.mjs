@@ -449,6 +449,12 @@ const handleFixtureRequest = async (req, res) => {
         textResponse(res, 'VALUATION_RESTRICTION_RELEASE_COMPLETE');
         return;
       }
+      if (/"text":"\/help *"/u.test(messages)) {
+        if (lastToolResultText.includes('Connect work email')) textResponse(res, 'Choose a guide.');
+        else if (messages.includes('Use `office_help` to present the relevant bundled guide.')) toolUseResponse(res, 'office_help', {});
+        else toolUseResponse(res, 'skill', { name: 'help' });
+        return;
+      }
       if (messages.includes('OFFICE_HELP_NATURAL_PROOF') || messages.includes('OFFICE_HELP_SLASH_PROOF')) {
         const natural = messages.includes('OFFICE_HELP_NATURAL_PROOF');
         const toolInput = natural ? { query: 'start a property valuation', step_id: 'start-valuation' } : { query: 'approve a brochure' };

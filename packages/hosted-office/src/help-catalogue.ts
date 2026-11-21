@@ -17,6 +17,7 @@ export interface HelpStep {
 export interface HelpGuide {
   readonly id: string;
   readonly title: string;
+  readonly listTitle?: string;
   readonly summary: string;
   readonly keywords: readonly string[];
   readonly sections: readonly string[];
@@ -114,6 +115,7 @@ export const helpGuides: readonly HelpGuide[] = [
   {
     id: 'start-property-valuation',
     title: 'Start a valuation from a property',
+    listTitle: 'Start a property valuation',
     summary: 'Open the CRM property and prepare a private valuation conversation with its current authorised facts.',
     keywords: ['valuation', 'valuer', 'report', 'appraisal', 'property valuation', 'start valuation'],
     sections: ['properties'],

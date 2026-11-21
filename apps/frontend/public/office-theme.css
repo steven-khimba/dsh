@@ -116,6 +116,27 @@ html[data-office-theme][data-appearance="dark"] body {
   --dsw-alias-tooltip-bg: #38383a;
 }
 
+/* The workspace uses viewport-fit=cover. Keep native layouts within the safe
+   area until the compact Office shell takes over rendering its own insets. */
+html[data-office-theme] #root {
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+
+@media (max-width: 767px) {
+  html[data-office-theme]:has(.dsh-mobile-shell),
+  html[data-office-theme]:has(.dsh-mobile-shell) body {
+    background-color: var(--paper);
+  }
+
+  html[data-office-theme]:has(.dsh-mobile-shell) #root {
+    /* The header is positioned from the footer using the same viewport height. */
+    height: 100dvh;
+    padding: 0;
+  }
+}
+
 /* Wide chat tables remain scrollable without relying on hover. */
 body .md-table-wide[tabindex] {
   overflow-x: auto !important;

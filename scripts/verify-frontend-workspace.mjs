@@ -331,6 +331,116 @@ async function verifyAgencyMobileShellHeader(page, heading) {
   await page.setViewportSize({ width: 1440, height: 960 });
 }
 
+/** @param {import('playwright').Page} page @param {string | undefined} screenshotDirectory */
+async function verifyMobileShell(page, screenshotDirectory) {
+  assert(agencyShellEnabled, 'Mobile qualification requires the agency shell');
+  await page.evaluate(() => {
+    globalThis.document.documentElement.dataset.officeTheme = 'dsh';
+    globalThis.document.querySelector('meta[name="viewport"]')?.setAttribute('content', 'width=device-width, initial-scale=1, viewport-fit=cover');
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('navigation', { name: 'Primary', exact: true }).getByRole('button', { name: 'Properties', exact: true }).click();
+  await page.locator('.dsh-mobile-topbar').getByRole('heading', { name: 'Properties', exact: true }).waitFor({ state: 'visible' });
+  if (screenshotDirectory) {
+    await mkdir(screenshotDirectory, { recursive: true });
+    for (const appearance of ['dark', 'light']) {
+      await page.evaluate(value => { globalThis.document.documentElement.dataset.appearance = value; }, appearance);
+      await page.screenshot({ path: resolve(screenshotDirectory, `properties-shell-${appearance}.png`) });
+    }
+  }
+  for (const width of [320, 375, 390, 430]) {
+    for (const height of [667, 844, 740]) {
+      await page.setViewportSize({ width, height });
+      const header = await page.locator('.dsh-mobile-topbar').boundingBox();
+      const nav = await page.locator('.dsh-mobile-nav').boundingBox();
+      assert(header && nav && Math.abs(header.y) <= 1 && Math.abs(nav.y + nav.height - height) <= 1,
+        `Fixed mobile chrome outside viewport: ${JSON.stringify({ width, height, header, nav })}`);
+      const headerHit = await page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'New chat', exact: true }).evaluate(element => {
+        const bounds = element.getBoundingClientRect();
+        return element.contains(element.ownerDocument.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+      });
+      assert(headerHit, 'Mobile header is geometrically present but clipped or covered');
+      const targets = await page.locator('.dsh-mobile-nav__item').evaluateAll(elements => elements.map(element => {
+        const bounds = element.getBoundingClientRect();
+        return { left: bounds.left, right: bounds.right, height: bounds.height, width: bounds.width };
+      }));
+      assert(targets.every(target => target.left >= 0 && target.right <= width && target.width >= 44 && target.height >= 44),
+        `Mobile navigation targets are too small or clipped: ${JSON.stringify({ width, height, targets })}`);
+      assert.equal(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth), true, 'Mobile shell overflows horizontally');
+      const people = page.locator('.dsh-mobile-nav').getByRole('button', { name: 'People', exact: true });
+      await people.click();
+      assert.equal(await page.locator('.dsh-mobile-nav [aria-current="page"]').count(), 1);
+      assert.equal(await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).getAttribute('aria-current'), null);
+      assert.equal(await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).evaluate(element => globalThis.getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)');
+
+      if (width === 320 && height === 667) {
+        const title = page.locator('.dsh-mobile-topbar h1');
+        const before = await title.boundingBox();
+        assert.equal(await page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true }).count(), 0);
+        const frame = page.frameLocator('iframe.dsh-office-account-panel:visible');
+        await frame.getByRole('button', { name: 'Offer back' }).click();
+        const back = page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true });
+        await back.waitFor({ state: 'visible' });
+        const after = await title.boundingBox();
+        const backBounds = await back.boundingBox();
+        assert(before && after && backBounds && Math.abs(before.x - 18) <= 1 && after.x >= backBounds.x + backBounds.width
+          && backBounds.width >= 44 && backBounds.height >= 44,
+        `Mobile title does not align at the root or clear Back on detail: ${JSON.stringify({ before, after, backBounds })}`);
+        await back.click();
+        await waitFor('mobile back action', async () => await frame.locator('#back-count').textContent() === '1');
+        await back.waitFor({ state: 'hidden' });
+      }
+      if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, `mobile-${width}-${height}.png`) });
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  // Desktop WebKit has no system cut-outs. Exercise the same CSS with
+  // non-zero safe-area values to check both bars and the embedded panel.
+  const simulatedInsets = await page.addStyleTag({ content: ':root{--dsh-mobile-safe-top:59px;--dsh-mobile-safe-bottom:34px;--dsh-mobile-safe-left:12px;--dsh-mobile-safe-right:16px}' });
+  const [header, panel, nav, newChat, today] = await Promise.all([
+    page.locator('.dsh-mobile-topbar').boundingBox(),
+    page.locator('[data-center-col] [data-global-panel]').boundingBox(),
+    page.locator('.dsh-mobile-nav').boundingBox(),
+    page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'New chat', exact: true }).boundingBox(),
+    page.locator('.dsh-mobile-nav').getByRole('button', { name: 'Today', exact: true }).boundingBox(),
+  ]);
+  assert(header && panel && nav && newChat && today
+    && Math.abs(header.y) <= 1 && Math.abs(nav.y + nav.height - 844) <= 1
+    && Math.abs(panel.y - (header.y + header.height)) <= 1
+    && Math.abs(panel.y + panel.height - nav.y) <= 1
+    && panel.x >= 12 && panel.x + panel.width <= 390 - 16
+    && newChat.y >= 59 && newChat.x + newChat.width <= 390 - 16
+    && today.x >= 12 && today.y + today.height <= 844 - 34,
+  `Mobile shell controls or panel overlap the safe area: ${JSON.stringify({ header, panel, nav, newChat, today })}`);
+  if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'mobile-safe-area.png') });
+  await simulatedInsets.evaluate(style => { style.parentNode?.removeChild(style); });
+  await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Scheduled tasks', exact: true }).click();
+  const schedule = page.getByTestId('office-schedule-page');
+  await schedule.getByRole('button', { name: 'New task', exact: true }).click();
+  const editor = page.locator('aside[aria-label="New scheduled task"]');
+  await editor.waitFor({ state: 'visible' });
+  const scheduleBack = page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true });
+  await scheduleBack.waitFor({ state: 'visible' });
+  await scheduleBack.click();
+  await editor.waitFor({ state: 'hidden' });
+  await scheduleBack.waitFor({ state: 'hidden' });
+  await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Email', exact: true }).click();
+  await page.getByRole('region', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
+  const accounts = await emailAction(page, 'mailbox', { action: 'accounts' });
+  const folders = await emailAction(page, 'mailbox', { action: 'folders', account: accounts.defaultAccount });
+  const folder = folders.folders.find(item => item.specialUse === '\\Inbox')?.path ?? folders.folders[0].path;
+  const messages = await emailAction(page, 'mailbox', { action: 'list', account: accounts.defaultAccount, folder, limit: 20, offset: 0 });
+  const subject = messages.messages[0].subject;
+  await page.getByRole('button', { name: new RegExp(subject.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).first().click();
+  const emailBack = page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true });
+  await emailBack.waitFor({ state: 'visible' });
+  await emailBack.click();
+  await emailBack.waitFor({ state: 'hidden' });
+  await page.locator('.email-list').waitFor({ state: 'visible' });
+}
+
 /** @param {import('playwright').Page} page */
 async function verifyOfficeHelp(page) {
   const panel = page.getByRole('dialog', { name: 'DSH Help' });
@@ -411,6 +521,81 @@ async function verifyOfficeHelp(page) {
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await page.getByText('OFFICE_HELP_NATURAL_COMPLETE', { exact: true }).waitFor();
   await card.locator('[data-help-step="start-valuation"]').waitFor();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'New chat', exact: true }).click();
+  await card.waitFor({ state: 'hidden' });
+  await page.locator('[data-conversation-content][data-content-phase="hero"]').waitFor();
+  await composer.click();
+  await page.keyboard.type('/help ');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  const catalogue = page.locator('[data-help-index]');
+  await catalogue.getByRole('heading', { name: 'Help guides' }).waitFor({ timeout: 30_000 });
+  await page.locator('[data-dsh-help-catalogue-tail]').waitFor();
+  const guideRows = catalogue.getByRole('link');
+  assert.deepEqual(await guideRows.allTextContents(), [
+    'Prepare and approve a brochure',
+    'Start a property valuation',
+    'Set up the agency brand',
+    'Connect work email',
+  ]);
+  const header = page.locator('header:has(> [data-conversation-header-leading])');
+  const compactComposer = page.locator('[data-composer-card]:visible');
+  const compactInput = compactComposer.locator('[data-composer-input]');
+  await header.getByText('Workspace', { exact: true }).waitFor();
+  await page.locator('.dsh-mobile-topbar').waitFor({ state: 'hidden' });
+  assert.equal(await compactInput.getAttribute('aria-multiline'), 'true');
+  await page.getByText('Choose a guide.', { exact: true }).waitFor({ state: 'hidden' });
+  await page.locator('[data-dsh-help-run-summary]').waitFor({ state: 'hidden' });
+  for (const size of [{ width: 390, height: 844 }, { width: 320, height: 568 }]) {
+    await page.setViewportSize(size);
+    const formBounds = await compactComposer.boundingBox();
+    const navBounds = await page.getByRole('navigation', { name: 'Primary' }).boundingBox();
+    const headerBounds = await header.boundingBox();
+    const chatStart = await header.getByRole('button', { name: 'New chat', exact: true }).boundingBox();
+    assert(formBounds && navBounds && formBounds.height <= 60 && formBounds.y + formBounds.height <= navBounds.y);
+    assert(headerBounds && chatStart && headerBounds.height <= 60
+      && chatStart.x + chatStart.width <= size.width);
+    const titleFits = await header.getByRole('heading', { name: 'Workspace', exact: true }).evaluate(title => {
+      const cluster = title.closest('div:has(> nav)');
+      return !!cluster && title.getBoundingClientRect().right <= cluster.getBoundingClientRect().right + 1;
+    });
+    assert(titleFits, `Mobile Help title is clipped at ${size.width}px`);
+    const formActions = await Promise.all(['Attach files', 'Record voice note', 'Send message'].map(name =>
+      compactComposer.getByRole('button', { name, exact: true }).boundingBox()));
+    const inputBounds = await compactInput.boundingBox();
+    for (const button of formActions) {
+      assert(button && inputBounds && button.height >= 43 && button.width >= 43
+        && (button.x + button.width <= inputBounds.x || inputBounds.x + inputBounds.width <= button.x),
+      `Composer control size or position is wrong at ${size.width}px: ${JSON.stringify({ button, inputBounds })}`);
+    }
+    assert(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth),
+      `Help catalogue overflows at ${size.width}px`);
+    const rowBounds = await guideRows.last().boundingBox();
+    assert(rowBounds && rowBounds.height >= 44 && rowBounds.y + rowBounds.height <= formBounds.y,
+      `Help guide rows are clipped at ${size.width}px`);
+    if (screenshots) await page.screenshot({ path: resolve(screenshots, `chat-help-catalogue-${size.width}.png`), animations: 'disabled' });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  const attachmentPicker = page.waitForEvent('filechooser', { timeout: 5_000 });
+  await compactComposer.getByRole('button', { name: 'Attach files' }).click();
+  assert.equal((await attachmentPicker).isMultiple(), true);
+  await compactComposer.getByRole('button', { name: 'Record voice note' }).click();
+  const voiceDialog = page.getByRole('dialog', { name: 'Record voice note' });
+  await voiceDialog.waitFor();
+  await voiceDialog.getByRole('button', { name: /^(Cancel|Close)$/u }).click();
+  await voiceDialog.waitFor({ state: 'hidden' });
+  const emailGuide = guideRows.getByText('Connect work email', { exact: true });
+  await emailGuide.click();
+  await panel.locator('[data-help-guide="connect-work-email"]').waitFor();
+  await panel.getByRole('button', { name: 'Close Help' }).click();
+  await waitFor('Help guide link focus restoration', () => catalogue.getByRole('link', { name: 'Connect work email' })
+    .evaluate(link => link === link.ownerDocument.activeElement), 5_000);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await catalogue.getByRole('heading', { name: 'Help guides' }).waitFor();
+  await header.getByRole('button', { name: 'New chat', exact: true }).click();
+  await catalogue.waitFor({ state: 'hidden' });
+  await page.locator('.dsh-mobile-topbar').waitFor({ state: 'visible' });
 
   const emailLink = new URL(href);
   emailLink.searchParams.set('help', 'connect-work-email');
@@ -523,6 +708,12 @@ try {
       theme: { appearance: 'light' },
     }),
   }));
+  if (helpOnly) await context.route('**/office-drafts/chat%3A*', route => {
+    const method = route.request().method();
+    if (method === 'GET') return route.fulfill({ status: 404, json: { error: 'Private draft not found' } });
+    if (method === 'DELETE') return route.fulfill({ status: 204 });
+    return route.continue();
+  });
   const accountLaunch = { intent: 'account', section: 'work', destination: '#work/files' };
   let launchReceipt = 'frontend-proof-launch';
   let launchReads = 0;
@@ -604,6 +795,13 @@ try {
   if (helpOnly) {
     await verifyOfficeHelp(page);
     assert.deepEqual(pageErrors, [], `Help workspace page errors: ${pageErrors.join(' | ')}`);
+    return;
+  }
+  const screenshotDirectory = process.env.DSH_SIDEBAR_SCREENSHOT_DIR;
+  if (mobileOnly) {
+    await verifyMobileShell(page, screenshotDirectory);
+    assert.deepEqual(pageErrors, []);
+    console.log(JSON.stringify({ passed: true, browser: webkitBrowser ? 'webkit' : 'chromium', mobileOnly: true, pageErrors }));
     return;
   }
   // Exercise the native shell modal, not a replica inside the account fixture.
@@ -846,7 +1044,6 @@ try {
   const avatarBounds = await accountSettings.boundingBox();
   assert(menuBounds && avatarBounds && menuBounds.y + menuBounds.height <= avatarBounds.y + 1, 'The account menu was not anchored above the avatar');
   assert.equal(await accountSettings.getAttribute('aria-expanded'), 'true', 'The account menu did not expose its open state');
-  const screenshotDirectory = process.env.DSH_SIDEBAR_SCREENSHOT_DIR;
   if (screenshotDirectory) {
     await mkdir(screenshotDirectory, { recursive: true });
     await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-light.png') });
@@ -988,82 +1185,6 @@ try {
     if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'account-menu-mobile.png') });
     await page.keyboard.press('Escape');
     await accountMenu.waitFor({ state: 'hidden' });
-  }
-  if (mobileOnly) {
-    assert(agencyShellEnabled, 'Mobile qualification requires the agency shell');
-    for (const width of [320, 375, 390, 430]) {
-      for (const height of [667, 844, 740]) {
-        await page.setViewportSize({ width, height });
-        const header = await page.locator('.dsh-mobile-topbar').boundingBox();
-        const nav = await page.locator('.dsh-mobile-nav').boundingBox();
-        assert(header && nav && Math.abs(header.y) <= 1 && Math.abs(nav.y + nav.height - height) <= 1,
-          `Fixed mobile chrome outside viewport: ${JSON.stringify({ width, height, header, nav })}`);
-        const headerHit = await page.locator('.dsh-mobile-topbar button').evaluate(element => {
-          const bounds = element.getBoundingClientRect();
-          return element.contains(element.ownerDocument.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
-        });
-        assert(headerHit, 'Mobile header is geometrically present but clipped or covered');
-        const targets = await page.locator('.dsh-mobile-nav__item').evaluateAll(elements => elements.map(element => {
-          const bounds = element.getBoundingClientRect();
-          return { left: bounds.left, right: bounds.right, height: bounds.height, width: bounds.width };
-        }));
-        assert(targets.every(target => target.left >= 0 && target.right <= width && target.width >= 44 && target.height >= 44),
-          `Mobile navigation targets are too small or clipped: ${JSON.stringify({ width, height, targets })}`);
-        assert.equal(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth), true, 'Mobile shell overflows horizontally');
-        const people = page.locator('.dsh-mobile-nav').getByRole('button', { name: 'People', exact: true });
-        await people.click();
-        assert.equal(await page.locator('.dsh-mobile-nav [aria-current="page"]').count(), 1);
-        assert.equal(await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).getAttribute('aria-current'), null);
-        assert.equal(await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).evaluate(element => globalThis.getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)');
-
-        if (width === 320 && height === 667) {
-          const title = page.locator('.dsh-mobile-topbar h1');
-          const before = await title.boundingBox();
-          assert.equal(await page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true }).count(), 0);
-          const frame = page.frameLocator('iframe.dsh-office-account-panel:visible');
-          await frame.getByRole('button', { name: 'Offer back' }).click();
-          const back = page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true });
-          await back.waitFor({ state: 'visible' });
-          const after = await title.boundingBox();
-          const backBounds = await back.boundingBox();
-          assert(before && after && backBounds && Math.abs(before.x - after.x) <= 1 && backBounds.width >= 44 && backBounds.height >= 44,
-            `Mobile back slot moves the title or clips its target: ${JSON.stringify({ before, after, backBounds })}`);
-          await back.click();
-          await waitFor('mobile back action', async () => await frame.locator('#back-count').textContent() === '1');
-          await back.waitFor({ state: 'hidden' });
-        }
-        if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, `mobile-${width}-${height}.png`) });
-      }
-    }
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Scheduled tasks', exact: true }).click();
-    const schedule = page.getByTestId('office-schedule-page');
-    await schedule.getByRole('button', { name: 'New task', exact: true }).click();
-    const editor = page.locator('aside[aria-label="New scheduled task"]');
-    await editor.waitFor({ state: 'visible' });
-    const scheduleBack = page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true });
-    await scheduleBack.waitFor({ state: 'visible' });
-    await scheduleBack.click();
-    await editor.waitFor({ state: 'hidden' });
-    await scheduleBack.waitFor({ state: 'hidden' });
-    await page.locator('.dsh-mobile-nav').getByRole('button', { name: 'More', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Email', exact: true }).click();
-    await page.getByRole('region', { name: 'Email', exact: true }).waitFor({ state: 'visible' });
-    const accounts = await emailAction(page, 'mailbox', { action: 'accounts' });
-    const folders = await emailAction(page, 'mailbox', { action: 'folders', account: accounts.defaultAccount });
-    const folder = folders.folders.find(item => item.specialUse === '\\Inbox')?.path ?? folders.folders[0].path;
-    const messages = await emailAction(page, 'mailbox', { action: 'list', account: accounts.defaultAccount, folder, limit: 20, offset: 0 });
-    const subject = messages.messages[0].subject;
-    await page.getByRole('button', { name: new RegExp(subject.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).first().click();
-    const emailBack = page.locator('.dsh-mobile-topbar').getByRole('button', { name: 'Back', exact: true });
-    await emailBack.waitFor({ state: 'visible' });
-    await emailBack.click();
-    await emailBack.waitFor({ state: 'hidden' });
-    await page.locator('.email-list').waitFor({ state: 'visible' });
-    assert.deepEqual(pageErrors, []);
-    console.log(JSON.stringify({ passed: true, browser: webkitBrowser ? 'webkit' : 'chromium', mobileOnly: true, pageErrors }));
-    return;
   }
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();

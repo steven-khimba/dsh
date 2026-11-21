@@ -20,6 +20,9 @@ export function themeWorkspace(response: Response, appearance: AppearancePrefere
     // Native RPC and WebSocket URLs are relative to the document base. Static
     // asset URLs are absolute, while local development retains /workspace/.
     .on('base', { element(element) { element.setAttribute('href', assetRoot); } })
+    .on('meta[name="viewport"]', { element(element) {
+      element.setAttribute('content', 'width=device-width, initial-scale=1, viewport-fit=cover');
+    } })
     .on('html', { element(element) {
       element.setAttribute('data-office-theme', 'dsh');
       element.setAttribute('data-appearance-preference', appearance);
