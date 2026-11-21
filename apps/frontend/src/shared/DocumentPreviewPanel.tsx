@@ -283,7 +283,13 @@ function Panel({ client, scopeKey, request, opener, onClose, onAddTodo, chat }: 
     }}>
     <div className="document-preview-shell">
       <header className="document-preview-header">
-        <div className="document-preview-title"><h2 id={titleId} title={filename}>{filename}</h2><p id={statusId}>{state?.converted ? 'Converted preview' : 'Document preview'}{state?.spreadsheetLayout ? ' · Uses spreadsheet print layout' : ''}</p></div>
+        <div className="document-preview-title">
+          <h2 id={titleId} title={filename}>{filename}</h2>
+          <p id={statusId}>
+            <span>{state?.converted ? 'Converted preview' : 'Document preview'}{state?.spreadsheetLayout ? ' · Uses spreadsheet print layout' : ''}</span>
+            {ready && pages.length === 1 ? <> <span aria-hidden="true">·</span> <span>Page 1 of 1</span></> : null}
+          </p>
+        </div>
         <div className="document-preview-actions">
           {canReadText ? <GhostIconButton icon="select-text" label="Select text" aria-pressed={textMode} onClick={toggleText} /> : null}
           {ready && !textMode ? <div ref={zoomGroup} className="document-preview-zoom">

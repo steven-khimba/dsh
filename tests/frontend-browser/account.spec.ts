@@ -230,6 +230,7 @@ test('a failing or stalled document status replaces the spinner on mobile and ca
 
   await retry.click();
   await expect(preview.getByRole('img', { name: 'Page 1' })).toBeVisible();
+  await expect(preview.getByText('Page 1 of 1', { exact: true })).toBeVisible();
   await expect(preview.getByRole('navigation', { name: 'Preview page navigation' })).toHaveCount(0);
   await expect(alert).toHaveCount(0);
 });
