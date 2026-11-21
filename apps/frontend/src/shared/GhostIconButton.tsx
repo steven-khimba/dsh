@@ -10,6 +10,9 @@ export type GhostIcon =
   | 'merge'
   | 'privacy'
   | 'search'
+  | 'zoom-in'
+  | 'download'
+  | 'select-text'
   | 'filter'
   | 'settings'
   | 'chat'
@@ -70,6 +73,12 @@ function Icon({ name }: { readonly name: GhostIcon }): ReactElement {
       return <svg {...common}><path d="M12 3 20 6v5c0 5-3.4 8.4-8 10-4.6-1.6-8-5-8-10V6l8-3Z" /><path d="M12 10v4m0 3h.01" /></svg>;
     case 'search':
       return <svg {...common}><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>;
+    case 'zoom-in':
+      return <svg {...common}><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5M7.5 10.5h6m-3-3v6" /></svg>;
+    case 'download':
+      return <svg {...common}><path d="M12 3v12m-5-5 5 5 5-5M5 17v4h14v-4" /></svg>;
+    case 'select-text':
+      return <svg {...common}><path d="M4 8V4h4m8 0h4v4M4 16v4h4m8 0h4v-4M8 10h8m-8 4h6" /></svg>;
     case 'filter':
       return <svg {...common}><path d="M4 6h16M7 12h10M10 18h4" /><circle cx="8" cy="6" r="1.5" fill="currentColor" stroke="none" /><circle cx="15" cy="12" r="1.5" fill="currentColor" stroke="none" /><circle cx="12" cy="18" r="1.5" fill="currentColor" stroke="none" /></svg>;
     case 'settings':

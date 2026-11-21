@@ -2,6 +2,80 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
+/**
+ * @param {import('playwright').Page} page
+ * @param {import('playwright').Locator} composer
+ * @param {readonly { method: string; path: string }[]} browserRequests
+ */
+export async function verifyDocumentPreviewQuotes(page, composer, browserRequests) {
+  const previewFilename = 'document-quote-proof.docx';
+  const previewRoute = '**/api/document-previews';
+  const imageRoute = '**/document-quote-proof.png';
+  const quoteText = 'The selected report passage. This sentence stays out of the quote.';
+  const secondQuote = 'A second excerpt on a different page.';
+  await page.route(previewRoute, route => route.fulfill({
+    headers: { 'x-office-organisation': 'frontend-proof-org' },
+    json: {
+      previewId: 'document-quote-proof', status: 'ready', filename: previewFilename, pageCount: 2,
+      contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      converted: true, spreadsheetLayout: false, downloadUrl: '/document-quote-proof.docx',
+      pages: [quoteText, secondQuote].map((text, index) => ({
+        page: index + 1, width: 600, height: 800, url: '/document-quote-proof.png', text,
+      })),
+    },
+  }));
+  await page.route(imageRoute, route => route.fulfill({
+    contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAGCAIAAABrW6giAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4jwQYKOUAAO3sR7lDwehJAAAAAElFTkSuQmCC', 'base64'),
+  }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  const question = 'Can you compare the report excerpts?';
+  await composer.fill(question);
+  const promptsBeforeQuote = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/prompt').length;
+  await composer.evaluate((editor, filename) => {
+    const sessionId = editor.closest('[data-conversation-session]')?.getAttribute('data-conversation-session');
+    if (!sessionId) throw new Error('Document preview proof needs a retained chat');
+    editor.ownerDocument.defaultView?.dispatchEvent(new CustomEvent('dsh-office:document-preview', { detail: {
+      source: { owner: 'workspace-event', sessionId, eventSeq: 1, index: 0 }, filename,
+    } }));
+  }, previewFilename);
+  const preview = page.getByRole('dialog', { name: previewFilename, exact: true });
+  await preview.getByRole('button', { name: 'Select text', exact: true }).click();
+  const addQuote = preview.getByRole('button', { name: 'Add to chat', exact: true });
+  assert.equal(await addQuote.isEnabled(), false, 'Document quote was available before a selection');
+  const excerpts = ['The selected report passage.', secondQuote];
+  for (const [index, excerpt] of excerpts.entries()) {
+    const pageNumber = index + 1;
+    if (index > 0) await preview.getByRole('button', { name: `Page ${pageNumber}`, exact: true }).click();
+    await preview.getByRole('article', { name: `Page ${pageNumber} text`, exact: true })
+      .locator('.document-preview-reading__text').evaluate((element, length) => {
+        const text = element.firstChild;
+        if (!text) throw new Error('No document text to select');
+        const range = element.ownerDocument.createRange();
+        range.setStart(text, 0);
+        range.setEnd(text, length);
+        const selection = element.ownerDocument.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      }, excerpt.length);
+    await addQuote.click();
+    await preview.getByText(`Page ${pageNumber} excerpt added to the chat draft.`, { exact: true }).waitFor();
+  }
+  await preview.getByRole('button', { name: 'Close preview', exact: true }).click();
+  await preview.waitFor({ state: 'hidden' });
+  const quotes = composer.locator('[data-composer-quote]');
+  assert.equal(await quotes.count(), 2, 'The excerpts did not become two native draft quotes');
+  const citation = await quotes.first().textContent() ?? '';
+  assert.ok(citation.includes(previewFilename) && citation.includes('Page 1'), 'The native quote lost its source citation');
+  assert.ok(!citation.includes('This sentence stays out of the quote.'), 'The native quote included unselected text');
+  assert.match(await composer.innerText(), /Can you compare the report excerpts\?/u);
+  assert.equal(browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/prompt').length,
+    promptsBeforeQuote, 'Adding a document quote submitted the chat');
+  await composer.fill('');
+  await page.unroute(previewRoute);
+  await page.unroute(imageRoute);
+  await page.setViewportSize({ width: 1440, height: 960 });
+}
+
 /** @param {Record<string, any>} env @param {Record<string, any>} state */
 export async function verifyWorkspaceChat(env, state) {
   const {
@@ -137,6 +211,8 @@ export async function verifyWorkspaceChat(env, state) {
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await page.getByText('The local integration test completed successfully.', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
   await page.getByText('The model received the valuation skill instructions.', { exact: true }).waitFor({ state: 'visible' });
+
+  await verifyDocumentPreviewQuotes(page, composer, browserRequests);
 
   const tableScroll = page.locator('.md-table-wide[tabindex]').last();
   await tableScroll.waitFor({ state: 'visible' });

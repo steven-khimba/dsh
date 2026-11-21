@@ -7,6 +7,7 @@ import { installWorkspaceStyle } from './adapters/workspace-style.js';
 import type { OfficeWorkspaceContext, WorkspaceProfileSource } from './contracts/workspace-host.js';
 import { DialogActivityProvider } from './shared/Dialog.js';
 import { DocumentPreviewProvider } from './shared/DocumentPreviewPanel.js';
+import type { DocumentPreviewChat } from './shared/document-preview.js';
 import { createOfficeClient } from './adapters/office-client.js';
 import { notifyTodoChanged } from './adapters/todo-invalidation.js';
 import { TodoCaptureDialog, type TodoCaptureInput } from './features/todo-capture/TodoCaptureDialog.js';
@@ -66,7 +67,7 @@ export function createEmailDirectory(source: WorkspaceProfileSource) {
 }
 
 /** Called by the existing hosted-office plugin with its authenticated context source. */
-export function mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceProfileSource, css: string): void {
+export function mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceProfileSource, css: string, capturePreviewChat?: () => DocumentPreviewChat | undefined): void {
   const directory = createEmailDirectory(source);
   let emailTarget: { id: string; parentId: string; organisationId: string; userId: string; workspaceId: string } | undefined;
   const emailTargetListeners = new Set<() => void>();
@@ -125,7 +126,7 @@ export function mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceP
     const client = useMemo(() => createOfficeClient({ ...(organisationId ? { organisationId } : {}), validateOrganisationResponse: true }), [organisationId]);
     const [capture, setCapture] = useState<{ readonly scope: string; readonly input: TodoCaptureInput }>();
     useEffect(() => () => { client.dispose(); }, [client]);
-    return organisationId ? <><DocumentPreviewProvider key={scopeKey} client={client} scopeKey={scopeKey} onAddTodo={input => { setCapture({ scope: scopeKey, input }); }}>{null}</DocumentPreviewProvider>{capture?.scope === scopeKey && todoCreateIdentity ? <TodoCaptureDialog key={JSON.stringify(capture.input)} input={capture.input} identity={todoCreateIdentity} client={client} onClose={() => { setCapture(undefined); }} onSaved={() => { setCapture(undefined); notifyTodoChanged(); }} /> : null}</> : null;
+    return organisationId ? <><DocumentPreviewProvider key={scopeKey} client={client} scopeKey={scopeKey} captureChat={capturePreviewChat} onAddTodo={input => { setCapture({ scope: scopeKey, input }); }}>{null}</DocumentPreviewProvider>{capture?.scope === scopeKey && todoCreateIdentity ? <TodoCaptureDialog key={JSON.stringify(capture.input)} input={capture.input} identity={todoCreateIdentity} client={client} onClose={() => { setCapture(undefined); }} onSaved={() => { setCapture(undefined); notifyTodoChanged(); }} /> : null}</> : null;
   }
   function EmailIcon(props: Record<string, unknown>) {
     const size = typeof props['size'] === 'number' ? props['size'] : 20;

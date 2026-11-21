@@ -14,7 +14,8 @@ import {
   type SnapshotStore,
 } from './launch-intent.js';
 import { installNativeAppearanceBridge, type NativeThemeRuntime } from './native-appearance.js';
-import { installNativeDraftRecovery } from './native-drafts.js';
+import { captureDocumentPreviewChat, installNativeDraftRecovery } from './native-drafts.js';
+import type { DocumentPreviewChat } from '../../../../apps/frontend/src/shared/document-preview.js';
 import { observeRunningToolResults } from './todo-agent-refresh.js';
 import {
   propertyWorkBinding,
@@ -166,7 +167,7 @@ moduleWindow.__ModuleLoader__.load({
     };
     const frontend = require('@dsh-office/frontend') as unknown as {
       style: string;
-      mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceProfileSource, css: string): void;
+      mountOfficeViews(ctx: OfficeWorkspaceContext, source: WorkspaceProfileSource, css: string, capturePreviewChat: () => DocumentPreviewChat | undefined): void;
     };
     const visualize = require('@nagi-ovo/dsh-visualize') as unknown as {
       inject?: readonly string[];
@@ -490,7 +491,16 @@ moduleWindow.__ModuleLoader__.load({
         applyNativeScheduleBridge(ctx, nativeSchedule, () => createOfficeSchedulePage(React, nativeSchedule.__officeScheduleView));
         applyDeliverableUx(ctx, nativeDeliverables);
         visualize.apply(ctx);
-        frontend.mountOfficeViews(ctx, contextStore, frontend.style);
+        frontend.mountOfficeViews(ctx, contextStore, frontend.style, () => {
+          const account = contextStore.getSnapshot();
+          if (!account?.userId || !account.organisationId) return undefined;
+          return captureDocumentPreviewChat(ctx, () => {
+            const current = contextStore.getSnapshot();
+            return ctx.layout.panelInfo.getSnapshot().activePanelId === null
+              && current?.userId === account.userId && current?.organisationId === account.organisationId
+              && current?.workspaceId === account.workspaceId;
+          });
+        });
         const openHelp = registerOfficeHelp(ctx);
         ctx.effect(installStyles, 'hosted-office: client styles');
         ctx.effect(() => () => clearTodoChatRequests(), 'hosted-office: To-Do conversation reservations');

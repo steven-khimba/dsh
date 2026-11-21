@@ -3,6 +3,7 @@ import {
   type DraftController, type DraftIdentity, type DraftRequestOptions, type DraftSnapshot, type DraftStatus,
 } from '../../../../apps/frontend/src/adapters/private-drafts.js';
 import { createOfficeClient } from '../../../../apps/frontend/src/adapters/office-client.js';
+import type { DocumentPreviewChat } from '../../../../apps/frontend/src/shared/document-preview.js';
 import type { LaunchContext, SnapshotStore } from './launch-intent.js';
 
 export type DraftIdentitySource = () => DraftIdentity | null;
@@ -50,6 +51,8 @@ interface NativeInputState {
 interface NativeInput {
   state: SnapshotStore<NativeInputState>;
   setDraft(text: string): void;
+  insertQuote(text: string, summary: { label: string; title: string; detail: string; body: string }): boolean;
+  focus(): void;
 }
 
 function composerFor(context: LaunchContext, sessionId: string): NativeInput | null {
@@ -58,6 +61,33 @@ function composerFor(context: LaunchContext, sessionId: string): NativeInput | n
   if (!binding?.ctx || typeof resolver.for !== 'function') return null;
   try { return resolver.for(binding.ctx); }
   catch { return null; } // Navigation may remove the retained binding before the next render.
+}
+
+/** Capture the visible chat at preview open so a later navigation cannot redirect its quotes. */
+export function captureDocumentPreviewChat(context: LaunchContext, chatIsActive: () => boolean): DocumentPreviewChat | undefined {
+  const activeChat = () => {
+    if (!chatIsActive()) return undefined;
+    const [chat, other] = Array.from(document.querySelectorAll<HTMLElement>('[data-conversation-session]'))
+      .filter(candidate => candidate.querySelector('[data-composer-input]')?.getClientRects().length);
+    return other ? undefined : chat;
+  };
+  const chat = activeChat();
+  const sessionId = chat?.dataset.conversationSession;
+  if (!sessionId) return undefined;
+  const input = composerFor(context, sessionId);
+  if (!input || typeof input.insertQuote !== 'function') return undefined;
+  const stillCurrent = () => activeChat() === chat && chat.dataset.conversationSession === sessionId
+    && composerFor(context, sessionId) === input;
+  return {
+    addExcerpt({ filename, page, text }) {
+      const title = filename.replace(/\s+/gu, ' ').trim();
+      const detail = `Page ${String(page)}`;
+      return stillCurrent() && input.insertQuote(`${title} · ${detail}\n\n${text}`, {
+        label: 'Document excerpt', title, detail, body: text,
+      });
+    },
+    focus() { if (stillCurrent()) input.focus(); },
+  };
 }
 
 /** Uses the native input's acknowledgement and editor state without simulating a send. */

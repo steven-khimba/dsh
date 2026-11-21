@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LaunchContext } from '../packages/hosted-office/src/client/launch-intent.js';
 import type { DraftSnapshot } from '../apps/frontend/src/adapters/private-drafts.js';
+import type { DocumentPreviewChat } from '../apps/frontend/src/shared/document-preview.js';
 // Keep DOM-dependent browser modules out of the Worker's TypeScript programme.
 const browserModule = ['../packages/hosted-office/src/client', 'native-drafts.js'].join('/');
-const { createDraftAction, installNativeDraftRecovery, nativeDraftRequest } = await import(browserModule) as {
+const { captureDocumentPreviewChat, createDraftAction, installNativeDraftRecovery, nativeDraftRequest } = await import(browserModule) as {
+  captureDocumentPreviewChat(context: LaunchContext, chatIsActive: () => boolean): DocumentPreviewChat | undefined;
   createDraftAction(label: string, action: () => void): unknown;
   nativeDraftRequest(path: string, options: { organisationId?: string; method?: string; headers?: Record<string, string>; body?: string }): Promise<unknown>;
   installNativeDraftRecovery(
@@ -59,6 +61,36 @@ it('creates non-submitting draft actions with their supplied behaviour', () => {
   expect(button).toMatchObject({ type: 'button', textContent: 'Use saved draft' });
   button.onclick?.();
   expect(action).toHaveBeenCalledOnce();
+});
+
+it('keeps document quotes in the captured chat and rejects a replaced chat or scope', () => {
+  const scopedInput = { insertQuote: vi.fn(() => true), focus: vi.fn() };
+  const createChat = (conversationSession: string) => ({
+    dataset: { conversationSession },
+    querySelector: () => ({ getClientRects: () => [{}] }),
+  });
+  const originalChat = createChat('valuation-chat');
+  let chat = originalChat;
+  let active = true;
+  const ctx = {
+    sessions: { binding: () => ({ ctx: {} }) },
+    conversation: { input: { for: () => scopedInput } },
+  } as unknown as LaunchContext;
+  vi.stubGlobal('document', { querySelectorAll: () => [chat] });
+  const target = captureDocumentPreviewChat(ctx, () => active);
+  const excerpt = { filename: 'Valuation.docx', page: 2, text: 'A selected passage.' };
+  expect(target?.addExcerpt(excerpt)).toBe(true);
+  expect(scopedInput.insertQuote).toHaveBeenCalledWith('Valuation.docx · Page 2\n\nA selected passage.', {
+    label: 'Document excerpt', title: 'Valuation.docx', detail: 'Page 2', body: excerpt.text,
+  });
+  chat = createChat('different-chat');
+  expect(target?.addExcerpt(excerpt)).toBe(false);
+  chat = originalChat;
+  active = false;
+  expect(target?.addExcerpt(excerpt)).toBe(false);
+  target?.focus();
+  expect(scopedInput.focus).not.toHaveBeenCalled();
+  expect(scopedInput.insertQuote).toHaveBeenCalledOnce();
 });
 
 function fixture() {

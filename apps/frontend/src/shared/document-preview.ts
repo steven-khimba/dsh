@@ -17,6 +17,11 @@ export interface DocumentPreviewRequest {
   readonly onPageDisplayed?: () => void;
 }
 
+export interface DocumentPreviewChat {
+  addExcerpt(excerpt: { readonly filename: string; readonly page: number; readonly text: string }): boolean;
+  focus(): void;
+}
+
 export const DOCUMENT_PREVIEW_EVENT = 'dsh-office:document-preview';
 
 export function openDocumentPreview(request: DocumentPreviewRequest): void {
