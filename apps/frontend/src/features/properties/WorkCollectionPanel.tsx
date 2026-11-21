@@ -32,7 +32,7 @@ import {
 import { isPreviewableDocument, openDocumentPreview } from "../../shared/document-preview.js";
 import { ViewingCalendarActions } from "./ViewingWorkflow.js";
 import {
-  viewingCalendarOptions,
+  loadViewingCalendarOptions,
   type ViewingCalendarOption,
 } from "./viewing-workflow.js";
 
@@ -372,11 +372,11 @@ export function WorkCollectionPanel({
   useEffect(() => {
     if (!hasProposedOpenViewing) return;
     let active = true;
-    Promise.resolve().then(() => client.mutate("integration.connection.status", {}))
-      .then(value => {
+    loadViewingCalendarOptions(client)
+      .then(options => {
         if (active) setCalendarChoices({
           scope: calendarScope,
-          options: viewingCalendarOptions(value),
+          options,
         });
       })
       .catch((error: unknown) => {

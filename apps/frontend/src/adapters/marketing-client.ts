@@ -235,7 +235,7 @@ export interface CreateMarketingPropertyInput {
 }
 
 export interface MarketingClient {
-  status(signal?: AbortSignal): Promise<{ readonly activeBrandId: string | null }>;
+  status(signal?: AbortSignal): Promise<{ readonly activeBrandId: string | null; readonly photoOptimisationConfigured: boolean }>;
   enable(signal?: AbortSignal): Promise<void>;
   listProperties(input?: GuidedPropertyListInput, signal?: AbortSignal): Promise<GuidedPropertyPage>;
   createProperty(input: CreateMarketingPropertyInput, operationId: string, signal?: AbortSignal): Promise<MarketingProperty>;
@@ -481,7 +481,7 @@ export async function loadMarketingCampaign(client: OfficeClient, id: string, si
 export function createMarketingClient(client: OfficeClient): MarketingClient {
   const request = (path: string, init?: RequestInit) => client.request<unknown>(`/api/estate-agents${path}`, init);
   return {
-    async status(signal) { const result = object(await request('/status', withSignal({}, signal))); return { activeBrandId: typeof result['activeBrandId'] === 'string' ? result['activeBrandId'] : null }; },
+    async status(signal) { const result = object(await request('/status', withSignal({}, signal))); return { activeBrandId: typeof result['activeBrandId'] === 'string' ? result['activeBrandId'] : null, photoOptimisationConfigured: boolean(result['photoOptimisationConfigured']) }; },
     async enable(signal) { await request('/enable', withSignal({ method: 'POST' }, signal)); },
     async listProperties(input = {}, signal) {
       const query = new URLSearchParams();

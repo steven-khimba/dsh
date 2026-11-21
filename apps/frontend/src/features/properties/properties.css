@@ -390,6 +390,12 @@
   cursor: pointer;
   font-weight: 700;
 }
+.property-composer > .visibility-badge { margin-top:8px; }
+.property-quick-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--surface); }
+.property-quick-actions > span { margin-right:auto; color:var(--muted); font-size:.78rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; }
+.property-quick-actions button { min-height:44px; }
+.viewing-inline-calendar { display:grid; gap:12px; margin-top:16px; }
+.viewing-inline-calendar > p:first-child { grid-column:1/-1; margin:0; color:var(--muted); line-height:1.5; }
 .property-composer > form > p,
 .property-composer > form > .property-composer__dates,
 .property-composer > form > .property-status {
@@ -850,12 +856,16 @@
   .relationship-search {
     grid-template-columns: 1fr;
   }
+  .property-quick-actions { display:grid; grid-template-columns:1fr; }
+  .property-quick-actions > span { margin:0; }
+  .property-quick-actions button { width:100%; }
   .calendar-confirmation dl > div { grid-template-columns: 1fr; gap: 2px; }
   .party-choice-search { grid-template-columns:1fr; }
   .party-choice-search button { width:100%; }
   .property-form-grid .wide {
     grid-column: auto;
   }
+
   .property-editor__nav {
     flex-wrap: nowrap;
     gap: 16px;
@@ -924,6 +934,29 @@
   .property-photos-panel .photo-reorder-actions {
     grid-column: 2;
     padding: 0;
+  }
+}
+
+@media (min-width: 621px) and (max-width: 768px) {
+  .instruction-composer form,
+  .property-composer form,
+  .property-composer__dates,
+  .relationship-search,
+  .party-search {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .property-composer :is(input, select, textarea, button),
+  .property-composer > summary,
+  .party-search > button,
+  .record-actions :is(input, select, textarea, button),
+  .record-actions > summary {
+    min-height: 44px;
+  }
+  .property-composer :is(input, select, textarea) {
+    font-size: var(--mobile-field-font-size, 16px);
   }
 }
 

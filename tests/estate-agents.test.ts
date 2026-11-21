@@ -606,7 +606,7 @@ describe('estate agency workspace',()=>{
     sourceIds.forEach((id,index)=>insert.run(id,`logo-${index}.png`,`brand-key-${index}`,ts));
     let maximumBindings=0;const prepare=env.DB.prepare.bind(env.DB);
     vi.spyOn(env.DB,'prepare').mockImplementation(query=>{const statement=prepare(query);return{...statement,bind:(...bindings:unknown[])=>{maximumBindings=Math.max(maximumBindings,bindings.length);return statement.bind(...bindings);}} as D1PreparedStatement;});
-    await expect(estateCampaignInputBudget(env,'org-a','p1','b1')).resolves.toEqual({maxFiles:100,maxBytes:20*1024*1024,requiredBrandFiles:100,requiredBrandBytes:100,allPropertyFiles:0,allPropertyBytes:0,selectionRequired:false});
+    await expect(estateCampaignInputBudget(env,'org-a','p1','b1')).resolves.toEqual({maxFiles:100,maxBytes:20*1024*1024,requiredBrandFiles:100,requiredBrandBytes:100,allPropertyFiles:0,allPropertyBytes:0,optimisablePhotoBytes:0,nonOptimisableBytes:100,photoOptimisationAvailable:false,selectionRequired:false});
     expect(maximumBindings).toBeLessThanOrEqual(100);
   });
 
@@ -634,7 +634,7 @@ describe('estate agency workspace',()=>{
     const reached=new Promise<void>(resolve=>{signalReached=resolve;}),paused=new Promise<void>(resolve=>{release=resolve;}),prepare=env.DB.prepare.bind(env.DB);
     vi.spyOn(env.DB,'prepare').mockImplementation(query=>{
       const statement=prepare(query);
-      if(!query.startsWith('SELECT id,bytes,kind FROM estate_assets WHERE organisation_id=? AND property_id=?'))return statement;
+      if(!query.startsWith('SELECT id,bytes,kind,content_type FROM estate_assets WHERE organisation_id=? AND property_id=?'))return statement;
       return {...statement,bind:(...bindings:unknown[])=>{
         const bound=statement.bind(...bindings);
         return {...bound,all:async()=>{const rows=await bound.all();signalReached();await paused;return rows;}};
@@ -1130,6 +1130,58 @@ describe('estate agency workspace',()=>{
     (env as any).ESTATE_CONTAINERS={getByName:vi.fn(()=>({run,cancel:vi.fn()}))};
     const values=new Map<string,unknown>(),storage={get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>{values.set(k,v);},setAlarm:vi.fn()},job=estateJob({storage} as any,env as any);await job.enqueue('job-a');await job.alarm();
     expect(run).not.toHaveBeenCalled();expect(db.raw.prepare("SELECT status,error FROM estate_jobs WHERE id='job-a'").get()).toEqual({status:'failed',error:'Permanent job failure: Snapshotted asset failed integrity validation: a1'});
+  });
+
+  it('optimises large campaign photos for the job while preserving R2 originals',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),raw=new Uint8Array(11*1024*1024).fill(1),digest=await sha256Hex(raw),optimised=Uint8Array.from(atob(onePixelPng),character=>character.charCodeAt(0));
+    seedProperty(env,{id:'p1',address:'High resolution home',status:'facts_confirmed',facts_status:'confirmed',created_at:ts,updated_at:ts});
+    db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
+    db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'generating','alice',?,'alice',?)").run(ts,ts);
+    const insert=db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES(?,'org-a','p1','photo',?,'image/jpeg',?,?,?,'alice',?)");
+    insert.run('photo-a','a.jpg','photo-a',raw.length,digest,ts);insert.run('photo-b','b.jpg','photo-b',raw.length,digest,ts);
+    db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('job-a','org-a','alice','campaign_render','c1','queued',?,?,?)").run(JSON.stringify({property:{id:'p1',revision:1},brand:{id:'b1',revision:1},assetIds:['photo-a','photo-b']}),ts,ts);
+    const transform=vi.fn(()=>({output:vi.fn(()=>({contentType:()=> 'image/jpeg',response:()=>new Response(optimised)}))}));
+    env.ESTATE_IMAGES={input:vi.fn(()=>({transform}))} as unknown as ImagesBinding;
+    let runtimeInput:any;
+    (env as any).FILES={get:vi.fn(async()=>({size:raw.length,body:new Response(raw).body!,arrayBuffer:async()=>raw.buffer})),put:vi.fn(),delete:vi.fn()};
+    (env as any).ESTATE_CONTAINERS={getByName:vi.fn(()=>({run:async(_id:string,input:any)=>{runtimeInput=input;return {result:{content:{headline:'Home',description:'Description',features:[],socialCaptions:['Home available'],approvalEmail:'Email'},issues:[]},files:[]};},cancel:vi.fn()}))};
+    const values=new Map<string,unknown>(),storage={get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>{values.set(k,v);},setAlarm:vi.fn()},job=estateJob({storage} as any,env);await job.enqueue('job-a');await job.alarm();
+    const optimisedJobState=db.raw.prepare("SELECT status,error FROM estate_jobs WHERE id='job-a'").get() as {status:string;error:string|null};
+    expect(optimisedJobState.status,optimisedJobState.error??undefined).toBe('succeeded');
+    expect(transform).toHaveBeenCalledWith({width:2400,height:2400,fit:'scale-down'});
+    expect(runtimeInput.assets).toMatchObject([{id:'photo-a',contentType:'image/jpeg'},{id:'photo-b',contentType:'image/jpeg'}]);
+    expect((env.FILES as any).put).not.toHaveBeenCalled();
+    expect(runtimeInput.assets.reduce((total:number,asset:any)=>total+atob(asset.dataBase64).length,0)).toBeLessThan(20*1024*1024);
+  });
+
+  it('fails campaign execution when large photos require unavailable image optimisation',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),raw=new Uint8Array(3*1024*1024).fill(1),digest=await sha256Hex(raw),run=vi.fn();
+    seedProperty(env,{id:'p1',address:'Unoptimised photo home',status:'facts_confirmed',facts_status:'confirmed',created_at:ts,updated_at:ts});
+    db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
+    db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'generating','alice',?,'alice',?)").run(ts,ts);
+    db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES('photo-a','org-a','p1','photo','a.jpg','image/jpeg','photo-a',?,?,'alice',?)").run(raw.length,digest,ts);
+    db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('job-a','org-a','alice','campaign_render','c1','queued',?,?,?)").run(JSON.stringify({property:{id:'p1',revision:1},brand:{id:'b1',revision:1},assetIds:['photo-a']}),ts,ts);
+    delete env.ESTATE_IMAGES;
+    (env as any).FILES={get:vi.fn(async()=>({size:raw.length,body:new Response(raw).body!,arrayBuffer:async()=>raw.buffer}))};
+    (env as any).ESTATE_CONTAINERS={getByName:vi.fn(()=>({run,cancel:vi.fn()}))};
+    const values=new Map<string,unknown>(),storage={get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>{values.set(k,v);},setAlarm:vi.fn()},job=estateJob({storage} as any,env);await job.enqueue('job-a');await job.alarm();
+    expect(run).not.toHaveBeenCalled();
+    expect(db.raw.prepare("SELECT status,error FROM estate_jobs WHERE id='job-a'").get()).toMatchObject({status:'failed',error:expect.stringContaining('configure ESTATE_IMAGES')});
+  });
+
+  it('fails when non-photo campaign assets alone exceed the input cap',async()=>{
+    const {env,db}=await environment();await enableDirect(db);const ts=now(),raw=new Uint8Array(20*1024*1024+1),digest=await sha256Hex(raw),run=vi.fn();
+    seedProperty(env,{id:'p1',address:'Oversized document home',status:'facts_confirmed',facts_status:'confirmed',created_at:ts,updated_at:ts});
+    db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
+    db.raw.prepare("INSERT INTO estate_campaigns(id,organisation_id,property_id,brand_version_id,version,property_revision,status,created_by,created_at,updated_by,updated_at) VALUES('c1','org-a','p1','b1',1,1,'generating','alice',?,'alice',?)").run(ts,ts);
+    db.raw.prepare("INSERT INTO estate_assets(id,organisation_id,property_id,kind,filename,content_type,storage_key,bytes,digest,created_by,created_at) VALUES('document-a','org-a','p1','particulars','facts.pdf','application/pdf','document-a',?,?,'alice',?)").run(raw.length,digest,ts);
+    db.raw.prepare("INSERT INTO estate_jobs(id,organisation_id,actor_user_id,type,target_id,status,snapshot_json,created_at,updated_at) VALUES('job-a','org-a','alice','campaign_render','c1','queued',?,?,?)").run(JSON.stringify({property:{id:'p1',revision:1},brand:{id:'b1',revision:1},assetIds:['document-a']}),ts,ts);
+    (env as any).ESTATE_IMAGES={input:vi.fn()} as unknown as ImagesBinding;
+    (env as any).FILES={get:vi.fn(async()=>({size:raw.length,body:new Response(raw).body!,arrayBuffer:async()=>raw.buffer}))};
+    (env as any).ESTATE_CONTAINERS={getByName:vi.fn(()=>({run,cancel:vi.fn()}))};
+    const values=new Map<string,unknown>(),storage={get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>{values.set(k,v);},setAlarm:vi.fn()},job=estateJob({storage} as any,env);await job.enqueue('job-a');await job.alarm();
+    expect(run).not.toHaveBeenCalled();
+    expect(db.raw.prepare("SELECT status,error FROM estate_jobs WHERE id='job-a'").get()).toMatchObject({status:'failed',error:expect.stringContaining('non-photo assets exceed')});
   });
 
   it('renders campaigns with immutable property and approved brand asset snapshots',async()=>{

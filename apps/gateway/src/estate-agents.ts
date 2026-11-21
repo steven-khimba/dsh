@@ -94,6 +94,7 @@ interface EstateRuntimeInput { type:'brand-analysis'|'property-extraction'|'prop
 interface BrokerUploadReceipt { id:string;key:string;filename:string;kind:string;contentType:string;bytes:number;digest:string }
 interface EstateRuntimeOutput { result:unknown; files?:Array<{filename:string;kind:string;contentType:string;dataBase64:string}>; uploads?:BrokerUploadReceipt[] }
 interface SocialVideoNarrationCheckpoint { key:string; audioReceiptId:string; timing:string }
+interface CampaignRuntimeAsset { asset:AssetRow; bytes:Uint8Array; optimised:boolean }
 
 async function cleanupSocialVideoAttempt(env:Env,organisationId:string,jobId:string):Promise<boolean>{
   const container=env.ESTATE_CONTAINERS.getByName(jobId);
@@ -166,6 +167,7 @@ const allowedContentTypes = new Set([
 ]);
 const estateCampaignMaxFiles=100;
 const estateCampaignMaxBytes=20*1024*1024;
+const estateCampaignPhotoOptimiseBytes=2*1024*1024;
 const estateCampaignPageDefault=20;
 const estateCampaignPageMaximum=50;
 const d1AssetQueryChunkSize=90;
@@ -267,18 +269,73 @@ async function assetRowsByIds<T>(env:Env,organisationId:string,ids:string[],colu
   return rows;
 }
 async function campaignAssetInventory(env:Env,organisationId:string,propertyId:string,brand:BrandVersionRow){
-  const propertyAssets=(await env.DB.prepare("SELECT id,bytes,kind FROM estate_assets WHERE organisation_id=? AND property_id=? AND kind NOT IN ('voice_note','transcript') AND deleted_at IS NULL AND delete_requested_at IS NULL AND is_generated=0 ORDER BY created_at").bind(organisationId,propertyId).all<{id:string;bytes:number;kind:AssetKind}>()).results;
+  const propertyAssets=(await env.DB.prepare("SELECT id,bytes,kind,content_type FROM estate_assets WHERE organisation_id=? AND property_id=? AND kind NOT IN ('voice_note','transcript') AND deleted_at IS NULL AND delete_requested_at IS NULL AND is_generated=0 ORDER BY created_at").bind(organisationId,propertyId).all<{id:string;bytes:number;kind:AssetKind;content_type:string}>()).results;
   const sourceIds=[...new Set(json<string[]>(brand.source_asset_ids,[]))];
-  const brandAssets=await assetRowsByIds<{id:string;bytes:number}>(env,organisationId,sourceIds,'id,bytes','brand_version_id IS NOT NULL AND deleted_at IS NULL AND delete_requested_at IS NULL AND is_generated=0');
+  const brandAssets=await assetRowsByIds<{id:string;bytes:number;kind:AssetKind;content_type:string}>(env,organisationId,sourceIds,'id,bytes,kind,content_type','brand_version_id IS NOT NULL AND deleted_at IS NULL AND delete_requested_at IS NULL AND is_generated=0');
   if(brandAssets.length!==sourceIds.length)throw new HTTPException(409,{message:'An approved primary logo, font or other brand asset is unavailable. Restore the brand assets or activate a new brand version.'});
   return{propertyAssets,sourceIds,brandAssets};
+}
+const optimisableCampaignPhoto=(asset:{kind:AssetKind;content_type:string})=>asset.kind==='photo'&&['image/jpeg','image/png'].includes(asset.content_type);
+async function campaignRuntimeAssets(env:Env,assets:AssetRow[]):Promise<Array<{id:string;filename:string;kind:string;contentType:string;dataBase64:string}>>{
+  const loaded:CampaignRuntimeAsset[]=[];
+  for(let offset=0;offset<assets.length;offset+=4){
+    loaded.push(...await Promise.all(assets.slice(offset,offset+4).map(async asset=>{
+      const object=await env.FILES.get(asset.storage_key);
+      if(!object)throw new Error(`Asset unavailable: ${asset.id}`);
+      if(typeof object.size==='number'&&object.size!==asset.bytes){await object.body.cancel();throw new Error(`Permanent job failure: Snapshotted asset failed integrity validation: ${asset.id}`);}
+      const bytes=new Uint8Array(await object.arrayBuffer());
+      if(bytes.length!==asset.bytes||await sha256Hex(bytes)!==asset.digest)throw new Error(`Permanent job failure: Snapshotted asset failed integrity validation: ${asset.id}`);
+      return {asset,bytes,optimised:false};
+    })));
+  }
+  const nonPhotoBytes=loaded.filter(item=>!optimisableCampaignPhoto(item.asset)).reduce((total,item)=>total+item.bytes.length,0);
+  if(nonPhotoBytes>estateCampaignMaxBytes)throw new Error('Permanent job failure: Selected non-photo assets exceed the 20 MB processing limit; select fewer property or brand files.');
+  const originals=loaded.map(item=>item.bytes),profiles=[
+    {maximum:2400,quality:82},
+    {maximum:1800,quality:76},
+    {maximum:1200,quality:68},
+  ];
+  const rawTotal=loaded.reduce((total,item)=>total+item.bytes.length,0);
+  const requiresOptimisation=rawTotal>estateCampaignMaxBytes;
+  const candidates=loaded.map((item,index)=>({item,index})).filter(({item})=>optimisableCampaignPhoto(item.asset)&&(requiresOptimisation||item.bytes.length>estateCampaignPhotoOptimiseBytes));
+  if(candidates.length&&!env.ESTATE_IMAGES)throw new Error('Permanent job failure: Large campaign photographs require photo optimisation; configure ESTATE_IMAGES or select fewer files.');
+  for(const profile of profiles){
+    for(const candidate of loaded.map((item,index)=>({item,index})).filter(({item,index})=>requiresOptimisation?optimisableCampaignPhoto(item.asset):candidates.some(value=>value.index===index))){
+      const original=originals[candidate.index]!;
+      let bytes:Uint8Array;
+      try{
+        const image=await env.ESTATE_IMAGES!.input(new Blob([original]).stream() as ReadableStream<Uint8Array>)
+          .transform({width:profile.maximum,height:profile.maximum,fit:'scale-down'})
+          .output({format:'image/jpeg',quality:profile.quality});
+        const response=image.response();
+        if(!response.ok||image.contentType()!=='image/jpeg')throw new Error('Invalid image output');
+        bytes=await boundedBody(response,estateCampaignMaxBytes);
+        if(!bytes.length)throw new Error('Empty image output');
+      }catch{
+        throw new Error(`Permanent job failure: Campaign photograph ${candidate.item.asset.filename} could not be optimised. Replace it with a valid JPEG or PNG.`);
+      }
+      candidate.item.bytes=bytes;
+      candidate.item.optimised=true;
+    }
+    const total=loaded.reduce((sum,item)=>sum+item.bytes.length,0);
+    if(total<=estateCampaignMaxBytes)return loaded.map(item=>({
+      id:item.asset.id,filename:item.asset.filename,kind:item.asset.kind,
+      contentType:item.optimised?'image/jpeg':item.asset.content_type,
+      dataBase64:bytesToBase64(item.bytes),
+    }));
+  }
+  throw new Error('Permanent job failure: Campaign photographs still exceed the 20 MB processing limit after optimisation; select fewer photographs.');
 }
 export async function estateCampaignInputBudget(env:Env,organisationId:string,propertyId:string,brandId:string){
   const brand=await env.DB.prepare("SELECT * FROM estate_brand_versions WHERE id=? AND organisation_id=? AND status='active'").bind(brandId,organisationId).first<BrandVersionRow>();
   if(!brand)throw new HTTPException(409,{message:'An agency administrator must activate the brand specification first'});
   const inventory=await campaignAssetInventory(env,organisationId,propertyId,brand),requiredBrandFiles=inventory.sourceIds.length,requiredBrandBytes=inventory.brandAssets.reduce((total,asset)=>total+asset.bytes,0),allPropertyFiles=inventory.propertyAssets.length,allPropertyBytes=inventory.propertyAssets.reduce((total,asset)=>total+asset.bytes,0);
   if(requiredBrandFiles>estateCampaignMaxFiles||requiredBrandBytes>estateCampaignMaxBytes)throw new HTTPException(413,{message:'Required active-brand assets exceed the campaign processing limit; activate a smaller brand asset set'});
-  return{maxFiles:estateCampaignMaxFiles,maxBytes:estateCampaignMaxBytes,requiredBrandFiles,requiredBrandBytes,allPropertyFiles,allPropertyBytes,selectionRequired:requiredBrandFiles+allPropertyFiles>estateCampaignMaxFiles||requiredBrandBytes+allPropertyBytes>estateCampaignMaxBytes};
+  const optimisablePhotoBytes=inventory.propertyAssets.filter(optimisableCampaignPhoto).reduce((total,asset)=>total+asset.bytes,0);
+  const nonOptimisableBytes=requiredBrandBytes+allPropertyBytes-optimisablePhotoBytes;
+  const photoOptimisationAvailable=Boolean(env.ESTATE_IMAGES);
+  const largePhotoWithoutOptimisation=!photoOptimisationAvailable&&inventory.propertyAssets.some(asset=>optimisableCampaignPhoto(asset)&&asset.bytes>estateCampaignPhotoOptimiseBytes);
+  return{maxFiles:estateCampaignMaxFiles,maxBytes:estateCampaignMaxBytes,requiredBrandFiles,requiredBrandBytes,allPropertyFiles,allPropertyBytes,optimisablePhotoBytes,nonOptimisableBytes,photoOptimisationAvailable,selectionRequired:requiredBrandFiles+allPropertyFiles>estateCampaignMaxFiles||nonOptimisableBytes>estateCampaignMaxBytes||largePhotoWithoutOptimisation||(!photoOptimisationAvailable&&requiredBrandBytes+allPropertyBytes>estateCampaignMaxBytes)};
 }
 async function campaignAssetIds(env:Env,organisationId:string,propertyId:string,brand:BrandVersionRow,requested?:string[]):Promise<{assetIds:string[];propertyAssetIds:string[];photoAssetIds:string[]}>{
   const {propertyAssets,sourceIds,brandAssets}=await campaignAssetInventory(env,organisationId,propertyId,brand);
@@ -288,8 +345,11 @@ async function campaignAssetIds(env:Env,organisationId:string,propertyId:string,
   if(propertyAssetIds.some(id=>!available.has(id)))throw new HTTPException(400,{message:'Choose only available assets from this property'});
   const assetIds=[...propertyAssetIds,...sourceIds];
   if(assetIds.length>estateCampaignMaxFiles)throw new HTTPException(413,{message:'Choose fewer property assets; campaigns can process at most 100 property and brand files together'});
-  const bytes=propertyAssetIds.reduce((total,id)=>total+available.get(id)!.bytes,0)+brandAssets.reduce((total,asset)=>total+asset.bytes,0);
-  if(bytes>estateCampaignMaxBytes)throw new HTTPException(413,{message:'Selected property and required brand assets exceed the 20 MB processing limit; optimise or select fewer property files'});
+  const selected=[...propertyAssetIds.map(id=>available.get(id)!),...brandAssets];
+  const bytes=selected.reduce((total,asset)=>total+asset.bytes,0);
+  const nonOptimisableBytes=selected.filter(asset=>!optimisableCampaignPhoto(asset)).reduce((total,asset)=>total+asset.bytes,0);
+  if(nonOptimisableBytes>estateCampaignMaxBytes)throw new HTTPException(413,{message:'Selected non-photo assets exceed the 20 MB processing limit; select fewer property or brand files'});
+  if((bytes>estateCampaignMaxBytes||selected.some(asset=>optimisableCampaignPhoto(asset)&&asset.bytes>estateCampaignPhotoOptimiseBytes))&&!env.ESTATE_IMAGES)throw new HTTPException(413,{message:'Large campaign photographs require photo optimisation. Configure ESTATE_IMAGES or select fewer files.'});
   return{assetIds,propertyAssetIds,photoAssetIds:propertyAssetIds.filter(id=>available.get(id)?.kind==='photo')};
 }
 /** Candidate photographs for a social video, with video-specific bounds and the active brand assets alongside. */
@@ -545,7 +605,7 @@ estateAgents.use('*',async(c,next)=>{if(c.req.method==='POST'&&c.req.path.endsWi
 
 estateAgents.route('/valuations/learning', valuationLearning);
 
-estateAgents.get('/status',async c=>{ const p=c.get('principal');const role=await membership(c.env,p);const active=await c.env.DB.prepare("SELECT id FROM estate_brand_versions WHERE organisation_id=? AND status='active'").bind(p.organisationId).first<{id:string}>();return c.json({enabled:await feature(c.env,p.organisationId!),role,activeBrandId:active?.id??null,visionConfigured:Boolean(c.env.OPENROUTER_API_KEY),copyConfigured:modelConfigured(c.env),runtimeConfigured:Boolean(c.env.ESTATE_JOBS&&c.env.ESTATE_CONTAINERS)}); });
+estateAgents.get('/status',async c=>{ const p=c.get('principal');const role=await membership(c.env,p);const active=await c.env.DB.prepare("SELECT id FROM estate_brand_versions WHERE organisation_id=? AND status='active'").bind(p.organisationId).first<{id:string}>();return c.json({enabled:await feature(c.env,p.organisationId!),role,activeBrandId:active?.id??null,visionConfigured:Boolean(c.env.OPENROUTER_API_KEY),copyConfigured:modelConfigured(c.env),runtimeConfigured:Boolean(c.env.ESTATE_JOBS&&c.env.ESTATE_CONTAINERS),photoOptimisationConfigured:Boolean(c.env.ESTATE_IMAGES)}); });
 estateAgents.post('/enable',async c=>{ const p=c.get('principal');await membership(c.env,p,['owner','admin']);if(!c.env.OPENROUTER_API_KEY||!modelConfigured(c.env)||!c.env.ESTATE_JOBS||!c.env.ESTATE_CONTAINERS)throw new HTTPException(503,{message:'Configure visual analysis, copy generation and the estate runtime before enabling this plugin'});await c.env.DB.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,1,?,?) ON CONFLICT(organisation_id) DO UPDATE SET enabled=1,enabled_at=excluded.enabled_at,enabled_by=excluded.enabled_by').bind(p.organisationId,now(),p.userId).run();await audit(c.env,'estate.enabled','success',p,'estate-agents');return c.json({enabled:true}); });
 estateAgents.post('/disable',async c=>{const p=c.get('principal');await membership(c.env,p,['owner','admin']);const org=p.organisationId!,ts=now(),running=await c.env.DB.prepare("SELECT job.id,CASE WHEN job.type='campaign_render' AND json_extract(campaign.content_json,'$.kind')='social_video' THEN 1 ELSE 0 END AS social_video FROM estate_jobs job LEFT JOIN estate_campaigns campaign ON campaign.id=job.target_id AND campaign.organisation_id=job.organisation_id WHERE job.organisation_id=? AND job.status IN ('queued','retry','running')").bind(org).all<{id:string;social_video:number}>();await c.env.DB.batch([c.env.DB.prepare('UPDATE estate_settings SET enabled=0 WHERE organisation_id=?').bind(org),c.env.DB.prepare("UPDATE estate_brand_versions SET status='failed' WHERE organisation_id=? AND status='analysing' AND EXISTS(SELECT 1 FROM estate_jobs job WHERE job.id=estate_brand_versions.analysis_job_id AND job.organisation_id=? AND job.type='brand_analysis' AND job.status IN ('queued','retry','running'))").bind(org,org),c.env.DB.prepare("UPDATE estate_campaigns SET status='failed' WHERE organisation_id=? AND status='generating' AND EXISTS(SELECT 1 FROM estate_jobs job WHERE job.target_id=estate_campaigns.id AND job.organisation_id=? AND job.type='campaign_render' AND job.status IN ('queued','retry','running'))").bind(org,org),c.env.DB.prepare("UPDATE estate_jobs SET status='cancelled',error='Cancelled because Estate Agents was disabled.',finished_at=?,updated_at=? WHERE organisation_id=? AND status IN ('queued','retry','running')").bind(ts,ts,org)]);await Promise.allSettled(running.results.map(job=>job.social_video?cleanupSocialVideoAttempt(c.env,org,job.id):c.env.ESTATE_CONTAINERS.getByName(job.id).cancel()));await audit(c.env,'estate.disabled','success',p,'estate-agents');return c.json({enabled:false,preserved:true});});
 
@@ -1515,20 +1575,17 @@ export class EstateJob extends DurableObject<EstateEnv> {
       }
       if(assets.some(asset=>!Number.isSafeInteger(asset.bytes)||asset.bytes<1))throw new Error('Permanent job failure: A snapshotted asset has invalid size metadata.');
       const total = assets.reduce((sum, asset) => sum + asset.bytes, 0);
-      if (total > 20 * 1024 * 1024) throw new Error('Permanent job failure: Selected assets exceed the 20 MB processing limit; optimise or select fewer files.');
-      // Fetch and encode at most four assets at a time so a 20 MB job does
-      // not hold every binary plus its base64 copy concurrently.
-      const runtimeAssets: Array<{ id: string; filename: string; kind: string; contentType: string; dataBase64: string }> = [];
-      for (let offset = 0; offset < assets.length; offset += 4) {
-        runtimeAssets.push(...await Promise.all(assets.slice(offset, offset + 4).map(async asset => {
-          const object = await this.env.FILES.get(asset.storage_key);
-          if (!object) throw new Error(`Asset unavailable: ${asset.id}`);
+      if(job.type!=='campaign_render'&&total>estateCampaignMaxBytes)throw new Error('Permanent job failure: Selected assets exceed the 20 MB processing limit; optimise or select fewer files.');
+      const runtimeAssets=job.type==='campaign_render'
+        ?await campaignRuntimeAssets(this.env,assets)
+        :await Promise.all(assets.map(async asset=>{
+          const object=await this.env.FILES.get(asset.storage_key);
+          if(!object)throw new Error(`Asset unavailable: ${asset.id}`);
           if(typeof object.size==='number'&&object.size!==asset.bytes){await object.body.cancel();throw new Error(`Permanent job failure: Snapshotted asset failed integrity validation: ${asset.id}`);}
-          const bytes = new Uint8Array(await object.arrayBuffer());
+          const bytes=new Uint8Array(await object.arrayBuffer());
           if(bytes.length!==asset.bytes||await sha256Hex(bytes)!==asset.digest)throw new Error(`Permanent job failure: Snapshotted asset failed integrity validation: ${asset.id}`);
-          return { id: asset.id, filename: asset.filename, kind: asset.kind, contentType: asset.content_type, dataBase64: bytesToBase64(bytes) };
-        })));
-      }
+          return{id:asset.id,filename:asset.filename,kind:asset.kind,contentType:asset.content_type,dataBase64:bytesToBase64(bytes)};
+        }));
       const type = job.type.replaceAll('_', '-') as EstateRuntimeInput['type'];
       const remaining = lease ? Math.floor((lease.deadline - Date.now()) / 1000) : 0;
       if (remaining < 1) throw new Error('The estate job execution lease expired before the container started.');

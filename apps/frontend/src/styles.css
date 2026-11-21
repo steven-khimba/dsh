@@ -7,6 +7,10 @@ a { color:inherit }
 :root[data-appearance="light"] { color-scheme:light }
 :root[data-appearance="dark"] { color-scheme:dark }
 .eyebrow { color:var(--blue) }
+.visibility-badge { display:inline-flex; align-items:center; gap:6px; width:max-content; min-height:24px; padding:3px 8px; border:1px solid var(--line); border-radius:999px; color:var(--muted); font-size:.72rem; line-height:1.2; font-weight:650; white-space:nowrap }
+.visibility-badge__dot { width:6px; height:6px; border-radius:50%; background:currentColor }
+.visibility-badge--shared { border-color:color-mix(in srgb,var(--blue) 28%,var(--line)); background:color-mix(in srgb,var(--blue) 8%,var(--surface)); color:var(--blue) }
+.visibility-badge--private { background:var(--soft); color:var(--muted) }
 main { width:min(1120px,100%); margin:0 auto; padding:56px clamp(24px,5vw,72px) }
 .page-heading { max-width:720px; margin-bottom:34px }
 .eyebrow { margin:0 0 10px; font-size:.75rem; font-weight:700; letter-spacing:.08em; text-transform:uppercase }

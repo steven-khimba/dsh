@@ -33,6 +33,7 @@ import { ViewingComposer } from "./ViewingWorkflow.js";
 import { errorMessage, idempotencyKey, Status } from "./internal.js";
 import type { PropertiesPageProps } from "./types.js";
 import { PropertyRegisterLinks } from "./PropertyRegisters.js";
+import { VisibilityBadge } from "../../shared/VisibilityBadge.js";
 
 const sections: readonly PropertySection[] = [
   "overview",
@@ -156,6 +157,7 @@ export function PropertyDetail({
   }>();
   const [editing, setEditing] = useState(false);
   const [photoSettingsDirty, setPhotoSettingsDirty] = useState(false);
+  const [quickAction, setQuickAction] = useState<"viewing" | "offer" | "note">();
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [archiveError, setArchiveError] = useState("");
@@ -486,6 +488,14 @@ export function PropertyDetail({
           </nav>
         </>
       ) : null}
+      {props.profile.crmScope === "full" && !property.archivedAt ? (
+        <div className="property-quick-actions" aria-label="Quick actions">
+          <span>Quick actions</span>
+          <button type="button" disabled={!validatedInstruction} onClick={() => { setQuickAction("viewing"); navigate("work"); }}>Log viewing</button>
+          <button type="button" disabled={!validatedInstruction} onClick={() => { setQuickAction("offer"); navigate("work"); }}>Log offer</button>
+          <button type="button" onClick={() => { setQuickAction("note"); navigate("activity"); }}>Add shared note</button>
+        </div>
+      ) : null}
       {!sectionAvailable ? <section className="property-panel property-section-unavailable" role="status">
         <h2>{humanise(route.section)} is unavailable</h2>
         <p>This agency’s current CRM connection does not provide this property section.</p>
@@ -504,6 +514,7 @@ export function PropertyDetail({
                   : "Choose an instruction or keep records across the whole property."}
               </p>
             </div>
+            <VisibilityBadge visibility="private" />
             {[
               { label: "Ask assistant" },
               { label: "Start valuation", prompt: "/property-valuation" },
@@ -628,6 +639,7 @@ export function PropertyDetail({
               <div className={`property-overview-grid${hasPropertyPhotos ? "" : " property-overview-grid--without-photos"}`}><section className="property-panel property-overview-facts">
                 <div className="property-section-heading">
                   <h2>Property facts</h2>
+                  <VisibilityBadge visibility="shared" />
                   {property.editor &&
                   !property.archivedAt &&
                   (!selected || validatedInstruction) ? (
@@ -709,6 +721,8 @@ export function PropertyDetail({
               property={property}
               instruction={validatedInstruction}
               onSaved={refreshData}
+              openOnMount={quickAction === "viewing"}
+              id="quick-viewing-composer"
             />
           ) : null}
           {validatedInstruction ? (
@@ -718,6 +732,8 @@ export function PropertyDetail({
               instruction={validatedInstruction}
               userId={props.profile.user.id}
               onSaved={refreshData}
+              openOnMount={quickAction === "offer"}
+              id="quick-offer-composer"
             />
           ) : null}
           {validatedInstruction ? (
@@ -737,6 +753,8 @@ export function PropertyDetail({
             property={property}
             instruction={validatedInstruction}
             onSaved={refreshData}
+            openOnMount={quickAction === "note"}
+            id="quick-note-composer"
           />
         ) : null
       ) : null}

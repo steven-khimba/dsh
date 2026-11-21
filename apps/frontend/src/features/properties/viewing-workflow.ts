@@ -1,5 +1,6 @@
 import type {
   JsonRecord,
+  PropertyClient,
   PropertyInstruction,
   WorkRecord,
 } from "../../adapters/property-client.js";
@@ -46,6 +47,16 @@ function dublinWallTime(instant: number): string {
       .map((part) => [part.type, part.value]),
   );
   return `${parts.get("year") ?? ""}-${parts.get("month") ?? ""}-${parts.get("day") ?? ""}T${parts.get("hour") ?? ""}:${parts.get("minute") ?? ""}`;
+}
+
+export function currentDublinDateTimeInput(instant: number = Date.now()): string {
+  return dublinWallTime(instant);
+}
+
+export function dublinEndDateTimeInput(startAt: string, minutes = 30): string {
+  const instant = Date.parse(dublinDateTimeIso(startAt));
+  if (!Number.isFinite(instant)) throw new RangeError("Choose a valid Dublin start time.");
+  return dublinWallTime(instant + minutes * 60_000);
 }
 
 /** Convert an explicit Dublin wall time to one unambiguous instant. */
@@ -124,6 +135,30 @@ export interface ViewingCalendarOption {
   readonly label: string;
 }
 
+export function createdViewingRecord(
+  value: unknown,
+  input: JsonRecord,
+): WorkRecord {
+  const result = objectValue(value);
+  const data = objectValue(result?.["data"]);
+  const id = requiredString(result?.["id"], "The CRM did not return the new viewing.");
+  const revision = result?.["revision"];
+  const updatedAt = requiredString(
+    result?.["updatedAt"],
+    "The CRM did not return the new viewing.",
+  );
+  if (
+    result?.["kind"] !== "viewing" ||
+    typeof revision !== "number" ||
+    !Number.isInteger(revision) ||
+    revision < 1 ||
+    data === undefined ||
+    objectValue(input["data"])?.["startAt"] !== data["startAt"] ||
+    objectValue(input["data"])?.["endAt"] !== data["endAt"]
+  ) throw new Error("The CRM did not return the created viewing.");
+  return { id, revision, kind: "viewing", updatedAt, data };
+}
+
 export function viewingCalendarOptions(value: unknown): readonly ViewingCalendarOption[] {
   const result = objectValue(value);
   const connections = result?.["connections"];
@@ -169,6 +204,23 @@ export function viewingCalendarOptions(value: unknown): readonly ViewingCalendar
         : label,
     };
   });
+}
+
+const calendarOptionsByClient = new WeakMap<
+  PropertyClient,
+  Promise<readonly ViewingCalendarOption[]>
+>();
+
+export function loadViewingCalendarOptions(
+  client: PropertyClient,
+): Promise<readonly ViewingCalendarOption[]> {
+  const existing = calendarOptionsByClient.get(client);
+  if (existing) return existing;
+  const request = Promise.resolve()
+    .then(() => client.mutate("integration.connection.status", {}))
+    .then(viewingCalendarOptions);
+  calendarOptionsByClient.set(client, request);
+  return request;
 }
 
 export function viewingCalendarProposalInput(

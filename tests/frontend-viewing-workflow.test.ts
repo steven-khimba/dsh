@@ -5,6 +5,7 @@ import type {
 } from "../apps/frontend/src/adapters/property-client.js";
 import {
   dublinDateTimeIso,
+  dublinEndDateTimeInput,
   proposedOpenViewingInput,
   viewingCalendarOptions,
   viewingCalendarProposal,
@@ -33,6 +34,11 @@ describe("open-viewing workflow", () => {
     expect(dublinDateTimeIso("2026-07-15T10:30")).toBe("2026-07-15T09:30:00.000Z");
     expect(() => dublinDateTimeIso("2026-03-29T01:30")).toThrow("does not exist in Dublin");
     expect(() => dublinDateTimeIso("2026-10-25T01:30")).toThrow("occurs twice in Dublin");
+  });
+
+  it("adds thirty Dublin minutes across summer and clock-change hours", () => {
+    expect(dublinEndDateTimeInput("2026-07-15T10:30")).toBe("2026-07-15T11:00");
+    expect(dublinEndDateTimeInput("2026-10-25T02:00")).toBe("2026-10-25T02:30");
   });
 
   it("creates only a proposed group/open CRM viewing for the selected instruction", () => {

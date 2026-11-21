@@ -9,6 +9,8 @@ import { localDateTimeInputIso } from "../../shared/date-time.js";
 import { recordMeta, recordTitle, splitIds } from "./model.js";
 import { errorMessage, formText, Status } from "./internal.js";
 import { DocumentChoices, type DealNamedChoice } from "./DealActions.js";
+import { VisibilityBadge } from "../../shared/VisibilityBadge.js";
+import { currentDublinDateTimeInput } from "./viewing-workflow.js";
 import {
   preparePendingCreate,
   type PendingCreate,
@@ -20,17 +22,28 @@ export function Composer({
   property,
   instruction,
   onSaved,
+  openOnMount = false,
+  id,
 }: {
   readonly kind: "task" | "activity";
   readonly client: PropertyClient;
   readonly property: CatalogueProperty;
   readonly instruction: PropertyInstruction | null;
   readonly onSaved: () => void;
+  readonly openOnMount?: boolean;
+  readonly id?: string;
 }) {
   const [feedback, setFeedback] = useState("");
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
   const pending = useRef<PendingCreate | undefined>(undefined);
+  const details = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (!openOnMount || !details.current) return;
+    details.current.open = true;
+    details.current.querySelector("summary")?.focus({ preventScroll: true });
+    details.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [openOnMount]);
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (creatingRef.current) return;
@@ -93,8 +106,9 @@ export function Composer({
     if (saved) onSaved();
   };
   return (
-    <details className="property-composer">
+    <details className="property-composer" ref={details} id={id}>
       <summary>{kind === "task" ? "Create task" : "Save shared note"}</summary>
+      <VisibilityBadge visibility="shared" />
       <form
         onSubmit={(event) => {
           submit(event).catch((error: unknown) => {
@@ -171,12 +185,16 @@ export function OfferComposer({
   instruction,
   userId,
   onSaved,
+  openOnMount = false,
+  id,
 }: {
   readonly client: PropertyClient;
   readonly propertyId: string;
   readonly instruction: PropertyInstruction;
   readonly userId: string;
   readonly onSaved: () => void;
+  readonly openOnMount?: boolean;
+  readonly id?: string;
 }) {
   const [query, setQuery] = useState("");
   const [parties, setParties] = useState<
@@ -190,6 +208,13 @@ export function OfferComposer({
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
   const pending = useRef<PendingCreate | undefined>(undefined);
+  const details = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (!openOnMount || !details.current) return;
+    details.current.open = true;
+    details.current.querySelector("summary")?.focus({ preventScroll: true });
+    details.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [openOnMount]);
   const searchGeneration = useRef(0);
   const documentScope = `${propertyId}\u0000${instruction.id}`;
   const [documentState, setDocumentState] = useState<{
@@ -333,8 +358,9 @@ export function OfferComposer({
   };
   if (instruction.serviceType !== "sale") return null;
   return (
-    <details className="property-composer">
+    <details className="property-composer" ref={details} id={id}>
       <summary>Record offer</summary>
+      <VisibilityBadge visibility="shared" />
       <div className="party-search">
         <label>
           Offering party
@@ -412,12 +438,18 @@ export function OfferComposer({
             name="receivedAt"
             type="datetime-local"
             required
+            defaultValue={currentDublinDateTimeInput()}
             disabled={creating}
           />
         </label>
         <label>
           Channel
-          <input name="channel" required maxLength={100} disabled={creating} />
+          <select name="channel" defaultValue="Phone" required disabled={creating}>
+            <option value="Phone">Phone</option>
+            <option value="In person">In person</option>
+            <option value="Email">Email</option>
+            <option value="Online">Online</option>
+          </select>
         </label>
         <label>
           Expires

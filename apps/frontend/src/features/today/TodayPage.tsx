@@ -9,6 +9,7 @@ import { errorMessage } from '../../shared/Status.js';
 import { encodeEntityRouteSegment } from '../../contracts/entity-route.js';
 import { TodoSummary } from './TodoSummary.js';
 import { GhostIconButton, GhostIconLink } from '../../shared/GhostIconButton.js';
+import { VisibilityBadge } from '../../shared/VisibilityBadge.js';
 import './today.css';
 
 const labels = {
@@ -168,7 +169,7 @@ function Section({ id, refreshToken = 0, compact = true, ...props }: FeatureProp
   const work = snapshot && id === 'work' && profile.organisationId ? continuedWork(snapshot, profile.organisationId) : [];
   const itemCount = snapshot ? (id === 'work' ? work.length : snapshot.items.length) : undefined;
   return <section ref={sectionElement} className={`today-section today-section--${id}`} aria-labelledby={`today-${id}`} aria-busy={loading}>
-    <header className="section-heading"><div><div className="today-section__title"><h2 id={`today-${id}`} tabIndex={-1}>{labels[id][0]}</h2>{itemCount !== undefined && itemCount > 0 ? <span className="today-section__count" aria-label={`${String(itemCount)} ${itemCount === 1 ? 'item' : 'items'}`}>{itemCount}</span> : null}</div><p className="muted">{id === 'attention' && itemCount !== undefined ? itemCount > 0 ? `${String(itemCount)} ${itemCount === 1 ? 'property' : 'properties'} ready for a look` : 'Everything is up to date' : labels[id][1]}</p></div>
+    <header className="section-heading"><div><div className="today-section__title"><h2 id={`today-${id}`} tabIndex={-1}>{labels[id][0]}</h2>{itemCount !== undefined && itemCount > 0 ? <span className="today-section__count" aria-label={`${String(itemCount)} ${itemCount === 1 ? 'item' : 'items'}`}>{itemCount}</span> : null}{id === 'attention' || id === 'work' ? <VisibilityBadge visibility={id === 'attention' ? 'shared' : 'private'} /> : null}</div><p className="muted">{id === 'attention' && itemCount !== undefined ? itemCount > 0 ? `${String(itemCount)} ${itemCount === 1 ? 'property' : 'properties'} ready for a look` : 'Everything is up to date' : labels[id][1]}</p></div>
       {id === 'attention' ? <GhostIconLink className="today-section__action" icon="add" label="Add property" href="#properties/new" onClick={event => { event.preventDefault(); onNavigate('#properties/new'); }} />
         : id === 'work' ? <GhostIconButton className="today-section__action" icon="chat" label="New chat" disabled={!profile.modelConfigured || launching} onClick={() => { launch({ intent: 'new' }); }} />
           : <GhostIconLink className="today-section__action" icon="right" label="View scheduled tasks" href="#scheduled" onClick={event => { event.preventDefault(); onNavigate('#scheduled'); }} />}

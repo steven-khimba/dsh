@@ -420,23 +420,27 @@ test("creates, schedules, publishes and removes an open viewing through reviewed
   await page.goto("/account-proof#properties/proof-org/property-viewing/instructions/instruction-viewing/work");
   const composer = page.locator("details.property-composer").filter({ has: page.getByText("Create open viewing", { exact: true }) });
   await composer.locator("summary").click();
+  await expect(composer.getByText("Shared with agency", { exact: true })).toBeVisible();
   await composer.getByLabel("Starts (Dublin)").fill("2026-11-20T10:00");
-  await composer.getByLabel("Ends (Dublin)").fill("2026-11-20T10:30");
+  await expect(composer.getByLabel("Ends (Dublin)")).toHaveValue("2026-11-20T10:30");
   await composer.getByRole("button", { name: "Create proposed viewing" }).click();
   await expect.poll(() => createInput).toMatchObject({ kind: "viewing", data: { propertyId: "property-viewing",
     instructionId: "instruction-viewing", assignedAgentId: "proof-user", groupOrOpenViewing: true, attendees: [], status: "proposed" } });
 
-  const viewingItem = page.locator("section.property-panel").filter({ has: page.getByRole("heading", { name: "Viewings" }) })
-    .locator("li").filter({ hasText: "Viewing" });
-  await viewingItem.getByText("Schedule in connected calendar", { exact: true }).click();
-  await viewingItem.getByRole("button", { name: "Review calendar booking" }).click();
   await expect.poll(() => proposalInput).toMatchObject({ action: "create", appointmentId: "viewing-1",
     organiser: { provider: "google", connectionId: "google-connection", calendarId: "primary" }, appointmentRevision: 1, attendees: [] });
-  const confirmation = viewingItem.locator(".calendar-confirmation");
+  await composer.getByRole("button", { name: "Skip calendar booking for now" }).click();
+  await expect(composer.getByText("Viewing saved. Calendar booking can be completed later from its viewing row.")).toBeVisible();
+  await composer.getByLabel("Starts (Dublin)").fill("2026-11-20T10:00");
+  await expect(composer.getByLabel("Ends (Dublin)")).toHaveValue("2026-11-20T10:30");
+  await composer.getByRole("button", { name: "Create proposed viewing" }).click();
+  const confirmation = composer.locator(".calendar-confirmation");
   await expect(confirmation.getByText("Provider-confirmed open viewing", { exact: true })).toBeVisible();
   await expect(confirmation.getByText("0 · None", { exact: true })).toBeVisible();
   await expect(confirmation.getByText("No external invitations will be sent.")).toBeVisible();
-  await viewingItem.getByRole("button", { name: "Confirm calendar booking" }).click();
+  await composer.getByRole("button", { name: "Confirm calendar booking" }).click();
+  const viewingItem = page.locator("section.property-panel").filter({ has: page.getByRole("heading", { name: "Viewings" }) })
+    .locator("li").filter({ hasText: "Viewing" });
   await expect(viewingItem.getByText(/Booked through the CRM calendar workflow/u)).toBeVisible();
   expect(confirmationKeys).toEqual(["viewing-calendar-confirm:calendar-proposal-1"]);
 
@@ -2853,16 +2857,13 @@ test("party searches discard stale selections and relationship retries retain th
   expect(relationshipAttempts[1]).toEqual(relationshipAttempts[0]);
   expect(relationshipAttempts[0]?.key).toMatch(/^relationship:/u);
 
-  const workSectionSelect = page.getByLabel("Property section");
-  if (await workSectionSelect.isVisible()) {
-    await workSectionSelect.selectOption("work");
-  } else {
-    await page.locator(".property-tabs button").filter({ hasText: "Work" }).click();
-  }
+  await page.getByRole("button", { name: "Log offer" }).click();
   const offer = page
     .locator("details.property-composer")
     .filter({ hasText: "Record offer" });
-  await offer.locator("summary").click();
+  await expect(offer).toHaveAttribute("open", "");
+  await expect(offer.getByLabel("Received at")).toHaveValue(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u);
+  await expect(offer.getByLabel("Channel")).toHaveValue("Phone");
   await offer.getByLabel("Offering party").fill("Slow");
   await offer.getByRole("button", { name: "Search People" }).click();
   await slowSearchStarted;
@@ -2880,7 +2881,7 @@ test("party searches discard stale selections and relationship retries retain th
   await offer.getByRole("button", { name: "Final Person" }).click();
   await offer.getByLabel("Amount (€)").fill("510000");
   await offer.getByLabel("Received at").fill("2026-11-13T12:00");
-  await offer.getByLabel("Channel").fill("email");
+  await offer.getByLabel("Channel").selectOption("Email");
   const evidence = offer.getByRole("group", { name: "Evidence documents" });
   await expect(evidence.getByText("document-offer-email", { exact: true })).toHaveCount(0);
   await evidence.getByRole("checkbox", { name: /Offer email\.pdf/u }).check();
@@ -3652,18 +3653,11 @@ test("creates a proposed open viewing and schedules it only after real calendar 
     },
   });
 
-  const viewingItem = page
-    .locator("section.property-panel")
-    .filter({ has: page.getByRole("heading", { name: "Viewings" }) })
-    .locator("li")
-    .filter({ hasText: "Main open viewing" });
-  await viewingItem.getByText("Schedule in connected calendar", { exact: true }).click();
-  await expect(viewingItem.getByLabel("Organiser calendar").locator("option")).toHaveText([
+  await expect(composer.getByLabel("Organiser calendar").locator("option")).toHaveText([
     "Google · primary · connection google-connection",
     "Google · primary · connection google-connection-two",
   ]);
   expect(connectionStatusRequests).toBe(1);
-  await viewingItem.getByRole("button", { name: "Review calendar booking" }).click();
   await expect.poll(() => proposalInput).toMatchObject({
     action: "create",
     appointmentId: "viewing-1",
@@ -3671,8 +3665,8 @@ test("creates a proposed open viewing and schedules it only after real calendar 
     appointmentRevision: 1,
     attendees: [],
   });
-  const confirmation = viewingItem.locator(".calendar-confirmation");
-  await expect(confirmation.getByRole("heading", { name: "Review provider event" })).toBeVisible();
+  const confirmation = composer.locator(".calendar-confirmation");
+  await expect(confirmation.getByRole("heading", { name: "Review & confirm provider event" })).toBeVisible();
   await expect(confirmation.getByText("Google · primary · connection google-connection", { exact: true })).toBeVisible();
   await expect(confirmation.getByText("Provider-confirmed open viewing", { exact: true })).toBeVisible();
   await expect(confirmation.getByText("Provider-confirmed location", { exact: true })).toBeVisible();
@@ -3682,12 +3676,17 @@ test("creates a proposed open viewing and schedules it only after real calendar 
     .getByText("0", { exact: true })).toBeVisible();
   await expect(confirmation.getByText("0 · None", { exact: true })).toBeVisible();
   await expect(confirmation.getByText("No external invitations will be sent.")).toBeVisible();
-  await viewingItem.getByRole("button", { name: "Confirm calendar booking" }).click();
+  await composer.getByRole("button", { name: "Confirm calendar booking" }).click();
   await expect.poll(() => confirmationInput).toEqual({
     proposalId: "calendar-proposal-1",
   });
-  await expect(viewingItem.getByText("Response lost; retry confirmation.")).toBeVisible();
-  await viewingItem.getByRole("button", { name: "Confirm calendar booking" }).click();
+  await expect(composer.getByText("Response lost; retry confirmation.")).toBeVisible();
+  await composer.getByRole("button", { name: "Confirm calendar booking" }).click();
+  const viewingItem = page
+    .locator("section.property-panel")
+    .filter({ has: page.getByRole("heading", { name: "Viewings" }) })
+    .locator("li")
+    .filter({ hasText: "Main open viewing" });
   await expect(viewingItem.getByText(/Booked through the CRM calendar workflow/u)).toBeVisible();
   await viewingItem.getByText("Website publication", { exact: true }).click();
   await viewingItem.getByRole("checkbox").check();

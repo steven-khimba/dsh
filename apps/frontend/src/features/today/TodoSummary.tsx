@@ -6,6 +6,7 @@ import { subscribeTodoInvalidation } from '../../adapters/todo-invalidation.js';
 import { createTodoClient } from '../../adapters/todo-client.js';
 import { errorMessage } from '../../shared/Status.js';
 import { GhostIconLink } from '../../shared/GhostIconButton.js';
+import { VisibilityBadge } from '../../shared/VisibilityBadge.js';
 
 interface SummaryTask {
   readonly id: string;
@@ -80,7 +81,7 @@ export function TodoSummary({ client, profile, onNavigate }: FeatureProps) {
   };
 
   return <section className="today-section today-section--todo" aria-labelledby="today-todo">
-    <header className="section-heading"><div><div className="today-section__title"><h2 id="today-todo">To-Do</h2></div><p className="muted">Due today and overdue</p></div>
+    <header className="section-heading"><div><div className="today-section__title"><h2 id="today-todo">To-Do</h2><VisibilityBadge visibility="private" /></div><p className="muted">Due today and overdue</p></div>
       <GhostIconLink className="today-section__action" icon="right" label="View To-Do" href="#todo" onClick={event => { event.preventDefault(); onNavigate('#todo'); }} />
     </header>
     {message ? <p role="alert" className="error-panel">{message} <button type="button" className="text-button" onClick={() => { setRefresh(value => value + 1); }}>Try again</button></p> : null}
