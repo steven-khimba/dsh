@@ -1,0 +1,99 @@
+{
+  "assignment": {
+    "client_name": "Example Client",
+    "addressee": "Example Client",
+    "purpose": "Desktop valuation for internal review",
+    "county": "Kildare",
+    "property_count": 1,
+    "letter_subject": "Draft desktop valuation of the subject property"
+  },
+  "property": {
+    "address": "1 Example Road, Naas, Co. Kildare",
+    "county": "Kildare",
+    "category": "Residential detached dwelling",
+    "interest": "Unconfirmed"
+  },
+  "dates": {
+    "inspection": "",
+    "valuation": "",
+    "report": "2026-11-20"
+  },
+  "inspection": {
+    "type": "desktop",
+    "physical_inspection": false,
+    "limitations": "No physical inspection or measured survey has been carried out."
+  },
+  "covering_letter": {
+    "date": "2026-11-20",
+    "addressee": "Example Client",
+    "subject": "Working draft desktop valuation",
+    "body": "Please find enclosed a working draft for review. It is subject to the confirmations listed in the report.",
+    "closing": "Yours sincerely",
+    "signatory": "",
+    "signatory_title": ""
+  },
+  "sections": {
+    "location": "Describe the subject location using verified evidence.",
+    "description": "Describe only supplied or verified property facts and label historical details clearly.",
+    "services": "Service details have not been inspected and remain unconfirmed.",
+    "tenure": "The legal interest and vacant-possession status remain unconfirmed.",
+    "planning": "Planning and building-regulation compliance remain subject to verification.",
+    "condition": "No opinion on current condition is given without inspection evidence.",
+    "methodology": "Reconcile verified comparable evidence after the subject area and material facts are confirmed.",
+    "reconciliation": "No numerical conclusion has been adopted in this working draft."
+  },
+  "evidence": [
+    {
+      "id": "subject-source-1",
+      "description": "Client-supplied property identity, pending independent verification.",
+      "status": "supplied",
+      "transaction_status": "not_applicable",
+      "source": {
+        "title": "Client instruction",
+        "date": "2026-11-20"
+      }
+    }
+  ],
+  "calculations": [],
+  "assumptions": [
+    {
+      "text": "A good and marketable title can be shown.",
+      "confirmed": false
+    }
+  ],
+  "limitations": [
+    "The subject floor area, tenure, condition and planning status have not been verified."
+  ],
+  "standards": [],
+  "valuation": {
+    "basis": "Market Value, subject to confirmation of the applicable standard",
+    "amount": null,
+    "currency": "EUR",
+    "tax_treatment": "",
+    "confirmed": false,
+    "methodology_confirmed": false,
+    "material_assumptions_confirmed": false,
+    "confirmed_by": "",
+    "confirmed_at": ""
+  },
+  "professional_review": {
+    "review_confirmed": false,
+    "material_facts_confirmed": false,
+    "reliance_and_conflicts_confirmed": false,
+    "inspection_scope_confirmed": false,
+    "tax_and_costs_confirmed": false,
+    "signatory_qualified_confirmed": false,
+    "selected_method_ids": [],
+    "confirmed_by": "",
+    "qualifications": "",
+    "confirmed_at": ""
+  },
+  "photos": [],
+  "private_metadata": {
+    "report_id": "opaque-report-id",
+    "intake_path": "manual_off_file",
+    "crm_linked": false,
+    "user_supplied_facts": {},
+    "applied_rule_ids": []
+  }
+}

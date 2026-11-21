@@ -21,7 +21,7 @@ export function freshPropertySessionRequest(
 
 interface LaunchIntent {
   sessionId?: string;
-  intent?: 'new' | 'schedule' | 'properties' | 'email' | 'property' | 'account';
+  intent?: 'new' | 'schedule' | 'properties' | 'email' | 'property' | 'valuation' | 'account';
   section?: string;
   destination?: string;
   prompt?: string;
@@ -29,6 +29,8 @@ interface LaunchIntent {
   instructionId?: string;
   propertyRevision?: number;
   instructionRevision?: number;
+  valuationId?: string;
+  valuationRevision?: number;
 }
 
 interface LaunchEnvelope {
@@ -317,7 +319,7 @@ async function prepareLaunchIntent(ctx: LaunchContext, intent: LaunchIntent, sig
     if (!ctx.sessions.list.getSnapshot().byId[intent.sessionId]) throw new Error('The saved conversation is unavailable.');
     return;
   }
-  if (intent.intent !== 'new' && intent.intent !== 'property') throw new Error('Unknown launch destination.');
+  if (intent.intent !== 'new' && intent.intent !== 'property' && intent.intent !== 'valuation') throw new Error('Unknown launch destination.');
   await waitFor(ctx.workspaces.list, state => state.phase === 'ready', signal);
 }
 
@@ -379,6 +381,21 @@ async function bindPropertySession(
   }
 }
 
+async function bindValuationSession(sessionId: string, receipt: string, signal: AbortSignal): Promise<{ sessionId: string; prompt?: string }> {
+  const request = {
+    method: 'POST', credentials: 'same-origin', signal,
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt }),
+  } as const;
+  const response = await fetch(`/sessions/${encodeURIComponent(sessionId)}/valuation-binding`, request);
+  if (!response.ok) throw new Error('Could not open this valuation draft. Open the case again from Valuations.');
+  const value = await response.json() as { sessionId?: unknown; prompt?: unknown };
+  if (typeof value.sessionId !== 'string' || !validSessionId(value.sessionId)
+    || value.prompt !== undefined && (typeof value.prompt !== 'string' || value.prompt.length > 32_768)) {
+    throw new Error('Invalid valuation draft response.');
+  }
+  return { sessionId: value.sessionId, ...(typeof value.prompt === 'string' ? { prompt: value.prompt } : {}) };
+}
+
 async function applyPreparedLaunchIntent(
   ctx: LaunchContext,
   intent: LaunchIntent,
@@ -409,12 +426,22 @@ async function applyPreparedLaunchIntent(
   }
   if (intent.sessionId) {
     signal.throwIfAborted();
+    if (intent.intent === 'valuation' && ctx.sessions.list.getSnapshot().byId[intent.sessionId]?.blank === true) {
+      if (!receipt) throw new Error('Invalid private valuation draft launch.');
+      const resumed = await bindValuationSession(intent.sessionId, receipt, signal);
+      const binding = ctx.sessions.binding(resumed.sessionId);
+      if (resumed.sessionId !== intent.sessionId || !binding || !resumed.prompt
+        || ctx.conversation.input.requestDraftInitialization(binding, { prompt: resumed.prompt, whenDraftExists: 'keep' }) === 'blocked') {
+        throw new Error('Could not prepare the valuation draft.');
+      }
+    }
     ctx.uiWorkspace.openSession(intent.sessionId);
     return;
   }
-  if (intent.intent === 'property') {
+  if (intent.intent === 'property' || intent.intent === 'valuation') {
+    const valuation = intent.intent === 'valuation';
     const property = propertyContext(intent);
-    if (!receipt || !receipts || !property) throw new Error('Invalid property conversation launch.');
+    if (!receipt || !receipts || (valuation ? !intent.valuationId : !property)) throw new Error('Invalid private conversation launch.');
     const workspace = await resolvePrivateWorkspace(ctx, signal);
     let sessionId = receipts.pendingSession(receipt);
     if (!sessionId) {
@@ -431,17 +458,28 @@ async function applyPreparedLaunchIntent(
       }
     }
     signal.throwIfAborted();
-    await bindPropertySession(sessionId, property, receipt, signal);
-    const prompt = intent.prompt?.trim();
-    if (prompt) {
+    const reserved = sessionId;
+    let prompt = intent.prompt?.trim();
+    if (valuation) {
+      const bound = await bindValuationSession(sessionId, receipt, signal);
+      sessionId = bound.sessionId;
+      prompt = bound.prompt;
+      if (!ctx.sessions.list.getSnapshot().byId[sessionId]) await ctx.sessions.refresh();
+    } else if (property) {
+      await bindPropertySession(sessionId, property, receipt, signal);
+    }
+    if (prompt && sessionId === reserved) {
       const binding = ctx.sessions.binding(sessionId);
-      if (!binding || ctx.conversation.input.requestDraftInitialization(binding, { prompt, whenDraftExists: 'replace' }) !== 'applied') {
-        throw new Error('Could not prepare the property conversation draft.');
+      const prepared = binding && ctx.conversation.input.requestDraftInitialization(binding, { prompt, whenDraftExists: valuation ? 'keep' : 'replace' });
+      if (prepared !== 'applied' && !(valuation && prepared === 'preserved')) {
+        throw new Error('Could not prepare the conversation draft.');
       }
     }
     ctx.uiWorkspace.openSession(sessionId);
-    await waitFor(ctx.sidebarRight.mounted, mounted => mounted === sessionId, signal);
-    ctx.sidebarRight.openTab('property-work');
+    if (property) {
+      await waitFor(ctx.sidebarRight.mounted, mounted => mounted === sessionId, signal);
+      ctx.sidebarRight.openTab('property-work');
+    }
     return;
   }
   if (intent.intent !== 'new') throw new Error('Unknown launch destination.');
@@ -490,7 +528,9 @@ function sameLaunch(left: LaunchEnvelope, right: LaunchEnvelope): boolean {
     && left.intent?.propertyId === right.intent?.propertyId
     && left.intent?.instructionId === right.intent?.instructionId
     && left.intent?.propertyRevision === right.intent?.propertyRevision
-    && left.intent?.instructionRevision === right.intent?.instructionRevision;
+    && left.intent?.instructionRevision === right.intent?.instructionRevision
+    && left.intent?.valuationId === right.intent?.valuationId
+    && left.intent?.valuationRevision === right.intent?.valuationRevision;
 }
 
 async function waitForLaunchClaim(milliseconds: number | undefined, signal: AbortSignal): Promise<void> {

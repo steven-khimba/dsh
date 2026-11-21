@@ -13,6 +13,7 @@ Local implementation and fixture coverage do not establish signed-in staging par
 | To-Do | Private task list, checklists, source capture and conversation launch; Today shows due tasks | Individual organisation-scoped workspace; source owners retain access control | `apps/frontend/src/features/todo/` | Implementation in progress; acceptance pending |
 | Work compatibility | General-workspace starters, recent conversations, generated files, new/resume task launches | Shown outside agency experience when no CRM/estate home supersedes it; runtime owns work | `apps/frontend/src/features/work/` | Implemented; staging acceptance pending |
 | Properties directory | Search, filters, pagination, creation where enabled, archive state and record deep links. | CRM scope uses CRM; guided estate experience uses the estate workflow. CRM owns property identity and facts. Administrative source imports are documented in `docs/COONAN-CATALOGUE-IMPORT.md` | `apps/frontend/src/features/properties/` | Implemented; staging acceptance pending |
+| Property prospects and valuations | Prospects and Valuations inside Properties, including off-file intake, dated follow-up, guided conversion, private drafting and signed report review, issuance and history | Full CRM agency scope. CRM owns shared enquiries, cases, versions and signed files. Case team and agency administrators can read the formal case. DSH drafts remain private to each workspace | `apps/frontend/src/features/properties/` | Local qualification pending |
 | Website | Owner/admin Settings and links to the site's Pages and News editors. Staff Submissions inbox with assignees. | Website editing and intake settings require owner/admin membership and a CRM-configured site identity. Reagent owns editorial versions and publishing. CRM owns public site configuration, routing and property records. | `apps/frontend/src/features/website/` and `apps/gateway/src/website-pages.ts` | Local contract and browser tests. Signed-in production acceptance pending. |
 | Property detail | Overview and editable facts, photos and order, source material, instructions, private-chat linking, tasks, enquiries, viewings, offers, transactions, documents, marketing review, brochures, shared notes/activity, record history and permitted archive actions. Staff can create a proposed group/open viewing for the selected instruction in Dublin time, then review and explicitly confirm its booking through a CRM-designated real provider calendar. Owners and administrators separately confirm publishing or removing an eligible scheduled open viewing on the consumer website; publishing attests that anyone may attend without a private invitation | Exact organisation/property authorisation; action gates depend on CRM scope, estate enablement and role. CRM owns records, calendar proposal/confirmation, history and the server-owned public-viewing marker, and revalidates provider authority and publication eligibility; Marketing owns derived outputs. This flow never writes the synthetic DSH Calendar | `apps/frontend/src/features/properties/` | Implemented; staging acceptance pending |
 | Guided marketing | Add material, existing voice-note flow when enabled, extraction and fact review, agency-brand analysis/review/activation, campaign composition, preview, retry, approval, download and history; the allowlisted social video tool (durations, curated music, narration, edit, regenerate, approval, download and version history) lives inside this surface | `agencyExperience` and estate settings; voice toggle is admin-only. CRM owns canonical facts; Marketing owns materials and outputs | `apps/frontend/src/features/marketing/` | Implemented; staging acceptance pending |
@@ -37,6 +38,10 @@ second application shell. Properties support:
   include `overview`, `work`, `documents`, `marketing` and `activity`;
 - `#properties/:organisation/:property/instructions/:instruction/:section`;
 - `#properties/new` where creation is authorised;
+- `#properties/prospects` and `#properties/valuations`, with subordinate `/new`
+  and `/:organisation/:record` routes for Full CRM agencies;
+- `#properties/prospects/new/:prefill` for a private, short-lived chat handoff
+  requiring staff to review and explicitly save the CRM enquiry;
 - `#people/:organisation/:record`.
 
 The active screens use only the canonical routes above. Existing links such as
@@ -73,7 +78,7 @@ It also does not expose plugin management,
 model/settings editors or any other latent plugin/backend operation merely
 because the installed package implements it.
 
-New navigation and record types beyond the explicitly authorised Calendar and Website features, voice capabilities beyond the gated marketing flow and private chat attachments, and unapproved CRM or Marketing persistence are outside parity.
+New navigation and record types beyond the explicitly authorised properties, Calendar and Website workflows, voice capabilities beyond the gated marketing flow and private chat attachments, and unapproved CRM or Marketing persistence are outside parity.
 
 ## Evidence required to change a status
 

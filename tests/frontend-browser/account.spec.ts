@@ -136,6 +136,72 @@ test('document files open in an accessible slide-in preview and keep the origina
   await expect(office.getByRole('heading', { name: 'All files' })).toBeVisible();
 });
 
+test('a failing or stalled document status replaces the spinner on mobile and can be retried', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 670 });
+  await page.clock.install();
+  const filename = 'draft-valuation-report.docx';
+  const downloadUrl = '/api/document-previews/preview-proof/original';
+  const manifest = { previewId: 'preview-proof', filename, converted: true, spreadsheetLayout: false, downloadUrl,
+    contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+  const headers = { 'x-office-organisation': 'proof-org' };
+  let submissions = 0;
+  await page.route('**/api/me', route => route.fulfill({ json: profile() }));
+  await page.route('**/api/document-previews', async route => {
+    submissions += 1;
+    expect(route.request().postDataJSON()['retry']).toBe(submissions > 1 ? true : undefined);
+    await route.fulfill({ status: 202, headers, json: { ...manifest, status: 'preparing' } });
+  });
+  await page.route('**/api/document-previews/preview-proof', async route => {
+    if (submissions === 1) {
+      await route.fulfill({ status: 503, json: { error: 'The preview status is temporarily unavailable.' } });
+    } else if (submissions === 3) {
+      await route.fulfill({ headers, json: { ...manifest, status: 'ready', pageCount: 1,
+        pages: [{ page: 1, width: 600, height: 800, url: '/valuation-preview.png' }] } });
+    }
+  });
+  const image = await sharp({ create: { width: 6, height: 8, channels: 3, background: 'white' } }).png().toBuffer();
+  await page.route('**/valuation-preview.png', route => route.fulfill({ contentType: 'image/png', body: image }));
+  await page.goto('/');
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.id = 'office-panel-proof';
+    frame.src = '/office-panel#settings';
+    frame.style.cssText = 'display:block;width:100%;height:100dvh;border:0';
+    document.body.style.margin = '0';
+    document.body.replaceChildren(frame);
+  });
+  const office = page.frameLocator('#office-panel-proof');
+  const settings = office.getByRole('heading', { name: 'Settings', exact: true });
+  await settings.evaluate((element, { filename, downloadUrl }) => {
+    const window = element.ownerDocument.defaultView;
+    if (!window) throw new Error('Office panel not loaded.');
+    window.dispatchEvent(new CustomEvent('dsh-office:document-preview', { detail: {
+      filename, downloadUrl, source: { owner: 'workspace-file', artifactId: 'artifact-proof', artifactVersion: 3 },
+    } }));
+  }, { filename, downloadUrl });
+  const preview = office.getByRole('dialog', { name: filename });
+  const spinner = preview.getByText('Preparing preview…', { exact: true });
+  const retry = preview.getByRole('button', { name: 'Retry', exact: true });
+  const alert = preview.getByRole('alert');
+  await expect(alert).toHaveText('The preview status is temporarily unavailable.');
+  await expect(retry).toBeInViewport();
+  await expect(spinner).toHaveCount(0);
+
+  const polled = page.waitForRequest('**/api/document-previews/preview-proof');
+  await retry.click();
+  await polled;
+  await expect(spinner).toBeVisible();
+  await page.clock.fastForward(180_000);
+  await expect(alert).toHaveText('The document preview took too long to prepare.');
+  await expect(retry).toBeInViewport();
+  await expect(spinner).toHaveCount(0);
+  await expect(preview.getByRole('link', { name: 'Download original' })).toHaveAttribute('href', downloadUrl);
+
+  await retry.click();
+  await expect(preview.getByRole('img', { name: 'Page 1' })).toBeVisible();
+  await expect(alert).toHaveCount(0);
+});
+
 test('standalone entry canonicalises a saved link and launches the workspace once under StrictMode', async ({ page }) => {
   let launches = 0;
   let input: unknown;

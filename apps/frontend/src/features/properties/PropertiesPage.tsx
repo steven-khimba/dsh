@@ -5,13 +5,17 @@ import {
   type CatalogueProperty,
 } from "../../adapters/property-client.js";
 import { canCreateProperty } from "../../contracts/capabilities.js";
+import { propertyRegisterLocation } from "../../contracts/property-register-route.js";
 import { loadScreen } from "../../shared/load-screen.js";
 import { Directory } from "./Directory.js";
+import type { PropertyRegistersProps } from "./PropertyRegisters.js";
+import { RegisterNavigation } from "./register-controls.js";
 import { Status } from "./internal.js";
 import { parsePropertyRoute, propertyResourceKey } from "./model.js";
 import type { PropertyDetailProps } from "./PropertyDetail.js";
 import type { PropertiesPageProps } from "./types.js";
 import "./properties.css";
+import "./property-register.css";
 
 const PropertyDetail = loadScreen<PropertyDetailProps>(
   async () => (await import("./PropertyDetail.js")).PropertyDetail,
@@ -39,6 +43,15 @@ const PropertyDetail = loadScreen<PropertyDetailProps>(
   ),
 );
 
+const PropertyRegisters = loadScreen<PropertyRegistersProps>(
+  async () => (await import("./PropertyRegisters.js")).PropertyRegisters,
+  () => <Status message="Opening the property register…" />,
+  (error, retry) => <div>
+    <Status message={error instanceof Error ? error.message : "The property register could not be opened."} error />
+    <button type="button" className="secondary" onClick={retry}>Try again</button>
+  </div>,
+);
+
 export function PropertiesPage(props: PropertiesPageProps) {
   const organisationId = props.profile.organisationId;
   const organisationRole = props.profile.organisations.find(
@@ -59,6 +72,7 @@ export function PropertiesPage(props: PropertiesPageProps) {
   );
   const { client, identity: capabilityIdentity } = propertyAccess;
   const route = parsePropertyRoute(props.hash);
+  const register = props.profile.crmScope === "full" ? propertyRegisterLocation(props.hash) : undefined;
   const canCreate = canCreateProperty(props.profile);
   const [preview, setPreview] = useState<{
     readonly client: typeof client;
@@ -149,7 +163,7 @@ export function PropertiesPage(props: PropertiesPageProps) {
     );
   return (
     <div className="properties-page">
-      <div hidden={route !== null}>
+      <div hidden={route !== null || register !== undefined}>
         <Directory
           key={JSON.stringify([
             props.profile.user.id,
@@ -160,7 +174,8 @@ export function PropertiesPage(props: PropertiesPageProps) {
           client={client}
           organisationId={organisationId}
           onNavigate={props.onNavigate}
-          active={route === null}
+          active={route === null && register === undefined}
+          registerNavigation={props.profile.crmScope === "full" ? <RegisterNavigation active="directory" navigate={props.onNavigate} /> : undefined}
           refreshToken={directoryRevision}
           onPrefetch={(property) => {
             PropertyDetail.preload();
@@ -184,7 +199,10 @@ export function PropertiesPage(props: PropertiesPageProps) {
           canCreate={canCreate}
         />
       </div>
-      {route ? (
+      {register ? <PropertyRegisters
+        key={JSON.stringify([props.profile.user.id, organisationId, capabilityIdentity, register.hash])}
+        props={props} location={register} propertyClient={client} organisationId={organisationId}
+      /> : route ? (
         <PropertyDetail
           key={JSON.stringify([
             props.profile.user.id,

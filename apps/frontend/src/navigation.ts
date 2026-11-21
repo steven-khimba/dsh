@@ -1,5 +1,6 @@
 import { isCalendarRoute } from './features/calendar/route.js';
 import { decodeEntityRouteSegment, encodeEntityRouteSegment } from './contracts/entity-route.js';
+import { propertyRegisterLocation } from './contracts/property-register-route.js';
 
 export type AccountSection = 'today' | 'todo' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar' | 'website';
 export interface AccountLocation { readonly section: AccountSection; readonly hash: string; readonly redirected: boolean }
@@ -48,6 +49,8 @@ function canonicalPeopleHash(hash: string): string | undefined {
 /** A saved entity URL may select only an organisation already authorised by /api/me. */
 export function destinationOrganisation(pathname: string): string | undefined {
   const hash = `#${pathname.replace(/^(?:#\/?|\/)/u, '')}`;
+  const register = propertyRegisterLocation(hash);
+  if (register) return register.organisationId;
   const canonical = hash.startsWith('#people/') ? canonicalPeopleHash(hash) : canonicalPropertyHash(hash);
   return canonical && !['#people/staff', '#people/organisations', '#people/groups'].includes(canonical) ? decodeEntityRouteSegment(canonical.split('/')[1] ?? '') : undefined;
 }
@@ -62,6 +65,11 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
   if (hash === '#files') return { section: 'work', hash: '#work/files', redirected: true };
   if (hash === '#work/files') return { section: 'work', hash, redirected: false };
   if (hash === '#work' && !access.agencyExperience) return { section: 'work', hash, redirected: false };
+  const register = propertyRegisterLocation(hash);
+  if (register) {
+    const target = access.crmScope === 'full' ? register.hash : '#properties';
+    return { section: 'properties', hash: target, redirected: target !== hash };
+  }
   if (hash === '#website' || /^#website\/(?:pages|news|settings|submissions)$/u.test(hash)) {
     if (access.crmScope) {
       const target = !access.settingsElevated ? '#website/submissions' : hash === '#website' ? '#website/pages' : hash;

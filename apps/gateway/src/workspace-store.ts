@@ -485,6 +485,35 @@ export class WorkspaceStore {
       return this.sessionBinding(value.sessionId)!;
     });
   }
+  isFreshValuationDraftSession(sessionId: string, activeSessionId?: string): boolean {
+    const session = this.db.sql.exec<{ next_seq: number; inherited: number; header: string }>(
+      'SELECT next_seq,inherited,header FROM office_sessions WHERE id=?', identifier.parse(sessionId),
+    ).toArray()[0];
+    return Boolean(session && activeSessionId !== sessionId
+      && sessionLineageHeader.parse(parseJson(session.header)).origin !== 'subagent'
+      && launchBindingBoundary(this.db, sessionId, session.inherited, session.next_seq) !== null
+      && !this.db.sql.exec(
+        "SELECT 1 FROM office_prompt_receipts WHERE session_id=? AND state='pending' LIMIT 1", sessionId,
+      ).toArray().length);
+  }
+  hasValuationCommand(sessionId: string): boolean {
+    const id = identifier.parse(sessionId);
+    const events = this.db.sql.exec<{ event: string }>(`WITH earliest AS (
+      SELECT seq,event FROM office_events WHERE session_id=? ORDER BY seq LIMIT 80
+    ), newest AS (
+      SELECT seq,event FROM office_events WHERE session_id=? ORDER BY seq DESC LIMIT 150
+    ) SELECT event FROM (SELECT * FROM earliest UNION SELECT * FROM newest)
+      WHERE json_extract(event,'$.type')='user/message'`, id, id).toArray();
+    return events.some(row => {
+      const data = object(object(parseJson(row.event))?.data);
+      if (object(data?.source)?.kind !== 'user') return false;
+      return Array.isArray(data?.content) && data.content.some((value: unknown) => {
+        const block = object(value);
+        return block?.type === 'text' && typeof block.text === 'string'
+          && /^\s*\/property-valuation(?:\s|$)/u.test(block.text);
+      });
+    });
+  }
   propertyResults(id: string): PropertyResultReference[] {
     const sessionId = identifier.parse(id);
     const row = this.db.sql.exec<{ result_refs_json: string }>(

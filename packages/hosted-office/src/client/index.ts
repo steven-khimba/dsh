@@ -49,6 +49,12 @@ import { mobileShellModel } from './mobile-shell.js';
 import { createMobileBackStore } from './mobile-back.js';
 import { collapseMobileGuide } from './mobile-guide.js';
 import { createComposerVoiceAction, VOICE_COMPOSER_CSS } from './composer-voice.js';
+import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client';
+import type { UiConversation } from '@deepseek-ai/dsh-client-ui-conversation/client';
+import type { InputTriggerServiceContract } from '@deepseek-ai/dsh-client-ui-input-trigger/client';
+import { getHelpGuide, type HelpResult } from '../help-catalogue.js';
+import { createOfficeHelp, OFFICE_HELP_CSS } from './help.js';
+import { HELP_TURN_KEY, helpTurnDefinition } from './help-turn.js';
 
 type ModuleRequire = (id: string) => Record<string, unknown>;
 
@@ -78,6 +84,8 @@ interface OfficeContext {
 }
 
 interface ClientContext extends LaunchContext {
+  inputTriggers: InputTriggerServiceContract;
+  uiConversation: Pick<UiConversation, 'events'>;
   connection: {
     generation: SnapshotStore<unknown | undefined>;
   };
@@ -393,6 +401,7 @@ moduleWindow.__ModuleLoader__.load({
       apply(context: unknown): void;
     };
     const h = React.createElement;
+    const { HelpPanel, HelpCard } = createOfficeHelp(React);
     let officeContext: OfficeContext | null = null;
     let pendingSignOut = false;
     let pendingSignOutTimer: number | undefined;
@@ -620,6 +629,53 @@ moduleWindow.__ModuleLoader__.load({
           uncertain ? h('button', { type: 'button', disabled: busy, onClick: discardPending }, 'Discard pending request') : null,
           h('div', { className: 'dsh-todo-global__actions' }, h('button', { type: 'button', disabled: busy, onClick: () => { setOpen(false); } }, 'Cancel'), h('button', { type: 'submit', disabled: busy || !title.trim() || uncertain && !bridgeRequestId.test(requestId.current) }, busy ? 'Adding…' : uncertain ? 'Retry same to-do' : 'Add to-do'))));
     };
+    const ConversationValuationEnquiry = (ctx: ClientContext) => (props: Record<string, unknown>) => {
+      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : '';
+      const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
+      const sessions = React.useSyncExternalStore(ctx.sessions.list.subscribe, ctx.sessions.list.getSnapshot, ctx.sessions.list.getSnapshot);
+      const session = sessions.byId[sessionId];
+      const [availableFor, setAvailableFor] = React.useState<string | undefined>(undefined);
+      const [error, setError] = React.useState('');
+      const [saving, setSaving] = React.useState(false);
+      const fullCrm = context?.crmScope === 'full';
+      const workspaceId = context?.workspaceId;
+      const availabilityKey = workspaceId && sessionId ? `${workspaceId}:${sessionId}` : '';
+      React.useEffect(() => {
+        if (!fullCrm || !availabilityKey) return;
+        const controller = new AbortController();
+        void fetch(`/sessions/${encodeURIComponent(sessionId)}/valuation-enquiry`, { signal: controller.signal })
+          .then(async response => {
+            const result = response.ok ? await response.json() as { available?: unknown } : null;
+            if (!controller.signal.aborted) setAvailableFor(result?.available === true ? availabilityKey : undefined);
+          })
+          .catch(() => { if (!controller.signal.aborted) setAvailableFor(undefined); });
+        return () => controller.abort();
+      }, [availabilityKey, fullCrm, sessionId, session?.blank, session?.displayTitle]);
+      if (!fullCrm || !availabilityKey || availableFor !== availabilityKey) return null;
+      const openForm = async () => {
+        if (!workspaceId || saving) return;
+        setSaving(true);
+        setError('');
+        const signal = ctx.layout.beginNavigation();
+        try {
+          const result = await fetch(`/sessions/${encodeURIComponent(sessionId)}/valuation-enquiry`, {
+            method: 'POST', signal, headers: { 'x-office-workspace-id': workspaceId },
+          });
+          if (!result.ok) throw new Error('The valuation handoff could not be prepared.');
+          const { token } = await result.json() as { token?: unknown };
+          if (typeof token !== 'string' || !bridgeRequestId.test(token)) throw new Error('Invalid valuation handoff.');
+          await openAccountDestination(ctx, 'properties', `#properties/prospects/new/${token}`, signal);
+        } catch {
+          if (!signal.aborted) setError('Could not open the valuation enquiry form.');
+        } finally {
+          setSaving(false);
+        }
+      };
+      return h('span', null,
+        h('button', { type: 'button', disabled: saving, onClick: () => { openForm().catch(() => undefined); } },
+          saving ? 'Opening enquiry…' : 'Save as valuation enquiry'),
+        error ? h('span', { role: 'alert' }, error) : null);
+    };
     const ConversationTodoCapture = () => (props: Record<string, unknown>) => {
       const sessionId = typeof props.sessionId === 'string' ? props.sessionId : '';
       const [picker, setPicker] = React.useState<{ sessionId: string; messages: readonly TodoMessageChoice[]; before?: number; previous: readonly (number | undefined)[]; nextBefore: number | null } | undefined>(undefined);
@@ -818,6 +874,95 @@ moduleWindow.__ModuleLoader__.load({
       return target.destination;
     }
 
+    function registerOfficeHelp(ctx: ClientContext): () => void {
+      const readLocation = (): string | null => {
+        const guide = new URL(location.href).searchParams.get('help');
+        return guide === 'guides' || (guide !== null && getHelpGuide(guide)) ? guide : null;
+      };
+      let selection = readLocation();
+      const listeners = new Set<() => void>();
+      const subscribe = (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      };
+      const snapshot = () => selection;
+      const useProfile = () => React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
+      const canUseEstate = (profile: OfficeContext | null) => profile?.estateAgents?.enabled === true || profile?.agencyExperience === true;
+      const refreshLocation = () => {
+        const next = readLocation();
+        if (next === selection) return;
+        selection = next;
+        for (const listener of listeners) listener();
+      };
+      const selectHelp = (guide: string | null) => {
+        const url = new URL(location.href);
+        if (guide === null) url.searchParams.delete('help');
+        else url.searchParams.set('help', guide);
+        if (url.href !== location.href) history.replaceState(history.state as unknown, '', url);
+        refreshLocation();
+      };
+      const openHelp = () => selectHelp('guides');
+      const closeHelp = () => selectHelp(null);
+      const guideHref = (guide: string): string => {
+        const url = new URL(location.pathname, location.origin);
+        url.searchParams.set('help', guide);
+        return url.href;
+      };
+      const onNavigate = async ({ section, hash }: { section: string; hash: string }) => {
+        await openAccountDestination(ctx, section, hash, AbortSignal.timeout(5000));
+        closeHelp();
+      };
+
+      ctx.effect(() => {
+        window.addEventListener('popstate', refreshLocation);
+        return () => window.removeEventListener('popstate', refreshLocation);
+      }, 'hosted-office: help links');
+      const helpCommand = { name: 'help', description: 'Find a DSH guide or ask how to do something' };
+      ctx.effect(() => ctx.inputTriggers.registerSource({
+        trigger: '/', name: helpCommand.name, showGroupTitle: false,
+        async candidates(_session, { position, query }) {
+          return position === 'leading' && helpCommand.name.startsWith(query.toLowerCase()) ? [helpCommand] : [];
+        },
+        onPick: () => ({ text: '/help ' }),
+      }), 'hosted-office: help slash command');
+      ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register(
+        { name: 'sidebar.footer.action', id: 'office-help' },
+        () => h('button', {
+          type: 'button', className: 'dsh-todo-global-trigger', onClick: (event: MouseEvent) => {
+            (event.currentTarget as HTMLButtonElement).focus();
+            openHelp();
+          },
+        }, 'Help'),
+      ));
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register(
+        { name: 'shell.overlay', id: 'office-help-panel' },
+        () => {
+          const selected = React.useSyncExternalStore(subscribe, snapshot, snapshot);
+          const profile = useProfile();
+          const panel = React.useSyncExternalStore(ctx.layout.panelInfo.subscribe, ctx.layout.panelInfo.getSnapshot, ctx.layout.panelInfo.getSnapshot);
+          const section = workspacePanelDestination(panel.activePanelId, panelDestinations)?.slice(1).split('/')[0];
+          return h(HelpPanel, {
+            open: selected !== null, initialGuideId: selected === 'guides' ? undefined : selected ?? undefined,
+            section, canUseEstate: canUseEstate(profile), onClose: closeHelp, onNavigate,
+          });
+        },
+      ));
+      function HelpTurnCard({ result }: { result: HelpResult }): unknown {
+        return h(HelpCard, { result, canUseEstate: canUseEstate(useProfile()), onOpenGuide: selectHelp, onNavigate, guideHref });
+      }
+      ctx.slots.inject('conversation.chat.turnTail', () => {
+        const unregisterDefinition = ctx.uiConversation.events.register(helpTurnDefinition);
+        const unregisterSlot = ctx.slots.register({ name: 'conversation.chat.turnTail', id: 'office-help-card', order: 90 }, props => {
+          const { turn, seq } = props as unknown as TurnTailOwnerProps;
+          const source = turn.data.source(HELP_TURN_KEY);
+          const help = React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
+          return help && help.seq < seq ? h(HelpTurnCard, { result: help.result }) : null;
+        });
+        return () => { unregisterSlot(); unregisterDefinition(); };
+      });
+      return openHelp;
+    }
+
     function OfficeMark({ size = 24 }: { size?: number }): unknown {
       return h('span', {
         className: 'dsh-office-mark',
@@ -974,7 +1119,7 @@ moduleWindow.__ModuleLoader__.load({
 
     const PeopleIcon = createIcon('M18 21a8 8 0 0 0-16 0 M15 8a5 5 0 1 1-10 0 5 5 0 0 1 10 0z M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3');
 
-    function MobileShell(ctx: ClientContext): () => unknown {
+    function MobileShell(ctx: ClientContext, openHelp: () => void): () => unknown {
       return function OfficeMobileShell(): unknown {
         const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
         const panel = React.useSyncExternalStore(ctx.layout.panelInfo.subscribe, ctx.layout.panelInfo.getSnapshot, ctx.layout.panelInfo.getSnapshot);
@@ -1028,6 +1173,9 @@ moduleWindow.__ModuleLoader__.load({
               context.websiteEnabled === true && h('button', { type: 'button', role: 'menuitem', onClick: () => { select('office-website'); } }, h(PropertiesIcon, { size: 19 }), h('span', null, 'Website')),
               h('button', { type: 'button', role: 'menuitem', onClick: () => { select('dsh-email.workbench'); } }, h(EmailIcon, { size: 19 }), h('span', null, 'Email')),
               h('button', { type: 'button', role: 'menuitem', onClick: () => { select('schedules'); } }, h(ScheduleIcon, { size: 19 }), h('span', null, 'Scheduled tasks')),
+              h('button', { type: 'button', role: 'menuitem', onClick: () => {
+                moreButton.current?.focus(); setMoreOpen(false); openHelp();
+              } }, 'Help'),
             ),
             model.conversations.length > 0 && h('div', { className: 'dsh-mobile-more__section' }, h('span', { className: 'dsh-mobile-more__label' }, 'All conversations'),
               ...model.conversations.map(([id, session]) => h('button', { key: id, type: 'button', role: 'menuitem', onClick: () => { setMoreOpen(false); ctx.uiWorkspace.openSession(id); } }, h('span', null, session.displayTitle?.trim() || 'Untitled chat')))),
@@ -2384,7 +2532,7 @@ moduleWindow.__ModuleLoader__.load({
       const style = document.createElement('style');
       style.id = STYLE_ID;
       style.dataset.plugin = '@dsh-office/hosted-office';
-      style.textContent = OFFICE_CSS;
+      style.textContent = `${OFFICE_CSS}\n${OFFICE_HELP_CSS}`;
       document.head.appendChild(style);
       return () => style.remove();
     }
@@ -2502,7 +2650,7 @@ moduleWindow.__ModuleLoader__.load({
         ...(nativeSchedule.inject ?? []),
         ...(nativeDeliverables.inject ?? []),
         ...(visualize.inject ?? []),
-        'slots', 'connection', 'layout', 'sessions', 'theme', 'uiWorkspace', 'workspaces', 'sidebarRight', 'sidebarRightTabs',
+        'slots', 'connection', 'inputTriggers', 'layout', 'sessions', 'theme', 'uiConversation', 'uiWorkspace', 'workspaces', 'sidebarRight', 'sidebarRightTabs',
       ])),
       apply(ctx: ClientContext) {
         try {
@@ -2510,6 +2658,7 @@ moduleWindow.__ModuleLoader__.load({
         applyDeliverableUx(ctx, nativeDeliverables);
         visualize.apply(ctx);
         frontend.mountOfficeViews(ctx, contextStore, frontend.style);
+        const openHelp = registerOfficeHelp(ctx);
         ctx.effect(installStyles, 'hosted-office: client styles');
         ctx.effect(() => () => clearTodoChatRequests(), 'hosted-office: To-Do conversation reservations');
         ctx.effect(() => {
@@ -2537,13 +2686,16 @@ moduleWindow.__ModuleLoader__.load({
         ctx.effect(() => installNativeMobileBack(ctx), 'hosted-office: mobile back');
         ctx.slots.inject('shell.bottom', () => ctx.slots.register(
           { name: 'shell.bottom' },
-          MobileShell(ctx),
+          MobileShell(ctx, openHelp),
         ));
         ctx.slots.inject('shell.overlay', () => ctx.slots.register(
           { name: 'shell.overlay', id: 'office-todo-capture' }, GlobalTodoCapture,
         ));
         ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
           { name: 'conversation.session.header.actions', id: 'office-todo-message', order: 30 }, ConversationTodoCapture(),
+        ));
+        ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
+          { name: 'conversation.session.header.actions', id: 'office-valuation-enquiry', order: 31 }, ConversationValuationEnquiry(ctx),
         ));
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
           { name: 'conversation.input.dock', id: 'office-todo-prepare', order: 30 }, ConversationTodoPrepareCard(ctx),

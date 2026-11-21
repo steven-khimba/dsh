@@ -93,6 +93,29 @@ function mockLostAcknowledgement(fetch: ReturnType<typeof fixture>['fetch']) {
 }
 
 describe('restoring a workspace launch in the browser', () => {
+  it('binds the off-file valuation draft privately and keeps an existing composer draft', async () => {
+    const { ctx, fetch, ready, receipts, binding } = fixture();
+    ready();
+    const prompt = '/property-valuation\nUse supplied subject.';
+    const launch = { intent: { intent: 'valuation', valuationId: 'case-id', valuationRevision: 3 }, receipt: 'valuation-receipt' };
+    ctx.conversation.input.requestDraftInitialization.mockReturnValue('preserved');
+    fetch.mockImplementation(async (path, options) => {
+      if (options.method === 'DELETE') return new Response(null, { status: 204 });
+      const match = /^\/sessions\/([^/]+)\/valuation-binding$/u.exec(path);
+      if (match) {
+        expect(JSON.parse(String(options.body))).toEqual({ receipt: launch.receipt });
+        return Response.json({ sessionId: match[1], prompt });
+      }
+      return Response.json(launch);
+    });
+    await expect(beginLaunchIntentRestore(ctx, receipts, undefined).completion).resolves.toBe(true);
+    const candidate = ctx.sessions.create.mock.calls[0]?.[0].sessionId;
+    expect(candidate).toBeTruthy();
+    expect(ctx.conversation.input.requestDraftInitialization).toHaveBeenCalledExactlyOnceWith(binding, { prompt, whenDraftExists: 'keep' });
+    expect(ctx.uiWorkspace.openSession).toHaveBeenCalledExactlyOnceWith(candidate);
+    expect(ctx.sidebarRight.openTab).not.toHaveBeenCalled();
+  });
+
   it('waits for native workspace hydration before selecting a private workspace', async () => {
     const sessionListeners = new Set<() => void>();
     const workspaceListeners = new Set<() => void>();

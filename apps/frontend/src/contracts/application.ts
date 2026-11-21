@@ -3,10 +3,11 @@ import type { OfficeClient } from '../adapters/office-client.js';
 
 export interface WorkspaceLaunch {
   readonly sessionId?: string;
-  readonly intent?: 'new' | 'schedule' | 'properties' | 'email' | 'property' | 'account';
+  readonly intent?: 'new' | 'schedule' | 'properties' | 'email' | 'property' | 'valuation' | 'account';
   readonly prompt?: string;
   readonly propertyId?: string;
   readonly instructionId?: string;
+  readonly valuationId?: string;
   readonly section?: 'today' | 'todo' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar' | 'website';
   readonly destination?: string;
 }

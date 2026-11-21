@@ -97,6 +97,10 @@ const websiteConfiguration = z.object({
 });
 const operationPath = /^\/crm\/v1\/operations\/([A-Za-z][A-Za-z0-9._]{1,127})$/u;
 const runtimeOperations = new Set<string>(crmToolManifest.map(entry => entry.operation));
+const trackedValuationOperations = new Set([
+  'prospect.save', 'prospect.convert', 'valuation.case.create', 'valuation.version.submit',
+  'valuation.version.review', 'valuation.version.issue',
+]);
 
 function parseJson(value: string): unknown {
   return JSON.parse(value) as unknown;
@@ -980,9 +984,16 @@ crmAccountRoutes.post('/operations/:operation', async c => {
   const human = ['property.catalogue.edit', 'property.catalogue.assist', 'property.catalogue.photos.save', 'record.history', 'audit.search'].includes(name)
     || dshHumanConfirmationOperations.has(name);
   const timing = c.get('serverTiming') ?? new ServerTiming();
+  const startedAt = performance.now();
   const upstream = await timing.measure('crm_binding', () => crmFetch(
     c.env, crmRequest(c.req.raw, current, human, `/crm/v1/operations/${name}`),
   ));
+  if (trackedValuationOperations.has(name)) {
+    console.info(JSON.stringify({
+      event: 'valuation_crm_operation', operation: name, status: upstream.status,
+      durationMs: Math.round(performance.now() - startedAt),
+    }));
+  }
   const response = accountResponse(upstream, current.agencyId);
   const crmTiming = safeCrmServerTiming(upstream.headers.get('server-timing'));
   response.headers.set('server-timing', [timing.header(), crmTiming].filter(Boolean).join(', '));

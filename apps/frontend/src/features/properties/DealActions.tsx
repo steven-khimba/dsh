@@ -53,14 +53,16 @@ export function DocumentChoices({ name, label, choices, defaultIds = [], single 
   </fieldset>;
 }
 
-function PartySearchPicker({ client, label, name }: {
+export function PartySearchPicker({ client, label, name, single = false, initial = [] }: {
   readonly client: PropertyClient;
   readonly label: string;
   readonly name: string;
+  readonly single?: boolean;
+  readonly initial?: readonly DealNamedChoice[];
 }) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<readonly DealNamedChoice[]>([]);
-  const [selected, setSelected] = useState<readonly DealNamedChoice[]>([]);
+  const [selected, setSelected] = useState<readonly DealNamedChoice[]>(initial);
   const [feedback, setFeedback] = useState("");
   const [searching, setSearching] = useState(false);
   const generation = useRef(0);
@@ -91,7 +93,7 @@ function PartySearchPicker({ client, label, name }: {
   return <fieldset className="record-choice-field party-choice-field"><legend>{label}</legend>
     {selected.length ? <ul>{selected.map((choice) => <li key={choice.id}><span><strong>{choice.label}</strong>{choice.detail ? <small>{choice.detail}</small> : null}</span><button type="button" className="secondary" onClick={() => { setSelected((current) => current.filter((item) => item.id !== choice.id)); }}>Remove</button><input type="hidden" name={name} value={choice.id} /></li>)}</ul> : <p>No {label.toLowerCase()} selected.</p>}
     <div className="party-choice-search"><label>Find {label.toLowerCase()}<input type="search" maxLength={200} value={query} onChange={(event) => { generation.current += 1; searchRequest.current?.abort(); setSearching(false); setQuery(event.target.value); setResults([]); setFeedback(""); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); search().catch(() => undefined); } }} /></label><button type="button" className="secondary" disabled={searching || !query.trim()} onClick={() => { search().catch(() => undefined); }}>{searching ? "Searching…" : "Search People"}</button></div>
-    {results.length ? <ul className="party-choice-results">{results.map((choice) => <li key={choice.id}><button type="button" className="secondary" onClick={() => { setSelected((current) => [...current, choice]); setResults((current) => current.filter((item) => item.id !== choice.id)); }}><strong>{choice.label}</strong>{choice.detail ? <small>{choice.detail}</small> : null}</button></li>)}</ul> : null}
+    {results.length ? <ul className="party-choice-results">{results.map((choice) => <li key={choice.id}><button type="button" className="secondary" onClick={() => { setSelected((current) => single ? [choice] : [...current, choice]); setResults((current) => current.filter((item) => item.id !== choice.id)); }}><strong>{choice.label}</strong>{choice.detail ? <small>{choice.detail}</small> : null}</button></li>)}</ul> : null}
     {feedback ? <Status message={feedback} error={!feedback.startsWith("No matching")} /> : null}
   </fieldset>;
 }

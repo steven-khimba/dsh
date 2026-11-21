@@ -629,6 +629,65 @@ export class Workspace extends Container<Env> {
     await this.ctx.storage.delete('initialising');
   }
   hasSession(sessionId: string): boolean { return this.store.session(sessionId) !== null; }
+  async valuationDraftSession(valuationId: string, subjectKey: string): Promise<string | null> {
+    await this.record();
+    const key = `valuation-draft:${z.uuid().parse(valuationId)}`;
+    const draft = await this.ctx.storage.get<{ sessionId: string; subjectKey: string }>(key);
+    return draft?.subjectKey === subjectKey && this.hasSession(draft.sessionId) ? draft.sessionId : null;
+  }
+  async canStartValuationEnquiry(sessionId: string): Promise<boolean> {
+    await this.record();
+    return this.hasSession(sessionId) && (Boolean(await this.ctx.storage.get(`valuation-draft-session:${sessionId}`))
+      || this.store.hasValuationCommand(sessionId));
+  }
+  async startValuationEnquiryHandoff(sessionId: string): Promise<string | null> {
+    if (!await this.canStartValuationEnquiry(sessionId)) return null;
+    const token = crypto.randomUUID();
+    return this.ctx.storage.transaction(async tx => {
+      if (this.deleting || !this.hasSession(sessionId)) return null;
+      const key = 'valuation-enquiry-handoffs';
+      const current = await tx.get<Array<{ token: string; sessionId: string; expiresAt: number }>>(key) ?? [];
+      const timestamp = Date.now();
+      const pending = current.filter(value => value.expiresAt > timestamp).slice(-7);
+      await tx.put(key, [...pending, { token, sessionId, expiresAt: timestamp + 10 * 60 * 1000 }]);
+      return token;
+    });
+  }
+  async valuationEnquiryHandoff(token: string): Promise<{ valuationId: string | null; propertyId: string | null } | null> {
+    await this.record();
+    const handoffs = await this.ctx.storage.get<Array<{ token: string; sessionId: string; expiresAt: number }>>('valuation-enquiry-handoffs');
+    const handoff = handoffs?.find(value => value.token === token && value.expiresAt > Date.now());
+    if (!handoff || !this.hasSession(handoff.sessionId)) return null;
+    return {
+      valuationId: await this.ctx.storage.get<string>(`valuation-draft-session:${handoff.sessionId}`) ?? null,
+      propertyId: this.store.sessionBinding(handoff.sessionId)?.propertyId ?? null,
+    };
+  }
+  async bindValuationDraftSession(valuationId: string, subjectKey: string, sessionId: string,
+    property?: PropertySessionBindingInput): Promise<string | null> {
+    await this.record();
+    const key = `valuation-draft:${z.uuid().parse(valuationId)}`;
+    const reverseKey = `valuation-draft-session:${sessionId}`;
+    if (this.bindingSessions.has(sessionId)) return null;
+    this.bindingSessions.add(sessionId);
+    try {
+      return await this.ctx.storage.transaction(async tx => {
+        if (this.deleting) return null;
+        const previous = await tx.get<{ sessionId: string; subjectKey: string }>(key);
+        if (previous?.subjectKey === subjectKey && this.hasSession(previous.sessionId)) return previous.sessionId;
+        const active = await tx.get<{ sessionId: string }>('run');
+        if (await tx.get(reverseKey) || this.store.sessionBinding(sessionId)
+          || !this.store.isFreshValuationDraftSession(sessionId, active?.sessionId)) return null;
+        if (property) this.store.bindPropertySession(property, active?.sessionId);
+        await tx.put(key, { sessionId, subjectKey });
+        await tx.put(reverseKey, valuationId);
+        if (previous) await tx.delete(`valuation-draft-session:${previous.sessionId}`);
+        return sessionId;
+      });
+    } finally {
+      this.bindingSessions.delete(sessionId);
+    }
+  }
   async propertySessionContext(sessionId: string): Promise<PropertySessionBinding | null> {
     await this.record();
     return this.store.sessionBinding(sessionId);
@@ -1373,6 +1432,22 @@ export class Workspace extends Container<Env> {
       const archive = await this.traces();
       await this.scheduleTraceDrain();
       await archive.deleteSession(id);
+      const draftKey = `valuation-draft-session:${id}`;
+      await this.ctx.storage.transaction(async tx => {
+        const valuationId = await tx.get<string>(draftKey);
+        if (valuationId) {
+          const key = `valuation-draft:${valuationId}`;
+          if ((await tx.get<{ sessionId: string }>(key))?.sessionId === id) await tx.delete(key);
+          await tx.delete(draftKey);
+        }
+        const handoffKey = 'valuation-enquiry-handoffs';
+        const handoffs = await tx.get<Array<{ token: string; sessionId: string; expiresAt: number }>>(handoffKey);
+        if (handoffs?.some(handoff => handoff.sessionId === id)) {
+          const retained = handoffs.filter(handoff => handoff.sessionId !== id);
+          if (retained.length) await tx.put(handoffKey, retained);
+          else await tx.delete(handoffKey);
+        }
+      });
       deleteTodoSessionReferences(this.store, id);
       this.store.deleteSession(id);
       await this.reconcileScheduleWake();
@@ -1472,6 +1547,14 @@ export class Workspace extends Container<Env> {
     if (!owner) throw new Error('Workspace deletion owner is unavailable');
     const archive = this.traceArchive ?? new TraceArchive(this.ctx.storage, this.env.TRACE_ARCHIVE, { organisationId: owner.organisation_id, workspaceId });
     await archive.deleteAll();
+    for (const prefix of ['valuation-draft:', 'valuation-draft-session:']) {
+      while (true) {
+        const entries = await this.ctx.storage.list({ prefix, limit: 100 });
+        if (!entries.size) break;
+        await Promise.all([...entries.keys()].map(key => this.ctx.storage.delete(key)));
+      }
+    }
+    await this.ctx.storage.delete('valuation-enquiry-handoffs');
     await Promise.allSettled([...this.artifactWrites.values()]);
     this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='deleted' WHERE status<>'purged'");
     await this.purgeDeleted();

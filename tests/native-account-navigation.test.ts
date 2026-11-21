@@ -10,6 +10,15 @@ import {
 const allAccess = { properties: true, people: true };
 
 describe('native account navigation consolidation', () => {
+  it('recognises register routes and fences detail links to the selected organisation', () => {
+    const access = { ...allAccess, organisationId: 'org-a' };
+    const detail = '#properties/valuations/org-a/case-1';
+    const prefill = '#properties/prospects/new/aab9af0d-a615-4cf8-a19c-a6014ce6cc41';
+    expect(resolveExactAccountNavigation('properties', detail, access)?.destination).toBe(detail);
+    expect(resolveExactAccountNavigation('properties', detail, { ...access, organisationId: 'org-b' })).toBeNull();
+    expect(resolveExactAccountNavigation('properties', prefill, access)?.destination).toBe(prefill);
+    expect(resolveExactAccountNavigation('properties', '#properties/prospects/new/invalid-token', access)).toBeNull();
+  });
   it('opens To-Do in its own account panel and rejects extra paths', () => {
     expect(resolveExactAccountNavigation('todo', '#todo', allAccess)).toEqual({ panel: 'office-todo', section: 'todo', destination: '#todo' });
     expect(resolveExactAccountNavigation('todo', '#todo/other', allAccess)).toBeNull();

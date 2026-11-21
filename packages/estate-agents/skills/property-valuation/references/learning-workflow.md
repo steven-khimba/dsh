@@ -11,6 +11,8 @@ Agency learning is shared configuration, not a store for reports or property fac
 
 ## Record feedback
 
+Use this workflow only for feedback the user explicitly supplies or an explicit report review. Do not add a feedback questionnaire to ordinary report delivery and do not treat the absence of feedback as approval.
+
 Call `estate_valuation_feedback` with an `input` object containing:
 
 - `operationId` and the latest `expectedRevision`; reuse the operation ID only for an identical retry;

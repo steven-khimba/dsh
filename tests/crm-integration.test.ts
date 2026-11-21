@@ -753,6 +753,23 @@ describe('standalone CRM DSH consumer boundary', () => {
     }
   });
 
+  it('forwards formal valuation and prospect mutations only through the direct staff surface', async () => {
+    const { env } = await environment();
+    const fetch = vi.fn(async (request: Request) => Response.json({
+      operation: new URL(request.url).pathname,
+      human: request.headers.get('x-crm-human-confirmation'),
+    }));
+    (env as any).CRM = { fetch };
+    for (const operation of ['prospect.save', 'prospect.convert', 'valuation.version.submit', 'valuation.version.review', 'valuation.version.issue']) {
+      const path = `/crm/v1/operations/${operation}`;
+      const response = await app.fetch(accountRequest(`/api/crm/operations/${operation}`, 'POST', { input: {} }), env);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ operation: path, human: '1' });
+      const attemptedToolCall = new Request(`http://office.internal${path}`, { method: 'POST', headers: { 'x-crm-human-confirmation': '1' } });
+      expect((await handleCrmRuntimeRequest(attemptedToolCall, env, workspace)).status).toBe(404);
+    }
+  });
+
   it('binds catalogue manifests to an authorised administrator, agency and explicit human action', async () => {
     const { env, db } = await environment(); releaseDirectory(db);
     db.raw.prepare("INSERT INTO crm_agencies(agency_id,enabled,release_scope) VALUES('org-a',1,'catalogue_demo')").run();

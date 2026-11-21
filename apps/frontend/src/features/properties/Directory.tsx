@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useRef, useState, type ReactNode, type SubmitEvent } from "react";
 import type {
   CataloguePage,
   CatalogueProperty,
@@ -110,6 +110,7 @@ export function Directory({
   organisationId,
   onNavigate,
   canCreate,
+  registerNavigation,
   active = true,
   refreshToken = 0,
   onOpen,
@@ -120,6 +121,7 @@ export function Directory({
   readonly organisationId: string;
   readonly onNavigate: FeatureProps["onNavigate"];
   readonly canCreate: boolean;
+  readonly registerNavigation?: ReactNode;
   readonly active?: boolean;
   readonly refreshToken?: number;
   readonly onOpen?: (property: CatalogueProperty, href: string) => void;
@@ -247,6 +249,7 @@ export function Directory({
   return (
     <section className="property-directory" aria-labelledby="properties-title">
       <PageHeader id="properties-title" title="Properties" mobileShellTitle />
+      {registerNavigation}
       <form className="property-directory__toolbar" role="search" onSubmit={submit}>
         <label className="visually-hidden" htmlFor="property-query">Search properties</label>
         <div className="property-directory__search">

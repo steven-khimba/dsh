@@ -2,9 +2,11 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { Script } from 'node:vm';
 
 const PREVIOUS_TRIGGER_MARKER = 'DSH_OFFICE_SLASH_SOURCES_DISABLED_V1';
-const TRIGGER_MARKER = 'DSH_OFFICE_VALUATION_SLASH_SOURCE_V1';
+const VALUATION_TRIGGER_MARKER = 'DSH_OFFICE_VALUATION_SLASH_SOURCE_V1';
+const TRIGGER_MARKER = 'DSH_OFFICE_SLASH_SOURCES_V2';
 const CONVERSATION_MARKER = 'DSH_OFFICE_COMPOSER_VOICE_V1';
-const triggerGuard = 'if(src.trigger===`/`&&src.name!==`property-valuation`)return()=>{};';
+const valuationTriggerGuard = 'if(src.trigger===`/`&&src.name!==`property-valuation`)return()=>{};';
+const triggerGuard = 'if(src.trigger===`/`&&src.name!==`property-valuation`&&src.name!==`help`)return()=>{};';
 
 /** @param {string} source @param {string} before @param {string} after @param {string} label */
 function replaceExactlyOnce(source, before, after, label) {
@@ -79,7 +81,7 @@ const localeReplacements = [
 ];
 
 /**
- * Show the valuation skill in the native slash menu and expose a session-scoped
+ * Show Office skills in the native slash menu and expose a session-scoped
  * voice control immediately before the send control.
  *
  * @param {string | URL} triggerPath
@@ -96,9 +98,12 @@ export async function patchOfficeComposer(
 
   let trigger = triggerOriginal;
   if (!trigger.includes(TRIGGER_MARKER)) {
-    const anchor = trigger.includes(PREVIOUS_TRIGGER_MARKER)
-      ? `registerSource(src){const ${PREVIOUS_TRIGGER_MARKER}=true;if(src.trigger===\`/\`)return()=>{};const{live}=this;`
-      : 'registerSource(src){const{live}=this;';
+    let anchor = 'registerSource(src){const{live}=this;';
+    if (trigger.includes(VALUATION_TRIGGER_MARKER)) {
+      anchor = `registerSource(src){const ${VALUATION_TRIGGER_MARKER}=true;${valuationTriggerGuard}const{live}=this;`;
+    } else if (trigger.includes(PREVIOUS_TRIGGER_MARKER)) {
+      anchor = `registerSource(src){const ${PREVIOUS_TRIGGER_MARKER}=true;if(src.trigger===\`/\`)return()=>{};const{live}=this;`;
+    }
     trigger = replaceExactlyOnce(
       trigger,
       anchor,

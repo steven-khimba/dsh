@@ -140,6 +140,25 @@ describe('gateway authorisation', () => {
     const account = await app.fetch(accountRequest('/account'), env);
     expect(account.headers.get('cache-control')).toBe('no-store');
   });
+  it('serves bundled help video ranges to a workspace without forwarding its grant', async () => {
+    const { env, stub } = await environment();
+    const launched = await app.fetch(accountRequest('/api/workspace/launch', 'POST', {}), env);
+    const { url } = await launched.json() as { url: string };
+    const entered = await app.fetch(new Request(url), env);
+    const cookie = entered.headers.get('set-cookie')!.split(';')[0]!;
+    const assets = vi.fn(async (_request: Request) => new Response('a', { status: 206, headers: { 'content-type': 'video/mp4' } }));
+    env.ASSETS = { fetch: assets } as unknown as typeof env.ASSETS;
+    const response = await app.fetch(new Request(new URL('/office-assets/help/brochure.mp4', url), {
+      headers: { cookie, range: 'bytes=0-0' },
+    }), env);
+    expect(response.status).toBe(206);
+    expect(assets).toHaveBeenCalledOnce();
+    const assetRequest = assets.mock.calls[0]![0];
+    expect(assetRequest.url).toBe(`${env.APP_ORIGIN}/office-assets/help/brochure.mp4`);
+    expect(assetRequest.headers.get('range')).toBe('bytes=0-0');
+    expect(assetRequest.headers.has('cookie')).toBe(false);
+    expect(stub.fetch).not.toHaveBeenCalled();
+  });
   it('caches the public estate illustration on the shared host without caching account responses', async () => {
     const { env, stub } = await environment();
     env.WORKSPACE_ROUTING = 'shared';

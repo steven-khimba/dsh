@@ -171,6 +171,13 @@ Valuation rule review uses the existing Agency settings section for owners and
 administrators of estate-enabled organisations. It reads proposals on expansion
 and submits explicit policy decisions with the current organisation and revision.
 
+Full CRM agencies can open Prospects and Valuations from Properties. The account
+screen uses a scoped CRM adapter for filtered reads and explicit staff actions.
+Published report review and issue require the exact CRM case and version revision.
+Formal signed reports and history use CRM authorisation on each read. Drafting
+launches in the requesting user's private workspace. The optional enquiry prefill
+uses an opaque, short-lived handoff and requires an explicit save to share fields.
+
 Independent screen data must settle independently. Inbox startup does not await
 Drafts, Settings connections do not await workspace or team responses, and closed
 brochure settings do not fetch their editor data. Calendar requests are keyed by

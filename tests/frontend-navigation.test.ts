@@ -3,6 +3,16 @@ import { destinationOrganisation, resolveAccountLocation } from "../apps/fronten
 
 const access = { agencyExperience: true, peopleEnabled: true, crmScope: "full" as const, settingsElevated: true };
 describe("frontend account navigation", () => {
+  it("keeps Full CRM register links inside Properties and scopes their record routes", () => {
+    const detail = "#properties/valuations/org-a/case-a";
+    const prefill = "#properties/prospects/new/aab9af0d-a615-4cf8-a19c-a6014ce6cc41";
+    expect(resolveAccountLocation(detail, access)).toEqual({ section: "properties", hash: detail, redirected: false });
+    expect(resolveAccountLocation(prefill, access)).toEqual({ section: "properties", hash: prefill, redirected: false });
+    expect(destinationOrganisation(detail)).toBe("org-a");
+    expect(destinationOrganisation(prefill)).toBeUndefined();
+    expect(resolveAccountLocation(detail, { ...access, crmScope: "catalogue_demo" }).hash).toBe("#properties");
+    expect(resolveAccountLocation("#properties/prospects/new/invalid-token", access).hash).toBe("#today");
+  });
   it("opens To-Do as a private workspace destination", () => {
     expect(resolveAccountLocation('#todo', access)).toEqual({ section: 'todo', hash: '#todo', redirected: false });
   });

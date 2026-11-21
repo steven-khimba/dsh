@@ -14,6 +14,7 @@ import {
 import type { FeatureProps } from "../../contracts/application.js";
 import { errorMessage, StatusNotice } from "../../shared/Status.js";
 import { encodeEntityRouteSegment } from "../../contracts/entity-route.js";
+import { registerRecordHash } from "../../contracts/property-register-route.js";
 import "./website-enquiries.css";
 
 function Status({ message, error = false }: { readonly message: string; readonly error?: boolean }) {
@@ -138,12 +139,14 @@ export function WebsiteSubmissionsPanel({
   onNavigate,
   refreshToken = 0,
   canManagePrivacy = false,
+  canOpenProspects = false,
 }: {
   readonly client: OfficeClient;
   readonly organisationId: string;
   readonly onNavigate: FeatureProps["onNavigate"];
   readonly refreshToken?: number;
   readonly canManagePrivacy?: boolean;
+  readonly canOpenProspects?: boolean;
 }) {
   const client = useMemo(() => createWebsiteIntakeClient(officeClient), [officeClient]);
   const [filter, setFilter] = useState<WebsiteIntakeStatus | "all">("all");
@@ -268,7 +271,10 @@ export function WebsiteSubmissionsPanel({
         </div>
         <div className="website-submissions__actions">
           <span><strong>Assigned to</strong> {item.assignedAgentId === null ? 'Unassigned' : item.assignedAgentName || 'Former staff member'}</span>
-          {item.propertyId ? <a href={propertyHash(organisationId, item.propertyId)} onClick={(event) => {
+          {canOpenProspects && item.requestKind === "valuation_request" ? <a href={registerRecordHash("prospects", organisationId, item.id)} onClick={(event) => {
+            event.preventDefault();
+            onNavigate(registerRecordHash("prospects", organisationId, item.id));
+          }}>Open prospect</a> : item.propertyId ? <a href={propertyHash(organisationId, item.propertyId)} onClick={(event) => {
             event.preventDefault();
             onNavigate(propertyHash(organisationId, item.propertyId ?? ""));
           }}>Open property</a> : <span>No linked property</span>}

@@ -59,8 +59,18 @@ function validCalendarDestination(destination: string): boolean {
 function canonicalPropertyDestination(destination: string): string | undefined {
   const candidate = destination.replace(/^#(?:catalogue|legacy-properties)(?=\/|$)/u, '#properties');
   if (candidate === '#properties' || candidate === '#properties/new') return candidate;
+  if (/^#properties\/(prospects|valuations)(?:\/new)?$/u.test(candidate)) return candidate;
+  if (/^#properties\/prospects\/new\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(candidate)) return candidate;
   const parts = candidate.slice(1).split('/');
   if (parts[0] !== 'properties') return undefined;
+  if ((parts[1] === 'prospects' || parts[1] === 'valuations') && parts.length === 4) {
+    if (parts[1] === 'prospects' && parts[2] === 'new') return undefined;
+    const organisationId = decodeEntityRouteSegment(parts[2] ?? '');
+    const recordId = decodeEntityRouteSegment(parts[3] ?? '');
+    return organisationId && recordId
+      ? `#properties/${parts[1]}/${encodeEntityRouteSegment(organisationId)}/${encodeEntityRouteSegment(recordId)}`
+      : undefined;
+  }
   const organisationId = decodeEntityRouteSegment(parts[1] ?? '');
   const propertyId = decodeEntityRouteSegment(parts[2] ?? '');
   if (!organisationId || !propertyId) return undefined;
@@ -180,6 +190,8 @@ export function resolveAccountNavigation(
   } else if (canonicalSection === 'calendar' && typeof destination === 'string'
     && validCalendarDestination(destination)) {
     canonicalDestination = destination;
+  } else if (canonicalSection === 'settings' && destination === '#settings/connections') {
+    canonicalDestination = destination;
   } else if (canonicalSection === 'website') {
     canonicalDestination = typeof destination === 'string' && /^#website\/(?:pages|news|settings|submissions)$/u.test(destination)
       ? destination : '#website';
@@ -220,9 +232,13 @@ export function resolveExactAccountNavigation(
   if (target.destination !== destination
     && canonicalCompatibilityDestination(requested, destination) !== target.destination) return null;
   const destinationParts = target.destination.split('/');
+  if (target.section === 'properties' && destinationParts[1] === 'prospects' && destinationParts[2] === 'new') return target;
+  const register = target.section === 'properties'
+    && (destinationParts[1] === 'prospects' || destinationParts[1] === 'valuations')
+    && (destinationParts.length === 4 || destinationParts[2] === 'new');
   const organisationId = (target.section === 'properties' || target.section === 'people')
-    && destinationParts.length >= 3
-    ? decodeEntityRouteSegment(destinationParts[1] ?? '')
+    && destinationParts.length >= (register ? 4 : 3)
+    ? decodeEntityRouteSegment(destinationParts[register ? 2 : 1] ?? '')
     : undefined;
   if (organisationId !== undefined && organisationId !== access.organisationId) return null;
   return target;

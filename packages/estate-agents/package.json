@@ -21,6 +21,7 @@
     }
   },
   "dependencies": {
+    "@deepseek-ai/dsh-session-projection": "0.2.2-rc.3",
     "@deepseek-ai/dsh-tools": "0.2.2-rc.3",
     "@deepseek-ai/dsh-user-questions": "0.2.2-rc.3",
     "zod": "4.6.7"

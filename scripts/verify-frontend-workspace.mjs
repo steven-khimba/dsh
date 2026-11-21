@@ -14,6 +14,8 @@ const require = createRequire(import.meta.url);
 const gatewayPath = require.resolve('@deepseek-ai/dsh-api-gateway');
 const connectionPath = require.resolve('@deepseek-ai/dsh-client-connection');
 const policyEnabled = process.argv.includes('--browser-policy');
+const helpOnly = process.argv.includes('--office-help');
+const valuationIntakeOnly = process.argv.includes('--valuation-intake');
 const mobileOnly = process.env.DSH_VERIFY_MOBILE_ONLY === '1';
 const webkitBrowser = process.env.DSH_VERIFY_BROWSER === 'webkit';
 const agencyShellEnabled = process.env.DSH_VERIFY_AGENCY_SHELL === '1';
@@ -208,6 +210,95 @@ async function sha256(path) {
   return createHash('sha256').update(await readFile(path)).digest('hex');
 }
 
+/**
+ * Qualify a CRM miss, manual intake and a late answer through the assembled
+ * native question UI. The final question deliberately becomes pending before
+ * it is answered, which proves that a turn and its run lease can finish first.
+ * @param {import('playwright').Page} page
+ * @param {Array<{ method: string, path: string }>} browserRequests
+ * @param {number} fixturePort
+ * @param {string} workspaceName
+ */
+async function verifyValuationIntakeResume(page, browserRequests, fixturePort, workspaceName) {
+  const workspaceItem = page.getByRole('treeitem').filter({ hasText: workspaceName });
+  const createCount = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length;
+  const selectedSession = page.locator('[role="treeitem"][aria-selected="true"][data-row-key^="session:"]');
+  const previousKey = await selectedSession.count() ? await selectedSession.getAttribute('data-row-key') : null;
+  await workspaceItem.hover();
+  await workspaceItem.getByRole('button', { name: `New session in ${workspaceName}`, exact: true }).click();
+  await waitFor('valuation intake session creation', () => browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length > createCount);
+  let session = page.locator('[role="treeitem"][aria-selected="true"][data-row-key^="session:"]');
+  const sessionKey = await waitFor('valuation intake session selection', async () => {
+    const key = await session.getAttribute('data-row-key');
+    return key !== null && key !== previousKey ? key : undefined;
+  });
+  const sessionId = sessionKey.slice('session:'.length);
+  const composer = page.getByRole('textbox').last();
+  await composer.fill('/property-valuation VALUATION_INTAKE_RESUME_FIXTURE W91 X0T2, Example House, Sampletown. I confirm the address and report a BER A2.');
+  const send = page.getByRole('button', { name: 'Send message', exact: true });
+  await waitFor('valuation intake composer readiness', async () => send.isEnabled());
+  await send.click();
+
+  await page.getByRole('heading', { name: 'No CRM property matched W91 X0T2. How would you like to proceed?', exact: true })
+    .waitFor({ state: 'visible', timeout: 30_000 }).catch(async error => {
+      throw new Error(`The CRM no-match question did not open: ${error instanceof Error ? error.message : String(error)}\n${(await page.locator('body').innerText()).slice(0, 4_000)}\nRuntime: ${smokeOutput}`);
+    });
+  assert.equal(await page.getByRole('radio', { name: 'Use a property from CRM', exact: true }).count(), 0);
+  await page.getByRole('radio', { name: 'Enter property details manually (unlinked)', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Submit', exact: true }).last().click();
+  const detailsQuestion = 'What inspection scope should the draft use for Example House?';
+  await page.getByRole('heading', { name: detailsQuestion, exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
+
+  const history = async () => {
+    const response = await fetch(`http://127.0.0.1:${fixturePort}/sessions/${encodeURIComponent(sessionId)}/events?offset=0&limit=1000`);
+    if (!response.ok) return [];
+    const events = await response.json();
+    return /** @type {Array<{type?: string, data?: unknown}>} */ (events);
+  };
+  const pendingHistory = await waitFor('durable pending valuation question', async () => {
+    const events = await history();
+    const pending = events.some(event => {
+      const result = JSON.stringify(event.data);
+      return event.type === 'tool/result' && result.includes('pending') && result.includes('callId');
+    });
+    const completed = events.some(event => event.type === 'turn/end' && JSON.stringify(event.data).includes('"kind":"completed"'));
+    return pending && completed ? events : undefined;
+  });
+  assert.equal(pendingHistory.some(event => JSON.stringify(event.data).includes('15 minute task limit')), false,
+    'The timed valuation question reached the global task limit');
+  const intakeTools = pendingHistory.filter(event => event.type === 'tool/call')
+    .map(event => (/** @type {{ name?: string }} */ (event.data)).name);
+  assert.deepEqual(intakeTools, ['estate_valuation_property_search', 'ask_user_question', 'ask_user_question']);
+  await waitFor('valuation run lease release while awaiting details', async () => {
+    const response = await fetch(`http://127.0.0.1:${fixturePort}/fixture/run-leases`);
+    return response.ok && !(/** @type {string[]} */ (await response.json())).includes(sessionId);
+  });
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
+  await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
+  session = page.locator(`[role="treeitem"][data-row-key="${sessionKey}"]`);
+  await session.waitFor({ state: 'visible' });
+  await session.click();
+  const continuedQuestion = page.locator('[data-question-key]').filter({ hasText: detailsQuestion }).last();
+  await continuedQuestion.waitFor({ state: 'visible', timeout: 30_000 });
+  await continuedQuestion.getByRole('textbox').fill('Desktop review only');
+  await continuedQuestion.getByRole('button', { name: 'Submit', exact: true }).click();
+  await page.getByText('VALUATION_INTAKE_RESUMED', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
+  const resumedHistory = await history();
+  assert(resumedHistory.some(event => event.type === 'user/message'
+    && JSON.stringify(event.data).includes('answer_to_pending_question')
+    && JSON.stringify(event.data).includes('Desktop review only')),
+  'The late valuation answer was not admitted as a resumed user turn');
+  const resumedHeader = resumedHistory.filter(event => event.type === 'request/header').at(-1);
+  const resumedTools = /** @type {{ header?: { tools?: Array<{ name?: string }> } } | undefined} */ (resumedHeader?.data)?.header?.tools ?? [];
+  const resumedToolNames = resumedTools.map(tool => tool.name).filter(name => name !== undefined);
+  for (const required of ['ask_user_question', 'estate_valuation_property_search']) assert(resumedToolNames.includes(required));
+  for (const forbidden of ['estate_brochure_context', 'email_search', 'calendar_events', 'todo_list']) {
+    assert.equal(resumedToolNames.includes(forbidden), false, `Resumed valuation exposed ${forbidden}`);
+  }
+}
+
 /** @param {import('playwright').Page} page @param {import('playwright').Locator} heading */
 async function verifyMobilePageHeader(page, heading) {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -240,6 +331,97 @@ async function verifyAgencyMobileShellHeader(page, heading) {
   await page.setViewportSize({ width: 1440, height: 960 });
 }
 
+/** @param {import('playwright').Page} page */
+async function verifyOfficeHelp(page) {
+  const panel = page.getByRole('dialog', { name: 'DSH Help' });
+  const desktopHelp = page.getByRole('button', { name: 'Help', exact: true });
+  const screenshots = process.env.DSH_HELP_SCREENSHOTS;
+  if (screenshots) await mkdir(screenshots, { recursive: true });
+  await desktopHelp.click();
+  await panel.waitFor();
+  const search = panel.getByRole('searchbox', { name: 'Search guides' });
+  await search.fill('xyzzy');
+  await panel.getByText('No guides match that search.').waitFor();
+  assert.equal(await panel.locator('[data-help-guide]').count(), 0);
+  await search.fill('approve brochure');
+  const brochure = panel.locator('[data-help-guide="prepare-approve-marketing-pack"]');
+  await brochure.waitFor();
+  await brochure.locator('[data-help-flow]').getByRole('button', { name: 'Confirm the property details' }).press('Enter');
+  await brochure.locator('[data-help-step="confirm-facts"]').waitFor();
+  assert.match(await brochure.locator('[data-help-screen="desktop"]').getAttribute('aria-label') ?? '', /Confirm the property details/u);
+  await brochure.locator('[data-help-video-placeholder]').waitFor();
+  if (screenshots) await page.screenshot({ path: resolve(screenshots, 'panel-desktop.png'), animations: 'disabled' });
+  await page.keyboard.press('Escape');
+  await panel.waitFor({ state: 'hidden' });
+  await waitFor('desktop Help trigger focus restoration', () => desktopHelp.evaluate(button => button === button.ownerDocument.activeElement), 5_000);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const more = page.getByRole('button', { name: 'More', exact: true });
+  await more.tap();
+  await page.getByRole('menuitem', { name: 'Help', exact: true }).tap();
+  await panel.locator('[data-help-screen="phone"]').waitFor();
+  const phoneBounds = await panel.boundingBox();
+  assert(phoneBounds && phoneBounds.x === 0 && phoneBounds.width === 390, `Unexpected phone Help panel size: ${JSON.stringify(phoneBounds)}`);
+  if (screenshots) await page.screenshot({ path: resolve(screenshots, 'panel-phone.png'), animations: 'disabled' });
+  await panel.getByRole('button', { name: 'Close Help' }).click();
+  await panel.waitFor({ state: 'hidden' });
+  await waitFor('mobile More trigger focus restoration', () => more.evaluate(button => button === button.ownerDocument.activeElement), 5_000);
+
+  await page.setViewportSize({ width: 1440, height: 960 });
+  const newChat = page.getByRole('button', { name: 'New chat', exact: true }).last();
+  await newChat.click();
+  const composer = page.getByRole('textbox').last();
+  await composer.click();
+  await page.keyboard.type('/');
+  const slashMenu = page.getByRole('listbox', { name: 'Trigger suggestions' });
+  await slashMenu.getByRole('option', { name: /^help\b/u }).click();
+  await page.keyboard.type('Why can’t I approve this brochure? OFFICE_HELP_SLASH_PROOF');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await page.getByText('OFFICE_HELP_SLASH_COMPLETE', { exact: true }).waitFor();
+  const card = page.locator('[data-help-card]');
+  await card.locator('[data-help-screen="desktop"]').waitFor();
+  await page.setViewportSize({ width: 900, height: 780 });
+  await card.locator('[data-help-screen="tablet"]').waitFor();
+  await card.getByRole('button', { name: 'Phone', exact: true }).click();
+  await card.locator('[data-help-screen="phone"]').waitFor();
+  await card.getByRole('button', { name: 'Auto', exact: true }).click();
+  await card.locator('[data-help-screen="tablet"]').waitFor();
+  if (screenshots) await page.screenshot({ path: resolve(screenshots, 'chat-tablet.png'), animations: 'disabled' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await card.locator('[data-help-screen="phone"]').waitFor();
+  if (screenshots) {
+    await card.getByRole('heading', { name: 'Prepare and approve a brochure' }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: resolve(screenshots, 'chat-phone.png'), animations: 'disabled' });
+  }
+  const guideLink = card.getByRole('link', { name: 'Open full guide' });
+  const href = await guideLink.getAttribute('href');
+  assert(href);
+  assert.equal(new URL(href).searchParams.get('help'), 'prepare-approve-marketing-pack');
+  assert.equal(new URL(href).hash, '', 'Shared Help link contains private conversation location');
+  await guideLink.click();
+  await panel.locator('[data-help-guide="prepare-approve-marketing-pack"]').waitFor();
+  await panel.getByRole('button', { name: 'Close Help' }).click();
+
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await newChat.click();
+  await card.waitFor({ state: 'hidden' });
+  await page.locator('[data-conversation-content][data-content-phase="hero"]').waitFor();
+  await composer.fill('How do I start a valuation for this property? OFFICE_HELP_NATURAL_PROOF');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await page.getByText('OFFICE_HELP_NATURAL_COMPLETE', { exact: true }).waitFor();
+  await card.locator('[data-help-step="start-valuation"]').waitFor();
+
+  const emailLink = new URL(href);
+  emailLink.searchParams.set('help', 'connect-work-email');
+  await page.goto(emailLink.href, { waitUntil: 'domcontentloaded' });
+  await panel.locator('[data-help-guide="connect-work-email"]').waitFor();
+  await panel.getByRole('button', { name: 'Open in DSH' }).click();
+  await panel.waitFor({ state: 'hidden' });
+  await page.frameLocator('iframe.dsh-office-account-panel:visible').getByText('#settings/connections', { exact: true }).waitFor();
+  console.log('Office Help passed in the native workspace on desktop, tablet and phone.');
+}
+
 try {
   await (async () => {
   await run(process.execPath, ['scripts/build-packages.mjs'], 240_000);
@@ -257,6 +439,7 @@ try {
 
   runtimePort = await freePort();
   fixturePort = await freePort();
+  const nativePort = await freePort();
   smoke = capture(spawn(process.execPath, ['scripts/smoke.mjs'], {
     cwd: projectRoot,
     env: {
@@ -264,6 +447,7 @@ try {
       ...(policyEnabled ? { DSH_ENABLE_BROWSER_PRODUCT_POLICY: '1' } : {}),
       OFFICE_SMOKE_DATA: dataRoot,
       OFFICE_BRIDGE_PORT: String(runtimePort),
+      OFFICE_NATIVE_PORT: String(nativePort),
       OFFICE_SMOKE_GATEWAY_PORT: String(fixturePort),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -277,6 +461,7 @@ try {
   });
   const context = await browser.newContext({
     acceptDownloads: true,
+    hasTouch: helpOnly,
     viewport: { width: 1440, height: 960 },
   });
   if (!webkitBrowser) await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: runtimeBase });
@@ -331,7 +516,8 @@ try {
       accountURL: `${runtimeBase}/account`,
       accountEmail: 'verifier@example.test',
       ...fixtureIdentity,
-      agencyExperience: agencyShellEnabled,
+      agencyExperience: agencyShellEnabled || helpOnly,
+      ...(helpOnly ? { estateAgents: { enabled: true } } : {}),
       crmPeopleEnabled: true,
       capabilities: { webSearch: false, webFetch: false },
       theme: { appearance: 'light' },
@@ -407,6 +593,19 @@ try {
   // HTML rewriter. Load the same Paper assets that production injects.
   await page.addStyleTag({ path: resolve('apps/frontend/public/paper-tokens.css') });
   await page.addStyleTag({ path: resolve('apps/frontend/public/office-theme.css') });
+  if (valuationIntakeOnly) {
+    await verifyValuationIntakeResume(page, browserRequests, fixturePort, 'My workspace');
+    assert.deepEqual(pageErrors, [], `Valuation intake page errors: ${pageErrors.join(' | ')}`);
+    const moduleErrors = consoleMessages.filter(message => /(?:jsx-runtime|invalid hook|react|module not found|cannot find module|referenceerror|typeerror)/iu.test(message));
+    assert.deepEqual(moduleErrors, [], `Valuation intake React/module errors: ${moduleErrors.join(' | ')}`);
+    console.log(JSON.stringify({ passed: true, valuationIntakeResume: true, pageErrors }));
+    return;
+  }
+  if (helpOnly) {
+    await verifyOfficeHelp(page);
+    assert.deepEqual(pageErrors, [], `Help workspace page errors: ${pageErrors.join(' | ')}`);
+    return;
+  }
   // Exercise the native shell modal, not a replica inside the account fixture.
   const captureButton = page.getByRole('button', { name: 'Add to-do', exact: true });
   await captureButton.click();
@@ -1197,7 +1396,8 @@ try {
   const slashMenu = page.getByRole('listbox', { name: 'Trigger suggestions' });
   const valuationOption = slashMenu.getByRole('option', { name: /^property-valuation\b/u });
   await valuationOption.waitFor({ state: 'visible' });
-  assert.equal(await slashMenu.getByRole('option').count(), 1);
+  assert.equal(await slashMenu.getByRole('option').count(), 2);
+  await slashMenu.getByRole('option', { name: /^help\b/u }).waitFor({ state: 'visible' });
   await valuationOption.click();
   await waitFor('valuation command in the draft', async () => (await composer.textContent())?.trim() === '/property-valuation');
   await page.keyboard.type('Verify the assembled workspace UI with one brief response. SCROLL_TABLE_PROOF VALUATION_SLASH_PROOF');
@@ -1344,6 +1544,9 @@ try {
     await waitFor('completed reorderable workspace session', async () => row.getAttribute('draggable').then(value => value === 'true'));
     return { key: /** @type {string} */ (key), row };
   };
+
+  await verifyValuationIntakeResume(page, browserRequests, fixturePort, 'Frontend proof workspace');
+
   // Exercise the real native tool/result projection, card and parent-to-panel
   // intent. The model is a local fixture and the task is created and read via
   // the real To-Do owner on a temporary store; no customer data is involved.
@@ -2025,6 +2228,7 @@ try {
       nativeSessionSelected: true,
       fakeModelCompleted: true,
       valuationSlashCommand: true,
+      valuationIntakeResumedAfterPendingQuestion: true,
       todoPrepareAction: true,
       ...(process.env.DSH_VERIFY_TODO_HISTORY === '1' ? { todoHistoryPagingAndMessageJumps: true } : {}),
       firstUseWorkspaceInitialised: true,

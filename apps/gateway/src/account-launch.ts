@@ -26,6 +26,9 @@ export function accountLaunchDestination(section: AccountLaunchSection, destinat
     const parts = destination.split('/');
     if (parts[0] === '#properties' && (parts[1] === 'prospects' || parts[1] === 'valuations')) {
       if (parts.length === 2 || (parts.length === 3 && parts[2] === 'new')) return { fullCrm: true };
+      if (parts[1] === 'prospects' && parts[2] === 'new' && parts.length === 4) {
+        return z.uuid().safeParse(parts[3]).success ? { fullCrm: true } : null;
+      }
       const organisationId = accountEntitySegment(parts[2]);
       return parts.length === 4 && organisationId && accountEntitySegment(parts[3])
         ? { organisationId, fullCrm: true } : null;

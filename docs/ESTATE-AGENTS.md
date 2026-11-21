@@ -7,14 +7,34 @@ Type `/` in the chat box and select **property-valuation**, or type
 `/property-valuation` at the start of your message. Add your instructions and
 attach any existing report or evidence before sending. **Start valuation** on a
 property prepares the command in its private property conversation. In a general
-chat, choose **Use a property from CRM** or **Enter property details**. Confirm a
-CRM search result before using it, or enter details to produce an unlinked draft.
-The skill asks about unresolved material facts, keeps its working sections in the
-private workspace and can regenerate the Word document from those sections. Its [question catalogue](../packages/estate-agents/skills/property-valuation/references/question-catalogue.md)
+chat, include the address, Eircode, reference or property name so the valuation
+can search CRM straight away. Confirm a matching result. If there is no match,
+provide a better identifier or continue with an unlinked draft. The chat keeps
+the supplied Eircode and asks you to confirm a candidate address when it finds one.
+The skill asks about the facts needed for the requested draft and labels
+user-supplied details, including the BER, by source. It saves report sections
+together in the private workspace and renders the resulting Word pages for review. Its [question catalogue](../packages/estate-agents/skills/property-valuation/references/question-catalogue.md)
 also covers residential, investment, agricultural and development instructions.
 Valuation calculations and evidence schedules are included in the editable Word
 report. The valuer confirms the methodology, material assumptions and conclusion;
 the skill does not create a signed professional opinion independently.
+
+For Full CRM agencies, open **Properties → Prospects** to capture a request,
+assign follow-up and convert a qualified prospect into a draft sale or letting
+instruction. A prospect can start with an address supplied by the client. Staff
+confirm an existing property or explicitly create one during conversion.
+
+Open **Properties → Valuations** for a standalone or prospect-linked engagement.
+The assigned valuer files the externally signed PDF, obtains approval from the
+assigned reviewer when applicable, and explicitly records issue. An amendment
+keeps the earlier report and its audit history. Shared case details and signed
+files are available to the assigned case team and agency owners and administrators.
+
+**Start or resume private draft** on a valuation case opens your own conversation.
+For an off-file case it uses the supplied subject. From a valuation conversation,
+**Save as valuation enquiry** opens a reviewable prospect form. The form can
+prefill the currently authorised subject and purpose. Staff edit and explicitly
+save the form. The private conversation and its attachments stay in the workspace.
 
 Staff can submit generalised feedback, proposed drafting preferences and trial
 outcomes. Owners and administrators review proposals in **Settings → Agency**,

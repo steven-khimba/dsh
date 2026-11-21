@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { DOCUMENT_PREVIEW_EVENT, type DocumentPreviewRequest } from './document-preview.js';
 import './document-preview.css';
 
@@ -16,6 +16,8 @@ interface PreviewState {
   readonly pages?: readonly PreviewPage[];
 }
 interface PreviewClient { request<T>(path: string, init?: RequestInit): Promise<T> }
+const PREVIEW_TIMEOUT_MS = 180_000;
+const PREVIEW_POLL_INTERVAL_MS = 1_000;
 
 const isPreviewState = (value: unknown): value is PreviewState => {
   if (typeof value !== 'object' || value === null) return false;
@@ -56,37 +58,45 @@ function Panel({ client, scopeKey, request, opener, onClose, onAddTodo }: { read
   const [zoom, setZoom] = useState(100), [currentPage, setCurrentPage] = useState(1), [attempt, setAttempt] = useState(0);
   const [visiblePages, setVisiblePages] = useState<ReadonlySet<number>>(() => new Set([1]));
   const displayed = useRef(false);
-  const start = useCallback(async (signal: AbortSignal) => {
-    try {
-      const value = await client.request<unknown>('/api/document-previews', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, signal,
-        body: JSON.stringify({ source: request.source, ...(attempt ? { retry: true } : {}) }),
-      });
-      if (!isPreviewState(value)) throw new Error('The document preview response could not be read.');
-      if (!signal.aborted) setState(value);
-    } catch (error) {
-      if (!signal.aborted) setFailure(error instanceof Error ? error.message : 'The document preview could not be prepared.');
-    }
-  }, [attempt, client, request.source]);
-  useEffect(() => { let active = true; const controller = new AbortController(); queueMicrotask(() => { if (active) start(controller.signal).catch(() => undefined); }); return () => { active = false; controller.abort(); }; }, [start, scopeKey]);
   useEffect(() => {
-    if (state?.status !== 'preparing') return;
     const controller = new AbortController();
-    let timer: number | undefined;
-    const poll = async () => {
+    const { signal } = controller;
+    let pollTimer: number | undefined;
+    const deadline = window.setTimeout(() => {
+      controller.abort();
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+      setFailure('The document preview took too long to prepare.');
+    }, PREVIEW_TIMEOUT_MS);
+
+    const load = async (path: string, init?: RequestInit) => {
       try {
-        const value = await client.request<unknown>(`/api/document-previews/${encodeURIComponent(state.previewId)}`, { signal: controller.signal });
-        if (controller.signal.aborted) return;
+        const value = await client.request<unknown>(path, { ...init, signal });
+        if (signal.aborted) return;
         if (!isPreviewState(value)) throw new Error('The document preview response could not be read.');
         setState(value);
-        if (value.status === 'preparing') timer = window.setTimeout(() => { poll().catch(() => undefined); }, 1000);
+        if (value.status === 'preparing') {
+          pollTimer = window.setTimeout(() => { void load(`/api/document-previews/${encodeURIComponent(value.previewId)}`); }, PREVIEW_POLL_INTERVAL_MS);
+        } else {
+          window.clearTimeout(deadline);
+        }
       } catch (error) {
-        if (!controller.signal.aborted) setFailure(error instanceof Error ? error.message : 'The preview status could not be checked.');
+        window.clearTimeout(deadline);
+        if (!signal.aborted) setFailure(error instanceof Error ? error.message : 'The document preview could not be prepared.');
       }
     };
-    timer = window.setTimeout(() => { poll().catch(() => undefined); }, 1000);
-    return () => { controller.abort(); if (timer !== undefined) window.clearTimeout(timer); };
-  }, [client, state?.previewId, state?.status]);
+
+    queueMicrotask(() => {
+      if (!signal.aborted) void load('/api/document-previews', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ source: request.source, ...(attempt ? { retry: true } : {}) }),
+      });
+    });
+    return () => {
+      controller.abort();
+      window.clearTimeout(deadline);
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+    };
+  }, [attempt, client, request.source, scopeKey]);
   useEffect(() => {
     const node = dialog.current; if (!node) return;
     if (!node.open) node.showModal();
@@ -135,9 +145,8 @@ function Panel({ client, scopeKey, request, opener, onClose, onAddTodo }: { read
         <span className="document-preview-page-nav"><button type="button" className="secondary" disabled={currentPage <= 1} aria-label="Previous page" onClick={() => { scrollTo(currentPage - 1); }}>←</button><span>Page {String(currentPage)} of {String(state.pageCount ?? pages.length)}</span><button type="button" className="secondary" disabled={currentPage >= pages.length} aria-label="Next page" onClick={() => { scrollTo(currentPage + 1); }}>→</button></span>
       </div> : null}
       <div ref={pagesElement} className="document-preview-body" tabIndex={0} role="region" aria-label="Document pages">
-        {!state && !failure ? <div className="document-preview-state" role="status"><span className="document-preview-spinner" aria-hidden="true"/><p>Preparing preview…</p></div> : null}
-        {state?.status === 'preparing' ? <div className="document-preview-state" role="status"><span className="document-preview-spinner" aria-hidden="true"/><p>Preparing preview…</p></div> : null}
-        {failure || state?.status === 'failed' ? <div className="document-preview-state"><h3>Preview unavailable</h3><p role="alert">{failure || state?.error || 'The document could not be rendered.'}</p><div className="document-preview-state__actions"><button type="button" onClick={() => { setState(undefined); setFailure(''); displayed.current = false; setAttempt(value => value + 1); }}>Retry</button>{downloadUrl ? <a className="secondary" href={downloadUrl} download>Download original</a> : null}</div></div> : null}
+        {!failure && (!state || state.status === 'preparing') ? <div className="document-preview-state" role="status"><span className="document-preview-spinner" aria-hidden="true"/><p>Preparing preview…</p></div> : null}
+        {failure || state?.status === 'failed' ? <div className="document-preview-state"><h3>Preview unavailable</h3><p role="alert">{failure || state?.error || 'The document could not be rendered.'}</p><button type="button" onClick={() => { setState(undefined); setFailure(''); displayed.current = false; setAttempt(value => value + 1); }}>Retry</button></div> : null}
         {state?.status === 'ready' && !failure && pages.length ? pages.map(item => <PreviewPageImage key={item.page} item={item} active={shown.has(item.page)} zoom={zoom} onLoad={pageLoaded} onError={() => { setFailure(`Page ${String(item.page)} could not be loaded. Your access may have changed.`); }}/>) : null}
         {state?.status === 'ready' && !failure && !pages.length ? <div className="document-preview-state"><h3>Preview unavailable</h3><p role="alert">No rendered pages were returned.</p></div> : null}
       </div>

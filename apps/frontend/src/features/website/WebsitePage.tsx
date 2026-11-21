@@ -55,7 +55,7 @@ export function WebsitePage({ client, profile, hash, onNavigate }: FeatureProps)
     </section> : null}
     {visited.has('submissions') ? <div hidden={section !== 'submissions'}>
       <WebsiteSubmissionsPanel client={client} organisationId={profile.organisationId} onNavigate={onNavigate}
-        refreshToken={intakeRevision} canManagePrivacy={elevated} />
+        refreshToken={intakeRevision} canManagePrivacy={elevated} canOpenProspects={profile.crmScope === 'full'} />
       {elevated ? <WebsiteIntakeCapabilityPanel client={client} peopleEnabled={profile.crmScope === 'full' || profile.crmPeopleEnabled === true}
         onChanged={() => { setIntakeRevision(value => value + 1); }} /> : null}
     </div> : null}

@@ -21,6 +21,7 @@ import { installExactPresent } from './present.js';
 import { TraceCorrelation } from './trace-correlation.js';
 import { installMockCalendar } from './mock-calendar.js';
 import { installTodoTools } from './todo-tools.js';
+import { installHelpTool } from './help-tool.js';
 import { apply as applyVisualize } from '@nagi-ovo/dsh-visualize';
 import { installDocumentPreviewRuntime } from './document-preview-runtime.js';
 export const name = 'hosted-office';
@@ -73,6 +74,7 @@ export async function apply(ctx: Context) {
     installExactPresent(ctx, flushPersistence);
     installMockCalendar(ctx);
     installTodoTools(ctx, flushPersistence);
+    installHelpTool(ctx);
     ctx.effect(() => installDocumentPreviewRuntime(ctx));
     const queueRunOperation = (sessionId: string, operation: (signal: AbortSignal) => Promise<void>) => {
       const signal = runtimeOperations.signal;

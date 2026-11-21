@@ -76,9 +76,9 @@ async function freePort() {
   return address.port;
 }
 
-/** @template T @param {string} name @param {() => Promise<T | undefined | false>} check @returns {Promise<T>} */
-async function waitFor(name, check) {
-  const deadline = Date.now() + 60_000;
+/** @template T @param {string} name @param {() => Promise<T | undefined | false>} check @param {number} [timeoutMs] @returns {Promise<T>} */
+async function waitFor(name, check, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
   let lastError;
   while (Date.now() < deadline) {
     try { const result = await check(); if (result) return result; } catch (error) { lastError = error; }
@@ -108,16 +108,13 @@ async function qualifyHostedSkill(python, report) {
   const runtimePort = await freePort();
   const fixturePort = await freePort();
   await mkdir(hostedInputRoot, { recursive: true });
-  for (const [section, value] of Object.entries(report)) {
-    await writeFile(resolve(hostedInputRoot, `${section}.json`), `${JSON.stringify(value, null, 2)}\n`);
-  }
+  const reportInput = await writeJson('report', report);
   await writeFile(resolve(hostedInputRoot, 'calculation-input.json'), `${JSON.stringify({
     currency: 'EUR', operations: report.calculations,
   }, null, 2)}\n`);
   const commands = [
     'set -eu',
-    `${shellQuote(python)} ${shellQuote(staging)} init valuation-work --report-id hosted-qualification-specimen >/dev/null`,
-    ...Object.keys(report).map(section => `${shellQuote(python)} ${shellQuote(staging)} put valuation-work ${shellQuote(section)} ${shellQuote(`valuation-inputs/${section}.json`)} >/dev/null`),
+    `${shellQuote(python)} ${shellQuote(staging)} checkpoint valuation-work valuation-inputs/report.json --report-id hosted-qualification-specimen >/dev/null`,
     `${shellQuote(python)} ${shellQuote(calculations)} valuation-inputs/calculation-input.json --output valuation-calculations.json`,
     `${shellQuote(python)} ${shellQuote(staging)} build valuation-work valuation-qualification.docx --calculations valuation-calculations.json > valuation-build-result.json`,
     'test -s valuation-qualification.docx',
@@ -131,6 +128,7 @@ async function qualifyHostedSkill(python, report) {
       OFFICE_SMOKE_DATA: runtimeDataRoot,
       OFFICE_BRIDGE_PORT: String(runtimePort),
       OFFICE_SMOKE_GATEWAY_PORT: String(fixturePort),
+      OFFICE_SMOKE_VALUATION_INPUT: reportInput,
       OFFICE_SMOKE_VALUATION_COMMAND: commands.join('\n'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -139,14 +137,9 @@ async function qualifyHostedSkill(python, report) {
   let result;
   try {
     await waitFor('hosted valuation runtime', async () => (await fetch(`http://127.0.0.1:${runtimePort}/__bridge/ready`)).ok);
-    const session = await waitFor('native session creation', async () => {
-      try {
-        return /** @type {{ sessionId: string }} */ (await rpc(runtimePort, 'session/create', {
-          cwd: resolve(runtimeDataRoot, 'workspace'),
-        }));
-      }
-      catch { return undefined; }
-    });
+    const session = /** @type {{ sessionId: string }} */ (await rpc(runtimePort, 'session/create', {
+      cwd: resolve(runtimeDataRoot, 'workspace'),
+    }));
     await rpc(runtimePort, 'session/prompt', {
       sessionId: session.sessionId,
       requestId: randomUUID(),
@@ -162,7 +155,7 @@ async function qualifyHostedSkill(python, report) {
           && block.text?.includes('VALUATION_WORKFLOW_COMPLETE')))
         && events.some(event => event.type === 'deliverables/presented')
         && events.some(event => event.type === 'turn/end' && event.data?.reason?.kind === 'completed') ? events : undefined;
-    });
+    }, 150_000);
     await rpc(runtimePort, 'session/prompt', {
       sessionId: session.sessionId,
       requestId: randomUUID(),
@@ -179,7 +172,16 @@ async function qualifyHostedSkill(python, report) {
           && block.text?.includes('VALUATION_RESTRICTION_RELEASE_COMPLETE'))) ? events : undefined;
     });
     const calls = restoredHistory.filter(event => event.type === 'tool/call').map(event => event.data?.name);
-    assert.deepEqual(calls, ['bash', 'present']);
+    assert.deepEqual(calls, ['write', 'bash', 'skill', 'office_render', 'present']);
+    const renderResult = restoredHistory.find(event => event.type === 'tool/result'
+      && event.data?.message?.content?.some(block => block.type === 'text' && /^Rendered \d+ images? of /u.test(block.text ?? '')));
+    const renderBlocks = renderResult?.data?.message?.content ?? [];
+    const pageCount = Number(/\((\d+) in the document\)/u.exec(renderBlocks[0]?.text ?? '')?.[1]);
+    assert(pageCount > 1, 'Expected a multi-page report');
+    assert.equal(renderBlocks.filter(block => block.type === 'image').length, pageCount);
+    for (let page = 1; page <= pageCount; page++) {
+      assert(renderBlocks.some(block => block.type === 'text' && block.text?.startsWith(`Page ${page}:`)), `Missing rendered page ${page}`);
+    }
     const requestToolSets = restoredHistory
       .filter(event => event.type === 'request/header')
       .map(event => event.data?.header?.tools?.map(tool => tool.name).filter(Boolean) ?? []);
@@ -214,6 +216,7 @@ async function qualifyHostedSkill(python, report) {
       ok: true,
       sessionId: session.sessionId,
       calls,
+      renderedPages: pageCount,
       toolInventory: {
         focusedCount: focusedNames.length,
         restoredCount: restoredNames.length,

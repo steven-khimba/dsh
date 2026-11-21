@@ -140,3 +140,29 @@ test('Submissions is available on Website to staff and its controls fit a narrow
   await expect(office.getByRole('link', { name: 'News', exact: true })).toHaveCount(0);
   await expect.poll(() => office.locator('main').evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });
+
+for (const crmScope of ['full', 'catalogue_demo'] as const) {
+  test(`website valuation requests preserve the ${crmScope} agency workflow`, async ({ page }) => {
+    const headers = { 'x-office-organisation': organisationId };
+    await page.route('**/api/me', route => route.fulfill({ json: { authenticated: true, user: { id: 'proof-user', email: 'staff@example.test' },
+      organisationId, organisations: [{ id: organisationId, name: 'Proof agency', role: 'member' }], agencyExperience: true, crmScope, modelConfigured: true } }));
+    await page.route('**/api/crm/website-intake-availability', route => route.fulfill({ headers, json: { enabled: true } }));
+    await page.route('**/api/crm/website-intake-submissions/list', route => route.fulfill({ headers, json: { result: {
+      items: [{
+        id: 'valuation-enquiry', revision: 1, updatedAt: '2026-11-19T12:00:00Z', receivedAt: '2026-11-19T12:00:00Z',
+        requestKind: 'valuation_request', status: 'new', contact: { displayName: 'Example owner', email: null, telephone: null },
+        propertyId: null, instructionId: null, assignedAgentId: null, assignedAgentName: null,
+        extractedRequest: 'Valuation requested for an off-file house', nextAction: null,
+      }],
+      next: null,
+    } } }));
+    const office = await mountWebsite(page, 'submissions');
+    await expect(office.getByRole('heading', { name: 'Example owner' })).toBeVisible();
+    const prospect = office.getByRole('link', { name: 'Open prospect' });
+    if (crmScope === 'full') await expect(prospect).toHaveAttribute('href', '#properties/prospects/proof-org/valuation-enquiry');
+    else {
+      await expect(prospect).toHaveCount(0);
+      await expect(office.getByText('No linked property')).toBeVisible();
+    }
+  });
+}

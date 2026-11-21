@@ -32,6 +32,7 @@ import { Composer, LettingComposer, OfferComposer } from "./WorkComposers.js";
 import { ViewingComposer } from "./ViewingWorkflow.js";
 import { errorMessage, idempotencyKey, Status } from "./internal.js";
 import type { PropertiesPageProps } from "./types.js";
+import { PropertyRegisterLinks } from "./PropertyRegisters.js";
 
 const sections: readonly PropertySection[] = [
   "overview",
@@ -490,6 +491,7 @@ export function PropertyDetail({
         <p>This agency’s current CRM connection does not provide this property section.</p>
         <button type="button" className="secondary" onClick={() => { navigate("overview", null); }}>Open overview</button>
       </section> : null}
+      {route.section === "work" ? <PropertyRegisterLinks props={props} client={client} property={property} /> : null}
       {work && (route.section === "overview" || route.section === "work" || selected) ? (
         <details className="property-context" open={workContextOpen}>
           <summary>{selected ? `${humanise(selected.serviceType)} · ${humanise(selected.status)}` : "All property work"}</summary>

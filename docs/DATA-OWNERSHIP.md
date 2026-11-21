@@ -30,6 +30,19 @@ CRM identity nor create a second editable property master. Both paths require
 the valuer to confirm their professional assumptions and conclusion before
 finalisation.
 
+The Full CRM prospect view uses CRM enquiries, including received property details
+as source evidence and optional links to the confirmed property and instruction.
+Staff explicitly share from a private draft. The CRM owns formal valuation cases
+and version records in its existing record storage, and signed PDF bytes in its
+existing document storage. A case can start with an off-file subject. Version
+snapshots preserve the identity and facts relied on at submission, including the
+property revision when linked. Review and issue are direct staff actions bound
+to an exact version. CRM authorises each case and report read for the assigned
+valuer, reviewer or agency owner/administrator. Private chat drafts and working
+files stay with the originating workspace. Private workspace key-value storage
+holds the case-to-session reference and short-lived prospect handoff; CRM
+rechecks case access before either flow retrieves shared facts.
+
 Active agency members may contribute generalised feedback and explicitly reviewed
 trial outcomes. Owners and administrators use the signed-in account to start
 trials, activate rules and control shared policy. A proposal or reported outcome
@@ -109,6 +122,11 @@ rewrite or share its earlier messages. Shared notes and documents are separate,
 explicitly approved CRM records, and survive deletion of the private conversation.
 Publication records exact source bytes and identity and does not make private
 runtime storage available to other agency members.
+
+Pending valuation questions and submitted answers belong to the originating
+private conversation. The runtime derives which pending questions carry
+valuation tool restrictions from that conversation’s existing event log.
+It uses the session projection cache for replay and follows session retention.
 
 Visualization cards are derived private conversation artefacts owned by that
 same individual organisation-scoped runtime. Their HTML, image bytes and patch

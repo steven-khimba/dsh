@@ -1,9 +1,42 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Context } from '@deepseek-ai/cordis';
 import { UserQuestionError } from '@deepseek-ai/dsh-user-questions';
-import { estateValuationTools } from '../packages/estate-agents/src/index.js';
+import { apply, estateValuationTools } from '../packages/estate-agents/src/index.js';
 
 const exec = { signal: new AbortController().signal, agent: { session: { id: 'session-1' } } } as any;
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+it('releases the valuation turn even when the client keeps a timed question open', async () => {
+  vi.useFakeTimers();
+  const restrict = vi.fn(() => vi.fn());
+  const session = { id: 'session-1' };
+  const agent = { session, ctx: { tools: { definitions: () => [], restrict } } };
+  const listeners = new Map<string, (...args: any[]) => any>();
+  await apply({
+    agents: { get: () => agent },
+    tools: { register: vi.fn() },
+    userQuestions: { ask: vi.fn() },
+    sessionProjections: { register: async () => ({ stateOf: () => ({ calls: [] }) }) },
+    on: (event: string, listener: (...args: any[]) => any) => listeners.set(event, listener),
+    effect: vi.fn(),
+  } as unknown as Context);
+  listeners.get('session/event')!(session, { type: 'user/message', data: { source: { kind: 'skill-invocation', name: 'property-valuation' } } });
+  expect(restrict).toHaveBeenCalledOnce();
+
+  const question = listeners.get('user-questions/request')!;
+  const timed = { agent, wait: { timed: true } };
+  const answer = { answers: [{ id: 'identity', selected: [], custom: 'Example property' }] };
+  await expect(question(timed, () => Promise.resolve(answer))).resolves.toEqual(answer);
+  let answerHeldQuestion!: (value: typeof answer) => void;
+  const held = new Promise<typeof answer>(resolve => { answerHeldQuestion = resolve; });
+  const releasesTurn = expect(question(timed, () => held)).rejects.toMatchObject({ code: 'ASK_TIMED_OUT' });
+  const blocking = question({ agent }, () => held);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await releasesTurn;
+  answerHeldQuestion(answer);
+  await expect(blocking).resolves.toEqual(answer);
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 describe('valuation learning runtime tools', () => {
   it('reads shared learning and sends mutations as JSON without accepting an agency argument', async () => {

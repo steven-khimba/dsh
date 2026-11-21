@@ -4,7 +4,9 @@ import { estateVoiceEnabled, purgeEstateVoiceDrafts } from './estate-voice.js';
 import { estateTodayAttention } from './estate-workflow.js';
 import { estateAgents, processEstateJobs } from './estate-agents.js';
 import { pruneValuationLearning } from './valuation-learning.js';
+import { readValuationDraftContext, valuationDraftPrompt, valuationDraftSubjectKey, valuationIdSchema } from './valuation-draft-launch.js';
 import { crmAccountRoutes, processCrmBrochureJobs } from './crm-integration.js';
+import { crmPropertyGet } from './crm-property-store.js';
 import { getCrmAccess } from './crm-access.js';
 import {
   forwardWebsiteCatalogue, forwardWebsiteIntake, forwardWebsiteSite, websiteCataloguePaths,
@@ -302,18 +304,21 @@ app.get('/api/workspace', async c => {
 app.post('/api/workspace/launch', async c => {
   const input = z.object({
     sessionId: z.string().min(1).max(200).optional(),
-    intent: z.enum(['new', 'schedule', 'properties', 'email', 'property', 'account']).optional(),
+    intent: z.enum(['new', 'schedule', 'properties', 'email', 'property', 'valuation', 'account']).optional(),
     section: accountLaunchSection.optional(),
     destination: z.string().min(1).max(512).optional(),
     prompt: z.string().max(4000).optional(),
     propertyId: propertyContextId.optional(),
     instructionId: propertyContextId.optional(),
-  }).strict().refine(value => !(value.sessionId && (value.intent || value.section || value.destination || value.prompt || value.propertyId || value.instructionId)), 'Choose one launch destination')
+    valuationId: valuationIdSchema.optional(),
+  }).strict().refine(value => !(value.sessionId && (value.intent || value.section || value.destination || value.prompt || value.propertyId || value.instructionId || value.valuationId)), 'Choose one launch destination')
     .refine(value => value.intent === 'account' ? Boolean(value.section && value.destination) : !value.section && !value.destination,
       'Account launches require one canonical destination')
     .refine(value => !value.prompt || value.intent === 'new' || value.intent === 'property', 'Drafts require a new task')
     .refine(value => value.intent === 'property' ? Boolean(value.propertyId) : !value.propertyId && !value.instructionId,
       'Property context requires a property launch')
+    .refine(value => value.intent === 'valuation' ? Boolean(value.valuationId) : !value.valuationId,
+      'A valuation launch requires a valuation case')
     .refine(value => !value.instructionId || Boolean(value.propertyId), 'Choose a property before an instruction')
     .parse(await boundedJson(c.req.raw, accountJsonMaximumBytes));
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
@@ -347,14 +352,30 @@ app.post('/api/workspace/launch', async c => {
   }
   const stub = c.env.WORKSPACES.getByName(w.id); await stub.initialise(w.id);
   if (input.sessionId && !await stub.hasSession(input.sessionId)) throw new HTTPException(404, { message: 'This conversation is no longer available' });
+  const workspaceActor = { organisationId: w.organisation_id, userId: w.user_id };
+  let valuationLaunch;
+  if (input.intent === 'valuation') {
+    const valuation = await readValuationDraftContext(c.env, workspaceActor, input.valuationId!, c.req.raw.signal);
+    const subjectKey = await valuationDraftSubjectKey(valuation);
+    const priorSession = await stub.valuationDraftSession(valuation.id, subjectKey);
+    if (priorSession) {
+      valuationLaunch = { intent: 'valuation' as const, sessionId: priorSession, valuationId: valuation.id, valuationRevision: valuation.revision,
+        ...(valuation.data.propertyId ? { propertyId: valuation.data.propertyId } : {}) };
+    } else {
+      const context = valuation.data.propertyId
+        ? await verifyPropertyWorkContext(c.env, workspaceActor, { propertyId: valuation.data.propertyId }, c.req.raw.signal)
+        : undefined;
+      valuationLaunch = { intent: 'valuation' as const, valuationId: valuation.id, valuationRevision: valuation.revision, ...context };
+    }
+  }
   const verified = input.intent === 'property'
-    ? await verifyPropertyWorkContext(c.env, { organisationId: w.organisation_id, userId: w.user_id }, {
+    ? await verifyPropertyWorkContext(c.env, workspaceActor, {
       propertyId: input.propertyId!, ...(input.instructionId ? { instructionId: input.instructionId } : {}),
     }, c.req.raw.signal)
     : undefined;
-  const launchIntent = verified ? {
+  const launchIntent = valuationLaunch ?? (verified ? {
     intent: 'property' as const, ...verified, ...(input.prompt ? { prompt: input.prompt } : {}),
-  } : input;
+  } : input);
   // Account screens are gateway-owned and can open while the native Host boots.
   // Task launches still wait: their native mutation must not race readiness.
   if (input.intent === 'account') await stub.warm();
@@ -366,6 +387,31 @@ app.post('/api/workspace/launch', async c => {
 });
 app.post('/api/workspace/stop', async c => {
   const w = await privateWorkspace(c.env, c.get('principal')); await c.env.WORKSPACES.getByName(w.id).stopWorkspace(); return c.json({ ok: true });
+});
+app.get('/api/workspace/valuation-enquiry-prefill/:token', async c => {
+  const token = z.uuid().parse(c.req.param('token'));
+  const principal = c.get('principal');
+  if ((await getCrmAccess(c.env, principal)).crmScope !== 'full') throw new HTTPException(403, { message: 'Prospect capture requires Full CRM access.' });
+  const workspace = await privateWorkspace(c.env, principal);
+  const stub = c.env.WORKSPACES.getByName(workspace.id);
+  await stub.initialise(workspace.id);
+  const handoff = await stub.valuationEnquiryHandoff(token);
+  if (!handoff) throw new HTTPException(404, { message: 'The valuation handoff expired.' });
+  const actor = { organisationId: workspace.organisation_id, userId: workspace.user_id };
+  const valuation = handoff.valuationId
+    ? await readValuationDraftContext(c.env, actor, handoff.valuationId, c.req.raw.signal)
+    : undefined;
+  const propertyId = valuation ? valuation.data.propertyId : handoff.propertyId;
+  const property = propertyId ? await crmPropertyGet(c.env, actor, propertyId) : undefined;
+  const subject = valuation?.data.suppliedSubject;
+  const headers = { 'cache-control': 'private, no-store', 'x-office-organisation': workspace.organisation_id };
+  return c.json({
+    propertyId,
+    address: property?.address ?? subject?.address ?? null,
+    eircode: subject?.eircode ?? null,
+    propertyType: property?.category ?? subject?.propertyType ?? null,
+    purpose: valuation?.data.purpose ?? null,
+  }, 200, headers);
 });
 app.post('/api/workspace/upload', async c => {
   const w = await privateWorkspace(c.env, c.get('principal'));
@@ -490,7 +536,7 @@ const sharedAccountPaths = [
   // The build owns hashed modules under one reserved namespace.
   '/office-assets', '/appearance.js', '/paper-tokens.css', '/office-theme.css',
   '/images', '/crm-brochure-fonts',
-  '/api/crm',
+  '/api/crm', '/api/workspace/valuation-enquiry-prefill',
   estateWelcomeImage, '/office-assets',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents',
   '/api/today', '/api/drafts', '/api/calendar-mock', '/api/todo', '/api/email', '/api/files', '/api/property-results', '/api/property-files', '/api/document-previews',
@@ -704,6 +750,75 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     return Response.json({ accountURL, workspaceId, userId: allowed.user_id, organisationId: allowed.organisation_id, agencyExperience, websiteEnabled, accountName: profile?.name, accountEmail: profile?.email, theme, ...crmAccess, estateAgents: { enabled: estate?.enabled === 1, voiceEnabled }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
   }
   const propertyBindingPath = /^\/sessions\/([^/]+)\/property-binding$/u.exec(url.pathname);
+  const valuationBindingPath = /^\/sessions\/([^/]+)\/valuation-binding$/u.exec(url.pathname);
+  const valuationEnquiryPath = /^\/sessions\/([^/]+)\/valuation-enquiry$/u.exec(url.pathname);
+  if (valuationEnquiryPath && (request.method === 'GET' || request.method === 'POST')) {
+    const sessionId = z.string().min(1).max(256).parse(decodeURIComponent(valuationEnquiryPath[1]!));
+    const stub = env.WORKSPACES.getByName(workspaceId);
+    await stub.initialise(workspaceId);
+    const headers = { 'cache-control': 'private, no-store' };
+    if (request.method === 'POST') {
+      if (request.headers.get('x-office-workspace-id') !== workspaceId
+        || (await getCrmAccess(env, { userId: allowed.user_id, organisationId: allowed.organisation_id })).crmScope !== 'full') {
+        return Response.json({ error: 'The prospect workflow is unavailable for this workspace.' }, { status: 403, headers });
+      }
+      const token = await stub.startValuationEnquiryHandoff(sessionId);
+      return token ? Response.json({ token }, { headers }) : Response.json({ error: 'This valuation conversation is unavailable.' }, { status: 404, headers });
+    }
+    return Response.json({ available: await stub.canStartValuationEnquiry(sessionId) }, {
+      headers,
+    });
+  }
+  if (valuationBindingPath) {
+    if (request.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } });
+    const headers = { 'cache-control': 'private, no-store' };
+    let decoded: string;
+    try { decoded = decodeURIComponent(valuationBindingPath[1]!); }
+    catch { return Response.json({ error: 'Invalid conversation identifier.' }, { status: 400, headers }); }
+    const sessionId = propertyContextId.parse(decoded);
+    const requested = z.object({ receipt: z.string().min(8).max(256) }).strict().parse(await boundedJson(request, 4_096));
+    const receipt = await hash(`office-launch-intent:${cookie}`);
+    if (requested.receipt !== receipt) return Response.json({ error: 'This launch belongs to a different workspace session.' }, { status: 409, headers });
+    const row = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
+      .bind(await hash(cookie), workspaceId).first<{ launch_intent: string | null }>();
+    const intent = z.object({
+      intent: z.literal('valuation'), valuationId: valuationIdSchema, valuationRevision: z.number().int().positive(),
+      sessionId: propertyContextId.optional(),
+      propertyId: propertyContextId.optional(), propertyRevision: z.number().int().positive().optional(),
+      instructionId: propertyContextId.optional(), instructionRevision: z.number().int().positive().optional(),
+    }).loose().safeParse(row?.launch_intent ? storedLaunchIntent(row.launch_intent) : null);
+    if (!intent.success) return Response.json({ error: 'This valuation is not part of the current launch.' }, { status: 409, headers });
+    const actor = { organisationId: allowed.organisation_id, userId: allowed.user_id };
+    const current = await readValuationDraftContext(env, actor, intent.data.valuationId, request.signal);
+    if (current.revision !== intent.data.valuationRevision || current.data.propertyId !== (intent.data.propertyId ?? null)) {
+      return Response.json({ error: 'This valuation case changed. Open it again to use the current details.' }, { status: 409, headers });
+    }
+    const stub = env.WORKSPACES.getByName(workspaceId);
+    await stub.initialise(workspaceId);
+    const subjectKey = await valuationDraftSubjectKey(current);
+    if (intent.data.sessionId) {
+      if (intent.data.sessionId !== sessionId || await stub.valuationDraftSession(current.id, subjectKey) !== sessionId) {
+        return Response.json({ error: 'This draft is no longer linked to the valuation case.' }, { status: 409, headers });
+      }
+      return Response.json({ sessionId, prompt: valuationDraftPrompt(current) }, { headers });
+    }
+    const property = intent.data.propertyId && intent.data.propertyRevision ? {
+      sessionId, propertyId: intent.data.propertyId, propertyRevision: intent.data.propertyRevision,
+      ...(intent.data.instructionId ? { instructionId: intent.data.instructionId } : {}),
+      ...(intent.data.instructionRevision ? { instructionRevision: intent.data.instructionRevision } : {}),
+      receipt, bindingMode: 'launch' as const,
+    } : undefined;
+    if (property) {
+      const latest = await verifyPropertyWorkContext(env, actor, property, request.signal);
+      if (latest.propertyRevision !== property.propertyRevision || latest.instructionRevision !== property.instructionRevision) {
+        return Response.json({ error: 'The CRM property changed. Open the case again to use the current property.' }, { status: 409, headers });
+      }
+    }
+    const bound = await stub.bindValuationDraftSession(current.id, subjectKey, sessionId, property);
+    return bound
+      ? Response.json({ sessionId: bound, ...(bound === sessionId ? { prompt: valuationDraftPrompt(current) } : {}) }, { headers })
+      : Response.json({ error: 'This valuation draft could not be linked. Open it again from Valuations.' }, { status: 409, headers });
+  }
   if (propertyBindingPath) {
     let sessionId: string;
     try { sessionId = decodeURIComponent(propertyBindingPath[1]!); }
@@ -876,9 +991,11 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     }
     return new Response(null, { status: 405, headers: { ...headers, allow: 'POST, DELETE' } });
   }
+  const helpMedia = /^\/office-assets\/help\/[a-z0-9][a-z0-9-]*\.(?:avif|png|webp|mp4|webm|vtt)$/u.test(url.pathname);
   if ((['/office-theme.css', '/appearance.js', '/paper-tokens.css'].includes(url.pathname)
-    || /^\/office-assets\/native\/[a-f0-9]{16,64}\//u.test(url.pathname)) && ['GET', 'HEAD'].includes(request.method)) {
-    return env.ASSETS.fetch(new Request(`${env.APP_ORIGIN}${url.pathname}`, { method: request.method }));
+    || /^\/office-assets\/native\/[a-f0-9]{16,64}\//u.test(url.pathname) || helpMedia) && ['GET', 'HEAD'].includes(request.method)) {
+    const range = helpMedia ? request.headers.get('range') : null;
+    return env.ASSETS.fetch(new Request(`${env.APP_ORIGIN}${url.pathname}`, { method: request.method, headers: range ? { range } : undefined }));
   }
   if (['GET', 'HEAD'].includes(request.method) && ['/', '/index.html'].includes(url.pathname)) {
     // This is the same pinned Harness client served by the Container, exported

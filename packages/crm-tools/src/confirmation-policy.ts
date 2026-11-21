@@ -9,6 +9,8 @@ export const dshHumanConfirmationOperations: ReadonlySet<string> = new Set([
   'valuation.case.create',
   'valuation.case.update',
   'valuation.case.cancel',
+  'valuation.version.list',
+  'valuation.version.download',
   'valuation.version.submit',
   'valuation.version.review',
   'valuation.version.issue',

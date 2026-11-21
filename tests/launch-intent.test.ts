@@ -13,6 +13,86 @@ async function enter(env: Awaited<ReturnType<typeof environment>>['env'], input:
 }
 
 describe('office launch destinations', () => {
+  it('opens and binds a private off-file case without reading the property catalogue', async () => {
+    const { env, stub } = await environment();
+    const valuationId = '019aa333-3333-4333-8333-333333333333';
+    const crm = vi.fn(async (request: Request) => {
+      expect(new URL(request.url).pathname).toBe('/crm/v1/operations/valuation.case.get');
+      expect(request.headers.get('x-crm-agency-id')).toBe('org-a');
+      expect(request.headers.get('x-crm-user-id')).toBe('alice');
+      expect(await request.json()).toEqual({ input: { id: valuationId } });
+      return Response.json({ result: { id: valuationId, revision: 3, data: {
+        propertyId: null, suppliedSubject: { address: 'Private off-file address', eircode: null, propertyType: null },
+        purpose: 'Market valuation', status: 'draft',
+      } } });
+    });
+    env.CRM = { fetch: crm } as unknown as Fetcher;
+    const { origin, cookie, url } = await enter(env, { intent: 'valuation', valuationId });
+    expect(url).not.toContain('Private');
+    const headers = { cookie, origin, 'content-type': 'application/json' };
+    const pending = await (await app.fetch(new Request(`${origin}/office-launch-intent`, { method: 'POST', headers }), env))
+      .json<{ intent: unknown; receipt: string }>();
+    expect(pending.intent).toMatchObject({ intent: 'valuation', valuationId, valuationRevision: 3 });
+    expect(JSON.stringify(pending)).not.toContain('Private off-file address');
+    const bind = (receipt: string) => app.fetch(new Request(`${origin}/sessions/valuation-draft/valuation-binding`, {
+      method: 'POST', headers, body: JSON.stringify({ receipt }),
+    }), env);
+    expect((await bind('forged-receipt')).status).toBe(409);
+    expect(await (await bind(pending.receipt)).json()).toMatchObject({
+      sessionId: 'valuation-draft', prompt: expect.stringContaining('standalone valuation draft'),
+    });
+    expect(stub.bindValuationDraftSession).toHaveBeenCalledExactlyOnceWith(valuationId, expect.any(String), 'valuation-draft', undefined);
+    expect(crm).toHaveBeenCalledTimes(2);
+
+    stub.valuationDraftSession.mockResolvedValueOnce('valuation-draft');
+    const resumed = await enter(env, { intent: 'valuation', valuationId });
+    expect(await (await app.fetch(new Request(`${origin}/office-launch-intent`, {
+      method: 'POST', headers: { cookie: resumed.cookie, origin },
+    }), env)).json()).toMatchObject({ intent: { sessionId: 'valuation-draft' } });
+  });
+
+  it('requires current valuation case access before reopening a private case draft', async () => {
+    const { env, stub } = await environment();
+    env.CRM = { fetch: vi.fn(async () => new Response(null, { status: 403 })) } as unknown as Fetcher;
+    const response = await app.fetch(accountRequest('/api/workspace/launch', 'POST', {
+      intent: 'valuation', valuationId: '019aa333-3333-4333-8333-333333333333',
+    }), env);
+    expect(response.status).toBe(404);
+    expect(stub.valuationDraftSession).not.toHaveBeenCalled();
+    expect(stub.launch).not.toHaveBeenCalled();
+  });
+
+  it('rechecks a formal case on prefill and returns only the reviewable prospect fields', async () => {
+    const { env, stub } = await environment();
+    env.WORKSPACE_ROUTING = 'shared';
+    const token = '019aa333-3333-4333-8333-333333333333';
+    const valuationId = '019aa444-4444-4444-8444-444444444444';
+    let caseAccess = true;
+    const crm = vi.fn(async (request: Request) => {
+      if (new URL(request.url).pathname.endsWith('/agency.access.get')) {
+        return Response.json({ result: { releaseScope: 'full', peopleEnabled: true } });
+      }
+      expect(new URL(request.url).pathname).toMatch(/valuation\.case\.get$/u);
+      if (!caseAccess) return new Response(null, { status: 403 });
+      return Response.json({ result: { id: valuationId, revision: 3, data: {
+        propertyId: null, suppliedSubject: { address: 'Off-file address', eircode: null, propertyType: 'House' },
+        purpose: 'Market valuation', status: 'draft', clientPartyId: 'client-identifier', issuedVersionId: 'signed-report-identifier',
+      } } });
+    });
+    env.CRM = { fetch: crm } as unknown as Fetcher;
+    stub.valuationEnquiryHandoff.mockResolvedValue({ valuationId, propertyId: null });
+    const get = () => app.fetch(accountRequest(`/api/workspace/valuation-enquiry-prefill/${token}`, 'GET'), env);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await get();
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toContain('no-store');
+      expect(await response.json()).toEqual({ address: 'Off-file address', eircode: null, propertyType: 'House', purpose: 'Market valuation', propertyId: null });
+    }
+    expect(stub.valuationEnquiryHandoff).toHaveBeenCalledWith(token);
+    caseAccess = false;
+    expect((await get()).status).toBe(404);
+  });
+
   it('returns the actual user theme and CRM access fields in workspace context', async () => {
     const { env, db } = await environment();
     env.CRM = { fetch: vi.fn(async () => Response.json({ error: { code: 'not_found', message: 'CRM operation not found.' } }, { status: 404 })) } as any;

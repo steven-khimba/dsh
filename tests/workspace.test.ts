@@ -98,6 +98,32 @@ describe('workspace lifecycle races', () => {
       .rejects.toThrow('already linked');
   });
 
+  it('reuses the private valuation draft and binds the handoff to that workspace without transcript data', async () => {
+    const { workspace, request, values } = await fixture();
+    const id = '019aa333-3333-4333-8333-333333333333';
+    const differentCase = '019aa444-4444-4444-8444-444444444444';
+    await request('/sessions', { header: { id: 'draft', createdAt: 1000 } });
+    await request('/sessions', { header: { id: 'competing-draft', createdAt: 1001 } });
+    expect(await workspace.bindValuationDraftSession(id, 'subject', 'draft')).toBe('draft');
+    expect(await workspace.bindValuationDraftSession(id, 'subject', 'competing-draft')).toBe('draft');
+    expect(await workspace.bindValuationDraftSession(differentCase, 'subject', 'draft')).toBeNull();
+    expect(await workspace.valuationDraftSession(id, 'subject')).toBe('draft');
+    expect(await workspace.valuationDraftSession(id, 'changed-subject')).toBeNull();
+    expect(await workspace.propertySessionContext('draft')).toBeNull();
+
+    const token = await workspace.startValuationEnquiryHandoff('draft');
+    expect(token).toEqual(expect.any(String));
+    expect(await workspace.valuationEnquiryHandoff(token!)).toEqual({ valuationId: id, propertyId: null });
+    const secondWorkspace = await fixture();
+    expect(await secondWorkspace.workspace.valuationEnquiryHandoff(token!)).toBeNull();
+    expect(await workspace.startValuationEnquiryHandoff('competing-draft')).toBeNull();
+    expect(JSON.stringify(values.get('valuation-enquiry-handoffs'))).not.toContain(id);
+    await workspace.deleteHistory('draft');
+    expect(await workspace.valuationDraftSession(id, 'subject')).toBeNull();
+    expect(await workspace.valuationEnquiryHandoff(token!)).toBeNull();
+    expect(values.has('valuation-enquiry-handoffs')).toBe(false);
+  });
+
   it('accepts only the exact hosted native bootstrap history as a fresh property launch', async () => {
     const { workspace, request } = await fixture();
     const bootstrap = [

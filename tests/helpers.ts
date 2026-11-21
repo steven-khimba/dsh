@@ -40,6 +40,11 @@ export async function environment() {
   const stub = {
     initialise: vi.fn(), hasSession: vi.fn(async (_sessionId: string) => false),
     propertySessionContext: vi.fn(async (_sessionId: string) => null),
+    valuationDraftSession: vi.fn(async (_valuationId: string, _subjectKey: string): Promise<string | null> => null),
+    bindValuationDraftSession: vi.fn(async (_valuationId: string, _subjectKey: string, sessionId: string, _property?: unknown) => sessionId),
+    canStartValuationEnquiry: vi.fn(async (_sessionId: string) => false),
+    startValuationEnquiryHandoff: vi.fn(async (_sessionId: string): Promise<string | null> => null),
+    valuationEnquiryHandoff: vi.fn(async (_token: string): Promise<{ valuationId: string | null; propertyId: string | null } | null> => null),
     listPropertySessions: vi.fn(async (_propertyId: string, _instructionId?: string) => []),
     bindPropertySession: vi.fn(async (binding: Record<string, unknown>) => ({ ...binding, boundAt: 1, boundEventSeq: 0 })),
     propertyResults: vi.fn(async (_sessionId: string) => []),

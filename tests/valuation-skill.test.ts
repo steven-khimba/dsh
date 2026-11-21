@@ -12,8 +12,10 @@ it('discovers the valuation skill through the actual hosted profile and resolves
   const controller = new AbortController();
   try {
     const profile = await prepareProfile(home, process.cwd(), 'http://office.internal');
-    const patch = parse(await readFile(join(profile, 'cordis.patch.yml'), 'utf8')) as Array<{ id: string; config?: { plugins?: Array<{ id: string; config?: { includeDefaultRoots?: boolean; customSkillDirs?: string[]; watch?: boolean } }> } }>;
-    const config = patch.find(item => item.id === 'preset-standard')?.config?.plugins?.find(item => item.id === 'skill-filesystem')?.config;
+    const patch = parse(await readFile(join(profile, 'cordis.patch.yml'), 'utf8')) as Array<{ id: string; config?: { plugins?: Array<{ id: string; config?: { includeDefaultRoots?: boolean; customSkillDirs?: string[]; watch?: boolean; mode?: string; timeout?: number } }> } }>;
+    const plugins = patch.find(item => item.id === 'preset-standard')?.config?.plugins;
+    expect(plugins?.find(item => item.id === 'tool-ask-user')?.config).toEqual({ mode: 'timed', timeout: 45 });
+    const config = plugins?.find(item => item.id === 'skill-filesystem')?.config;
     expect(config).toBeDefined();
     const provider = new FileSystemSkillProvider(new Context(), { signal: controller.signal, invalidate: () => {} }, config);
     const observation = await provider.list({ cwd: home });
@@ -52,4 +54,41 @@ it('keeps the structured interview and human catalogue in agreement', async () =
     for (const field of [question.section, question.prompt, question.answer, question.appliesWhen]) expect(field.trim()).not.toBe('');
     expect(question.evidence.length).toBeGreaterThan(0);
   }
+});
+
+it('searches CRM first and keeps off-file valuation intake compact and resumable', async () => {
+  const skill = await readFile(resolve('packages/estate-agents/skills/property-valuation/SKILL.md'), 'utf8');
+  expect(skill).toContain('call `estate_valuation_property_search` as the first tool with that identifier');
+  expect(skill).toContain('If no usable identifier is available, ask for one and then search.');
+  expect(skill).not.toContain('Where should I take the property details from?');
+  expect(skill).toContain('After the user selects manual intake, do not search CRM again.');
+  expect(skill).toContain('Carry the unsuccessful query forward as a user-supplied identifier to be confirmed');
+  expect(skill).toContain('never ask the user to enter it again');
+  expect(skill).toContain('ask one short confirm-or-correct question before adopting the address');
+  expect(skill).toContain('use one compact `ask_user_question` call with up to three short questions');
+  expect(skill).toContain('Do not ask the user to repeat an accepted answer.');
+  expect(skill).toContain('defer sign-off details that do not affect the draft');
+  expect(skill).toContain('Use the native `ask_user_question` default wait and omit a timeout override.');
+  expect(skill).toContain('Treat a later `answer_to_pending_question` message as resumption of that exact batch');
+  expect(skill).toContain('Do not read the question catalogue, question bank or standards reference while the initial manual-intake batch is unresolved.');
+});
+
+it('preserves fact provenance and keeps draft delivery focused', async () => {
+  const directory = resolve('packages/estate-agents/skills/property-valuation');
+  const [skill, evidence, questions, learning] = await Promise.all([
+    readFile(join(directory, 'SKILL.md'), 'utf8'),
+    readFile(join(directory, 'references/standards-and-evidence.md'), 'utf8'),
+    readFile(join(directory, 'references/question-catalogue.md'), 'utf8'),
+    readFile(join(directory, 'references/learning-workflow.md'), 'utf8'),
+  ]);
+
+  expect(skill).toContain('A user\'s confirmation establishes what the user supplied; it does not make the fact independently verified.');
+  expect(skill).toContain('Never infer specific heating, renewable-energy, construction, condition, operating-cost or value details from a BER rating.');
+  expect(evidence).toContain('A rating supplied by the user remains user-supplied until checked against the certificate or register.');
+  expect(evidence).toContain('Do not infer heating systems, heat pumps, solar equipment, construction, condition, operating cost or value from the rating.');
+  expect(questions).toContain('preserve an Eircode used in an unsuccessful CRM search');
+  expect(questions).toContain('The feedback items are optional follow-ups for an explicit review or revision.');
+  expect(skill).toContain('list no more than three material unresolved blockers');
+  expect(skill).toContain('Do not repeat the report contents or append a general review questionnaire.');
+  expect(learning).toContain('Do not add a feedback questionnaire to ordinary report delivery');
 });
