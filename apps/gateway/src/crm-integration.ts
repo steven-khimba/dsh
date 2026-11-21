@@ -1776,6 +1776,7 @@ async function brochure(request: Request, env: Env, schedule: (task: Promise<unk
     }
     return json({ error: 'Not found.' }, 404);
   } catch (error) {
+    if (error instanceof URIError) return json({ error: 'The CRM brochure request is invalid.' }, 400);
     if (error instanceof z.ZodError || error instanceof SyntaxError || error instanceof TypeError) return json({ error: 'Invalid CRM brochure render request.' }, 400);
     if (error instanceof HTTPException && error.status === 413) return json({ error: 'The CRM brochure request exceeds the renderer limit.' }, 413);
     if (error instanceof BrochureActorInactive) return json({ error: error.message }, 403);

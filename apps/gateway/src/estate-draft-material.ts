@@ -3,7 +3,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmPropertyGet } from './crm-property-store.js';
 import { deleteEstateStorageObject } from './estate-storage-cleanup.js';
-import { boundedBody, boundedJson, integerLimit, now, safeFilename, sha256Hex } from './security.js';
+import { boundedBody, boundedJson, decodeURIComponentHeader, integerLimit, now, safeFilename, sha256Hex } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 const ttl = 30 * 86400;
@@ -58,7 +58,7 @@ export function registerEstateDraftMaterial(
     const user = c.get('principal'), org = await enabled(c.env, user);
     const operationId = z.uuid().parse(c.req.header('x-idempotency-key'));
     const kind = kindSchema.parse(c.req.header('x-asset-kind'));
-    const filename = safeFilename(decodeURIComponent(c.req.header('x-filename') ?? ''));
+    const filename = safeFilename(decodeURIComponentHeader(c.req.header('x-filename'), 'filename'));
     const contentType = (c.req.header('content-type') ?? '').split(';')[0]!.toLowerCase();
     if (!mediaTypes.has(contentType) || (kind === 'photo' && !contentType.startsWith('image/'))) {
       throw new HTTPException(415, { message: 'Choose a JPEG or PNG photograph, PDF or Word document.' });

@@ -127,6 +127,23 @@ describe('property valuation calculation helper', () => {
     expect(failed.status).toBe(2);
     expect(failed.stderr).toContain('evidence_status is invalid');
   });
+
+  it('normalizes decimal overflow and extreme rounding as calculation errors', () => {
+    const dir = directory();
+    const dcf = join(dir, 'dcf-overflow.json');
+    json(dcf, { operations: [{ id: 'dcf', method: 'discounted_cash_flow', inputs_confirmed: true,
+      discount_rate_percent: '5', cash_flows: [{ period: 1000000, amount: '1000000' }] }] });
+    const overflow = spawnSync(python, [calculations, dcf], { encoding: 'utf8' });
+    expect(overflow.status).toBe(2);
+    expect(overflow.stderr).toContain('supported');
+
+    const large = join(dir, 'large-rounding.json');
+    json(large, { operations: [{ id: 'residual', method: 'residual', inputs_confirmed: true,
+      gross_development_value: `9${'0'.repeat(999)}`, costs: ['1'], developer_profit: '1' }] });
+    const rounding = spawnSync(python, [calculations, large], { encoding: 'utf8' });
+    expect(rounding.status).toBe(2);
+    expect(rounding.stderr).toContain('residual exceeds the supported numeric range');
+  });
 });
 
 describe('property valuation Word report builder', () => {

@@ -31,7 +31,7 @@ import { mockCalendar } from './calendar-mock.js';
 import { todo } from './todo.js';
 import { connections } from './connections.js';
 import { membership, privateWorkspace, audit } from './db.js';
-import { boundedBody, boundedJson, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
+import { boundedBody, boundedJson, decodeURIComponentHeader, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
 import { modelConfigured, modelConnection } from './model.js';
 import { officeLogo } from './office-logo.js';
 import { agencyEmailAddresses } from './agency-email-addresses.js';
@@ -417,7 +417,7 @@ app.get('/api/workspace/valuation-enquiry-prefill/:token', async c => {
 app.post('/api/workspace/upload', async c => {
   const w = await privateWorkspace(c.env, c.get('principal'));
   let filename: string;
-  try { filename = safeFilename(decodeURIComponent(c.req.header('x-filename') ?? '')); }
+  try { filename = safeFilename(decodeURIComponentHeader(c.req.header('x-filename'), 'filename')); }
   catch (error) {
     if (error instanceof URIError) throw new HTTPException(400, { message: 'Invalid filename' });
     throw error;

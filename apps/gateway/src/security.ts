@@ -64,6 +64,13 @@ export function safeFilename(name: string): string {
   if (!name || name.length > 180 || unsafe || name === '.' || name === '..') throw new HTTPException(400, { message: 'Invalid filename' });
   return name;
 }
+export function decodeURIComponentHeader(value: string | undefined, label = 'filename'): string {
+  try {
+    return decodeURIComponent(value ?? '');
+  } catch {
+    throw new HTTPException(400, { message: `Invalid ${label}` });
+  }
+}
 export function integerLimit(value: string | undefined, fallback: number, maximum: number): number {
   if (!value) return fallback;
   const n = Number(value);

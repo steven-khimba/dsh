@@ -113,12 +113,20 @@ export async function consumeWebsiteEditorContinuation(env: Env, token: string):
   } catch { throw new HTTPException(400, { message: 'The website sign-in request is invalid.' }); }
 }
 
-export async function issueWebsiteEditorCode(env: Env, request: WebsiteEditorRequest, principal: Principal): Promise<string> {
+export async function issueWebsiteEditorCode(
+  env: Env,
+  request: WebsiteEditorRequest,
+  principal: Principal,
+  verifiedSiteId?: string,
+): Promise<string> {
   if (!areaEnabled(env, request.siteId, request.area) || !principal.organisationId) {
     return websiteEditorErrorUrl(env, request, 'access_denied');
   }
-  await membership(env, principal, ['owner', 'admin']);
-  if (await configuredSite(env, principal, AbortSignal.timeout(10_000)) !== request.siteId) {
+  if (verifiedSiteId !== request.siteId) {
+    await membership(env, principal, ['owner', 'admin']);
+  }
+  if (verifiedSiteId !== request.siteId
+    && await configuredSite(env, principal, AbortSignal.timeout(10_000)) !== request.siteId) {
     return websiteEditorErrorUrl(env, request, 'access_denied');
   }
   const code = randomToken();
@@ -254,5 +262,5 @@ websiteEditorAuthorization.get('/authorize', async c => {
     }
     return websiteEditorErrorRedirect(c.env, request, 'unavailable');
   }
-  return c.redirect(await issueWebsiteEditorCode(c.env, request, { ...principal, sessionHash }), 303);
+  return c.redirect(await issueWebsiteEditorCode(c.env, request, { ...principal, sessionHash }, request.siteId), 303);
 });

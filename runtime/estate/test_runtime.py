@@ -526,6 +526,24 @@ class EstateRuntimeTest(unittest.TestCase):
             path.write_text('<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.com/a.png"/></svg>', encoding="utf-8")
             with self.assertRaises(ValueError): worker.inspect_svg(path)
 
+    def test_svg_accepts_comments_and_rejects_external_embedded_styles(self):
+        with tempfile.TemporaryDirectory() as folder:
+            comment_path = Path(folder) / "commented.svg"
+            comment_path.write_text(
+                '<!-- Exported logo --><svg xmlns="http://www.w3.org/2000/svg"><style>.logo { fill: #112233; }</style><rect width="10" height="10"/></svg>',
+                encoding="utf-8",
+            )
+            result = worker.inspect_svg(comment_path)
+            self.assertEqual(result["colours"], ["#112233"])
+
+            external_style = Path(folder) / "external-style.svg"
+            external_style.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg"><style>@import url("https://example.com/logo.css");</style></svg>',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "external resources"):
+                worker.inspect_svg(external_style)
+
     def test_pdf_bounds_page_geometry_and_scales_slender_previews(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);previews=root/"previews";previews.mkdir()

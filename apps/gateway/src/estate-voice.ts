@@ -3,7 +3,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmPropertyGet, crmPropertyInvalidate } from './crm-property-store.js';
 import { deleteEstateStorageObject } from './estate-storage-cleanup.js';
-import { boundedBody, boundedJson, integerLimit, now, safeFilename, sha256Hex } from './security.js';
+import { boundedBody, boundedJson, decodeURIComponentHeader, integerLimit, now, safeFilename, sha256Hex } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 export const voiceMaximumBytes = 50 * 1024 * 1024;
@@ -71,7 +71,7 @@ function uploadMetadata(c: Context<AppBindings>) {
   const raw = c.req.header('x-filename');
   if (!raw) throw new HTTPException(400, { message: 'Choose a filename for this recording.' });
   let filename: string;
-  try { filename = safeFilename(decodeURIComponent(raw)); }
+  try { filename = safeFilename(decodeURIComponentHeader(raw, 'filename')); }
   catch { throw new HTTPException(400, { message: 'This recording has an invalid filename.' }); }
   return { filename, contentType: voiceUploadType(filename, c.req.header('content-type')) };
 }

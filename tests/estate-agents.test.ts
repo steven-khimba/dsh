@@ -363,6 +363,42 @@ describe('estate agency workspace',()=>{
     expect((await app.fetch(accountRequest(base),env)).status).toBe(503);expect(get).not.toHaveBeenCalled();
   });
 
+  it('rejects malformed encoded property asset filenames', async () => {
+    const { env, db } = await environment();
+    await enableDirect(db);
+    seedProperty(env, { id: 'p1', address: 'Filename validation home' });
+    const template = baseAccountRequest('/api/estate-agents/properties/p1/assets', 'POST');
+    const headers = new Headers(template.headers);
+    headers.set('content-type', 'application/pdf');
+    headers.set('x-filename', '%E0%A4%A');
+    headers.set('x-asset-kind', 'particulars');
+    headers.set('x-idempotency-key', crypto.randomUUID());
+    const response = await app.fetch(new Request(template.url, {
+      method: 'POST', headers, body: '%PDF-1.7 fixture',
+    }), env);
+    expect(response.status).toBe(400);
+  });
+
+  it('accepts XML comments before a valid SVG asset', async () => {
+    const { env, db } = await environment();
+    await enableDirect(db);
+    seedProperty(env, { id: 'p1', address: 'SVG comment home' });
+    const put = vi.fn();
+    (env as unknown as { FILES: { put: typeof put; delete: ReturnType<typeof vi.fn> } }).FILES = { put, delete: vi.fn() };
+    const template = baseAccountRequest('/api/estate-agents/properties/p1/assets', 'POST');
+    const headers = new Headers(template.headers);
+    headers.set('content-type', 'image/svg+xml');
+    headers.set('x-filename', 'logo.svg');
+    headers.set('x-asset-kind', 'particulars');
+    headers.set('x-idempotency-key', crypto.randomUUID());
+    const response = await app.fetch(new Request(template.url, {
+      method: 'POST', headers,
+      body: '<!-- Exported logo --><svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>',
+    }), env);
+    expect(response.status).toBe(201);
+    expect(put).toHaveBeenCalledOnce();
+  });
+
   it('bounds and validates JSON commands without rejecting a normal command',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn();
     seedProperty(env,{id:'p1',address:'Bounded request home',created_at:ts,updated_at:ts});

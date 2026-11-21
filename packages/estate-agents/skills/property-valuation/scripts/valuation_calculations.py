@@ -7,7 +7,7 @@ import argparse
 import json
 import statistics
 import sys
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, getcontext
+from decimal import ROUND_HALF_UP, Decimal, DecimalException, InvalidOperation, getcontext
 from pathlib import Path
 from typing import Any
 
@@ -128,8 +128,8 @@ def discounted_cash_flow(op: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(item, dict):
             raise CalculationError(f"cash_flows[{index}] must be an object")
         period = item.get("period")
-        if isinstance(period, bool) or not isinstance(period, int) or period < 0 or period in periods:
-            raise CalculationError("cash flow periods must be unique non-negative integers")
+        if isinstance(period, bool) or not isinstance(period, int) or period < 0 or period > 10_000 or period in periods:
+            raise CalculationError("cash flow periods must be unique integers within the supported numeric range (0 to 10000)")
         periods.add(period)
         amount = decimal(item.get("amount"), f"cash_flows[{index}].amount")
         present = amount / ((1 + rate) ** period)
@@ -139,8 +139,8 @@ def discounted_cash_flow(op: dict[str, Any]) -> dict[str, Any]:
     if op.get("terminal_value") is not None:
         terminal = decimal(op["terminal_value"], "terminal_value", non_negative=True)
         period = op.get("terminal_period")
-        if isinstance(period, bool) or not isinstance(period, int) or period < 0:
-            raise CalculationError("terminal_period must be a non-negative integer")
+        if isinstance(period, bool) or not isinstance(period, int) or period < 0 or period > 10_000:
+            raise CalculationError("terminal_period must be within the supported numeric range (0 to 10000)")
         terminal_present = terminal / ((1 + rate) ** period)
         total += terminal_present
     return {"cash_flows": rows, "terminal_present_value": money(terminal_present) if terminal_present is not None else None,
@@ -201,8 +201,14 @@ def calculate(payload: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(refs, list) or not refs or any(not isinstance(ref, str) or not ref.strip() for ref in refs):
                 raise CalculationError("evidence_refs must be a non-empty array of identifiers when supplied")
             inputs["evidence_refs"] = refs
+        try:
+            result = METHODS[method](op)
+        except CalculationError:
+            raise
+        except (DecimalException, ArithmeticError, OverflowError) as error:
+            raise CalculationError(f"{operation_id} exceeds the supported numeric range") from error
         results.append({"id": operation_id, "method": method, "inputs_confirmed": True,
-                        "inputs": inputs, "result": METHODS[method](op)})
+                        "inputs": inputs, "result": result})
     return {"version": 1, "currency": str(payload.get("currency", "EUR")), "results": results}
 
 

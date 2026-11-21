@@ -162,15 +162,31 @@ def inspect_docx(path: Path, preview_dir: Path) -> dict[str, Any]:
 def inspect_svg(path: Path) -> dict[str, Any]:
     if path.stat().st_size > 5 * 1024 * 1024:
         raise ValueError("SVG exceeds the processing limit")
-    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
+    parser = etree.XMLParser(
+        resolve_entities=False,
+        no_network=True,
+        load_dtd=False,
+        huge_tree=False,
+        remove_comments=True,
+        remove_pis=True,
+    )
     root = etree.parse(str(path), parser).getroot()
     forbidden = {"script", "foreignObject", "iframe", "object", "embed", "image", "use"}
     colours: Counter[str] = Counter()
     text: list[str] = []
     for element in root.iter():
+        if not isinstance(element.tag, str):
+            continue
         local = etree.QName(element).localname
         if local in forbidden:
             raise ValueError(f"SVG feature {local} is not supported")
+        if local == "style":
+            css = element.text or ""
+            low = css.lower()
+            if "@import" in low or "url(" in low or re.search(r"(?:https?|file|data):", low):
+                raise ValueError("SVG embedded styles must not reference external resources")
+            for match in re.findall(r"#([0-9a-fA-F]{6})", css):
+                colours[f"#{match.upper()}"] += 1
         for attr, value in element.attrib.items():
             low = value.lower().strip()
             if "url(" in low or low.startswith(("http:", "https:", "file:", "data:")) or etree.QName(attr).localname in {"href", "src"}:

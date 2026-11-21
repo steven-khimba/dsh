@@ -34,6 +34,20 @@ function exchange(env: Env, code: string, verifier: string, presentedCredential 
 }
 
 describe('website editor authorisation', () => {
+  it('probes the configured CRM site only once during signed-in launch', async () => {
+    const { env } = await environment();
+    configure(env);
+    let crmCalls = 0;
+    const crm = env.CRM!;
+    env.CRM = { fetch: async (request: Request) => {
+      crmCalls += 1;
+      return crm.fetch(request);
+    } } as unknown as Env['CRM'];
+    const { response } = await authorise(env, 'pages');
+    expect(response.status).toBe(303);
+    expect(crmCalls).toBe(1);
+  });
+
   it('keeps cutover active while credential removal pauses staff access', async () => {
     const { env } = await environment(); configure(env);
     expect(websiteEditorAreas(env, 'site-a')).toEqual({ news: true, pages: true, settings: true });
