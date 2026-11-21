@@ -533,7 +533,6 @@ test('owner settings and native confirmation dialogs remain usable at phone widt
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.goto('/account-proof#/settings');
-    await expect(page.locator('.settings-page > header')).toHaveCSS('clip-path', 'inset(50%)');
     await expect(page.getByText('Manage your organisation, team and saved data.')).toHaveCount(0);
     const build = page.getByText(/Frontend build:/u).locator('time');
     await expect(build).toBeInViewport();

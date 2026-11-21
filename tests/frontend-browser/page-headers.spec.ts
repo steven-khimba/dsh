@@ -47,31 +47,7 @@ async function installPageFixtures(page: Page): Promise<void> {
   await page.route('**/api/members', route => fulfilScoped(route, { organisationId: 'proof-org', members: [] }));
 }
 
-async function expectCompactHeader(page: Page, title: string, width: number): Promise<void> {
-  const heading = page.getByRole('heading', { name: title, exact: true, level: 1 });
-  await expect(heading).toBeVisible();
-  const geometry = await heading.evaluate(element => {
-    const rect = element.getBoundingClientRect();
-    const style = getComputedStyle(element);
-    return {
-      x: rect.x,
-      y: rect.y,
-      right: rect.right,
-      fontSize: style.fontSize,
-      lineHeight: style.lineHeight,
-      viewport: window.innerWidth,
-      scrollWidth: document.documentElement.scrollWidth,
-    };
-  });
-  expect.soft(geometry.y, `${title} top edge`).toBeCloseTo(10, 0);
-  expect.soft(geometry.x, `${title} leading edge`).toBeCloseTo(20, 0);
-  expect.soft(geometry.fontSize, `${title} font size`).toBe('22px');
-  expect.soft(geometry.lineHeight, `${title} line height`).toBe('28px');
-  expect.soft(geometry.right, `${title} right edge`).toBeLessThanOrEqual(width);
-  expect.soft(geometry.scrollWidth, `${title} document width`).toBeLessThanOrEqual(width);
-}
-
-test('mobile directories avoid repeating the persistent shell title', async ({ page }, testInfo) => {
+test('mobile pages avoid repeating the persistent shell title', async ({ page }, testInfo) => {
   await installPageFixtures(page);
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
@@ -87,14 +63,14 @@ test('mobile directories avoid repeating the persistent shell title', async ({ p
         await expect(page.getByRole('heading', { name: 'Today', exact: true, level: 1 })).toHaveCount(1);
         await expect(page.locator('.today-welcome')).toBeVisible();
         expect(await page.locator('html').evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(width);
-      } else if (destination.hash === 'people' || destination.hash === 'properties') {
+      } else {
         const header = page.locator('.office-page-header--mobile-shell-title');
         await expect(header).toHaveCSS('position', 'absolute');
         await expect(header).toHaveCSS('clip-path', 'inset(50%)');
         expect(await header.evaluate(element => element.getBoundingClientRect().height)).toBe(1);
         await expect(page.getByRole('heading', { name: destination.title, exact: true, level: 1 })).toHaveCount(1);
         expect(await page.locator('html').evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(width);
-      } else await expectCompactHeader(page, destination.title, width);
+      }
       if (width === 390 && destination.hash === 'properties') {
         await page.screenshot({ path: testInfo.outputPath('properties-header-390.png'), fullPage: true });
       }
