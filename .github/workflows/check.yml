@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: macos-26
     timeout-minutes: 30
     env:
       NODE_OPTIONS: --max-old-space-size=4096
@@ -26,13 +26,13 @@ jobs:
         with:
           python-version: '3.15.2'
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install chromium
       - run: python3 -m pip install --requirement requirements-lint.txt --constraint runtime/requirements.lock.txt python-docx lxml pillow
       - run: npm run check
 
   browser_shard:
     name: browser-shard (${{ matrix.shard }}/4)
-    runs-on: ubuntu-latest
+    runs-on: macos-26
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -50,7 +50,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build:packages
-      - run: npx playwright install --with-deps chromium webkit
+      - run: npx playwright install chromium webkit
       - run: npm run test:frontend:browser -- --shard=${{ matrix.shard }}/4
       - if: matrix.shard == 1
         run: npm run test:browser-policy

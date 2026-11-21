@@ -599,9 +599,9 @@ export async function verifyWorkspaceSetup(env) {
   await page.getByRole('button', { name: 'Email', exact: true }).click();
   const emailRegion = page.getByRole('region', { name: 'Email', exact: true });
   await emailRegion.waitFor({ state: 'visible' });
-  const emailTabs = emailRegion.getByRole('tablist', { name: 'Email features', exact: true });
-  await emailTabs.waitFor({ state: 'visible' });
-  assert.deepEqual(await emailTabs.getByRole('tab').allTextContents(), ['Mailbox', 'Drafts']);
+  const emailFolder = emailRegion.getByRole('combobox', { name: 'Folder', exact: true });
+  await emailFolder.waitFor({ state: 'visible' });
+  assert.deepEqual(await emailFolder.locator('option').allTextContents(), ['INBOX', 'Sent', 'Starred', 'Archive', 'All', 'Local drafts']);
   await emailRegion.getByRole('button', { name: 'Compose', exact: true }).waitFor({ state: 'visible' });
   if (agencyShellEnabled) {
     await verifyAgencyMobileShellHeader(
