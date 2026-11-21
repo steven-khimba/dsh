@@ -4,13 +4,15 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import { audit, privateWorkspace } from './db.js';
 import { getCrmScope } from './crm-access.js';
-import { base64url, boundedBody, bytesToBase64, requireSameOrigin, sha256Hex } from './security.js';
+import { base64url, boundedBody, boundedJson as parseBoundedJson, bytesToBase64, requireSameOrigin, sha256Hex } from './security.js';
 import type { AppBindings, Env, WorkspaceRecord } from './types.js';
 
 const identifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const resultId = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const maximumSharedDocumentBytes = 20 * 1024 * 1024;
+const maximumCrmPropertyContextBytes = 1024 * 1024;
+const maximumCrmDocumentReceiptBytes = 256 * 1024;
 
 const destination = z.object({
   ownerKind: z.enum(['property', 'instruction']),
@@ -249,7 +251,8 @@ async function crmDocumentCreate(
     result?: { property?: { id?: unknown }; selectedInstruction?: { id?: unknown } | null };
     error?: string | { message?: string };
   };
-  const contextBody: PropertyContextResponse = await contextResponse.clone().json<PropertyContextResponse>().catch(() => ({}));
+  const contextBody = await parseBoundedJson(contextResponse, maximumCrmPropertyContextBytes)
+    .catch(() => ({})) as PropertyContextResponse;
   if (!contextResponse.ok) {
     const message = typeof contextBody.error === 'string' ? contextBody.error
       : contextBody.error?.message ?? 'The property context is no longer available.';
@@ -303,7 +306,8 @@ async function crmDocumentCreate(
     result?: { document?: { id?: unknown; ownerKind?: unknown; ownerId?: unknown; digest?: unknown; filename?: unknown } };
     error?: unknown;
   };
-  const body: CrmDocumentResponse = await response.clone().json<CrmDocumentResponse>().catch(() => ({}));
+  const body = await parseBoundedJson(response, maximumCrmDocumentReceiptBytes)
+    .catch(() => ({})) as CrmDocumentResponse;
   if (!response.ok) {
     const error = typeof body.error === 'string' ? body.error
       : body.error && typeof body.error === 'object' && 'message' in body.error && typeof body.error.message === 'string'

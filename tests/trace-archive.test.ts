@@ -11,8 +11,9 @@ class MemoryStorage {
     if (keys.length > 128) throw new Error('Durable Object delete supports at most 128 keys');
     for (const item of keys) this.data.delete(item);
   }
-  async list<T>({ prefix = '', limit }: { prefix?: string; limit?: number } = {}) {
-    return new Map([...this.data].filter(([key]) => key.startsWith(prefix)).slice(0, limit).map(([key, value]) => [key, value as T]));
+  async list<T>({ prefix = '', startAfter = '', limit }: { prefix?: string; startAfter?: string; limit?: number } = {}) {
+    const keys = [...this.data.keys()].filter(key => key.startsWith(prefix) && key > startAfter).sort();
+    return new Map(keys.slice(0, limit).map(key => [key, this.data.get(key) as T]));
   }
   async transaction<T>(callback: (storage: MemoryStorage) => Promise<T>) {
     const snapshot = new Map([...this.data].map(([key, value]) => [key, structuredClone(value)]));
@@ -97,6 +98,24 @@ describe('TraceArchive', () => {
     expect([...bucket.objects.keys()].some(item => item.includes('/chunks/0-'))).toBe(false);
   });
 
+  it('reads long histories in small pages without fragmenting the archive into pages', async () => {
+    const { archive, bucket } = setup();
+    const events = Array.from({ length: 1030 }, (_, seq) => event(seq));
+    await archive.prepare('session', 0, header);
+    await archive.drain('session', events.length, (offset, limit) => {
+      expect(limit).toBeLessThanOrEqual(8);
+      return events.slice(offset, offset + limit);
+    });
+
+    const keys = [...bucket.objects.keys()].filter(key => key.includes('/chunks/'));
+    expect(keys).toHaveLength(2);
+    const saved = await Promise.all(keys.map(async key =>
+      (await gunzip(bucket.objects.get(key)!.bytes)).trim().split('\n')
+        .map(line => JSON.parse(line).event.seq)));
+    expect(saved[0]).toHaveLength(1000);
+    expect(saved.flat()).toEqual(events.map(value => value.seq));
+  });
+
   it('commits pending event state and global backlog atomically', async () => {
     const { archive, bucket, storage } = setup();
     await archive.prepare('session', 0, header);
@@ -146,6 +165,21 @@ describe('TraceArchive', () => {
     expect(record.body.tools[0].input_schema.properties.api_key).toEqual({ type: 'string', description: 'Credential to use' });
     await archive.completeRequest('session', 'request-1', { status: 'completed' });
     expect([...bucket.objects.keys()].filter(item => item.includes('/requests/request-1/'))).toHaveLength(2);
+  });
+
+  it('paginates request pieces and continues past a page whose keys were removed during upload', async () => {
+    const { archive, bucket } = setup();
+    await archive.prepare('session', 0, header);
+    const first = { id: 'first', provider: 'provider', model: 'model', body: { text: 'a'.repeat(2 * 1024 * 1024) } };
+    const second = { ...first, id: 'second' };
+    await archive.captureRequest('session', first);
+    await archive.captureRequest('session', second);
+    expect((await archive.status('session')).pendingBytes).toBeGreaterThan(4 * 1024 * 1024);
+
+    await archive.retryPending('session');
+    expect((await archive.status('session')).pendingBytes).toBe(0);
+    expect(await archive.pendingBytes()).toBe(0);
+    expect([...bucket.objects.keys()].filter(key => key.endsWith('/request.jsonl.gz'))).toHaveLength(2);
   });
 
   it('marks unresolved requests interrupted only through explicit recovery', async () => {

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type {
+  PropertyClient,
   PropertyInstruction,
   WorkRecord,
 } from "../apps/frontend/src/adapters/property-client.js";
 import {
   dublinDateTimeIso,
   dublinEndDateTimeInput,
+  loadViewingCalendarOptions,
   proposedOpenViewingInput,
   viewingCalendarOptions,
   viewingCalendarProposal,
@@ -91,6 +93,25 @@ describe("open-viewing workflow", () => {
       { connectionId: "google-alice", provider: "google", calendarId: "primary", label: "Google · primary · connection google-alice" },
       { connectionId: "google-bob", provider: "google", calendarId: "primary", label: "Google · primary · connection google-bob" },
     ]);
+  });
+
+  it("retries a calendar connection read after a transient failure", async () => {
+    let calls = 0;
+    const client = {
+      mutate: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("Connection status unavailable.");
+        return { connections: [
+          { id: "google-1", provider: "google", status: "connected", capabilities: ["calendar.write"], calendarIds: ["primary"] },
+        ] };
+      },
+    } as unknown as PropertyClient;
+
+    await expect(loadViewingCalendarOptions(client)).rejects.toThrow("Connection status unavailable.");
+    await expect(loadViewingCalendarOptions(client)).resolves.toEqual([
+      { connectionId: "google-1", provider: "google", calendarId: "primary", label: "Google · primary" },
+    ]);
+    expect(calls).toBe(2);
   });
 
   it("builds a calendar proposal from the CRM viewing revision and requires a separate confirmation proposal", () => {

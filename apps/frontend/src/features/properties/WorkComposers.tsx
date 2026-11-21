@@ -22,7 +22,7 @@ export function Composer({
   property,
   instruction,
   onSaved,
-  openOnMount = false,
+  openRequest,
   id,
 }: {
   readonly kind: "task" | "activity";
@@ -30,7 +30,7 @@ export function Composer({
   readonly property: CatalogueProperty;
   readonly instruction: PropertyInstruction | null;
   readonly onSaved: () => void;
-  readonly openOnMount?: boolean;
+  readonly openRequest?: number;
   readonly id?: string;
 }) {
   const [feedback, setFeedback] = useState("");
@@ -39,11 +39,11 @@ export function Composer({
   const pending = useRef<PendingCreate | undefined>(undefined);
   const details = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
-    if (!openOnMount || !details.current) return;
+    if (openRequest === undefined || !details.current) return;
     details.current.open = true;
     details.current.querySelector("summary")?.focus({ preventScroll: true });
     details.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [openOnMount]);
+  }, [openRequest]);
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (creatingRef.current) return;
@@ -185,7 +185,7 @@ export function OfferComposer({
   instruction,
   userId,
   onSaved,
-  openOnMount = false,
+  openRequest,
   id,
 }: {
   readonly client: PropertyClient;
@@ -193,7 +193,7 @@ export function OfferComposer({
   readonly instruction: PropertyInstruction;
   readonly userId: string;
   readonly onSaved: () => void;
-  readonly openOnMount?: boolean;
+  readonly openRequest?: number;
   readonly id?: string;
 }) {
   const [query, setQuery] = useState("");
@@ -210,11 +210,11 @@ export function OfferComposer({
   const pending = useRef<PendingCreate | undefined>(undefined);
   const details = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
-    if (!openOnMount || !details.current) return;
+    if (openRequest === undefined || !details.current) return;
     details.current.open = true;
     details.current.querySelector("summary")?.focus({ preventScroll: true });
     details.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [openOnMount]);
+  }, [openRequest]);
   const searchGeneration = useRef(0);
   const documentScope = `${propertyId}\u0000${instruction.id}`;
   const [documentState, setDocumentState] = useState<{

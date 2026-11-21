@@ -985,19 +985,5 @@
 .property-directory__view .ghost-icon-button[aria-pressed="true"] { background:color-mix(in srgb, var(--blue) 12%, var(--surface)); color:var(--blue); }
 .property-directory__actions .ghost-icon-button__tooltip { top:calc(100% + 8px); bottom:auto; }
 
-
-.property-history > summary { min-height:44px;align-content:center;cursor:pointer;font-weight:700 }
-.property-history > p { color:var(--muted) }
-.property-history ol { margin:16px 0;padding-left:24px }
-.property-history li { padding:10px 0 14px 8px;border-bottom:1px solid var(--line) }
-.property-history li > header { display:flex;justify-content:space-between;gap:12px }
-.property-history time,.property-history small { color:var(--muted);font-size:.78rem }
-.property-history small { display:block;margin-top:4px }
-.property-history dl { display:grid;gap:6px;margin:12px 0 0 }
-.property-history dl > div { display:grid;grid-template-columns:minmax(120px,.7fr) 2fr;gap:12px }
-.property-history dt { color:var(--muted) }
-.property-history dd { margin:0;overflow-wrap:anywhere }
-@media(max-width:720px){.property-history dl > div{grid-template-columns:1fr;gap:3px}}
-
 .property-directory__more { min-height: 44px; display: flex; align-items: center; justify-content: center; margin-top: 16px; color: var(--muted); }
 .property-directory__more button { min-height: 44px; }

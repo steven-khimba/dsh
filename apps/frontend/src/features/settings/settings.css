@@ -22,6 +22,9 @@
 .settings-row p { margin:5px 0 0; font-size:.875rem }
 .settings-separated { margin-top:20px; padding-top:20px; border-top:1px solid var(--line) }
 .settings-button { min-height:var(--control-min-size,44px); padding:0 16px; border:1px solid transparent; border-radius:var(--control-radius,8px); background:var(--blue); color:var(--accent-label); font:inherit; font-weight:650; cursor:pointer }
+label.settings-button { position:relative; display:inline-flex; align-items:center; justify-content:center }
+label.settings-button:has(> input:focus-visible) { outline:3px solid color-mix(in srgb,var(--blue) 75%,white); outline-offset:2px }
+label.settings-button:has(> input:disabled) { cursor:not-allowed; opacity:.55 }
 .settings-button:hover:not(:disabled) { translate:0 -1px }
 .settings-button:active:not(:disabled) { translate:0 1px }
 .settings-button:disabled { cursor:not-allowed; opacity:.55 }

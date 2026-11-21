@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
@@ -8,12 +8,15 @@ import { parsePropertyBridgeRequest } from '../packages/hosted-office/src/client
 
 type Receive = (event: { readonly origin: string; readonly source: unknown; readonly data: unknown }) => void;
 
-const clientSourcePath = resolve(dirname(fileURLToPath(import.meta.url)), '../packages/hosted-office/src/client/index.ts');
+const clientSourceDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '../packages/hosted-office/src/client');
+const accountPanelSourcePath = resolve(clientSourceDirectory, 'account-panel.ts');
+const propertyWorkSourcePath = resolve(clientSourceDirectory, 'property-work-tab.ts');
 
 describe('native hosted-office slot contracts', () => {
   it('does not register an incompatible sidebar guide chain override', async () => {
-    const source = await readFile(clientSourcePath, 'utf8');
-    const registrations = [...source.matchAll(/ctx\.slots\.register\(\{(?<options>[\s\S]{0,500}?name:\s*'sidebar\.right\.tab\.guide'[\s\S]{0,500}?)\},/gu)];
+    const paths = (await readdir(clientSourceDirectory)).filter(name => name.endsWith('.ts'));
+    const sources = await Promise.all(paths.map(name => readFile(resolve(clientSourceDirectory, name), 'utf8')));
+    const registrations = sources.flatMap(source => [...source.matchAll(/ctx\.slots\.register\(\{(?<options>[\s\S]{0,500}?name:\s*'sidebar\.right\.tab\.guide'[\s\S]{0,500}?)\},/gu)]);
     for (const registration of registrations) {
       expect(registration.groups?.['options']).toContain('select:');
     }
@@ -21,9 +24,9 @@ describe('native hosted-office slot contracts', () => {
 });
 
 async function loadActualAccountPanelReceive(): Promise<(args: Record<string, unknown>) => Receive> {
-  const source = await readFile(clientSourcePath, 'utf8');
-  const startMarker = '          const receive = (event: MessageEvent<unknown>) => {';
-  const endMarker = "\n          window.addEventListener('message', receive);";
+  const source = await readFile(accountPanelSourcePath, 'utf8');
+  const startMarker = 'const receive = (event: MessageEvent<unknown>) => {';
+  const endMarker = "window.addEventListener('message', receive);";
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
   if (start < 0 || end < 0) throw new Error('Account panel message receiver could not be extracted');
@@ -32,14 +35,13 @@ async function loadActualAccountPanelReceive(): Promise<(args: Record<string, un
     function createReceive(args: any) {
       const {
         origin, frame, ctx, panelId, section, context, clearNativeComposerDrafts, clearLocalDrafts,
-        window, isAppearance, contextStore, pendingExternalDestinations, resolveAccountNavigation,
+        window, isAppearance, contextStore, pendingExternalDestinations, resolveExactAccountNavigation,
         canAccessPeople, publishPanelDestination, linkRequestIds, parsePropertyBridgeRequest,
         propertyChatStartAbort, setAssistantRequest, setPropertyChats, setPropertyChatsStatus,
         setPropertyChatsError, setPropertyChatsLoading, setPendingPropertySession, setLinkRequest,
         setSelectedSessionId, setLinkConfirmed, setLinkStatus, setLinkError, setReadySession,
       } = args;
-      let pendingSignOut = args.pendingSignOut;
-      let pendingSignOutTimer = args.pendingSignOutTimer;
+      const shared = { pendingSignOut: args.pendingSignOut, pendingSignOutTimer: args.pendingSignOutTimer };
 ${receiver}
       return receive;
     }
@@ -52,9 +54,9 @@ async function loadActualPrivateChatCompletion(): Promise<(args: Record<string, 
   completePrivateChat(action: 'link' | 'start' | 'resume', sessionId: string, selectionGeneration: number): void;
   openReadySession(): void;
 }> {
-  const source = await readFile(clientSourcePath, 'utf8');
-  const startMarker = "        const completePrivateChat = (action: 'link' | 'start' | 'resume'";
-  const endMarker = '\n        const closeLink = () => {';
+  const source = await readFile(accountPanelSourcePath, 'utf8');
+  const startMarker = "const completePrivateChat = (action: 'link' | 'start' | 'resume'";
+  const endMarker = 'const closeLink = () => {';
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
   if (start < 0 || end < 0) throw new Error('Private chat completion handler could not be extracted');
@@ -79,9 +81,9 @@ ${completion}
 
 async function loadActualAccountPanel(): Promise<(args: Record<string, unknown>) =>
   (ctx: Record<string, unknown>, panelId: string, section: string, label: string) => () => unknown> {
-  const source = await readFile(clientSourcePath, 'utf8');
-  const startMarker = '    function AccountPanel(';
-  const endMarker = '\n    function PropertyWorkTab(';
+  const source = await readFile(accountPanelSourcePath, 'utf8');
+  const startMarker = 'function AccountPanel(';
+  const endMarker = '\n  return AccountPanel;';
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
   if (start < 0 || end < 0) throw new Error('Account panel component could not be extracted');
@@ -103,9 +105,9 @@ ${component}
 
 async function loadActualPropertyWorkTab(): Promise<(args: Record<string, unknown>) =>
   (ctx: Record<string, unknown>) => (props: Record<string, unknown>) => unknown> {
-  const source = await readFile(clientSourcePath, 'utf8');
-  const startMarker = '    function PropertyWorkTab(';
-  const endMarker = '\n    function PanelRedirect(';
+  const source = await readFile(propertyWorkSourcePath, 'utf8');
+  const startMarker = 'function PropertyWorkTab(';
+  const endMarker = '\n  return PropertyWorkTab;';
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
   if (start < 0 || end < 0) throw new Error('Property work component could not be extracted');
@@ -169,7 +171,7 @@ async function createHarness() {
     isAppearance: () => true,
     contextStore: { getSnapshot: () => null },
     pendingExternalDestinations: new Map(),
-    resolveAccountNavigation: vi.fn(() => null),
+    resolveExactAccountNavigation: vi.fn(() => null),
     canAccessPeople: () => false,
     publishPanelDestination: vi.fn(),
     linkRequestIds,

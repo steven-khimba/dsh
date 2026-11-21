@@ -2,11 +2,11 @@ import { z } from 'zod';
 import { boundedBody } from './security.js';
 import type { WorkspaceStore } from './workspace-store.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptReferencesOrInvalid, todoReceiptState, TODO_RECEIPT_RETENTION } from './todo-receipts.js';
+import { visitTodoRecords, type TodoRecords } from './todo-records.js';
 import { todoSourceSchema, type TodoSource } from './todo-sources.js';
 
 const inputSchema = z.object({ sessionId: z.uuid(), requestId: z.uuid(), expectedRevision: z.number().int().positive() }).strict();
 type TodoLinkTask = { id: string; revision: number; archived: boolean; conversations: string[]; sources?: TodoSource[]; updatedAt: string };
-type TodoRecords = Parameters<Parameters<WorkspaceStore['todoTransaction']>[0]>[0];
 const reservationRetention = 5 * 60 * 1000;
 const storedReceiptSchema = z.object({
   taskId: z.uuid(), sessionId: z.uuid(), expectedRevision: z.number().int().positive(), createdAt: z.number(),
@@ -20,14 +20,15 @@ function unavailableTask(task: TodoLinkTask, expectedRevision: number): Response
   return undefined;
 }
 
-function liveReservationCount(records: TodoRecords, taskId: string, expectedRevision: number): number {
+function liveReservationCount(records: TodoRecords, taskId: string, expectedRevision: number, stopAt: number): number {
   let count = 0;
-  for (const row of records.list('conversation-receipt:')) {
-    if (todoReceiptState(row.value, TODO_RECEIPT_RETENTION) !== 'live') continue;
+  visitTodoRecords(records, 'conversation-receipt:', row => {
+    if (todoReceiptState(row.value, TODO_RECEIPT_RETENTION) !== 'live') return true;
     let receipt: z.infer<typeof storedReceiptSchema>;
-    try { receipt = storedReceiptSchema.parse(JSON.parse(row.value) as unknown); } catch { continue; }
+    try { receipt = storedReceiptSchema.parse(JSON.parse(row.value) as unknown); } catch { return true; }
     if (receipt.state === 'reserved' && receipt.taskId === taskId && receipt.expectedRevision === expectedRevision) count += 1;
-  }
+    return count < stopAt;
+  });
   return count;
 }
 
@@ -58,7 +59,8 @@ export async function handleTodoConversationReservation(request: Request, store:
     const task = JSON.parse(raw) as TodoLinkTask;
     const unavailable = unavailableTask(task, input.expectedRevision);
     if (unavailable) return unavailable;
-    if (task.conversations.length + liveReservationCount(records, taskId, input.expectedRevision) >= 20) {
+    const remainingLinks = 20 - task.conversations.length;
+    if (liveReservationCount(records, taskId, input.expectedRevision, remainingLinks) >= remainingLinks) {
       return response({ error: { code: 'link_unavailable', message: 'This task cannot accept another conversation.' } }, 409);
     }
     if (todoReceiptCount(records, 'conversation-receipt:') >= 10000) return response({ error: { code: 'receipt_limit', message: 'The conversation request history is full.' } }, 409);
@@ -185,26 +187,31 @@ function proactiveReferencesSessionOrInvalid(raw: string, sessionId: string): bo
 /** Remove declared links when their private session is deleted. */
 export function deleteTodoSessionReferences(store: WorkspaceStore, sessionId: string): void {
   store.todoTransaction(records => {
-    for (const row of records.list('task:')) {
+    visitTodoRecords(records, 'task:', row => {
       const task = JSON.parse(row.value) as TodoLinkTask;
       const conversations = task.conversations.filter(id => id !== sessionId);
       const sources = task.sources?.filter(source => source.type !== 'message' || source.parentId !== sessionId);
-      if (conversations.length === task.conversations.length && sources?.length === task.sources?.length) continue;
+      if (conversations.length === task.conversations.length && sources?.length === task.sources?.length) return true;
       records.put(row.key, JSON.stringify({ ...task, conversations, sources, revision: task.revision + 1, updatedAt: new Date().toISOString() }));
-    }
-    for (const row of records.list('conversation-receipt:')) {
+      return true;
+    });
+    visitTodoRecords(records, 'conversation-receipt:', row => {
       if (todoReceiptReferencesOrInvalid(row.value, 'sessionId', sessionId)) records.remove(row.key);
-    }
-    for (const row of records.list('conversation-unlink:')) {
+      return true;
+    });
+    visitTodoRecords(records, 'conversation-unlink:', row => {
       if (todoReceiptReferencesOrInvalid(row.value, 'sessionId', sessionId)) records.remove(row.key);
-    }
-    for (const row of records.list('prompt-grant:')) {
+      return true;
+    });
+    visitTodoRecords(records, 'prompt-grant:', row => {
       if (todoReceiptReferencesOrInvalid(row.value, 'sessionId', sessionId)) records.remove(row.key);
-    }
+      return true;
+    });
     // Proactive receipts include private before snapshots and may refer to a
     // delegated session as well as its root. Drop either exact match.
-    for (const row of records.list('proactive:receipt:')) {
+    visitTodoRecords(records, 'proactive:receipt:', row => {
       if (proactiveReferencesSessionOrInvalid(row.value, sessionId)) records.remove(row.key);
-    }
+      return true;
+    });
   });
 }

@@ -29,6 +29,7 @@ export interface Env {
   WORKSPACES: DurableObjectNamespace<Workspace>;
   GRANTS: DurableObjectNamespace<GrantVault>;
   ENVIRONMENT: 'local' | 'staging' | 'production';
+  RELEASE_ID?: string;
   SETUP_ONLY?: string;
   WORKSPACE_ROUTING?: 'shared' | 'subdomain';
   APP_ORIGIN: string; WORKSPACE_DOMAIN: string;

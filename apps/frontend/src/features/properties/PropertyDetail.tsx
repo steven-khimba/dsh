@@ -1,6 +1,6 @@
 import { PageHeader } from '../../shared/PageHeader.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   CatalogueProperty,
   PropertyClient,
@@ -157,7 +157,8 @@ export function PropertyDetail({
   }>();
   const [editing, setEditing] = useState(false);
   const [photoSettingsDirty, setPhotoSettingsDirty] = useState(false);
-  const [quickAction, setQuickAction] = useState<"viewing" | "offer" | "note">();
+  const [quickAction, setQuickAction] = useState<{ readonly kind: "viewing" | "offer" | "note"; readonly request: number }>();
+  const quickActionRequest = useRef(0);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [archiveError, setArchiveError] = useState("");
@@ -491,9 +492,9 @@ export function PropertyDetail({
       {props.profile.crmScope === "full" && !property.archivedAt ? (
         <div className="property-quick-actions" aria-label="Quick actions">
           <span>Quick actions</span>
-          <button type="button" disabled={!validatedInstruction} onClick={() => { setQuickAction("viewing"); navigate("work"); }}>Log viewing</button>
-          <button type="button" disabled={!validatedInstruction} onClick={() => { setQuickAction("offer"); navigate("work"); }}>Log offer</button>
-          <button type="button" onClick={() => { setQuickAction("note"); navigate("activity"); }}>Add shared note</button>
+          <button type="button" disabled={!validatedInstruction} onClick={() => { setQuickAction({ kind: "viewing", request: ++quickActionRequest.current }); navigate("work"); }}>Log viewing</button>
+          <button type="button" disabled={!validatedInstruction} onClick={() => { setQuickAction({ kind: "offer", request: ++quickActionRequest.current }); navigate("work"); }}>Log offer</button>
+          <button type="button" onClick={() => { setQuickAction({ kind: "note", request: ++quickActionRequest.current }); navigate("activity"); }}>Add shared note</button>
         </div>
       ) : null}
       {!sectionAvailable ? <section className="property-panel property-section-unavailable" role="status">
@@ -721,7 +722,7 @@ export function PropertyDetail({
               property={property}
               instruction={validatedInstruction}
               onSaved={refreshData}
-              openOnMount={quickAction === "viewing"}
+              {...quickAction?.kind === "viewing" ? { openRequest: quickAction.request } : {}}
               id="quick-viewing-composer"
             />
           ) : null}
@@ -732,7 +733,7 @@ export function PropertyDetail({
               instruction={validatedInstruction}
               userId={props.profile.user.id}
               onSaved={refreshData}
-              openOnMount={quickAction === "offer"}
+              {...quickAction?.kind === "offer" ? { openRequest: quickAction.request } : {}}
               id="quick-offer-composer"
             />
           ) : null}
@@ -753,7 +754,7 @@ export function PropertyDetail({
             property={property}
             instruction={validatedInstruction}
             onSaved={refreshData}
-            openOnMount={quickAction === "note"}
+            {...quickAction?.kind === "note" ? { openRequest: quickAction.request } : {}}
             id="quick-note-composer"
           />
         ) : null

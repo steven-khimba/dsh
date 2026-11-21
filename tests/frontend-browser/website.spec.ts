@@ -45,9 +45,11 @@ test('enabled Pages and News tabs hand off to the website editor without calling
   const office = await mountWebsite(page, 'pages');
   const pagesDestination = 'https://example.com/staff/editor/pages';
   const newsDestination = 'https://example.com/staff/editor/news';
-  await expect(office.getByRole('link', { name: 'Pages', exact: true })).toHaveAttribute('href', pagesDestination);
-  await expect(office.getByRole('link', { name: 'News', exact: true })).toHaveAttribute('href', newsDestination);
-  await expect(office.getByRole('link', { name: 'Open website editor' })).toHaveAttribute('href', pagesDestination);
+  await expect(office.getByRole('link', { name: 'Pages', exact: true })).toHaveAttribute('href', '#website/pages');
+  await expect(office.getByRole('link', { name: 'News', exact: true })).toHaveAttribute('href', '#website/news');
+  await expect(office.getByRole('link', { name: /Open website editor.*opens in a new tab/iu })).toHaveAttribute('href', pagesDestination);
+  await office.getByRole('link', { name: 'News', exact: true }).click();
+  await expect(office.getByRole('link', { name: /Open website editor.*opens in a new tab/iu })).toHaveAttribute('href', newsDestination);
   expect(legacyEditorialCalls).toBe(0);
 });
 
@@ -88,7 +90,7 @@ test('Website Settings hands public details to the site while keeping request as
     { id: 'proof-user', name: 'Owner', email: 'owner@example.test', role: 'owner', status: 'active' },
   ] } }));
   const office = await mountWebsite(page, 'settings', '390px');
-  await expect(office.getByRole('link', { name: 'Open website settings' }))
+  await expect(office.getByRole('link', { name: /Open website settings.*opens in a new tab/iu }))
     .toHaveAttribute('href', 'https://example.com/staff/editor/settings');
   await expect(office.getByRole('button', { name: 'Publish website details' })).toHaveCount(0);
   await expect(office.getByRole('heading', { name: 'Request assignment' })).toBeVisible();

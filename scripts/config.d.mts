@@ -25,7 +25,7 @@ export interface DeploymentSettings {
   [key: string]: unknown;
 }
 
-export function configuration(environment?: string, outputPath?: string): Promise<{
+export function configuration(environment?: string, outputPath?: string, releaseId?: string): Promise<{
   settings: DeploymentSettings;
   config: Record<string, unknown>;
   path: string;

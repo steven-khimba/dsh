@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
-import { estateWorkflow, estateWorkflowRows, type EstateWorkflowRow } from '../apps/gateway/src/estate-workflow.js';
+import { estateTodayAttentionCatalogueLimit, estateWorkflow, estateWorkflowRows, type EstateWorkflowRow } from '../apps/gateway/src/estate-workflow.js';
 import type { CrmPropertyRow } from '../apps/gateway/src/crm-property-store.js';
 import type { Env } from '../apps/gateway/src/types.js';
 import { accountRequest as baseAccountRequest, environment } from './helpers.js';
@@ -231,7 +231,7 @@ describe('guided agency workflow', () => {
       expect(request.headers.get('x-crm-agency-id')).toBe('org-a');
       expect(request.headers.get('x-crm-user-id')).toBe('alice');
       const body = await request.json() as { input: { after?: string; limit?: number } };
-      expect(body.input).toEqual({ limit: 200 });
+      expect(body.input).toEqual({ limit: estateTodayAttentionCatalogueLimit });
       const page = catalogue.slice(0, body.input.limit);
       return Response.json({ result: { properties: page, next: page.at(-1)!.id } });
     } } as Fetcher;
@@ -240,10 +240,10 @@ describe('guided agency workflow', () => {
 
     expect(response.status).toBe(200);
     const result = await response.json() as { attentionIncomplete: boolean; attentionScanned: number; items: Array<{ propertyId: string }> };
-    expect(result).toMatchObject({ attentionIncomplete: true, attentionScanned: 200 });
+    expect(result).toMatchObject({ attentionIncomplete: true, attentionScanned: estateTodayAttentionCatalogueLimit });
     expect(result.items).toHaveLength(6);
     expect(result.items.map(item => item.propertyId)).toEqual([
-      'property-0199', 'property-0198', 'property-0197', 'property-0196', 'property-0195', 'property-0194',
+      'property-0031', 'property-0030', 'property-0029', 'property-0028', 'property-0027', 'property-0026',
     ]);
     expect(calls).toBe(1);
   });

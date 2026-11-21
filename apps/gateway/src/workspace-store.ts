@@ -2,7 +2,11 @@ import { z } from 'zod';
 import { TODO_RECEIPT_CREATED_INDEX_SQL, TODO_RECEIPT_CREATED_SQL, TODO_RECEIPT_DOMAIN_SQL, TODO_RECEIPT_EXPIRY_SQL, TODO_RECEIPT_INDEX_SQL } from './todo-receipts.js';
 
 export interface SqlExecutor { exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[] }; }
-export interface SqlDatabase { sql: SqlExecutor; transactionSync<T>(callback: () => T): T; }
+export interface SqlDatabase {
+  sql: SqlExecutor;
+  kv?: Pick<SyncKvStorage, 'get' | 'put' | 'delete'>;
+  transactionSync<T>(callback: () => T): T;
+}
 const identifier = z.string().min(1).max(256);
 const sessionHeader = z.looseObject({ id: identifier });
 const event = z.looseObject({ seq: z.number().int().nonnegative() });
@@ -13,6 +17,8 @@ const descriptor = z.object({ name: unitName, version: z.number().int().nonnegat
   .refine(value => new Set(value.tables).size === value.tables.length, { path: ['tables'], message: 'Storage table names must be unique' });
 const promptReceipt = z.object({ sessionId: identifier, requestId: identifier, fingerprint: z.string().regex(/^[a-f0-9]{64}$/), owner: identifier }).strict();
 const MAX_METADATA_BYTES = 256 * 1024 * 1024;
+const metadataAccountingKey = 'workspace:metadata-quota:version';
+const metadataAccountingVersion = 1;
 const MAX_PROMPT_RECEIPTS = 100_000;
 const MAX_STORAGE_UNITS = 64;
 const utf8Bytes = (value: string | null | undefined): number => value === null || value === undefined ? 0 : new TextEncoder().encode(value).length;
@@ -245,21 +251,28 @@ export class WorkspaceStore {
     }
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_tombstones (kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id))');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_metadata_quota (id INTEGER PRIMARY KEY CHECK(id=1),bytes INTEGER NOT NULL)');
-    db.sql.exec('INSERT OR IGNORE INTO office_metadata_quota VALUES(1,0)');
+    if (db.kv?.get(metadataAccountingKey) === metadataAccountingVersion
+      && db.sql.exec('SELECT 1 FROM office_metadata_quota WHERE id=1').toArray().length) return;
     // Older stores metered only conversation events and KV values. Rebuild the
-    // single counter from the persisted rows so receipt and descriptor bytes
-    // become bounded without double-counting an already populated workspace.
-    const actual = db.sql.exec<{ bytes: number }>(`SELECT
-      COALESCE((SELECT SUM(LENGTH(CAST(header AS BLOB)) + COALESCE(LENGTH(CAST(property_id AS BLOB)),0)
-        + COALESCE(LENGTH(CAST(instruction_id AS BLOB)),0) + COALESCE(LENGTH(CAST(binding_receipt AS BLOB)),0)
-        + COALESCE(LENGTH(CAST(binding_mode AS BLOB)),0) + MAX(COALESCE(LENGTH(CAST(result_refs_json AS BLOB)),2)-2,0)) FROM office_sessions),0)
-      + COALESCE((SELECT SUM(LENGTH(CAST(event AS BLOB))) FROM office_events),0)
-      + COALESCE((SELECT SUM(LENGTH(CAST(value AS BLOB))) FROM office_records),0)
-      + COALESCE((SELECT SUM(LENGTH(CAST(session_id AS BLOB)) + LENGTH(CAST(request_id AS BLOB))
-        + LENGTH(CAST(fingerprint AS BLOB)) + LENGTH(CAST(owner AS BLOB)) + LENGTH(CAST(state AS BLOB))
-        + COALESCE(LENGTH(CAST(response AS BLOB)),0) + COALESCE(LENGTH(CAST(content_type AS BLOB)),0)) FROM office_prompt_receipts),0)
-      + COALESCE((SELECT SUM(LENGTH(CAST(descriptor AS BLOB))) FROM office_units),0) AS bytes`).toArray()[0]!.bytes;
-    db.sql.exec('UPDATE office_metadata_quota SET bytes=? WHERE id=1', actual);
+    // baseline once and commit the accounting version with the updated counter.
+    db.transactionSync(() => {
+      const actual = db.sql.exec<{ bytes: number }>(`SELECT
+        COALESCE((SELECT SUM(LENGTH(CAST(header AS BLOB)) + COALESCE(LENGTH(CAST(property_id AS BLOB)),0)
+          + COALESCE(LENGTH(CAST(instruction_id AS BLOB)),0) + COALESCE(LENGTH(CAST(binding_receipt AS BLOB)),0)
+          + COALESCE(LENGTH(CAST(binding_mode AS BLOB)),0) + MAX(COALESCE(LENGTH(CAST(result_refs_json AS BLOB)),2)-2,0)) FROM office_sessions),0)
+        + COALESCE((SELECT SUM(LENGTH(CAST(event AS BLOB))) FROM office_events),0)
+        + COALESCE((SELECT SUM(LENGTH(CAST(value AS BLOB))) FROM office_records),0)
+        + COALESCE((SELECT SUM(LENGTH(CAST(session_id AS BLOB)) + LENGTH(CAST(request_id AS BLOB))
+          + LENGTH(CAST(fingerprint AS BLOB)) + LENGTH(CAST(owner AS BLOB)) + LENGTH(CAST(state AS BLOB))
+          + COALESCE(LENGTH(CAST(response AS BLOB)),0) + COALESCE(LENGTH(CAST(content_type AS BLOB)),0)) FROM office_prompt_receipts),0)
+        + COALESCE((SELECT SUM(LENGTH(CAST(descriptor AS BLOB))) FROM office_units),0) AS bytes`).toArray()[0]!.bytes;
+      db.sql.exec('INSERT INTO office_metadata_quota (id,bytes) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET bytes=excluded.bytes', actual);
+      db.kv?.put(metadataAccountingKey, metadataAccountingVersion);
+    });
+  }
+  clearMetadataQuota() {
+    this.db.sql.exec('DELETE FROM office_metadata_quota');
+    this.db.kv?.delete(metadataAccountingKey);
   }
   private reserveMetadata(delta: number) {
     if (!this.db.sql.exec('UPDATE office_metadata_quota SET bytes=MAX(0,bytes+?) WHERE id=1 AND (?<=0 OR bytes+?<=?) RETURNING id',delta,delta,delta,MAX_METADATA_BYTES).toArray().length) throw new Error('Conversation storage limit reached. Delete old conversations to continue');
@@ -715,10 +728,10 @@ export class WorkspaceStore {
       this.db.sql.exec('INSERT OR IGNORE INTO office_tombstones VALUES(?,?)', 'session', identifier.parse(id));
       const bytes=this.db.sql.exec<{ bytes: number }>(`SELECT
         (SELECT COALESCE(SUM(LENGTH(CAST(event AS BLOB))),0) FROM office_events WHERE session_id=?)
-        + (SELECT COALESCE(LENGTH(CAST(header AS BLOB)),0) + COALESCE(LENGTH(CAST(property_id AS BLOB)),0)
+        + COALESCE((SELECT COALESCE(LENGTH(CAST(header AS BLOB)),0) + COALESCE(LENGTH(CAST(property_id AS BLOB)),0)
           + COALESCE(LENGTH(CAST(instruction_id AS BLOB)),0) + COALESCE(LENGTH(CAST(binding_receipt AS BLOB)),0)
           + COALESCE(LENGTH(CAST(binding_mode AS BLOB)),0) + MAX(COALESCE(LENGTH(CAST(result_refs_json AS BLOB)),2)-2,0)
-          FROM office_sessions WHERE id=?)
+          FROM office_sessions WHERE id=?),0)
         + (SELECT COALESCE(SUM(LENGTH(CAST(session_id AS BLOB)) + LENGTH(CAST(request_id AS BLOB))
           + LENGTH(CAST(fingerprint AS BLOB)) + LENGTH(CAST(owner AS BLOB)) + LENGTH(CAST(state AS BLOB))
           + COALESCE(LENGTH(CAST(response AS BLOB)),0) + COALESCE(LENGTH(CAST(content_type AS BLOB)),0)),0)

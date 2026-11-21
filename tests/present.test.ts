@@ -1,7 +1,7 @@
 import { Context } from '@deepseek-ai/cordis';
 import { validateJsonSchemaValue, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, open, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -49,12 +49,13 @@ describe('exact presentation capture', () => {
     expect(() => exactPresentationByteLimit(String(50 * 1024 * 1024 + 1))).toThrow('Invalid Office file limit');
   });
 
-  it('commits an exact event but returns schema-valid public output without the trust marker', async () => {
+  it('commits exact binary bytes from a normalised path alias and returns canonical public output', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'dsh-exact-present-'));
     const root = await realpath(temp);
     const previousRoot = process.env.OFFICE_WORKSPACE_ROOT;
     process.env.OFFICE_WORKSPACE_ROOT = root;
-    await writeFile(join(root, 'result.txt'), 'exact result bytes');
+    const original = new Uint8Array([0, 1, 2, 127, 128, 255]);
+    await writeFile(join(root, 'result.bin'), original);
     const definitions: ToolDefinition[] = [];
     const context = new Context();
     const persistence = new RemotePersistence(context);
@@ -71,10 +72,11 @@ describe('exact presentation capture', () => {
       const url = new URL(String(input));
       if (url.pathname === '/files') {
         const bytes = new Uint8Array(await new Response(init?.body).arrayBuffer());
+        expect(bytes).toEqual(original);
         const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
           .map(value => value.toString(16).padStart(2, '0')).join('');
         return Response.json({
-          id: '11111111-1111-4111-8111-111111111111', filename: 'result.txt', contentType: 'text/plain',
+          id: '11111111-1111-4111-8111-111111111111', filename: 'result.bin', contentType: 'application/octet-stream',
           bytes: bytes.length, digest, version: 7,
         });
       }
@@ -90,16 +92,87 @@ describe('exact presentation capture', () => {
     };
     try {
       const definition = definitions[0]!;
-      const value = await definition.execute({ files: [{ path: 'result.txt', description: 'Final result' }] }, {
+      const value = await definition.execute({ files: [{ path: 'unused/../result.bin', description: 'Final result' }] }, {
         agent: { session }, callId: 'present-call', signal: new AbortController().signal,
       } as any);
       expect(validateJsonSchemaValue(definition.output!.schema, value, '')).toEqual([]);
-      expect(value).toEqual({ turn: 1, files: [{ path: '/workspace/result.txt', description: 'Final result' }] });
+      expect(value).toEqual({ turn: 1, files: [{ path: '/workspace/result.bin', description: 'Final result' }] });
       expect((appended[0] as any).data.files).toEqual([
-        { path: '/workspace/result.txt', description: 'Final result', exact: true },
+        { path: '/workspace/result.bin', description: 'Final result', exact: true },
       ]);
       expect(handle.failed).toBe(false);
       expect((handle as any).pending).toEqual([]);
+    } finally {
+      if (previousRoot === undefined) delete process.env.OFFICE_WORKSPACE_ROOT;
+      else process.env.OFFICE_WORKSPACE_ROOT = previousRoot;
+      await rm(temp, { recursive: true });
+    }
+  });
+
+  it('bounds exact presentation when the source grows during capture', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'dsh-exact-present-growing-'));
+    const root = await realpath(temp);
+    const previousRoot = process.env.OFFICE_WORKSPACE_ROOT;
+    process.env.OFFICE_WORKSPACE_ROOT = root;
+    const path = join(root, 'growing.bin');
+    await writeFile(path, 'seed');
+    const probe = await open(path, 'r');
+    const prototype = Object.getPrototypeOf(probe) as { read: (...args: any[]) => Promise<{ bytesRead: number; buffer: unknown }> };
+    await probe.close();
+    const originalRead = prototype.read;
+    let changed = false;
+    let captureCapacity = 0;
+    vi.spyOn(prototype, 'read').mockImplementation(async function (this: unknown, ...args: any[]) {
+      captureCapacity = Math.max(captureCapacity, (args[0] as Uint8Array).byteLength);
+      const result = await originalRead.apply(this, args);
+      if (!changed && result.bytesRead > 0) {
+        changed = true;
+        await appendFile(path, 'x'.repeat(1024 * 1024));
+      }
+      return result;
+    });
+    const definitions: ToolDefinition[] = [];
+    installExactPresent({
+      tools: { register: (definition: ToolDefinition) => { definitions.push(definition); } },
+      agents: { turnBoundaryOf: () => ({ openTurnStartSeq: 0, lastTurn: 1 }) },
+      sessionPersistence: {},
+    } as any, async () => {});
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      await expect(definitions[0]!.execute({ files: [{ path: 'growing.bin' }] }, {
+        agent: { session: { id: 'growing', append: vi.fn() } }, callId: 'present-growing', signal: new AbortController().signal,
+      } as any)).rejects.toThrow('Cannot present growing.bin: file changed while being captured');
+      expect(captureCapacity).toBe(Buffer.byteLength('seed') + 1);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      if (previousRoot === undefined) delete process.env.OFFICE_WORKSPACE_ROOT;
+      else process.env.OFFICE_WORKSPACE_ROOT = previousRoot;
+      await rm(temp, { recursive: true });
+    }
+  });
+
+  it('honours an already-aborted exact-presentation signal before reading bytes', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'dsh-exact-present-abort-'));
+    const root = await realpath(temp);
+    const previousRoot = process.env.OFFICE_WORKSPACE_ROOT;
+    process.env.OFFICE_WORKSPACE_ROOT = root;
+    await writeFile(join(root, 'result.bin'), new Uint8Array([1, 2, 3]));
+    const definitions: ToolDefinition[] = [];
+    installExactPresent({
+      tools: { register: (definition: ToolDefinition) => { definitions.push(definition); } },
+      agents: { turnBoundaryOf: () => ({ openTurnStartSeq: 0, lastTurn: 1 }) },
+      sessionPersistence: {},
+    } as any, async () => {});
+    const controller = new AbortController();
+    controller.abort(new Error('presentation cancelled'));
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      await expect(definitions[0]!.execute({ files: [{ path: 'result.bin' }] }, {
+        agent: { session: { id: 'cancelled', append: vi.fn() } }, callId: 'present-cancelled', signal: controller.signal,
+      } as any)).rejects.toThrow('presentation cancelled');
+      expect(fetch).not.toHaveBeenCalled();
     } finally {
       if (previousRoot === undefined) delete process.env.OFFICE_WORKSPACE_ROOT;
       else process.env.OFFICE_WORKSPACE_ROOT = previousRoot;

@@ -5,6 +5,15 @@ import { boundedBody, now, seal, unseal } from './security.js';
 import { googleConsentMarker, googleConsentScopes, providerConfig } from './providers.js';
 
 const tokenResponse = z.object({ access_token: z.string().min(1), refresh_token: z.string().optional(), expires_in: z.number().positive(), scope: z.string().optional() });
+const microsoftGraphScopePrefix = 'https://graph.microsoft.com/';
+const scopeSet = (scopes: string[], provider: Grant['provider']) => new Set(scopes.map(scope =>
+  provider === 'microsoft' && scope.startsWith(microsoftGraphScopePrefix)
+    ? scope.slice(microsoftGraphScopePrefix.length)
+    : scope));
+const sameScopes = (left: string[], right: string[], provider: Grant['provider']) => {
+  const leftSet = scopeSet(left, provider); const rightSet = scopeSet(right, provider);
+  return leftSet.size === rightSet.size && [...leftSet].every(scope => rightSet.has(scope));
+};
 interface StagedGrant { connectionId: string; generation: number; encrypted: string; stagedAt: number; markerHash: string; markerPurpose: string; sessionHash: string; }
 const stagedGrantRecoveryDelay = 600;
 export class GrantVault extends DurableObject<Env> {
@@ -137,13 +146,21 @@ export class GrantVault extends DurableObject<Env> {
     const token = tokenResponse.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false })
       .decode(await boundedBody(response, 1024 * 1024))));
     await this.read(grant.connectionId, grant.generation);
-    if (grant.provider === 'google' && !googleConsentScopes(grant.scopes.filter(scope => scope !== googleConsentMarker), token.scope)) {
+    const confirmedScopes = grant.provider === 'google'
+      ? grant.scopes.filter(scope => scope !== googleConsentMarker)
+      : grant.scopes;
+    const refreshedScopes = token.scope === undefined
+      ? confirmedScopes
+      : grant.provider === 'google'
+        ? googleConsentScopes(confirmedScopes, token.scope)
+        : token.scope.split(/\s+/u).filter(Boolean);
+    if (!refreshedScopes || !sameScopes(confirmedScopes, refreshedScopes, grant.provider)) {
       await this.env.DB.prepare(`UPDATE connections SET status='needs_auth' WHERE id=? AND generation=?`)
         .bind(grant.connectionId, grant.generation).run();
-      throw new Error('Reconnect this Google account to confirm its permissions for this organisation');
+      throw new Error(`Reconnect this ${grant.provider === 'google' ? 'Google' : 'Microsoft'} account to confirm its permissions for this organisation`);
     }
     const next: Grant = { ...grant, accessToken: token.access_token, refreshToken: token.refresh_token ?? grant.refreshToken,
-      expiresAt: now() + token.expires_in, scopes: grant.provider === 'google' ? grant.scopes : token.scope?.split(' ') ?? grant.scopes };
+      expiresAt: now() + token.expires_in };
     await this.save(next);
     return next;
   }

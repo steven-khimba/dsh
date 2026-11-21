@@ -168,7 +168,7 @@ auth.get('/login', async c => {
     : undefined;
   const payload: LoginState = { verifier, nonce, browserHash: await hash(browser),
     inviteHash: invite ? await hash(invitationToken.parse(invite)) : null, returnTo, websiteEditor };
-  await c.env.DB.prepare('INSERT INTO oauth_states VALUES(?,?,?,?,?)')
+  await c.env.DB.prepare('INSERT INTO oauth_states(state_hash,purpose,session_hash,payload,expires_at) VALUES(?,?,?,?,?)')
     .bind(await hash(state), loginPurpose, null, await seal(payload, loginPurpose, c.env.TOKEN_ENCRYPTION_KEYS), now() + 600).run();
   setCookie(c, flowCookie(c.env), browser, { ...cookieOptions(c.env), maxAge: 600 });
   const url = new URL(config.authorization);

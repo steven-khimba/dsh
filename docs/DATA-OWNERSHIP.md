@@ -346,6 +346,9 @@ existing shared storage; it approves no new table or migration operation.
 
 Private workspace Durable Object storage retains supported historical
 data through additive, idempotent upgrades; it must not require conversation deletion.
+The workspace metadata quota records its accounting version in existing Durable
+Object key-value storage alongside the SQL counter. The version is committed
+with the recalculated counter and removed on workspace deletion.
 
 The approved one-shot production campaign constraint operation uses
 `estate_campaigns_rebuild`, `estate_campaign_files_rebuild` and

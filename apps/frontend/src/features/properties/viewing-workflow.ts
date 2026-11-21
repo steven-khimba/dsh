@@ -220,6 +220,14 @@ export function loadViewingCalendarOptions(
     .then(() => client.mutate("integration.connection.status", {}))
     .then(viewingCalendarOptions);
   calendarOptionsByClient.set(client, request);
+  void request.then(
+    () => {
+      if (calendarOptionsByClient.get(client) === request) calendarOptionsByClient.delete(client);
+    },
+    () => {
+      if (calendarOptionsByClient.get(client) === request) calendarOptionsByClient.delete(client);
+    },
+  );
   return request;
 }
 

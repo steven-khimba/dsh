@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { boundedBody } from './security.js';
 import type { WorkspaceStore } from './workspace-store.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptState, TODO_PROACTIVE_RETENTION } from './todo-receipts.js';
+import { todoTaskCapacityReached } from './todo-records.js';
 import { todoChecklist } from './todo-checklist.js';
 
 export interface TodoActor { sessionId: string; rootSessionId: string; callId?: string; rootCallId?: string; turnStartSeq?: number }
@@ -85,8 +86,7 @@ export async function handleTodoProactiveRequest(req: Request, store: WorkspaceS
         let before: Task | null = null;
         let task: Task;
         if (value.operation === 'create') {
-          const tasks = r.list('task:').map(row => JSON.parse(row.value) as Task);
-          if (tasks.length >= 10000 || tasks.filter(t => !t.archived).length >= 2000) return fail('Your To-Do list is full.', 409);
+          if (todoTaskCapacityReached(r)) return fail('Your To-Do list is full.', 409);
           task = { id: crypto.randomUUID(), title: value.title, notes: value.notes ?? '', dueDate: null, priority: 'normal', status: 'todo', checklist: [], sources: [], conversations: [], archived: false, revision: 1, createdAt: now, updatedAt: now, order: Date.now() };
         } else {
           const raw = r.get(`task:${value.taskId}`);

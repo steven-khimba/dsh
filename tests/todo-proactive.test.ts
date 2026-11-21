@@ -4,8 +4,16 @@ import type { WorkspaceStore } from '../apps/gateway/src/workspace-store.js';
 
 function harness() {
   const data = new Map<string, string>();
-  const store = { todoTransaction<T>(fn: (records: { get(key: string): string | undefined; put(key: string, value: string): void; remove(key: string): void; list(prefix: string): { key: string; value: string }[] }) => T): T {
-    return fn({ get: key => data.get(key), put: (key, value) => { data.set(key, value); }, remove: key => { data.delete(key); }, list: prefix => [...data].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })) });
+  const rows = (prefix: string) => [...data].filter(([key]) => key.startsWith(prefix)).sort(([left], [right]) => left.localeCompare(right)).map(([key, value]) => ({ key, value }));
+  const store = { todoTransaction<T>(fn: (records: { get(key: string): string | undefined; put(key: string, value: string): void; remove(key: string): void; list(prefix: string): { key: string; value: string }[]; listPage(prefix: string, after: string, limit: number): { key: string; value: string }[]; count(prefix: string): number }) => T): T {
+    return fn({
+      get: key => data.get(key),
+      put: (key, value) => { data.set(key, value); },
+      remove: key => { data.delete(key); },
+      list: rows,
+      listPage: (prefix, after, limit) => rows(prefix).filter(row => row.key > after).slice(0, limit),
+      count: prefix => rows(prefix).length,
+    });
   } } as WorkspaceStore;
   const actor = { sessionId: 'child', rootSessionId: 'root', callId: 'call-1', rootCallId: 'call-1', turnStartSeq: 3 };
   const call = (path: string, method: string, value?: unknown, withActor = true) => handleTodoProactiveRequest(new Request(`https://office.invalid/todo${path}`, { method, ...(value === undefined ? {} : { body: JSON.stringify(value) }) }), store, withActor ? actor : undefined);

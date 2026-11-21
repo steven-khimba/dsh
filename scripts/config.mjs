@@ -67,8 +67,8 @@ export function workerRoutes(originHostname, settings) {
   );
   return routes;
 }
-/** @param {string} [environment] @param {string} [outputPath] @returns {Promise<{ settings: DeploymentSettings, config: WranglerConfig, path: string }>} */
-export async function configuration(environment = 'staging', outputPath) {
+/** @param {string} [environment] @param {string} [outputPath] @param {string} [releaseId] @returns {Promise<{ settings: DeploymentSettings, config: WranglerConfig, path: string }>} */
+export async function configuration(environment = 'staging', outputPath, releaseId) {
   if (!['staging','production'].includes(environment)) throw new Error('Choose staging or production');
   /** @type {DeploymentSettings} */
   const settings = settingsSchema.parse(JSON.parse(await readFile(`deployment.${environment}.json`, 'utf8')));
@@ -92,6 +92,7 @@ export async function configuration(environment = 'staging', outputPath) {
   config.services=config.services.map(service=>service.binding==='CRM'?{...service,service:`estate-crm-${environment}`,entrypoint:'CrmService'}:service);
   if(settings.setupOnly)config.services=config.services.filter(service=>service.binding!=='CRM');
   config.vars = { ...config.vars, ENVIRONMENT:environment,APP_ORIGIN:settings.appOrigin,WORKSPACE_DOMAIN:settings.workspaceDomain,WORKSPACE_ROUTING:settings.workspaceRouting,GOOGLE_LOGIN_CLIENT_ID:settings.googleLoginClientId,GOOGLE_CLIENT_ID:settings.googleClientId,MICROSOFT_CLIENT_ID:settings.microsoftClientId,MICROSOFT_TENANT:settings.microsoftTenant,MODEL_PROVIDER:settings.modelProvider,DEEPSEEK_MODEL:settings.deepseekModel,OPENROUTER_MODEL:settings.openrouterModel,SETUP_ONLY:String(settings.setupOnly),WEBSITE_PUBLIC_ORIGINS:JSON.stringify(settings.websitePublicOrigins ?? {}),WEBSITE_EDITOR_AREAS:JSON.stringify(settings.websiteEditorAreas),WEBSITE_EDITOR_PAUSED:String(settings.websiteEditorPaused),ESTATE_GUIDED_ORGANISATIONS:settings.estateGuidedOrganisations.join(','),ESTATE_VOICE_DAILY_MINUTES:String(settings.estateVoiceDailyMinutes),ESTATE_SOCIAL_VIDEO_ORGS:settings.estateSocialVideoOrganisations.join(','),ESTATE_SOCIAL_VIDEO_MUSIC:JSON.stringify(settings.estateSocialVideoMusic),ESTATE_SOCIAL_VIDEO_DAILY_GENERATIONS:String(settings.estateSocialVideoDailyGenerations),ESTATE_SOCIAL_VIDEO_DAILY_NARRATION_CHARACTERS:String(settings.estateSocialVideoDailyNarrationCharacters) };
+  if (releaseId) config.vars.RELEASE_ID = releaseId;
   if (settings.websiteMediaMaxStorageBytes === undefined) delete config.vars.WEBSITE_MEDIA_MAX_STORAGE_BYTES;
   else config.vars.WEBSITE_MEDIA_MAX_STORAGE_BYTES = String(settings.websiteMediaMaxStorageBytes);
   if (settings.legacyAppOrigin) config.vars.LEGACY_APP_ORIGIN = settings.legacyAppOrigin;

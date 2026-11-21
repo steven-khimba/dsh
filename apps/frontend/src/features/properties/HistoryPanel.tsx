@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { AuditCursor, AuditEvent, AuditValue } from '../../adapters/audit-client.js';
 import type { PropertyClient } from '../../adapters/property-client.js';
 import { errorMessage } from './internal.js';
+import './property-history.css';
 
 const label = (value: string): string => value
   .replaceAll('.', ' ').replaceAll('_', ' ').replace(/([a-z])([A-Z])/gu, '$1 $2')

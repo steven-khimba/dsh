@@ -1,4 +1,4 @@
-import { crmPropertyList, type CrmPropertyRow } from './crm-property-store.js';
+import { crmPropertyList, crmPropertyPageMaximum, type CrmPropertyRow } from './crm-property-store.js';
 import { socialVideoFamilySql } from './social-video.js';
 import type { Env } from './types.js';
 import type { ServerTiming } from './server-timing.js';
@@ -172,7 +172,7 @@ export async function estateWorkflowRows(env: Env, organisationId: string, prope
   return result;
 }
 
-export const estateTodayAttentionCatalogueLimit = 200;
+export const estateTodayAttentionCatalogueLimit = crmPropertyPageMaximum;
 
 export async function estateTodayAttention(env: Env, organisationId: string, userId: string, timing?: ServerTiming) {
   // The exact priority is a join between CRM-owned property facts and Marketing-owned

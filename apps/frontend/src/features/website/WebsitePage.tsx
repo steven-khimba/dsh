@@ -40,18 +40,15 @@ export function WebsitePage({ client, profile, hash, onNavigate }: FeatureProps)
   const settingsLink = editorUrl(currentWebsite?.value ?? null, 'settings');
   return <div className="website-page"><PageHeader title="Website" description="Manage the information published on your website." />
     <nav className="website-nav" aria-label="Website administration">{pages.filter(page => elevated || page.id === 'submissions').map(page => {
-      const external = page.id === 'pages' || page.id === 'news'
-        ? editorUrl(currentWebsite?.value ?? null, page.id) : null;
       const local = `#website/${page.id}`;
-      return <a key={page.id} href={external ?? local} aria-current={section === page.id ? 'page' : undefined}
-        target={external ? '_blank' : undefined} rel={external ? 'noreferrer' : undefined}
-        onClick={external ? undefined : event => { event.preventDefault(); onNavigate(local); }}>{page.label}</a>;
+      return <a key={page.id} href={local} aria-current={section === page.id ? 'page' : undefined}
+        onClick={event => { event.preventDefault(); onNavigate(local); }}>{page.label}</a>;
     })}</nav>
     {section === 'pages' || section === 'news' ? <section>
       <h2>{section === 'pages' ? 'Pages' : 'News'}</h2>
       {!currentWebsite ? <p role="status">Checking website access…</p>
         : !currentWebsite.value ? <p role="status">Website editing is temporarily unavailable.</p>
-          : editingLink ? <p><a href={editingLink} target="_blank" rel="noreferrer">Open website editor</a></p>
+          : editingLink ? <p><a href={editingLink} target="_blank" rel="noreferrer">Open website editor <span aria-hidden="true">↗</span><span className="visually-hidden"> (opens in a new tab)</span></a></p>
             : <p>Website editing is not enabled for this site.</p>}
     </section> : null}
     {visited.has('submissions') ? <div hidden={section !== 'submissions'}>
@@ -66,7 +63,7 @@ export function WebsitePage({ client, profile, hash, onNavigate }: FeatureProps)
         {!currentWebsite ? <p role="status">Checking website access…</p>
           : !currentWebsite.value ? <p role="status">Website settings are temporarily unavailable.</p>
             : settingsLink ? <p><a href={settingsLink}
-              target="_blank" rel="noreferrer">Open website settings</a></p>
+              target="_blank" rel="noreferrer">Open website settings <span aria-hidden="true">↗</span><span className="visually-hidden"> (opens in a new tab)</span></a></p>
               : <p>Website settings are not enabled for this site.</p>}
       </section>
       <WebsiteRoutingPanel client={client} organisationId={profile.organisationId} />

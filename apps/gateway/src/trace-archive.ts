@@ -2,6 +2,9 @@ const VERSION = 1 as const;
 const DEFAULT_MAX_PENDING_BYTES = 64 * 1024 * 1024;
 const PIECE_BYTES = 60 * 1024;
 const CHUNK_BYTES = 1024 * 1024;
+const CHUNK_MAX_EVENTS = 1000;
+const EVENT_READ_PAGE = 8;
+const OUTBOX_READ_PAGE = 32;
 const STORAGE_DELETE_BATCH = 128;
 
 export interface TraceArchiveOwner { organisationId: string; workspaceId: string; }
@@ -232,18 +235,32 @@ export class TraceArchive {
       try {
         let manifest = await this.manifest(sessionId, state);
         while (state.archivedThrough < eventCount) {
-          const available = read(state.archivedThrough, Math.min(1000, eventCount - state.archivedThrough));
-          if (!available.length) throw new Error('Trace archive source has a sequence gap');
-          const chosen: unknown[] = []; let rawBytes = 0; let sourceBytes = 0;
-          for (const event of available) {
-            const line = { schemaVersion: VERSION, kind: 'session_event', sessionId, event: redact(event) };
-            const size = bytesOf(line) + 1;
-            if (chosen.length && rawBytes + size > CHUNK_BYTES) break;
-            chosen.push(line); rawBytes += size; sourceBytes += bytesOf(event) + 1;
-          }
           const firstSeq = state.archivedThrough;
+          const end = Math.min(firstSeq + CHUNK_MAX_EVENTS, eventCount);
+          const chosen: string[] = [];
+          let rawBytes = 0;
+          let sourceBytes = 0;
+          let chunkFull = false;
+          // Individual events may be hundreds of KB. Read small pages while
+          // keeping the archive's existing byte and event boundaries.
+          while (!chunkFull && firstSeq + chosen.length < end) {
+            const offset = firstSeq + chosen.length;
+            const page = read(offset, Math.min(EVENT_READ_PAGE, end - offset));
+            if (!page.length) throw new Error('Trace archive source has a sequence gap');
+            for (const event of page) {
+              const line = JSON.stringify({ schemaVersion: VERSION, kind: 'session_event', sessionId, event: redact(event) });
+              const size = encoder.encode(line).byteLength + 1;
+              if (chosen.length && rawBytes + size > CHUNK_BYTES) {
+                chunkFull = true;
+                break;
+              }
+              chosen.push(line);
+              rawBytes += size;
+              sourceBytes += bytesOf(event) + 1;
+            }
+          }
           const lastSeq = firstSeq + chosen.length - 1;
-          const raw = encoder.encode(chosen.map(line => JSON.stringify(line)).join('\n') + '\n');
+          const raw = encoder.encode(chosen.join('\n') + '\n');
           const checksum = await digest(raw);
           const key = `${this.prefix(sessionId)}chunks/${firstSeq}-${lastSeq}-${checksum}.jsonl.gz`;
           await this.bucket!.put(key, await gzip(raw), { httpMetadata: { contentType: 'application/gzip' }, customMetadata: { sha256: checksum } });
@@ -287,6 +304,17 @@ export class TraceArchive {
     });
     return prefix;
   }
+  private async *pendingPages(prefix: string) {
+    let startAfter: string | undefined;
+    for (;;) {
+      const page = await this.storage.list({ prefix, startAfter, limit: OUTBOX_READ_PAGE });
+      if (!page.size) return;
+      for (const key of page.keys()) startAfter = key;
+      yield page;
+      if (page.size < OUTBOX_READ_PAGE) return;
+    }
+  }
+
   private async loadPending(prefix: string): Promise<Uint8Array | undefined> {
     const meta = await this.storage.get<{ pieces: number; bytes: number }>(`${prefix}meta`); if (!meta) return;
     const result = new Uint8Array(meta.bytes); let offset = 0;
@@ -297,7 +325,8 @@ export class TraceArchive {
     return result;
   }
   private async removePending(prefix: string, bytes: number) {
-    const keys = [...(await this.storage.list({ prefix })).keys()];
+    const keys: string[] = [];
+    for await (const page of this.pendingPages(prefix)) keys.push(...page.keys());
     await this.storage.transaction(async transaction => {
       await deleteStorageKeys(transaction, keys);
       const pending = await transaction.get<number>(backlogKey) ?? 0;
@@ -348,11 +377,12 @@ export class TraceArchive {
     if (!this.bucket) return;
     await this.serial(sessionId, async () => {
       if (await this.isDeleted(sessionId)) return;
-      const entries = await this.storage.list({ prefix: pendingPrefix(sessionId) });
-      for (const key of entries.keys()) {
-        const match = /:(request|terminal):([^:]+):meta$/u.exec(key); if (!match) continue;
-        const kind = match[1] as 'request' | 'terminal'; const id = decodeURIComponent(match[2]!);
-        await this.uploadPending(sessionId, id, kind, `${this.prefix(sessionId)}requests/${component(id)}/${kind}.jsonl.gz`);
+      for await (const entries of this.pendingPages(pendingPrefix(sessionId))) {
+        for (const key of entries.keys()) {
+          const match = /:(request|terminal):([^:]+):meta$/u.exec(key); if (!match) continue;
+          const kind = match[1] as 'request' | 'terminal'; const id = decodeURIComponent(match[2]!);
+          await this.uploadPending(sessionId, id, kind, `${this.prefix(sessionId)}requests/${component(id)}/${kind}.jsonl.gz`);
+        }
       }
     });
   }
@@ -415,9 +445,10 @@ export class TraceArchive {
   async status(sessionId: string, eventCount?: number): Promise<TraceArchiveStatus> {
     if (!this.bucket) return { enabled: false, sessionId, pendingBytes: 0, deleted: false };
     const state = await this.state(sessionId);
-    const pending = await this.storage.list({ prefix: pendingPrefix(sessionId) });
     let requestBytes = 0;
-    for (const [key, value] of pending) if (key.endsWith(':meta')) requestBytes += (value as { bytes?: number }).bytes ?? 0;
+    for await (const page of this.pendingPages(pendingPrefix(sessionId))) {
+      for (const [key, value] of page) if (key.endsWith(':meta')) requestBytes += (value as { bytes?: number }).bytes ?? 0;
+    }
     return { enabled: true, sessionId, captureStart: state?.captureStart, archivedThrough: state?.archivedThrough,
       attachmentsThrough: state ? state.attachmentsThrough ?? state.captureStart : undefined,
       eventCount, pendingBytes: (state?.pendingEventBytes ?? 0) + requestBytes,
@@ -522,15 +553,20 @@ export class TraceArchive {
       await Promise.allSettled([...this.activeExports]
         .filter(active => active.sessionId === sessionId)
         .map(active => active.abort(new Error('Trace archive was deleted'))));
-      const pending = await this.storage.list({ prefix: pendingPrefix(sessionId) });
       let pendingBytes = 0;
-      for (const [key, value] of pending) if (key.endsWith(':meta')) pendingBytes += (value as { bytes?: number }).bytes ?? 0;
+      const pendingKeys: string[] = [];
+      for await (const page of this.pendingPages(pendingPrefix(sessionId))) {
+        for (const [key, value] of page) {
+          pendingKeys.push(key);
+          if (key.endsWith(':meta')) pendingBytes += (value as { bytes?: number }).bytes ?? 0;
+        }
+      }
       await this.deletePrefix(this.prefix(sessionId));
       const deletedAt = tombstone?.deletedAt ?? Date.now();
       await this.storage.transaction(async transaction => {
         const currentState = await transaction.get<State>(stateKey(sessionId));
         const backlog = await transaction.get<number>(backlogKey) ?? 0;
-        await deleteStorageKeys(transaction, [...pending.keys()]);
+        await deleteStorageKeys(transaction, pendingKeys);
         await transaction.put(backlogKey, Math.max(0, backlog - pendingBytes - (currentState?.pendingEventBytes ?? 0)));
         // The recreation fence needs only the tombstone. Keeping the state
         // would retain the deleted session's header and other private metadata.

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { WorkspaceStore } from '../apps/gateway/src/workspace-store.js';
 import { guardedTodoStore, handleTodoRequest } from '../apps/gateway/src/todo.js';
+import { todoTaskCapacityReached } from '../apps/gateway/src/todo-records.js';
 import { database } from './helpers.js';
 
 function api(store: WorkspaceStore, path: string, method = 'GET', body?: unknown, requestId?: string) {
@@ -11,6 +12,26 @@ function api(store: WorkspaceStore, path: string, method = 'GET', body?: unknown
 }
 
 describe('private to-do storage', () => {
+  it('checks task capacity in bounded keyset pages', () => {
+    const values = new Map(Array.from({ length: 205 }, (_, index) => [
+      `task:${String(index).padStart(3, '0')}`,
+      JSON.stringify({ archived: true }),
+    ]));
+    const calls: Array<{ after: string; limit: number }> = [];
+    const records = {
+      count: () => values.size,
+      list: () => { throw new Error('whole-prefix read'); },
+      listPage: (_prefix: string, after: string, limit: number) => {
+        calls.push({ after, limit });
+        return [...values].filter(([key]) => key > after).slice(0, limit).map(([key, value]) => ({ key, value }));
+      },
+    };
+
+    expect(todoTaskCapacityReached(records as never)).toBe(false);
+    expect(calls).toHaveLength(3);
+    expect(calls.map(call => call.limit)).toEqual([100, 100, 100]);
+  });
+
   it('binds pagination to a board snapshot and the complete query', async () => {
     const store = new WorkspaceStore(database().storage as never);
     const a = await (await api(store, '/tasks', 'POST', { title: 'A', priority: 'high' })).json() as { task: { id: string; revision: number } };
@@ -65,6 +86,30 @@ describe('private to-do storage', () => {
     expect((await retry.json() as { task: { id: string } }).task.id).toBe(created.task.id);
     expect((await api(store, '/tasks', 'POST', { title: 'Different' }, requestId)).status).toBe(409);
     expect((await api(new WorkspaceStore(database().storage as never), `/tasks/${created.task.id}`)).status).toBe(404);
+  });
+
+  it('pages receipt cleanup when permanently deleting an archived task', async () => {
+    const store = new WorkspaceStore(database().storage as never);
+    const created = await (await api(store, '/tasks', 'POST', { title: 'Delete me' })).json() as { task: { id: string } };
+    expect((await api(store, `/tasks/${created.task.id}`, 'PATCH', { expectedRevision: 1, archived: true })).status).toBe(200);
+    store.todoTransaction(records => {
+      for (let index = 0; index < 101; index += 1) {
+        const suffix = String(index).padStart(3, '0');
+        for (const prefix of ['proactive:receipt:', 'conversation-receipt:', 'conversation-unlink:']) {
+          records.put(`${prefix}${suffix}`, JSON.stringify({ taskId: created.task.id, createdAt: Date.now() }));
+        }
+      }
+      for (const prefix of ['proactive:receipt:', 'conversation-receipt:', 'conversation-unlink:']) {
+        records.put(`${prefix}unrelated`, JSON.stringify({ taskId: crypto.randomUUID(), createdAt: Date.now() }));
+      }
+    });
+
+    expect((await api(store, `/tasks/${created.task.id}`, 'DELETE', { expectedRevision: 2 })).status).toBe(200);
+    store.todoTransaction(records => {
+      for (const prefix of ['proactive:receipt:', 'conversation-receipt:', 'conversation-unlink:']) {
+        expect(records.list(prefix).map(row => row.key)).toEqual([`${prefix}unrelated`]);
+      }
+    });
   });
 
   it('rejects an expired retry and reclaims expired receipts on ordinary low-volume writes', async () => {

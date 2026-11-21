@@ -111,6 +111,28 @@ it('rescans when a completed write requests a sync during an active scan',async(
 
   expect(uploads.get(firstName)).toEqual(['old','new']);
 });
+it('checkpoints an ordinary file again after its content changes', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-changed-')));
+  dirs.push(root);
+  vi.stubEnv('OFFICE_WORKSPACE_ROOT', root);
+  const path = join(root, 'report.txt');
+  await writeFile(path, 'first version');
+  const uploads: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: URL, init?: RequestInit) => {
+    const bytes = new Uint8Array(await new Response(init?.body).arrayBuffer());
+    uploads.push(new TextDecoder().decode(bytes));
+    return Response.json({
+      id: crypto.randomUUID(), filename: 'report.txt', kind: 'generated', bytes: bytes.length,
+      digest: createHash('sha256').update(bytes).digest('hex'), contentType: 'text/plain', version: uploads.length,
+    });
+  }));
+
+  await files.syncFiles();
+  await writeFile(path, 'second version');
+  await files.syncFiles();
+
+  expect(uploads).toEqual(['first version', 'second version']);
+});
 it('aborts a deadline-bound checkpoint and permits an exact retry', async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-deadline-')));
   dirs.push(dir);
@@ -201,6 +223,35 @@ it('bounds a captured snapshot when the file grows during the read', async () =>
   vi.stubGlobal('fetch', fetch);
 
   await expect(files.persistFile(path, 'growing.txt', 'generated')).rejects.toThrow('file changed while being captured');
+
+  expect(captureCapacity).toBe(Buffer.byteLength('seed') + 1);
+  expect(fetch).not.toHaveBeenCalled();
+});
+it('bounds a checkpoint scan when the source changes during capture', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-scan-growing-')));
+  dirs.push(root);
+  vi.stubEnv('OFFICE_WORKSPACE_ROOT', root);
+  const path = join(root, 'checkpoint.txt');
+  await writeFile(path, 'seed');
+  const probe = await open(path, 'r');
+  const prototype = Object.getPrototypeOf(probe) as { read: (...args: any[]) => Promise<{ bytesRead: number; buffer: unknown }> };
+  await probe.close();
+  const originalRead = prototype.read;
+  let changed = false;
+  let captureCapacity = 0;
+  vi.spyOn(prototype, 'read').mockImplementation(async function (this: unknown, ...args: any[]) {
+    captureCapacity = Math.max(captureCapacity, (args[0] as Uint8Array).byteLength);
+    const result = await originalRead.apply(this, args);
+    if (!changed && result.bytesRead > 0) {
+      changed = true;
+      await appendFile(path, 'x'.repeat(1024 * 1024));
+    }
+    return result;
+  });
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+
+  await expect(files.syncFiles()).rejects.toThrow('Cannot checkpoint checkpoint.txt: file changed while being captured');
 
   expect(captureCapacity).toBe(Buffer.byteLength('seed') + 1);
   expect(fetch).not.toHaveBeenCalled();

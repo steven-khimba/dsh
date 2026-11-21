@@ -101,6 +101,55 @@ async function restoreFiles(signal?: AbortSignal): Promise<void> {
     }
   }
 }
+export async function captureStableFile(
+  path: string,
+  rootReal: string,
+  maximumBytes: number,
+  errorPrefix: string,
+  signal?: AbortSignal,
+): Promise<Buffer<ArrayBuffer>> {
+  signal?.throwIfAborted();
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > maxBytes()) {
+    throw new Error(`${errorPrefix}: invalid file limit`);
+  }
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile() || before.size < 0n || before.size > BigInt(maximumBytes)) {
+      throw new Error(`${errorPrefix}: invalid file or size limit exceeded`);
+    }
+    // Linux production resolves the open descriptor. This closes the remaining
+    // parent-directory swap race after the path and root checks above.
+    try {
+      const opened = await realpath(`/proc/self/fd/${handle.fd}`);
+      if (opened !== path || !opened.startsWith(`${rootReal}${sep}`)) {
+        throw new Error(`${errorPrefix}: path changed while being opened`);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    // Read no more than the size we validated plus one sentinel byte. A
+    // concurrently growing file must not turn a bounded checkpoint into an
+    // unbounded read before the stability check can reject it.
+    const expectedBytes = Number(before.size);
+    const captured = Buffer.alloc(expectedBytes + 1);
+    let capturedBytes = 0;
+    while (capturedBytes < captured.byteLength) {
+      signal?.throwIfAborted();
+      const result = await handle.read(captured, capturedBytes, captured.byteLength - capturedBytes, capturedBytes);
+      if (result.bytesRead === 0) break;
+      capturedBytes += result.bytesRead;
+    }
+    const after = await handle.stat({ bigint: true });
+    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
+      || before.mtimeNs !== after.mtimeNs || capturedBytes !== expectedBytes) {
+      throw new Error(`${errorPrefix}: file changed while being captured`);
+    }
+    return captured.subarray(0, capturedBytes);
+  } finally {
+    await handle.close();
+  }
+}
 export async function persistFile(path: string, filename: string, kind: 'generated' | 'attachment' | 'visualization') {
   return persistFileWithSignal(path, filename, kind);
 }
@@ -113,48 +162,12 @@ async function persistFileWithSignal(path: string, filename: string, kind: 'gene
   if (rootReal !== resolve(root) || pathReal !== target || !pathReal.startsWith(`${rootReal}${sep}`)) {
     throw new Error('File cannot be saved: path is outside its storage root');
   }
-  const handle = await open(pathReal, constants.O_RDONLY | constants.O_NOFOLLOW);
-  let bytes: Uint8Array;
-  try {
-    const before = await handle.stat({ bigint: true });
-    if (!before.isFile() || before.size < 0n || before.size > BigInt(maxBytes())) {
-      throw new Error('File cannot be saved: invalid file or size limit exceeded');
-    }
-    // Linux production resolves the open descriptor. This closes the remaining
-    // parent-directory swap race after the path and root checks above.
-    try {
-      const opened = await realpath(`/proc/self/fd/${handle.fd}`);
-      if (opened !== pathReal || !opened.startsWith(`${rootReal}${sep}`)) {
-        throw new Error('File cannot be saved: path changed while being opened');
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-    // Read no more than the size we validated plus one sentinel byte. A
-    // concurrently growing file must not turn a bounded save into an
-    // unbounded read before the stability check can reject it.
-    const expectedBytes = Number(before.size);
-    const captured = new Uint8Array(expectedBytes + 1);
-    let capturedBytes = 0;
-    while (capturedBytes < captured.byteLength) {
-      const result = await handle.read(captured, capturedBytes, captured.byteLength - capturedBytes, capturedBytes);
-      if (result.bytesRead === 0) break;
-      capturedBytes += result.bytesRead;
-    }
-    const after = await handle.stat({ bigint: true });
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
-      || before.mtimeNs !== after.mtimeNs || capturedBytes !== expectedBytes) {
-      throw new Error('File cannot be saved: file changed while being captured');
-    }
-    bytes = captured.slice(0, capturedBytes);
-  } finally {
-    await handle.close();
-  }
+  const bytes = await captureStableFile(pathReal, rootReal, maxBytes(), 'File cannot be saved', signal);
   const contentType = contentTypeForFilename(filename);
   const digest = createHash('sha256').update(bytes).digest('hex');
   const response = await fetch(new URL('/files', gateway()), {
     method: 'POST', headers: { 'content-type': contentType, 'x-filename': encodeURIComponent(filename), 'x-file-kind': kind },
-    body: new Blob([bytes.slice().buffer as ArrayBuffer]).stream(), duplex: 'half',
+    body: new Blob([new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)]).stream(), duplex: 'half',
     signal: AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
   } as RequestInit & { duplex: 'half' });
   if (!response.ok) throw new Error(`File save failed (${response.status}); your file has not been confirmed durable`);
@@ -170,7 +183,13 @@ let syncing: Promise<void> | undefined;
 let requestedSyncGeneration = 0;
 async function scanFiles(signal?: AbortSignal): Promise<void> {
   const seen = new Set<string>();
-  async function visit(root: string, dir: string, kind: 'generated' | 'visualization') {
+  async function visit(root: string, dir: string, kind: 'generated' | 'visualization', rootReal?: string) {
+    let safeRoot = rootReal;
+    if (!safeRoot) {
+      try { safeRoot = await realpath(root); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+      if (safeRoot !== resolve(root)) throw new Error('Workspace root is a link');
+    }
     let items;
     try { items = await readdir(dir, { withFileTypes: true }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
@@ -178,15 +197,15 @@ async function scanFiles(signal?: AbortSignal): Promise<void> {
       signal?.throwIfAborted();
       if (item.isSymbolicLink() || item.name === '.git') continue;
       const path = resolve(dir, item.name);
-      if (item.isDirectory()) { await visit(root, path, kind); continue; }
+      if (item.isDirectory()) { await visit(root, path, kind, safeRoot); continue; }
       if (!item.isFile()) continue;
       const relativeName = relative(root, path).split(sep).join('/');
       const filename = kind === 'visualization' ? `__visualizations__/${relativeName}` : relativeName;
       const key = fileKey({ kind, filename });
       seen.add(key);
       if (seen.size > 5000) throw new Error('Workspace has too many files');
-      if ((await lstat(path)).size > maxBytes()) throw new Error(`${filename} exceeds the 50 MB file limit`);
-      const digest = createHash('sha256').update(await readFile(path)).digest('hex');
+      const bytes = await captureStableFile(path, safeRoot, maxBytes(), `Cannot checkpoint ${filename}`, signal);
+      const digest = createHash('sha256').update(bytes).digest('hex');
       if (known.get(key)?.digest !== digest) await persistFileWithSignal(path, filename, kind, signal);
     }
   }

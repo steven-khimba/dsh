@@ -71,8 +71,24 @@ describe('ordered durable sessions', () => {
     store.releasePrompt(pending);
     expect(used()).toBe(beforePending);
   });
-  it('reconciles the complete legacy metadata baseline idempotently', () => {
-    const db = database(); let store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
+  it('reconciles the complete legacy metadata baseline once and preserves quota across restarts', () => {
+    const db = database();
+    const versions = new Map<string, unknown>();
+    const kv = {
+      get: (key: string) => versions.get(key),
+      put: (key: string, value: unknown) => { versions.set(key, value); },
+      delete: (key: string) => versions.delete(key),
+    };
+    let scans = 0;
+    const storage = {
+      ...db.storage,
+      kv,
+      sql: { exec: (query: string, ...bindings: any[]) => {
+        if (query.includes('SUM(LENGTH(CAST(header AS BLOB))')) scans += 1;
+        return db.storage.sql.exec(query, ...bindings);
+      } },
+    };
+    let store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
     const receipt = { sessionId: 'a', requestId: 'request-1', fingerprint: 'a'.repeat(64), owner: 'runtime' };
     store.claimPrompt(receipt);
     store.completePrompt({ ...receipt, status: 200, response: 'durable', contentType: 'application/json' });
@@ -82,13 +98,17 @@ describe('ordered durable sessions', () => {
     const exact = Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes);
 
     db.raw.prepare('UPDATE office_metadata_quota SET bytes=1 WHERE id=1').run();
-    new WorkspaceStore(db.storage as any);
+    new WorkspaceStore(storage as any);
     expect(Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes)).toBe(exact);
-    store = new WorkspaceStore(db.storage as any);
+    store = new WorkspaceStore(storage as any);
     expect(Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes)).toBe(exact);
+    expect(scans).toBe(1);
 
     store.deleteSession('a');
-    expect(Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes)).toBeLessThan(exact);
+    const afterDeletion = Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes);
+    expect(afterDeletion).toBeLessThan(exact);
+    store.deleteSession('a');
+    expect(Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes)).toBe(afterDeletion);
   });
   it('bounds the number of prompt receipts independently of their payload size', () => {
     const db = database();

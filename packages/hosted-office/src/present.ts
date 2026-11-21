@@ -2,10 +2,10 @@ import type { Context } from '@deepseek-ai/cordis';
 import '@deepseek-ai/dsh-tool-present/types';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { relative, resolve, sep } from 'node:path';
 import { gateway } from './client.js';
+import { captureStableFile } from './files.js';
 import { RemotePersistence } from './persistence.js';
 import { contentTypeForFilename } from './file-content-type.js';
 
@@ -48,41 +48,20 @@ async function captureFile(input: { path: string; description?: string }, signal
   if (targetReal !== target || !targetReal.startsWith(`${rootReal}${sep}`)) {
     throw new Error(`Cannot present ${input.path}: linked files are not allowed`);
   }
-  const handle = await open(targetReal, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const before = await handle.stat({ bigint: true });
-    if (!before.isFile() || before.size < 1n || before.size > BigInt(maximumBytes())) {
-      throw new Error(`Cannot present ${input.path}: invalid file or size limit exceeded`);
-    }
-    // Linux production resolves the opened descriptor rather than trusting a
-    // pathname that another process could exchange after validation.
-    try {
-      const opened = await realpath(`/proc/self/fd/${handle.fd}`);
-      if (!opened.startsWith(`${rootReal}${sep}`)) throw new Error(`Cannot present ${input.path}: file is outside the workspace`);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-    const bytes = await handle.readFile();
-    const after = await handle.stat({ bigint: true });
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
-      || before.mtimeNs !== after.mtimeNs || BigInt(bytes.byteLength) !== before.size) {
-      throw new Error(`Cannot present ${input.path}: file changed while being captured`);
-    }
-    const filename = relative(root, targetReal).split(sep).join('/');
-    const description = input.description?.trim();
-    if (description !== undefined && (description.length < 1 || description.length > 500)) {
-      throw new Error('Presented file descriptions must contain 1 to 500 characters');
-    }
-    return {
-      bytes,
-      file: { path: `/workspace/${filename}`, ...(description ? { description } : {}), exact: true as const },
-      filename,
-      contentType: contentTypeForFilename(filename),
-      digest: createHash('sha256').update(bytes).digest('hex'),
-    };
-  } finally {
-    await handle.close();
+  const bytes = await captureStableFile(targetReal, rootReal, maximumBytes(), `Cannot present ${input.path}`, signal);
+  if (!bytes.byteLength) throw new Error(`Cannot present ${input.path}: invalid file or size limit exceeded`);
+  const filename = relative(root, targetReal).split(sep).join('/');
+  const description = input.description?.trim();
+  if (description !== undefined && (description.length < 1 || description.length > 500)) {
+    throw new Error('Presented file descriptions must contain 1 to 500 characters');
   }
+  return {
+    bytes,
+    file: { path: `/workspace/${filename}`, ...(description ? { description } : {}), exact: true as const },
+    filename,
+    contentType: contentTypeForFilename(filename),
+    digest: createHash('sha256').update(bytes).digest('hex'),
+  };
 }
 
 async function uploadCaptured(
@@ -96,7 +75,7 @@ async function uploadCaptured(
       'x-filename': encodeURIComponent(capture.filename),
       'x-file-kind': 'generated',
     },
-    body: capture.bytes,
+    body: new Uint8Array(capture.bytes.buffer, capture.bytes.byteOffset, capture.bytes.byteLength),
     signal: AbortSignal.any([AbortSignal.timeout(60000), signal]),
   });
   if (!response.ok) throw new Error(`Cannot present ${capture.filename}: exact bytes could not be saved`);

@@ -20,6 +20,15 @@ describe('CRM agency access over the service binding', () => {
     await expect(getCrmAccess(env, principal)).resolves.toEqual({ crmScope: null, crmPeopleEnabled: false });
   });
 
+  it('fails closed before buffering an oversized agency-access response', async () => {
+    const fetch = vi.fn(async () => new Response('{"result":{}}', {
+      headers: { 'content-type': 'application/json', 'content-length': String(16 * 1024 + 1) },
+    }));
+    const env = { CRM: { fetch }, DB: { withSession: () => { throw new Error('D1 must not be read'); } }, ENVIRONMENT: 'production' } as never;
+    await expect(getCrmAccess(env, principal)).resolves.toEqual({ crmScope: null, crmPeopleEnabled: false });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['forbidden', () => new Response(null, { status: 403 })],
     ['server error', () => new Response(null, { status: 500 })],

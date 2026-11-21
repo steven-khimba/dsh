@@ -14,8 +14,15 @@ import { pathToFileURL } from 'node:url';
 const errorMessage = error => error instanceof Error ? error.message : String(error);
 /** @param {unknown} error */
 const errorCauseCode = error => error instanceof Error && error.cause && typeof error.cause === 'object' && 'code' in error.cause ? error.cause.code : undefined;
-/** @param {unknown} value */
-const deploymentHealth = value => value && typeof value === 'object' ? value : {};
+/** @param {unknown} value @returns {Record<string, unknown>} */
+const deploymentHealth = value => value && typeof value === 'object' ? /** @type {Record<string, unknown>} */ (value) : {};
+/** @param {unknown} value @param {boolean} setupOnly @param {string} releaseId */
+export function assertDeploymentHealth(value, setupOnly, releaseId) {
+  const health=deploymentHealth(value);
+  if(health.service!=='dsh-office'||health.setupRequired!==setupOnly||health.releaseId!==releaseId){
+    throw new Error('Deployed host did not return the expected service, setup state and release identity');
+  }
+}
 /**
  * @param {'staging' | 'production'} environment
  * @param {boolean} workerOnly
@@ -28,7 +35,7 @@ const configPath = `.wrangler.${deploymentId}.json`;
 /** @type {string | undefined} */
 let secretUpload;
 try{
-  const{settings,path,secret}=await preflight(environment, configPath);
+  const{settings,path,secret}=await preflight(environment, configPath, deploymentId);
   await verifyDatabaseSchema(path);
   if (runChecks) {
     const checks = spawnSync('npm', ['run', 'check'], { stdio: 'inherit' });
@@ -54,7 +61,7 @@ try{
   for(let attempt=0;attempt<6;attempt++){
     try{
       const response=await fetch(`${settings.appOrigin}/health`,{signal:AbortSignal.timeout(15000)});if(!response.ok)throw new Error(`Deployed health endpoint returned ${response.status}`);
-      const health=deploymentHealth(await response.json());if(!('service' in health)||health.service!=='dsh-office'||!('setupRequired' in health)||health.setupRequired!==settings.setupOnly)throw new Error('Deployed host did not return the expected service and setup state');
+      assertDeploymentHealth(await response.json(),settings.setupOnly,deploymentId);
       healthError=undefined;break;
     }catch(e){healthError=e;if(attempt<5)await new Promise(resolve=>{setTimeout(resolve,5000);});}
   }

@@ -69,7 +69,7 @@ connections.post('/:provider/connect', async c => {
   const state = randomToken(); const verifier = randomToken(); const browser = randomToken();
   const payload: ConnectionState = { provider, verifier, browserHash: await hash(browser), scopes, organisationId: p.organisationId!, userId: p.userId, expectedGeneration: previous?.generation ?? 0,
     ...(provider === 'google' ? { googleConsentVersion: googleConsentMarker } : {}) };
-  await c.env.DB.prepare('INSERT INTO oauth_states VALUES(?,?,?,?,?)')
+  await c.env.DB.prepare('INSERT INTO oauth_states(state_hash,purpose,session_hash,payload,expires_at) VALUES(?,?,?,?,?)')
     .bind(await hash(state), provider, p.sessionHash, await seal(payload, 'connector-oauth', c.env.TOKEN_ENCRYPTION_KEYS), now() + 600).run();
   setCookie(c, `${c.env.ENVIRONMENT === 'local' ? '' : '__Host-'}office_${provider}_flow`, browser, { ...cookieOptions(c.env), maxAge: 600 });
   const url = new URL(config.authorization);

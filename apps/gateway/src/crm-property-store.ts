@@ -1,6 +1,7 @@
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
+import { boundedJson } from './security.js';
 import type { Env } from './types.js';
 
 export type CrmPropertyActor = { organisationId: string; userId: string };
@@ -47,7 +48,15 @@ const propertyProjection = z.object({
   created_at: z.number().int().nonnegative(),
   updated_at: z.number().int().nonnegative(),
 });
-const propertyPage = z.object({ properties: z.array(propertyProjection).max(200), next: propertyIdentifier.nullable() });
+export const crmPropertyPageMaximum = 32;
+const propertyPage = z.object({ properties: z.array(propertyProjection).max(crmPropertyPageMaximum), next: propertyIdentifier.nullable() });
+const maximumPropertyErrorResponseBytes = 64 * 1024;
+const maximumPropertyResponseBytes = 2 * 1024 * 1024;
+// CRM permits 64 KiB of facts JSON and 128 KiB of suggestions JSON per row.
+// Embedding those stored JSON strings in the operation envelope can nearly
+// double their encoded size, so 32 contract-valid rows need about 12 MiB at
+// their worst useful shape. Keep headroom without admitting an 80 MiB page.
+const maximumPropertyListResponseBytes = 16 * 1024 * 1024;
 
 function actorHeaders(actor: CrmPropertyActor, human: boolean): Headers {
   if (!identifier.test(actor.organisationId) || !identifier.test(actor.userId)) {
@@ -73,7 +82,11 @@ async function operation(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, name: s
     throw new HTTPException(503, { message: 'The CRM is not available in this Office environment.' });
   }
   let body: unknown;
-  try { body = await response.json(); }
+  try {
+    const maximum = !response.ok ? maximumPropertyErrorResponseBytes
+      : name === 'property.marketing.list' ? maximumPropertyListResponseBytes : maximumPropertyResponseBytes;
+    body = await boundedJson(response, maximum);
+  }
   catch {
     // Preserve the real upstream status for non-JSON error bodies (proxy or
     // binding error pages); only a malformed success body is a 502.
@@ -110,7 +123,9 @@ function exactProperty(result: unknown, actor: CrmPropertyActor, expectedId?: st
 export async function crmPropertyList(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
   input: { query?: string; after?: string; limit?: number; type?: 'sale' | 'letting' | 'auction';
     category?: CrmPropertyCategory; status?: CrmPropertyRow['status'] } = {}) {
-  const parsed = propertyPage.safeParse(await operation(env, actor, 'property.marketing.list', input));
+  const parsed = propertyPage.safeParse(await operation(env, actor, 'property.marketing.list', {
+    ...input, limit: Math.min(input.limit ?? crmPropertyPageMaximum, crmPropertyPageMaximum),
+  }));
   if (!parsed.success || parsed.data.properties.some(property => property.organisation_id !== actor.organisationId)) {
     invalidPropertyResponse();
   }

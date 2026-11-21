@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { boundedJson } from './security.js';
 import type { Env, Principal } from './types.js';
 import {
   peopleReleaseApproval,
@@ -15,6 +16,7 @@ const disabled: CrmAccess = { crmScope: null, crmPeopleEnabled: false };
 const agencyDirectoryTable = 'crm_agencies';
 const fullApprovalTable = 'crm_full_release_approvals';
 const peopleApprovalTable = 'crm_people_release_approvals';
+const maximumAgencyAccessResponseBytes = 16 * 1024;
 const providerModelV2Columns = new Set([
   'full_release_policy_version',
   'full_release_qualification_ref',
@@ -98,7 +100,7 @@ async function crmAgencyAccess(env: Env, principal: Pick<Principal, 'userId' | '
   if (!response || typeof response.status !== 'number') return disabled;
   if (response.status === 404) {
     try {
-      const body: unknown = await response.json();
+      const body = await boundedJson(response, maximumAgencyAccessResponseBytes);
       const missingOperation = z.looseObject({ error: z.looseObject({
         code: z.literal('not_found'), message: z.literal('CRM operation not found.'),
       }) });
@@ -108,7 +110,7 @@ async function crmAgencyAccess(env: Env, principal: Pick<Principal, 'userId' | '
   }
   if (!response.ok) return disabled;
   let body: unknown;
-  try { body = await response.json(); } catch { return disabled; }
+  try { body = await boundedJson(response, maximumAgencyAccessResponseBytes); } catch { return disabled; }
   const parsed = agencyAccessEnvelope.safeParse(body);
   return parsed.success
     ? { crmScope: parsed.data.result.releaseScope, crmPeopleEnabled: parsed.data.result.peopleEnabled }

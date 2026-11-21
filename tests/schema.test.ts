@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { assertDatabaseIsEmpty, assertDatabaseSchema, schemaMetadataQuery } from '../scripts/database-schema.mjs';
 import { database } from './helpers.js';
 
@@ -313,6 +313,17 @@ describe('greenfield database configuration', () => {
       };
     });
     expect(() => assertDatabaseSchema(schema, actual)).not.toThrow();
+  });
+
+  it('names columns in D1 inserts so compatible column reordering cannot remap values', () => {
+    const positionalInsert = new RegExp(
+      `INSERT(?:\\s+OR\\s+[A-Z]+)?\\s+INTO\\s+(?:${expectedTables.join('|')})\\s+VALUES`,
+      'iu',
+    );
+    const offenders = readdirSync('apps/gateway/src')
+      .filter(file => file.endsWith('.ts'))
+      .filter(file => positionalInsert.test(readFileSync(`apps/gateway/src/${file}`, 'utf8')));
+    expect(offenders).toEqual([]);
   });
 
   it('retains table options and token boundaries while comparing definitions', () => {

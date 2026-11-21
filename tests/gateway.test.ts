@@ -282,6 +282,43 @@ describe('gateway authorisation', () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: expect.stringContaining('changed') });
   });
+  it.each([
+    ['file', '/api/files/deleted-file', 'file.deleted'],
+    ['conversation', '/api/conversations/deleted-conversation', 'conversation.deleted'],
+    ['workspace', '/api/workspace', 'workspace.deleted'],
+  ])('reports a completed %s deletion even when its audit write fails', async (kind, path, action) => {
+    const { env, db, stub } = await environment();
+    db.raw.exec(`CREATE TRIGGER reject_completed_delete_audit BEFORE INSERT ON audit_events
+      WHEN NEW.action='${action}' BEGIN SELECT RAISE(ABORT,'synthetic audit failure'); END`);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const request = accountRequest(path, 'DELETE');
+    if (kind === 'file') request.headers.set('x-file-version', '1');
+
+    const response = await app.fetch(request, env);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'completed_mutation_audit_failed', action, category: 'Error' }));
+    if (kind === 'file') expect(stub.deleteArtifact).toHaveBeenCalledOnce();
+    if (kind === 'conversation') expect(stub.deleteHistory).toHaveBeenCalledOnce();
+    if (kind === 'workspace') expect(stub.deleteWorkspace).toHaveBeenCalledOnce();
+  });
+  it('keeps required conversation draft cleanup retryable before recording success', async () => {
+    const { env, db, stub } = await environment();
+    db.raw.prepare(`INSERT INTO office_drafts(organisation_id,user_id,id,kind,resource_id,base_revision,revision,data_json,updated_at)
+      VALUES('org-a','alice','draft-one','chat','conversation-one','null',?,'{}',?)`).run(crypto.randomUUID(), now());
+    db.raw.exec(`CREATE TRIGGER reject_conversation_draft_cleanup BEFORE DELETE ON office_drafts
+      BEGIN SELECT RAISE(ABORT,'synthetic draft cleanup failure'); END`);
+    const request = () => accountRequest('/api/conversations/conversation-one', 'DELETE');
+
+    expect((await app.fetch(request(), env)).status).toBe(500);
+    expect(db.raw.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE action='conversation.deleted'").get()).toEqual({ count: 0 });
+    db.raw.exec('DROP TRIGGER reject_conversation_draft_cleanup');
+    expect((await app.fetch(request(), env)).status).toBe(200);
+    expect(stub.deleteHistory).toHaveBeenCalledTimes(2);
+    expect(db.raw.prepare("SELECT COUNT(*) AS count FROM office_drafts WHERE resource_id='conversation-one'").get()).toEqual({ count: 0 });
+    expect(db.raw.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE action='conversation.deleted'").get()).toEqual({ count: 1 });
+  });
   it('serves a configured-off sign-in state without exposing secrets', async () => {
     const { env } = await environment(); env.GOOGLE_LOGIN_CLIENT_SECRET=''; const response = await app.fetch(new Request(`${env.APP_ORIGIN}/api/me`),env);
     expect(await response.json()).toMatchObject({ authenticated:false, loginConfigured:false }); expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");

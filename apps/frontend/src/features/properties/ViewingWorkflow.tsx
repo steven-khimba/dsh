@@ -29,14 +29,14 @@ export function ViewingComposer({
   property,
   instruction,
   onSaved,
-  openOnMount = false,
+  openRequest,
   id,
 }: {
   readonly client: PropertyClient;
   readonly property: CatalogueProperty;
   readonly instruction: PropertyInstruction;
   readonly onSaved: () => void;
-  readonly openOnMount?: boolean;
+  readonly openRequest?: number;
   readonly id?: string;
 }) {
   const [feedback, setFeedback] = useState("");
@@ -52,12 +52,13 @@ export function ViewingComposer({
   const [proposal, setProposal] = useState<ViewingCalendarProposal>();
   const proposedViewing = useRef<string | undefined>(undefined);
   const [calendarBusy, setCalendarBusy] = useState(false);
+  const calendarBusyRef = useRef(false);
   useEffect(() => {
-    if (!openOnMount || !details.current) return;
+    if (openRequest === undefined || !details.current) return;
     details.current.open = true;
     details.current.querySelector("summary")?.focus({ preventScroll: true });
     details.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [openOnMount]);
+  }, [openRequest]);
   useEffect(() => {
     let active = true;
     loadViewingCalendarOptions(client)
@@ -74,7 +75,8 @@ export function ViewingComposer({
   }, [client]);
   const propose = useCallback(async (record: WorkRecord, index: number) => {
     const option = calendarOptions?.[index];
-    if (!option || calendarBusy) return;
+    if (!option || calendarBusyRef.current) return;
+    calendarBusyRef.current = true;
     setCalendarBusy(true);
     setError(false);
     setFeedback("");
@@ -87,13 +89,13 @@ export function ViewingComposer({
       setProposal(viewingCalendarProposal(value, option));
       setFeedback("Calendar booking proposal checked. Review and confirm the provider event below.");
     } catch (cause) {
-      proposedViewing.current = undefined;
       setError(true);
       setFeedback(errorMessage(cause));
     } finally {
+      calendarBusyRef.current = false;
       setCalendarBusy(false);
     }
-  }, [calendarBusy, calendarOptions, client, property.title]);
+  }, [calendarOptions, client, property.title]);
   useEffect(() => {
     if (
       !createdViewing ||
@@ -102,7 +104,6 @@ export function ViewingComposer({
     ) return;
     proposedViewing.current = createdViewing.id;
     propose(createdViewing, selectedIndex).catch((cause: unknown) => {
-      proposedViewing.current = undefined;
       setError(true);
       setFeedback(errorMessage(cause));
     });
@@ -204,7 +205,7 @@ export function ViewingComposer({
                   const index = Number(event.target.value);
                   setSelectedIndex(index);
                   setProposal(undefined);
-                  proposedViewing.current = undefined;
+                  proposedViewing.current = createdViewing.id;
                   propose(createdViewing, index).catch((cause: unknown) => {
                     setError(true);
                     setFeedback(errorMessage(cause));
@@ -235,6 +236,21 @@ export function ViewingComposer({
                 {calendarBusy ? "Confirming…" : "Confirm calendar booking"}
               </button>
             </div>
+          ) : null}
+          {error && !proposal && calendarOptions && calendarOptions.length > 0 ? (
+            <button
+              type="button"
+              disabled={calendarBusy}
+              onClick={() => {
+                proposedViewing.current = createdViewing.id;
+                propose(createdViewing, selectedIndex).catch((cause: unknown) => {
+                  setError(true);
+                  setFeedback(errorMessage(cause));
+                });
+              }}
+            >
+              {calendarBusy ? "Checking calendar booking…" : "Try calendar booking again"}
+            </button>
           ) : null}
           <button
             type="button"

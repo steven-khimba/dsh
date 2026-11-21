@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { seal, unseal, requireSameOrigin, boundedBody, integerLimit, safeFilename, sha256Hex, privateFileResponse, bytesToBase64 } from '../apps/gateway/src/security.js';
 import { consumeModelRequest, privateWorkspace } from '../apps/gateway/src/db.js';
 import { environment } from './helpers.js';
@@ -37,6 +37,39 @@ describe('security boundaries', () => {
     expect(() => requireSameOrigin(new Request('https://office.test', { headers: { origin:'https://office.test' } }), 'https://office.test')).not.toThrow();
   });
   it('enforces the actual body size even without content-length', async () => { await expect(boundedBody(new Response('123456'), 5)).rejects.toThrow(); });
+  it('cancels a body rejected from its declared content length', async () => {
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream({ cancel }), { headers: { 'content-length': '6' } });
+    await expect(boundedBody(response, 5)).rejects.toThrow('File or response is too large');
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+  it('preserves the size rejection when body cancellation fails', async () => {
+    const response = new Response(new ReadableStream({ cancel: () => { throw new Error('cancel failed'); } }), {
+      headers: { 'content-length': '6' },
+    });
+    await expect(boundedBody(response, 5)).rejects.toMatchObject({ status: 413 });
+    const streamed = new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('123456')); },
+      cancel() { throw new Error('cancel failed'); },
+    }));
+    await expect(boundedBody(streamed, 5)).rejects.toMatchObject({ status: 413 });
+  });
+  it('rejects oversized bodies without waiting for cancellation to settle', async () => {
+    const never = new Promise<void>(() => {});
+    const promptly = async (body: Promise<unknown>) => {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('size rejection timed out')), 100); });
+      try { await expect(Promise.race([body, timedOut])).rejects.toMatchObject({ status: 413 }); }
+      finally { if (timeout) clearTimeout(timeout); }
+    };
+    await promptly(boundedBody(new Response(new ReadableStream({ cancel: () => never }), {
+      headers: { 'content-length': '6' },
+    }), 5));
+    await promptly(boundedBody(new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('123456')); },
+      cancel: () => never,
+    })), 5));
+  });
   it.each([Number.NaN, 0, -1, 1.5, Number.POSITIVE_INFINITY])('fails closed on invalid body limit %s', async maximum => { await expect(boundedBody(new Response('123'), maximum)).rejects.toThrow('Invalid deployment limit'); });
   it('parses deployment limits with fallback and bounds', () => {
     expect(integerLimit(undefined, 900, 86400)).toBe(900); expect(integerLimit('', 900, 86400)).toBe(900); expect(integerLimit('120', 900, 86400)).toBe(120);

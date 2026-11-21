@@ -97,7 +97,7 @@ export async function resolveWebsiteEditorOrganisation(
 
 async function storeContinuation(env: Env, request: WebsiteEditorRequest): Promise<string> {
   const token = randomToken();
-  await env.DB.prepare('INSERT INTO oauth_states VALUES(?,?,?,?,?)')
+  await env.DB.prepare('INSERT INTO oauth_states(state_hash,purpose,session_hash,payload,expires_at) VALUES(?,?,?,?,?)')
     .bind(await hash(token), continuationPurpose, null,
       await seal(request, continuationPurpose, env.TOKEN_ENCRYPTION_KEYS), now() + 10 * 60).run();
   return token;
@@ -132,7 +132,7 @@ export async function issueWebsiteEditorCode(
   const code = randomToken();
   const payload: CodePayload = { ...request, userId: principal.userId,
     organisationId: principal.organisationId, sessionHash: principal.sessionHash };
-  await env.DB.prepare('INSERT INTO oauth_states VALUES(?,?,?,?,?)')
+  await env.DB.prepare('INSERT INTO oauth_states(state_hash,purpose,session_hash,payload,expires_at) VALUES(?,?,?,?,?)')
     .bind(await hash(code), codePurpose, principal.sessionHash,
       await seal(payload, codeBinding, env.TOKEN_ENCRYPTION_KEYS), now() + codeLifetimeSeconds).run();
   const target = callbackUrl(env, request);

@@ -10,6 +10,7 @@ import { todoSourceSchema } from './todo-sources.js';
 import { todoMessageSourceExists } from './todo-workspace-sources.js';
 import { validateSharedTodoEmail } from './email.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptReferencesOrInvalid, todoReceiptState, TODO_RECEIPT_RETENTION } from './todo-receipts.js';
+import { todoTaskCapacityReached, visitTodoRecords } from './todo-records.js';
 import { todoChecklist } from './todo-checklist.js';
 
 const identifier = z.string().min(1).max(512);
@@ -219,8 +220,7 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
           reserveReceipt(records);
         }
         requireTodoMessageSources(input.sources, store);
-        const tasks = records.list('task:').map(row => JSON.parse(row.value) as Task);
-        if (tasks.length >= 10000 || tasks.filter(task => !task.archived).length >= 2000) throw new TodoError(409, 'todo_full', 'Your To-Do list is full. Archive or delete tasks to make room.');
+        if (todoTaskCapacityReached(records)) throw new TodoError(409, 'todo_full', 'Your To-Do list is full. Archive or delete tasks to make room.');
         const now = new Date().toISOString();
         const task: Task = { ...input, id: crypto.randomUUID(), conversations: [], archived: false, revision: 1, createdAt: now, updatedAt: now, order: Date.now() };
         records.put(key(task.id), JSON.stringify(task));
@@ -271,12 +271,15 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
             if (!current.archived) throw new TodoError(409, 'not_archived', 'Archive the task before deleting it.');
             records.remove(key(id));
             for (const prefix of ['proactive:receipt:', 'conversation-receipt:', 'conversation-unlink:']) {
-              for (const row of records.list(prefix)) if (todoReceiptReferencesOrInvalid(row.value, 'taskId', id)) records.remove(row.key);
+              visitTodoRecords(records, prefix, row => {
+                if (todoReceiptReferencesOrInvalid(row.value, 'taskId', id)) records.remove(row.key);
+                return true;
+              });
             }
           } else {
             const { expectedRevision: _expectedRevision, ...values } = input;
             if (values.sources) requireTodoMessageSources(values.sources, store);
-            if (current.archived && values.archived === false && records.list('task:').filter(row => !(JSON.parse(row.value) as Task).archived).length >= 2000) throw new TodoError(409, 'todo_full', 'Your To-Do list is full. Archive another task before restoring this one.');
+            if (current.archived && values.archived === false && todoTaskCapacityReached(records)) throw new TodoError(409, 'todo_full', 'Your To-Do list is full. Archive another task before restoring this one.');
             const task: Task = { ...current, ...values, revision: current.revision + 1, updatedAt: new Date().toISOString() };
             records.put(key(id), JSON.stringify(task));
           }

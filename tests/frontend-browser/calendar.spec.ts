@@ -375,6 +375,21 @@ test('Calendar keeps the complete six-week month inside desktop viewports', asyn
   }
 });
 
+test('Calendar keeps month event titles readable at 960px when side panels are closed and preserves dark-mode active day contrast', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 800 });
+  await page.goto(currentMonthRoute());
+  const eventChip = page.locator('.calendar-day__events > span').filter({ hasText: 'Morning briefing' }).first();
+  await expect(eventChip).toBeVisible();
+  expect(await eventChip.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThan(0);
+
+  await page.evaluate(() => { document.documentElement.dataset['appearance'] = 'dark'; });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const editor = await openPhoneEventEditor(page);
+  const selectedDay = editor.locator('.calendar-editor-week__days button[aria-pressed="true"]');
+  await expect(selectedDay).toHaveCSS('color', 'rgb(7, 21, 34)');
+  await expect(selectedDay.locator('strong')).toHaveCSS('color', 'rgb(7, 21, 34)');
+});
+
 test('Calendar navigates week and day views and returns to today', async ({ page }, testInfo) => {
   await page.goto('/calendar-proof');
   const viewPicker = page.getByRole('group', { name: 'Calendar view' });

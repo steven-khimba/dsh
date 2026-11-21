@@ -35,7 +35,14 @@ function timedFeature<P extends object>(section: AccountSection, load: () => Pro
       recordOfficePerformance('feature-module', startedAt, { section: timingSection, outcome: 'failure' });
       throw error;
     }
-  }, () => <PageLoading section={section} />);
+  }, () => <PageLoading section={section} />, (error, retry) => <section>
+    <PageHeader title={sectionTitles[section]} />
+    <p role="alert" className="error-panel">{errorMessage(error)}</p>
+    <div className="actions">
+      <button type="button" onClick={retry}>Try again</button>
+      <button type="button" className="secondary" onClick={() => { window.location.reload(); }}>Reload page</button>
+    </div>
+  </section>);
 }
 
 const CalendarPage = timedFeature('calendar', async () => (await import('../features/calendar/index.js')).CalendarPage);

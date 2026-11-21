@@ -5,6 +5,7 @@ import { patchChatMessageNavigation } from './patch-chat-message-navigation.mjs'
 import { patchPanelPrefetch } from './patch-panel-prefetch.mjs';
 import { patchOfficeComposer } from './patch-office-composer.mjs';
 import { patchPresentedResults } from './patch-presented-results.mjs';
+import { patchHostedEmailUi } from './patch-hosted-email-ui.mjs';
 import { assertBrowserPolicyUnpatched, patchBrowserPolicy } from './patch-browser-policy.mjs';
 
 await patchClientLayout();
@@ -12,6 +13,7 @@ await patchChatMessageNavigation();
 await patchPanelPrefetch();
 await patchOfficeComposer();
 await patchPresentedResults();
+await patchHostedEmailUi();
 // Deployable images enable this reviewed product policy. The environment flag
 // remains explicit so local unpatched-package checks can exercise both modes;
 // staging qualification still gates production deployment.

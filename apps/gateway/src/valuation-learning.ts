@@ -547,7 +547,7 @@ export async function pruneValuationLearning(env: AppBindings['Bindings'], times
       .bind(encoded, row.organisation_id, row.valuation_learning_revision).first<{ valuation_learning_revision: number }>();
     if (!saved) continue;
     pruned += 1;
-    await env.DB.prepare('INSERT INTO audit_events VALUES(?,?,?,?,?,?,?)')
+    await env.DB.prepare('INSERT INTO audit_events(id,organisation_id,user_id,action,target_id,outcome,created_at) VALUES(?,?,?,?,?,?,?)')
       .bind(crypto.randomUUID(), row.organisation_id, null, 'estate.valuation-learning.pruned', row.organisation_id, 'success', timestamp).run();
   }
   return { examined: candidates.results.length, pruned, more: candidates.results.length === 50 };

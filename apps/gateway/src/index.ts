@@ -44,69 +44,28 @@ import { WORKSPACE_SAVE_INCOMPLETE } from './workspace.js';
 import type { Workspace } from './workspace.js';
 import { officePanelDocument } from './office-panel-document.js';
 import { criticalAppearanceCspSource } from './critical-appearance.js';
-import type { AppBindings, Env, WorkspaceRecord } from './types.js';
+import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
 
 import { accountLaunchDestination, accountLaunchSection } from './account-launch.js';
+import { propertyContextId, verifyPropertyWorkContext, type VerifiedPropertyWorkContext } from './property-work-context.js';
+import {
+  isSharedWorkspacePath, isWorkspaceShellAsset, legacyWorkspaceAccountEntry, requestCookie,
+  sharedAccountEntry, workspaceCookie, workspaceOrigin,
+} from './workspace-routing.js';
 
 const app = new Hono<AppBindings>();
 const accountJsonMaximumBytes = 64 * 1024;
 const estateWelcomeImage = '/images/estate-welcome.webp';
-const propertyContextId = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
-type VerifiedPropertyWorkContext = {
-  propertyId: string; propertyRevision: number; instructionId?: string; instructionRevision?: number;
-};
-
-async function verifyPropertyWorkContext(
-  env: Env,
-  actor: { organisationId: string; userId: string },
-  input: { propertyId: string; instructionId?: string },
-  requestSignal?: AbortSignal,
-): Promise<VerifiedPropertyWorkContext> {
-  if (!env.CRM) throw new HTTPException(503, { message: 'The CRM is unavailable.' });
-  let response: Response;
-  try {
-    response = await env.CRM.fetch(new Request('https://crm.internal/crm/v1/operations/property.work.get', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-crm-agency-id': propertyContextId.parse(actor.organisationId),
-        'x-crm-user-id': propertyContextId.parse(actor.userId),
-      },
-      body: JSON.stringify({ input }),
-      signal: requestSignal ? AbortSignal.any([requestSignal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
-    }));
-  } catch {
-    requestSignal?.throwIfAborted();
-    throw new HTTPException(503, { message: 'The CRM is unavailable.' });
+async function auditCompletedMutation(
+  env: Env, action: string, principal: Pick<Principal, 'userId' | 'organisationId'>, target: string,
+): Promise<void> {
+  try { await audit(env, action, 'success', principal, target); }
+  catch (error) {
+    console.error(JSON.stringify({ event: 'completed_mutation_audit_failed', action,
+      category: error instanceof Error ? error.name : 'Unknown' }));
   }
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    const status = response.status === 403 ? 403 : response.status === 404 || response.status === 410 ? 404 : response.status === 409 ? 409 : 502;
-    throw new HTTPException(status, { message: status === 404
-      ? 'This property or instruction is no longer available.'
-      : status === 403 ? 'You do not have access to this property.' : 'The property context could not be verified.' });
-  }
-  let body: unknown;
-  try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(response, 1024 * 1024))); }
-  catch { requestSignal?.throwIfAborted(); throw new HTTPException(502, { message: 'The CRM returned an unreadable property context.' }); }
-  const parsed = z.object({ result: z.looseObject({
-    property: z.looseObject({ id: propertyContextId, revision: z.number().int().positive() }),
-    selectedInstruction: z.looseObject({ id: propertyContextId, revision: z.number().int().positive() }).nullable(),
-  }) }).safeParse(body);
-  if (!parsed.success) throw new HTTPException(502, { message: 'The CRM returned an invalid property context.' });
-  const envelope = parsed.data;
-  if (envelope.result.property.id !== input.propertyId) throw new HTTPException(502, { message: 'The CRM returned a mismatched property context.' });
-  if (input.instructionId && envelope.result.selectedInstruction?.id !== input.instructionId) {
-    throw new HTTPException(502, { message: 'The CRM returned a mismatched instruction context.' });
-  }
-  return {
-    propertyId: envelope.result.property.id, propertyRevision: envelope.result.property.revision,
-    ...(input.instructionId ? {
-      instructionId: input.instructionId, instructionRevision: envelope.result.selectedInstruction!.revision,
-    } : {}),
-  };
 }
 app.onError((error, c) => {
   const incompleteSave = error.message === WORKSPACE_SAVE_INCOMPLETE;
@@ -155,7 +114,8 @@ app.use('*', async (c, next) => {
   c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self' ${criticalAppearanceCspSource}; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-src ${frameSources}; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
 });
-app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.5', setupRequired: c.env.SETUP_ONLY === 'true' }));
+app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.5',
+  setupRequired: c.env.SETUP_ONLY === 'true', releaseId: c.env.RELEASE_ID ?? 'local' }));
 app.use('*', async (c, next) => {
   if (c.env.SETUP_ONLY !== 'true') return next();
   if (c.req.path === '/api/me') return c.json({ authenticated: false, loginConfigured: false, setupRequired: true, environment: c.env.ENVIRONMENT });
@@ -434,7 +394,7 @@ app.delete('/api/files/:id', async c => {
   const version = z.coerce.number().int().positive().parse(c.req.header('x-file-version'));
   const deleted = await c.env.WORKSPACES.getByName(w.id).deleteArtifact(c.req.param('id'), version);
   if (!deleted) throw new HTTPException(409, { message: 'This file changed before it could be deleted. Refresh All files and try again.' });
-  await audit(c.env, 'file.deleted', 'success', p, c.req.param('id')); return c.json({ ok: true });
+  await auditCompletedMutation(c.env, 'file.deleted', p, c.req.param('id')); return c.json({ ok: true });
 });
 app.get('/api/conversations/:id/archive', async c => {
   const w = await privateWorkspace(c.env, c.get('principal'));
@@ -446,11 +406,14 @@ app.get('/api/conversations/:id/archive/status', async c => {
 });
 app.delete('/api/conversations/:id', async c => {
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
-  await c.env.WORKSPACES.getByName(w.id).deleteHistory(c.req.param('id')); await deletePrivateResourceDrafts(c.env, { userId: p.userId, organisationId: w.organisation_id }, 'chat', c.req.param('id')); await audit(c.env, 'conversation.deleted', 'success', p, c.req.param('id')); return c.json({ ok: true });
+  await c.env.WORKSPACES.getByName(w.id).deleteHistory(c.req.param('id'));
+  await deletePrivateResourceDrafts(c.env, { userId: p.userId, organisationId: w.organisation_id }, 'chat', c.req.param('id'));
+  await auditCompletedMutation(c.env, 'conversation.deleted', p, c.req.param('id')); return c.json({ ok: true });
 });
 app.delete('/api/workspace', async c => {
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
-  await c.env.WORKSPACES.getByName(w.id).deleteWorkspace(w.id); await audit(c.env, 'workspace.deleted', 'success', p, w.id); return c.json({ ok: true });
+  await c.env.WORKSPACES.getByName(w.id).deleteWorkspace(w.id);
+  await auditCompletedMutation(c.env, 'workspace.deleted', p, w.id); return c.json({ ok: true });
 });
 app.get('/api/members', async c => {
   const p = c.get('principal'); await membership(c.env, p, ['owner', 'admin']);
@@ -519,79 +482,6 @@ app.get('/account/*', c => {
 });
 app.get('*', c => c.env.ASSETS.fetch(c.req.raw));
 
-function isWorkspaceShellAsset(pathname: string): boolean {
-  try {
-    const decoded = new URL(decodeURIComponent(pathname), 'https://internal.invalid').pathname
-      .replace(/\/+/gu, '/').replace(/^\/account(?=\/)/u, '');
-    return /^\/workspace-shell(?:\.html)?\/?$/u.test(decoded);
-  } catch { return true; }
-}
-
-function workspaceOrigin(env: Env, id: string): string {
-  if (env.WORKSPACE_ROUTING === 'shared') return env.APP_ORIGIN;
-  return env.ENVIRONMENT === 'local' ? `http://w-${id}.localhost:8787` : `https://w-${id}.${env.WORKSPACE_DOMAIN}`;
-}
-
-const sharedAccountPaths = [
-  '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath, ...websiteCataloguePaths,
-  // The build owns hashed modules under one reserved namespace.
-  '/office-assets', '/appearance.js', '/paper-tokens.css', '/office-theme.css',
-  '/images', '/crm-brochure-fonts',
-  '/api/crm', '/api/workspace/valuation-enquiry-prefill',
-  estateWelcomeImage, '/office-assets',
-  '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents',
-  '/api/today', '/api/drafts', '/api/calendar-mock', '/api/todo', '/api/email', '/api/files', '/api/property-results', '/api/property-files', '/api/document-previews',
-  '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo', '/api/agency-email-addresses', '/api/website-pages',
-  '/website/v1/staff',
-];
-
-const sharedAccountWorkspacePaths = new Set([
-  '/api/workspace', '/api/workspace/launch', '/api/workspace/stop', '/api/workspace/upload',
-]);
-
-function isSharedWorkspacePath(pathname: string): boolean {
-  if (pathname === websitePublicSitePath) return false;
-  if (pathname === '/website/v1/public/news' || pathname.startsWith('/website/v1/public/news/')) return false;
-  if (pathname.startsWith('/website/v1/public/pages/')) return false;
-  if (sharedAccountWorkspacePaths.has(pathname)) return false;
-  return !sharedAccountPaths.some(path => pathname === path || pathname.startsWith(`${path}/`));
-}
-
-function requestCookie(request: Request, name: string): string | undefined {
-  return request.headers.get('cookie')?.split(';').map(value => value.trim())
-    .find(value => value.startsWith(`${name}=`))?.slice(name.length + 1);
-}
-
-function workspaceCookie(env: Env, token: string): string {
-  const name = env.ENVIRONMENT === 'local' ? 'office_workspace' : '__Host-office_workspace';
-  return `${name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800${env.ENVIRONMENT === 'local' ? '' : '; Secure'}`;
-}
-
-function accountScreen(screen: string | null | undefined): string | undefined {
-  if (!screen) return undefined;
-  const section = accountLaunchSection.safeParse(screen.split('/')[0]).data;
-  if (!section) return undefined;
-  if (accountLaunchDestination(section, `#${screen}`)) return screen;
-  return accountLaunchDestination(section, `#${section}`) ? section : undefined;
-}
-
-function sharedAccountEntry(url: URL, env: Env, preferredScreen?: string): Response {
-  const target = new URL(`/account${url.search}`, env.APP_ORIGIN);
-  const screen = accountScreen(preferredScreen) ?? accountScreen(url.searchParams.get('screen'));
-  if (screen) target.hash = screen;
-  return new Response(null, { status: 303, headers: {
-    location: target.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-  } });
-}
-
-function legacyWorkspaceAccountEntry(url: URL, env: Env): Response | undefined {
-  if (url.pathname === '/' || url.pathname === '/index.html') return sharedAccountEntry(url, env);
-  let path: string;
-  try { path = decodeURIComponent(url.pathname).replace(/^\/+|\/+$/gu, ''); }
-  catch { return undefined; }
-  const screen = accountScreen(path);
-  return screen ? sharedAccountEntry(url, env, screen) : undefined;
-}
 async function openSharedWorkspace(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const accountToken = requestCookie(request, sessionCookie(env));

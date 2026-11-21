@@ -410,14 +410,19 @@ test('office logo upload and brochure style save preserve type, organisation and
   });
   await page.goto('/account-proof#/settings/agency');
 
-  await page.getByLabel('Choose office logo').setInputFiles({ name: 'proof.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 78, 71]) });
+  const officeLogoInput = page.getByLabel('Choose office logo');
+  await officeLogoInput.focus();
+  await expect(officeLogoInput).toBeFocused();
+  await officeLogoInput.setInputFiles({ name: 'proof.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 78, 71]) });
   await expect(page.getByRole('status').filter({ hasText: 'Office logo saved.' })).toBeVisible();
   expect(logoUploads).toBe(1);
   await expect(page.getByAltText('Proof agency office logo')).toHaveAttribute('src', officeLogoURL ?? '');
 
   await page.getByText('Brochure style', { exact: true }).click();
   await page.getByLabel('Brand name').fill('Proof updated');
-  await expect(page.getByLabel('Choose brochure logo')).toBeAttached();
+  const brochureLogoInput = page.getByLabel('Choose brochure logo');
+  await brochureLogoInput.focus();
+  await expect(brochureLogoInput).toBeFocused();
   await expect(page.getByText('No brochure logo is saved.')).toBeVisible();
   await page.getByRole('button', { name: 'Save brochure style' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Brochure style saved.' })).toBeVisible();

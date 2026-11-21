@@ -20,7 +20,7 @@ export async function privateWorkspace(env: Env, principal: Principal): Promise<
   return row;
 }
 export async function audit(env: Env, action: string, outcome: string, principal?: Pick<Principal, 'userId' | 'organisationId'>, target?: string): Promise<void> {
-  await env.DB.prepare('INSERT INTO audit_events VALUES(?,?,?,?,?,?,?)')
+  await env.DB.prepare('INSERT INTO audit_events(id,organisation_id,user_id,action,target_id,outcome,created_at) VALUES(?,?,?,?,?,?,?)')
     .bind(crypto.randomUUID(), principal?.organisationId ?? null, principal?.userId ?? null, action, target ?? null, outcome, now()).run();
 }
 export async function consumeModelRequest(env: Env, organisationId: string): Promise<boolean> {

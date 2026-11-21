@@ -31,6 +31,27 @@ describe('encrypted grant lifecycle',()=>{
     await expect(vault.access('c', 1)).rejects.toThrow('Reconnect this Google account');
     expect(db.raw.prepare("SELECT status FROM connections WHERE id='c'").get()).toEqual({ status: 'needs_auth' });
   });
+  it('requires reconnect if Google narrows the confirmed permissions during refresh', async () => {
+    const { vault, grant, db } = await fixture();
+    await vault.save({ ...grant, provider: 'google', scopes: [googleConsentMarker,
+      'https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/calendar.events.readonly'] });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ access_token: 'new-token', expires_in: 3600,
+      scope: 'https://www.googleapis.com/auth/gmail.readonly' })));
+    await expect(vault.access('c', 1)).rejects.toThrow('Reconnect this Google account');
+    expect(db.raw.prepare("SELECT status FROM connections WHERE id='c'").get()).toEqual({ status: 'needs_auth' });
+  });
+  it('requires reconnect if Microsoft narrows permissions and accepts equivalent scope representations', async () => {
+    const { vault, grant, db } = await fixture();
+    await vault.save({ ...grant, scopes: ['https://graph.microsoft.com/Mail.Read', 'Calendars.Read'] });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ access_token: 'new-token', expires_in: 3600,
+      scope: 'Calendars.Read Mail.Read Mail.Read' })));
+    expect(await vault.access('c', 1)).toBe('new-token');
+    await vault.save({ ...grant, accessToken: 'expired-again', scopes: ['Mail.Read', 'Calendars.Read'] });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ access_token: 'narrow-token', expires_in: 3600,
+      scope: 'Mail.Read' })));
+    await expect(vault.access('c', 1)).rejects.toThrow('Reconnect this Microsoft account');
+    expect(db.raw.prepare("SELECT status FROM connections WHERE id='c'").get()).toEqual({ status: 'needs_auth' });
+  });
   it('rejects token redirects without forwarding a refresh token',async()=>{const{vault}=await fixture();const fetch=vi.fn(async(_url:RequestInfo|URL,_init?:RequestInit)=>new Response(null,{status:307,headers:{location:'https://untrusted.example/token'}}));vi.stubGlobal('fetch',fetch);await expect(vault.access('c',1)).rejects.toThrow();expect(fetch).toHaveBeenCalledOnce();expect(fetch.mock.calls[0]?.[1]).toMatchObject({redirect:'manual'});});
   it('bounds a malformed refresh response before parsing it',async()=>{const{vault}=await fixture();const fetch=vi.fn(async()=>new Response('x'.repeat(1024*1024+1)));vi.stubGlobal('fetch',fetch);await expect(vault.access('c',1)).rejects.toThrow('too large');expect(fetch).toHaveBeenCalledOnce();});
   it('removes a Google grant locally without calling the provider revoke endpoint',async()=>{const{vault,grant,values}=await fixture();await vault.save({...grant,provider:'google'});const fetch=vi.fn();vi.stubGlobal('fetch',fetch);await vault.disconnectLocal('c',2);expect(fetch).not.toHaveBeenCalled();expect(values.has('encrypted')).toBe(false);expect(values.get('generation')).toBe(2);});
