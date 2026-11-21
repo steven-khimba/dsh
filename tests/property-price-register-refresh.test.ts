@@ -233,7 +233,7 @@ describe('Property Price Register snapshots', () => {
       fetcher, now: new Date('2026-11-21T08:00:00.000Z'),
     })).resolves.toMatchObject({ outcome: 'unchanged' });
     expect(fetcher).toHaveBeenCalledWith(propertyPriceRegisterSourceUrl, expect.objectContaining({
-      redirect: 'error', headers: expect.objectContaining({}),
+      redirect: 'manual', headers: expect.objectContaining({}),
     }));
     const headers = fetcher.mock.calls[0]![1]!.headers as Headers;
     expect(headers.get('if-none-match')).toBe('fixture-etag');
@@ -253,6 +253,15 @@ describe('Property Price Register snapshots', () => {
     })).resolves.toMatchObject({ outcome: 'unchanged', manifest: { sourceEtag: 'next-etag' } });
     expect(files.objects.size).toBe(objectCount);
     expect(files.putCount).toBe(priorPuts + 1);
+  });
+
+  it('rejects source redirects without publishing register data', async () => {
+    const files = new MemoryR2();
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.redirect('https://example.test/another-source.zip'));
+    await expect(refreshPropertyPriceRegisterSnapshot(files as unknown as R2Bucket, { fetcher }))
+      .rejects.toThrow('Property Price Register refresh returned 302.');
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(propertyPriceRegisterSourceUrl, expect.objectContaining({ redirect: 'manual' }));
+    expect(files.putCount).toBe(0);
   });
 
   it('prunes only old unprotected snapshot shards', async () => {

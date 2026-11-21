@@ -285,7 +285,7 @@ export async function refreshPropertyPriceRegisterSnapshot(files: R2Bucket, opti
   if (current.manifest?.version === 2 && current.manifest.sourceEtag) headers.set('if-none-match', current.manifest.sourceEtag);
   if (current.manifest?.version === 2 && current.manifest.sourceLastModified) headers.set('if-modified-since', current.manifest.sourceLastModified);
   const response = await (options.fetcher ?? fetch)(propertyPriceRegisterSourceUrl, {
-    headers, redirect: 'error', signal: AbortSignal.timeout(30_000),
+    headers, redirect: 'manual', signal: AbortSignal.timeout(30_000),
   });
   if (response.status === 304 && current.manifest?.version === 2) {
     await response.body?.cancel();
