@@ -1,5 +1,8 @@
 import type { OfficeClient } from './office-client.js';
 import { createAuditClient, type AuditCursor, type AuditPage, type AuditSearchFilters } from './audit-client.js';
+import { parseAgencyEmailAddress, type AgencyEmailAddress } from './agency-email-address.js';
+
+export type { AgencyEmailAddress } from './agency-email-address.js';
 
 export type Appearance = 'system' | 'light' | 'dark';
 export type ConnectionProvider = 'google' | 'microsoft';
@@ -43,12 +46,6 @@ export interface BrochureStyle {
 export interface VersionedBrochureStyle {
   readonly revision: number;
   readonly style: BrochureStyle;
-}
-
-export interface AgencyEmailAddress {
-  readonly id: string;
-  readonly label: string;
-  readonly address: string;
 }
 
 export interface SettingsClient {
@@ -155,13 +152,7 @@ function parseEmailAddresses(value: unknown, expectedOrganisationId: string): re
   if (response?.['organisationId'] !== expectedOrganisationId || !Array.isArray(response['addresses'])) {
     throw new Error('The email address settings belong to a different organisation.');
   }
-  return response['addresses'].map(value => {
-    const item = record(value);
-    if (!item || typeof item['id'] !== 'string' || typeof item['label'] !== 'string' || typeof item['address'] !== 'string') {
-      throw new Error('The email address settings response was not valid.');
-    }
-    return { id: item['id'], label: item['label'], address: item['address'] };
-  });
+  return response['addresses'].map(value => parseAgencyEmailAddress(value, 'settings'));
 }
 
 export function createSettingsClient(client: OfficeClient): SettingsClient {

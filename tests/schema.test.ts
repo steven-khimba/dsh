@@ -7,6 +7,7 @@ const schema = readFileSync('db/schema.sql', 'utf8');
 const websitePagesOperation = readFileSync('db/operations/add-estate-website-pages.sql', 'utf8');
 const websiteMediaOperation = readFileSync('db/operations/add-estate-website-media.sql', 'utf8');
 const websitePagePause = readFileSync('db/operations/pause-estate-website-page-writes.sql', 'utf8');
+const estateQueryIndexesOperation = readFileSync('db/operations/add-estate-query-indexes.sql', 'utf8');
 const expectedTables = [
   'audit_events',
   'connections',
@@ -60,6 +61,7 @@ const expectedIndexes = [
   'estate_assets_property',
   'estate_assets_provenance',
   'estate_brand_analysis_job_owner',
+  'estate_campaign_files_campaign_lookup',
   'estate_draft_material_expiry',
   'estate_draft_material_owner',
   'estate_history_property',
@@ -69,6 +71,7 @@ const expectedIndexes = [
   'estate_jobs_target_updated',
   'estate_one_active_brand',
   'estate_operation_receipts_expiry',
+  'estate_property_messages_property_history',
   'estate_voice_drafts_owner',
   'estate_voice_notes_property',
   'estate_voice_quota_day',
@@ -175,6 +178,26 @@ describe('greenfield database schema', () => {
 });
 
 describe('greenfield database configuration', () => {
+  it('adds the estate campaign and property history query indexes idempotently', () => {
+    const raw = freshDatabase();
+    raw.exec('DROP INDEX estate_campaign_files_campaign_lookup; DROP INDEX estate_property_messages_property_history;');
+    raw.exec(estateQueryIndexesOperation);
+    raw.exec(estateQueryIndexesOperation);
+
+    const indexes = raw.prepare(`
+      SELECT name FROM sqlite_schema
+      WHERE type='index' AND name IN (
+        'estate_campaign_files_campaign_lookup',
+        'estate_property_messages_property_history'
+      )
+      ORDER BY name
+    `).all().map(row => row.name);
+    expect(indexes).toEqual([
+      'estate_campaign_files_campaign_lookup',
+      'estate_property_messages_property_history',
+    ]);
+  });
+
   it('blocks deployment when required columns or guards are missing', () => {
     const raw = freshDatabase();
     raw.exec('DROP TRIGGER estate_job_asset_guard; DROP TRIGGER estate_voice_note_source_deleted; ALTER TABLE estate_assets DROP COLUMN delete_requested_at;');

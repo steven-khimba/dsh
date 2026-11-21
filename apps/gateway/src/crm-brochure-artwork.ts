@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isBrochureCataloguePhotoUrl } from './crm-catalogue-photo.js';
+import { isBrochureCataloguePhotoUrl } from './catalogue-photo.js';
 
 export const photoSection = z.enum(['Property', 'Accommodation', 'Garden']);
 const artworkManifest = z.object({

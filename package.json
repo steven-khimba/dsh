@@ -40,6 +40,7 @@
     "db:upgrade:agency-email-addresses": "node scripts/upgrade-agency-email-addresses.mjs",
     "db:upgrade:valuation-learning": "node scripts/upgrade-valuation-learning.mjs",
     "db:upgrade:brochure-table-names": "node scripts/upgrade-dsh-brochure-table-names.mjs",
+    "db:upgrade:estate-query-indexes": "node scripts/upgrade-estate-query-indexes.mjs",
     "db:init": "node scripts/bootstrap.mjs --init-database",
     "db:verify": "node scripts/verify-database.mjs",
     "smoke": "node scripts/smoke.mjs",

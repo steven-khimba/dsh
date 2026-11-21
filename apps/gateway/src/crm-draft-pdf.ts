@@ -2,7 +2,7 @@ import fontkit from '@pdf-lib/fontkit';
 import { PDFDocument, PageSizes, StandardFonts, clip, endPath, popGraphicsState, pushGraphicsState, rectangle, rgb } from 'pdf-lib';
 import type { PDFFont, PDFImage, RGB } from 'pdf-lib';
 import { z } from 'zod';
-import { fetchCataloguePhoto } from './crm-catalogue-photo.js';
+import { fetchCataloguePhoto } from './catalogue-photo.js';
 
 import { embedBrochureLogo } from './crm-brochure-style.js';
 import type { BrochureFonts, BrochureStyle } from './crm-brochure-style.js';

@@ -14,7 +14,7 @@ import {
   type DshBrochureRenderRequest,
 } from './brochure-contract.js';
 import { membership } from './db.js';
-import { CataloguePhotoError, fetchCataloguePhoto } from './crm-catalogue-photo.js';
+import { CataloguePhotoError, fetchCataloguePhoto } from './catalogue-photo.js';
 import { draftProperty, renderDraftPdf } from './crm-draft-pdf.js';
 import { loadBrochureArtwork } from './crm-brochure-artwork.js';
 import { brochureStyleUpdate, loadBrochureFonts, maxBrochureStyleBytes, validateBrochureLogo, workspaceBrochureStyle } from './crm-brochure-style.js';

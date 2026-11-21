@@ -1,8 +1,6 @@
-export interface AgencyEmailAddress {
-  readonly id: string;
-  readonly label: string;
-  readonly address: string;
-}
+import { parseAgencyEmailAddress, type AgencyEmailAddress } from './agency-email-address.js';
+
+export type { AgencyEmailAddress } from './agency-email-address.js';
 
 export interface SharedMailboxMessage {
   readonly id: string;
@@ -42,13 +40,7 @@ function requestHeaders(organisationId: string): HeadersInit {
 }
 
 function parseAddress(value: unknown): AgencyEmailAddress {
-  const item = record(value);
-  if (!item || typeof item['id'] !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/u.test(item['id'])
-    || typeof item['label'] !== 'string' || item['label'].length < 1 || item['label'].length > 80
-    || typeof item['address'] !== 'string' || item['address'].length < 3 || item['address'].length > 254) {
-    throw new Error('The agency email address response was not valid.');
-  }
-  return { id: item['id'], label: item['label'], address: item['address'] };
+  return parseAgencyEmailAddress(value, 'agency');
 }
 
 function parseMessage(value: unknown): SharedMailboxMessage {

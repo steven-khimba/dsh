@@ -225,6 +225,8 @@ CREATE TABLE estate_campaign_files (
   digest TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE INDEX estate_campaign_files_campaign_lookup
+  ON estate_campaign_files(organisation_id,campaign_id,created_at);
 
 CREATE TABLE estate_storage_deletions (
   storage_key TEXT PRIMARY KEY,
@@ -317,6 +319,8 @@ CREATE TABLE estate_property_messages (
   job_id TEXT REFERENCES estate_jobs(id) DEFERRABLE INITIALLY DEFERRED,
   created_at INTEGER NOT NULL
 );
+CREATE INDEX estate_property_messages_property_history
+  ON estate_property_messages(organisation_id,property_id,created_at DESC);
 
 CREATE TABLE estate_history (
   id TEXT PRIMARY KEY,
