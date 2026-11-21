@@ -29,6 +29,12 @@
   "baselineDynamicDeclarations": [],
   "approvals": [
     {
+      "name": "eircode_address_cache",
+      "purpose": "Cache one user-independent public or licensed address lookup per normalised Eircode, including provenance, optional WGS84 coordinates and bounded inline revision history, without storing private chat or CRM property relationships.",
+      "approvedAt": "2026-11-21",
+      "userApproval": "Yes do the d1 database option, make sure there is audit data of changes and any extra data we might have like coordinates etc"
+    },
+    {
       "name": "contact",
       "purpose": "Store recipient addresses, names and usage data for the private dsh-email workspace address book.",
       "approvedAt": "2026-11-21",

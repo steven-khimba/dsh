@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { importPropertyPriceRegisterArchive, prunePropertyPriceRegisterSnapshots, refreshPropertyPriceRegisterSnapshot } from '../apps/gateway/src/property-price-register-refresh.js';
 import { propertyPriceRegisterCsvHeader, propertyPriceRegisterManifestKey, propertyPriceRegisterSourceUrl } from '../apps/gateway/src/property-price-register-snapshot.js';
 import { lookupEircode, searchPropertyPriceRegister } from '../apps/gateway/src/property-price-register.js';
+import { cacheEircodeAddress } from '../apps/gateway/src/eircode-address-cache.js';
+import { environment } from './helpers.js';
 
 function crc32(bytes: Uint8Array): number {
   let crc = 0xffffffff;
@@ -149,59 +151,99 @@ describe('Property Price Register snapshots', () => {
     expect(files.objects.get(propertyPriceRegisterManifestKey)!.bytes).toEqual(lastGood);
   });
 
-  it('shares exact lookup results across the new and existing tools and reads only the active snapshot cache', async () => {
+  it('shares D1 lookups, retains change history and bypasses stale snapshot rows', async () => {
+    const { db, env } = await environment();
     const files = new MemoryR2();
     const first = await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
       row('12/09/2025', '1 EXAMPLE ROAD, NAAS', 'Kildare', '656,000.00', 'W91 Y04D'),
     ]), source());
-    const cacheKey = `property-price-register/snapshots/${first.manifest.snapshotId}/address-cache/v1/W91Y04D.json`;
     const get = vi.spyOn(files, 'get');
     const signal = new AbortController().signal;
-    await expect(lookupEircode({ eircode: 'w91y04d' }, files, signal)).resolves.toMatchObject({
+    await expect(lookupEircode({ eircode: 'w91y04d' }, files, signal, env.DB)).resolves.toMatchObject({
       outcome: 'matched', eircode: 'W91 Y04D', snapshot: { id: first.manifest.snapshotId },
-      match: { address: '1 EXAMPLE ROAD, NAAS', sale_date: '2025-09-12', shard: '2025/Kildare', row: 1 },
+      match: { address: '1 EXAMPLE ROAD, NAAS', sale_date: '2025-09-12', shard: '2025/Kildare', row: 1, coordinates: null },
     });
     expect(get.mock.calls.flat()).toContain(first.manifest.shards['2025/Kildare']!.key);
-    expect(files.objects.has(cacheKey)).toBe(true);
+    const current = () => db.raw.prepare('SELECT * FROM eircode_address_cache WHERE eircode=?').get('W91Y04D')!;
+    expect(current()).toMatchObject({ source_version: first.manifest.snapshotId, revision: 1, history_json: '[]' });
+
     get.mockClear();
-    await expect(searchPropertyPriceRegister({ eircode: 'W91 Y04D' }, files, signal)).resolves.toMatchObject({
+    await expect(searchPropertyPriceRegister({ eircode: 'W91 Y04D' }, files, signal, env.DB)).resolves.toMatchObject({
       outcome: 'matched', sales: [{ address: '1 EXAMPLE ROAD, NAAS', price_eur: 656000 }],
     });
-    expect(get.mock.calls.flat()).toEqual([propertyPriceRegisterManifestKey, cacheKey]);
+    expect(get.mock.calls.flat()).toEqual([propertyPriceRegisterManifestKey]);
+    expect(current().revision).toBe(1);
+
+    const { details_json } = current();
+    const enrichment = {
+      eircode: 'W91Y04D', address: '1 EXAMPLE ROAD, NAAS', county: 'Kildare',
+      latitude: 53.219, longitude: -6.663, source: 'property_price_register',
+      source_url: propertyPriceRegisterSourceUrl, source_version: first.manifest.snapshotId,
+      source_record_reference: '2025/Kildare:1', source_published_at: source().checkedAt,
+      details: { ...JSON.parse(String(details_json)), coordinateSource: 'https://example.test/geodata' },
+    };
+    await cacheEircodeAddress(env.DB, enrichment);
+    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal, env.DB)).resolves.toMatchObject({
+      match: { coordinates: { latitude: 53.219, longitude: -6.663, source: 'https://example.test/geodata' } },
+    });
 
     const second = await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
       row('12/09/2025', '2 EXAMPLE ROAD, NAAS', 'Kildare', '656,000.00', 'W91 Y04D'),
     ]), source('2026-11-21T07:37:00.000Z'), await files.get(propertyPriceRegisterManifestKey), first.manifest);
-    get.mockClear();
-    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal)).resolves.toMatchObject({
-      outcome: 'matched', snapshot: { id: second.manifest.snapshotId }, match: { address: '2 EXAMPLE ROAD, NAAS' },
+    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal, env.DB)).resolves.toMatchObject({
+      outcome: 'matched', snapshot: { id: second.manifest.snapshotId }, match: { address: '2 EXAMPLE ROAD, NAAS', coordinates: null },
     });
-    expect(get.mock.calls.flat()).not.toContain(cacheKey);
+    await cacheEircodeAddress(env.DB, enrichment);
+    expect(current()).toMatchObject({ address: '2 EXAMPLE ROAD, NAAS', revision: 3, latitude: null, longitude: null });
+    expect(JSON.parse(String(current().history_json))).toMatchObject([
+      { revision: 1, address: '1 EXAMPLE ROAD, NAAS', latitude: null, source_record_reference: '2025/Kildare:1' },
+      { revision: 2, address: '1 EXAMPLE ROAD, NAAS', latitude: 53.219, longitude: -6.663,
+        details: { coordinateSource: 'https://example.test/geodata' } },
+    ]);
   });
 
-  it('falls through bad caches and skips writes for unresolved addresses', async () => {
+  it('uses register data during D1 failures and leaves unresolved addresses out of the cache', async () => {
+    const { db, env } = await environment();
     const files = new MemoryR2();
     const { manifest } = await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
       row('12/09/2025', '1 EXAMPLE ROAD, NAAS', 'Kildare', '656,000.00', 'W91 Y04D'),
       row('13/09/2025', '1 MAIN STREET, NAAS', 'Kildare', '400,000.00', 'W91 C3F4'),
       row('14/09/2025', '2 MAIN STREET, NAAS', 'Kildare', '410,000.00', 'W91 C3F4'),
     ]), source());
-    const cacheKey = `property-price-register/snapshots/${manifest.snapshotId}/address-cache/v1/W91Y04D.json`;
     const get = vi.spyOn(files, 'get');
     const signal = new AbortController().signal;
-    await expect(lookupEircode({ eircode: '../W91 Y04D' }, files, signal)).rejects.toThrow();
+    await expect(lookupEircode({ eircode: '../W91 Y04D' }, files, signal, env.DB)).rejects.toThrow();
     expect(get).not.toHaveBeenCalled();
-    await files.put(cacheKey, 'invalid JSON');
-    files.failKey = /address-cache/u;
-    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal)).resolves.toMatchObject({ outcome: 'matched' });
+    const brokenD1 = { prepare: vi.fn(() => { throw new Error('D1 unavailable'); }) };
+    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal, brokenD1)).resolves.toMatchObject({ outcome: 'matched' });
     expect(get.mock.calls.flat()).toContain(manifest.shards['2025/Kildare']!.key);
-    files.failKey = undefined;
+    await lookupEircode({ eircode: 'W91 Y04D' }, files, signal, env.DB);
+    db.raw.prepare("UPDATE eircode_address_cache SET details_json='{}' WHERE eircode='W91Y04D'").run();
+    get.mockClear();
+    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal, env.DB)).resolves.toMatchObject({ outcome: 'matched' });
+    expect(get.mock.calls.flat()).toContain(manifest.shards['2025/Kildare']!.key);
     get.mockRejectedValueOnce(new Error('manifest read failed'));
-    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal)).resolves.toMatchObject({ outcome: 'unavailable', match: null });
-    const puts = files.putCount;
-    await expect(lookupEircode({ eircode: 'W91 C3F4' }, files, signal)).resolves.toMatchObject({ outcome: 'ambiguous', match: null });
-    await expect(lookupEircode({ eircode: 'W91 X0T2' }, files, signal)).resolves.toMatchObject({ outcome: 'no_match', match: null });
-    expect(files.putCount).toBe(puts);
+    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal, env.DB)).resolves.toMatchObject({ outcome: 'unavailable', match: null });
+    await expect(lookupEircode({ eircode: 'W91 C3F4' }, files, signal, env.DB)).resolves.toMatchObject({ outcome: 'ambiguous', match: null });
+    await expect(lookupEircode({ eircode: 'W91 X0T2' }, files, signal, env.DB)).resolves.toMatchObject({ outcome: 'no_match', match: null });
+    expect(db.raw.prepare('SELECT eircode FROM eircode_address_cache').all()).toEqual([{ eircode: 'W91Y04D' }]);
+  });
+
+  it('keeps the previous 24 D1 revisions and skips duplicate evidence', async () => {
+    const { db, env } = await environment();
+    const record = {
+      eircode: 'W91Y04D', address: 'Example Road', county: 'Kildare',
+      latitude: null, longitude: null, source: 'property_price_register', source_url: propertyPriceRegisterSourceUrl,
+      source_record_reference: '2025/Kildare:1', source_published_at: source().checkedAt, details: {},
+    };
+    for (let n = 1; n <= 26; n += 1) {
+      await cacheEircodeAddress(env.DB, { ...record, source_version: String(n) });
+    }
+    await cacheEircodeAddress(env.DB, { ...record, source_version: '26' });
+    const stored = db.raw.prepare('SELECT revision, history_json FROM eircode_address_cache').get()!;
+    expect(stored.revision).toBe(26);
+    expect(JSON.parse(String(stored.history_json)).map((entry: { revision: number }) => entry.revision))
+      .toEqual(Array.from({ length: 24 }, (_, index) => index + 2));
   });
 
   it('rejects reordered rows and a corrupt ZIP checksum before publishing', async () => {

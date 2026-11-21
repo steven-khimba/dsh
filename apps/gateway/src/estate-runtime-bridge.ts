@@ -141,7 +141,7 @@ async function campaign(env:Env,workspace:WorkspaceRecord,campaignId:string):Pro
   return jsonResponse({campaign:selectedCampaign(env,detail.body.campaign)});
 }
 
-const registerLookups = new Map<string, (input: unknown, files: R2Bucket, signal: AbortSignal) => Promise<unknown>>([
+const registerLookups = new Map<string, (input: unknown, files: R2Bucket, signal: AbortSignal, db: D1Database) => Promise<unknown>>([
   [valuationPriceRegisterPath, checkPropertyPriceRegister],
   [valuationPriceRegisterSearchPath, searchPropertyPriceRegister],
   [valuationEircodeLookupPath, lookupEircode],
@@ -157,7 +157,7 @@ async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspac
   if(lookup&&request.method==='POST'){
     if(!conversation||request.headers.get('x-office-session-id')!==conversation.sessionId)return jsonResponse({error:'Register tools require the active private conversation.',code:'active_conversation_required'},403);
     const query=await boundedJson(request, 8 * 1024);
-    return jsonResponse(await lookup(query, env.FILES, request.signal));
+    return jsonResponse(await lookup(query, env.FILES, request.signal, env.DB));
   }
   // Learning is an explicit, bounded exception to the read-only brochure bridge.
   // The routed handler derives agency membership and roles from this workspace,

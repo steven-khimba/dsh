@@ -1,8 +1,9 @@
 import { z } from 'zod';
-import { boundedBody, boundedJson, sha256Hex } from './security.js';
+import { boundedBody, sha256Hex } from './security.js';
+import { cacheEircodeAddress, readCachedEircodeAddress } from './eircode-address-cache.js';
 import {
   parsePriceRegisterSnapshot, priceRegisterEircodeShardKey, priceRegisterShardKey, propertyPriceRegisterCounties, propertyPriceRegisterCsvHeader,
-  propertyPriceRegisterEircodeIndexHeader, propertyPriceRegisterManifestKey, propertyPriceRegisterPrefix, propertyPriceRegisterSourceUrl,
+  propertyPriceRegisterEircodeIndexHeader, propertyPriceRegisterManifestKey, propertyPriceRegisterSourceUrl,
   type PriceRegisterSnapshotManifest,
 } from './property-price-register-snapshot.js';
 
@@ -31,10 +32,10 @@ const checkSchema = z.strictObject({
 type Check = z.infer<typeof checkSchema>;
 type Candidate = Check['candidates'][number];
 type SnapshotBucket = Pick<R2Bucket, 'get'>;
-type SearchBucket = SnapshotBucket & {
-  put(key: string, value: string, options: R2PutOptions): Promise<unknown>;
-};
 type IndexedSnapshot = Extract<PriceRegisterSnapshotManifest, { version: 2 }>;
+type AddressDatabase = Pick<D1Database, 'prepare'>;
+type Coordinates = { latitude: number; longitude: number; source: string };
+const registerSource = 'property_price_register';
 
 async function readManifest(files: SnapshotBucket) {
   const object = await files.get(propertyPriceRegisterManifestKey);
@@ -98,6 +99,7 @@ const cachedSalesSchema = z.array(z.strictObject({
   size_description: z.string().nullable(),
   shard: z.string(),
 })).min(1).max(6);
+const storedEircodeDetails = z.object({ sales: cachedSalesSchema, coordinateSource: z.string().trim().min(1).max(500).optional() });
 
 function snapshotProvenance(manifest: PriceRegisterSnapshotManifest) {
   return {
@@ -159,12 +161,14 @@ function searchResponse(
   query: z.infer<typeof searchSchema>,
   outcome: 'matched' | 'ambiguous' | 'no_match' | 'unavailable',
   sales: SearchSale[],
+  coordinates?: Coordinates,
 ) {
   return {
     outcome, query, accessed_date: new Date().toISOString().slice(0, 10),
     source_url: manifest?.sourceUrl ?? propertyPriceRegisterSourceUrl,
     snapshot: manifest ? snapshotProvenance(manifest) : null,
     sales,
+    ...(coordinates ? { coordinates } : {}),
   };
 }
 
@@ -172,29 +176,33 @@ function ambiguousAddress(sales: SearchSale[]): boolean {
   return new Set(sales.map(sale => `${sale.county}/${normaliseAddress(sale.address, counties.parse(sale.county))}`)).size > 1;
 }
 
-async function cachedEircodeSales(files: SnapshotBucket, key: string, eircode: string, manifest: IndexedSnapshot) {
+async function cachedEircodeSales(db: AddressDatabase, eircode: string, manifest: IndexedSnapshot) {
   try {
-    const object = await files.get(key);
-    if (!object) return null;
-    const sales = cachedSalesSchema.parse(await boundedJson(new Response(object.body), 512 * 1024));
+    const record = await readCachedEircodeAddress(db, eircode, registerSource, manifest.snapshotId);
+    if (!record) return null;
+    const details = storedEircodeDetails.parse(JSON.parse(record.details_json));
+    const { sales } = details;
     const valid = sales.every(sale => sale.eircode === eircode
       && sale.shard === `${sale.sale_date.slice(0, 4)}/${sale.county}`
       && sale.row <= (manifest.shards[sale.shard]?.records ?? 0));
-    return valid && !ambiguousAddress(sales) ? sales : null;
+    if (!valid || ambiguousAddress(sales)) return null;
+    const coordinates = record.latitude !== null && record.longitude !== null && details.coordinateSource
+      ? { latitude: record.latitude, longitude: record.longitude, source: details.coordinateSource }
+      : undefined;
+    return { sales, coordinates };
   } catch {
     return null;
   }
 }
 
-async function searchExactEircode(query: z.infer<typeof eircodeSearch>, manifest: IndexedSnapshot, files: SearchBucket, signal: AbortSignal) {
+async function searchExactEircode(query: z.infer<typeof eircodeSearch>, manifest: IndexedSnapshot, files: SnapshotBucket, signal: AbortSignal, db?: AddressDatabase) {
   const eircode = normaliseEircode(query.eircode)!;
   const routingKey = eircode.slice(0, 3);
   const metadata = manifest.eircodeShards[routingKey];
   if (!metadata) return searchResponse(manifest, query, 'no_match', []);
-  const cacheKey = `${propertyPriceRegisterPrefix}snapshots/${manifest.snapshotId}/address-cache/v1/${eircode}.json`;
-  const cached = await cachedEircodeSales(files, cacheKey, eircode, manifest);
+  const cached = db && await cachedEircodeSales(db, eircode, manifest);
   signal.throwIfAborted();
-  if (cached) return searchResponse(manifest, query, 'matched', cached);
+  if (cached) return searchResponse(manifest, query, 'matched', cached.sales, cached.coordinates);
 
   const sales: SearchSale[] = [];
   const index = await readEircodeIndex(metadata, priceRegisterEircodeShardKey(manifest.snapshotId, routingKey), files, signal);
@@ -212,16 +220,22 @@ async function searchExactEircode(query: z.infer<typeof eircodeSearch>, manifest
   sales.sort((left, right) => right.sale_date.localeCompare(left.sale_date));
   const selected = sales.slice(0, 6);
   if (ambiguousAddress(sales)) return searchResponse(manifest, query, 'ambiguous', selected);
-  // Each successful lookup for this snapshot writes the same public register rows.
-  await files.put(cacheKey, JSON.stringify(selected), {
-    httpMetadata: { contentType: 'application/json' },
-  }).catch(() => undefined);
+  if (db) {
+    const match = selected[0]!;
+    // The register does not publish coordinates.
+    await cacheEircodeAddress(db, {
+      eircode, address: match.address, county: match.county, latitude: null, longitude: null,
+      source: registerSource, source_url: manifest.sourceUrl, source_version: manifest.snapshotId,
+      source_record_reference: `${match.shard}:${match.row}`, source_published_at: manifest.refreshedAt,
+      details: { sales: selected },
+    }).catch(() => undefined);
+  }
   signal.throwIfAborted();
   return searchResponse(manifest, query, 'matched', selected);
 }
 
 /** Search the verified local snapshot before using public web search. */
-export async function searchPropertyPriceRegister(input: unknown, files: SearchBucket, signal: AbortSignal) {
+export async function searchPropertyPriceRegister(input: unknown, files: SnapshotBucket, signal: AbortSignal, db?: AddressDatabase) {
   const query = searchSchema.parse(input);
   const manifest = await readManifest(files).catch(() => null);
   signal.throwIfAborted();
@@ -229,7 +243,7 @@ export async function searchPropertyPriceRegister(input: unknown, files: SearchB
   try {
     if ('eircode' in query) {
       if (manifest.version !== 2) return searchResponse(manifest, query, 'unavailable', []);
-      return await searchExactEircode(query, manifest, files, signal);
+      return await searchExactEircode(query, manifest, files, signal, db);
     }
     const sales: SearchSale[] = [];
     const valuationYear = Number(query.valuation_date.slice(0, 4));
@@ -251,14 +265,17 @@ export async function searchPropertyPriceRegister(input: unknown, files: SearchB
   }
 }
 
-export async function lookupEircode(input: unknown, files: SearchBucket, signal: AbortSignal) {
+export async function lookupEircode(input: unknown, files: SnapshotBucket, signal: AbortSignal, db?: AddressDatabase) {
   const query = eircodeSearch.parse(input);
   const eircode = normaliseEircode(query.eircode)!;
-  const { outcome, accessed_date, source_url, snapshot, sales } = await searchPropertyPriceRegister(query, files, signal);
+  const { outcome, accessed_date, source_url, snapshot, sales, coordinates } = await searchPropertyPriceRegister(query, files, signal, db);
   const sale = outcome === 'matched' ? sales[0] : undefined;
   return {
     outcome, eircode: `${eircode.slice(0, 3)} ${eircode.slice(3)}`, accessed_date, source_url, snapshot,
-    match: sale ? { address: sale.address, county: sale.county, sale_date: sale.sale_date, shard: sale.shard, row: sale.row } : null,
+    match: sale ? {
+      address: sale.address, county: sale.county, sale_date: sale.sale_date, shard: sale.shard, row: sale.row,
+      coordinates: coordinates ?? null,
+    } : null,
   };
 }
 

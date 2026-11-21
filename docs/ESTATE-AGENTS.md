@@ -11,7 +11,8 @@ chat, include the Eircode, address, reference or property name. The skill uses a
 supplied Eircode without asking you to confirm the address. It uses a unique
 exact CRM match when available. For an off-file property with a missing address,
 the workspace's `lookup_eircode` tool searches the local Residential Property
-Price Register and caches exact, unambiguous matches for the active snapshot.
+Price Register and caches exact, unambiguous matches in D1. Each Eircode
+retains its source references, verification date and recent changes.
 The skill uses a targeted web search if needed and keeps web evidence in the
 individual valuation. Residential comparable research follows the
 same local-first order. Address or name searches without an Eircode still use

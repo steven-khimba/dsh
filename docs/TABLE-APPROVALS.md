@@ -24,6 +24,26 @@ new store. The ownership inventory cannot grant approval by itself.
 
 ## New approvals
 
+### 2026-11-21 — Shared Eircode address cache
+
+Exact user approval: **“Yes do the d1 database option, make sure there is audit
+data of changes and any extra data we might have like coordinates etc”**. This
+responded to the proposal: **“I’d use `eircode_address_cache` in the existing D1
+database, with one row per normalised Eircode and fields for the address, source,
+source record reference and verification date.”** The user had also confirmed the
+intended entity immediately beforehand: **“I thought we were creating a new
+address table keyed by eircode?”**
+
+`eircode_address_cache` is a shared, user-independent lookup cache keyed by one
+normalised Eircode. It stores the latest address, optional WGS84 coordinates,
+source provenance, publication and verification timestamps, extra public-source
+details, and an inline bounded audit history of prior revisions. Its owner is the
+DSH workspace lookup service. It may contain only facts derived from licensed or
+public evidence; it must not contain private chat content, CRM property identity,
+an organisation relationship or a user relationship. CRM remains the sole
+mutable authority for property records. Audit history is retained inline in this
+table, so this approval covers no audit, staging, helper or relationship table.
+
 ### 2026-11-21 — Private email address book
 
 Exact user approval: **“I approve their creation and update the remaining dependencies”**,

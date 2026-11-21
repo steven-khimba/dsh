@@ -15,6 +15,7 @@ const expectedTables = [
   'dsh_brochure_reservations',
   'dsh_brochure_source_assets',
   'dsh_brochure_styles',
+  'eircode_address_cache',
   'estate_assets',
   'estate_brand_versions',
   'estate_campaign_approvals',
@@ -156,6 +157,11 @@ describe('greenfield database schema', () => {
     expect(columns(raw, 'estate_brand_versions')).toContain('analysis_job_id');
     expect(columns(raw, 'estate_assets')).toEqual(expect.arrayContaining(['delete_requested_at', 'is_generated', 'generated_by_job_id']));
     expect(columns(raw, 'estate_campaigns')).toContain('asset_ids');
+    expect(columns(raw, 'eircode_address_cache')).toEqual([
+      'eircode', 'address', 'county', 'latitude', 'longitude', 'source', 'source_url', 'source_version',
+      'source_record_reference', 'source_published_at', 'details_json', 'created_at', 'verified_at', 'revision',
+      'history_json',
+    ]);
     expect(columns(raw, 'estate_website_media')).toEqual([
       'id', 'organisation_id', 'kind', 'storage_key', 'digest', 'content_type', 'bytes', 'width', 'height', 'state',
       'upload_operation_id', 'upload_fingerprint', 'reservation_expires_at', 'created_by', 'created_at', 'verified_at',

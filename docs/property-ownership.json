@@ -39,6 +39,7 @@
     "connections": {"role": "service", "sources": ["db/schema.sql"]},
     "model_usage": {"role": "snapshot", "sources": ["db/schema.sql"]},
     "audit_events": {"role": "snapshot", "sources": ["db/schema.sql"]},
+    "eircode_address_cache": {"role": "snapshot", "sources": ["db/schema.sql", "db/operations/add-eircode-address-cache.sql"]},
     "estate_settings": {"role": "service", "sources": ["db/schema.sql"]},
     "estate_website_pages": {"role": "service", "sources": ["db/schema.sql", "db/operations/add-estate-website-pages.sql", "db/operations/upgrade-estate-website-page-site-scope.sql"]},
     "estate_website_page_versions": {"role": "child", "sources": ["db/schema.sql", "db/operations/add-estate-website-pages.sql", "db/operations/upgrade-estate-website-page-site-scope.sql"]},

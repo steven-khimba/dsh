@@ -147,6 +147,21 @@ deployment fails, keep the maintenance gate closed; do not retry, restore or
 resume until the reported state, live Worker version and recovery bookmark have
 been reviewed together.
 
+### Eircode address cache schema upgrade
+
+Before releasing the Eircode lookup Worker to an existing production database,
+apply the additive D1 migration and run the production schema verifier.
+
+```sh
+node scripts/run.mjs wrangler d1 execute dsh-office-production --remote --file db/operations/add-eircode-address-cache.sql --config .wrangler.production.json
+node scripts/verify-database.mjs production
+```
+
+The table starts empty and fills as staff resolve exact matches against the
+active Property Price Register snapshot. Existing R2 cache objects expire
+through snapshot cleanup. Keep the D1 table if rolling back the Worker so
+its address evidence and prior revisions remain available.
+
 ### Agency email address schema upgrade
 
 Existing databases created before the agency email address directory lack the

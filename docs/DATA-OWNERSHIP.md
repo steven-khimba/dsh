@@ -66,14 +66,17 @@ and protects the superseded copy during publication. Valuation drafts cite
 the source and snapshot date. The snapshot contains no CRM or client data
 and introduces no database table.
 
-The workspace Eircode lookup caches only exact, unambiguous public register
-matches. DSH owns these derived entries under the source snapshot's
-`address-cache/v1/` prefix, keyed by normalised Eircode and retaining the
-register row references. Entries are shared across workspaces, contain only
-register data, and never link to CRM records or include web evidence or private
-conversation data. Publishing a new snapshot invalidates earlier entries for
-lookup, and the existing snapshot cleanup reclaims their storage. The cache
-uses the existing R2 binding and requires no migration.
+DSH owns the shared `eircode_address_cache` in the existing D1 database. Each
+normalised Eircode identifies one current address derived from an exact,
+unambiguous public register match. The row stores source/version and record
+references, verification time, register evidence and optional WGS84
+coordinates with a source reference. The register supplies no coordinates.
+Updates retain the previous 24 address and evidence revisions with timestamps.
+Cache reads require the active snapshot for register-derived entries. A newer
+snapshot can update the row without losing its history. The cache has no CRM
+links, user IDs, private conversation data or web-derived evidence. The
+additive migration creates the table empty and lookups populate it from the
+active register. Existing R2 cache entries age out with their snapshots.
 
 Active agency members may contribute generalised feedback and explicitly reviewed
 trial outcomes. Owners and administrators use the signed-in account to start
