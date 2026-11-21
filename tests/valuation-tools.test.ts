@@ -20,6 +20,15 @@ it('checks all residential comparables in a single active-session register reque
   });
 });
 
+it('sends only the Eircode through the private workspace lookup tool', async () => {
+  const request = vi.fn(async () => ({ outcome: 'no_match', match: null }));
+  const tool = estateValuationTools({ ask: vi.fn() }, request).find(tool => tool.name === 'lookup_eircode')!;
+  await expect(tool.execute({ eircode: 'W91 X0T2' }, exec)).resolves.toMatchObject({ outcome: 'no_match' });
+  expect(request).toHaveBeenCalledExactlyOnceWith('/estate-agents/valuations/property-price-register/eircode', {
+    signal: exec.signal, sessionId: 'session-1', method: 'POST', body: { eircode: 'W91 X0T2' },
+  });
+});
+
 it('releases the valuation turn even when the client keeps a timed question open', async () => {
   vi.useFakeTimers();
   const restrict = vi.fn(() => vi.fn());
@@ -57,7 +66,7 @@ describe('valuation learning runtime tools', () => {
     const request = vi.fn(async (_path: string, _options: unknown): Promise<any> => ({ revision: 2, memory: {} }));
     const userQuestions = { ask: vi.fn() } as any;
     const tools = estateValuationTools(userQuestions, request);
-    expect(tools.map(tool => tool.name)).toEqual(['estate_valuation_property_search', 'estate_valuation_learning', 'estate_valuation_feedback', 'estate_valuation_outcome', 'estate_valuation_control', 'estate_valuation_check_price_register', 'estate_valuation_search_price_register']);
+    expect(tools.map(tool => tool.name)).toEqual(['estate_valuation_property_search', 'estate_valuation_learning', 'estate_valuation_feedback', 'estate_valuation_outcome', 'estate_valuation_control', 'estate_valuation_check_price_register', 'estate_valuation_search_price_register', 'lookup_eircode']);
     await tools[1]!.execute({}, exec);
     const input = { operationId: 'feedback-0001', expectedRevision: 2, reportId: 'report-0001', propertyType: 'commercial', section: 'presentation', category: 'presentation', summary: 'Prefer smaller photo captions.', explicitReview: true };
     await tools[2]!.execute({ input }, exec);

@@ -339,6 +339,47 @@ async function verifyValuationRegister(page, browserRequests, fixturePort, works
   assert.equal(register.sales?.[0]?.price_eur, 656000);
   assert.equal(register.sales?.[0]?.not_full_market_price, false);
   assert.match(register.source_url ?? '', /PPR-ALL\.zip/u);
+
+  const fallbackCreated = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length;
+  await workspaceItem.hover();
+  await workspaceItem.getByRole('button', { name: `New session in ${workspaceName}`, exact: true }).click();
+  await waitFor('Eircode fallback session creation', () => browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length > fallbackCreated);
+  const fallbackSession = page.locator('[role="treeitem"][aria-selected="true"][data-row-key^="session:"]');
+  const fallbackSessionKey = await waitFor('Eircode fallback session selection', async () => {
+    const key = await fallbackSession.getAttribute('data-row-key');
+    return key !== null && key !== sessionKey ? key : undefined;
+  });
+  await composer.fill('/property-valuation VALUATION_EIRCODE_FALLBACK_FIXTURE Value the property at W91 X0T2.');
+  await waitFor('Eircode fallback composer readiness', async () => send.isEnabled());
+  await send.click();
+  await page.getByText('Web search requested…', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
+  await page.getByText('No Eircode-specific match was found in the local register, so I searched the public web using W91 X0T2 without asking you to confirm the address.', { exact: true })
+    .waitFor({ state: 'visible', timeout: 30_000 });
+  await page.getByText('VALUATION_EIRCODE_WEB_FALLBACK_COMPLETE', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
+
+  const fallbackSessionId = fallbackSessionKey.slice('session:'.length);
+  const fallbackTrace = await waitFor('Eircode lookup and web fallback trace', async () => {
+    const response = await fetch(`http://127.0.0.1:${fixturePort}/sessions/${encodeURIComponent(fallbackSessionId)}/events?offset=0&limit=1000`);
+    if (!response.ok) return undefined;
+    const history = /** @type {Array<{ type?: string, data?: { name?: string, callId?: string, message?: { toolCallId?: string, content?: Array<{ type?: string, text?: string }> } } }>} */ (await response.json());
+    const call = history.find(event => event.type === 'tool/call' && event.data?.name === 'lookup_eircode');
+    if (!call?.data?.callId) return undefined;
+    const text = history.find(event => event.type === 'tool/result' && event.data?.message?.toolCallId === call.data?.callId)
+      ?.data?.message?.content?.find(block => block.type === 'text')?.text;
+    if (!text) return undefined;
+    return { history, text };
+  });
+  const webSearchStateResponse = await fetch(`http://127.0.0.1:${fixturePort}/fixture/valuation-eircode-state`);
+  assert.equal(webSearchStateResponse.ok, true);
+  const webSearchState = /** @type {{ hostedWebSearches?: number }} */ (await webSearchStateResponse.json());
+  assert.equal(webSearchState.hostedWebSearches, 1, 'The register miss must fall back to one hosted web search');
+  const eircodeLookup = JSON.parse(fallbackTrace.text);
+  assert.equal(eircodeLookup.outcome, 'unavailable');
+  assert.equal(String(eircodeLookup.eircode).replace(/\s/gu, ''), 'W91X0T2');
+  assert.equal(eircodeLookup.match, null);
+  assert.match(eircodeLookup.snapshot?.id ?? '', /^[a-f0-9]{64}$/u);
+  assert.equal(fallbackTrace.history.some(event => event.type === 'tool/call' && event.data?.name === 'ask_user_question'), false,
+    'A supplied Eircode must not trigger an address confirmation question');
 }
 
 /** @param {import('playwright').Page} page @param {import('playwright').Locator} heading */

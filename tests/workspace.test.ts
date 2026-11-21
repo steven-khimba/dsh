@@ -232,6 +232,27 @@ describe('workspace lifecycle races', () => {
       propertyId: 'property-1', propertyRevision: 1, receipt: 'bypass-attempt', bindingMode: 'manual',
     })).status).toBe(403);
   });
+  it('allows Eircode lookups only from the active private workspace conversation', async () => {
+    const { env, workspace, request } = await fixture();
+    const get = vi.fn(async () => null);
+    env.FILES = { get } as unknown as R2Bucket;
+    await request('/sessions', { header: { id: 'active-chat', createdAt: 1000 } });
+    await request('/sessions', { header: { id: 'other-chat', createdAt: 1100 } });
+    const lookup = (sessionId: string, eircode = 'W91 X0T2', epoch = 'current') =>
+      workspace.runtimeRequest(new Request('http://office.internal/estate-agents/valuations/property-price-register/eircode', {
+        method: 'POST', headers: { 'x-office-session-id': sessionId }, body: JSON.stringify({ eircode }),
+      }), epoch);
+    expect((await lookup('active-chat')).status).toBe(403);
+    expect((await request('/run/start', { sessionId: 'active-chat' })).status).toBe(200);
+    expect((await lookup('other-chat')).status).toBe(403);
+    expect((await lookup('active-chat', 'W91 X0T2', 'stale')).status).toBe(403);
+    expect((await lookup('active-chat', 'invalid')).status).toBe(400);
+    expect(get).not.toHaveBeenCalled();
+    const response = await lookup('active-chat');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ outcome: 'unavailable', eircode: 'W91 X0T2', match: null });
+    expect(get).toHaveBeenCalledExactlyOnceWith('property-price-register/current.json');
+  });
   it('inherits only the active root binding through a valid delegated session lineage', async () => {
     const { workspace, request } = await fixture();
     await request('/sessions', { header: { id: 'active-property-chat', createdAt: 1000, delegationDepth: 0 } });

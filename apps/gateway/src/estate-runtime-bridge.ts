@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { HTTPException } from 'hono/http-exception';
-import { estatePropertyCategory, valuationPriceRegisterPath, valuationPriceRegisterSearchPath } from '@dsh-office/estate-agents/contracts';
+import { estatePropertyCategory, valuationEircodeLookupPath, valuationPriceRegisterPath, valuationPriceRegisterSearchPath } from '@dsh-office/estate-agents/contracts';
 import { estateAgentRequestForPrincipal, estateCampaignInputBudget, estatePropertyListType } from './estate-agents.js';
 import { crmPropertyGet, crmPropertyList, type CrmPropertyRow } from './crm-property-store.js';
 import type { PropertyWorkBinding } from './property-work-scope.js';
-import { checkPropertyPriceRegister, searchPropertyPriceRegister } from './property-price-register.js';
+import { checkPropertyPriceRegister, lookupEircode, searchPropertyPriceRegister } from './property-price-register.js';
 import { boundedJson } from './security.js';
 import type { Env, Principal, WorkspaceRecord } from './types.js';
 
@@ -141,12 +141,22 @@ async function campaign(env:Env,workspace:WorkspaceRecord,campaignId:string):Pro
   return jsonResponse({campaign:selectedCampaign(env,detail.body.campaign)});
 }
 
+const registerLookups = new Map<string, (input: unknown, files: R2Bucket, signal: AbortSignal) => Promise<unknown>>([
+  [valuationPriceRegisterPath, checkPropertyPriceRegister],
+  [valuationPriceRegisterSearchPath, searchPropertyPriceRegister],
+  [valuationEircodeLookupPath, lookupEircode],
+]);
+
+export function isValuationRegisterPath(path: string): boolean {
+  return registerLookups.has(path);
+}
+
 async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspace:WorkspaceRecord,conversation?:EstateRuntimeConversation):Promise<Response>{
   const url=new URL(request.url),path=url.pathname,deepLink=actionUrl(env);
-  if((path===valuationPriceRegisterPath||path===valuationPriceRegisterSearchPath)&&request.method==='POST'){
+  const lookup=registerLookups.get(path);
+  if(lookup&&request.method==='POST'){
     if(!conversation||request.headers.get('x-office-session-id')!==conversation.sessionId)return jsonResponse({error:'Register tools require the active private conversation.',code:'active_conversation_required'},403);
     const query=await boundedJson(request, 8 * 1024);
-    const lookup=path===valuationPriceRegisterSearchPath?searchPropertyPriceRegister:checkPropertyPriceRegister;
     return jsonResponse(await lookup(query, env.FILES, request.signal));
   }
   // Learning is an explicit, bounded exception to the read-only brochure bridge.

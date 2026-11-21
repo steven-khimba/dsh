@@ -66,6 +66,15 @@ and protects the superseded copy during publication. Valuation drafts cite
 the source and snapshot date. The snapshot contains no CRM or client data
 and introduces no database table.
 
+The workspace Eircode lookup caches only exact, unambiguous public register
+matches. DSH owns these derived entries under the source snapshot's
+`address-cache/v1/` prefix, keyed by normalised Eircode and retaining the
+register row references. Entries are shared across workspaces, contain only
+register data, and never link to CRM records or include web evidence or private
+conversation data. Publishing a new snapshot invalidates earlier entries for
+lookup, and the existing snapshot cleanup reclaims their storage. The cache
+uses the existing R2 binding and requires no migration.
+
 Active agency members may contribute generalised feedback and explicitly reviewed
 trial outcomes. Owners and administrators use the signed-in account to start
 trials, activate rules and control shared policy. A proposal or reported outcome

@@ -1,6 +1,6 @@
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { UserQuestionError, type UserQuestionService } from '@deepseek-ai/dsh-user-questions';
-import { valuationPriceRegisterPath, valuationPriceRegisterSearchPath } from './contracts.js';
+import { valuationEircodeLookupPath, valuationPriceRegisterPath, valuationPriceRegisterSearchPath } from './contracts.js';
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Request = (path: string, options: { signal: AbortSignal; sessionId?: string; method?: 'POST'; body?: Json }) => Promise<Json>;
@@ -236,6 +236,19 @@ export function valuationTools(request: Request, userQuestions: UserQuestions): 
         const sessionId = exec.agent?.session.id;
         if (!sessionId) throw new Error('Register searches require the active private conversation.');
         return request(valuationPriceRegisterSearchPath, { signal: exec.signal, sessionId, method: 'POST', body: args as Json });
+      },
+    }),
+    defineTool({
+      name: 'lookup_eircode',
+      description: 'Resolve an Irish Eircode using the local Residential Property Price Register. A match includes the address and transaction provenance. If there is no unambiguous match, use a targeted public web search for the Eircode when allowed.',
+      parameters: {
+        eircode: { type: 'string', required: true, description: 'The exact Eircode, with or without a space.' },
+      },
+      output,
+      execute: (args, exec) => {
+        const sessionId = exec.agent?.session.id;
+        if (!sessionId) throw new Error('Eircode lookups require the active private conversation.');
+        return request(valuationEircodeLookupPath, { signal: exec.signal, sessionId, method: 'POST', body: { eircode: args.eircode } });
       },
     }),
   ];

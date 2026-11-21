@@ -10,8 +10,10 @@ property prepares the command in its private property conversation. In a general
 chat, include the Eircode, address, reference or property name. The skill uses a
 supplied Eircode without asking you to confirm the address. It uses a unique
 exact CRM match when available. For an off-file property with a missing address,
-it searches the local Residential Property Price Register first and uses a
-targeted web search if needed. Residential comparable research follows the
+the workspace's `lookup_eircode` tool searches the local Residential Property
+Price Register and caches exact, unambiguous matches for the active snapshot.
+The skill uses a targeted web search if needed and keeps web evidence in the
+individual valuation. Residential comparable research follows the
 same local-first order. Address or name searches without an Eircode still use
 the CRM property picker.
 The skill asks about the facts needed for the requested draft and labels

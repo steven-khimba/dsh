@@ -3,7 +3,7 @@ import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import { importPropertyPriceRegisterArchive, prunePropertyPriceRegisterSnapshots, refreshPropertyPriceRegisterSnapshot } from '../apps/gateway/src/property-price-register-refresh.js';
 import { propertyPriceRegisterCsvHeader, propertyPriceRegisterManifestKey, propertyPriceRegisterSourceUrl } from '../apps/gateway/src/property-price-register-snapshot.js';
-import { searchPropertyPriceRegister } from '../apps/gateway/src/property-price-register.js';
+import { lookupEircode, searchPropertyPriceRegister } from '../apps/gateway/src/property-price-register.js';
 
 function crc32(bytes: Uint8Array): number {
   let crc = 0xffffffff;
@@ -89,7 +89,7 @@ describe('Property Price Register snapshots', () => {
     expect(result.outcome).toBe('refreshed');
     expect(result.manifest.records).toBe(3);
     expect(result.manifest.version).toBe(2);
-    expect(Object.keys(result.manifest.shards)).toEqual(['2025/Kildare', '2025/Dublin', '2026/Kildare']);
+    expect(Object.keys(result.manifest.shards).sort()).toEqual(['2025/Dublin', '2025/Kildare', '2026/Kildare']);
     const kildare = files.objects.get(result.manifest.shards['2025/Kildare']!.key)!;
     expect(new TextDecoder().decode(kildare.bytes)).toContain('7 THE PADDOCKS');
     const dublin = files.objects.get(result.manifest.shards['2025/Dublin']!.key)!;
@@ -147,6 +147,61 @@ describe('Property Price Register snapshots', () => {
     const next = registerZip([row('27/03/2026', '28 THE PADDOCKS', 'Kildare', '740,000.00')]);
     await expect(importPropertyPriceRegisterArchive(files as unknown as R2Bucket, next, source('2026-11-21T07:37:00.000Z'), await files.get(propertyPriceRegisterManifestKey))).rejects.toThrow('injected R2 failure');
     expect(files.objects.get(propertyPriceRegisterManifestKey)!.bytes).toEqual(lastGood);
+  });
+
+  it('shares exact lookup results across the new and existing tools and reads only the active snapshot cache', async () => {
+    const files = new MemoryR2();
+    const first = await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
+      row('12/09/2025', '1 EXAMPLE ROAD, NAAS', 'Kildare', '656,000.00', 'W91 Y04D'),
+    ]), source());
+    const cacheKey = `property-price-register/snapshots/${first.manifest.snapshotId}/address-cache/v1/W91Y04D.json`;
+    const get = vi.spyOn(files, 'get');
+    const signal = new AbortController().signal;
+    await expect(lookupEircode({ eircode: 'w91y04d' }, files, signal)).resolves.toMatchObject({
+      outcome: 'matched', eircode: 'W91 Y04D', snapshot: { id: first.manifest.snapshotId },
+      match: { address: '1 EXAMPLE ROAD, NAAS', sale_date: '2025-09-12', shard: '2025/Kildare', row: 1 },
+    });
+    expect(get.mock.calls.flat()).toContain(first.manifest.shards['2025/Kildare']!.key);
+    expect(files.objects.has(cacheKey)).toBe(true);
+    get.mockClear();
+    await expect(searchPropertyPriceRegister({ eircode: 'W91 Y04D' }, files, signal)).resolves.toMatchObject({
+      outcome: 'matched', sales: [{ address: '1 EXAMPLE ROAD, NAAS', price_eur: 656000 }],
+    });
+    expect(get.mock.calls.flat()).toEqual([propertyPriceRegisterManifestKey, cacheKey]);
+
+    const second = await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
+      row('12/09/2025', '2 EXAMPLE ROAD, NAAS', 'Kildare', '656,000.00', 'W91 Y04D'),
+    ]), source('2026-11-21T07:37:00.000Z'), await files.get(propertyPriceRegisterManifestKey), first.manifest);
+    get.mockClear();
+    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal)).resolves.toMatchObject({
+      outcome: 'matched', snapshot: { id: second.manifest.snapshotId }, match: { address: '2 EXAMPLE ROAD, NAAS' },
+    });
+    expect(get.mock.calls.flat()).not.toContain(cacheKey);
+  });
+
+  it('falls through bad caches and skips writes for unresolved addresses', async () => {
+    const files = new MemoryR2();
+    const { manifest } = await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
+      row('12/09/2025', '1 EXAMPLE ROAD, NAAS', 'Kildare', '656,000.00', 'W91 Y04D'),
+      row('13/09/2025', '1 MAIN STREET, NAAS', 'Kildare', '400,000.00', 'W91 C3F4'),
+      row('14/09/2025', '2 MAIN STREET, NAAS', 'Kildare', '410,000.00', 'W91 C3F4'),
+    ]), source());
+    const cacheKey = `property-price-register/snapshots/${manifest.snapshotId}/address-cache/v1/W91Y04D.json`;
+    const get = vi.spyOn(files, 'get');
+    const signal = new AbortController().signal;
+    await expect(lookupEircode({ eircode: '../W91 Y04D' }, files, signal)).rejects.toThrow();
+    expect(get).not.toHaveBeenCalled();
+    await files.put(cacheKey, 'invalid JSON');
+    files.failKey = /address-cache/u;
+    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal)).resolves.toMatchObject({ outcome: 'matched' });
+    expect(get.mock.calls.flat()).toContain(manifest.shards['2025/Kildare']!.key);
+    files.failKey = undefined;
+    get.mockRejectedValueOnce(new Error('manifest read failed'));
+    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal)).resolves.toMatchObject({ outcome: 'unavailable', match: null });
+    const puts = files.putCount;
+    await expect(lookupEircode({ eircode: 'W91 C3F4' }, files, signal)).resolves.toMatchObject({ outcome: 'ambiguous', match: null });
+    await expect(lookupEircode({ eircode: 'W91 X0T2' }, files, signal)).resolves.toMatchObject({ outcome: 'no_match', match: null });
+    expect(files.putCount).toBe(puts);
   });
 
   it('rejects reordered rows and a corrupt ZIP checksum before publishing', async () => {
@@ -209,7 +264,10 @@ describe('Property Price Register snapshots', () => {
     files.objects.get(`property-price-register/snapshots/${old}/2025/Kildare.csv`)!.uploaded = new Date('2026-10-01T00:00:00Z');
     files.objects.get(`property-price-register/snapshots/${protectedId}/2025/Kildare.csv`)!.uploaded = new Date('2026-10-01T00:00:00Z');
     files.objects.get(`property-price-register/snapshots/${recent}/2025/Kildare.csv`)!.uploaded = new Date('2026-11-19T00:00:00Z');
-    await expect(prunePropertyPriceRegisterSnapshots(files as unknown as R2Bucket, new Set([protectedId]), new Date('2026-11-20T00:00:00Z'))).resolves.toEqual({ deleted: 1 });
+    const oldCache = `property-price-register/snapshots/${old}/address-cache/v1/W91Y04D.json`;
+    await files.put(oldCache, 'fixture');
+    files.objects.get(oldCache)!.uploaded = new Date('2026-10-01T00:00:00Z');
+    await expect(prunePropertyPriceRegisterSnapshots(files as unknown as R2Bucket, new Set([protectedId]), new Date('2026-11-20T00:00:00Z'))).resolves.toEqual({ deleted: 2 });
     expect([...files.objects.keys()]).toEqual([
       `property-price-register/snapshots/${protectedId}/2025/Kildare.csv`,
       `property-price-register/snapshots/${recent}/2025/Kildare.csv`,

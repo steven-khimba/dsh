@@ -17,6 +17,7 @@ export const estatePropertyCategory = z.enum(['residential', 'new_homes', 'comme
 export const valuationComparableSessionPrefix = 'session-valuation-comparables-';
 export const valuationPriceRegisterPath = '/estate-agents/valuations/property-price-register';
 export const valuationPriceRegisterSearchPath = `${valuationPriceRegisterPath}/search`;
+export const valuationEircodeLookupPath = `${valuationPriceRegisterPath}/eircode`;
 const comparableSessionId = z.uuid();
 export function isValuationComparableSession(header: { id?: unknown; origin?: unknown; delegationDepth?: unknown } | null | undefined): boolean {
   return header?.origin === 'subagent' && header.delegationDepth === 1

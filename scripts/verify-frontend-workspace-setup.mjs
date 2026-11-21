@@ -201,7 +201,7 @@ export async function verifyWorkspaceSetup(env) {
   if (valuationRegisterOnly) {
     await verifyValuationRegister(page, browserRequests, lifecycle.fixturePort, 'My workspace');
     assert.deepEqual(pageErrors, [], `Valuation register page errors: ${pageErrors.join(' | ')}`);
-    console.log(JSON.stringify({ passed: true, valuationPriceRegisterSearch: true }));
+    console.log(JSON.stringify({ passed: true, valuationPriceRegisterSearch: true, valuationEircodeWebFallback: true }));
     return { done: true };
   }
   if (helpOnly) {

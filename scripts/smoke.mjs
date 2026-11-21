@@ -24,7 +24,7 @@ const emailModulePath = '../.data/smoke/email-mock.mjs';
 const { estateDemoMail } = /** @type {{ estateDemoMail(request: Request): Response }} */ (await import(emailModulePath));
 await build({ entryPoints: ['apps/gateway/src/property-price-register.ts'], outfile: '.data/smoke/property-price-register.mjs', bundle: true, platform: 'node', format: 'esm' });
 const priceRegisterModulePath = '../.data/smoke/property-price-register.mjs';
-const { checkPropertyPriceRegister, searchPropertyPriceRegister } = /** @type {{ checkPropertyPriceRegister(input: unknown, files: { get(key: string): Promise<unknown> }, signal: AbortSignal): Promise<Record<string, unknown>>, searchPropertyPriceRegister(input: unknown, files: { get(key: string): Promise<unknown> }, signal: AbortSignal): Promise<Record<string, unknown>> }} */ (await import(priceRegisterModulePath));
+const { checkPropertyPriceRegister, lookupEircode, searchPropertyPriceRegister } = /** @type {{ checkPropertyPriceRegister(input: unknown, files: { get(key: string): Promise<unknown> }, signal: AbortSignal): Promise<Record<string, unknown>>, lookupEircode(input: unknown, files: { get(key: string): Promise<unknown> }, signal: AbortSignal): Promise<Record<string, unknown>>, searchPropertyPriceRegister(input: unknown, files: { get(key: string): Promise<unknown> }, signal: AbortSignal): Promise<Record<string, unknown>> }} */ (await import(priceRegisterModulePath));
 const db = new DatabaseSync(resolve(dataRoot,'state.sqlite'));
 /** @typedef {string | number | bigint | null | Uint8Array} SqlValue */
 /** @param {string} query @param {SqlValue[]} bindings */
@@ -100,6 +100,7 @@ const recoveryState = {
   cancelInterruptedStreams: 0,
   failedRunEnds: 0,
 };
+const valuationEircodeState = { hostedWebSearches: 0 };
 const priceRegisterHeader = 'Date of Sale (dd/mm/yyyy),Address,County,Eircode,Price (€),Not Full Market Price,VAT Exclusive,Description of Property,Property Size Description';
 const priceRegisterSnapshotId = 'f'.repeat(64);
 const priceRegisterShardKey = `property-price-register/snapshots/${priceRegisterSnapshotId}/2025/Kildare.csv`;
@@ -184,6 +185,13 @@ function toolUseResponse(res, name, input) {
   startResponse(res, { type: 'tool_use', id: toolId, name, input: {} });
   sse(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } });
   endResponse(res, 'tool_use');
+}
+/** @param {import('node:http').ServerResponse} res @param {string} text */
+function hostedWebSearchResponse(res, text) {
+  // The model gateway normalises a hosted server_tool_use block to this safe
+  // progress text before the Harness sees it; model.test.ts covers that SSE
+  // normalisation itself. This browser fixture exercises the resulting chat.
+  textResponse(res, `_Web search requested…_\n\n${text}`);
 }
 /** @param {import('node:http').IncomingMessage} req @param {import('node:http').ServerResponse} res */
 const handleFixtureRequest = async (req, res) => {
@@ -284,6 +292,7 @@ const handleFixtureRequest = async (req, res) => {
     }
     else if (url.pathname === '/models') result = { data: [{ id: 'deepseek-flash' }] };
     else if (url.pathname === '/fixture/recovery-state' && recoveryEnabled) result = recoveryState;
+    else if (url.pathname === '/fixture/valuation-eircode-state') result = valuationEircodeState;
     else if (url.pathname === '/fixture/run-leases') result = [...runLeases];
     else if (url.pathname === '/fixture/fail-run-end' && recoveryEnabled && req.method === 'POST') {
       if (!body?.sessionId) throw new Error('Run-end failure fixture requires a session id.');
@@ -305,6 +314,9 @@ const handleFixtureRequest = async (req, res) => {
     }
     else if (url.pathname === '/estate-agents/valuations/property-price-register/search' && req.method === 'POST') {
       result = await searchPropertyPriceRegister(body, priceRegisterFiles, AbortSignal.timeout(5_000));
+    }
+    else if (url.pathname === '/estate-agents/valuations/property-price-register/eircode' && req.method === 'POST') {
+      result = await lookupEircode(body, priceRegisterFiles, AbortSignal.timeout(5_000));
     }
     else if (url.pathname === '/estate-agents/valuations/property-price-register' && req.method === 'POST') {
       result = await checkPropertyPriceRegister(body, priceRegisterFiles, AbortSignal.timeout(5_000));
@@ -496,6 +508,18 @@ const handleFixtureRequest = async (req, res) => {
           toolUseResponse(res, 'estate_valuation_search_price_register', {
             county: 'Kildare', locality: 'Naas', valuation_date: '2026-11-20',
           });
+        }
+        return;
+      }
+      if (messages.includes('VALUATION_EIRCODE_FALLBACK_FIXTURE')) {
+        if (!(body?.tools ?? []).some(tool => tool.name === 'lookup_eircode')) {
+          throw new Error('Valuation workspace did not discover lookup_eircode.');
+        }
+        if (lastToolResultText.includes('unavailable') || lastToolResultText.includes('no_match')) {
+          valuationEircodeState.hostedWebSearches++;
+          hostedWebSearchResponse(res, 'No Eircode-specific match was found in the local register, so I searched the public web using W91 X0T2 without asking you to confirm the address.\n\nVALUATION_EIRCODE_WEB_FALLBACK_COMPLETE');
+        } else {
+          toolUseResponse(res, 'lookup_eircode', { eircode: 'W91 X0T2' });
         }
         return;
       }

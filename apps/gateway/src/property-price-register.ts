@@ -1,14 +1,16 @@
 import { z } from 'zod';
-import { boundedBody, sha256Hex } from './security.js';
+import { boundedBody, boundedJson, sha256Hex } from './security.js';
 import {
   parsePriceRegisterSnapshot, priceRegisterEircodeShardKey, priceRegisterShardKey, propertyPriceRegisterCounties, propertyPriceRegisterCsvHeader,
-  propertyPriceRegisterEircodeIndexHeader, propertyPriceRegisterManifestKey, propertyPriceRegisterSourceUrl, type PriceRegisterSnapshotManifest,
+  propertyPriceRegisterEircodeIndexHeader, propertyPriceRegisterManifestKey, propertyPriceRegisterPrefix, propertyPriceRegisterSourceUrl,
+  type PriceRegisterSnapshotManifest,
 } from './property-price-register-snapshot.js';
 
 const counties = z.enum(propertyPriceRegisterCounties);
 const eircodePattern = /\b([a-z]\d{2}|d6w)\s*([a-z0-9]{4})\b/iu;
+const eircodeSearch = z.strictObject({ eircode: z.string().trim().regex(/^(?:[A-Za-z]\d{2}|[Dd]6[Ww]) ?[A-Za-z0-9]{4}$/u) });
 const searchSchema = z.union([
-  z.strictObject({ eircode: z.string().trim().regex(/^(?:[A-Z]\d{2}|D6W) ?[A-Z0-9]{4}$/iu) }),
+  eircodeSearch,
   z.strictObject({
     locality: z.string().trim().min(2).max(80),
     county: counties,
@@ -29,6 +31,10 @@ const checkSchema = z.strictObject({
 type Check = z.infer<typeof checkSchema>;
 type Candidate = Check['candidates'][number];
 type SnapshotBucket = Pick<R2Bucket, 'get'>;
+type SearchBucket = SnapshotBucket & {
+  put(key: string, value: string, options: R2PutOptions): Promise<unknown>;
+};
+type IndexedSnapshot = Extract<PriceRegisterSnapshotManifest, { version: 2 }>;
 
 async function readManifest(files: SnapshotBucket) {
   const object = await files.get(propertyPriceRegisterManifestKey);
@@ -78,6 +84,20 @@ function registerRow(line: string, row: number) {
 }
 
 type Sale = ReturnType<typeof registerRow>;
+type SearchSale = Sale & { shard: string };
+const cachedSalesSchema = z.array(z.strictObject({
+  row: z.number().int().positive(),
+  address: z.string().min(1),
+  county: counties,
+  eircode: z.string(),
+  sale_date: z.iso.date(),
+  price_eur: z.number().nonnegative(),
+  not_full_market_price: z.boolean().nullable(),
+  vat_exclusive: z.boolean().nullable(),
+  description: z.string().nullable(),
+  size_description: z.string().nullable(),
+  shard: z.string(),
+})).min(1).max(6);
 
 function snapshotProvenance(manifest: PriceRegisterSnapshotManifest) {
   return {
@@ -138,7 +158,7 @@ function searchResponse(
   manifest: PriceRegisterSnapshotManifest | null,
   query: z.infer<typeof searchSchema>,
   outcome: 'matched' | 'ambiguous' | 'no_match' | 'unavailable',
-  sales: Array<Sale & { shard: string }>,
+  sales: SearchSale[],
 ) {
   return {
     outcome, query, accessed_date: new Date().toISOString().slice(0, 10),
@@ -148,51 +168,98 @@ function searchResponse(
   };
 }
 
+function ambiguousAddress(sales: SearchSale[]): boolean {
+  return new Set(sales.map(sale => `${sale.county}/${normaliseAddress(sale.address, counties.parse(sale.county))}`)).size > 1;
+}
+
+async function cachedEircodeSales(files: SnapshotBucket, key: string, eircode: string, manifest: IndexedSnapshot) {
+  try {
+    const object = await files.get(key);
+    if (!object) return null;
+    const sales = cachedSalesSchema.parse(await boundedJson(new Response(object.body), 512 * 1024));
+    const valid = sales.every(sale => sale.eircode === eircode
+      && sale.shard === `${sale.sale_date.slice(0, 4)}/${sale.county}`
+      && sale.row <= (manifest.shards[sale.shard]?.records ?? 0));
+    return valid && !ambiguousAddress(sales) ? sales : null;
+  } catch {
+    return null;
+  }
+}
+
+async function searchExactEircode(query: z.infer<typeof eircodeSearch>, manifest: IndexedSnapshot, files: SearchBucket, signal: AbortSignal) {
+  const eircode = normaliseEircode(query.eircode)!;
+  const routingKey = eircode.slice(0, 3);
+  const metadata = manifest.eircodeShards[routingKey];
+  if (!metadata) return searchResponse(manifest, query, 'no_match', []);
+  const cacheKey = `${propertyPriceRegisterPrefix}snapshots/${manifest.snapshotId}/address-cache/v1/${eircode}.json`;
+  const cached = await cachedEircodeSales(files, cacheKey, eircode, manifest);
+  signal.throwIfAborted();
+  if (cached) return searchResponse(manifest, query, 'matched', cached);
+
+  const sales: SearchSale[] = [];
+  const index = await readEircodeIndex(metadata, priceRegisterEircodeShardKey(manifest.snapshotId, routingKey), files, signal);
+  for (const reference of index.filter(item => item.eircode === eircode)) {
+    const shard = `${reference.year}/${reference.county}`;
+    const shardMetadata = manifest.shards[shard];
+    if (!shardMetadata) throw new Error('Register Eircode index references a missing shard');
+    const rows = await readSalesShard(shardMetadata, priceRegisterShardKey(manifest.snapshotId, reference.year, reference.county), files, signal);
+    const sale = rows[reference.record - 1];
+    if (!sale || sale.eircode !== eircode) throw new Error('Register Eircode index references an invalid record');
+    sales.push({ ...sale, shard });
+  }
+  signal.throwIfAborted();
+  if (!sales.length) return searchResponse(manifest, query, 'no_match', []);
+  sales.sort((left, right) => right.sale_date.localeCompare(left.sale_date));
+  const selected = sales.slice(0, 6);
+  if (ambiguousAddress(sales)) return searchResponse(manifest, query, 'ambiguous', selected);
+  // Each successful lookup for this snapshot writes the same public register rows.
+  await files.put(cacheKey, JSON.stringify(selected), {
+    httpMetadata: { contentType: 'application/json' },
+  }).catch(() => undefined);
+  signal.throwIfAborted();
+  return searchResponse(manifest, query, 'matched', selected);
+}
+
 /** Search the verified local snapshot before using public web search. */
-export async function searchPropertyPriceRegister(input: unknown, files: SnapshotBucket, signal: AbortSignal) {
+export async function searchPropertyPriceRegister(input: unknown, files: SearchBucket, signal: AbortSignal) {
   const query = searchSchema.parse(input);
   const manifest = await readManifest(files).catch(() => null);
   signal.throwIfAborted();
   if (!manifest) return searchResponse(null, query, 'unavailable', []);
   try {
-    const sales: Array<Sale & { shard: string }> = [];
     if ('eircode' in query) {
       if (manifest.version !== 2) return searchResponse(manifest, query, 'unavailable', []);
-      const eircode = normaliseEircode(query.eircode)!;
-      const routingKey = eircode.slice(0, 3);
-      const metadata = manifest.eircodeShards[routingKey];
-      if (metadata) {
-        const index = await readEircodeIndex(metadata, priceRegisterEircodeShardKey(manifest.snapshotId, routingKey), files, signal);
-        for (const reference of index.filter(item => item.eircode === eircode)) {
-          const shard = `${reference.year}/${reference.county}`;
-          const shardMetadata = manifest.shards[shard];
-          if (!shardMetadata) throw new Error('Register Eircode index references a missing shard');
-          const rows = await readSalesShard(shardMetadata, priceRegisterShardKey(manifest.snapshotId, reference.year, reference.county), files, signal);
-          const sale = rows[reference.record - 1];
-          if (!sale || sale.eircode !== eircode) throw new Error('Register Eircode index references an invalid record');
-          sales.push({ ...sale, shard });
-        }
-      }
-    } else {
-      const valuationYear = Number(query.valuation_date.slice(0, 4));
-      const locality = normaliseAddress(query.locality, query.county);
-      for (let year = valuationYear; year >= Math.max(2010, valuationYear - 4); year -= 1) {
-        const shard = `${year}/${query.county}`;
-        const metadata = manifest.shards[shard];
-        if (!metadata) continue;
-        const rows = await readSalesShard(metadata, priceRegisterShardKey(manifest.snapshotId, String(year), query.county), files, signal);
-        sales.push(...rows.filter(sale => sale.sale_date <= query.valuation_date
-          && containsLocality(normaliseAddress(sale.address, query.county), locality)).map(sale => ({ ...sale, shard })));
-      }
+      return await searchExactEircode(query, manifest, files, signal);
+    }
+    const sales: SearchSale[] = [];
+    const valuationYear = Number(query.valuation_date.slice(0, 4));
+    const locality = normaliseAddress(query.locality, query.county);
+    for (let year = valuationYear; year >= Math.max(2010, valuationYear - 4); year -= 1) {
+      const shard = `${year}/${query.county}`;
+      const metadata = manifest.shards[shard];
+      if (!metadata) continue;
+      const rows = await readSalesShard(metadata, priceRegisterShardKey(manifest.snapshotId, String(year), query.county), files, signal);
+      sales.push(...rows.filter(sale => sale.sale_date <= query.valuation_date
+        && containsLocality(normaliseAddress(sale.address, query.county), locality)).map(sale => ({ ...sale, shard })));
     }
     sales.sort((left, right) => right.sale_date.localeCompare(left.sale_date));
     const selected = sales.slice(0, 6);
-    const ambiguous = 'eircode' in query && new Set(sales.map(sale =>
-      normaliseAddress(sale.address, counties.parse(sale.county)))).size > 1;
-    return searchResponse(manifest, query, ambiguous ? 'ambiguous' : selected.length ? 'matched' : 'no_match', selected);
+    return searchResponse(manifest, query, selected.length ? 'matched' : 'no_match', selected);
   } catch {
+    signal.throwIfAborted();
     return searchResponse(manifest, query, 'unavailable', []);
   }
+}
+
+export async function lookupEircode(input: unknown, files: SearchBucket, signal: AbortSignal) {
+  const query = eircodeSearch.parse(input);
+  const eircode = normaliseEircode(query.eircode)!;
+  const { outcome, accessed_date, source_url, snapshot, sales } = await searchPropertyPriceRegister(query, files, signal);
+  const sale = outcome === 'matched' ? sales[0] : undefined;
+  return {
+    outcome, eircode: `${eircode.slice(0, 3)} ${eircode.slice(3)}`, accessed_date, source_url, snapshot,
+    match: sale ? { address: sale.address, county: sale.county, sale_date: sale.sale_date, shard: sale.shard, row: sale.row } : null,
+  };
 }
 
 function compareCandidate(candidate: Candidate, sales: Sale[], county: Check['county']) {

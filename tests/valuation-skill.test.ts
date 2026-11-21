@@ -64,7 +64,7 @@ it('searches CRM first and keeps off-file valuation intake compact and resumable
   expect(skill).toContain('After the user selects manual intake, do not search CRM again.');
   expect(skill).toContain('continue off-file without asking the valuer to choose manual intake');
   expect(skill).toContain('Use an unambiguous sourced match as the working address without asking for confirmation');
-  expect(skill).toMatch(/call `estate_valuation_search_price_register` with only the Eircode[\s\S]*If the result is unavailable, absent or inconclusive, search the web/u);
+  expect(skill).toMatch(/call `lookup_eircode` with only the Eircode[\s\S]*If the result is unavailable, absent or inconclusive, search the web/u);
   expect(skill).toContain('use one compact `ask_user_question` call with up to three short questions');
   expect(skill).toContain('Do not ask the user to repeat an accepted answer.');
   expect(skill).toContain('Defer sign-off details that do not affect the draft');
