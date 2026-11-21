@@ -11,7 +11,7 @@ export interface DynamicTableDeclaration {
 }
 
 export type TableDeclaration = LiteralTableDeclaration | DynamicTableDeclaration;
-export interface TableApproval { name: string; purpose: string; approvedAt: string; userApproval: string }
+export interface TableApproval { name: string; purpose: string; approvedAt: string; userApproval: string; source?: string }
 export interface TablePermissionRegister {
   version: number;
   baselineCommit: string;

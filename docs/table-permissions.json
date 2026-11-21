@@ -29,6 +29,27 @@
   "baselineDynamicDeclarations": [],
   "approvals": [
     {
+      "name": "contact",
+      "purpose": "Store recipient addresses, names and usage data for the private dsh-email workspace address book.",
+      "approvedAt": "2026-11-21",
+      "userApproval": "I approve their creation and update the remaining dependencies",
+      "source": "node_modules/dsh-email/lib/contacts.js"
+    },
+    {
+      "name": "meta",
+      "purpose": "Record the private dsh-email address book's one-time import from contacts-v1.json.",
+      "approvedAt": "2026-11-21",
+      "userApproval": "I approve their creation and update the remaining dependencies",
+      "source": "node_modules/dsh-email/lib/contacts.js"
+    },
+    {
+      "name": "sync_state",
+      "purpose": "Store incremental directory sync cursors and timestamps for the private dsh-email address book.",
+      "approvedAt": "2026-11-21",
+      "userApproval": "I approve their creation and update the remaining dependencies",
+      "source": "node_modules/dsh-email/lib/contacts.js"
+    },
+    {
       "name": "estate_website_pages_site_scope_migration",
       "purpose": "Temporarily stage existing DSH Marketing website page and version rows while removing organisation-only slug uniqueness and preserving site-scoped uniqueness in one atomic migration.",
       "approvedAt": "2026-11-17",

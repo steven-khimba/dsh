@@ -25,6 +25,7 @@ export const hostedEmailConfig: EmailConfig = {
     },
   },
   defaultAccount: 'Estate agency demo',
+  markReadOnOpen: false,
   sendApproval: true,
   allowTrustedReply: false,
 };

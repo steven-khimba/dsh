@@ -16,6 +16,18 @@ retained business document or persistent preview index is introduced.
 
 ## Authority
 
+The email plugin owns its recipient address book in the organisation-scoped
+private workspace runtime. It learns correspondents from inbox listing and
+message reads. These addresses are for recipient suggestions without creating
+CRM People identities or associations. Its SQLite file keeps contacts, an import
+marker and per-source cursor state together. It imports any legacy address book
+once and leaves the JSON source in place. The hosted account is the fictional
+demo inbox. The hosted Email panel offers inbox and draft features, while
+address-book management and directory sync are outside the hosted integration.
+The file lives outside hosted workspace checkpoints and is discarded when the
+container is destroyed.
+See [the three approved tables](TABLE-APPROVALS.md#2026-11-21--private-email-address-book).
+
 Agency valuation learning is bounded organisation-scoped configuration in the
 existing `estate_settings` record. It contains general interview, drafting,
 organisation and presentation rules, short feedback summaries, trial outcomes
@@ -311,9 +323,10 @@ scanner output, so the canonical schema cannot hide a declaration from the
 scanner. Everything else is pattern-matched source text: DDL assembled at
 runtime beyond the reviewed dynamic declarations, anything under `dist/` or
 `node_modules/`, and tables created by the external CRM
-service are invisible to the guards. Recorded approvals are prose: a reviewer
-must still verify that each quoted approval is a real user instruction for the
-exact table name and purpose.
+service are invisible to the general scanner. A targeted test checks the
+`dsh-email` declarations against their scoped approval. A reviewer must still
+verify that each quoted approval is a real user instruction for the exact table
+name and purpose.
 
 `db/schema.sql` is the only DSH-owned D1 schema source. Fresh DSH installs do not
 run a cutover sequence. Existing D1 databases must match that schema for every

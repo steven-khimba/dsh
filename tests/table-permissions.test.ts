@@ -89,6 +89,23 @@ describe('explicit table permissions', () => {
     expect(auditTablePermissions(declaration, approved)).toEqual([]);
   });
 
+  it('limits the approved email address-book tables to the plugin schema', async () => {
+    const source = 'node_modules/dsh-email/lib/contacts.js';
+    const schema = await readFile(resolve(root, source), 'utf8');
+    const declarations = extractTableDeclarations(schema, source);
+    expect(declarations).toEqual([
+      { name: 'contact', source, temporary: false },
+      { name: 'meta', source, temporary: false },
+      { name: 'sync_state', source, temporary: false },
+    ]);
+    expect(auditTablePermissions(declarations, register)).toEqual([]);
+    const d1Declarations = declarations.map(declaration => ({ ...declaration, source: 'db/schema.sql' }));
+    expect(auditTablePermissions(d1Declarations, register)).toEqual(
+      ['contact', 'meta', 'sync_state'].map(name =>
+        `New permanent table ${name} in db/schema.sql has no explicit user approval.`),
+    );
+  });
+
   it('rejects computed table targets unless the exact declaration already existed in the baseline', () => {
     const target = '${' + 'tableName}';
     const declaration = extractTableDeclarations(`db.exec(\`CREATE TABLE ${target} (id TEXT)\`);`, 'apps/new-store.ts');

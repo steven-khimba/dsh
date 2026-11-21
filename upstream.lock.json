@@ -1,8 +1,8 @@
 {
   "repository": "https://github.com/deepseek-ai/deepseek-harness",
-  "tag": "dsh-v0.2.2-rc.3",
-  "commit": "38a6a5c965aa99ab525161efb7cc5cf1fe62fced",
-  "npmVersion": "0.2.2-rc.3",
+  "tag": "dsh-v0.2.2-rc.5",
+  "commit": "9c2670d3bce5275e0d1610272958121af87787bb",
+  "npmVersion": "0.2.2-rc.5",
   "libreofficeKit": "0.2.3",
   "license": "MIT",
   "reviewPolicy": "Upgrade deliberately and rerun persistence, native session, document and deployment acceptance checks."

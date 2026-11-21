@@ -161,9 +161,19 @@ def font_weight(path: Path) -> int:
         return 400
 
 
+LIBERATION_SANS = [
+    Path("/usr/share/fonts/truetype") / directory / filename
+    for directory in ("liberation2", "liberation")
+    for filename in ("LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf")
+]
+
 SYSTEM_FONTS = {
-    "arial": [Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf"),Path("/System/Library/Fonts/Supplemental/Arial.ttf"),Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf")],
-    "liberation sans": [Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf")],
+    "arial": [
+        *LIBERATION_SANS,
+        Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
+        Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
+    ],
+    "liberation sans": LIBERATION_SANS,
     "dejavu sans": [Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),Path("/System/Library/Fonts/Supplemental/Verdana.ttf"),Path("/System/Library/Fonts/Supplemental/Verdana Bold.ttf")],
     "sans-serif": [Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),Path("/System/Library/Fonts/Supplemental/Arial.ttf"),Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf")],
     "serif": [Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"),Path("/System/Library/Fonts/Supplemental/Georgia.ttf"),Path("/System/Library/Fonts/Supplemental/Georgia Bold.ttf")],

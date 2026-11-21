@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AgentMailClient, resolveEmailSettings } from 'dsh-email';
+import { AgentMailClient, EmailService, resolveEmailSettings } from 'dsh-email';
+import { hostedEmailConfig } from '../packages/hosted-office/src/hosted-email.js';
 import { createEstateDemoFetch, estateDemoTransport } from '../runtime/email-demo-transport.mjs';
 
 const message = {
@@ -56,6 +57,17 @@ describe('native dsh-email estate demo transport', () => {
     });
     expect(escaped.status).toBe(403);
     expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('opens an unread demo message without attempting a provider mutation', async () => {
+    const { fetcher } = fixture();
+    const fetch = vi.fn(fetcher);
+    const service = new EmailService(resolveEmailSettings(hostedEmailConfig), { fetch });
+    await expect(service.read(undefined, message.message_id, 'INBOX')).resolves.toMatchObject({
+      uid: message.message_id, seen: false,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0]?.[1]?.method ?? 'GET').toBe('GET');
   });
 
   it('leaves unrelated fetches unchanged', async () => {

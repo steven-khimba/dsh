@@ -77,7 +77,14 @@ function validApproval(approval) {
   return approval && typeof approval.name === 'string'
     && typeof approval.purpose === 'string' && approval.purpose.trim().length >= 10
     && /^\d{4}-\d{2}-\d{2}$/u.test(approval.approvedAt ?? '')
-    && typeof approval.userApproval === 'string' && approval.userApproval.trim().length >= 10;
+    && typeof approval.userApproval === 'string' && approval.userApproval.trim().length >= 10
+    && (approval.source === undefined || (typeof approval.source === 'string' && approval.source.trim().length > 0));
+}
+
+function appliesToDeclaration(approval, declaration) {
+  return approval && (approval.source === undefined || (
+    approval.source === declaration.source && !declaration.temporary
+  ));
 }
 
 export function auditTablePermissions(declarations, register) {
@@ -101,7 +108,7 @@ export function auditTablePermissions(declarations, register) {
     if ('name' in declaration) {
       if (retired.has(declaration.name)) {
         errors.push(`Retired table ${declaration.name} in ${declaration.source} must not be recreated.`);
-      } else if (!baseline.has(declaration.name) && !approvals.has(declaration.name)) {
+      } else if (!baseline.has(declaration.name) && !appliesToDeclaration(approvals.get(declaration.name), declaration)) {
         errors.push(`New ${declaration.temporary ? 'temporary' : 'permanent'} table ${declaration.name} in ${declaration.source} has no explicit user approval.`);
       }
     }
@@ -147,7 +154,11 @@ export async function auditCanonicalSchema(sql, register) {
   const errors = [];
   const permitted = new Set(register.baselineTables.map(normaliseName));
   const retired = new Set((register.retiredTables ?? []).map(normaliseName));
-  for (const approval of register.approvals ?? []) if (validApproval(approval)) permitted.add(normaliseName(approval.name));
+  for (const approval of register.approvals ?? []) {
+    if (validApproval(approval) && appliesToDeclaration(approval, { source: 'db/schema.sql', temporary: false })) {
+      permitted.add(normaliseName(approval.name));
+    }
+  }
   const extracted = new Set();
   for (const declaration of extractTableDeclarations(sql, 'db/schema.sql')) {
     if ('name' in declaration) { if (!declaration.temporary) extracted.add(declaration.name); }

@@ -247,6 +247,9 @@ try {
   assert.equal(drafts.status, 200, await drafts.text());
   /** @type {Array<[string, { action: string }, string]>} */
   const hiddenEmailRequests = [
+    ['/api/dsh-email/mailbox', { action: 'contacts' }, 'x-dsh-email-mailbox'],
+    ['/api/dsh-email/mailbox', { action: 'contactSave' }, 'x-dsh-email-mailbox'],
+    ['/api/dsh-email/mailbox', { action: 'contactDelete' }, 'x-dsh-email-mailbox'],
     ['/api/dsh-email/drafts', { action: 'saveRules' }, 'x-dsh-email-draft'],
     ['/api/dsh-email/drafts/upload', { action: 'rules' }, 'x-dsh-email-draft'],
     ['/api/dsh-email/drafts/upload', { action: 'saveRules' }, 'x-dsh-email-draft'],
@@ -298,7 +301,7 @@ try {
     unknownUnary: { endpoint: 'unregisteredProduct/mutate', status: 404 },
     deniedMux: 'session/openWorkspacePath',
     allowedEmail: 'drafts:list',
-    deniedEmail: ['drafts:saveRules', 'drafts/upload:rules', 'drafts/upload:saveRules', 'tasks:list'],
+    deniedEmail: hiddenEmailRequests.map(([path, { action }]) => `${path.slice('/api/dsh-email/'.length)}:${action}`),
     eventRecovery: { event: 'api-session/added', generations: 2 },
     deniedEventDelivery: {
       event: 'api-session/added',

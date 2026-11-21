@@ -6,6 +6,7 @@ import { isDirectExecution } from './guard-filesystem.mjs';
 
 export const runtimeBaseFiles = [
   'runtime/Dockerfile.base',
+  '.npmrc',
   'package.json',
   'package-lock.json',
   'runtime/package.json',

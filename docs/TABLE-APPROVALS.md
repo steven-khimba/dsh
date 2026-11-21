@@ -24,6 +24,31 @@ new store. The ownership inventory cannot grant approval by itself.
 
 ## New approvals
 
+### 2026-11-21 — Private email address book
+
+Exact user approval: **“I approve their creation and update the remaining dependencies”**,
+responding to the three tables named for the `dsh-email@0.31.0` upgrade.
+
+The email plugin owns these tables in the private workspace runtime's
+`$DSH_HOME/data/dsh-email/contacts-v2.sqlite3` file. The approval is scoped to the
+plugin's SQLite schema in `node_modules/dsh-email/lib/contacts.js`.
+
+- `contact` stores recipient names, unique email addresses and usage data for
+  address-book suggestions.
+- `meta` records the one-time import of the existing `contacts-v1.json` address
+  book. The plugin retains the source file.
+- `sync_state` stores a cursor and timestamp per directory source so a sync
+  can resume from its last position.
+
+Where a legacy JSON file exists, it supplies the existing contacts. The SQLite
+store provides indexed lookup and tracks import and sync progress. The three
+tables share the workspace file and have no foreign keys to one another or to
+CRM. The plugin prunes automatically learned contacts to 5,000 entries.
+The import marker and any cursor state persist with the file for the life of
+the runtime. The file is outside the hosted workspace checkpoint and is
+discarded when the container is destroyed. This approval covers only those
+three tables and their stated purposes in the workspace email plugin.
+
 ### 2026-11-17 — Website page identity migration
 
 Exact user approval: **“Approve this migration table”**, responding to the

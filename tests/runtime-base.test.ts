@@ -16,13 +16,17 @@ describe('runtime dependency base', () => {
   });
 
   it('keeps dependencies in the reusable image and application code in the thin image', async () => {
-    const [base, application] = await Promise.all([
+    const [base, application, nodeVersion, pythonVersion] = await Promise.all([
       readFile('runtime/Dockerfile.base', 'utf8'),
       readFile('runtime/Dockerfile', 'utf8'),
+      readFile('.node-version', 'utf8'),
+      readFile('.python-version', 'utf8'),
     ]);
+    expect(base).toContain(`FROM python:${pythonVersion.trim()}-slim-trixie AS python-runtime\n`);
+    expect(base).toContain(`\nFROM node:${nodeVersion.trim()}-trixie-slim\n`);
     expect(base).toContain('RUN npm ci --omit=dev');
     expect(base).toContain('pip install --no-cache-dir');
-    expect(base).toContain('# Refresh: 2026-11-17');
+    expect(base).toMatch(/^# Refresh: \d{4}-\d{2}-\d{2}$/mu);
     expect(application).toMatch(/^ARG DSH_RUNTIME_BASE_IMAGE=dsh-office-runtime-base:local\nFROM \$\{DSH_RUNTIME_BASE_IMAGE\}/u);
     expect(application).not.toContain('apt-get');
     expect(application).not.toContain('pip install');
