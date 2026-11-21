@@ -6,6 +6,20 @@ import { apply, estateValuationTools } from '../packages/estate-agents/src/index
 const exec = { signal: new AbortController().signal, agent: { session: { id: 'session-1' } } } as any;
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+it('checks all residential comparables in a single active-session register request', async () => {
+  const request = vi.fn(async () => ({ checks: [] }));
+  const tool = estateValuationTools({ ask: vi.fn() }, request)
+    .find(tool => tool.name === 'estate_valuation_check_price_register')!;
+  const input = {
+    county: 'Kildare', valuation_date: '2026-11-20',
+    candidates: [{ address: '17 Example Road, Naas', sale_date: '2026-10-02', price_eur: 475000 }],
+  };
+  await expect(tool.execute(input, exec)).resolves.toEqual({ checks: [] });
+  expect(request).toHaveBeenCalledExactlyOnceWith('/estate-agents/valuations/property-price-register', {
+    signal: exec.signal, sessionId: 'session-1', method: 'POST', body: input,
+  });
+});
+
 it('releases the valuation turn even when the client keeps a timed question open', async () => {
   vi.useFakeTimers();
   const restrict = vi.fn(() => vi.fn());
@@ -43,7 +57,7 @@ describe('valuation learning runtime tools', () => {
     const request = vi.fn(async (_path: string, _options: unknown): Promise<any> => ({ revision: 2, memory: {} }));
     const userQuestions = { ask: vi.fn() } as any;
     const tools = estateValuationTools(userQuestions, request);
-    expect(tools.map(tool => tool.name)).toEqual(['estate_valuation_property_search', 'estate_valuation_learning', 'estate_valuation_feedback', 'estate_valuation_outcome', 'estate_valuation_control']);
+    expect(tools.map(tool => tool.name)).toEqual(['estate_valuation_property_search', 'estate_valuation_learning', 'estate_valuation_feedback', 'estate_valuation_outcome', 'estate_valuation_control', 'estate_valuation_check_price_register', 'estate_valuation_search_price_register']);
     await tools[1]!.execute({}, exec);
     const input = { operationId: 'feedback-0001', expectedRevision: 2, reportId: 'report-0001', propertyType: 'commercial', section: 'presentation', category: 'presentation', summary: 'Prefer smaller photo captions.', explicitReview: true };
     await tools[2]!.execute({ input }, exec);
@@ -80,6 +94,28 @@ describe('valuation learning runtime tools', () => {
       ['/estate-agents/valuations/properties?q=Main%20Street',{signal:exec.signal,sessionId:'session-1'}],
       ['/estate-agents/valuations/properties/crm.property%3A42',{signal:exec.signal,sessionId:'session-1'}],
     ]);
+  });
+
+  it('uses a unique exact CRM Eircode without opening the property picker', async () => {
+    const exact = { id: 'p1', address: '1 Main Street, W91 Y04D', revision: 2, sourceRevision: 2 };
+    const other = { ...exact, id: 'p2', address: '2 Main Street, W91 Y05D' };
+    const ask = vi.fn();
+    const request = vi.fn()
+      .mockResolvedValueOnce({ candidates: [other, exact] })
+      .mockResolvedValueOnce({ source: 'crm', property: exact })
+      .mockResolvedValueOnce({ candidates: [other] })
+      .mockResolvedValueOnce({ candidates: [exact, { ...exact, id: 'p3' }] })
+      .mockResolvedValueOnce({ candidates: [exact], truncated: true });
+    const [search] = estateValuationTools({ ask }, request);
+    await expect(search!.execute({ query: 'w91y04d' }, exec)).resolves.toMatchObject({
+      outcome: 'selected', query: 'W91 Y04D', property: exact, provenance: { selection: 'exact_eircode' },
+    });
+    expect(request).toHaveBeenNthCalledWith(1, '/estate-agents/valuations/properties?q=W91%20Y04D', { signal: exec.signal, sessionId: 'session-1' });
+    for (let i = 0; i < 3; i += 1) {
+      await expect(search!.execute({ query: 'W91 Y04D' }, exec)).resolves.toMatchObject({ outcome: 'no_matches', offFileSupported: true });
+    }
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(ask).not.toHaveBeenCalled();
   });
 
   it('does not read CRM facts for no-match, manual or invalid selections', async () => {

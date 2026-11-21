@@ -62,12 +62,12 @@ it('searches CRM first and keeps off-file valuation intake compact and resumable
   expect(skill).toContain('If no usable identifier is available, ask for one and then search.');
   expect(skill).not.toContain('Where should I take the property details from?');
   expect(skill).toContain('After the user selects manual intake, do not search CRM again.');
-  expect(skill).toContain('Carry the unsuccessful query forward as a user-supplied identifier to be confirmed');
-  expect(skill).toContain('never ask the user to enter it again');
-  expect(skill).toContain('ask one short confirm-or-correct question before adopting the address');
+  expect(skill).toContain('continue off-file without asking the valuer to choose manual intake');
+  expect(skill).toContain('Use an unambiguous sourced match as the working address without asking for confirmation');
+  expect(skill).toMatch(/call `estate_valuation_search_price_register` with only the Eircode[\s\S]*If the result is unavailable, absent or inconclusive, search the web/u);
   expect(skill).toContain('use one compact `ask_user_question` call with up to three short questions');
   expect(skill).toContain('Do not ask the user to repeat an accepted answer.');
-  expect(skill).toContain('defer sign-off details that do not affect the draft');
+  expect(skill).toContain('Defer sign-off details that do not affect the draft');
   expect(skill).toContain('Use the native `ask_user_question` default wait and omit a timeout override.');
   expect(skill).toContain('Treat a later `answer_to_pending_question` message as resumption of that exact batch');
   expect(skill).toContain('Do not read the question catalogue, question bank or standards reference while the initial manual-intake batch is unresolved.');
@@ -84,9 +84,11 @@ it('preserves fact provenance and keeps draft delivery focused', async () => {
 
   expect(skill).toContain('A user\'s confirmation establishes what the user supplied; it does not make the fact independently verified.');
   expect(skill).toContain('Never infer specific heating, renewable-energy, construction, condition, operating-cost or value details from a BER rating.');
+  expect(skill).toContain('locality, county and valuation date before any web search for comparable sales');
+  expect(skill).toContain('Similar price and date alone do not establish a match.');
   expect(evidence).toContain('A rating supplied by the user remains user-supplied until checked against the certificate or register.');
   expect(evidence).toContain('Do not infer heating systems, heat pumps, solar equipment, construction, condition, operating cost or value from the rating.');
-  expect(questions).toContain('preserve an Eircode used in an unsuccessful CRM search');
+  expect(questions).toContain('Preserve an Eircode used in an unsuccessful CRM search');
   expect(questions).toContain('The feedback items are optional follow-ups for an explicit review or revision.');
   expect(skill).toContain('list no more than three material unresolved blockers');
   expect(skill).toContain('Do not repeat the report contents or append a general review questionnaire.');

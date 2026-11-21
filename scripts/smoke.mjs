@@ -22,6 +22,9 @@ const { WorkspaceStore } = /** @type {{ WorkspaceStore: new (storage: object) =>
 await build({ entryPoints: ['apps/gateway/src/email-mock.ts'], outfile: '.data/smoke/email-mock.mjs', bundle: true, platform: 'node', format: 'esm' });
 const emailModulePath = '../.data/smoke/email-mock.mjs';
 const { estateDemoMail } = /** @type {{ estateDemoMail(request: Request): Response }} */ (await import(emailModulePath));
+await build({ entryPoints: ['apps/gateway/src/property-price-register.ts'], outfile: '.data/smoke/property-price-register.mjs', bundle: true, platform: 'node', format: 'esm' });
+const priceRegisterModulePath = '../.data/smoke/property-price-register.mjs';
+const { checkPropertyPriceRegister, searchPropertyPriceRegister } = /** @type {{ checkPropertyPriceRegister(input: unknown, files: { get(key: string): Promise<unknown> }, signal: AbortSignal): Promise<Record<string, unknown>>, searchPropertyPriceRegister(input: unknown, files: { get(key: string): Promise<unknown> }, signal: AbortSignal): Promise<Record<string, unknown>> }} */ (await import(priceRegisterModulePath));
 const db = new DatabaseSync(resolve(dataRoot,'state.sqlite'));
 /** @typedef {string | number | bigint | null | Uint8Array} SqlValue */
 /** @param {string} query @param {SqlValue[]} bindings */
@@ -96,6 +99,50 @@ const recoveryState = {
   cancelRequests: 0,
   cancelInterruptedStreams: 0,
   failedRunEnds: 0,
+};
+const priceRegisterHeader = 'Date of Sale (dd/mm/yyyy),Address,County,Eircode,Price (€),Not Full Market Price,VAT Exclusive,Description of Property,Property Size Description';
+const priceRegisterSnapshotId = 'f'.repeat(64);
+const priceRegisterShardKey = `property-price-register/snapshots/${priceRegisterSnapshotId}/2025/Kildare.csv`;
+const priceRegisterCsv = [
+  priceRegisterHeader,
+  '"12/09/2025","7 THE PADDOCKS, TIPPER RD, NAAS","Kildare","W91F5PE","€656,000.00","No","No","Second-Hand Dwelling house /Apartment",""',
+].join('\r\n');
+const priceRegisterShard = Buffer.from(priceRegisterCsv, 'utf8');
+const priceRegisterManifest = {
+  version: 1,
+  snapshotId: priceRegisterSnapshotId,
+  sourceUrl: 'https://www.propertypriceregister.ie/website/npsra/ppr/npsra-ppr.nsf/Downloads/PPR-ALL.zip/$FILE/PPR-ALL.zip',
+  sourceLastModified: 'Wed, 18 Nov 2026 17:49:10 GMT',
+  refreshedAt: '2026-11-20T00:00:00.000Z',
+  checkedAt: '2026-11-20T00:00:00.000Z',
+  records: 1,
+  shards: {
+    '2025/Kildare': {
+      key: priceRegisterShardKey,
+      records: 1,
+      bytes: priceRegisterShard.length,
+      sha256: createHash('sha256').update(priceRegisterShard).digest('hex'),
+    },
+  },
+};
+const priceRegisterObjects = new Map([
+  ['property-price-register/current.json', Buffer.from(JSON.stringify(priceRegisterManifest), 'utf8')],
+  [priceRegisterShardKey, priceRegisterShard],
+]);
+const priceRegisterFiles = {
+  async get(key) {
+    const snapshotDirectory = process.env.DSH_VERIFY_PRICE_REGISTER_SNAPSHOT_DIR;
+    if (snapshotDirectory) {
+      try {
+        const body = await readFile(resolve(snapshotDirectory, key));
+        return { size: body.length, etag: `snapshot-${key.length}`, body: new Response(body).body };
+      } catch {
+        return null;
+      }
+    }
+    const body = priceRegisterObjects.get(key);
+    return body ? { size: body.length, etag: `fixture-${key.length}`, body: new Response(body).body } : null;
+  },
 };
 /** @param {import('node:http').ServerResponse} res @param {string} event @param {unknown} data */
 function sse(res, event, data) { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
@@ -250,8 +297,17 @@ const handleFixtureRequest = async (req, res) => {
       result = { held: Boolean(stream) };
     }
     else if (url.pathname === '/estate-agents/valuations/properties' && req.method === 'GET') {
-      if (url.searchParams.get('q') !== 'W91 X0T2') throw new Error('Valuation intake fixture received an unexpected CRM search.');
+      const query = url.searchParams.get('q');
+      if (query !== 'W91 X0T2' && query !== 'Example Register Property') {
+        throw new Error('Valuation fixture received an unexpected CRM search.');
+      }
       result = { candidates: [] };
+    }
+    else if (url.pathname === '/estate-agents/valuations/property-price-register/search' && req.method === 'POST') {
+      result = await searchPropertyPriceRegister(body, priceRegisterFiles, AbortSignal.timeout(5_000));
+    }
+    else if (url.pathname === '/estate-agents/valuations/property-price-register' && req.method === 'POST') {
+      result = await checkPropertyPriceRegister(body, priceRegisterFiles, AbortSignal.timeout(5_000));
     }
     else if (url.pathname.endsWith('/messages')) {
       const messages = JSON.stringify(body?.messages ?? []);
@@ -414,14 +470,13 @@ const handleFixtureRequest = async (req, res) => {
       if (messages.includes('VALUATION_INTAKE_RESUME_FIXTURE')) {
         if (pendingQuestionReply) {
           if (!messages.includes('W91 X0T2') || !messages.includes('no_matches')
-            || !messages.includes('no_match_next_step') || !messages.includes('Enter property details manually (unlinked)')
             || !lastText.includes('"id":"inspection_scope"') || !lastText.includes('Desktop review only') || !messages.includes('BER A2')) {
-            throw new Error('Valuation intake did not retain the CRM miss, manual choice and resumed property details.');
+            throw new Error('Valuation intake did not retain the supplied Eircode, CRM miss and resumed property details.');
           }
           textResponse(res, 'VALUATION_INTAKE_RESUMED');
         } else if (lastToolResultText.includes('pending') && lastToolResultText.includes('callId')) {
           textResponse(res, 'VALUATION_INTAKE_PENDING');
-        } else if (lastToolResultText.includes('no_match_next_step')) {
+        } else if (lastToolResultText.includes('no_matches')) {
           toolUseResponse(res, 'ask_user_question', {
             questions: [{
               id: 'inspection_scope', header: 'Inspection scope',
@@ -429,19 +484,18 @@ const handleFixtureRequest = async (req, res) => {
             }],
             timeout: 1,
           });
-        } else if (lastToolResultText.includes('no_matches')) {
-          toolUseResponse(res, 'ask_user_question', {
-            questions: [{
-              id: 'no_match_next_step', header: 'No CRM match',
-              question: 'No CRM property matched W91 X0T2. How would you like to proceed?',
-              options: [
-                { label: 'Try a different CRM search term' },
-                { label: 'Enter property details manually (unlinked)' },
-              ],
-            }],
-          });
         } else {
           toolUseResponse(res, 'estate_valuation_property_search', { query: 'W91 X0T2' });
+        }
+        return;
+      }
+      if (messages.includes('VALUATION_REGISTER_BROWSER_FIXTURE')) {
+        if (lastToolResultText.includes('matched') && lastToolResultText.includes('snapshot')) {
+          textResponse(res, 'The register records 7 The Paddocks at €656,000 on 12 September 2025.\n\nVALUATION_REGISTER_BROWSER_COMPLETE');
+        } else {
+          toolUseResponse(res, 'estate_valuation_search_price_register', {
+            county: 'Kildare', locality: 'Naas', valuation_date: '2026-11-20',
+          });
         }
         return;
       }

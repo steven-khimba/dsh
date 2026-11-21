@@ -1,5 +1,6 @@
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { UserQuestionError, type UserQuestionService } from '@deepseek-ai/dsh-user-questions';
+import { valuationPriceRegisterPath, valuationPriceRegisterSearchPath } from './contracts.js';
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Request = (path: string, options: { signal: AbortSignal; sessionId?: string; method?: 'POST'; body?: Json }) => Promise<Json>;
@@ -16,6 +17,10 @@ const base = '/estate-agents/valuations/learning';
 const propertyBase = '/estate-agents/valuations/properties';
 const propertyQuestionId = 'valuation_property';
 const manualPropertyLabel = 'Enter property details';
+const eircode = '(?:[AC-FHKNPRTV-Y][0-9]{2}|D6W) ?[0-9AC-FHKNPRTV-Y]{4}';
+const eircodeQuery = new RegExp(`^${eircode}$`, 'iu');
+const addressEircodes = new RegExp(`\\b${eircode}\\b`, 'giu');
+const compactEircode = (value: string) => value.toUpperCase().replace(' ', '');
 function searchQuery(value: string): string {
   const query=value.trim();
   if(query.length<3||query.length>200)throw new Error('Property search must contain 3–200 characters.');
@@ -84,6 +89,22 @@ function unavailableQuestion(error: unknown): string | undefined {
   return undefined;
 }
 
+async function readValuationProperty(
+  request: Request, selected: Candidate, query: string, sessionId: string, signal: AbortSignal,
+  selection: 'exact_eircode' | 'native_property_picker',
+): Promise<Json> {
+  const detail=record(await request(`${propertyBase}/${encodeURIComponent(selected.id)}`, { signal,sessionId }));
+  const property=detail?.property===undefined?undefined:record(detail.property);
+  const sourceRevision=property?.sourceRevision;
+  if(!detail||detail.source!=='crm'||!property||property.id!==selected.id||typeof sourceRevision!=='number'){
+    return{outcome:'unavailable',reason:'invalid_property_response',query,retrySearch:true};
+  }
+  if(sourceRevision!==selected.sourceRevision){
+    return{outcome:'unavailable',reason:'property_changed',query,retrySearch:true};
+  }
+  return{outcome:'selected',query,property,provenance:{source:'crm',sourceRevision,selection}};
+}
+
 export function valuationTools(request: Request, userQuestions: UserQuestions): ToolDefinition[] {
   const post = (name: string, suffix: string, description: string, properties: ParameterSchemaSpec) => defineTool({
     name, description, parameters: { input: { type: 'object', required: true, additionalProperties: false, properties: { ...mutation, ...properties } } },
@@ -94,17 +115,27 @@ export function valuationTools(request: Request, userQuestions: UserQuestions): 
   return [
     defineTool({
       name: 'estate_valuation_property_search',
-      description: 'Search the current agency’s CRM for up to eight possible property matches and ask the current user to select an exact result or enter off-file details. This tool owns the human selection and returns CRM facts only after that native choice. No match and an off-file valuation are normal outcomes.',
+      description: 'Search the current agency’s CRM for the subject. A supplied Eircode selects a unique exact match without a prompt, or returns no match for off-file research. Other identifiers use the native property picker.',
       parameters: {
-        query: { type: 'string', required: true, description: 'A user-supplied property address or distinctive search phrase, 3–200 characters.' },
+        query: { type: 'string', required: true, description: 'Use the subject Eircode alone if supplied. Otherwise use a property address or distinctive search phrase, 3–200 characters.' },
       },
       output,
       isConcurrencySafe: () => false,
       async execute(args, exec):Promise<Json> {
-        const query=searchQuery(args.query);
+        const supplied=searchQuery(args.query);
+        const code=eircodeQuery.test(supplied)?compactEircode(supplied):undefined;
+        const query=code?`${code.slice(0,3)} ${code.slice(3)}`:supplied;
         const sessionId=exec.agent?.session.id;
         if(!sessionId)return{outcome:'unavailable',reason:'active_conversation_unavailable',query,retrySearch:true};
-        const candidates=candidateList(await request(`${propertyBase}?q=${encodeURIComponent(query)}`, { signal: exec.signal,sessionId }));
+        const search=await request(`${propertyBase}?q=${encodeURIComponent(query)}`, { signal: exec.signal,sessionId });
+        const candidates=candidateList(search);
+        if(code){
+          const exact=candidates.filter(item=>(item.address.match(addressEircodes)??[]).some(value=>compactEircode(value)===code));
+          if(!record(search)?.truncated&&exact.length===1){
+            return readValuationProperty(request, exact[0]!, query, sessionId, exec.signal, 'exact_eircode');
+          }
+          return{outcome:'no_matches',query,offFileSupported:true};
+        }
         if(candidates.length===0)return{outcome:'no_matches',query,offFileSupported:true};
         const labels=candidateLabels(candidates);
         let answer;
@@ -137,20 +168,7 @@ export function valuationTools(request: Request, userQuestions: UserQuestions): 
         }
         const selectedIndex=labels.indexOf(selection.selected[0]!);
         if(selectedIndex<0)return{outcome:'unavailable',reason:'invalid_property_selection',query,retrySearch:true};
-        const selected=candidates[selectedIndex]!;
-        const detail=record(await request(`${propertyBase}/${encodeURIComponent(selected.id)}`, { signal: exec.signal,sessionId }));
-        const property=detail?.property===undefined?undefined:record(detail.property);
-        const sourceRevision=property?.sourceRevision;
-        if(!detail||detail.source!=='crm'||!property||property.id!==selected.id||typeof sourceRevision!=='number'){
-          return{outcome:'unavailable',reason:'invalid_property_response',query,retrySearch:true};
-        }
-        if(sourceRevision!==selected.sourceRevision){
-          return{outcome:'unavailable',reason:'property_changed',query,retrySearch:true};
-        }
-        return{
-          outcome:'selected',query,property,
-          provenance:{source:'crm',sourceRevision,selection:'native_property_picker'},
-        };
+        return readValuationProperty(request, candidates[selectedIndex]!, query, sessionId, exec.signal, 'native_property_picker');
       },
     }),
     defineTool({
@@ -184,5 +202,41 @@ export function valuationTools(request: Request, userQuestions: UserQuestions): 
         action: { type: 'string', required: true, enum: ['exclude_report'] },
         reportId: { ...reportId, required: true, description: 'Report to exclude. Respect do-not-learn locally if the service is unavailable.' },
       }),
+    defineTool({
+      name: 'estate_valuation_check_price_register',
+      description: 'Batch-check up to six public residential comparable sales against the stored official Irish Property Price Register snapshot. Results include the source and snapshot dates. A matched address or Eircode and sale date identifies the declaration. Possible rows by date and price alone require independent corroboration.',
+      parameters: {
+        county: { type: 'string', required: true, description: 'Official Irish county name, e.g. Kildare. Group candidates by county.' },
+        valuation_date: { type: 'string', required: true, description: 'Valuation date in YYYY-MM-DD. Candidate sales must be on or before this date.' },
+        candidates: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
+          address: { type: 'string', required: true, description: 'Public comparable address as reported by its source, never the subject or client address.' },
+          eircode: { type: 'string', description: 'Eircode for the comparable, if established by its source.' },
+          sale_date: { type: 'string', required: true, description: 'Reported completed sale date in YYYY-MM-DD. Do not invent a missing date.' },
+          price_eur: { type: 'number', required: true, description: 'Reported completed sale price in euro.' },
+        } } },
+      },
+      output,
+      execute: (args, exec) => {
+        const sessionId = exec.agent?.session.id;
+        if (!sessionId) throw new Error('Register checks require the active private conversation.');
+        return request(valuationPriceRegisterPath, { signal: exec.signal, sessionId, method: 'POST', body: args as Json });
+      },
+    }),
+    defineTool({
+      name: 'estate_valuation_search_price_register',
+      description: 'Search the local snapshot of the official Irish Residential Property Price Register before public web lookup. Supply either the subject Eircode alone to resolve its address, or locality, county and valuation date to find recent residential sales.',
+      parameters: {
+        eircode: { type: 'string', description: 'Exact user-supplied subject Eircode for address lookup. Omit for comparable searches.' },
+        locality: { type: 'string', description: 'Town, settlement or neighbourhood for comparable sales.' },
+        county: { type: 'string', description: 'Official Irish county name, e.g. Kildare.' },
+        valuation_date: { type: 'string', description: 'Comparable evidence cut-off in YYYY-MM-DD.' },
+      },
+      output,
+      execute: (args, exec) => {
+        const sessionId = exec.agent?.session.id;
+        if (!sessionId) throw new Error('Register searches require the active private conversation.');
+        return request(valuationPriceRegisterSearchPath, { signal: exec.signal, sessionId, method: 'POST', body: args as Json });
+      },
+    }),
   ];
 }

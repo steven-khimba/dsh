@@ -7,10 +7,13 @@ Type `/` in the chat box and select **property-valuation**, or type
 `/property-valuation` at the start of your message. Add your instructions and
 attach any existing report or evidence before sending. **Start valuation** on a
 property prepares the command in its private property conversation. In a general
-chat, include the address, Eircode, reference or property name so the valuation
-can search CRM straight away. Confirm a matching result. If there is no match,
-provide a better identifier or continue with an unlinked draft. The chat keeps
-the supplied Eircode and asks you to confirm a candidate address when it finds one.
+chat, include the Eircode, address, reference or property name. The skill uses a
+supplied Eircode without asking you to confirm the address. It uses a unique
+exact CRM match when available. For an off-file property with a missing address,
+it searches the local Residential Property Price Register first and uses a
+targeted web search if needed. Residential comparable research follows the
+same local-first order. Address or name searches without an Eircode still use
+the CRM property picker.
 The skill asks about the facts needed for the requested draft and labels
 user-supplied details, including the BER, by source. It saves report sections
 together in the private workspace and renders the resulting Word pages for review. Its [question catalogue](../packages/estate-agents/skills/property-valuation/references/question-catalogue.md)
@@ -18,6 +21,11 @@ also covers residential, investment, agricultural and development instructions.
 Valuation calculations and evidence schedules are included in the editable Word
 report. The valuer confirms the methodology, material assumptions and conclusion;
 the skill does not create a signed professional opinion independently.
+
+DSH refreshes the local residential register snapshot daily at 07:37 UTC.
+Public lookup covers the gap until the first snapshot is available. The
+`property_price_register_refresh` Worker log records the snapshot ID and row
+count when a refresh completes.
 
 For Full CRM agencies, open **Properties → Prospects** to capture a request,
 assign follow-up and convert a qualified prospect into a draft sale or letting

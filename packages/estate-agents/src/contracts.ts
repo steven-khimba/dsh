@@ -15,6 +15,8 @@ export const estatePropertyCategory = z.enum(['residential', 'new_homes', 'comme
 // The runtime reserves these IDs for fresh, restricted children. Use the durable
 // session identity so the same boundary is applied if a child is reopened.
 export const valuationComparableSessionPrefix = 'session-valuation-comparables-';
+export const valuationPriceRegisterPath = '/estate-agents/valuations/property-price-register';
+export const valuationPriceRegisterSearchPath = `${valuationPriceRegisterPath}/search`;
 const comparableSessionId = z.uuid();
 export function isValuationComparableSession(header: { id?: unknown; origin?: unknown; delegationDepth?: unknown } | null | undefined): boolean {
   return header?.origin === 'subagent' && header.delegationDepth === 1

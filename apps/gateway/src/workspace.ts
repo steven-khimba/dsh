@@ -2,7 +2,7 @@ import upstreamVersion from '../../../upstream.lock.json';
 import { TraceArchive } from './trace-archive.js';
 import { ContainerProxy, type Container } from '@cloudflare/containers';
 import { z } from 'zod';
-import { isValuationComparableSession } from '@dsh-office/estate-agents/contracts';
+import { isValuationComparableSession, valuationPriceRegisterPath, valuationPriceRegisterSearchPath } from '@dsh-office/estate-agents/contracts';
 import type { Env, WorkspaceRecord } from './types.js';
 import type { PropertySessionBinding } from './workspace-store.js';
 import { boundedBody, integerLimit, now, hash, safeFilename, sha256Hex, privateFileResponse } from './security.js';
@@ -574,7 +574,9 @@ export class Workspace extends WorkspaceRuntime {
     if (path === '/run/start' || path.startsWith('/mcp/') || path.startsWith('/estate-agents/') || path.startsWith('/crm/v1/') || path.endsWith('/messages')) this.renewActivityTimeout();
     if (path.startsWith('/mcp/')) return handleMcp(request, this.env, workspace, z.enum(['google', 'microsoft']).parse(path.slice(5)), epoch, () => this.runtimeAuthorised(epoch));
     if (path.startsWith('/estate-agents/')) {
-      if (!path.startsWith('/estate-agents/valuations/properties')) return handleEstateRuntimeRequest(request,this.env,workspace);
+      if (!path.startsWith('/estate-agents/valuations/properties') && path !== valuationPriceRegisterPath && path !== valuationPriceRegisterSearchPath) {
+        return handleEstateRuntimeRequest(request,this.env,workspace);
+      }
       const claimedSessionId=request.headers.get('x-office-session-id');
       if(!claimedSessionId)return Response.json({error:'Valuation property tools require the active private conversation.'},{status:403});
       try{

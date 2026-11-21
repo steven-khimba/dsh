@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { HTTPException } from 'hono/http-exception';
-import { estatePropertyCategory } from '@dsh-office/estate-agents/contracts';
+import { estatePropertyCategory, valuationPriceRegisterPath, valuationPriceRegisterSearchPath } from '@dsh-office/estate-agents/contracts';
 import { estateAgentRequestForPrincipal, estateCampaignInputBudget, estatePropertyListType } from './estate-agents.js';
 import { crmPropertyGet, crmPropertyList, type CrmPropertyRow } from './crm-property-store.js';
 import type { PropertyWorkBinding } from './property-work-scope.js';
+import { checkPropertyPriceRegister, searchPropertyPriceRegister } from './property-price-register.js';
+import { boundedJson } from './security.js';
 import type { Env, Principal, WorkspaceRecord } from './types.js';
 
 const propertyIdentifier=z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
@@ -141,6 +143,12 @@ async function campaign(env:Env,workspace:WorkspaceRecord,campaignId:string):Pro
 
 async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspace:WorkspaceRecord,conversation?:EstateRuntimeConversation):Promise<Response>{
   const url=new URL(request.url),path=url.pathname,deepLink=actionUrl(env);
+  if((path===valuationPriceRegisterPath||path===valuationPriceRegisterSearchPath)&&request.method==='POST'){
+    if(!conversation||request.headers.get('x-office-session-id')!==conversation.sessionId)return jsonResponse({error:'Register tools require the active private conversation.',code:'active_conversation_required'},403);
+    const query=await boundedJson(request, 8 * 1024);
+    const lookup=path===valuationPriceRegisterSearchPath?searchPropertyPriceRegister:checkPropertyPriceRegister;
+    return jsonResponse(await lookup(query, env.FILES, request.signal));
+  }
   // Learning is an explicit, bounded exception to the read-only brochure bridge.
   // The routed handler derives agency membership and roles from this workspace,
   // never from the model's request body. No generic mutation forwarding is added.
@@ -170,7 +178,7 @@ async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspac
     }
     const candidates=page.value.properties;
     if(exact.status==='fulfilled'&&exact.value&&!candidates.some(property=>property.id===exact.value!.id))candidates.unshift(exact.value);
-    return jsonResponse({candidates:candidates.slice(0,8).map(property=>valuationProperty(property)),selectionRequired:true,offFileSupported:true});
+    return jsonResponse({candidates:candidates.slice(0,8).map(property=>valuationProperty(property)),truncated:Boolean(page.value.next)||candidates.length>8,selectionRequired:true,offFileSupported:true});
   }
   const valuationPropertyMatch=/^\/estate-agents\/valuations\/properties\/([^/]+)$/.exec(path);
   if(valuationPropertyMatch&&request.method==='GET'){

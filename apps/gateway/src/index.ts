@@ -7,6 +7,7 @@ import { pruneValuationLearning } from './valuation-learning.js';
 import { readValuationDraftContext, valuationDraftPrompt, valuationDraftSubjectKey, valuationIdSchema } from './valuation-draft-launch.js';
 import { crmAccountRoutes, processCrmBrochureJobs, staffWebsiteSettings } from './crm-integration.js';
 import { crmPropertyGet } from './crm-property-store.js';
+import { prunePropertyPriceRegisterSnapshots, refreshPropertyPriceRegisterSnapshot } from './property-price-register-refresh.js';
 import { getCrmAccess } from './crm-access.js';
 import {
   forwardWebsiteCatalogue, forwardWebsiteIntake, forwardWebsiteSite, websiteCataloguePaths,
@@ -931,7 +932,23 @@ async function runMaintenancePhase(name: string, operation: () => Promise<unknow
 
 export default {
   fetch: app.fetch,
-  async scheduled(_event: ScheduledController, env: Env) {
+  async scheduled(event: ScheduledController, env: Env) {
+    if (event.cron === '37 7 * * *') {
+      const result = await refreshPropertyPriceRegisterSnapshot(env.FILES);
+      console.info(JSON.stringify({
+        event: 'property_price_register_refresh', outcome: result.outcome, snapshotId: result.manifest?.snapshotId,
+        records: result.manifest?.records,
+      }));
+      if (result.outcome === 'refreshed' || result.outcome === 'unchanged') {
+        const protectedSnapshots = new Set([result.manifest.snapshotId]);
+        if (result.outcome === 'refreshed' && result.previousSnapshotId) protectedSnapshots.add(result.previousSnapshotId);
+        try { await prunePropertyPriceRegisterSnapshots(env.FILES, protectedSnapshots); }
+        catch (error) {
+          console.error(JSON.stringify({ event: 'property_price_register_retention_failed', category: error instanceof Error ? error.name : 'Unknown' }));
+        }
+      }
+      return;
+    }
     const failures: unknown[] = [];
     await runMaintenancePhase('expired_sessions', () => env.DB.batch([
       env.DB.prepare('DELETE FROM sessions WHERE expires_at<?').bind(now()),

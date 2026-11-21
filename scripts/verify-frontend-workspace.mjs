@@ -17,6 +17,7 @@ const connectionPath = require.resolve('@deepseek-ai/dsh-client-connection');
 const policyEnabled = process.argv.includes('--browser-policy');
 const helpOnly = process.argv.includes('--office-help');
 const valuationIntakeOnly = process.argv.includes('--valuation-intake');
+const valuationRegisterOnly = process.argv.includes('--valuation-register');
 const mobileOnly = process.env.DSH_VERIFY_MOBILE_ONLY === '1';
 const webkitBrowser = process.env.DSH_VERIFY_BROWSER === 'webkit';
 const agencyShellEnabled = process.env.DSH_VERIFY_AGENCY_SHELL === '1';
@@ -231,18 +232,11 @@ async function verifyValuationIntakeResume(page, browserRequests, fixturePort, w
   });
   const sessionId = sessionKey.slice('session:'.length);
   const composer = page.getByRole('textbox').last();
-  await composer.fill('/property-valuation VALUATION_INTAKE_RESUME_FIXTURE W91 X0T2, Example House, Sampletown. I confirm the address and report a BER A2.');
+  await composer.fill('/property-valuation VALUATION_INTAKE_RESUME_FIXTURE W91 X0T2, Example House, Sampletown, BER A2.');
   const send = page.getByRole('button', { name: 'Send message', exact: true });
   await waitFor('valuation intake composer readiness', async () => send.isEnabled());
   await send.click();
 
-  await page.getByRole('heading', { name: 'No CRM property matched W91 X0T2. How would you like to proceed?', exact: true })
-    .waitFor({ state: 'visible', timeout: 30_000 }).catch(async error => {
-      throw new Error(`The CRM no-match question did not open: ${error instanceof Error ? error.message : String(error)}\n${(await page.locator('body').innerText()).slice(0, 4_000)}\nRuntime: ${smokeOutput}`);
-    });
-  assert.equal(await page.getByRole('radio', { name: 'Use a property from CRM', exact: true }).count(), 0);
-  await page.getByRole('radio', { name: 'Enter property details manually (unlinked)', exact: true }).last().click();
-  await page.getByRole('button', { name: 'Submit', exact: true }).last().click();
   const detailsQuestion = 'What inspection scope should the draft use for Example House?';
   await page.getByRole('heading', { name: detailsQuestion, exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
 
@@ -265,7 +259,7 @@ async function verifyValuationIntakeResume(page, browserRequests, fixturePort, w
     'The timed valuation question reached the global task limit');
   const intakeTools = pendingHistory.filter(event => event.type === 'tool/call')
     .map(event => (/** @type {{ name?: string }} */ (event.data)).name);
-  assert.deepEqual(intakeTools, ['estate_valuation_property_search', 'ask_user_question', 'ask_user_question']);
+  assert.deepEqual(intakeTools, ['estate_valuation_property_search', 'ask_user_question']);
   await waitFor('valuation run lease release while awaiting details', async () => {
     const response = await fetch(`http://127.0.0.1:${fixturePort}/fixture/run-leases`);
     return response.ok && !(/** @type {string[]} */ (await response.json())).includes(sessionId);
@@ -294,6 +288,57 @@ async function verifyValuationIntakeResume(page, browserRequests, fixturePort, w
   for (const forbidden of ['estate_brochure_context', 'email_search', 'calendar_events', 'todo_list']) {
     assert.equal(resumedToolNames.includes(forbidden), false, `Resumed valuation exposed ${forbidden}`);
   }
+}
+
+/**
+ * Exercise the real valuation register tool through the native browser shell.
+ * The smoke model only selects a fixed tool sequence. The tool itself reads
+ * the bundled register checker and its snapshot-shaped local object store.
+ * @param {import('playwright').Page} page
+ * @param {Array<{ method: string, path: string }>} browserRequests
+ * @param {number} fixturePort
+ * @param {string} workspaceName
+ */
+async function verifyValuationRegister(page, browserRequests, fixturePort, workspaceName) {
+  const workspaceItem = page.getByRole('treeitem').filter({ hasText: workspaceName });
+  const created = browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length;
+  const selectedSession = page.locator('[role="treeitem"][aria-selected="true"][data-row-key^="session:"]');
+  const previousKey = await selectedSession.count() ? await selectedSession.getAttribute('data-row-key') : null;
+  await workspaceItem.hover();
+  await workspaceItem.getByRole('button', { name: `New session in ${workspaceName}`, exact: true }).click();
+  await waitFor('valuation register session creation', () => browserRequests.filter(request => request.method === 'POST' && request.path === '/api/session/create').length > created);
+  const session = page.locator('[role="treeitem"][aria-selected="true"][data-row-key^="session:"]');
+  const sessionKey = await waitFor('valuation register session selection', async () => {
+    const key = await session.getAttribute('data-row-key');
+    return key !== null && key !== previousKey ? key : undefined;
+  });
+  const composer = page.getByRole('textbox').last();
+  await composer.fill('/property-valuation VALUATION_REGISTER_BROWSER_FIXTURE Find completed Naas sales in the local register snapshot.');
+  const send = page.getByRole('button', { name: 'Send message', exact: true });
+  await waitFor('valuation register composer readiness', async () => send.isEnabled());
+  await send.click();
+  await page.getByText('The register records 7 The Paddocks at €656,000 on 12 September 2025.', { exact: true })
+    .waitFor({ state: 'visible', timeout: 30_000 });
+  await page.getByText('VALUATION_REGISTER_BROWSER_COMPLETE', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
+
+  const sessionId = sessionKey.slice('session:'.length);
+  const trace = await waitFor('valuation register tool trace', async () => {
+    const response = await fetch(`http://127.0.0.1:${fixturePort}/sessions/${encodeURIComponent(sessionId)}/events?offset=0&limit=1000`);
+    if (!response.ok) return undefined;
+    const history = /** @type {Array<{ type?: string, data?: { name?: string, callId?: string, message?: { toolCallId?: string, content?: Array<{ type?: string, text?: string }> } } }>} */ (await response.json());
+    const call = history.find(event => event.type === 'tool/call' && event.data?.name === 'estate_valuation_search_price_register');
+    if (!call?.data?.callId) return undefined;
+    const text = history.find(event => event.type === 'tool/result' && event.data?.message?.toolCallId === call.data?.callId)
+      ?.data?.message?.content?.find(block => block.type === 'text')?.text;
+    return text ? { text } : undefined;
+  });
+  const register = JSON.parse(trace.text);
+  assert.match(register.snapshot?.id ?? '', /^[a-f0-9]{64}$/u);
+  assert.equal(register.outcome, 'matched');
+  assert.equal(register.sales?.[0]?.address, '7 THE PADDOCKS, TIPPER RD, NAAS');
+  assert.equal(register.sales?.[0]?.price_eur, 656000);
+  assert.equal(register.sales?.[0]?.not_full_market_price, false);
+  assert.match(register.source_url ?? '', /PPR-ALL\.zip/u);
 }
 
 /** @param {import('playwright').Page} page @param {import('playwright').Locator} heading */
@@ -608,7 +653,7 @@ const verificationEnvironment = {
   lifecycle, run, policyEnabled, gatewayPath, connectionPath, gatewayBackupPath,
   connectionBackupPath, recoveryMarkerPath, startRecoveryGuardian, freePort, capture,
   projectRoot, dataRoot, waitFor, webkitBrowser, helpOnly, agencyShellEnabled,
-  valuationIntakeOnly, verifyValuationIntakeResume, verifyOfficeHelp, mobileOnly,
+  valuationIntakeOnly, verifyValuationIntakeResume, valuationRegisterOnly, verifyValuationRegister, verifyOfficeHelp, mobileOnly,
   verifyMobileShell, verifyAgencyMobileShellHeader, verifyMobilePageHeader,
   emailAction, uploadFixture, sha256, receiptPath, verifierURL: new URL(import.meta.url),
 };

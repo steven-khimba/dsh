@@ -1,8 +1,11 @@
 import { describe,expect,it,vi } from 'vitest';
 import { handleEstateRuntimeRequest } from '../apps/gateway/src/estate-runtime-bridge.js';
-import { now } from '../apps/gateway/src/security.js';
+import { now, sha256Hex } from '../apps/gateway/src/security.js';
 import type { WorkspaceRecord } from '../apps/gateway/src/types.js';
 import type { PropertyWorkBinding } from '../apps/gateway/src/property-work-scope.js';
+import {
+  priceRegisterShardKey, propertyPriceRegisterCsvHeader, propertyPriceRegisterManifestKey, propertyPriceRegisterSourceUrl,
+} from '../apps/gateway/src/property-price-register-snapshot.js';
 import { environment as baseEnvironment } from './helpers.js';
 
 const workspace:WorkspaceRecord={id:'a'.repeat(32),organisation_id:'org-a',user_id:'alice',deleted_at:null};
@@ -39,6 +42,84 @@ function attachCrm(env:object){
   }} as Fetcher;
 }
 async function environment(){const result=await baseEnvironment();attachCrm(result.env);return result;}
+
+it('checks exact declarations in one stored register snapshot and distinguishes gaps from missing data', async () => {
+  const path = '/estate-agents/valuations/property-price-register';
+  const csv = [
+    propertyPriceRegisterCsvHeader,
+    '"02/10/2026","17 BÓTHAR RD, NAAS, KILDARE","Kildare","W91X5HR","€475,000.00","Yes","No","Second-Hand Dwelling house /Apartment",""',
+    '"02/10/2026","18 BOTHAR ROAD, NAAS","Kildare","","€490,250.50","No","Yes","New Dwelling house /Apartment",""',
+    '"02/10/2026","20 BOTHAR ROAD, NAAS","Kildare","","€490,250.50","No","No","Second-Hand Dwelling house /Apartment",""',
+  ].join('\r\n');
+  const csvBytes = new TextEncoder().encode(csv);
+  const snapshotId = 'a'.repeat(64);
+  const goodKey = priceRegisterShardKey(snapshotId, '2026', 'Kildare');
+  const damagedKey = priceRegisterShardKey(snapshotId, '2025', 'Kildare');
+  const shardData = { records: 3, bytes: csvBytes.length, sha256: await sha256Hex(csvBytes) };
+  const contents = new Map([
+    [propertyPriceRegisterManifestKey, new TextEncoder().encode(JSON.stringify({
+      version: 1, snapshotId, records: 6, refreshedAt: '2026-11-20T00:00:00.000Z',
+      sourceUrl: propertyPriceRegisterSourceUrl, sourceLastModified: 'Wed, 18 Nov 2026 17:49:10 GMT',
+      shards: { '2026/Kildare': { key: goodKey, ...shardData }, '2025/Kildare': { key: damagedKey, ...shardData } },
+    }))],
+    [goodKey, csvBytes],
+    [damagedKey, csvBytes.map(byte => byte ^ 1)],
+  ]);
+  const get = vi.fn(async (key: string) => {
+    const bytes = contents.get(key);
+    return bytes ? { size: bytes.length, body: new Response(bytes).body } : null;
+  });
+  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Lookup must not use the public network'));
+  try {
+    const { env } = await environment();
+    env.FILES = { get } as unknown as R2Bucket;
+    const candidate = { address: '17 Bothar Road, Naas, Co. Kildare', sale_date: '2026-10-02', price_eur: 475000 };
+    const input = {
+      county: 'Kildare', valuation_date: '2026-11-20', candidates: [
+        candidate, { ...candidate, price_eur: 500000, eircode: 'W91 X5HR' },
+        { ...candidate, address: 'Another property, Naas', price_eur: 490250.50 },
+        { ...candidate, eircode: 'W91 ABCD' },
+        { ...candidate, sale_date: '2025-10-02' },
+        { ...candidate, sale_date: '2024-10-02' },
+      ],
+    };
+    const unsigned = new Request(`http://office.internal${path}`, { method: 'POST', body: JSON.stringify(input) });
+    expect((await handleEstateRuntimeRequest(unsigned, env, workspace)).status).toBe(403);
+    const searchPath = `${path}/search`;
+    const unsignedSearch = new Request(`http://office.internal${searchPath}`, { method: 'POST', body: JSON.stringify({ eircode: 'W91 X5HR' }) });
+    expect((await handleEstateRuntimeRequest(unsignedSearch, env, workspace)).status).toBe(403);
+    expect((await call(env, path, 'POST', { ...input, county: '../Kildare' })).status).toBe(400);
+    expect((await call(env, path, 'POST', { ...input, valuation_date: '2026-10-01' })).status).toBe(400);
+    expect(get).not.toHaveBeenCalled();
+
+    const response = await call(env, path, 'POST', input);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      source_url: propertyPriceRegisterSourceUrl,
+      snapshot: { id: snapshotId, source_updated_on: '2026-11-18', imported_at: '2026-11-20T00:00:00.000Z' },
+      checks: [
+      { status: 'matched', matched_by: 'address_and_date', shard: '2026/Kildare', sale: {
+        row: 2, address: '17 BÓTHAR RD, NAAS, KILDARE', price_eur: 475000, not_full_market_price: true, vat_exclusive: false,
+      } },
+      { status: 'price_differs', matched_by: 'eircode_and_date', sale: { price_eur: 475000 } },
+      { status: 'needs_review', possible_count: 2, possible_sales: [{ row: 3 }, { row: 4 }] },
+      { status: 'no_match' },
+      { status: 'unavailable' },
+      { status: 'outside_snapshot' },
+    ] });
+    expect(get.mock.calls.flat()).toEqual([propertyPriceRegisterManifestKey, goodKey, damagedKey]);
+
+    contents.delete(propertyPriceRegisterManifestKey);
+    const unavailableSearch = await call(env, searchPath, 'POST', { eircode: 'W91 X5HR' });
+    expect(await unavailableSearch.json()).toMatchObject({ outcome: 'unavailable', snapshot: null, sales: [] });
+    const unavailable = await call(env, path, 'POST', { ...input, candidates: [candidate] });
+    expect(await unavailable.json()).toMatchObject({ snapshot: null, checks: [{ status: 'unavailable' }] });
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
 const actionUrlCases=[
   {routing:'subdomain' as const,expected:'https://office.example.com/#properties'},
   {routing:'shared' as const,expected:'https://office.example.com/account#properties'},

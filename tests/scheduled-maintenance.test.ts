@@ -1,9 +1,33 @@
 import { describe, expect, it, vi } from 'vitest';
 import worker from '../apps/gateway/src/index.js';
 import { now } from '../apps/gateway/src/security.js';
+import { propertyPriceRegisterManifestKey, propertyPriceRegisterSourceUrl } from '../apps/gateway/src/property-price-register-snapshot.js';
 import { environment } from './helpers.js';
 
 describe('scheduled maintenance isolation', () => {
+  it('routes the daily register check to R2 independently of hourly maintenance', async () => {
+    const { env } = await environment();
+    const batch = vi.spyOn(env.DB, 'batch');
+    const refreshedAt = new Date().toISOString();
+    const get = vi.fn(async () => ({
+      body: new Response(JSON.stringify({
+        version: 2, eircodeShards: {}, snapshotId: 'a'.repeat(64), sourceUrl: propertyPriceRegisterSourceUrl,
+        sourceLastModified: null, refreshedAt, records: 1, shards: {},
+      })).body,
+    }));
+    env.FILES = { get } as unknown as R2Bucket;
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      await worker.scheduled({ cron: '37 7 * * *' } as ScheduledController, env);
+      expect(get).toHaveBeenCalledExactlyOnceWith(propertyPriceRegisterManifestKey);
+      expect(batch).not.toHaveBeenCalled();
+      expect(info).toHaveBeenCalledWith(expect.stringContaining('"outcome":"fresh"'));
+    } finally {
+      info.mockRestore();
+      batch.mockRestore();
+    }
+  });
+
   it('attempts deletion recovery for every workspace across pages each run', async () => {
     const { env, db, stub } = await environment();
     const insert = db.raw.prepare('INSERT INTO workspaces(id,organisation_id,user_id,created_at,deleted_at) VALUES(?,?,?,?,?)');

@@ -55,6 +55,17 @@ files stay with the originating workspace. Private workspace key-value storage
 holds the case-to-session reference and short-lived prospect handoff; CRM
 rechecks case access before either flow retrieves shared facts.
 
+The Property Services Regulatory Authority publishes the Residential Property
+Price Register. DSH holds a shared, read-only copy of its public national
+download in the existing R2 files bucket under `property-price-register/`.
+County/year and Eircode routing-key files support local comparable searches,
+subject address lookup and exact transaction checks. A daily refresh publishes a new snapshot pointer
+after all files have been stored, so a failed refresh leaves the previous
+snapshot available. The daily job prunes unreferenced files older than 14 days
+and protects the superseded copy during publication. Valuation drafts cite
+the source and snapshot date. The snapshot contains no CRM or client data
+and introduces no database table.
+
 Active agency members may contribute generalised feedback and explicitly reviewed
 trial outcomes. Owners and administrators use the signed-in account to start
 trials, activate rules and control shared policy. A proposal or reported outcome

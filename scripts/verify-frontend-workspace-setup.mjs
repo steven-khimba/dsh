@@ -11,7 +11,7 @@ export async function verifyWorkspaceSetup(env) {
     lifecycle, run, policyEnabled, gatewayPath, connectionPath, gatewayBackupPath,
     connectionBackupPath, recoveryMarkerPath, startRecoveryGuardian, freePort, capture,
     projectRoot, dataRoot, waitFor, webkitBrowser, helpOnly, agencyShellEnabled,
-    valuationIntakeOnly, verifyValuationIntakeResume, verifyOfficeHelp, mobileOnly,
+    valuationIntakeOnly, verifyValuationIntakeResume, valuationRegisterOnly, verifyValuationRegister, verifyOfficeHelp, mobileOnly,
     verifyMobileShell, verifyAgencyMobileShellHeader,
     emailAction, uploadFixture,
   } = env;
@@ -196,6 +196,12 @@ export async function verifyWorkspaceSetup(env) {
     const moduleErrors = consoleMessages.filter(message => /(?:jsx-runtime|invalid hook|react|module not found|cannot find module|referenceerror|typeerror)/iu.test(message));
     assert.deepEqual(moduleErrors, [], `Valuation intake React/module errors: ${moduleErrors.join(' | ')}`);
     console.log(JSON.stringify({ passed: true, valuationIntakeResume: true, pageErrors }));
+    return { done: true };
+  }
+  if (valuationRegisterOnly) {
+    await verifyValuationRegister(page, browserRequests, lifecycle.fixturePort, 'My workspace');
+    assert.deepEqual(pageErrors, [], `Valuation register page errors: ${pageErrors.join(' | ')}`);
+    console.log(JSON.stringify({ passed: true, valuationPriceRegisterSearch: true }));
     return { done: true };
   }
   if (helpOnly) {
