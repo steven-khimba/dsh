@@ -878,7 +878,6 @@
   .property-form-grid .wide {
     grid-column: auto;
   }
-
   .property-editor__nav {
     flex-wrap: nowrap;
     gap: 16px;
@@ -997,6 +996,5 @@
 .property-directory__view { gap:0; padding:0; border:0; background:transparent; }
 .property-directory__view .ghost-icon-button[aria-pressed="true"] { background:color-mix(in srgb, var(--blue) 12%, var(--surface)); color:var(--blue); }
 .property-directory__actions .ghost-icon-button__tooltip { top:calc(100% + 8px); bottom:auto; }
-
 .property-directory__more { min-height: 44px; display: flex; align-items: center; justify-content: center; margin-top: 16px; color: var(--muted); }
 .property-directory__more button { min-height: 44px; }
