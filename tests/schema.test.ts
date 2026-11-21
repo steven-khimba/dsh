@@ -6,6 +6,7 @@ import { database } from './helpers.js';
 const schema = readFileSync('db/schema.sql', 'utf8');
 const websitePagesOperation = readFileSync('db/operations/add-estate-website-pages.sql', 'utf8');
 const websiteMediaOperation = readFileSync('db/operations/add-estate-website-media.sql', 'utf8');
+const websitePagePause = readFileSync('db/operations/pause-estate-website-page-writes.sql', 'utf8');
 const expectedTables = [
   'audit_events',
   'connections',
@@ -246,6 +247,17 @@ describe('greenfield database configuration', () => {
     raw.exec('DROP TRIGGER estate_job_asset_guard; CREATE TRIGGER estate_job_asset_guard BEFORE INSERT ON estate_jobs BEGIN SELECT 1; END;');
     expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all()))
       .toThrow('different definition for trigger estate_job_asset_guard');
+  });
+
+  it('accepts only the exact temporary website page migration guards', () => {
+    const raw = freshDatabase();
+    raw.exec(websitePagePause);
+    expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all())).not.toThrow();
+    raw.exec(`DROP TRIGGER estate_website_pages_migration_pause_update;
+      CREATE TRIGGER estate_website_pages_migration_pause_update BEFORE UPDATE ON estate_website_pages
+      BEGIN SELECT RAISE(ABORT,'Altered pause'); END;`);
+    expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all()))
+      .toThrow('unexpected trigger estate_website_pages_migration_pause_update');
   });
 
   it('rejects a missing table constraint even when the columns still match', () => {

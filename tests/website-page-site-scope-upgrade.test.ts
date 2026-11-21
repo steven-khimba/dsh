@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { assertDatabaseSchema, schemaMetadataQuery } from '../scripts/database-schema.mjs';
 import {
+  assertWebsitePageSiteScopeReady,
   assertWebsitePageSiteScopeVerified,
   assertWebsitePageSiteScopeSchemaState,
   inspectWebsitePageSiteScope,
@@ -15,6 +16,8 @@ const legacySchema = canonicalSchema.replace(
   '  UNIQUE(id,organisation_id),\n  UNIQUE(organisation_id,slug),\n  UNIQUE(site_id,slug),',
 );
 const operation = readFileSync('db/operations/upgrade-estate-website-page-site-scope.sql', 'utf8');
+const pause = readFileSync('db/operations/pause-estate-website-page-writes.sql', 'utf8');
+const resume = readFileSync('db/operations/resume-estate-website-page-writes.sql', 'utf8');
 
 function fixture(options: { invalidPublishedPointer?: boolean } = {}) {
   const database = new DatabaseSync(':memory:');
@@ -50,7 +53,7 @@ function fixture(options: { invalidPublishedPointer?: boolean } = {}) {
 }
 
 function migrate(database: DatabaseSync) {
-  try { database.exec(`BEGIN IMMEDIATE;\n${operation}\nCOMMIT;`); }
+  try { database.exec(`BEGIN IMMEDIATE;\n${pause}\n${operation}\nCOMMIT;`); }
   catch (error) { database.exec('ROLLBACK;'); throw error; }
 }
 
@@ -59,11 +62,18 @@ function definition(database: DatabaseSync) {
 }
 
 function inspection(database: DatabaseSync) {
+  const pauseGuards = Number(database.prepare(`SELECT COUNT(*) AS count FROM sqlite_schema
+    WHERE type='trigger' AND name IN (
+      'estate_website_pages_migration_pause_insert','estate_website_pages_migration_pause_update',
+      'estate_website_pages_migration_pause_delete','estate_website_page_versions_migration_pause_insert',
+      'estate_website_page_versions_migration_pause_update','estate_website_page_versions_migration_pause_delete'
+    )`).get()?.count);
   return {
     pages: Number(database.prepare('SELECT COUNT(*) AS count FROM estate_website_pages').get()?.count),
     versions: Number(database.prepare('SELECT COUNT(*) AS count FROM estate_website_page_versions').get()?.count),
     helper_tables: Number(database.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE type='table' AND name='estate_website_pages_site_scope_migration'").get()?.count),
     media_tables: 1, page_indexes: 1, version_indexes: 1, publish_guards: 1, media_guards: 1,
+    pause_guards: pauseGuards, pause_candidates: pauseGuards,
     unexpected_inbound_foreign_keys: 0,
     page_definition: definition(database),
   };
@@ -92,11 +102,36 @@ describe('website page site-scope migration', () => {
   it('stages both tables in one approved helper and removes it in the same operation', () => {
     expect(operation.match(/CREATE TABLE estate_website_pages_site_scope_migration/gu)).toHaveLength(1);
     expect(operation).toContain('DROP TABLE estate_website_pages_site_scope_migration;');
-    expect(operation).toContain('pragma_foreign_key_list(owner.name)');
+    expect(operation).toMatch(/candidate_owners AS MATERIALIZED \([^)]*name<>'_cf_KV'/u);
+    expect(operation).toContain('FROM candidate_owners owner, pragma_foreign_key_list(owner.name)');
     expect(operation.indexOf('DROP TABLE estate_website_page_versions;'))
       .toBeLessThan(operation.indexOf('DROP TABLE estate_website_pages;'));
     expect(operation.indexOf("WHERE row_kind='version';"))
       .toBeLessThan(operation.indexOf('CREATE TRIGGER estate_website_version_media_guard'));
+    expect(operation.match(/^CREATE TRIGGER estate_website_(?:pages|page_versions)_migration_pause_(?:insert|update|delete)/gmu))
+      .toHaveLength(6);
+  });
+
+  it('requires, preserves and explicitly removes all six database write guards', () => {
+    const database = fixture();
+    expect(() => database.exec(`BEGIN IMMEDIATE;\n${operation}\nCOMMIT;`)).toThrow(/CHECK constraint failed/u);
+    database.exec('ROLLBACK;');
+    expect(definition(database).replaceAll(/\s+/gu, ' ')).toContain('UNIQUE(organisation_id,slug)');
+
+    database.exec(pause);
+    database.exec(`DROP TRIGGER estate_website_pages_migration_pause_update;
+      CREATE TRIGGER estate_website_pages_migration_pause_update BEFORE UPDATE ON estate_website_pages
+      BEGIN SELECT RAISE(ABORT,'Altered pause'); END;`);
+    expect(() => database.exec(`BEGIN IMMEDIATE;\n${operation}\nCOMMIT;`)).toThrow(/CHECK constraint failed/u);
+    database.exec('ROLLBACK;');
+    database.exec(resume);
+    database.exec(pause);
+    expect(() => database.exec("UPDATE estate_website_pages SET revision=3 WHERE id='page-a'")).toThrow(/migration in progress/u);
+    expect(() => database.exec("DELETE FROM estate_website_page_versions WHERE id='version-b'")).toThrow(/migration in progress/u);
+    database.exec(resume);
+    expect(database.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE type='trigger' AND name LIKE 'estate_website_page%_migration_pause_%'").get())
+      .toEqual({ count: 0 });
+    database.close();
   });
 
   it('preserves complete page, publication, raw version and News media history', () => {
@@ -112,6 +147,12 @@ describe('website page site-scope migration', () => {
       .toEqual({ count: 0 });
     expect(database.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(() => assertDatabaseSchema(canonicalSchema, database.prepare(schemaMetadataQuery).all())).not.toThrow();
+
+    expect(database.prepare("SELECT COUNT(*) AS count FROM sqlite_schema WHERE type='trigger' AND name LIKE 'estate_website_page%_migration_pause_%'").get())
+      .toEqual({ count: 6 });
+    expect(() => database.exec("INSERT INTO estate_website_page_versions(id,organisation_id,page_id,version,content_json,created_by,created_at) VALUES('blocked','org-a','page-a',3,'{}','alice',9)"))
+      .toThrow(/migration in progress/u);
+    database.exec(resume);
 
     database.exec(`INSERT INTO estate_website_pages(
       id,organisation_id,site_id,page_type,slug,created_by,created_at,updated_by,updated_at
@@ -160,7 +201,8 @@ describe('website page site-scope migration', () => {
     legacy.exec('CREATE INDEX estate_website_pages_unexpected_test ON estate_website_pages(updated_at)');
     expect(() => assertWebsitePageSiteScopeSchemaState(legacy.prepare(schemaMetadataQuery).all())).toThrow('unexpected index');
     legacy.exec('DROP INDEX estate_website_pages_unexpected_test');
-    expect(inspectWebsitePageSiteScope(inspection(legacy))).toMatchObject({ state: 'needed', pages: 1, versions: 2 });
+    expect(inspectWebsitePageSiteScope(inspection(legacy))).toMatchObject({ state: 'needed', pages: 1, versions: 2, pauseGuards: 0 });
+    expect(() => assertWebsitePageSiteScopeReady(inspection(legacy))).toThrow('expected 6 exact guards, found 0');
     migrate(legacy);
     const current = inspection(legacy);
     expect(assertWebsitePageSiteScopeSchemaState(legacy.prepare(schemaMetadataQuery).all())).toBe('current');
@@ -170,6 +212,8 @@ describe('website page site-scope migration', () => {
       { success: true, results: [] },
       { success: true, results: [{ quick_check: 'ok' }] },
     ], { pages: 1, versions: 2 })).toMatchObject({ state: 'current' });
+    expect(() => inspectWebsitePageSiteScope({ ...current, pause_guards: 5 }))
+      .toThrow('incomplete or altered');
     expect(() => assertWebsitePageSiteScopeVerified([
       { success: true, results: [{ ...current, versions: 1 }] },
       { success: true, results: [] },

@@ -86,11 +86,12 @@ The frontend adds no canonical entity store, stale CRM fallback or address-based
 record matching. A CRM outage fails closed. No database table is part of this
 rewrite without the exact approval required by [`TABLE-APPROVALS.md`](TABLE-APPROVALS.md).
 
-Website links owners and admins to Pages and News editing on the website.
+Website links owners and admins to Pages, News and public Settings editing on the website.
 The tabs use the enabled editorial areas and the operator-configured public
 origin. Reagent owns editorial versions and publishing. CRM owns public
-configuration and private request routing, which owners and admins manage in
-Website Settings. Staff use Submissions to triage website requests.
+configuration and private request routing. Owners and admins edit the public
+configuration through the website's staff surface; Reagent Website Settings
+retains only private request routing. Staff use Submissions to triage website requests.
 
 Property brochures preview the authenticated CRM PDF inline, using the same PDF
 for open and download. The office panel permits same-origin and blob frames for

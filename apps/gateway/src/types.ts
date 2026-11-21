@@ -59,5 +59,5 @@ export interface Grant {
 }
 export type AppBindings = { Bindings: Env; Variables: {
   principal: Principal; officePanelAncestor?: string; serverTiming?: ServerTiming;
-  websiteEditor?: { siteId: string; area: 'news' | 'pages' };
+  websiteEditor?: { siteId: string; area: 'news' | 'pages' | 'settings' };
 } };

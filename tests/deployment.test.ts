@@ -144,7 +144,7 @@ describe('deployment secret recovery', () => {
   });
 
   it('requires one bounded Worker credential for every configured website editor', () => {
-    const editor = settings({ websiteEditorAreas: { 'site-a': ['news'] } });
+    const editor = settings({ websiteEditorAreas: { 'site-a': ['news', 'pages', 'settings'] } });
     expect(requiredSecretNames(editor)).toContain('WEBSITE_EDITOR_CLIENTS');
     const base = new Set(['TOKEN_ENCRYPTION_KEYS', 'GOOGLE_LOGIN_CLIENT_SECRET', 'DEEPSEEK_API_KEY']);
     expect(() => validateSecrets({}, editor, true, base)).toThrow('Missing secret values: WEBSITE_EDITOR_CLIENTS');

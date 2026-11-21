@@ -68,28 +68,30 @@ function Panel({ client, scopeKey, request, opener, onClose, onAddTodo }: { read
       setFailure('The document preview took too long to prepare.');
     }, PREVIEW_TIMEOUT_MS);
 
+    const handleFailure = (error: unknown) => {
+      window.clearTimeout(deadline);
+      if (!signal.aborted) setFailure(error instanceof Error ? error.message : 'The document preview could not be prepared.');
+    };
+
     const load = async (path: string, init?: RequestInit) => {
-      try {
-        const value = await client.request<unknown>(path, { ...init, signal });
-        if (signal.aborted) return;
-        if (!isPreviewState(value)) throw new Error('The document preview response could not be read.');
-        setState(value);
-        if (value.status === 'preparing') {
-          pollTimer = window.setTimeout(() => { void load(`/api/document-previews/${encodeURIComponent(value.previewId)}`); }, PREVIEW_POLL_INTERVAL_MS);
-        } else {
-          window.clearTimeout(deadline);
-        }
-      } catch (error) {
+      const value = await client.request<unknown>(path, { ...init, signal });
+      if (signal.aborted) return;
+      if (!isPreviewState(value)) throw new Error('The document preview response could not be read.');
+      setState(value);
+      if (value.status === 'preparing') {
+        pollTimer = window.setTimeout(() => {
+          load(`/api/document-previews/${encodeURIComponent(value.previewId)}`).catch(handleFailure);
+        }, PREVIEW_POLL_INTERVAL_MS);
+      } else {
         window.clearTimeout(deadline);
-        if (!signal.aborted) setFailure(error instanceof Error ? error.message : 'The document preview could not be prepared.');
       }
     };
 
     queueMicrotask(() => {
-      if (!signal.aborted) void load('/api/document-previews', {
+      if (!signal.aborted) load('/api/document-previews', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ source: request.source, ...(attempt ? { retry: true } : {}) }),
-      });
+      }).catch(handleFailure);
     });
     return () => {
       controller.abort();

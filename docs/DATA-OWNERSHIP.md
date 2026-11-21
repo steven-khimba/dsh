@@ -170,10 +170,11 @@ website source. It contains only bounded public identity, social links, office
 details and opening hours, and explicitly reviewed team profiles for that site;
 it does not derive from DSH users or
 memberships, the operational mailbox directory, CRM People, or CRM client
-organisations. A public team profile has a public-only identifier and may refer
+organisations. The website's staff editor is the owner/admin review surface;
+DSH forwards its exact-site, revision-bound, explicitly confirmed writes to CRM
+without storing a copy. A public team profile has a public-only identifier and may refer
 only to an office already present in the same public configuration. It never
-stores or exposes a private DSH user identifier. DSH provides the owner/admin
-review and explicit human-confirmation UI, while CRM applies agency isolation,
+stores or exposes a private DSH user identifier. CRM applies agency isolation,
 compare-and-swap and audit metadata. Public reads use the same site credential as
 the catalogue and return only the validated public projection. DSH stores no copy
 and declares no CRM-owned schema column.

@@ -2109,7 +2109,7 @@ try {
   await folderDialog.waitFor({ state: 'visible' });
   await customFolder.getByRole('button', { name: 'Empty', exact: true }).click();
   folderConfirm = scopePage.getByRole('alertdialog', { name: 'Empty Tenders?', exact: true });
-  await folderConfirm.getByText('old-account · Tenders · 2 messages', { exact: true }).waitFor({ state: 'visible' });
+  await folderConfirm.getByText('Tenders contains 2 messages.', { exact: true }).waitFor({ state: 'visible' });
   assert.deepEqual(folderMutationRequests, [
     { action: 'folderPreview', account: 'old-account', path: 'Tenders', operation: 'purge' },
     { action: 'folderPreview', account: 'old-account', path: 'Tenders', operation: 'purge' },
@@ -2132,8 +2132,8 @@ try {
   await newAccountCheckbox.check();
   await moveSelected.click();
   const trashDialog = scopePage.getByRole('alertdialog');
-  await trashDialog.getByText('Account: old-account · Folder: Tenders', { exact: true }).waitFor({ state: 'visible' });
-  await trashDialog.getByText('Tenders message · UID 42', { exact: true }).waitFor({ state: 'visible' });
+  await trashDialog.getByText('Move 1 selected message from Tenders?', { exact: true }).waitFor({ state: 'visible' });
+  await trashDialog.getByText('Tenders message', { exact: true }).waitFor({ state: 'visible' });
   assert.deepEqual(trashPreviewRequests, [{ action: 'trashPreview', account: 'old-account', folder: 'Tenders', uids: [42], uidValidity: 77 }]);
   await trashDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await accountSelect.selectOption('new-account');

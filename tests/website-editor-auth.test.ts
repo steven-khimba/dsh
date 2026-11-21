@@ -11,14 +11,14 @@ const credential = 'w'.repeat(43);
 
 function configure(env: Env) {
   env.WEBSITE_PUBLIC_ORIGINS = JSON.stringify({ 'site-a': origin });
-  env.WEBSITE_EDITOR_AREAS = JSON.stringify({ 'site-a': ['news', 'pages'] });
+  env.WEBSITE_EDITOR_AREAS = JSON.stringify({ 'site-a': ['news', 'pages', 'settings'] });
   env.WEBSITE_EDITOR_CLIENTS = JSON.stringify({ 'site-a': credential });
   env.CRM = { fetch: async (request: Request) => Response.json({ result: {
     siteId: request.headers.get('x-crm-agency-id') === 'org-a' ? 'site-a' : 'site-b',
   } }) } as unknown as Env['CRM'];
 }
 
-async function authorise(env: Env, area: 'news' | 'pages', user = 'alice') {
+async function authorise(env: Env, area: 'news' | 'pages' | 'settings', user = 'alice') {
   const verifier = randomToken();
   const state = randomToken();
   const query = new URLSearchParams({ siteId: 'site-a', area, state, codeChallenge: await hash(verifier) });
@@ -36,9 +36,9 @@ function exchange(env: Env, code: string, verifier: string, presentedCredential 
 describe('website editor authorisation', () => {
   it('keeps cutover active while credential removal pauses staff access', async () => {
     const { env } = await environment(); configure(env);
-    expect(websiteEditorAreas(env, 'site-a')).toEqual({ news: true, pages: true });
+    expect(websiteEditorAreas(env, 'site-a')).toEqual({ news: true, pages: true, settings: true });
     delete env.WEBSITE_EDITOR_CLIENTS;
-    expect(websiteEditorAreas(env, 'site-a')).toEqual({ news: true, pages: true });
+    expect(websiteEditorAreas(env, 'site-a')).toEqual({ news: true, pages: true, settings: true });
     const { response } = await authorise(env, 'pages');
     expect(response.status).toBe(303);
     expect(new URL(response.headers.get('location')!).searchParams.get('error')).toBe('unavailable');
@@ -98,9 +98,10 @@ describe('website editor authorisation', () => {
     });
   });
 
-  it('does not consume a code for a wrong verifier and scopes the resulting grant', async () => {
+  it('does not consume a code for a wrong verifier and scopes the grant on the shared production host', async () => {
     const { env, db } = await environment(); configure(env);
-    const { response, verifier } = await authorise(env, 'pages');
+    env.WORKSPACE_ROUTING = 'shared';
+    const { response, verifier } = await authorise(env, 'settings');
     const code = new URL(response.headers.get('location')!).searchParams.get('code')!;
     expect((await exchange(env, code, verifier, 'x'.repeat(43))).status).toBe(401);
     expect((await exchange(env, code, randomToken())).status).toBe(400);
@@ -114,8 +115,7 @@ describe('website editor authorisation', () => {
       authorization: `Bearer ${grant}`, 'x-website-editor-client': credential, 'x-website-site-id': 'site-a',
     } });
     expect((await app.fetch(request('/session'), env)).status).toBe(200);
-    expect((await app.fetch(request('/news'), env)).status).toBe(403);
-    expect((await app.fetch(request('/pages'), env)).status).toBe(200);
+    expect((await app.fetch(request('/pages'), env)).status).toBe(403);
   });
 
   it('revokes a grant with its parent Reagent session or membership', async () => {

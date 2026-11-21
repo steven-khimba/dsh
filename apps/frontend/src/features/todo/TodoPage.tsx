@@ -118,7 +118,6 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
     update(); media.addEventListener('change', update);
     return () => { media.removeEventListener('change', update); };
   }, []);
-
   const editorTask = editor?.task;
   useEffect(() => {
     const generation = ++sourceLabelGeneration.current;

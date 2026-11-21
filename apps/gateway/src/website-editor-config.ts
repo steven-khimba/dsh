@@ -3,7 +3,7 @@ import type { Env } from './types.js';
 
 const identifier = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u);
 const credential = z.string().min(43).max(128).regex(/^[A-Za-z0-9_-]+$/u);
-const area = z.enum(['news', 'pages']);
+const area = z.enum(['news', 'pages', 'settings']);
 const maximumConfigurationBytes = 16 * 1024;
 
 export type WebsiteEditorArea = z.infer<typeof area>;
@@ -34,7 +34,7 @@ export function websiteEditorClientCredential(env: Pick<Env, 'WEBSITE_EDITOR_CLI
 export function websiteEditorAreas(
   env: Pick<Env, 'WEBSITE_PUBLIC_ORIGINS' | 'WEBSITE_EDITOR_AREAS'>,
   siteId: string,
-): { news: boolean; pages: boolean } {
+): { news: boolean; pages: boolean; settings: boolean } {
   const parsed = z.array(area).min(1).max(area.options.length).safeParse(object(env.WEBSITE_EDITOR_AREAS)?.[siteId]);
   const values = parsed.success ? parsed.data : [];
   const enabled = websitePublicOrigin(env, siteId) !== null
@@ -42,5 +42,6 @@ export function websiteEditorAreas(
   return {
     news: enabled && values.includes('news'),
     pages: enabled && values.includes('pages'),
+    settings: enabled && values.includes('settings'),
   };
 }

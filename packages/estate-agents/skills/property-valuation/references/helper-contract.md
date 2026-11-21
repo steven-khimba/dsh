@@ -80,7 +80,10 @@ last committed manifest if a process stops before publishing its replacement.
 - `property`: `address`, `county`, `category`, `interest`. Current CRM identifiers,
   revision, interview answers, sources and applied learning IDs also belong in a
   private report manifest; they are references, never a replacement CRM master.
-- `dates`: separate ISO calendar dates `inspection`, `valuation`, `report`.
+- `dates`: separate ISO calendar dates `valuation` and `report`. Set
+  `inspection` only for an actual physical or external inspection. For a
+  desktop instruction leave `inspection` empty. Optional `instruction` and
+  `desktop_review` dates appear under their own labels when supplied.
   `inspection`: `type` (`physical`, `desktop`, `external`), optional
   `physical_inspection` boolean and `limitations` text.
 - `covering_letter`: optional prose or `{date,addressee,subject,body,closing,

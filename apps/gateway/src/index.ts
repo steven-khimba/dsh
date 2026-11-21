@@ -5,7 +5,7 @@ import { estateTodayAttention } from './estate-workflow.js';
 import { estateAgents, processEstateJobs } from './estate-agents.js';
 import { pruneValuationLearning } from './valuation-learning.js';
 import { readValuationDraftContext, valuationDraftPrompt, valuationDraftSubjectKey, valuationIdSchema } from './valuation-draft-launch.js';
-import { crmAccountRoutes, processCrmBrochureJobs } from './crm-integration.js';
+import { crmAccountRoutes, processCrmBrochureJobs, staffWebsiteSettings } from './crm-integration.js';
 import { crmPropertyGet } from './crm-property-store.js';
 import { getCrmAccess } from './crm-access.js';
 import {
@@ -173,6 +173,7 @@ app.route('/website/v1/staff/exchange', websiteEditorExchange);
 app.use('/website/v1/staff/editor/*', websiteEditorAuthenticated);
 app.get('/website/v1/staff/editor/session', c => c.json(c.get('websiteEditor')));
 app.route('/website/v1/staff/editor', staffWebsitePages);
+app.route('/website/v1/staff/editor', staffWebsiteSettings);
 for (const path of websiteCataloguePaths) {
   app.all(path, c => forwardWebsiteCatalogue(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 }
@@ -541,6 +542,7 @@ const sharedAccountPaths = [
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents',
   '/api/today', '/api/drafts', '/api/calendar-mock', '/api/todo', '/api/email', '/api/files', '/api/property-results', '/api/property-files', '/api/document-previews',
   '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo', '/api/agency-email-addresses', '/api/website-pages',
+  '/website/v1/staff',
 ];
 
 const sharedAccountWorkspacePaths = new Set([

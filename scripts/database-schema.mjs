@@ -28,11 +28,16 @@ const metadata = z.array(z.object({
 const queryResult = z.tuple([z.object({ success: z.literal(true), results: metadata })]);
 
 const migrationPauseTriggers = new Map(
-  ['estate_campaigns', 'estate_campaign_files', 'estate_campaign_approvals'].flatMap(table =>
+  [
+    ...['estate_campaigns', 'estate_campaign_files', 'estate_campaign_approvals']
+      .map(table => ({ table, message: 'Estate campaign migration in progress' })),
+    ...['estate_website_pages', 'estate_website_page_versions']
+      .map(table => ({ table, message: 'Estate website page migration in progress' })),
+  ].flatMap(({ table, message }) =>
     ['insert', 'update', 'delete'].map(operation => {
       const name = `${table}_migration_pause_${operation}`;
       const definition = `CREATE TRIGGER ${name} BEFORE ${operation.toUpperCase()} ON ${table}
-BEGIN SELECT RAISE(ABORT,'Estate campaign migration in progress'); END`;
+BEGIN SELECT RAISE(ABORT,'${message}'); END`;
       return [name, { table, definition }];
     })),
 );

@@ -328,7 +328,7 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
     {committedOrganisationSwitch.refreshing ? <p role="status">Refreshing your organisation…</p> : <><p role="alert">The organisation changed, but its workspace couldn’t be loaded. {committedOrganisationSwitch.error}</p><button type="button" className="settings-button quiet" onClick={retryCommittedOrganisation}>Try again</button></>}
   </section> : null}<div ref={page} className="settings-page" aria-busy={busy.has('organisation')}
     style={committedOrganisationSwitch ? { display: 'none' } : undefined}>
-    <PageHeader title="Settings" description="Manage your organisation, team and saved data." mobileShellTitle />
+    <PageHeader title="Settings" description="Manage your organisation, team and saved data." />
     <div className="settings-layout">
     <nav className="settings-navigation" aria-label="Settings sections">{settingsSections.map(([section, label]) => <a id={`settings-nav-${section}`} key={section} href={`#settings/${section}`} aria-current={activeSection === section ? 'page' : undefined} onClick={event => { event.preventDefault(); onNavigate(`#settings/${section}`); }}>{label}</a>)}</nav>
     <div className="settings-mobile-section"><label htmlFor="settings-section-select">Settings section</label><select id="settings-section-select" value={activeSection} onChange={event => { onNavigate(`#settings/${event.target.value}`); }}>{settingsSections.map(([section, label]) => <option key={section} value={section}>{label}</option>)}</select></div>

@@ -12,6 +12,16 @@ export const estateCampaignContentSchema = z.object({
 export const estateAssistantMessageSchema = z.string().trim().min(1).max(4000);
 export const estatePropertyCategory = z.enum(['residential', 'new_homes', 'commercial', 'farm', 'stud_farm', 'development_land']);
 
+// The runtime reserves these IDs for fresh, restricted children. Use the durable
+// session identity so the same boundary is applied if a child is reopened.
+export const valuationComparableSessionPrefix = 'session-valuation-comparables-';
+const comparableSessionId = z.uuid();
+export function isValuationComparableSession(header: { id?: unknown; origin?: unknown; delegationDepth?: unknown } | null | undefined): boolean {
+  return header?.origin === 'subagent' && header.delegationDepth === 1
+    && typeof header.id === 'string' && header.id.startsWith(valuationComparableSessionPrefix)
+    && comparableSessionId.safeParse(header.id.slice(valuationComparableSessionPrefix.length)).success;
+}
+
 export type EstateCampaignContent = z.infer<typeof estateCampaignContentSchema>;
 
 /**

@@ -121,6 +121,7 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 .office-schedule__header, .office-schedule__toolbar, .office-schedule__list-inner { width: min(100%, var(--schedule-content)); margin-inline: auto; }
 .office-schedule__header { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 28px 40px 24px; margin-bottom: 0; }
 .office-schedule__heading { min-width: 0; }
+.office-schedule__header h1 { margin: 0; color: var(--dsw-alias-label-primary); font-size: 28px; font-weight: 600; line-height: 34px; letter-spacing: -.025em; overflow-wrap: anywhere; }
 .office-schedule button, .office-schedule input { font-family: inherit; }
 .office-schedule__button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 9px 15px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font-size: 13px; font-weight: 600; cursor: pointer; transition: background .16s, border-color .16s, transform .16s; }
 .office-schedule__button:active { transform: translateY(0); }
@@ -201,6 +202,7 @@ export const OFFICE_SCHEDULE_PAGE_STYLE = `
 @media (max-width: 767px) {
   .office-schedule { height: 100%; }
   .office-schedule__header { align-items: flex-start; flex-direction: column; gap: 18px; padding: 10px 20px 20px; }
+  .office-schedule .office-schedule__header .office-schedule__heading > h1 { height: 28px; min-height: 28px; margin-inline-start: max(32px, calc(var(--dsh-frame-leading-clearance, 48px) - 20px)); padding: 0; border: 0; font-size: 22px; line-height: 28px; }
   html:has(.dsh-mobile-shell) .office-schedule { grid-template-rows: auto minmax(0, 1fr); }
   html:has(.dsh-mobile-shell) .office-schedule__header { display: none; }
   html:has(.dsh-mobile-shell) .office-schedule__heading { display: none; }
@@ -483,8 +485,8 @@ export function createOfficeSchedulePage(
       },
     },
     React.createElement('style', null, OFFICE_SCHEDULE_PAGE_STYLE),
-    React.createElement('header', { className: 'office-schedule__header office-page-header' },
-      React.createElement('div', { className: 'office-schedule__heading office-page-header__heading' },
+    React.createElement('header', { className: 'office-schedule__header' },
+      React.createElement('div', { className: 'office-schedule__heading' },
         React.createElement('h1', { ref: heading, tabIndex: -1 }, t('title')),
       ),
     ),

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { DeepSeekAdapter, resolveAdapterOptions } from '@deepseek-ai/dsh-llm-deepseek';
+import { valuationComparableSessionPrefix } from '@dsh-office/estate-agents/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
 import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext, type ModelStreamDiagnostic } from '../apps/gateway/src/model.js';
@@ -158,6 +159,39 @@ describe('workspace model gateway', () => {
     expect(crmRequest.headers.get('x-crm-agency-id')).toBe('org-a');
     expect(crmRequest.headers.get('x-crm-user-id')).toBe('alice');
     expect(await crmRequest.json()).toEqual({ input: { propertyId: 'property-42', instructionId: 'instruction-7' } });
+  });
+
+  it('does not disclose bound CRM context to the public research subagent and still requires the root lease', async () => {
+    const { env, workspace, values, sessionId } = await boundModelFixture();
+    const child = `${valuationComparableSessionPrefix}${crypto.randomUUID()}`;
+    const create = await workspace.runtimeRequest(new Request('http://office.internal/sessions', {
+      method: 'POST', body: JSON.stringify({ header: {
+        id: child, version: 4, createdAt: Date.now(), origin: 'subagent',
+        parentSession: sessionId, delegationDepth: 1, isSeeded: false,
+      } }),
+    }), 'current');
+    expect(create.status).toBe(200);
+    const crmFetch = vi.fn();
+    env.CRM = { fetch: crmFetch } as any;
+    const upstream = vi.fn(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.system).toContain('Runtime policy');
+      expect(JSON.stringify(body)).not.toContain('property-42');
+      expect(JSON.stringify(body)).not.toContain('instruction-7');
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const research = () => workspace.runtimeRequest(new Request('http://office.internal/anthropic/v1/messages', {
+      method: 'POST', headers: { 'x-deepseek-harness-session-id': child },
+      body: JSON.stringify({ model: 'deepseek-flash', max_tokens: 8192, stream: true,
+        system: 'Runtime policy', messages: [{ role: 'user', content: 'Research completed public sales in Naas' }] }),
+    }), 'current');
+    expect((await research()).status).toBe(204);
+    expect(crmFetch).not.toHaveBeenCalled();
+    expect(upstream).toHaveBeenCalledOnce();
+    values.delete('run');
+    expect((await research()).status).toBe(403);
+    expect(upstream).toHaveBeenCalledOnce();
   });
 
   it.each([
