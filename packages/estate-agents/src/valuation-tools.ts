@@ -240,15 +240,19 @@ export function valuationTools(request: Request, userQuestions: UserQuestions): 
     }),
     defineTool({
       name: 'lookup_eircode',
-      description: 'Resolve an Irish Eircode using the local Residential Property Price Register. A match includes the address and transaction provenance. If there is no unambiguous match, use a targeted public web search for the Eircode when allowed.',
+      description: 'Resolve an exact Irish Eircode using the local Residential Property Price Register and imported address sources, then the official CRO registered-office dataset on a register miss. Use the returned address and cite its source, record type and date. Professional directories and pharmacy records identify practice or business addresses. Commercial lease, nursing home and fire station records identify commercial or public premises; lease rents are not residential sale prices. Tailte Éireann records describe commercial rateable properties, planning and building-control records describe sites, and CRO matches identify registered offices. Use targeted public web search only if the tool does not resolve the address and public lookup is allowed.',
       parameters: {
         eircode: { type: 'string', required: true, description: 'The exact Eircode, with or without a space.' },
+        local_only: { type: 'boolean', description: 'Set true to use locally stored sources without making a public online lookup.' },
       },
       output,
       execute: (args, exec) => {
         const sessionId = exec.agent?.session.id;
         if (!sessionId) throw new Error('Eircode lookups require the active private conversation.');
-        return request(valuationEircodeLookupPath, { signal: exec.signal, sessionId, method: 'POST', body: { eircode: args.eircode } });
+        return request(valuationEircodeLookupPath, {
+          signal: exec.signal, sessionId, method: 'POST',
+          body: { eircode: args.eircode, ...(args.local_only ? { local_only: true } : {}) },
+        });
       },
     }),
   ];

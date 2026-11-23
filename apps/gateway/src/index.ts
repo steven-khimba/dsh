@@ -8,6 +8,7 @@ import { readValuationDraftContext, valuationDraftPrompt, valuationDraftSubjectK
 import { crmAccountRoutes, processCrmBrochureJobs, staffWebsiteSettings } from './crm-integration.js';
 import { crmPropertyGet } from './crm-property-store.js';
 import { prunePropertyPriceRegisterSnapshots, refreshPropertyPriceRegisterSnapshot } from './property-price-register-refresh.js';
+import { pruneCroEircodeLookupMisses } from './eircode-lookup-misses.js';
 import { getCrmAccess } from './crm-access.js';
 import {
   forwardWebsiteCatalogue, forwardWebsiteIntake, forwardWebsiteSite, websiteCataloguePaths,
@@ -950,6 +951,7 @@ export default {
       return;
     }
     const failures: unknown[] = [];
+    await runMaintenancePhase('expired_eircode_lookup_misses', () => pruneCroEircodeLookupMisses(env.FILES), failures);
     await runMaintenancePhase('expired_sessions', () => env.DB.batch([
       env.DB.prepare('DELETE FROM sessions WHERE expires_at<?').bind(now()),
       env.DB.prepare('DELETE FROM oauth_states WHERE expires_at<?').bind(now()),

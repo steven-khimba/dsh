@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import { importPropertyPriceRegisterArchive, prunePropertyPriceRegisterSnapshots, refreshPropertyPriceRegisterSnapshot } from '../apps/gateway/src/property-price-register-refresh.js';
-import { propertyPriceRegisterCsvHeader, propertyPriceRegisterManifestKey, propertyPriceRegisterSourceUrl } from '../apps/gateway/src/property-price-register-snapshot.js';
+import { priceRegisterEircodeShardKey, propertyPriceRegisterCsvHeader, propertyPriceRegisterManifestKey, propertyPriceRegisterPrefix, propertyPriceRegisterSourceUrl } from '../apps/gateway/src/property-price-register-snapshot.js';
 import { lookupEircode, searchPropertyPriceRegister } from '../apps/gateway/src/property-price-register.js';
 import { cacheEircodeAddress } from '../apps/gateway/src/eircode-address-cache.js';
+import { pruneCroEircodeLookupMisses } from '../apps/gateway/src/eircode-lookup-misses.js';
 import { environment } from './helpers.js';
 
 function crc32(bytes: Uint8Array): number {
@@ -216,6 +217,8 @@ describe('Property Price Register snapshots', () => {
     expect(get).not.toHaveBeenCalled();
     const brokenD1 = { prepare: vi.fn(() => { throw new Error('D1 unavailable'); }) };
     await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal, brokenD1)).resolves.toMatchObject({ outcome: 'matched' });
+    await expect(lookupEircode({ eircode: 'W91 X0T2', local_only: true }, files, signal, brokenD1))
+      .resolves.toMatchObject({ outcome: 'no_match' });
     expect(get.mock.calls.flat()).toContain(manifest.shards['2025/Kildare']!.key);
     await lookupEircode({ eircode: 'W91 Y04D' }, files, signal, env.DB);
     db.raw.prepare("UPDATE eircode_address_cache SET details_json='{}' WHERE eircode='W91Y04D'").run();
@@ -225,8 +228,253 @@ describe('Property Price Register snapshots', () => {
     get.mockRejectedValueOnce(new Error('manifest read failed'));
     await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal, env.DB)).resolves.toMatchObject({ outcome: 'unavailable', match: null });
     await expect(lookupEircode({ eircode: 'W91 C3F4' }, files, signal, env.DB)).resolves.toMatchObject({ outcome: 'ambiguous', match: null });
-    await expect(lookupEircode({ eircode: 'W91 X0T2' }, files, signal, env.DB)).resolves.toMatchObject({ outcome: 'no_match', match: null });
+    const emptyCro = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ success: true, result: { resource_id: '3fef41bc-b8f4-4b10-8434-ce51c29b1bba', total: 0, records: [] } }));
+    await expect(lookupEircode({ eircode: 'W91 X0T2' }, files, signal, env.DB, emptyCro)).resolves.toMatchObject({ outcome: 'no_match', match: null });
+    expect(emptyCro).toHaveBeenCalledOnce();
     expect(db.raw.prepare('SELECT eircode FROM eircode_address_cache').all()).toEqual([{ eircode: 'W91Y04D' }]);
+  });
+
+  it.each(['psra_commercial_leases', 'hiqa_nursing_homes', 'dublin_fire_brigade', 'fingal_fire_stations',
+    'psi_pharmacy_register', 'psra_property_services', 'riai_practice_directory', 'law_society_firms',
+    'chartered_accountants_firms', 'council_gis_address', 'revenue_auto_fuel', 'failte_accommodation',
+    'failte_attractions'])(
+    'resolves imported %s records locally with provenance', async (importSource) => {
+      const { env } = await environment();
+      const files = new MemoryR2();
+      await cacheEircodeAddress(env.DB, {
+        eircode: 'W91Y04D', address: 'Example House, Naas', county: 'Kildare', latitude: null, longitude: null,
+        source: importSource, source_url: 'https://example.ie/source', source_version: 'snapshot',
+        source_record_reference: '123', source_published_at: source().checkedAt,
+        details: { recordType: 'public premises', attribution: 'Source authority' },
+      });
+      const fetcher = vi.fn<typeof fetch>();
+      await expect(lookupEircode({ eircode: 'W91 Y04D', local_only: true }, files,
+        new AbortController().signal, env.DB, fetcher)).resolves.toMatchObject({
+        outcome: 'matched', source: importSource,
+        match: { address: 'Example House, Naas', source_record_reference: '123', attribution: 'Source authority' },
+      });
+      expect(fetcher).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reuses source-scoped Eircode misses without hiding a new address or an upstream failure', async () => {
+    const { env } = await environment();
+    const files = new MemoryR2();
+    const { manifest } = await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
+      row('12/09/2025', '1 EXAMPLE ROAD, NAAS', 'Kildare', '656,000.00', 'W91 Y04D'),
+    ]), source());
+    const get = vi.spyOn(files, 'get');
+    const emptyCro = () => Response.json({ success: true, result: {
+      resource_id: '3fef41bc-b8f4-4b10-8434-ce51c29b1bba', total: 0, records: [],
+    } });
+    const fetcher = vi.fn<typeof fetch>()
+      .mockImplementationOnce(async () => new Response(null, { status: 503 }))
+      .mockImplementation(async () => emptyCro());
+    const signal = new AbortController().signal;
+    const lookup = (eircode: string, local_only = false) => lookupEircode({ eircode, local_only }, files, signal, env.DB, fetcher);
+    await expect(lookup('W91 X0T2', true)).resolves.toMatchObject({ outcome: 'no_match', cro: { outcome: 'not_checked' } });
+    expect(fetcher).not.toHaveBeenCalled();
+    get.mockClear();
+    const digest = createHash('sha256').update('W91X0T2').digest('hex');
+    await files.put(`${propertyPriceRegisterPrefix}lookup-misses/cro/${digest}.json`,
+      JSON.stringify({ outcome: 'no_match', checkedAt: Date.now() }));
+    await expect(lookup('w91x0t2')).resolves.toMatchObject({ outcome: 'no_match', cro: { outcome: 'unavailable' } });
+    await expect(lookup('W91 X0T2')).resolves.toMatchObject({ outcome: 'no_match', cro: { outcome: 'no_match' } });
+    await expect(lookup('W91X0T2')).resolves.toMatchObject({ outcome: 'no_match', cro: { outcome: 'no_match' } });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls.flat()).not.toContain(priceRegisterEircodeShardKey(manifest.snapshotId, 'W91'));
+
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 86_400_000);
+    try {
+      await expect(lookup('W91X0T2')).resolves.toMatchObject({ outcome: 'no_match' });
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    } finally {
+      clock.mockRestore();
+    }
+
+    await cacheEircodeAddress(env.DB, {
+      eircode: 'W91X0T2', address: 'Example House, Naas', county: 'Kildare', latitude: null, longitude: null,
+      source: 'council_gis_address', source_url: 'https://example.ie/source', source_version: 'snapshot',
+      source_record_reference: '42', source_published_at: source().checkedAt, details: {},
+    });
+    await expect(lookup('W91X0T2')).resolves.toMatchObject({ outcome: 'matched', source: 'council_gis_address' });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+
+    await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
+      row('13/09/2025', 'Example House, Naas', 'Kildare', '656,000.00', 'W91 X0T2'),
+    ]), source('2026-11-22T07:37:00.000Z'), await files.get(propertyPriceRegisterManifestKey), manifest);
+    await expect(lookup('W91X0T2')).resolves.toMatchObject({ outcome: 'matched', source: 'property_price_register' });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it('returns CRO conflicts and caps without writing a negative cache entry', async () => {
+    const { env } = await environment();
+    const files = new MemoryR2();
+    await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
+      row('12/09/2025', '1 EXAMPLE ROAD, NAAS', 'Kildare', '656,000.00', 'W91 AAA1'),
+    ]), source());
+    const records = [1, 2].map(company_num => ({
+      company_num, eircode: 'W91 Y04D', company_address_1: `${company_num} Example Road`,
+      company_address_2: 'Naas', company_address_3: null, company_address_4: null,
+    }));
+    const fetcher = vi.fn<typeof fetch>().mockImplementationOnce(async () => Response.json({
+      success: true, result: { resource_id: '3fef41bc-b8f4-4b10-8434-ce51c29b1bba', total: 2, records },
+    })).mockImplementationOnce(async () => Response.json({
+      success: true, result: { resource_id: '3fef41bc-b8f4-4b10-8434-ce51c29b1bba', total: 1601, records: [] },
+    }));
+    const signal = new AbortController().signal;
+    const lookup = () => lookupEircode({ eircode: 'W91 Y04D' }, files, signal, env.DB, fetcher);
+    await expect(lookup()).resolves.toMatchObject({ outcome: 'no_match', match: null,
+      cro: { outcome: 'ambiguous', candidates: [{ company_number: 1 }, { company_number: 2 }] } });
+    await expect(lookup()).resolves.toMatchObject({ outcome: 'no_match', match: null, cro: { outcome: 'too_many' } });
+    expect([...files.objects.keys()].some(key => key.startsWith(`${propertyPriceRegisterPrefix}lookup-misses/cro/`))).toBe(false);
+  });
+
+  it('prunes expired CRO misses across pages and only lists the CRO prefix', async () => {
+    const now = new Date('2026-11-23T12:00:00.000Z').getTime();
+    const prefix = `${propertyPriceRegisterPrefix}lookup-misses/cro/`;
+    const expired = { key: `${prefix}old.json`, uploaded: new Date(now - 86_400_000) } as R2Object;
+    const fresh = { key: `${prefix}v2/recent.json`, uploaded: new Date(now - 86_399_999) } as R2Object;
+    const otherExpired = { key: `${prefix}v2/old.json`, uploaded: expired.uploaded } as R2Object;
+    const list = vi.fn<R2Bucket['list']>()
+      .mockResolvedValueOnce({ objects: [expired, fresh], truncated: true, cursor: 'next', delimitedPrefixes: [] })
+      .mockResolvedValueOnce({ objects: [otherExpired], truncated: false, delimitedPrefixes: [] });
+    const remove = vi.fn<R2Bucket['delete']>().mockResolvedValue(undefined);
+    await pruneCroEircodeLookupMisses({ list, delete: remove }, now);
+    expect(list.mock.calls.map(([options]) => ({ prefix: options?.prefix, cursor: options?.cursor })))
+      .toEqual([{ prefix, cursor: undefined }, { prefix, cursor: 'next' }]);
+    expect(remove.mock.calls).toEqual([[[expired.key]], [[otherExpired.key]]]);
+  });
+
+  it('resolves imported addresses locally with their provenance without replacing register matches', async () => {
+    const { env } = await environment();
+    const files = new MemoryR2();
+    await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
+      row('12/09/2025', '1 EXAMPLE ROAD, NAAS', 'Kildare', '656,000.00', 'W91 AAA1'),
+    ]), source());
+    const signal = new AbortController().signal;
+    await cacheEircodeAddress(env.DB, {
+      eircode: 'W91Y04D', address: 'Example House, Naas', county: 'Kildare', latitude: 53.2, longitude: -6.6,
+      source: 'openstreetmap', source_url: 'https://www.openstreetmap.org/copyright', source_version: 'snapshot',
+      source_record_reference: 'node/123', source_published_at: source().checkedAt,
+      details: { coordinateSource: 'OpenStreetMap contributors', attribution: 'OpenStreetMap contributors' },
+    });
+    const fetcher = vi.fn<typeof fetch>();
+    await expect(lookupEircode({ eircode: 'W91 Y04D', local_only: true }, files, signal, env.DB, fetcher)).resolves.toMatchObject({
+      outcome: 'matched', source: 'openstreetmap', source_url: 'https://www.openstreetmap.org/copyright',
+      match: { address: 'Example House, Naas', source_record_reference: 'node/123',
+        coordinates: { latitude: 53.2, longitude: -6.6, source: 'OpenStreetMap contributors' } },
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    await cacheEircodeAddress(env.DB, {
+      eircode: 'W91X0T2', address: 'Example shop, Naas', county: 'Kildare', latitude: null, longitude: null,
+      source: 'tailte_valuation', source_url: 'https://tailte.ie/home/api/', source_version: 'snapshot',
+      source_record_reference: '1234', source_published_at: source().checkedAt,
+      details: { attribution: 'Tailte Éireann, CC BY 4.0', recordType: 'commercial rateable property',
+        valuationPublicationDate: '29/06/2026' },
+    });
+    await expect(lookupEircode({ eircode: 'W91 X0T2', local_only: true }, files, signal, env.DB, fetcher)).resolves.toMatchObject({
+      outcome: 'matched', source: 'tailte_valuation', match: { source_record_reference: '1234',
+        attribution: 'Tailte Éireann, CC BY 4.0', record_type: 'commercial rateable property',
+        valuation_publication_date: '29/06/2026' },
+    });
+    await expect(lookupEircode({ eircode: 'W91 AAA1' }, files, signal, env.DB, fetcher)).resolves.toMatchObject({
+      outcome: 'matched', source: 'property_price_register', match: { address: '1 EXAMPLE ROAD, NAAS' },
+    });
+    vi.spyOn(files, 'get').mockRejectedValueOnce(new Error('manifest unavailable'));
+    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal, env.DB, fetcher)).resolves.toMatchObject({
+      outcome: 'matched', source: 'openstreetmap',
+    });
+    await cacheEircodeAddress(env.DB, {
+      eircode: 'W91X0T2', address: 'Example shop, Naas', county: null, latitude: null, longitude: null,
+      source: 'tailte_valuation', source_url: 'https://tailte.ie/home/api/', source_version: 'snapshot',
+      source_record_reference: '1234', source_published_at: source().checkedAt,
+      details: { attribution: {}, recordType: 12, valuationPublicationDate: ['29/06/2026'] },
+    });
+    await expect(lookupEircode({ eircode: 'W91 X0T2', local_only: true }, files, signal, env.DB, fetcher))
+      .resolves.toMatchObject({ outcome: 'matched',
+        match: { attribution: null, record_type: null, valuation_publication_date: null } });
+  });
+
+  it('caches a busy CRO match with the full evidence and a reference that fits D1', async () => {
+    const { db, env } = await environment();
+    const files = new MemoryR2();
+    await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
+      row('12/09/2025', '1 EXAMPLE ROAD, NAAS', 'Kildare', '656,000.00', 'W91 AAA1'),
+    ]), source());
+    const companyNumbers = Array.from({ length: 101 }, (_, index) => 100000 + index);
+    const fetcher = vi.fn<typeof fetch>(async input => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const offset = Number(url.searchParams.get('offset'));
+      return Response.json({ success: true, result: {
+        resource_id: '3fef41bc-b8f4-4b10-8434-ce51c29b1bba', total: companyNumbers.length,
+        records: companyNumbers.slice(offset, offset + 100).map(company_num => ({
+          company_num, eircode: 'W91 Y04D', company_address_1: 'Example House',
+          company_address_2: 'Naas', company_address_3: null, company_address_4: null,
+        })),
+      } });
+    });
+    const signal = new AbortController().signal;
+    await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal, env.DB, fetcher))
+      .resolves.toMatchObject({ outcome: 'matched', cache_status: 'updated' });
+    const record = db.raw.prepare('SELECT source_record_reference,details_json FROM eircode_address_cache WHERE eircode=?')
+      .get('W91Y04D')!;
+    expect(record.source_record_reference).toEqual(expect.stringContaining('(101 total)'));
+    expect(JSON.parse(String(record.details_json))).toEqual({ companyNumbers });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('writes exact CRO fallback matches to D1, reuses them and audits register supersession', async () => {
+    const { db, env } = await environment();
+    const files = new MemoryR2();
+    const first = await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
+      row('12/09/2025', '1 EXAMPLE ROAD, NAAS', 'Kildare', '656,000.00', 'W91 AAA1'),
+    ]), source());
+    const signal = new AbortController().signal;
+    let street = 'An Example Road';
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({
+      success: true, result: { resource_id: '3fef41bc-b8f4-4b10-8434-ce51c29b1bba', total: 1, records: [{
+        company_num: 111222, eircode: 'W91 Y04D', company_address_1: 'Example House',
+        company_address_2: street, company_address_3: 'Naas', company_address_4: 'Kildare',
+      }] },
+    }));
+    const lookup = () => lookupEircode({ eircode: 'W91 Y04D' }, files, signal, env.DB, fetcher);
+    const query = () => db.raw.prepare('SELECT * FROM eircode_address_cache WHERE eircode=?').get('W91Y04D')!;
+    await expect(lookupEircode({ eircode: 'W91 Y04D', local_only: true }, files, signal, env.DB, fetcher))
+      .resolves.toMatchObject({ outcome: 'no_match' });
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(lookup()).resolves.toMatchObject({ outcome: 'matched', source: 'cro_registered_office', cache_status: 'updated',
+      match: { address: 'Example House, An Example Road, Naas, Kildare', source_record_reference: '111222' } });
+    expect(query()).toMatchObject({ source: 'cro_registered_office', source_record_reference: '111222', revision: 1 });
+    await expect(lookup()).resolves.toMatchObject({ outcome: 'matched', source: 'cro_registered_office' });
+    await expect(lookupEircode({ eircode: 'W91 Y04D', local_only: true }, files, signal, env.DB, fetcher))
+      .resolves.toMatchObject({ outcome: 'matched', source: 'cro_registered_office', cache_status: 'hit',
+        cro: { outcome: 'matched' } });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    db.raw.prepare('UPDATE eircode_address_cache SET created_at=1,verified_at=2').run();
+    await expect(lookup()).resolves.toMatchObject({ outcome: 'matched', source: 'cro_registered_office' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(query().revision).toBe(1);
+    expect(query().verified_at).toBeGreaterThan(2);
+
+    street = 'A New Road';
+    db.raw.prepare('UPDATE eircode_address_cache SET verified_at=2').run();
+    await expect(lookup()).resolves.toMatchObject({
+      outcome: 'matched', match: { address: 'Example House, A New Road, Naas, Kildare' },
+    });
+    expect(query()).toMatchObject({ source: 'cro_registered_office', revision: 2 });
+
+    await importPropertyPriceRegisterArchive(files as unknown as R2Bucket, registerZip([
+      row('12/09/2025', 'EXAMPLE HOUSE, AN EXAMPLE ROAD, NAAS', 'Kildare', '656,000.00', 'W91 Y04D'),
+    ]), source('2026-11-21T07:37:00.000Z'), await files.get(propertyPriceRegisterManifestKey), first.manifest);
+    await expect(lookup()).resolves.toMatchObject({ outcome: 'matched', source: 'property_price_register' });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(query()).toMatchObject({ source: 'property_price_register', revision: 3 });
+    expect(JSON.parse(String(query().history_json))).toMatchObject([
+      { source: 'cro_registered_office', address: 'Example House, An Example Road, Naas, Kildare', revision: 1 },
+      { source: 'cro_registered_office', address: 'Example House, A New Road, Naas, Kildare', revision: 2 },
+    ]);
   });
 
   it('keeps the previous 24 D1 revisions and skips duplicate evidence', async () => {

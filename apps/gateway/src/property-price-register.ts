@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { boundedBody, sha256Hex } from './security.js';
-import { cacheEircodeAddress, readCachedEircodeAddress } from './eircode-address-cache.js';
+import { cacheEircodeAddress, croRegisteredOfficeSource, readCachedEircodeAddress, readFreshCroAddress, readImportedEircodeAddress } from './eircode-address-cache.js';
+import { searchCroEircode } from './eircode-cro.js';
+import { hasEircodeLookupMiss, recordEircodeLookupMiss, type EircodeMissStore } from './eircode-lookup-misses.js';
 import {
   parsePriceRegisterSnapshot, priceRegisterEircodeShardKey, priceRegisterShardKey, propertyPriceRegisterCounties, propertyPriceRegisterCsvHeader,
   propertyPriceRegisterEircodeIndexHeader, propertyPriceRegisterManifestKey, propertyPriceRegisterSourceUrl,
@@ -10,6 +12,14 @@ import {
 const counties = z.enum(propertyPriceRegisterCounties);
 const eircodePattern = /\b([a-z]\d{2}|d6w)\s*([a-z0-9]{4})\b/iu;
 const eircodeSearch = z.strictObject({ eircode: z.string().trim().regex(/^(?:[A-Za-z]\d{2}|[Dd]6[Ww]) ?[A-Za-z0-9]{4}$/u) });
+const eircodeLookup = eircodeSearch.extend({ local_only: z.boolean().optional() });
+const importedEvidenceText = z.string().trim().min(1).max(500).optional().catch(undefined);
+const importedEircodeDetails = z.object({
+  coordinateSource: importedEvidenceText,
+  attribution: importedEvidenceText,
+  recordType: importedEvidenceText,
+  valuationPublicationDate: importedEvidenceText,
+});
 const searchSchema = z.union([
   eircodeSearch,
   z.strictObject({
@@ -31,7 +41,7 @@ const checkSchema = z.strictObject({
 
 type Check = z.infer<typeof checkSchema>;
 type Candidate = Check['candidates'][number];
-type SnapshotBucket = Pick<R2Bucket, 'get'>;
+type SnapshotBucket = EircodeMissStore;
 type IndexedSnapshot = Extract<PriceRegisterSnapshotManifest, { version: 2 }>;
 type AddressDatabase = Pick<D1Database, 'prepare'>;
 type Coordinates = { latitude: number; longitude: number; source: string };
@@ -162,6 +172,7 @@ function searchResponse(
   outcome: 'matched' | 'ambiguous' | 'no_match' | 'unavailable',
   sales: SearchSale[],
   coordinates?: Coordinates,
+  cacheStatus?: 'hit' | 'updated' | 'not_updated',
 ) {
   return {
     outcome, query, accessed_date: new Date().toISOString().slice(0, 10),
@@ -169,6 +180,7 @@ function searchResponse(
     snapshot: manifest ? snapshotProvenance(manifest) : null,
     sales,
     ...(coordinates ? { coordinates } : {}),
+    ...(cacheStatus ? { cache_status: cacheStatus } : {}),
   };
 }
 
@@ -202,7 +214,11 @@ async function searchExactEircode(query: z.infer<typeof eircodeSearch>, manifest
   if (!metadata) return searchResponse(manifest, query, 'no_match', []);
   const cached = db && await cachedEircodeSales(db, eircode, manifest);
   signal.throwIfAborted();
-  if (cached) return searchResponse(manifest, query, 'matched', cached.sales, cached.coordinates);
+  if (cached) return searchResponse(manifest, query, 'matched', cached.sales, cached.coordinates, 'hit');
+
+  const knownMiss = await hasEircodeLookupMiss(files, eircode, manifest.snapshotId);
+  signal.throwIfAborted();
+  if (knownMiss) return searchResponse(manifest, query, 'no_match', []);
 
   const sales: SearchSale[] = [];
   const index = await readEircodeIndex(metadata, priceRegisterEircodeShardKey(manifest.snapshotId, routingKey), files, signal);
@@ -216,22 +232,27 @@ async function searchExactEircode(query: z.infer<typeof eircodeSearch>, manifest
     sales.push({ ...sale, shard });
   }
   signal.throwIfAborted();
-  if (!sales.length) return searchResponse(manifest, query, 'no_match', []);
+  if (!sales.length) {
+    await recordEircodeLookupMiss(files, eircode, manifest.snapshotId);
+    signal.throwIfAborted();
+    return searchResponse(manifest, query, 'no_match', []);
+  }
   sales.sort((left, right) => right.sale_date.localeCompare(left.sale_date));
   const selected = sales.slice(0, 6);
   if (ambiguousAddress(sales)) return searchResponse(manifest, query, 'ambiguous', selected);
+  let saved = false;
   if (db) {
     const match = selected[0]!;
     // The register does not publish coordinates.
-    await cacheEircodeAddress(db, {
+    saved = await cacheEircodeAddress(db, {
       eircode, address: match.address, county: match.county, latitude: null, longitude: null,
       source: registerSource, source_url: manifest.sourceUrl, source_version: manifest.snapshotId,
       source_record_reference: `${match.shard}:${match.row}`, source_published_at: manifest.refreshedAt,
       details: { sales: selected },
-    }).catch(() => undefined);
+    }).catch(() => false);
   }
   signal.throwIfAborted();
-  return searchResponse(manifest, query, 'matched', selected);
+  return searchResponse(manifest, query, 'matched', selected, undefined, saved ? 'updated' : 'not_updated');
 }
 
 /** Search the verified local snapshot before using public web search. */
@@ -265,18 +286,89 @@ export async function searchPropertyPriceRegister(input: unknown, files: Snapsho
   }
 }
 
-export async function lookupEircode(input: unknown, files: SnapshotBucket, signal: AbortSignal, db?: AddressDatabase) {
-  const query = eircodeSearch.parse(input);
+export async function lookupEircode(input: unknown, files: SnapshotBucket, signal: AbortSignal, db?: AddressDatabase, fetcher = fetch) {
+  const query = eircodeLookup.parse(input);
   const eircode = normaliseEircode(query.eircode)!;
-  const { outcome, accessed_date, source_url, snapshot, sales, coordinates } = await searchPropertyPriceRegister(query, files, signal, db);
+  const formatted = `${eircode.slice(0, 3)} ${eircode.slice(3)}`;
+  const { outcome, accessed_date, source_url, snapshot, sales, coordinates, cache_status } =
+    await searchPropertyPriceRegister({ eircode }, files, signal, db);
   const sale = outcome === 'matched' ? sales[0] : undefined;
+  let croCheck: { outcome: 'not_checked' | 'no_match' | 'ambiguous' | 'unavailable' | 'too_many';
+    source_url?: string; candidates?: { address: string; company_number: number }[] } = { outcome: 'not_checked' };
+  if (db && (outcome === 'no_match' || outcome === 'unavailable')) {
+    const imported = await readImportedEircodeAddress(db, eircode).catch(() => null);
+    signal.throwIfAborted();
+    if (imported) {
+      // D1 guarantees an object. Imported sources can supply different optional fields.
+      const details = importedEircodeDetails.parse(JSON.parse(imported.details_json));
+      const importedCoordinates = imported.latitude !== null && imported.longitude !== null && details.coordinateSource
+        ? { latitude: imported.latitude, longitude: imported.longitude, source: details.coordinateSource } : null;
+      return {
+        outcome: 'matched' as const, eircode: formatted, accessed_date, source_url: imported.source_url, snapshot: null,
+        source: imported.source, cache_status: 'hit', cro: croCheck,
+        match: { address: imported.address, county: imported.county, coordinates: importedCoordinates,
+          source_record_reference: imported.source_record_reference, source_version: imported.source_version,
+          source_published_at: imported.source_published_at, verified_at: new Date(imported.verified_at * 1000).toISOString(),
+          attribution: details.attribution ?? null, record_type: details.recordType ?? null,
+          valuation_publication_date: details.valuationPublicationDate ?? null },
+      };
+    }
+  }
+  if (db && (outcome === 'no_match' || outcome === 'unavailable')) {
+    const cached = await readFreshCroAddress(db, eircode).catch(() => null);
+    signal.throwIfAborted();
+    const cro = cached ? {
+      outcome: 'matched' as const,
+      address: cached.address, url: cached.source_url, reference: cached.source_record_reference,
+      verifiedAt: new Date(cached.verified_at * 1000).toISOString(), cacheStatus: 'hit',
+    } : !query.local_only && outcome === 'no_match' && snapshot
+      ? await resolveCroAddress(db, files, eircode, snapshot.imported_at, fetcher, signal)
+      : { outcome: 'not_checked' as const };
+    if (cro.outcome === 'matched') {
+      return {
+        outcome: 'matched' as const, eircode: formatted, accessed_date, source_url: cro.url, snapshot: null,
+        source: croRegisteredOfficeSource, cache_status: cro.cacheStatus, cro: { outcome: 'matched' as const },
+        match: { address: cro.address, source_record_reference: cro.reference, verified_at: cro.verifiedAt,
+          attribution: 'Companies Registration Office, CC BY 4.0', record_type: 'registered office' },
+      };
+    }
+    croCheck = cro.outcome === 'ambiguous'
+      ? { outcome: cro.outcome, source_url: cro.sourceUrl, candidates: cro.candidates }
+      : { outcome: cro.outcome };
+  }
   return {
-    outcome, eircode: `${eircode.slice(0, 3)} ${eircode.slice(3)}`, accessed_date, source_url, snapshot,
+    outcome, eircode: formatted, accessed_date, source_url, snapshot, source: registerSource, cro: croCheck,
+    ...(cache_status ? { cache_status } : {}),
     match: sale ? {
       address: sale.address, county: sale.county, sale_date: sale.sale_date, shard: sale.shard, row: sale.row,
       coordinates: coordinates ?? null,
     } : null,
   };
+}
+
+async function resolveCroAddress(db: AddressDatabase, files: SnapshotBucket, eircode: string, registerSnapshotAt: string, fetcher: typeof fetch, signal: AbortSignal) {
+  const knownMiss = await hasEircodeLookupMiss(files, eircode);
+  signal.throwIfAborted();
+  if (knownMiss) return { outcome: 'no_match' as const };
+  const found = await searchCroEircode(eircode, signal, fetcher);
+  if (found.outcome === 'no_match') {
+    await recordEircodeLookupMiss(files, eircode);
+    signal.throwIfAborted();
+  }
+  if (found.outcome !== 'matched') return found;
+  const companyNumbers = found.companyNumbers;
+  const fullReference = companyNumbers.join(',');
+  const reference = fullReference.length <= 500
+    ? fullReference : `${companyNumbers.slice(0, 50).join(',')}, … (${companyNumbers.length} total)`;
+  signal.throwIfAborted();
+  const saved = await cacheEircodeAddress(db, {
+    eircode, address: found.address, county: null, latitude: null, longitude: null,
+    source: croRegisteredOfficeSource, source_url: found.sourceUrl, source_version: found.version,
+    source_record_reference: reference, source_published_at: registerSnapshotAt, details: { companyNumbers },
+  }).catch(() => false);
+  signal.throwIfAborted();
+  return { outcome: 'matched' as const, address: found.address, url: found.sourceUrl, reference,
+    verifiedAt: new Date().toISOString(), cacheStatus: saved ? 'updated' : 'not_updated' };
 }
 
 function compareCandidate(candidate: Candidate, sales: Sale[], county: Check['county']) {

@@ -70,6 +70,20 @@ Use `production` to verify the production target. This read-only command checks 
 
 `scripts/deploy.mjs` generates the selected environment's Wrangler configuration and checks DSH-owned D1 tables and their attached objects against `db/schema.sql` before uploading the Worker and Linux/amd64 images. The schema check reads metadata only. CRM's separately migrated directory/coordination objects share this database and remain under their own schema owner; see [Data ownership](DATA-OWNERSHIP.md). An unexpected column, index or trigger on a DSH-owned table still blocks deployment, as does the retired property master. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
 
+### Eircode lookup
+
+The gateway Worker queries `opendata.cro.ie` on a Property Price Register miss
+when it has no usable local address and the lookup allows outbound access.
+The request includes the Eircode in its spaced, compact and case variants.
+The gateway uses a shared eight-second deadline across pages, with up to 100
+records per page and 1,600 records per lookup. A failed or incomplete CRO
+check is reported separately from a confirmed miss.
+
+Confirmed CRO misses expire after 24 hours. The hourly gateway maintenance
+removes expired miss objects under the CRO prefix in the existing private R2
+bucket. Register misses expire with their snapshots. Positive CRO matches use
+the existing D1 address cache and stay eligible for local lookup for 24 hours.
+
 ### Website page site-scope schema upgrade
 
 Older databases enforce both `UNIQUE (organisation_id, slug)` and

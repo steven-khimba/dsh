@@ -67,14 +67,45 @@ the source and snapshot date. The snapshot contains no CRM or client data
 and introduces no database table.
 
 DSH owns the shared `eircode_address_cache` in the existing D1 database. Each
-normalised Eircode identifies one current address derived from an exact,
-unambiguous public register match. The row stores source/version and record
+normalised Eircode identifies one current address from an exact,
+unambiguous source match. The lookup also reads imported address records from
+the CRO company register, schools, Garda stations, the planning register,
+building-control notices and applications, OpenStreetMap, Benefacts, Daft,
+Tailte Éireann's commercial valuation register, commercial leases, health and
+fire services, professional practice directories, council GIS address layers,
+Revenue fuel licences, and Fáilte Ireland accommodation and attractions. These are sourced
+address evidence, not CRM property records. Import jobs use the stable source
+identifiers in `importedEircodeSources` in `apps/gateway/src/eircode-address-cache.ts`.
+Each import supplies a source URL, record reference, version, publication
+timestamp and any required attribution. Record the source and basis for reuse
+with the import. For the Tailte bulk import,
+the source timestamp is the acquisition time and each property's valuation
+publication date is retained separately in its evidence.
+It returns the recorded source, attribution, reference and dates with each
+match. Planning and building-control entries identify development sites, and
+CRO entries identify registered offices. Imported data can be older than the
+current source and is retained until replaced by newer evidence. If the Property Price Register returns no
+match, DSH can populate the same row from a compatible set of exact CRO
+registered-office records. The CRO lookup sends only the Eircode and stores
+the address and company record references. The evidence retains the full
+company number list when the displayed reference shows a subset and count.
+These entries expire for lookup
+after 24 hours and are then reverified. They remain labelled as registered
+offices. The row stores source/version and record
 references, verification time, register evidence and optional WGS84
 coordinates with a source reference. The register supplies no coordinates.
 Updates retain the previous 24 address and evidence revisions with timestamps.
-Cache reads require the active snapshot for register-derived entries. A newer
+Cache reads require the active snapshot for Property Price Register entries.
+DSH stores confirmed lookup misses as separate, source-scoped objects in the
+existing R2 files bucket, keyed by a hash of the normalised Eircode. Register
+misses belong to one snapshot and expire with its files. CRO misses expire
+after 24 hours and scheduled maintenance removes them. A miss does not create
+an address row or supersede newly imported address evidence.
+For CRO entries the publication timestamp tracks the latest register snapshot
+used to write or reverify the evidence. The verification timestamp tracks the CRO check. This
+keeps a lookup using an older snapshot from overwriting newer evidence. A newer
 snapshot can update the row without losing its history. The cache has no CRM
-links, user IDs, private conversation data or web-derived evidence. The
+links, user IDs, private conversation data or general web search evidence. The
 additive migration creates the table empty and lookups populate it from the
 active register. Existing R2 cache entries age out with their snapshots.
 

@@ -11,10 +11,14 @@ chat, include the Eircode, address, reference or property name. The skill uses a
 supplied Eircode without asking you to confirm the address. It uses a unique
 exact CRM match when available. For an off-file property with a missing address,
 the workspace's `lookup_eircode` tool searches the local Residential Property
-Price Register and caches exact, unambiguous matches in D1. Each Eircode
-retains its source references, verification date and recent changes.
-The skill uses a targeted web search if needed and keeps web evidence in the
-individual valuation. Residential comparable research follows the
+Price Register, imported address sources and the official Companies Registration
+Office dataset on a register miss. It saves exact, unambiguous matches in D1 with source
+references, verification date and recent changes. CRO matches are labelled as
+registered-office addresses. A repeat lookup skips a confirmed miss in the
+same register snapshot or a confirmed CRO miss from the last 24 hours. The tool
+reports the CRO outcome separately from the register outcome. Local-only
+lookups can reuse a fresh CRO cache entry. The skill uses a targeted web search if needed
+and keeps web evidence in the individual valuation. Residential comparable research follows the
 same local-first order. Address or name searches without an Eircode still use
 the CRM property picker.
 The skill asks about the facts needed for the requested draft and labels
