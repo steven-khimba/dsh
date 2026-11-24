@@ -1,0 +1,424 @@
+import { normaliseLiveVoiceHandoff, type LiveVoiceHandoff } from '../live-voice-workflows.js';
+import type { OfficeContext, ReactModule } from './client-types.js';
+import type { SnapshotStore } from './launch-intent.js';
+import { createLiveVoiceAudio, liveVoiceBrowserUrl, type LiveVoiceAudio } from './live-voice-audio.js';
+
+type VoicePhase = 'idle' | 'connecting' | 'listening' | 'working' | 'speaking' | 'draining' | 'completed' | 'error';
+
+interface VoiceView {
+  phase: VoicePhase;
+  status: string;
+  caption?: string;
+  reply?: string;
+  handoffs: readonly LiveVoiceHandoff[];
+}
+
+interface LiveVoiceServerEvent {
+  type: 'ready' | 'transcript' | 'thinking' | 'reply' | 'speaking' | 'idle' | 'draining' | 'done' | 'error';
+  text?: string;
+  final?: boolean;
+  handoffs?: readonly LiveVoiceHandoff[];
+}
+
+const SERVER_EVENTS = new Set<LiveVoiceServerEvent['type']>([
+  'ready', 'transcript', 'thinking', 'reply', 'speaking', 'idle', 'draining', 'done', 'error',
+]);
+
+const initialView = (): VoiceView => ({ phase: 'idle', status: '', handoffs: [] });
+const VOICE_DISCLOSURE = 'AI voice. Reagent keeps voice turns temporary. Actions you review and save are kept in Reagent. Speech and model providers process audio and context.';
+
+/** Parse the narrow server event protocol and discard unrecognised navigation. */
+export function parseLiveVoiceServerEvent(value: unknown): LiveVoiceServerEvent | undefined {
+  if (typeof value !== 'object' || value === null || !('type' in value)
+    || typeof value.type !== 'string' || !SERVER_EVENTS.has(value.type as LiveVoiceServerEvent['type'])) return undefined;
+  const input = value as { type: LiveVoiceServerEvent['type']; text?: unknown; final?: unknown; handoffs?: unknown };
+  if (input.text !== undefined && (typeof input.text !== 'string' || input.text.length > 24_000)) return undefined;
+  const handoffs = Array.isArray(input.handoffs)
+    ? input.handoffs.map(normaliseLiveVoiceHandoff).filter((item): item is LiveVoiceHandoff => item !== undefined).slice(0, 4)
+    : undefined;
+  return {
+    type: input.type,
+    ...(input.text === undefined ? {} : { text: input.text }),
+    ...(typeof input.final === 'boolean' ? { final: input.final } : {}),
+    ...(handoffs === undefined ? {} : { handoffs }),
+  };
+}
+
+export const LIVE_VOICE_CSS = `
+.dsh-live-voice-start{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:34px;padding:0 10px;border:0;border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:600 12px/16px var(--dsh-font-family-text,system-ui);cursor:pointer;white-space:nowrap}
+.dsh-live-voice-start:hover:not(:disabled){background:var(--office-tint,var(--dsw-alias-interactive-bg-hover));color:var(--office-accent,var(--dsw-alias-state-business-primary))}.dsh-live-voice-start:disabled{cursor:default;opacity:.45}
+.dsh-live-voice-start:focus-visible,.dsh-live-voice button:focus-visible,.dsh-live-voice a:focus-visible{outline:2px solid var(--office-accent,var(--dsw-focus-ring-color));outline-offset:2px}
+div:has(>div>.dsh-live-voice){flex:1;min-width:0;margin-left:0}div:has(>.dsh-live-voice){flex:1;min-width:0;max-width:100%}
+.dsh-live-voice{box-sizing:border-box;display:grid;gap:8px;width:min(460px,100%);max-width:100%;min-width:0;padding:10px 12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 8px 28px #0002;font:13px/18px var(--dsh-font-family-text,system-ui)}
+.dsh-live-voice__top{display:flex;align-items:center;gap:8px;min-width:0}.dsh-live-voice__pulse{flex:none;width:8px;height:8px;border-radius:50%;background:var(--office-accent,var(--dsw-alias-state-business-primary));box-shadow:0 0 0 4px var(--office-tint,transparent)}
+.dsh-live-voice__status{overflow:hidden;min-width:0;text-overflow:ellipsis;white-space:nowrap;font-weight:650}.dsh-live-voice__temporary{margin-left:auto;color:var(--dsw-alias-label-secondary);font-size:11px;white-space:nowrap}
+.dsh-live-voice__text{display:-webkit-box;overflow:hidden;margin:0;color:var(--dsw-alias-label-secondary);-webkit-box-orient:vertical;-webkit-line-clamp:2}.dsh-live-voice__reply{display:block;max-height:108px;overflow:auto;color:var(--dsw-alias-label-primary);-webkit-line-clamp:unset}
+.dsh-live-voice__handoffs{display:flex;flex-wrap:wrap;gap:6px}.dsh-live-voice__handoffs a{min-height:30px;padding:5px 9px;border:.5px solid var(--dsw-alias-border-l3);border-radius:7px;color:var(--office-accent,var(--dsw-alias-state-business-primary));font-weight:600;text-decoration:none}.dsh-live-voice__handoffs a:hover{background:var(--office-tint,var(--dsw-alias-interactive-bg-hover))}
+.dsh-live-voice__footer{display:flex;align-items:center;gap:8px}.dsh-live-voice__disclosure{margin:0 auto 0 0;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:15px}.dsh-live-voice__footer button{min-height:34px;padding:0 10px;border:0;border-radius:7px;background:transparent;color:inherit;font:600 12px/16px var(--dsh-font-family-text,system-ui);cursor:pointer;white-space:nowrap}.dsh-live-voice__footer button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dsh-live-voice__footer .dsh-live-voice__stop{color:var(--dsw-alias-state-error-primary,#b42318)}
+.dsh-live-voice__sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(max-width:767px){.dsh-live-voice-start{min-height:44px}.dsh-live-voice{width:100%;padding:12px}.dsh-live-voice__top{flex-wrap:wrap}.dsh-live-voice__temporary{margin-left:0}.dsh-live-voice__footer{align-items:flex-end;flex-wrap:wrap}.dsh-live-voice__disclosure{flex-basis:100%}.dsh-live-voice__footer button{min-height:44px}}
+`;
+
+function socketUrl(): string {
+  const url = new URL(liveVoiceBrowserUrl('api/voice/live'));
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  return url.href;
+}
+
+function mergeHandoffs(current: readonly LiveVoiceHandoff[], incoming: readonly LiveVoiceHandoff[] | undefined): readonly LiveVoiceHandoff[] {
+  if (!incoming?.length) return current;
+  const keyed = new Map(current.map(item => [item.destination, item]));
+  for (const item of incoming) keyed.set(item.destination, item);
+  return [...keyed.values()].slice(-4);
+}
+
+export function createComposerLiveVoice(
+  React: ReactModule,
+  contextStore: SnapshotStore<OfficeContext | null>,
+  panelInfo: SnapshotStore<{ activePanelId: string | null }>,
+  navigate: (destination: string) => Promise<void>,
+  prepareTaskDraft: (sessionId: string, prompt: string) => 'applied' | 'preserved' | 'blocked',
+): (props: Record<string, unknown>) => unknown {
+  const { createElement: h } = React;
+  function LiveVoice(props: Record<string, unknown>): unknown {
+    const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
+    const enabled = context?.capabilities?.liveVoice === true;
+    const locked = props['locked'] !== false;
+    const sourceSessionId = typeof props['composerSessionId'] === 'string' ? props['composerSessionId'] : undefined;
+    const disclosureId = React.useId();
+    const onActiveChange = typeof props['onActiveChange'] === 'function'
+      ? props['onActiveChange'] as (active: boolean) => void : () => undefined;
+    const [view, setViewState] = React.useState<VoiceView>(initialView);
+    const viewRef = React.useRef(view);
+    const socket = React.useRef<WebSocket | undefined>(undefined);
+    const audio = React.useRef<LiveVoiceAudio | undefined>(undefined);
+    const generation = React.useRef(0);
+    const deliberateClose = React.useRef(false);
+    const serverError = React.useRef<string | undefined>(undefined);
+    const acceptAudio = React.useRef(false);
+    const resultPolicy = React.useRef<'auto' | 'preserve' | 'discard'>('auto');
+    const stopRequested = React.useRef(false);
+
+    const setView = (next: VoiceView | ((current: VoiceView) => VoiceView)) => {
+      const value = typeof next === 'function' ? next(viewRef.current) : next;
+      viewRef.current = value;
+      setViewState(value);
+    };
+    const send = (message: Record<string, unknown>) => {
+      if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(message));
+    };
+    const releaseMedia = () => {
+      const active = audio.current;
+      audio.current = undefined;
+      active?.release();
+    };
+    const finish = () => {
+      deliberateClose.current = true;
+      generation.current += 1;
+      releaseMedia();
+      acceptAudio.current = false;
+      socket.current?.close(1000, 'Voice session finished');
+      socket.current = undefined;
+      onActiveChange(false);
+      setView(initialView());
+    };
+    const fail = (status: string, connection?: WebSocket) => {
+      deliberateClose.current = true;
+      generation.current += 1;
+      acceptAudio.current = false;
+      releaseMedia();
+      const activeConnection = connection ?? socket.current;
+      if (!connection || socket.current === connection) socket.current = undefined;
+      try { activeConnection?.close(); } catch { /* A failed transport may already be closed. */ }
+      onActiveChange(false);
+      setView({ phase: 'error', status, handoffs: [] });
+    };
+    const complete = () => {
+      const current = viewRef.current;
+      if (stopRequested.current || resultPolicy.current !== 'preserve' || (!current.reply?.trim() && current.handoffs.length === 0)) {
+        finish();
+        return;
+      }
+      deliberateClose.current = true;
+      generation.current += 1;
+      releaseMedia();
+      acceptAudio.current = false;
+      socket.current?.close(1000, 'Voice session completed');
+      socket.current = undefined;
+      onActiveChange(false);
+      resultPolicy.current = 'discard';
+      setView({ phase: 'completed', status: 'Voice complete',
+        ...(current.reply ? { reply: current.reply } : {}), handoffs: current.handoffs });
+    };
+    const endVoice = (stop = false, keepResult = false) => {
+      if (viewRef.current.phase === 'idle') return;
+      if (viewRef.current.phase === 'completed' || viewRef.current.phase === 'error') { finish(); return; }
+      if (stop) {
+        stopRequested.current = true;
+        resultPolicy.current = 'discard';
+      } else if (keepResult) {
+        resultPolicy.current = 'preserve';
+      } else {
+        resultPolicy.current = 'discard';
+      }
+      if (viewRef.current.phase === 'draining') {
+        if (stop) {
+          send({ type: 'stop' });
+          setView({ phase: 'draining', status: 'Stopping work…', handoffs: [] });
+        } else {
+          setView({ phase: 'draining', status: viewRef.current.status, handoffs: [] });
+        }
+        return;
+      }
+      releaseMedia();
+      acceptAudio.current = false;
+      if (viewRef.current.phase === 'connecting') {
+        deliberateClose.current = true;
+        generation.current += 1;
+        socket.current?.close(1000, 'Voice session cancelled');
+        socket.current = undefined;
+        onActiveChange(false);
+        setView(initialView());
+        return;
+      }
+      send({ type: stop ? 'stop' : 'end' });
+      const current = viewRef.current;
+      setView({ phase: 'draining', status: stop ? 'Stopping work…' : 'Voice ended. Finishing accepted work…',
+        ...(keepResult && current.reply ? { reply: current.reply } : {}),
+        handoffs: keepResult ? current.handoffs : [] });
+    };
+
+    const handleEvent = (event: LiveVoiceServerEvent) => {
+      if (event.type === 'done') { complete(); return; }
+      if (viewRef.current.phase === 'draining' && !['draining', 'error', 'reply'].includes(event.type)) return;
+      if (event.type === 'reply' && (stopRequested.current
+        || viewRef.current.phase === 'draining' && resultPolicy.current !== 'preserve')) return;
+      if (event.type === 'error') {
+        serverError.current = event.text || 'Live voice could not continue.';
+        if (viewRef.current.phase === 'draining') {
+          setView(current => ({ ...current, status: serverError.current! }));
+        } else {
+          audio.current?.stopPlayback();
+          acceptAudio.current = false;
+          setView(current => ({ ...current, phase: 'listening', status: serverError.current! }));
+        }
+        return;
+      }
+      const current = viewRef.current;
+      const handoffs = mergeHandoffs(current.handoffs, event.handoffs);
+      if (event.type === 'ready') {
+        serverError.current = undefined;
+        acceptAudio.current = false;
+        setView({ ...current, phase: 'listening', status: 'Listening', handoffs });
+      } else if (event.type === 'transcript') {
+        const caption = event.final ? event.text ?? ''
+          : `${current.caption ?? ''}${event.text ?? ''}`.slice(0, 24_000);
+        const { reply: _reply, ...withoutReply } = current;
+        setView({ ...withoutReply, phase: event.final ? 'working' : current.phase, status: event.final ? 'Working…' : 'Listening',
+          caption, handoffs: event.final ? [] : handoffs });
+      } else if (event.type === 'thinking') {
+        setView({ ...current, phase: 'working', status: event.text || 'Working…', handoffs });
+      } else if (event.type === 'reply') {
+        setView({ ...current, phase: current.phase === 'draining' ? 'draining' : 'working',
+          status: current.phase === 'draining' ? current.status : 'Reply ready', reply: event.text ?? '', handoffs });
+      } else if (event.type === 'speaking') {
+        acceptAudio.current = true;
+        setView({ ...current, phase: 'speaking', status: 'Reagent is speaking', handoffs });
+      } else if (event.type === 'idle') {
+        serverError.current = undefined;
+        acceptAudio.current = false;
+        const { caption: _caption, ...withoutCaption } = current;
+        setView({ ...withoutCaption, phase: 'listening', status: 'Listening', handoffs });
+      } else if (event.type === 'draining') {
+        if (resultPolicy.current === 'auto') resultPolicy.current = 'preserve';
+        acceptAudio.current = false;
+        releaseMedia();
+        setView({ ...current, phase: 'draining', status: event.text || 'Finishing accepted work…',
+          handoffs: resultPolicy.current === 'preserve' ? current.handoffs : [] });
+      }
+    };
+
+    const start = async () => {
+      if (!enabled || locked || viewRef.current.phase !== 'idle') return;
+      const activeGeneration = generation.current + 1;
+      generation.current = activeGeneration;
+      deliberateClose.current = false;
+      serverError.current = undefined;
+      resultPolicy.current = 'auto';
+      stopRequested.current = false;
+      onActiveChange(true);
+      setView({ phase: 'connecting', status: 'Connecting live voice…', handoffs: [] });
+      let connection: WebSocket;
+      try {
+        connection = new WebSocket(socketUrl());
+      } catch {
+        fail('Live voice could not connect. You can continue by typing.');
+        return;
+      }
+      socket.current = connection;
+      connection.binaryType = 'arraybuffer';
+      let serverReady = false;
+      let mediaStarted = false;
+      const media = createLiveVoiceAudio({
+        audio: bytes => {
+          if (serverReady && generation.current === activeGeneration && connection.readyState === WebSocket.OPEN) connection.send(bytes);
+        },
+        speechStarted: () => {
+          if (!serverReady || generation.current !== activeGeneration) return;
+          if (viewRef.current.phase !== 'draining') {
+            const { caption: _caption, reply: _reply, ...withoutPriorTurn } = viewRef.current;
+            setView({ ...withoutPriorTurn, handoffs: [] });
+          }
+          if (media.playing || viewRef.current.phase === 'speaking') {
+            acceptAudio.current = false;
+            media.stopPlayback();
+            if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify({ type: 'interrupt' }));
+          }
+        },
+        speechEnded: () => {
+          if (!serverReady || generation.current !== activeGeneration || viewRef.current.phase === 'draining') return;
+          if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify({ type: 'commit' }));
+          setView(current => current.phase === 'draining' ? current : { ...current, phase: 'working', status: 'Working…' });
+        },
+        interrupted: () => {
+          audio.current = undefined;
+          acceptAudio.current = false;
+          if (resultPolicy.current === 'auto') resultPolicy.current = 'preserve';
+          if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify({ type: 'end' }));
+          const current = viewRef.current;
+          const keepResult = resultPolicy.current === 'preserve';
+          setView({ phase: 'draining', status: 'The microphone disconnected. Finishing accepted work…',
+            ...(keepResult && current.reply ? { reply: current.reply } : {}),
+            handoffs: keepResult ? current.handoffs : [] });
+        },
+      });
+      audio.current = media;
+      try {
+        media.prepare();
+      } catch {
+        fail('Live voice is unavailable in this browser.', connection);
+        return;
+      }
+      connection.addEventListener('open', () => {
+        if (generation.current !== activeGeneration || socket.current !== connection) return;
+        connection.send(JSON.stringify({
+          type: 'start', ...(sourceSessionId ? { sourceSessionId } : {}), workspaceId: context.workspaceId, organisationId: context.organisationId,
+        }));
+      });
+      connection.addEventListener('message', message => {
+        if (generation.current !== activeGeneration) return;
+        if (message.data instanceof ArrayBuffer) {
+          if (acceptAudio.current && viewRef.current.phase !== 'draining') media.play(message.data);
+          return;
+        }
+        if (typeof message.data !== 'string') return;
+        try {
+          const parsed = parseLiveVoiceServerEvent(JSON.parse(message.data) as unknown);
+          if (!parsed) return;
+          handleEvent(parsed);
+          if (parsed.type === 'ready' && viewRef.current.phase !== 'draining' && !mediaStarted) {
+            serverReady = true;
+            mediaStarted = true;
+            media.start().catch((error: unknown) => {
+              if (generation.current !== activeGeneration || viewRef.current.phase === 'draining' || audio.current !== media) return;
+              const permission = error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'SecurityError');
+              fail(permission ? 'Microphone access was not allowed.' : 'Live voice is unavailable in this browser.', connection);
+            });
+          }
+        } catch { /* Malformed provider details never reach the UI. */ }
+      });
+      connection.addEventListener('close', () => {
+        if (generation.current !== activeGeneration || deliberateClose.current) return;
+        fail(serverError.current || 'The live voice connection ended. Accepted work may still finish.', connection);
+      });
+      connection.addEventListener('error', () => {
+        if (generation.current !== activeGeneration) return;
+        fail('Live voice could not connect. You can continue by typing.', connection);
+      });
+    };
+
+    React.useEffect(() => {
+      let activePanel = panelInfo.getSnapshot().activePanelId;
+      const unsubscribe = panelInfo.subscribe(() => {
+        const nextPanel = panelInfo.getSnapshot().activePanelId;
+        if (nextPanel === activePanel) return;
+        activePanel = nextPanel;
+        if (viewRef.current.phase !== 'idle') endVoice(false);
+      });
+      const hide = () => { if (document.visibilityState === 'hidden' && viewRef.current.phase !== 'idle') endVoice(false); };
+      const leave = () => { if (viewRef.current.phase !== 'idle') finish(); };
+      document.addEventListener('visibilitychange', hide);
+      window.addEventListener('pagehide', leave);
+      return () => {
+        unsubscribe();
+        document.removeEventListener('visibilitychange', hide);
+        window.removeEventListener('pagehide', leave);
+        generation.current += 1;
+        releaseMedia();
+        if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify({ type: 'end' }));
+        socket.current?.close();
+        socket.current = undefined;
+        onActiveChange(false);
+      };
+    }, []);
+    React.useEffect(() => { if ((!enabled || locked) && viewRef.current.phase !== 'idle') finish(); }, [enabled, locked]);
+    React.useEffect(() => {
+      if (viewRef.current.phase !== 'idle') finish();
+    }, [context?.workspaceId, context?.organisationId, context?.userId]);
+
+    if (!enabled) return null;
+    if (view.phase === 'idle') {
+      return h(React.Fragment, null,
+        h('button', { type: 'button', className: 'dsh-live-voice-start', disabled: locked,
+          onClick: () => { start().catch(() => setView({ phase: 'error', status: 'Live voice could not start.', handoffs: [] })); },
+          'aria-label': 'Start live voice', 'aria-describedby': disclosureId },
+        h('span', { 'aria-hidden': true }, '●'), 'Live voice'),
+        h('span', { id: disclosureId, className: 'dsh-live-voice__sr' }, VOICE_DISCLOSURE));
+    }
+    const navigateHandoff = (event: Event, handoff: LiveVoiceHandoff) => {
+      event.preventDefault();
+      if ('taskPrompt' in handoff) {
+        if (!sourceSessionId) return;
+        try {
+          const result = prepareTaskDraft(sourceSessionId, handoff.taskPrompt);
+          if (result === 'applied') {
+            endVoice(false);
+          } else if (result === 'preserved') {
+            setView(current => ({ ...current, status: 'Your existing chat draft was kept. Send or clear it, then try again.' }));
+          } else {
+            setView(current => ({ ...current, status: 'This chat is not ready for a draft. Try again shortly.' }));
+          }
+        } catch {
+          setView(current => ({ ...current, status: 'The task draft could not be prepared. Try again.' }));
+        }
+        return;
+      }
+      endVoice(false);
+      if ('todoTitle' in handoff) {
+        window.dispatchEvent(new CustomEvent('dsh-office:review-voice-todo', { detail: { title: handoff.todoTitle } }));
+        return;
+      }
+      navigate(handoff.destination).catch(() => {
+        setView({ phase: 'error', status: 'That Reagent screen is unavailable.', handoffs: [] });
+      });
+    };
+    return h('section', { className: 'dsh-live-voice', 'aria-label': 'Live voice' },
+      h('div', { className: 'dsh-live-voice__top' },
+        h('span', { className: 'dsh-live-voice__pulse', 'aria-hidden': true }),
+        h('span', { className: 'dsh-live-voice__status', role: view.phase === 'error' ? 'alert' : 'status' }, view.status),
+        h('span', { className: 'dsh-live-voice__temporary' }, 'Temporary conversation')),
+      view.caption ? h('p', { className: 'dsh-live-voice__text' }, `You: ${view.caption}`) : null,
+      view.reply ? h('p', { className: 'dsh-live-voice__text dsh-live-voice__reply' }, view.reply) : null,
+      view.handoffs.length ? h('nav', { className: 'dsh-live-voice__handoffs', 'aria-label': 'Continue in Reagent' },
+        ...view.handoffs.filter(handoff => !('taskPrompt' in handoff) || sourceSessionId).map(handoff => h('a', { key: `${handoff.destination}-${handoff.label}`, href: handoff.destination,
+          onClick: (event: Event) => navigateHandoff(event, handoff) }, handoff.label))) : null,
+      h('div', { className: 'dsh-live-voice__footer' },
+        h('p', { className: 'dsh-live-voice__disclosure' }, VOICE_DISCLOSURE),
+        view.phase === 'error' || view.phase === 'completed'
+          ? h('button', { type: 'button', onClick: finish }, 'Close')
+          : h(React.Fragment, null,
+            view.phase === 'draining' ? null : h('button', { type: 'button', onClick: () => endVoice(false, true) }, 'End voice'),
+            h('button', { type: 'button', className: 'dsh-live-voice__stop', onClick: () => endVoice(true) }, 'Stop work'))));
+  }
+  return props => h(LiveVoice, { ...props, key: props['composerSessionId'] });
+}

@@ -28,6 +28,7 @@ describe('native Office composer patch', () => {
       expect(firstConversation).toContain('onClick:()=>fileInputRef.current?.click()');
       expect(firstConversation).not.toContain('onClick:onToggleCommandMenu');
       expect(firstConversation).toContain('"conversation.input.voice":{kind:`single`,scope:`session`}');
+      expect(firstConversation).toContain('renderSlot(`conversation.input.activity`,{locked,onActiveChange:setActivity,composerSessionId:sessionId})');
       expect(firstConversation).toContain('renderSlot(`conversation.input.voice`,{disabled:!canAcceptDrop||subagent!==null,onAttach:intakeFiles,composerSessionId:sessionId})');
       expect(firstConversation).toContain('commandUi');
       expect(firstConversation.match(/"input\.commands":/gu)).toHaveLength(8);

@@ -243,6 +243,7 @@ This creates a mode-0600 `.secrets.staging.json` with a new encryption key and e
 | `MICROSOFT_CLIENT_SECRET` | Optional Microsoft delegated connector code/refresh exchange |
 | `DEEPSEEK_API_KEY` | Direct DeepSeek model proxy when `modelProvider` is `deepseek` |
 | `OPENROUTER_API_KEY` | OpenRouter model proxy when `modelProvider` is `openrouter` |
+| `LIVE_VOICE_OPENAI_API_KEY` | Optional OpenAI speech project key, required when the temporary live voice pilot is enabled |
 
 The deploy command uses Wrangler's JSON `--secrets-file`; it does not interpolate secret values into shell commands. Old encryption keys must remain in the ring until every live grant and short-lived OAuth state has been re-encrypted or expired. A missing old key makes its grants unreadable and requires reconnection. Keep the key ring backed up in your secret manager.
 
@@ -253,6 +254,31 @@ If the ignored local secrets file has been lost but the intended Worker still ha
 The local `.secrets.<environment>.json` may be absent or contain only secrets that should be rotated. Supplied nonblank values are uploaded; other required secrets are explicitly inherited by name from the existing Worker. A locally supplied `TOKEN_ENCRYPTION_KEYS` value is still validated before upload. Do not generate a replacement encryption key merely because the local file is missing: replacing the only live key makes existing encrypted grants unreadable.
 
 After the secret backup has been restored and checked, return `preserveRemoteSecrets` to `false`. New environments must use a complete local secrets file and cannot use this recovery path because there are no remote values to inherit.
+
+## Temporary live voice pilot
+
+The pilot defaults to off. Use matching gateway and workspace container
+releases. To qualify it, set `liveVoiceOrganisations` in the staging
+deployment configuration to the synthetic test agency’s organisation ID,
+and supply `LIVE_VOICE_OPENAI_API_KEY` in the staging secret file. Local
+development can use the same key and a comma-separated
+`LIVE_VOICE_ORGANISATIONS` list in `.dev.vars`. Use a speech project with
+appropriate provider retention and spending limits. Check the configured
+reasoning model’s retention separately before authorising real agency data.
+
+The pilot allows three starts per private workspace each UTC day. A start can
+run live audio for up to ten minutes. Ending capture gives accepted work up to
+two more minutes to settle, subject to continued workspace access. Run
+`npm run test:live-voice` for the synthetic Harness integration proof and the
+live voice Playwright spec for the browser control flow.
+
+Exercise microphone permission, speech interruption, backgrounding and
+Bluetooth on a physical iPhone, then test the same workflow in desktop Chrome.
+Complete a real review in the owning To-Do screen and verify that the to-do
+survives while the voice conversation is absent from the typed chat,
+workspace session store and trace archive. Confirm that ending voice stops
+the microphone while authorised work settles. Clear the organisation
+allowlist to disable new connections.
 
 ## Model provider
 

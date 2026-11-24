@@ -1,5 +1,29 @@
 # Data ownership
 
+## Temporary workspace voice
+
+The authorised user’s private workspace owns the live voice session. Its
+temporary Harness session can read an authorised source conversation and the
+current property or instruction binding. This association confers no access to
+CRM or other records. The model gateway and each owning service recheck access
+as required by their existing contracts.
+
+Audio, captions, the temporary turn journal and unconfirmed handoffs are
+process-local. They are excluded from saved chat, workspace files, prompt
+receipts, checkpoints, traces and search. Ending capture allows an already
+admitted task to drain while the workspace and its authority remain live. The
+temporary journal is discarded at settlement or on process loss. A confirmed
+business action is retained by its existing owner, using that owner’s normal
+record, revision and recovery rules. A reviewed To-Do draft is a normal To-Do
+once staff save it. The draft carries no conversation message reference.
+
+Voice can use the existing workspace storage for bounded coordination metadata,
+such as a quota or a content-free operation receipt. Any such state is scoped to
+the workspace principal, expires with its coordination purpose and contains no
+recording, transcript, model prompt or tool payload. No schema migration or new
+table is introduced. Provider processing and retention are governed by the
+deployed speech and reasoning projects, separately from Reagent storage.
+
 ## Disposable document previews
 
 Document previews are read-only derivatives of existing private workspace,

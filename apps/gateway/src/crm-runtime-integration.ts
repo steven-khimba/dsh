@@ -63,7 +63,17 @@ function actor(principal: Principal, requireActiveMembership = false) {
 export interface CrmRuntimeConversation {
   sessionId: string;
   binding: PropertyWorkBinding | null;
+  volatile?: boolean;
 }
+
+const liveVoiceReadOperations = new Set([
+  'property.work.get', 'property.work.list', 'record.get', 'record.list', 'party.search', 'person.search',
+  'role.badges', 'instruction.overlaps', 'match.explain', 'email.draft.get', 'email.draft.list',
+  'document.search', 'document.extraction.status', 'recovery.restore.status', 'calendar.availability',
+  'calendar.status', 'integration.connection.status', 'integration.review.list', 'integration.review.get',
+  'proposal.get', 'ledger.status', 'ledger.matter.balance', 'ledger.reconciliation.get',
+  'ledger.statement.review_queue', 'ledger.statement.extraction_status', 'brochure.get', 'brochure.list',
+]);
 
 const currentPropertyWorkEnvelope = z.object({
   result: z.object({
@@ -162,6 +172,9 @@ export async function handleCrmRuntimeRequest(request: Request, env: Env, worksp
   const claimedSessionId = request.headers.get('x-office-session-id');
   if (!conversation || claimedSessionId !== conversation.sessionId) {
     return json({ error: 'CRM tools require the active private conversation.' }, 403);
+  }
+  if (conversation.volatile && !liveVoiceReadOperations.has(operation!)) {
+    return json({ error: 'Complete this CRM action in its reviewed Reagent workflow.' }, 403);
   }
   let envelope: unknown;
   let bytes: Uint8Array;

@@ -366,14 +366,20 @@ describe('workspace lifecycle races', () => {
   });
   it('does not let an old onStop callback erase a replacement epoch', async () => {
     const { workspace, values } = await fixture();
-    let revoking!: () => void;
-    const atRevoke = new Promise<void>(resolve => { revoking = resolve; });
+    let rechecking!: () => void;
+    const atRecheck = new Promise<void>(resolve => { rechecking = resolve; });
     let finish!: () => void;
-    const revoke = new Promise<void>(resolve => { finish = resolve; });
-    vi.spyOn(workspace, 'revokeBrowserSessions').mockImplementation(async () => { revoking(); await revoke; });
+    const recheck = new Promise<void>(resolve => { finish = resolve; });
+    const storage = (workspace as unknown as { ctx: { storage: { get(key: string): Promise<unknown> } } }).ctx.storage;
+    const get = storage.get.bind(storage);
+    let epochReads = 0;
+    vi.spyOn(storage, 'get').mockImplementation(async key => {
+      if (key === 'epoch' && ++epochReads === 2) { rechecking(); await recheck; }
+      return get(key);
+    });
 
     const stopped = workspace.onStop();
-    await atRevoke;
+    await atRecheck;
     values.set('epoch', 'replacement');
     values.set('run', { sessionId: 'replacement', startedAt: 1 });
     finish();

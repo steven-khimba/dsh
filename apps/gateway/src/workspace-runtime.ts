@@ -5,6 +5,7 @@ import type { Env, WorkspaceRecord } from './types.js';
 import { WorkspaceStore, type PropertyResultReference, type PropertySessionBinding, type PropertySessionBindingInput } from './workspace-store.js';
 import { boundedBody, integerLimit, now, randomToken, hash } from './security.js';
 import { nextScheduleWakeAt, todayScheduleItems } from './workspace-schedule.js';
+import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import { attachmentDigestsInEvent } from './workspace-attachments.js';
 import { hasTodoReceipts, pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptState, TODO_PROMPT_GRANT_RETENTION } from './todo-receipts.js';
 import {
@@ -53,6 +54,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
   protected abstract purgeArtifact(row: Artifact): Promise<void>;
   protected abstract todoReceiptUnavailable(): Promise<boolean>;
   protected abstract withTodoReceiptMaintenance<T>(operation: () => Promise<T>): Promise<T>;
+  protected abstract liveVoiceRequest(request: Request, sessionHash: string, workspaceGrantHash: string): Promise<Response>;
   constructor(ctx: ConstructorParameters<typeof Container<Env>>[0], env: Env) {
     super(ctx, env);
     this.store = new WorkspaceStore(ctx.storage);
@@ -736,20 +738,24 @@ export abstract class WorkspaceRuntime extends Container<Env> {
     if (!container?.running) return Promise.reject(new Error('Workspace runtime stopped before it could be saved'));
     return container.getTcpPort(8080).fetch(url, init);
   }
-  async revokeBrowserSessions(): Promise<void> {
+  private closeBrowserTransports(): void {
     for (const socket of this.browserSockets) socket.close(1008, 'Please sign in again');
     this.browserSockets.clear();
     for (const close of this.browserStreams) close();
     this.browserStreams.clear();
   }
+  async revokeBrowserSessions(): Promise<void> { this.closeBrowserTransports(); }
+  protected runtimeEpochClosed(_epoch: string | undefined): void {}
+
   override async onStop(): Promise<void> {
     const stoppedEpoch = await this.ctx.storage.get<string>('epoch');
     for (const c of this.inflight) c.abort(new Error('Runtime interrupted'));
-    await this.revokeBrowserSessions();
+    this.closeBrowserTransports();
     const currentEpoch = await this.ctx.storage.get<string>('epoch');
     // An old monitor callback can resume after a replacement has started.
     // Only clear state that still belongs to the epoch observed on entry.
     if (currentEpoch !== stoppedEpoch || (this.bootstrappingEpoch && this.bootstrappingEpoch === currentEpoch)) return;
+    this.runtimeEpochClosed(stoppedEpoch);
     this.invalidateTodoRuns();
     await this.ctx.storage.delete('run');
     await this.ctx.storage.delete('epoch');
@@ -777,6 +783,11 @@ export abstract class WorkspaceRuntime extends Container<Env> {
       return new Response('Workspace session required', { status: 401 });
     }
     const headers = new Headers(request.headers); headers.delete('x-office-session-hash'); headers.delete('x-office-workspace-grant-hash');
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/__office/') || url.pathname.startsWith('/__bridge/')) return new Response('Operation is not permitted', { status: 403 });
+    if (url.pathname === '/api/voice/live') {
+      return this.liveVoiceRequest(new Request(request, { headers }), sessionHash, workspaceGrantHash);
+    }
     return this.proxy(new Request(request, { headers }), sessionHash, workspaceGrantHash);
   }
   protected async browserAuthorised(sessionHash: string, workspaceGrantHash: string): Promise<boolean> {
@@ -823,6 +834,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
         const prompt = z.object({ payload: z.object({ args: z.object({ request: z.object({ sessionId: z.string().min(1).max(256), requestId: z.string().min(1).max(256) }).loose() }).loose() }).loose() }).loose().safeParse(parsed);
         if (!prompt.success) return new Response('Invalid prompt request', { status: 400 });
         const { sessionId, requestId } = prompt.data.payload.args.request;
+        if (isLiveVoiceIdentity(sessionId)) return new Response('Conversation is unavailable', { status: 404 });
         const grantKey = `prompt-grant:${await hash(`${sessionId}\u0000${requestId}`)}`;
         const accepted = await this.withTodoReceiptMaintenance(async () => {
           if (!await sessionLive() || this.stopping || this.maintenanceOperations || await this.todoReceiptUnavailable()) return null;

@@ -16,6 +16,10 @@ export interface Env {
   ESTATE_SOCIAL_VIDEO_MUSIC?: string;
   ESTATE_SOCIAL_VIDEO_DAILY_GENERATIONS?: string;
   ESTATE_SOCIAL_VIDEO_DAILY_NARRATION_CHARACTERS?: string;
+  /** Comma-separated organisation IDs admitted to the temporary live-voice pilot. */
+  LIVE_VOICE_ORGANISATIONS?: string;
+  /** Server-held OpenAI key used only for the temporary live audio transports. */
+  LIVE_VOICE_OPENAI_API_KEY?: string;
   WEBSITE_PUBLIC_ORIGINS?: string;
   /** Operator-controlled site-to-editor-capability mapping. */
   WEBSITE_EDITOR_AREAS?: string;

@@ -16,7 +16,7 @@ export default defineConfig({
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
-    { name: 'iphone', testMatch: /(?:email|people|staff|properties|calendar)\.spec\.ts/u, use: { ...devices['iPhone 13'] } },
+    { name: 'iphone', testMatch: /(?:email|people|staff|properties|calendar|live-voice)\.spec\.ts/u, use: { ...devices['iPhone 13'] } },
   ],
   webServer: {
     command: `node tests/frontend-browser/server.mjs ${port}`,

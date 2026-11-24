@@ -27,6 +27,7 @@ import { frameCoalescer } from './frame-coalescer.js';
 import { createMobileBackStore } from './mobile-back.js';
 import { collapseMobileGuide } from './mobile-guide.js';
 import { createComposerVoiceAction } from './composer-voice.js';
+import { createComposerLiveVoice } from './live-voice.js';
 import { OFFICE_CSS } from './office-styles.js';
 import { createAccountPanel, type AccountPanelSharedState } from './account-panel.js';
 import { createPropertyWorkTab } from './property-work-tab.js';
@@ -35,6 +36,9 @@ import { createTodoComponents } from './todo-components.js';
 import type { UiConversation } from '@deepseek-ai/dsh-client-ui-conversation/client';
 import type { InputTriggerServiceContract } from '@deepseek-ai/dsh-client-ui-input-trigger/client';
 import { OFFICE_HELP_CSS } from './help.js';
+import type { OfficeContext, ReactModule } from './client-types.js';
+
+export type { OfficeContext, ReactModule } from './client-types.js';
 
 type ModuleRequire = (id: string) => Record<string, unknown>;
 
@@ -43,24 +47,6 @@ interface ClientModuleLoader {
     id: string;
     factory(require: ModuleRequire): Record<string, unknown>;
   }): void;
-}
-
-export interface OfficeContext {
-  accountURL: string;
-  accountName?: string;
-  accountEmail?: string;
-  workspaceId: string;
-  userId?: string;
-  organisationId?: string;
-  agencyExperience?: boolean;
-  estateAgents?: { enabled: boolean; voiceEnabled?: boolean };
-  crmScope?: 'full' | 'catalogue_demo' | null;
-  crmPeopleEnabled?: boolean;
-  websiteEnabled?: boolean;
-  capabilities?: { webSearch: boolean; webFetch: boolean };
-  theme: {
-    appearance: 'system' | 'light' | 'dark';
-  };
 }
 
 export interface ClientContext extends LaunchContext {
@@ -94,22 +80,6 @@ export interface ClientContext extends LaunchContext {
       title(address: string): string;
     }): () => void;
   };
-}
-
-export interface ReactModule {
-  Fragment: unknown;
-  createElement(type: unknown, props?: Record<string, unknown> | null, ...children: unknown[]): unknown;
-  useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
-  useLayoutEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
-  useRef<T>(value: T): { current: T };
-  useMemo<T>(factory: () => T, dependencies: readonly unknown[]): T;
-  useId(): string;
-  useState<T>(value: T | (() => T)): [T, (value: T | ((current: T) => T)) => void];
-  useSyncExternalStore<T>(
-    subscribe: (listener: () => void) => () => void,
-    getSnapshot: () => T,
-    getServerSnapshot?: () => T,
-  ): T;
 }
 
 const STYLE_ID = '@dsh-office/hosted-office/client';
@@ -812,6 +782,29 @@ moduleWindow.__ModuleLoader__.load({
 
         ctx.slots.inject('conversation.input.permission', () => ctx.slots.register({ name: 'conversation.input.permission', priority: -100 }, Empty));
         ctx.slots.inject('conversation.input.model', () => ctx.slots.register({ name: 'conversation.input.model', priority: -100 }, Empty));
+        const LiveVoice = createComposerLiveVoice(
+          React,
+          contextStore,
+          ctx.layout.panelInfo,
+          async destination => {
+            const section = destination === '#email' ? 'email'
+              : destination === '#calendar' ? 'calendar'
+                : destination === '#scheduled' ? 'scheduled'
+                  : destination === '#people' ? 'people'
+                    : destination === '#todo' ? 'todo'
+                      : destination === '#today' ? 'today' : 'properties';
+            await openAccountDestination(ctx, section, destination, AbortSignal.timeout(5_000));
+          },
+          (sessionId, prompt) => {
+            const binding = ctx.sessions.binding(sessionId);
+            return binding
+              ? ctx.conversation.input.requestDraftInitialization(binding, { prompt, whenDraftExists: 'keep' })
+              : 'blocked';
+          },
+        );
+        ctx.slots.inject('conversation.input.activity', () => ctx.slots.register({
+          name: 'conversation.input.activity', id: 'office-live-voice', order: -100,
+        }, LiveVoice));
         const ComposerVoiceAction = createComposerVoiceAction(React, ctx.layout.panelInfo);
         ctx.slots.inject('conversation.input.voice', () => ctx.slots.register({ name: 'conversation.input.voice' }, ComposerVoiceAction));
         ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({

@@ -62,6 +62,14 @@ const todoCaptureBuild = await build({
 const todoCaptureScript = todoCaptureBuild.outputFiles.find(file => file.path.endsWith('.js'))?.text;
 const todoCaptureStyle = todoCaptureBuild.outputFiles.find(file => file.path.endsWith('.css'))?.text;
 if (!todoCaptureScript || !todoCaptureStyle) throw new Error('To-Do capture browser proof output is incomplete.');
+const liveVoiceBuild = await build({
+  entryPoints: [fileURLToPath(new URL('./live-voice-harness.tsx', import.meta.url))],
+  bundle: true, platform: 'browser', format: 'esm', target: 'es2022',
+  outfile: 'live-voice-proof.js', write: false,
+  define: { 'process.env.NODE_ENV': '"development"' },
+});
+const liveVoiceScript = liveVoiceBuild.outputFiles.find(file => file.path.endsWith('.js'))?.text;
+if (!liveVoiceScript) throw new Error('Live voice browser proof output is incomplete.');
 
 const harness = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Frame bridge proof</title></head>
@@ -135,6 +143,16 @@ const server = createServer((request, response) => {
   if (pathname === '/todo-capture-proof.js' || pathname === '/todo-capture-proof.css') {
     response.writeHead(200, { 'content-type': pathname.endsWith('.js') ? 'text/javascript' : 'text/css' });
     response.end(pathname.endsWith('.js') ? todoCaptureScript : todoCaptureStyle);
+    return;
+  }
+  if (pathname === '/live-voice-proof') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Live voice proof</title></head><body><div id="root"></div><script type="module" src="/live-voice-proof.js"></script></body></html>');
+    return;
+  }
+  if (pathname === '/live-voice-proof.js') {
+    response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+    response.end(liveVoiceScript);
     return;
   }
   if (pathname === '/bridge-harness.js') {

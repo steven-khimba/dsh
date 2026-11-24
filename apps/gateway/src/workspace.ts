@@ -21,7 +21,8 @@ import { resolveTodoWorkspaceSource, todoCaptureMessage } from './todo-workspace
 import { handleTodoProactiveRequest, type TodoActor } from './todo-proactive.js';
 import { handleTodoConversationRequest, handleTodoConversationReservation, handleTodoConversationReservationCancel, handleTodoConversationUnlink, deleteTodoSessionReferences } from './todo-conversations.js';
 import { pruneExpiredTodoReceipts, todoReceiptState, TODO_PROMPT_GRANT_RETENTION } from './todo-receipts.js';
-import { WorkspaceRuntime } from './workspace-runtime.js';
+import { WorkspaceVoiceRuntime, type LiveVoiceLease } from './workspace-voice-runtime.js';
+import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import {
   type Artifact, type ArtifactHead, type SavedArtifact, type TodoRunFence,
   WORKSPACE_SAVE_INCOMPLETE, WorkspaceSaveIncompleteError,
@@ -29,8 +30,7 @@ import {
 } from './workspace-runtime-support.js';
 export { ContainerProxy };
 export { WORKSPACE_SAVE_INCOMPLETE, WorkspaceSaveIncompleteError };
-
-export class Workspace extends WorkspaceRuntime {
+export class Workspace extends WorkspaceVoiceRuntime {
   constructor(ctx: ConstructorParameters<typeof Container<Env>>[0], env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS office_artifacts (id TEXT PRIMARY KEY,filename TEXT NOT NULL,key TEXT NOT NULL,bytes INTEGER NOT NULL,
@@ -46,7 +46,6 @@ export class Workspace extends WorkspaceRuntime {
     // upgrade where the column exists but its backfill did not complete.
     ctx.storage.sql.exec('UPDATE office_artifacts SET created_at_ms=created_at*1000 WHERE created_at_ms IS NULL');
   }
-
   listArtifacts(): Omit<ArtifactHead, 'key'>[] {
     return this.ctx.storage.sql.exec<ArtifactHead>('SELECT *,rowid AS version FROM office_artifacts WHERE status=? ORDER BY rowid DESC', 'ready').toArray().map(({ key: _key, ...r }) => r);
   }
@@ -532,6 +531,14 @@ export class Workspace extends WorkspaceRuntime {
     if (!epoch || epoch !== await this.ctx.storage.get('epoch')) return new Response('Stale runtime', { status: 403 });
     const workspace = await this.record();
     const url = new URL(request.url); const path = url.pathname;
+    if (path.startsWith('/__office/') || path.startsWith('/__bridge/')) return new Response('Operation is not permitted', { status: 403 });
+    const voiceToolId = request.headers.get('x-office-session-id');
+    let voiceToolLease: LiveVoiceLease | undefined;
+    if (voiceToolId && isLiveVoiceIdentity(voiceToolId)) {
+      try { voiceToolLease = await this.assertLiveVoiceLease(voiceToolId); }
+      catch { return new Response('Live voice session is unavailable', { status: 403 }); }
+      if (!path.startsWith('/crm/v1/') && !path.startsWith('/estate-agents/') && !path.startsWith('/todo/')) return new Response('Complete this action in its reviewed Reagent workflow.', { status: 403 });
+    }
     if (path.startsWith('/email-demo/')) {
       if (!await this.runtimeAuthorised(epoch)) return new Response('Workspace access is unavailable', { status: 403 });
       if (this.stopping) return new Response('Workspace is stopping', { status: 409 });
@@ -545,6 +552,12 @@ export class Workspace extends WorkspaceRuntime {
       return this.calendarRequest(request);
     }
     if (path === '/todo' || path.startsWith('/todo/')) {
+      if (voiceToolLease && voiceToolId) {
+        const allowed = request.method === 'GET' && (path === '/todo/tasks' || path === '/todo/preferences'
+          || /^\/todo\/tasks\/[0-9a-f-]+$/iu.test(path));
+        if (!allowed) return new Response('Complete this To-Do action in its reviewed Reagent workflow.', { status: 403 });
+        return this.liveVoiceToolResponse(voiceToolId, voiceToolLease, this.todoRequest(request));
+      }
       if (!await this.runtimeAuthorised(epoch)) return new Response('Workspace access is unavailable', { status: 403 });
       const sessionId = request.headers.get('x-office-session-id');
       if (!sessionId) return new Response('To-Do tools require an active conversation', { status: 403 });
@@ -574,23 +587,32 @@ export class Workspace extends WorkspaceRuntime {
     if (path === '/run/start' || path.startsWith('/mcp/') || path.startsWith('/estate-agents/') || path.startsWith('/crm/v1/') || path.endsWith('/messages')) this.renewActivityTimeout();
     if (path.startsWith('/mcp/')) return handleMcp(request, this.env, workspace, z.enum(['google', 'microsoft']).parse(path.slice(5)), epoch, () => this.runtimeAuthorised(epoch));
     if (path.startsWith('/estate-agents/')) {
+      const claimedSessionId=request.headers.get('x-office-session-id');
+      if (voiceToolLease && !path.startsWith('/estate-agents/valuations/properties') && !isValuationRegisterPath(path)) {
+        return Response.json({ error: 'Complete this Estate Agents action in its reviewed Reagent workflow.' }, { status: 403 });
+      }
       if (!path.startsWith('/estate-agents/valuations/properties') && !isValuationRegisterPath(path)) {
         return handleEstateRuntimeRequest(request,this.env,workspace);
       }
-      const claimedSessionId=request.headers.get('x-office-session-id');
       if(!claimedSessionId)return Response.json({error:'Valuation property tools require the active private conversation.'},{status:403});
       try{
         const binding=await this.activePropertySessionContext(claimedSessionId);
-        return await handleEstateRuntimeRequest(request,this.env,workspace,{sessionId:claimedSessionId,binding});
+        const response=handleEstateRuntimeRequest(request,this.env,workspace,{sessionId:claimedSessionId,binding});
+        return voiceToolLease ? await this.liveVoiceToolResponse(claimedSessionId, voiceToolLease, response) : await response;
       }catch{return Response.json({error:'Valuation property tools require the active private conversation.'},{status:403});}
     }
     if (path.startsWith('/crm/v1/')) {
-      if (request.method === 'GET') return handleCrmRuntimeRequest(request, this.env, workspace);
+      if (request.method === 'GET') return voiceToolLease
+        ? new Response('Live voice CRM reads use the scoped tool transport', { status: 403 })
+        : handleCrmRuntimeRequest(request, this.env, workspace);
       const claimedSessionId = request.headers.get('x-office-session-id');
       if (!claimedSessionId) return Response.json({ error: 'CRM tools require the active private conversation.' }, { status: 403 });
       try {
         const binding = await this.activePropertySessionContext(claimedSessionId);
-        return await handleCrmRuntimeRequest(request, this.env, workspace, { sessionId: claimedSessionId, binding });
+        const response = handleCrmRuntimeRequest(request, this.env, workspace, {
+          sessionId: claimedSessionId, binding, volatile: voiceToolLease !== undefined,
+        });
+        return voiceToolLease ? await this.liveVoiceToolResponse(claimedSessionId, voiceToolLease, response) : await response;
       } catch {
         return Response.json({ error: 'CRM tools require the active private conversation.' }, { status: 403 });
       }
@@ -732,6 +754,8 @@ export class Workspace extends WorkspaceRuntime {
     if (request.method !== 'POST' || !connection) return new Response('Model is not configured', { status: 503 });
     const claimedSessionId = request.headers.get('x-deepseek-harness-session-id');
     if (!claimedSessionId) return new Response('Model requests require the active private conversation', { status: 403 });
+    const voiceRun = this.liveVoiceRuns.get(claimedSessionId);
+    const requestSignal = voiceRun ? AbortSignal.any([request.signal, voiceRun.lifetime.signal]) : request.signal;
     let binding: PropertySessionBinding | null;
     try { binding = await this.activePropertySessionContext(claimedSessionId); }
     catch { return new Response('Model requests require the active private conversation', { status: 403 }); }
@@ -739,8 +763,9 @@ export class Workspace extends WorkspaceRuntime {
     let currentPropertyWork;
     // Admission still requires the root's live lease. This specialist only
     // needs public research criteria, so do not append the parent's CRM data.
-    if (binding && !isValuationComparableSession(this.store.session(claimedSessionId)?.header)) {
-      try { currentPropertyWork = await currentPropertyWorkModelContext(this.env, workspace, binding, request.signal); }
+    const contextSessionId = voiceRun?.sourceSessionId ?? claimedSessionId;
+    if (binding && !isValuationComparableSession(this.store.session(contextSessionId)?.header)) {
+      try { currentPropertyWork = await currentPropertyWorkModelContext(this.env, workspace, binding, requestSignal); }
       catch (error) {
         const status = error instanceof CurrentPropertyWorkUnavailable ? error.status : 503;
         return new Response('The current CRM property context is unavailable', { status });
@@ -750,11 +775,11 @@ export class Workspace extends WorkspaceRuntime {
     const body = currentPropertyWork ? withPropertyWorkContext(parsed, currentPropertyWork) : parsed;
     if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
     const diagnosticId = crypto.randomUUID();
-    const trace = await this.prepareTrace(claimedSessionId);
-    await this.scheduleTraceDrain();
+    const trace = voiceRun ? undefined : await this.prepareTrace(claimedSessionId);
+    if (trace) await this.scheduleTraceDrain();
     let pendingEvents = 0;
     let boundaryFailures = 0;
-    if (this.env.TRACE_ARCHIVE) for (const session of this.store.listSessions()) {
+    if (trace && this.env.TRACE_ARCHIVE) for (const session of this.store.listSessions()) {
       try {
         const boundary = await trace.archiveBoundary(session.header.id);
         if (boundary.archivedThrough === undefined || boundary.deleted) continue;
@@ -769,16 +794,16 @@ export class Workspace extends WorkspaceRuntime {
       }
     }
     if (boundaryFailures) console.warn(JSON.stringify({ event: 'trace_archive_boundary_invalid', sessions: boundaryFailures }));
-    await trace.assertCapacity(pendingEvents + new TextEncoder().encode(JSON.stringify(body)).length);
+    if (trace) await trace.assertCapacity(pendingEvents + new TextEncoder().encode(JSON.stringify(body)).length);
     if (!await consumeModelRequest(this.env, workspace.organisation_id)) return new Response('Daily model request limit reached', { status: 429 });
-    await trace.captureRequest(claimedSessionId, { id: diagnosticId, turn: Number(request.headers.get('x-office-trace-turn')) || undefined, step: request.headers.has('x-office-trace-step') ? Number(request.headers.get('x-office-trace-step')) : undefined, attempt: Number(request.headers.get('x-office-trace-attempt')) || undefined, provider: connection.provider, model: String(body.model ?? ''), body, effective: { ...effectiveModelRequestSummary(body, connection), runtimeVersion: upstreamVersion.npmVersion, runtimeCommit: upstreamVersion.commit } });
-    if (this.env.TRACE_ARCHIVE) this.ctx.waitUntil(trace.retryPending(claimedSessionId).catch(() => console.warn(JSON.stringify({ event: 'trace_request_upload_pending' }))));
+    if (trace) await trace.captureRequest(claimedSessionId, { id: diagnosticId, turn: Number(request.headers.get('x-office-trace-turn')) || undefined, step: request.headers.has('x-office-trace-step') ? Number(request.headers.get('x-office-trace-step')) : undefined, attempt: Number(request.headers.get('x-office-trace-attempt')) || undefined, provider: connection.provider, model: String(body.model ?? ''), body, effective: { ...effectiveModelRequestSummary(body, connection), runtimeVersion: upstreamVersion.npmVersion, runtimeCommit: upstreamVersion.commit } });
+    if (trace && this.env.TRACE_ARCHIVE) this.ctx.waitUntil(trace.retryPending(claimedSessionId).catch(() => console.warn(JSON.stringify({ event: 'trace_request_upload_pending' }))));
     const effective = effectiveModelRequestSummary(body, connection);
     const rawSessionId = request.headers.get('x-deepseek-harness-session-id');
     const sessionRef = rawSessionId && rawSessionId.length <= 256 ? (await hash(rawSessionId)).slice(0, 22) : undefined;
     console.log(JSON.stringify({ event: 'model_request_effective', diagnosticId, sessionRef, effective }));
     const controller = new AbortController(); this.inflight.add(controller);
-    const signal = AbortSignal.any([request.signal, controller.signal, AbortSignal.timeout(180000)]);
+    const signal = AbortSignal.any([requestSignal, controller.signal, AbortSignal.timeout(180000)]);
     const headers = new Headers({ 'Content-Type': 'application/json', 'anthropic-version': '2023-06-01' });
     if (connection.provider === 'openrouter') headers.set('Authorization', `Bearer ${connection.apiKey}`);
     else headers.set('x-api-key', connection.apiKey);
@@ -790,7 +815,7 @@ export class Workspace extends WorkspaceRuntime {
       if (terminalLogged) return;
       terminalLogged = true;
       const status = event === 'model_request_completed' ? 'completed' : event === 'model_request_cancelled' ? 'cancelled' : event === 'model_request_transport_finished' ? 'interrupted' : 'failed';
-      if (this.env.TRACE_ARCHIVE) this.ctx.waitUntil(trace.completeRequest(claimedSessionId, diagnosticId, { status, detail: { event, ...extra } }).catch(() => console.warn(JSON.stringify({ event: 'trace_terminal_save_failed', diagnosticId }))));
+      if (trace && this.env.TRACE_ARCHIVE) this.ctx.waitUntil(trace.completeRequest(claimedSessionId, diagnosticId, { status, detail: { event, ...extra } }).catch(() => console.warn(JSON.stringify({ event: 'trace_terminal_save_failed', diagnosticId }))));
       const entry = { event, diagnosticId, sessionRef, effective, hostedToolSummary: observed.hostedToolSummary, citations: observed.citations, ...extra };
       if (event === 'model_request_completed' || event === 'model_request_transport_finished') console.log(JSON.stringify(entry)); else console.warn(JSON.stringify(entry));
     };
@@ -810,7 +835,18 @@ export class Workspace extends WorkspaceRuntime {
         logTerminal('model_request_cancelled', { reason: 'runtime_no_longer_active' });
         return new Response('Stale runtime', { status: 403 });
       }
+      if (voiceRun) {
+        try { await this.assertLiveVoiceLease(claimedSessionId, voiceRun); }
+        catch { this.inflight.delete(controller); return new Response('Live voice authority expired', { status: 403 }); }
+      }
       const upstream = await fetch(connection.endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal, redirect: 'manual' });
+      if (voiceRun) {
+        try { await this.assertLiveVoiceLease(claimedSessionId, voiceRun); }
+        catch {
+          controller.abort(); this.inflight.delete(controller); await upstream.body?.cancel();
+          return new Response('Live voice authority expired', { status: 403 });
+        }
+      }
       if (upstream.status >= 300 && upstream.status < 400) {
         this.inflight.delete(controller);
         try { await upstream.body?.cancel(); } catch { /* The provider may already have closed the redirected body. */ }

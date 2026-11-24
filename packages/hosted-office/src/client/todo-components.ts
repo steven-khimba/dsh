@@ -5,6 +5,7 @@ import { latestTodoPrepareAction } from './todo-prepare-action.js';
 import { todoMessageExcerpt, todoMessagePage, type TodoMessageChoice } from './todo-message-capture.js';
 import type { AccountPanelSharedState } from './account-panel.js';
 import type { ClientContext, OfficeContext, ReactModule } from './index.js';
+import { liveVoiceTodoDraft } from '../live-voice-workflows.js';
 
 interface TodoComponentsRuntime {
   React: ReactModule;
@@ -106,18 +107,13 @@ export function createTodoComponents(runtime: TodoComponentsRuntime) {
       return () => { unsubscribe(); generation.current += 1; request.current?.abort(); };
     }, []);
     React.useEffect(() => {
-      const show = (event: Event) => {
+      const openCapture = (
+        incoming: { title: string; sources: readonly TodoSource[] } | null,
+        matches: (current: typeof draft.current) => boolean,
+      ) => {
         if (submitting.current) return;
         synchroniseRecovery();
-        const value = (event as CustomEvent<unknown>).detail;
-        let incoming: { title: string; sources: readonly TodoSource[] } | null = null;
-        if (value && typeof value === 'object') {
-          const input = value as { title?: unknown; source?: { type?: unknown; id?: unknown; parentId?: unknown } };
-          if (typeof input.title !== 'string' || input.source?.type !== 'message' || typeof input.source.id !== 'string' || typeof input.source.parentId !== 'string') return;
-          incoming = { title: input.title, sources: [{ type: 'message', id: input.source.id, parentId: input.source.parentId }] };
-        }
-        const sameSource = incoming === null ? draft.current.sources === undefined
-          : JSON.stringify(draft.current.sources ?? []) === JSON.stringify(incoming.sources);
+        const sameSource = matches(draft.current);
         if (uncertainRequest.current) {
           replacement.current = sameSource ? undefined : incoming;
           setReplacementWaiting(!sameSource);
@@ -128,8 +124,29 @@ export function createTodoComponents(runtime: TodoComponentsRuntime) {
         setTitle(draft.current.title); setSources(draft.current.sources ?? []);
         setError(''); setOpen(true);
       };
+      const show = (event: Event) => {
+        const value = (event as CustomEvent<unknown>).detail;
+        if (value && typeof value === 'object') {
+          const input = value as { title?: unknown; source?: { type?: unknown; id?: unknown; parentId?: unknown } };
+          if (typeof input.title !== 'string' || input.source?.type !== 'message' || typeof input.source.id !== 'string' || typeof input.source.parentId !== 'string') return;
+          const sources = [{ type: 'message' as const, id: input.source.id, parentId: input.source.parentId }];
+          openCapture({ title: input.title, sources }, current => JSON.stringify(current.sources ?? []) === JSON.stringify(sources));
+        } else {
+          openCapture(null, current => current.sources === undefined);
+        }
+      };
+      const reviewVoiceTodo = (event: Event) => {
+        if (!contextStore.getSnapshot()?.capabilities?.liveVoice) return;
+        const value = (event as CustomEvent<unknown>).detail;
+        const title = typeof value === 'object' && value !== null && 'title' in value ? liveVoiceTodoDraft(value.title) : undefined;
+        if (title) openCapture({ title, sources: [] }, current => !current.sources?.length && current.title === title);
+      };
       window.addEventListener('dsh-office:open-todo-capture', show);
-      return () => { window.removeEventListener('dsh-office:open-todo-capture', show); };
+      window.addEventListener('dsh-office:review-voice-todo', reviewVoiceTodo);
+      return () => {
+        window.removeEventListener('dsh-office:open-todo-capture', show);
+        window.removeEventListener('dsh-office:review-voice-todo', reviewVoiceTodo);
+      };
     }, []);
     React.useEffect(() => {
       const node = dialog.current;

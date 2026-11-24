@@ -41,6 +41,7 @@ const conversationSentinels = [
   'const plainMessageDraft=!empty&&input?.phase===`plain`;',
   'label:t(`input.commands`),side:`top`,delayMs:500,portal:true,children:(0,react_jsx_runtime.jsx)(`button`,{type:`button`,className:InputBar_module_css_default.add,"aria-label":t(`input.commands`),disabled:!canAcceptDrop||subagent!==null,onMouseDown:keepFocus,onClick:()=>fileInputRef.current?.click()',
   '"conversation.input.voice":{kind:`single`,scope:`session`}',
+  'renderSlot(`conversation.input.activity`,{locked,onActiveChange:setActivity,composerSessionId:sessionId})',
   'renderSlot(`conversation.input.voice`,{disabled:!canAcceptDrop||subagent!==null,onAttach:intakeFiles,composerSessionId:sessionId})',
 ];
 
@@ -114,7 +115,17 @@ export async function patchOfficeComposer(
   verifyPatched(trigger, triggerSentinels, 'input-trigger');
 
   let conversation = conversationOriginal;
-  if (conversation.includes(CONVERSATION_MARKER)) verifyPatched(conversation, conversationSentinels, 'conversation');
+  if (conversation.includes(CONVERSATION_MARKER)) {
+    if (!conversation.includes('renderSlot(`conversation.input.activity`,{locked,onActiveChange:setActivity,composerSessionId:sessionId})')) {
+      conversation = replaceExactlyOnce(
+        conversation,
+        'renderSlot(`conversation.input.activity`,{locked,onActiveChange:setActivity})',
+        'renderSlot(`conversation.input.activity`,{locked,onActiveChange:setActivity,composerSessionId:sessionId})',
+        'live voice activity identity',
+      );
+    }
+    verifyPatched(conversation, conversationSentinels, 'conversation');
+  }
   else {
     conversation = replaceExactlyOnce(
       conversation,
@@ -173,7 +184,7 @@ export async function patchOfficeComposer(
     conversation = replaceExactlyOnce(
       conversation,
       'children:renderSlot(`conversation.input.activity`,{locked,onActiveChange:setActivity})}),interruptible',
-      'children:renderSlot(`conversation.input.activity`,{locked,onActiveChange:setActivity})}),input===void 0||sessionId===void 0?null:renderSlot(`conversation.input.voice`,{disabled:!canAcceptDrop||subagent!==null,onAttach:intakeFiles,composerSessionId:sessionId}),interruptible',
+      'children:renderSlot(`conversation.input.activity`,{locked,onActiveChange:setActivity,composerSessionId:sessionId})}),input===void 0||sessionId===void 0?null:renderSlot(`conversation.input.voice`,{disabled:!canAcceptDrop||subagent!==null,onAttach:intakeFiles,composerSessionId:sessionId}),interruptible',
       'voice control placement',
     );
     for (const [before, after] of localeReplacements) {

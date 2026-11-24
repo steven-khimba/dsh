@@ -8,6 +8,7 @@ import httpProxy from 'http-proxy';
 import { prepareProfile } from './profile.mjs';
 import { promptResponse } from './prompt-response.js';
 import { handleDocumentPreviewBridgeRequest } from './document-preview-bridge.js';
+import { handleLiveVoiceBridgeRequest } from './live-voice-bridge.js';
 
 /** @typedef {import('node:http').IncomingMessage} IncomingMessage */
 /** @typedef {import('node:http').ServerResponse<IncomingMessage>} ServerResponse */
@@ -25,6 +26,7 @@ const port = Number(process.env.OFFICE_BRIDGE_PORT ?? 8080);
 const nativePort = Number(process.env.OFFICE_NATIVE_PORT ?? 3080);
 const target = `http://127.0.0.1:${nativePort}`;
 const ansiPattern = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
+const reservedVoiceSession = /^voice-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 await mkdir(workspace, { recursive: true });
 await prepareProfile(home, root, gateway);
 /** @type {string | undefined} */ let cookie;
@@ -119,6 +121,7 @@ async function handleRequest(req, res) {
     res.writeHead(result.status); res.end(result.body); return;
   }
   if (handleDocumentPreviewBridgeRequest(req, res, { target, cookie, failure, quiescing, prepare, proxy })) return;
+  if (await handleLiveVoiceBridgeRequest(req, res, { target, cookie, failure, quiescing })) return;
   if (req.url?.startsWith('/__office/') || req.url?.startsWith('/__bridge/')) { res.writeHead(404); res.end(); return; }
   if (!cookie) { res.writeHead(503, { 'retry-after': '2' }); res.end(failure ?? 'Starting your saved workspace…'); return; }
   if (quiescing) { res.writeHead(409); res.end('Workspace is stopping'); return; }
@@ -132,6 +135,7 @@ async function handleRequest(req, res) {
       const bytes=Buffer.concat(chunks);let rpc;try{rpc=JSON.parse(bytes.toString('utf8'));}catch{rpc=undefined;}
       const request=rpc?.payload?.args?.request;
       if(!request||typeof request.sessionId!=='string'||typeof request.requestId!=='string') { res.writeHead(400,{'content-type':'application/json'});res.end(JSON.stringify({result:{ok:false,error:{code:'gateway/invalid-request',message:'This message is missing its retry identity.',details:{}}}}));return; }
+      if(reservedVoiceSession.test(request.sessionId)){sendPromptResponse(res,{status:404,contentType:'application/json',response:JSON.stringify({result:{ok:false,error:{code:'gateway/not-found',message:'This conversation is unavailable.',details:{}}}})},rpc.rpcId);return;}
       const fingerprint=createHash('sha256').update(canonical(request)).digest('hex');
       const key=`${request.sessionId}\0${request.requestId}`;
       const descriptor={sessionId:request.sessionId,requestId:request.requestId,fingerprint,owner:promptOwner};

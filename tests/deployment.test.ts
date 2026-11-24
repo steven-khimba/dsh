@@ -75,7 +75,7 @@ const allNames = new Set([
   'WEBSITE_EDITOR_CLIENTS',
 ]);
 type SecretSettings = Pick<DeploymentSettings,
-  'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId' | 'websiteEditorAreas'>;
+  'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId' | 'websiteEditorAreas' | 'liveVoiceOrganisations'>;
 const settings = (overrides: Partial<SecretSettings> = {}): SecretSettings => ({
   setupOnly: false,
   modelProvider: 'deepseek',
@@ -167,6 +167,13 @@ describe('deployment secret recovery', () => {
     expect(requiredSecretNames(settings())).not.toContain('ELEVENLABS_API_KEY');
     expect(validateSecrets({ ELEVENLABS_API_KEY: 'elevenlabs-key' }, settings(), true, allNames))
       .toEqual({ ELEVENLABS_API_KEY: 'elevenlabs-key' });
+  });
+
+  it('requires a voice project key only when the pilot has organisations', () => {
+    expect(requiredSecretNames(settings({ liveVoiceOrganisations: [] }))).not.toContain('LIVE_VOICE_OPENAI_API_KEY');
+    expect(requiredSecretNames(settings({ liveVoiceOrganisations: ['pilot-agency'] }))).toContain('LIVE_VOICE_OPENAI_API_KEY');
+    expect(requiredSecretNames(settings({ setupOnly: true, liveVoiceOrganisations: ['pilot-agency'] })))
+      .not.toContain('LIVE_VOICE_OPENAI_API_KEY');
   });
 });
 

@@ -6,10 +6,21 @@ import { SessionPersistence, SessionPersistenceRevision, materializeCreateHeader
 import { rpc } from './client.js';
 
 interface Stored { header: SessionHeader; inheritedEventCount: number; eventCount: number; revision: string; }
+interface ManagedWriteHandle extends SessionHandle {
+  readonly pendingCount: number;
+  readonly failed: boolean;
+  enqueue(event: SessionEvent): void;
+}
+const reservedVolatileIdentity = /^voice-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+export const isReservedVolatileIdentity = (id: string): boolean => reservedVolatileIdentity.test(id);
+const MAX_VOICE_SOURCE_EVENTS = 256;
+const MAX_VOLATILE_SESSION_BYTES = 8 * 1024 * 1024;
 const snapshot = (s: Stored): SessionPersistenceSnapshot => ({ ...s, revision: SessionPersistenceRevision(s.revision) });
 export class RemotePersistence extends SessionPersistence {
-  private writers = new Map<string, RemoteHandle>();
+  private writers = new Map<string, ManagedWriteHandle>();
   private atomicPresentations = new Set<string>();
+  private volatileReservations = new Set<string>();
+  private volatileSessions = new Set<string>();
   constructor(ctx: Context) {
     super(ctx);
     ctx.on('session/event', (session, event) => {
@@ -34,6 +45,25 @@ export class RemotePersistence extends SessionPersistence {
     const clean = materializeCreateHeader(header); assertVersion(clean);
     const inherited = options?.inheritedEventCount ?? 0;
     if (Boolean(header.isSeeded) !== (inherited > 0)) throw new Error('Invalid inherited session prefix');
+    const reserved = this.volatileReservations.delete(clean.id);
+    // The voice namespace is server-reserved. A browser-supplied identity that
+    // merely looks like one must fail before the normal remote persistence path
+    // can create a durable or publicly discoverable conversation.
+    if (isReservedVolatileIdentity(clean.id) && !reserved) {
+      throw new Error('Temporary voice session identity was not reserved by the runtime');
+    }
+    if (clean.parentSession !== undefined && isReservedVolatileIdentity(clean.parentSession)) {
+      throw new Error('Temporary voice sessions cannot create descendants');
+    }
+    if (reserved) {
+      this.volatileSessions.add(clean.id);
+      const handle = new VolatileHandle(clean, SessionLogOffset(inherited), () => {
+        if (this.writers.get(clean.id) === handle) this.writers.delete(clean.id);
+        this.volatileSessions.delete(clean.id);
+      });
+      this.writers.set(handle.id, handle);
+      return handle;
+    }
     const stored = await rpc<Stored>('/sessions', { header: clean, inheritedEventCount: inherited }, options?.signal);
     return this.handle(stored, 'write');
   }
@@ -58,9 +88,56 @@ export class RemotePersistence extends SessionPersistence {
   }
   async stat(id: SessionId, options?: { signal?: AbortSignal }) { const s = await rpc<Stored | null>(`/sessions/${encodeURIComponent(id)}`, undefined, options?.signal); return s ? snapshot(s) : undefined; }
   async list(options?: { signal?: AbortSignal }) { return (await rpc<Stored[]>('/sessions', undefined, options?.signal)).map(snapshot); }
+  /** Reserve one exact server-minted identity for memory-only agent creation. */
+  reserveVolatileSession(id: SessionId): () => void {
+    if (!isReservedVolatileIdentity(id)) throw new Error('Temporary voice session identity is invalid');
+    if (this.volatileReservations.has(id) || this.volatileSessions.has(id) || this.writers.has(id)) {
+      throw new Error('Temporary voice session identity is already in use');
+    }
+    this.volatileReservations.add(id);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.volatileReservations.delete(id);
+    };
+  }
+  /** Process-local classification used by hosted lifecycle hooks. */
+  isVolatileSession(id: string): boolean {
+    return this.volatileSessions.has(id) || this.volatileReservations.has(id);
+  }
+  /** Whether the bounded in-memory log refused further events. */
+  isVolatileSessionFailed(id: string): boolean {
+    const writer = this.writers.get(id);
+    return writer instanceof VolatileHandle && writer.failed;
+  }
+  /** Read a volatile log for its owning runtime controller without exposing it to session queries. */
+  async readVolatileEvents(id: string): Promise<readonly SessionEvent[]> {
+    const writer = this.writers.get(id);
+    if (!(writer instanceof VolatileHandle)) throw new Error('Temporary voice session is unavailable');
+    return (await writer.read()).events;
+  }
+  /** Read the freshest saved source conversation before building temporary voice context. */
+  async readSavedEvents(id: SessionId, signal?: AbortSignal): Promise<readonly SessionEvent[]> {
+    const active = this.writers.get(id);
+    if (active instanceof RemoteHandle) {
+      await active.flush({ signal });
+      const offset = Math.max(0, active.eventCount - MAX_VOICE_SOURCE_EVENTS);
+      return (await active.read(offset, MAX_VOICE_SOURCE_EVENTS, { signal })).events;
+    }
+    if (active instanceof VolatileHandle) throw new Error('A temporary voice session cannot be used as saved context');
+    const reader = await this.open(id, 'read', { signal });
+    if (!(reader instanceof RemoteHandle)) {
+      await reader.close();
+      throw new Error('Saved conversation reader is unavailable');
+    }
+    const offset = Math.max(0, reader.eventCount - MAX_VOICE_SOURCE_EVENTS);
+    try { return (await reader.read(offset, MAX_VOICE_SOURCE_EVENTS, { signal })).events; }
+    finally { await reader.close(); }
+  }
   prepareAtomicPresentation(sessionId: string) {
     const writer = this.writers.get(sessionId);
-    if (!writer) throw new Error('Exact presentation requires the active writable conversation');
+    if (!(writer instanceof RemoteHandle)) throw new Error('Exact presentation requires a saved writable conversation');
     if (this.atomicPresentations.has(sessionId)) throw new Error('Another exact presentation is already being committed');
     this.atomicPresentations.add(sessionId);
     const pendingBefore = writer.pendingCount;
@@ -99,11 +176,83 @@ export class RemotePersistence extends SessionPersistence {
   }
 }
 
+/** A bounded process-memory log. Closing it destroys the only retained copy. */
+export class VolatileHandle implements ManagedWriteHandle {
+  readonly access = 'write' as const;
+  private events: SessionEvent[] = [];
+  private bytes = 0;
+  private overflowed = false;
+  private closed = false;
+  private closing?: Promise<void>;
+  constructor(
+    readonly header: SessionHeader,
+    readonly inheritedEventCount: SessionLogOffset,
+    private readonly release: () => void,
+  ) {}
+  get id() { return this.header.id; }
+  get pendingCount() { return 0; }
+  get failed() { return this.closed || this.overflowed; }
+  private check(): void {
+    if (this.closed) throw new SessionHandleClosedError(this.id, 'use');
+    if (this.overflowed) throw new VolatileSessionLimitError();
+  }
+  private accept(batch: readonly SessionEvent[]): void {
+    const bytes = batch.reduce((total, event) => total + Buffer.byteLength(JSON.stringify(event)), 0);
+    if (this.bytes + bytes > MAX_VOLATILE_SESSION_BYTES) {
+      this.overflowed = true;
+      throw new VolatileSessionLimitError();
+    }
+    this.events.push(...batch);
+    this.bytes += bytes;
+  }
+  enqueue(event: SessionEvent): void {
+    this.check();
+    const batch = materializeAppendBatch([event]);
+    if (batch[0]?.seq !== this.events.length) throw new Error('Temporary voice event sequence is not contiguous');
+    this.accept(batch);
+  }
+  async append(events: readonly SessionEvent[], options?: { signal?: AbortSignal }): Promise<void> {
+    this.check(); options?.signal?.throwIfAborted();
+    const batch = materializeAppendBatch(events);
+    if (batch.length && batch[0]!.seq !== this.events.length) throw new Error('Temporary voice event sequence is not contiguous');
+    this.accept(batch);
+  }
+  async flush(options?: { signal?: AbortSignal }): Promise<void> {
+    if (this.closed) throw new SessionHandleClosedError(this.id, 'use');
+    options?.signal?.throwIfAborted();
+  }
+  async read(offset = 0, length = Number.MAX_SAFE_INTEGER, options?: { signal?: AbortSignal }) {
+    this.check(); options?.signal?.throwIfAborted();
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
+      throw new Error('Invalid event slice');
+    }
+    return { eventState: 'detached' as const, events: materializeAppendBatch(this.events.slice(offset, offset + length)) };
+  }
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    this.closing = Promise.resolve().then(() => {
+      if (this.closed) return;
+      this.closed = true;
+      this.events.length = 0;
+      this.bytes = 0;
+      this.release();
+    });
+    return this.closing;
+  }
+  [Symbol.asyncDispose]() { return this.close(); }
+}
+
+export class VolatileSessionLimitError extends Error {
+  constructor() { super('Temporary voice memory limit reached'); }
+}
+
 export class RemoteHandle implements SessionHandle {
   readonly id: SessionId; readonly header: SessionHeader; readonly inheritedEventCount: SessionLogOffset;
+  eventCount: number;
   private pending: SessionEvent[] = []; private chain: Promise<void> = Promise.resolve(); private closed = false; private fatal = false; private closing?: Promise<void>;
   constructor(stored: Stored, readonly access: SessionAccess, private release: () => void) {
     this.id = stored.header.id; this.header = stored.header; this.inheritedEventCount = SessionLogOffset(stored.inheritedEventCount);
+    this.eventCount = stored.eventCount;
   }
   get failed() { return this.fatal; }
   get pendingCount() { return this.pending.length; }
@@ -119,6 +268,7 @@ export class RemoteHandle implements SessionHandle {
         for (const event of this.pending) { const size = Buffer.byteLength(JSON.stringify(event)); if (batch.length && (bytes + size > 2 * 1024 * 1024 || batch.length === 1000)) break; batch.push(event); bytes += size; }
         await rpc(`/sessions/${encodeURIComponent(this.id)}/append`, batch, options?.signal);
         this.pending.splice(0, batch.length);
+        this.eventCount += batch.length;
       }
     });
     this.chain = work; return work;
@@ -136,6 +286,7 @@ export class RemoteHandle implements SessionHandle {
         try {
           await rpc('/result-refs/present', { sessionId: this.id, event: exact, artifacts }, signal);
           this.pending.shift();
+          this.eventCount += 1;
           return;
         } catch (error) {
           failure = error;

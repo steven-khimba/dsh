@@ -2,7 +2,7 @@
   "compilerOptions": {
     "target": "ES2023", "module": "NodeNext", "moduleResolution": "NodeNext",
     "lib": ["ES2023", "DOM", "DOM.AsyncIterable"], "types": ["node"], "strict": true,
-    "noUncheckedIndexedAccess": true, "skipLibCheck": true, "outDir": "dist", "rootDir": "src",
+    "noUncheckedIndexedAccess": true, "skipLibCheck": true, "outDir": "dist", "rootDir": "src", "declaration": true,
     "moduleDetection": "legacy"
   },
   "include": ["src/**/*.ts"],

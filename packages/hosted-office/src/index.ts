@@ -5,8 +5,9 @@ import '@deepseek-ai/dsh-tools';
 import '@deepseek-ai/dsh-host-webserver';
 import '@deepseek-ai/dsh-workspace';
 import type {} from '@deepseek-ai/dsh-tool-present/types';
+import type {} from '@deepseek-ai/dsh-session-log-deepseek';
 import type { JobView } from '@deepseek-ai/dsh-jobs';
-import { RemotePersistence } from './persistence.js';
+import { isReservedVolatileIdentity, RemotePersistence } from './persistence.js';
 import { DurableAttachments } from './attachments.js';
 import { installStorage } from './storage.js';
 import { hydrateFiles, syncFiles } from './files.js';
@@ -24,6 +25,7 @@ import { installTodoTools } from './todo-tools.js';
 import { installHelpTool } from './help-tool.js';
 import { apply as applyVisualize } from '@nagi-ovo/dsh-visualize';
 import { installDocumentPreviewRuntime } from './document-preview-runtime.js';
+import { installLiveVoiceRuntime } from './live-voice-runtime.js';
 export const name = 'hosted-office';
 export const inject = ['storage'];
 const SHUTDOWN_TIMEOUT_MS = 50_000;
@@ -49,6 +51,9 @@ export async function apply(ctx: Context) {
   await ctx.plugin({ name: 'office-deliverable-routes', inject: nativeDeliverables.inject, apply: nativeDeliverables.apply });
   await ctx.plugin(SessionRecoveryGuard);
   await ctx.plugin(TraceCorrelation);
+  await ctx.inject(['sessionLogDeepSeek'], ctx => {
+    ctx.effect(() => ctx.sessionLogDeepSeek.registerExclusion(({ sessionId }) => isReservedVolatileIdentity(sessionId)));
+  });
   await ctx.inject(['tools', 'skills', 'fs'], visualizeContext => {
     applyVisualize(visualizeContext, { maxFragmentBytes: 750000, style: 'whale', selfRepair: true });
   });
@@ -76,6 +81,10 @@ export async function apply(ctx: Context) {
     installTodoTools(ctx, flushPersistence);
     installHelpTool(ctx);
     ctx.effect(() => installDocumentPreviewRuntime(ctx));
+    const persistence = ctx.sessionPersistence;
+    if (!(persistence instanceof RemotePersistence)) throw new Error('Hosted persistence service is unavailable.');
+    const liveVoice = installLiveVoiceRuntime(ctx, persistence);
+    ctx.effect(() => liveVoice.dispose);
     const queueRunOperation = (sessionId: string, operation: (signal: AbortSignal) => Promise<void>) => {
       const signal = runtimeOperations.signal;
       const current = (runOperations.get(sessionId) ?? Promise.resolve()).catch(() => {}).then(() => operation(signal));
@@ -97,6 +106,7 @@ export async function apply(ctx: Context) {
       // A settled background job can wake its owner. Once stop begins, reject
       // those wakes before another model step can launch more detached work.
       if (quiescing) return { kind: 'reject' };
+      if (persistence.isVolatileSession(agent.session.id)) return next();
       clearRunRetry(agent.session.id);
       const checkpoint = runCheckpoints.get(agent.session.id);
       if (checkpoint) {
@@ -120,13 +130,14 @@ export async function apply(ctx: Context) {
       await hydrateFiles(runtimeOperations.signal); await syncFiles(runtimeOperations.signal);
       return next();
     });
-    ctx.on('tools/execute', async (_execution, next) => {
+    ctx.on('tools/execute', async (execution, next) => {
+      if (execution.agent && persistence.isVolatileSession(execution.agent.id)) return next();
       await hydrateFiles(runtimeOperations.signal);
       try { return await next(); }
       finally { await syncFiles(runtimeOperations.signal); }
     });
     ctx.on('agent/status', ({ agent, status }) => {
-      if (status !== 'idle') return;
+      if (status !== 'idle' || persistence.isVolatileSession(agent.session.id)) return;
       const generation = runGenerations.get(agent.session.id) ?? 0;
       checkpointIdleRun(agent.session.id, generation);
     });
@@ -247,6 +258,7 @@ export async function apply(ctx: Context) {
         clearRunRetries();
         runtimeOperations.abort(new Error('Workspace is stopping.'));
         const signal = AbortSignal.timeout(SHUTDOWN_TIMEOUT_MS);
+        await withinDeadline(liveVoice.runtime.quiesce(), signal);
         const jobDeadline = Date.now() + JOB_STOP_TIMEOUT_MS;
         // Cancelling is synchronous, while whenIdle follows the entire driver,
         // including tool finally hooks and any replacement work already admitted.
@@ -273,6 +285,7 @@ export async function apply(ctx: Context) {
         if (safeToResume) {
           runtimeOperations = new AbortController();
           quiescing = false;
+          liveVoice.runtime.resume();
           for (const agent of ctx.agents.list()) {
             if (agent.status === 'idle') checkpointIdleRun(agent.session.id, runGenerations.get(agent.session.id) ?? 0);
           }

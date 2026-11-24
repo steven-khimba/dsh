@@ -37,6 +37,15 @@ recording through the native file intake. The existing workspace attachment
 permission, upload limits and session ownership apply. Slash-prefixed messages
 are plain text and `@` references use the native picker.
 
+The temporary live voice pilot adds a separate control in the native
+composer. Its same-origin media socket carries captions, audio and reviewed
+workflow handoffs. Harness runs the temporary agent inside the authenticated
+private workspace. The browser keeps only the current voice state and displays
+its output without adding a message to the typed conversation. End voice
+releases the microphone and keeps settled results available for review until
+the user dismisses them or leaves the view. Stop work cancels unfinished work.
+A confirmed handoff continues through the existing owning screen.
+
 ## Dependency direction
 
 The frontend is organised into four layers:

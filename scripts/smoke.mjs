@@ -294,6 +294,16 @@ const handleFixtureRequest = async (req, res) => {
     else if (url.pathname === '/fixture/recovery-state' && recoveryEnabled) result = recoveryState;
     else if (url.pathname === '/fixture/valuation-eircode-state') result = valuationEircodeState;
     else if (url.pathname === '/fixture/run-leases') result = [...runLeases];
+    else if (url.pathname === '/fixture/live-voice-storage' && process.env.OFFICE_SMOKE_LIVE_VOICE === '1') {
+      const identity = url.searchParams.get('id');
+      if (!identity || !/^voice-[a-f0-9-]{36}$/u.test(identity)) throw new Error('Live voice proof needs a temporary session identity.');
+      result = db.prepare(`SELECT
+        (SELECT count(*) FROM office_sessions WHERE id = ?) AS sessions,
+        (SELECT count(*) FROM office_events WHERE session_id = ? OR instr(event, 'VOICE_TEMPORARY_PROOF') > 0) AS events,
+        (SELECT count(*) FROM office_prompt_receipts WHERE session_id = ?) AS receipts,
+        (SELECT count(*) FROM office_records WHERE record_key = ? OR instr(value, ?) > 0 OR instr(value, 'VOICE_TEMPORARY_PROOF') > 0) AS records`
+      ).get(identity, identity, identity, identity, identity);
+    }
     else if (url.pathname === '/fixture/fail-run-end' && recoveryEnabled && req.method === 'POST') {
       if (!body?.sessionId) throw new Error('Run-end failure fixture requires a session id.');
       failNextRunEnd.add(body.sessionId); result = { ok: true };
@@ -332,6 +342,21 @@ const handleFixtureRequest = async (req, res) => {
         : undefined;
       const lastToolResultText = JSON.stringify(lastToolResult ?? null);
       const modelSession = req.headers['x-deepseek-harness-session-id'];
+      if (process.env.OFFICE_SMOKE_LIVE_VOICE === '1' && messages.includes('VOICE_TEMPORARY_PROOF')) {
+        const tools = body?.tools?.map(tool => tool.name) ?? [];
+        if (!body || typeof modelSession !== 'string' || !modelSession.startsWith('voice-')
+          || tools.some(name => name !== undefined && ['bash', 'write', 'present', 'todo_create', 'schedule_create'].includes(name))) {
+          throw new Error('Temporary voice did not use the isolated agent tool surface.');
+        }
+        if (!messages.includes('TYPED_BEFORE_VOICE') || JSON.stringify(body.system ?? '').includes('TYPED_BEFORE_VOICE')) {
+          throw new Error('Saved chat context was missing or elevated to system instructions.');
+        }
+        if (Object.hasOwn(body, 'dsh_session_log')) throw new Error('The reasoning provider received an archived voice journal.');
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        if (lastToolResult) textResponse(res, 'Your to-do is ready to review.');
+        else toolUseResponse(res, 'prepare_voice_todo', { title: 'Call the synthetic seller' });
+        return;
+      }
       if (process.env.OFFICE_SMOKE_VALUATION_INPUT && typeof modelSession === 'string'
         && modelSession.startsWith('session-valuation-comparables-')) {
         const names = body?.tools?.map(tool => tool.name) ?? [];

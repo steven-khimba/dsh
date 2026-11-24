@@ -46,6 +46,7 @@ import { WORKSPACE_SAVE_INCOMPLETE } from './workspace.js';
 import type { Workspace } from './workspace.js';
 import { officePanelDocument } from './office-panel-document.js';
 import { criticalAppearanceCspSource } from './critical-appearance.js';
+import { liveVoiceEnabled, liveVoiceWorkspaceSurface } from './live-voice.js';
 import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
@@ -584,7 +585,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     return new Response('Your workspace session expired. Sign in again.', { status: 401 });
   }
   workspaceId = allowed.id;
-  if (!['GET','HEAD'].includes(request.method) || request.headers.get('upgrade') === 'websocket') requireSameOrigin(request, local ? env.APP_ORIGIN : url.origin);
+  if (!['GET','HEAD'].includes(request.method) || request.headers.get('upgrade')?.toLowerCase() === 'websocket') requireSameOrigin(request, local ? env.APP_ORIGIN : url.origin);
   if (request.headers.get('sec-fetch-site') === 'cross-site') return new Response('Cross-site request refused', { status: 403 });
   // The shared host can acquire a different workspace cookie while this tab
   // still holds a private draft or an open message from its original workspace.
@@ -641,8 +642,11 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     const agencyExperience = estate?.enabled === 1 && agencyExperienceEnabled(env, allowed.organisation_id);
     const voiceEnabled = agencyExperience && await estateVoiceEnabled(env, allowed.organisation_id);
     const websiteEnabled = crmAccess.crmScope !== null;
-    return Response.json({ accountURL, workspaceId, userId: allowed.user_id, organisationId: allowed.organisation_id, agencyExperience, websiteEnabled, accountName: profile?.name, accountEmail: profile?.email, theme, ...crmAccess, estateAgents: { enabled: estate?.enabled === 1, voiceEnabled }, capabilities: { webSearch: webEnabled, webFetch: webEnabled } }, { headers: { 'cache-control': 'private, no-store' } });
+    const liveVoice = liveVoiceEnabled(env, allowed.organisation_id);
+    return Response.json({ accountURL, workspaceId, userId: allowed.user_id, organisationId: allowed.organisation_id, agencyExperience, websiteEnabled, accountName: profile?.name, accountEmail: profile?.email, theme, ...crmAccess, estateAgents: { enabled: estate?.enabled === 1, voiceEnabled }, capabilities: { webSearch: webEnabled, webFetch: webEnabled, liveVoice } }, { headers: { 'cache-control': 'private, no-store' } });
   }
+  const liveVoiceSurface = liveVoiceWorkspaceSurface(request, env, allowed.organisation_id);
+  if (liveVoiceSurface) return liveVoiceSurface;
   const propertyBindingPath = /^\/sessions\/([^/]+)\/property-binding$/u.exec(url.pathname);
   const valuationBindingPath = /^\/sessions\/([^/]+)\/valuation-binding$/u.exec(url.pathname);
   const valuationEnquiryPath = /^\/sessions\/([^/]+)\/valuation-enquiry$/u.exec(url.pathname);
