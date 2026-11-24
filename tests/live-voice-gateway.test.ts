@@ -268,6 +268,11 @@ describe('live voice connection races', () => {
     };
   };
 
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    return { promise: new Promise<T>(done => { resolve = done; }), resolve };
+  };
+
   const baseConnection = (overrides: Record<string, unknown> = {}) => {
     const provider = { send: vi.fn(), close: vi.fn() };
     const browser = { send: vi.fn(), close: vi.fn() };
@@ -283,7 +288,8 @@ describe('live voice connection races', () => {
       browserOpen: true, browser, provider, playbackSegments: [], bufferedAudio: false,
       committedAudioBytes: 0, committedTurns: 0, commitAttempts: 0,
       pendingCommits: [], commitItems: new Set(), ignoredProviderErrors: new Set(),
-      activeTurn: undefined, queuedTurns: [], contextItems: [], contextTurns: [], startedAt: Date.now(),
+      activeTurn: undefined, queuedTurns: [], detachedToolWork: new Map(),
+      contextItems: [], contextTurns: [], startedAt: Date.now(),
       options: { env: enabled, runtime, authorised: async () => true, onClosed: vi.fn() },
       ...overrides,
     });
@@ -520,6 +526,120 @@ describe('live voice connection races', () => {
     expect(close).toHaveBeenCalledWith(false);
   });
 
+  it('starts a correction while an interrupted workspace lookup finishes in the background', async () => {
+    const workspace = deferred<{
+      text: string;
+      handoffs: Array<{ label: 'Open Properties'; destination: '#properties' }>;
+    }>();
+    const send = vi.fn();
+    const oldTurn = activeTurn({ responseId: 'old-response' });
+    const { connection, provider, browser, runtime } = baseConnection({ activeTurn: oldTurn, send });
+    runtime.turn.mockReturnValue(workspace.promise);
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'old-response', status: 'completed', output: [{
+        id: 'old-tool-item', type: 'function_call', call_id: 'old-call', name: 'ask_reagent_workspace',
+        arguments: '{"request":"Look up the saved property facts"}',
+      }] },
+    }));
+    await vi.waitFor(() => expect(runtime.turn).toHaveBeenCalledOnce());
+    connection.interrupt(0, true);
+
+    const correction = pendingCommit('correction-commit', 2);
+    connection.queuedTurns.push({ ...correction, itemId: 'correction-user', acceptedAt: Date.now() });
+    connection.startNextTurn();
+    const responseCreate = provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
+      .findLast(event => event.type === 'response.create');
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.created', response: {
+        id: 'correction-response', metadata: { voice_turn: responseCreate.event_id },
+      },
+    }));
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.output_audio.delta', response_id: 'correction-response', item_id: 'correction-audio',
+      content_index: 0, delta: btoa(String.fromCharCode(1, 0, 2, 0)),
+    }));
+    expect(browser.send).toHaveBeenCalledWith(new Uint8Array([1, 0, 2, 0]));
+    expect(connection.detachedToolWork.size).toBe(1);
+
+    const placeholders = provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
+      .filter(event => event.type === 'conversation.item.create');
+    expect(placeholders).toHaveLength(1);
+    expect(JSON.parse(placeholders[0].item.output)).toEqual({ status: 'accepted_in_background', interrupted: true });
+    const providerEvents = provider.send.mock.calls.map(([raw]) => JSON.parse(raw));
+    expect(providerEvents.findIndex(event => event.type === 'conversation.item.create'))
+      .toBeLessThan(providerEvents.findIndex(event => event.type === 'response.create'
+        && event.event_id === responseCreate.event_id));
+    const responseCount = providerEvents
+      .filter(event => event.type === 'response.create').length;
+
+    workspace.resolve({
+      text: 'The lookup finished',
+      handoffs: [{ label: 'Open Properties', destination: '#properties' }],
+    });
+    await vi.waitFor(() => expect(connection.detachedToolWork.size).toBe(0));
+    expect(send).toHaveBeenCalledWith({
+      type: 'reply', handoffs: [{ label: 'Open Properties', destination: '#properties' }],
+    });
+    expect(provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
+      .filter(event => event.type === 'conversation.item.create')).toHaveLength(1);
+    expect(provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
+      .filter(event => event.type === 'response.create')).toHaveLength(responseCount);
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.anything() }));
+    clearTimeout(connection.activeTurn?.responseTimer);
+  });
+
+  it('waits for detached workspace work before completing End', async () => {
+    const workspace = deferred<{ text: string }>();
+    const close = vi.fn(async () => undefined);
+    const oldTurn = activeTurn({ responseId: 'old-response' });
+    const { connection, runtime } = baseConnection({ activeTurn: oldTurn, send: vi.fn(), close });
+    runtime.turn.mockReturnValue(workspace.promise);
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'old-response', status: 'completed', output: [{
+        id: 'old-tool-item', type: 'function_call', call_id: 'old-call', name: 'ask_reagent_workspace',
+        arguments: '{"request":"Look up the saved property facts"}',
+      }] },
+    }));
+    await vi.waitFor(() => expect(runtime.turn).toHaveBeenCalledOnce());
+    connection.interrupt(0, true);
+    connection.finish();
+    await Promise.resolve();
+    expect(runtime.end).not.toHaveBeenCalled();
+    expect(connection.detachedToolWork.size).toBe(1);
+    workspace.resolve({ text: 'The lookup finished' });
+    await connection.finalising;
+    expect(runtime.end).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledWith(false);
+  });
+
+  it('suppresses a detached late handoff after Stop and clears its bookkeeping', async () => {
+    const workspace = deferred<{
+      text: string;
+      handoffs: Array<{ label: 'Open Properties'; destination: '#properties' }>;
+    }>();
+    const send = vi.fn();
+    const oldTurn = activeTurn({ responseId: 'old-response' });
+    const { connection, runtime } = baseConnection({ activeTurn: oldTurn, send });
+    runtime.turn.mockReturnValue(workspace.promise);
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'old-response', status: 'completed', output: [{
+        id: 'old-tool-item', type: 'function_call', call_id: 'old-call', name: 'ask_reagent_workspace',
+        arguments: '{"request":"Look up the saved property facts"}',
+      }] },
+    }));
+    await vi.waitFor(() => expect(runtime.turn).toHaveBeenCalledOnce());
+    connection.interrupt(0, true);
+    await connection.stop();
+    expect(connection.detachedToolWork.size).toBe(0);
+    workspace.resolve({
+      text: 'The lookup finished',
+      handoffs: [{ label: 'Open Properties', destination: '#properties' }],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'reply' }));
+  });
+
   it('drains a committed turn acknowledged after End through its verified handoff', async () => {
     const send = vi.fn();
     const close = vi.fn(async () => undefined);
@@ -704,7 +824,8 @@ describe('live voice connection races', () => {
     Object.assign(connection, {
       voiceId: 'voice-test', state: 'active', gracefulEnding: false, generation: 1,
       browserOpen: true, browser, pendingCommits: [], queuedTurns: [], commitItems: new Set(),
-      ignoredProviderErrors: new Set(), contextItems: [], contextTurns: [], playbackSegments: [],
+      ignoredProviderErrors: new Set(), detachedToolWork: new Map(),
+      contextItems: [], contextTurns: [], playbackSegments: [],
       options: { runtime: { stop: vi.fn(() => stopped) }, onClosed },
     });
     const closing = connection.close(true, 'Your workspace session ended.');
@@ -728,7 +849,8 @@ describe('live voice connection races', () => {
     Object.assign(connection, {
       voiceId: 'voice-test', state: 'active', generation: 1, browserOpen: false, bufferedAudio: true,
       pendingCommits: [pendingCommit('one', 1)], queuedTurns: [{ id: 'two' }], activeTurn: undefined,
-      commitItems: new Set(), ignoredProviderErrors: new Set(), contextItems: [], contextTurns: [], playbackSegments: [],
+      commitItems: new Set(), ignoredProviderErrors: new Set(), detachedToolWork: new Map(),
+      contextItems: [], contextTurns: [], playbackSegments: [],
       provider, browser: { close: vi.fn() }, options: {
         runtime: { stop: vi.fn(() => stopped) }, onClosed, authorised: async () => true,
       },
@@ -757,7 +879,8 @@ describe('live voice connection races', () => {
     const runtime = { end: vi.fn(async () => ({ draining: false })) };
     const connection = Object.create(LiveVoiceConnection.prototype) as any;
     Object.assign(connection, {
-      state: 'ending', gracefulEnding: true, generation: 4, activeTurn: { settled }, startedAt: Date.now(), options: { runtime },
+      state: 'ending', gracefulEnding: true, generation: 4, activeTurn: { settled },
+      detachedToolWork: new Map(), startedAt: Date.now(), options: { runtime },
     });
     const drain = connection.drain(4);
     connection.state = 'closed'; connection.generation = 5;
@@ -775,7 +898,7 @@ describe('live voice connection races', () => {
     Object.assign(connection, {
       state: 'ending', gracefulEnding: true, generation: 4, activeTurn: { settled },
       startedAt: Date.now() - 10 * 60 * 1000, send: vi.fn(), close: vi.fn(),
-      pendingCommits: [], queuedTurns: [], playbackSegments: [],
+      pendingCommits: [], queuedTurns: [], playbackSegments: [], detachedToolWork: new Map(),
       options: { runtime, authorised: async () => true },
     });
     const drain = connection.drain(4);

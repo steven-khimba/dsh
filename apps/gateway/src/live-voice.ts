@@ -83,6 +83,8 @@ type ActiveTurn = AcceptedTurn & {
   watchdogRefreshedAt?: number;
   toolPending?: boolean;
   toolRoute?: 'navigation' | 'workspace';
+  toolCallId?: string;
+  toolWork?: Promise<void>;
   toolStartedAt?: number;
   toolFinishedAt?: number;
   toolSucceeded?: boolean;
@@ -223,6 +225,7 @@ export class LiveVoiceConnection {
   private activeTurn?: ActiveTurn;
   private queuedTurns: AcceptedTurn[] = [];
   private contextTurns: string[][] = [];
+  private detachedToolWork = new Map<string, Promise<void>>();
   private gracefulEnding = false;
   private finalising?: Promise<void>;
   private stopping?: Promise<void>;
@@ -364,7 +367,8 @@ export class LiveVoiceConnection {
       this.fail('This voice session has reached its turn limit. End it to start a new one.');
       return;
     }
-    if (this.pendingCommits.length + this.queuedTurns.length + (this.activeTurn ? 1 : 0) >= MAX_PENDING_COMMITS) {
+    const outstanding = this.pendingCommits.length + this.queuedTurns.length + this.detachedToolWork.size + (this.activeTurn ? 1 : 0);
+    if (outstanding >= MAX_PENDING_COMMITS) {
       this.provider.send(JSON.stringify({ type: 'input_audio_buffer.clear' }));
       this.fail('Please wait for the current voice tasks to finish.');
       return;
@@ -515,12 +519,20 @@ export class LiveVoiceConnection {
     }
     turn.items.push(tool.itemId);
     turn.toolPending = true;
+    turn.toolCallId = tool.callId;
     turn.toolRoute = tool.name === NAVIGATION_VOICE_TOOL.name ? 'navigation' : 'workspace';
     turn.toolStartedAt = Date.now();
     if (this.state === 'active') this.send({ type: 'thinking' });
-    void this.finishVoiceTool(turn, tool).catch(() => {
+    const work = this.finishVoiceTool(turn, tool).catch(() => {
       if (this.activeTurn === turn) this.failTurn(turn);
     });
+    turn.toolWork = work;
+    const clearDetachedWork = () => { this.detachedToolWork.delete(turn.id); };
+    void work.then(clearDetachedWork, clearDetachedWork);
+  }
+
+  private canDeliverTool(turn: ActiveTurn): boolean {
+    return this.canRunTurn() && (this.activeTurn === turn || this.detachedToolWork.has(turn.id));
   }
 
   private async finishVoiceTool(turn: ActiveTurn, tool: Extract<RealtimeVoiceOutput, { kind: 'tool' }>): Promise<void> {
@@ -530,7 +542,7 @@ export class LiveVoiceConnection {
       if (turn.toolRoute === 'navigation') {
         const { workflow } = navigationToolInput.parse(input);
         const authorised = await this.options.authorised().catch(() => false);
-        if (this.activeTurn !== turn || !this.canRunTurn()) return;
+        if (!this.canDeliverTool(turn)) return;
         if (!authorised) {
           await this.close(true, 'Your workspace session ended.');
           return;
@@ -542,26 +554,38 @@ export class LiveVoiceConnection {
         const reply = normaliseLiveVoiceRuntimeReply(await this.options.runtime.turn({
           voiceId: this.voiceId, turnId: turn.id, text: request,
         }));
-        if (this.activeTurn !== turn || !this.canRunTurn()) return;
+        if (!this.canDeliverTool(turn)) return;
         if (reply.handoffs?.length) this.send({ type: 'reply', handoffs: reply.handoffs });
         result = { answer: reply.text.slice(0, WORKSPACE_AUDIO_REPLY_CHARS), ...(reply.handoffs?.length ? { reviewOnScreen: true } : {}) };
       }
     } catch {
       result = { error: 'The workspace request could not be completed. Ask the user to try again.' };
     }
-    if (this.activeTurn !== turn || !this.canRunTurn()) return;
+    if (!this.canDeliverTool(turn)) return;
     turn.toolPending = false;
     turn.toolFinishedAt = Date.now();
     turn.toolSucceeded = result.error === undefined;
+    if (this.detachedToolWork.has(turn.id)) {
+      console.info('live_voice_turn_timing', {
+        turn: turn.index, route: 'workspace', outcome: 'background-completed',
+        workspaceMs: turn.toolFinishedAt - (turn.toolStartedAt ?? turn.toolFinishedAt), workspaceSucceeded: turn.toolSucceeded,
+      });
+      return;
+    }
     if (!this.provider) return this.settleTurn(turn, 'failed');
-    const resultId = 'item_' + crypto.randomUUID().replaceAll('-', '').slice(0, 20);
-    this.provider.send(JSON.stringify({
-      type: 'conversation.item.create', item: { type: 'function_call_output', id: resultId, call_id: tool.callId, output: JSON.stringify(result) },
-    }));
-    turn.items.push(resultId);
+    this.sendToolOutput(turn, tool.callId, result);
     if (turn.interrupted || this.state !== 'active') return this.settleTurn(turn, turn.interrupted ? 'interrupted' : 'completed');
     turn.continuation = true;
     this.createResponse(turn);
+  }
+
+  private sendToolOutput(turn: ActiveTurn, callId: string, result: Record<string, unknown>): void {
+    const resultId = 'item_' + crypto.randomUUID().replaceAll('-', '').slice(0, 20);
+    this.provider?.send(JSON.stringify({
+      type: 'conversation.item.create', event_id: crypto.randomUUID(),
+      item: { type: 'function_call_output', id: resultId, call_id: callId, output: JSON.stringify(result) },
+    }));
+    turn.items.push(resultId);
   }
 
   private providerError(event: Extract<RealtimeVoiceEvent, { type: 'error' }>): void {
@@ -657,6 +681,13 @@ export class LiveVoiceConnection {
         audio_end_ms: audioEndMs, event_id: eventId,
       }));
     }
+    if (turn?.interrupted && turn.toolRoute === 'workspace' && turn.toolPending && turn.toolWork && turn.toolCallId) {
+      // The accepted lookup may still offer a review link, while the provider
+      // can answer the user's new question without waiting for the workspace.
+      this.sendToolOutput(turn, turn.toolCallId, { status: 'accepted_in_background', interrupted: true });
+      this.detachedToolWork.set(turn.id, turn.toolWork);
+      return this.settleTurn(turn, 'interrupted');
+    }
     if (affected.length || beforePlayback) this.send({ type: 'idle' });
   }
 
@@ -683,7 +714,7 @@ export class LiveVoiceConnection {
   private async drain(generation: number): Promise<void> {
     const deadline = Date.now() + MAX_DRAIN_MS;
     for (;;) {
-      const pending = this.activeTurn?.settled ?? this.pendingCommits[0]?.acknowledged;
+      const pending = this.activeTurn?.settled ?? this.pendingCommits[0]?.acknowledged ?? this.detachedToolWork.values().next().value;
       if (!pending) break;
       await this.beforeDrainDeadline(() => pending, deadline);
       if (generation !== this.generation || this.state !== 'ending' || !this.gracefulEnding) return;
@@ -748,6 +779,7 @@ export class LiveVoiceConnection {
     this.bufferedAudio = false;
     this.discardPendingCommits();
     this.queuedTurns.length = 0;
+    this.detachedToolWork.clear();
     if (this.activeTurn) this.settleTurn(this.activeTurn, 'closed');
     try { provider?.close(1000, reason); } catch { /* The provider may already be closed. */ }
   }
