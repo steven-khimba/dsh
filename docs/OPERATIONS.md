@@ -6,8 +6,8 @@ The gateway serves the built native Harness interface after workspace-session
 authorisation, while the existing Workspace Durable Object starts its runtime
 in the background. The single native shell shows connection progress; account
 screens do not wait for chat/session hydration. Native APIs and conversations
-retain their readiness and authorisation barriers. The five-minute idle timeout
-is unchanged.
+retain their readiness and authorisation barriers. A workspace stays warm for
+30 minutes after its last container activity.
 
 The package build exports the pinned hosted-profile client graph and versioned
 static assets together with the account frontend. Do not deploy a hand-copied
@@ -316,7 +316,7 @@ the durable enqueue, not container readiness; enqueue or startup failures do not
 invalidate the session. The wake callback rechecks session expiry, ownership,
 organisation and current membership. Explicit Stop cancels a pending warm start.
 Sign-ins awaiting an organisation choice do not warm an arbitrary workspace.
-Warming uses the existing five-minute idle policy and does not create a new
+Warming uses the same 30-minute idle policy and does not create a new
 conversation or submit a prompt.
 
 Use a dedicated Google Auth Platform web client in the production Khimba project. Register the exact callback `https://reagent.khimba.ai/auth/callback/google`. Set the public client ID as `googleLoginClientId` and store its secret as `GOOGLE_LOGIN_CLIENT_SECRET`. Sign-in requests `openid email profile` and uses PKCE, a browser-bound one-use state and nonce. Google Workspace data access uses separate connector credentials.

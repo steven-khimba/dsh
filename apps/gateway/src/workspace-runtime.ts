@@ -20,7 +20,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
   // independent durable intent so the outer alarm can recover a lost wake.
   protected static readonly todoMaintenanceKey = 'todoReceiptMaintenanceNeeded';
   defaultPort = 8080;
-  sleepAfter = '5m';
+  sleepAfter = '30m';
   enableInternet = false;
   allowedHosts = ['office.internal'];
   protected store: WorkspaceStore;
