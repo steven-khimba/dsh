@@ -160,11 +160,19 @@ function decodeAudio(value: unknown): Uint8Array | undefined {
   } catch { return undefined; }
 }
 
-async function openProviderSocket(url: string, apiKey: string): Promise<WebSocket> {
-  const response = await fetch(url, {
-    headers: { authorization: `Bearer ${apiKey}`, upgrade: 'websocket' }, redirect: 'manual',
-    signal: AbortSignal.timeout(15_000),
-  });
+export async function openProviderSocket(url: string, apiKey: string): Promise<WebSocket> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Live voice provider handshake timed out')), 15_000);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      headers: { authorization: `Bearer ${apiKey}`, upgrade: 'websocket' }, redirect: 'manual',
+      signal: controller.signal,
+    });
+  } finally {
+    // The Workers runtime keeps the fetch signal attached to the upgraded socket.
+    clearTimeout(timer);
+  }
   if (response.status !== 101 || !response.webSocket) {
     await response.body?.cancel();
     throw new Error('Live voice provider connection failed');

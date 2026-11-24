@@ -1,13 +1,49 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   completedLiveVoiceSpeechResponse, LiveVoiceConnection, liveVoiceEnabled, liveVoiceWorkspaceSurface,
-  normaliseLiveVoiceRuntimeReply,
+  normaliseLiveVoiceRuntimeReply, openProviderSocket,
   parseLiveVoiceClientEvent, reserveLiveVoiceAdmission, validLiveVoiceAudioFrame,
 } from '../apps/gateway/src/live-voice.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
 
 const enabled = { LIVE_VOICE_OPENAI_API_KEY: 'server-secret', LIVE_VOICE_ORGANISATIONS: 'org-a, org-b' };
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe('live voice provider upgrade', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // Model the native timeout with fake timers so this also catches an uncancellable timeout signal.
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(milliseconds => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), milliseconds);
+      return controller.signal;
+    });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('keeps the upgraded socket alive beyond the handshake timeout', async () => {
+    const socket = { accept: vi.fn() };
+    const fetchProvider = vi.fn<typeof fetch>().mockResolvedValue({ status: 101, webSocket: socket } as unknown as Response);
+    vi.stubGlobal('fetch', fetchProvider);
+
+    expect(await openProviderSocket('https://speech.example/realtime', 'test-key')).toBe(socket);
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(socket.accept).toHaveBeenCalledOnce();
+    expect(fetchProvider.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+  });
+
+  it('still aborts a provider handshake that stalls', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>((_input, init) => new Promise((_resolve, reject) => {
+      const signal = init?.signal;
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    })));
+
+    const handshake = openProviderSocket('https://speech.example/realtime', 'test-key');
+    const failure = expect(handshake).rejects.toThrow('Live voice provider handshake timed out');
+    await vi.advanceTimersByTimeAsync(15_000);
+    await failure;
+  });
+});
 
 describe('live voice gateway surface', () => {
   it('is disabled unless both the server key and exact organisation allowlist entry are present', () => {
