@@ -1,14 +1,21 @@
 const TARGET_SAMPLE_RATE = 24_000;
 const SPEECH_THRESHOLD = 0.018;
-const END_OF_SPEECH_MS = 700;
+const END_OF_SPEECH_MS = 500;
+const PRE_ROLL_MS = 120;
 
 export interface LiveVoiceAudio {
   readonly playing: boolean;
   prepare(): void;
   start(): Promise<void>;
+  beginPlaybackSegment(playbackSegment?: string): void;
   play(bytes: ArrayBuffer): void;
-  stopPlayback(): void;
+  stopPlayback(): LiveVoicePlaybackPosition;
   release(): void;
+}
+
+export interface LiveVoicePlaybackPosition {
+  playedMs: number;
+  playbackSegment?: string;
 }
 
 export interface LiveVoiceAudioCallbacks {
@@ -16,6 +23,12 @@ export interface LiveVoiceAudioCallbacks {
   speechStarted(): void;
   speechEnded(): void;
   interrupted(): void;
+}
+
+interface ScheduledPlaybackSegment {
+  token?: string;
+  startedAt?: number;
+  scheduledUntil: number;
 }
 
 /** Resolve native workspace routes through the document base (including local /workspace/). */
@@ -64,16 +77,29 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
   let lastSpeechAt = 0;
   let released = false;
   let nextPlaybackAt = 0;
+  let activePlaybackSegment: ScheduledPlaybackSegment | undefined;
+  let playbackSegments: ScheduledPlaybackSegment[] = [];
   let pendingSamples = new Float32Array(0);
   let pendingLength = 0;
+  let preRollSamples = new Float32Array(0);
+  let preRollLength = 0;
   const playback = new Set<AudioBufferSourceNode>();
 
-  const stopPlayback = (): void => {
+  const stopPlayback = (): LiveVoicePlaybackPosition => {
+    const now = context?.currentTime ?? 0;
+    const interrupted = playbackSegments
+      .filter(segment => segment.startedAt !== undefined && segment.scheduledUntil > now)
+      .sort((left, right) => left.startedAt! - right.startedAt!)[0];
+    const playedMs = interrupted?.startedAt === undefined ? 0
+      : Math.round(Math.max(0, Math.min(now, interrupted.scheduledUntil) - interrupted.startedAt) * 1_000);
     nextPlaybackAt = 0;
+    activePlaybackSegment = undefined;
+    playbackSegments = [];
     for (const node of playback) {
       try { node.stop(); } catch { /* The node may already have ended. */ }
     }
     playback.clear();
+    return { playedMs, ...(interrupted?.token ? { playbackSegment: interrupted.token } : {}) };
   };
 
   const release = (): void => {
@@ -82,6 +108,8 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
     speech = false;
     pendingSamples = new Float32Array(0);
     pendingLength = 0;
+    preRollSamples = new Float32Array(0);
+    preRollLength = 0;
     stopPlayback();
     processor?.disconnect();
     source?.disconnect();
@@ -132,38 +160,63 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
       processor = new AudioWorkletNode(activeContext, 'dsh-live-voice-capture', {
         numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1,
       });
+      const chunkLength = Math.max(1, Math.round(activeContext.sampleRate / 25));
+      const preRollLimit = Math.max(1, Math.round(activeContext.sampleRate * PRE_ROLL_MS / 1_000));
+      pendingSamples = new Float32Array(chunkLength);
+      preRollSamples = new Float32Array(preRollLimit);
+      const emit = (samples: Float32Array) => {
+        let sourceOffset = 0;
+        while (sourceOffset < samples.length) {
+          const copied = Math.min(samples.length - sourceOffset, pendingSamples.length - pendingLength);
+          pendingSamples.set(samples.subarray(sourceOffset, sourceOffset + copied), pendingLength);
+          pendingLength += copied;
+          sourceOffset += copied;
+          if (pendingLength === pendingSamples.length) {
+            callbacks.audio(resamplePcm16(pendingSamples, activeContext.sampleRate));
+            pendingLength = 0;
+          }
+        }
+      };
+      const retainPreRoll = (samples: Float32Array) => {
+        if (samples.length >= preRollSamples.length) {
+          preRollSamples.set(samples.subarray(samples.length - preRollSamples.length));
+          preRollLength = preRollSamples.length;
+          return;
+        }
+        const overflow = Math.max(0, preRollLength + samples.length - preRollSamples.length);
+        if (overflow > 0) {
+          preRollSamples.copyWithin(0, overflow, preRollLength);
+          preRollLength -= overflow;
+        }
+        preRollSamples.set(samples, preRollLength);
+        preRollLength += samples.length;
+      };
       processor.port.onmessage = event => {
         if (released || !context) return;
         const samples = event.data instanceof Float32Array ? event.data
           : event.data instanceof ArrayBuffer ? new Float32Array(event.data) : undefined;
         if (!samples) return;
         const now = performance.now();
-        if (rootMeanSquare(samples) >= SPEECH_THRESHOLD) {
+        const audible = rootMeanSquare(samples) >= SPEECH_THRESHOLD;
+        if (audible) {
           lastSpeechAt = now;
           if (!speech) {
             speech = true;
             callbacks.speechStarted();
+            if (preRollLength > 0) emit(preRollSamples.subarray(0, preRollLength));
+            preRollLength = 0;
           }
         }
         if (speech) {
-          const chunkLength = Math.max(1, Math.round(context.sampleRate / 25));
-          if (pendingSamples.length !== chunkLength) pendingSamples = new Float32Array(chunkLength);
-          let sourceOffset = 0;
-          while (sourceOffset < samples.length) {
-            const copied = Math.min(samples.length - sourceOffset, pendingSamples.length - pendingLength);
-            pendingSamples.set(samples.subarray(sourceOffset, sourceOffset + copied), pendingLength);
-            pendingLength += copied;
-            sourceOffset += copied;
-            if (pendingLength === pendingSamples.length) {
-              callbacks.audio(resamplePcm16(pendingSamples, context.sampleRate));
-              pendingLength = 0;
-            }
-          }
+          emit(samples);
+        } else {
+          retainPreRoll(samples);
         }
         if (speech && now - lastSpeechAt >= END_OF_SPEECH_MS) {
           speech = false;
           if (pendingLength > 0) callbacks.audio(resamplePcm16(pendingSamples.subarray(0, pendingLength), context.sampleRate));
           pendingLength = 0;
+          preRollLength = 0;
           callbacks.speechEnded();
         }
       };
@@ -174,6 +227,11 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
         callbacks.interrupted();
         release();
       }, { once: true });
+    },
+    beginPlaybackSegment(playbackSegment) {
+      const now = context?.currentTime ?? 0;
+      playbackSegments = playbackSegments.filter(segment => segment.scheduledUntil > now);
+      activePlaybackSegment = { ...(playbackSegment ? { token: playbackSegment } : {}), scheduledUntil: now };
     },
     play(bytes) {
       if (released || !context || bytes.byteLength < 2) return;
@@ -189,6 +247,13 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
       node.addEventListener('ended', () => playback.delete(node), { once: true });
       const startAt = Math.max(context.currentTime + 0.015, nextPlaybackAt);
       nextPlaybackAt = startAt + buffer.duration;
+      if (activePlaybackSegment) {
+        if (activePlaybackSegment.startedAt === undefined) {
+          activePlaybackSegment.startedAt = startAt;
+          playbackSegments.push(activePlaybackSegment);
+        }
+        activePlaybackSegment.scheduledUntil = nextPlaybackAt;
+      }
       node.start(startAt);
     },
     stopPlayback,
