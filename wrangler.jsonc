@@ -112,7 +112,7 @@
       "image": "./runtime/Dockerfile",
       "image_build_context": ".",
       "max_instances": 10,
-      "instance_type": "standard-1"
+      "instance_type": "standard-2"
     },
     {
       "class_name": "EstateContainer",
