@@ -266,7 +266,7 @@ development can use the same key and a comma-separated
 appropriate provider retention and spending limits. Check the configured
 reasoning model’s retention separately before authorising real agency data.
 
-The pilot allows three starts per private workspace each UTC day. A start can
+The pilot allows 20 starts per private workspace each UTC day. A start can
 run live audio for up to ten minutes. Ending capture gives accepted work up to
 two more minutes to settle, subject to continued workspace access. Run
 `npm run test:live-voice` for the synthetic Harness integration proof and the

@@ -251,6 +251,25 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
   expect((await page.evaluate(() => (window as unknown as { __liveVoiceProof: { activeChanges: boolean[] } }).__liveVoiceProof.activeChanges)).at(-1)).toBe(false);
   await page.getByRole('button', { name: 'Close' }).click();
 
+  await startButton.click();
+  await page.evaluate(() => {
+    const proof = (window as unknown as { __liveVoiceProof: {
+      sockets: Array<{ open(): void; message(value: unknown): void; close(): void }>;
+    } }).__liveVoiceProof;
+    const socket = proof.sockets.at(-1);
+    socket?.open();
+    socket?.message({ type: 'error', text: 'Daily live voice limit reached (20 starts). Resets at midnight UTC.' });
+    socket?.close();
+  });
+  const limitAlert = page.getByRole('alert');
+  await expect(limitAlert).toHaveText('Daily live voice limit reached (20 starts). Resets at midnight UTC.');
+  expect(await limitAlert.evaluate(element => ({
+    wraps: getComputedStyle(element).whiteSpace === 'normal',
+    clipped: element.scrollWidth > element.clientWidth,
+  }))).toEqual({ wraps: true, clipped: false });
+  expect(await page.evaluate(() => (window as unknown as { __liveVoiceProof: { microphoneRequests: number } }).__liveVoiceProof.microphoneRequests)).toBe(6);
+  await page.getByRole('button', { name: 'Close' }).click();
+
   await page.evaluate(() => {
     const proof = (window as unknown as { __liveVoiceProof: { microphoneError: boolean; throwSocket: boolean } }).__liveVoiceProof;
     proof.microphoneError = false;

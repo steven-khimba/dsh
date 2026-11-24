@@ -9,6 +9,7 @@ const MAX_ACTIVE_MS = 10 * 60 * 1000;
 const MAX_DRAIN_MS = 2 * 60 * 1000;
 const IDLE_MS = 90 * 1000;
 const AUTHORITY_MS = 30 * 1000;
+const MAX_DAILY_ADMISSIONS = 20;
 const MAX_TURNS = 64;
 const MAX_COMMIT_ATTEMPTS = 128;
 const MAX_PENDING_COMMITS = 8;
@@ -42,7 +43,7 @@ type LiveVoiceEvent = {
 };
 
 export interface LiveVoiceRuntime {
-  start(input: { voiceId: string; workspaceId: string; organisationId: string; sourceSessionId?: string }): Promise<void>;
+  start(input: { voiceId: string; workspaceId: string; organisationId: string; sourceSessionId?: string }): Promise<void | 'daily-limit'>;
   turn(input: { voiceId: string; turnId: string; text: string }): Promise<RuntimeReply>;
   end(input: { voiceId: string }): Promise<{ draining: boolean }>;
   stop(input: { voiceId: string }): Promise<void>;
@@ -71,15 +72,15 @@ type LiveVoiceBudgetStorage = { transaction<T>(operation: (tx: {
   get<TValue>(key: string): Promise<TValue | undefined>; put(key: string, value: unknown): Promise<void>;
 }) => Promise<T>): Promise<T> };
 
-/** Reserves one of three fixed ten-minute pilot admissions in a single rolling UTC-day record. */
+/** Reserves a pilot admission in a single UTC-day record. */
 export function reserveLiveVoiceAdmission(storage: LiveVoiceBudgetStorage, timestamp = Date.now()): Promise<boolean> {
   const day = new Date(timestamp).toISOString().slice(0, 10);
   return storage.transaction(async tx => {
-    const value = z.object({ day: z.string(), admissions: z.number().int().min(0).max(3) }).safeParse(
+    const value = z.object({ day: z.string(), admissions: z.number().int().nonnegative() }).safeParse(
       await tx.get<unknown>('liveVoiceBudget'),
     ).data;
     const admissions = value?.day === day ? value.admissions : 0;
-    if (admissions >= 3) return false;
+    if (admissions >= MAX_DAILY_ADMISSIONS) return false;
     await tx.put('liveVoiceBudget', { day, admissions: admissions + 1 });
     return true;
   });
@@ -270,10 +271,16 @@ export class LiveVoiceConnection {
     const initiallyAuthorised = await this.options.authorised();
     if (generation !== this.generation || this.state !== 'starting') return this.close(false);
     if (!initiallyAuthorised) return this.close(true, 'Your workspace session ended.');
-    await this.options.runtime.start({
+    const result = await this.options.runtime.start({
       voiceId: this.voiceId, workspaceId: input.workspaceId, organisationId: input.organisationId,
       ...(input.sourceSessionId ? { sourceSessionId: input.sourceSessionId } : {}),
     });
+    if (result === 'daily-limit') {
+      if (generation === this.generation && this.state === 'starting') {
+        await this.close(false, `Daily live voice limit reached (${MAX_DAILY_ADMISSIONS} starts). Resets at midnight UTC.`);
+      }
+      return;
+    }
     const runtimeAuthorised = await this.options.authorised();
     if (generation !== this.generation || this.state !== 'starting' || !runtimeAuthorised) {
       await this.options.runtime.stop({ voiceId: this.voiceId }).catch(() => undefined);

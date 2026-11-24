@@ -89,7 +89,7 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
   }
   private async startLiveVoiceRun(input: {
     voiceId: string; workspaceId: string; organisationId: string; sourceSessionId?: string;
-  }, authorised: () => Promise<boolean>): Promise<void> {
+  }, authorised: () => Promise<boolean>): Promise<void | 'daily-limit'> {
     if (!isLiveVoiceIdentity(input.voiceId) || this.liveVoiceRuns.has(input.voiceId)) {
       throw new Error('Invalid live voice identity');
     }
@@ -100,7 +100,7 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
       const source = this.store.session(input.sourceSessionId);
       if (!source || source.header.origin === 'subagent') throw new Error('The selected conversation is unavailable');
     }
-    if (!await reserveLiveVoiceAdmission(this.ctx.storage)) throw new Error('The daily live voice pilot limit has been reached');
+    if (!await reserveLiveVoiceAdmission(this.ctx.storage)) return 'daily-limit';
     const lease: LiveVoiceLease = {
       ...(input.sourceSessionId === undefined ? {} : { sourceSessionId: input.sourceSessionId }),
       authorised, lifetime: new AbortController(),

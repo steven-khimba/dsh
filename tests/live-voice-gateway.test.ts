@@ -66,17 +66,19 @@ describe('live voice gateway surface', () => {
     expect(completedLiveVoiceSpeechResponse(null)).toBe(false);
   });
 
-  it('reserves only three admissions in one UTC-day storage bucket', async () => {
-    let value: unknown;
+  it('honours existing admissions and allows exactly 20 per UTC day', async () => {
+    let value: unknown = { day: '2026-11-23', admissions: 3 };
     const storage = { transaction: async <T>(operation: (tx: any) => Promise<T>) => operation({
       get: async () => value, put: async (_key: string, next: unknown) => { value = next; },
     }) };
-    const dayOne = Date.UTC(2026, 10, 23, 12);
-    expect(await reserveLiveVoiceAdmission(storage, dayOne)).toBe(true);
-    expect(await reserveLiveVoiceAdmission(storage, dayOne)).toBe(true);
-    expect(await reserveLiveVoiceAdmission(storage, dayOne)).toBe(true);
+    const dayOne = Date.UTC(2026, 10, 23, 23, 59, 59, 999);
+    for (let admissions = 4; admissions <= 20; admissions += 1) {
+      expect(await reserveLiveVoiceAdmission(storage, dayOne)).toBe(true);
+      expect(value).toEqual({ day: '2026-11-23', admissions });
+    }
     expect(await reserveLiveVoiceAdmission(storage, dayOne)).toBe(false);
-    expect(await reserveLiveVoiceAdmission(storage, dayOne + 86_400_000)).toBe(true);
+    expect(value).toEqual({ day: '2026-11-23', admissions: 20 });
+    expect(await reserveLiveVoiceAdmission(storage, dayOne + 1)).toBe(true);
     expect(value).toEqual({ day: '2026-11-24', admissions: 1 });
   });
 });
@@ -169,6 +171,30 @@ describe('live voice runtime attestation', () => {
 });
 
 describe('live voice connection races', () => {
+  it('reports an exhausted daily allowance without launching a runtime or provider', async () => {
+    const { workspace, row, values } = await createWorkspaceFixture();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 24, 12));
+    values.set('liveVoiceBudget', { day: '2026-11-24', admissions: 20 });
+    const launch = vi.spyOn(workspace, 'launch');
+    const provider = vi.fn();
+    vi.stubGlobal('fetch', provider);
+    const close = vi.fn();
+    const authorised = async () => true;
+    const connection = Object.create(LiveVoiceConnection.prototype) as any;
+    Object.assign(connection, {
+      state: 'opening', generation: 0, voiceId: `voice-${crypto.randomUUID()}`, close,
+      options: { authorised, runtime: {
+        start: (input: Record<string, unknown>) => (workspace as any).startLiveVoiceRun(input, authorised),
+      } },
+    });
+    await connection.receive({ data: JSON.stringify({
+      type: 'start', workspaceId: row.id, organisationId: row.organisation_id,
+    }) });
+    expect(close).toHaveBeenCalledExactlyOnceWith(false, 'Daily live voice limit reached (20 starts). Resets at midnight UTC.');
+    expect(launch).not.toHaveBeenCalled();
+    expect(provider).not.toHaveBeenCalled();
+  });
+
   it('selects ArrayBuffer delivery before accepting the browser PCM socket', async () => {
     const { env } = await createWorkspaceFixture();
     const browser = {
