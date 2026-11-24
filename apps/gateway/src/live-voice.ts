@@ -212,6 +212,7 @@ export class LiveVoiceConnection {
     const pair = new WebSocketPair();
     const client = pair[0];
     this.browser = pair[1];
+    this.browser.binaryType = 'arraybuffer';
     this.browser.accept();
     this.browser.addEventListener('message', event => { void this.receive(event).catch(() => this.abort('Live voice could not continue.')); });
     this.browser.addEventListener('close', () => { this.browserOpen = false; this.finish(); });

@@ -169,6 +169,27 @@ describe('live voice runtime attestation', () => {
 });
 
 describe('live voice connection races', () => {
+  it('selects ArrayBuffer delivery before accepting the browser PCM socket', async () => {
+    const browser = {
+      binaryType: 'blob',
+      accept: vi.fn(() => { expect(browser.binaryType).toBe('arraybuffer'); }),
+      addEventListener: vi.fn(),
+      close: vi.fn(),
+    };
+    vi.stubGlobal('WebSocketPair', class { 0 = {}; 1 = browser; });
+    vi.stubGlobal('Response', class { readonly status = 101; });
+    const connection = new LiveVoiceConnection({
+      env: enabled,
+      runtime: {
+        start: vi.fn(), turn: vi.fn(), end: vi.fn(), stop: vi.fn(),
+      },
+      authorised: async () => true,
+      onClosed: vi.fn(),
+    });
+    await connection.close(false);
+    expect(browser.accept).toHaveBeenCalledOnce();
+  });
+
   it('does not let a duplicate provider item claim the next commit', () => {
     const connection = Object.create(LiveVoiceConnection.prototype) as any;
     Object.assign(connection, {
