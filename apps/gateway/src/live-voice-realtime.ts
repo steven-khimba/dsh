@@ -1,3 +1,5 @@
+import { liveVoiceWorkflows } from '@dsh-office/hosted-office/live-voice-workflows';
+
 const MAX_PROVIDER_EVENT_CHARS = 1024 * 1024;
 const MAX_AUDIO_DELTA_BYTES = 512 * 1024;
 const MAX_PROVIDER_ID_CHARS = 256;
@@ -5,6 +7,18 @@ const MAX_TOOL_ARGUMENT_CHARS = 16 * 1024;
 const MAX_RESPONSE_ITEMS = 8;
 
 export const REALTIME_VOICE_URL = 'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini';
+
+export const NAVIGATION_VOICE_TOOL = {
+  type: 'function',
+  name: 'open_reagent_workflow',
+  description: 'Offer an on-screen link to an existing Reagent screen when the user asks to open or go to that screen. This does not navigate automatically, create a draft, read records, or save anything.',
+  parameters: {
+    type: 'object',
+    properties: { workflow: { type: 'string', enum: liveVoiceWorkflows } },
+    required: ['workflow'],
+    additionalProperties: false,
+  },
+} as const;
 
 export const WORKSPACE_VOICE_TOOL = {
   type: 'function',
@@ -25,7 +39,7 @@ export const WORKSPACE_VOICE_TOOL = {
 
 const instructions = `You are Reagent in a private, temporary spoken conversation.
 Reply directly, naturally, and briefly. Start speaking as soon as you know the answer. Handle greetings, conversational questions, arithmetic, and estimates based entirely on facts the user supplied yourself.
-Call ask_reagent_workspace for saved-chat context, current or private facts, searches, CRM records, files, tasks, calendars, schedules, durable work, and verified on-screen handoffs. For a lookup that may take time, say a brief acknowledgement before making the call so the user knows you heard them. Make the request self-contained using only necessary spoken context. After it returns, speak its result faithfully and concisely.
+Call open_reagent_workflow immediately, without a preamble, when the user only wants to open an existing screen, such as Valuations. Use ask_reagent_workspace for saved-chat context, current or private facts, searches, CRM records, files, tasks, calendars, schedules, and durable work. For a workspace lookup that may take time, say a brief acknowledgement before making the call. Make the request self-contained using only necessary spoken context. After either tool returns, speak its result faithfully and concisely.
 Never claim an action was saved or completed unless the tool explicitly verifies that. Reviewable handoffs are unsaved until the user reviews them. Say when a valuation uses fictional or synthetic facts and is only an unsaved indication. Do not read URLs or internal tool details aloud.`;
 
 export function sessionUpdate(): Record<string, unknown> {
@@ -40,7 +54,7 @@ export function sessionUpdate(): Record<string, unknown> {
       reasoning: { effort: 'minimal' },
       max_output_tokens: 2_048,
       tool_choice: 'auto',
-      tools: [WORKSPACE_VOICE_TOOL],
+      tools: [NAVIGATION_VOICE_TOOL, WORKSPACE_VOICE_TOOL],
       tracing: null,
       audio: {
         input: { format: { type: 'audio/pcm', rate: 24_000 }, turn_detection: null },

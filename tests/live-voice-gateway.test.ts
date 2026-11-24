@@ -339,6 +339,54 @@ describe('live voice connection races', () => {
     clearTimeout(connection.activeTurn?.responseTimer);
   });
 
+  const navigationDone = (args: Record<string, unknown>) => JSON.stringify({
+    type: 'response.done', response: { id: 'response-one', status: 'completed', output: [{
+      id: 'tool-item', type: 'function_call', call_id: 'call-one', name: 'open_reagent_workflow',
+      arguments: JSON.stringify(args),
+    }] },
+  });
+
+  it('offers the verified Valuations link without a workspace agent turn', async () => {
+    const send = vi.fn();
+    const { connection, provider, runtime } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }), send });
+    const authorised = vi.fn(async () => true);
+    connection.options.authorised = authorised;
+    connection.receiveProvider(navigationDone({ workflow: 'valuations' }));
+    await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(2));
+    expect(authorised).toHaveBeenCalledOnce();
+    expect(runtime.turn).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith({ type: 'reply', handoffs: [{ label: 'Open Valuations', destination: '#properties/valuations' }] });
+    expect(JSON.parse(provider.send.mock.calls[1]![0])).toMatchObject({
+      type: 'response.create', response: { tool_choice: 'none', instructions: expect.stringContaining('one short sentence') },
+    });
+    clearTimeout(connection.activeTurn?.responseTimer);
+  });
+
+  it('rejects a navigation workflow outside the allowlist', async () => {
+    const send = vi.fn();
+    const { connection, provider, runtime } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }), send });
+    connection.receiveProvider(navigationDone({ workflow: 'https://untrusted.example/' }));
+    await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(2));
+    expect(runtime.turn).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'reply' }));
+    expect(JSON.parse(JSON.parse(provider.send.mock.calls[0]![0]).item.output)).toEqual({
+      error: 'The workspace request could not be completed. Ask the user to try again.',
+    });
+    clearTimeout(connection.activeTurn?.responseTimer);
+  });
+
+  it('does not send the navigation link when the workspace lease has expired', async () => {
+    const send = vi.fn();
+    const { connection, provider, runtime } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }), send });
+    connection.options.authorised = async () => false;
+    connection.receiveProvider(navigationDone({ workflow: 'valuations' }));
+    await vi.waitFor(() => expect(runtime.stop).toHaveBeenCalledOnce());
+    expect(runtime.turn).not.toHaveBeenCalled();
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'reply' }));
+    expect(connection.state).toBe('closed');
+  });
+
   it.each([
     ['failed response', 'failed', [{ id: 'tool-item', type: 'function_call', call_id: 'call', name: 'ask_reagent_workspace', arguments: '{"request":"secret"}' }]],
     ['wrong tool', 'completed', [{ id: 'tool-item', type: 'function_call', call_id: 'call', name: 'other_tool', arguments: '{"request":"secret"}' }]],
