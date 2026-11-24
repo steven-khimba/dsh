@@ -170,6 +170,7 @@ describe('live voice runtime attestation', () => {
 
 describe('live voice connection races', () => {
   it('selects ArrayBuffer delivery before accepting the browser PCM socket', async () => {
+    const { env } = await createWorkspaceFixture();
     const browser = {
       binaryType: 'blob',
       accept: vi.fn(() => { expect(browser.binaryType).toBe('arraybuffer'); }),
@@ -179,7 +180,7 @@ describe('live voice connection races', () => {
     vi.stubGlobal('WebSocketPair', class { 0 = {}; 1 = browser; });
     vi.stubGlobal('Response', class { readonly status = 101; });
     const connection = new LiveVoiceConnection({
-      env: enabled,
+      env: { ...env, ...enabled },
       runtime: {
         start: vi.fn(), turn: vi.fn(), end: vi.fn(), stop: vi.fn(),
       },
