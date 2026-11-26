@@ -267,6 +267,7 @@ struct VoiceCallControlFace: ViewModifier {
 struct LiveVoiceValuationCard: View {
     let job: LiveVoiceValuationJob
     let model: WorkModel
+    let session: LiveVoiceSession
     @State private var transfer: ConversationResultTransfer?
     @State private var reportItem: ConversationTimelineItem?
 
@@ -289,6 +290,13 @@ struct LiveVoiceValuationCard: View {
                     .font(.subheadline)
                     .foregroundStyle(OfficeTheme.secondaryText)
             }
+            if let progress = job.progress {
+                LiveVoiceValuationProgressView(progress: progress)
+            }
+            if let batch = job.questions {
+                LiveVoiceValuationQuestionCard(batch: batch, session: session)
+                    .id("\(job.conversationId)/\(batch.batchId)")
+            }
             if let item = reportItem, let transfer, let report = transfer.reference(for: item) {
                 ConversationResultActions(item: item, result: report, transfer: transfer)
             }
@@ -308,7 +316,7 @@ struct LiveVoiceValuationCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .officePanel()
         .accessibilityIdentifier("work.liveVoice.valuationJob")
-        .task(id: job) { await loadReport() }
+        .task(id: job.referenceId) { await loadReport() }
         .sheet(item: Binding(
             get: { transfer?.destination },
             set: { if $0 == nil { transfer?.close() } }
@@ -353,7 +361,8 @@ struct LiveVoiceValuationCard: View {
             case "preparing_review": "Preparing the report"
             default: "The valuation continues in Chat after the call."
             }
-        case .needsInput: "Open the chat to answer the remaining questions."
+        case .needsInput:
+            job.questions != nil && session.isActive ? nil : "Open the chat to answer the remaining questions."
         case .completed: job.filename
         case .failed: "Open the chat to see what happened."
         }

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { VoiceValuationIntake, VoiceValuationJob } from './live-voice-valuation-job.js';
+import { voiceValuationAnswer, type VoiceValuationAnswer, type VoiceValuationIntake, type VoiceValuationJob } from './live-voice-valuation-job.js';
 import type { LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
 import type { RuntimeReply, workspaceProgress } from './live-voice-workspace-updates.js';
 import type { Env } from './types.js';
@@ -44,6 +44,14 @@ const clientEvent = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('address_choice'), addressReviewId: z.uuid(), addressChoice: z.enum(['confirm', 'correct']),
   }),
+  z.strictObject({
+    type: z.literal('valuation_answer'),
+    conversationId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+    batchId: z.string().min(1).max(256),
+    answers: z.array(voiceValuationAnswer.refine(
+      answer => answer.selected.length > 0 || answer.custom !== undefined,
+    )).min(1).max(3),
+  }),
   z.object({ type: z.literal('end') }).strict(),
   z.object({ type: z.literal('stop') }).strict(),
 ]);
@@ -60,7 +68,8 @@ export type LiveVoiceEvent = {
   handoffs?: RuntimeReply['handoffs'];
   workspacePending?: boolean;
 } | { type: 'address_review'; addressReview: AddressReview }
-  | { type: 'valuation_job'; valuationJob: VoiceValuationJob };
+  | { type: 'valuation_job'; valuationJob: VoiceValuationJob }
+  | { type: 'valuation_answer_result'; conversationId: string; batchId: string; accepted: boolean; message?: string };
 
 export interface LiveVoiceRuntime {
   start(input: { voiceId: string; workspaceId: string; organisationId: string; sourceSessionId?: string }): Promise<void | 'daily-limit'>;
@@ -68,6 +77,7 @@ export interface LiveVoiceRuntime {
   progress?(input: { voiceId: string; turnId: string }): Promise<z.infer<typeof workspaceProgress>>;
   startValuation?(input: { voiceId: string; turnId: string; intake: VoiceValuationIntake }): Promise<VoiceValuationJob>;
   valuationStatus?(input: { voiceId: string; conversationId: string }): Promise<VoiceValuationJob>;
+  answerValuation?(input: { voiceId: string; conversationId: string; batchId: string; answers: VoiceValuationAnswer[] }): Promise<boolean>;
   end(input: { voiceId: string }): Promise<{ draining: boolean }>;
   stop(input: { voiceId: string }): Promise<void>;
 }
@@ -110,8 +120,11 @@ export function buildAddressChoiceTurn(choice: AddressChoiceEvent['addressChoice
 }
 
 export function parseLiveVoiceClientEvent(value: string): ClientEvent | undefined {
-  if (value.length > 2048) return undefined;
-  try { return clientEvent.safeParse(JSON.parse(value)).data; }
+  if (value.length > 8192) return undefined;
+  try {
+    const parsed = clientEvent.safeParse(JSON.parse(value)).data;
+    return value.length <= 2048 || parsed?.type === 'valuation_answer' ? parsed : undefined;
+  }
   catch { return undefined; }
 }
 

@@ -84,10 +84,11 @@ export class LiveVoiceConnection {
   }
 
   private get updates(): LiveVoiceWorkspaceUpdates {
-    const { progress, valuationStatus } = this.options.runtime;
+    const { progress, valuationStatus, answerValuation } = this.options.runtime;
     this.workspaceUpdates ??= new LiveVoiceWorkspaceUpdates({
       ...(progress ? { progress: turnId => progress({ voiceId: this.voiceId, turnId }) } : {}),
       ...(valuationStatus ? { valuationStatus: conversationId => valuationStatus({ voiceId: this.voiceId, conversationId }) } : {}),
+      ...(answerValuation ? { answerValuation: input => answerValuation({ voiceId: this.voiceId, ...input }) } : {}),
       publishValuation: valuationJob => { if (this.state === 'active') this.send({ type: 'valuation_job', valuationJob }); },
       pending: workspacePending => { if (this.state === 'active') this.send({ type: 'working', workspacePending }); },
       canSpeak: id => this.state === 'active' && !!this.provider && !this.greeting && !this.assistantHangUp
@@ -161,6 +162,12 @@ export class LiveVoiceConnection {
     }
     if (input.type === 'start') return this.start(input);
     if (input.type === 'address_choice') return this.chooseAddress(input);
+    if (input.type === 'valuation_answer') {
+      const { conversationId, batchId, answers } = input;
+      const result = await this.updates.submitValuationAnswers({ conversationId, batchId, answers });
+      if (this.state === 'active') this.send({ type: 'valuation_answer_result', conversationId, batchId, ...result });
+      return;
+    }
     if (input.type === 'interrupt') {
       if (this.serverTurns) this.receivePlaybackReport(input.playedMs, input.playbackSegment);
       else if (!this.greeting) this.interrupt(input.playedMs, input.beforePlayback, input.playbackSegment);

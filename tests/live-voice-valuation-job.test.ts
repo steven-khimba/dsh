@@ -45,6 +45,7 @@ it('admits a saved valuation once, continues independently of voice, and only re
     };
     const saved = payload.args.request;
     expect(saved.mode).toBe('queue');
+    expect(saved.content[0].text).toMatch(/^\/property-valuation\n/u);
     expect(saved.content[0].text).toContain('property-valuation skill');
     expect(saved.content[0].text).toContain(JSON.stringify(intake));
     expect((await owner('/prompt-receipts/claim', {
@@ -99,4 +100,105 @@ it('admits a saved valuation once, continues independently of voice, and only re
     { seq: 116, time: 3003, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
   ])).status).toBe(200);
   expect(readVoiceValuationJob(store, conversationId)).toEqual({ conversationId, status: 'needs_input' });
+});
+
+function savedValuationProjection() {
+  const conversationId = 'voice-valuation-test';
+  const events: Array<{ seq: number; type: string; data: unknown }> = [];
+  const store = {
+    session: () => ({ header: { id: conversationId } }),
+    propertyResults: () => [],
+    latestTurnBoundaries: () => events.filter(event => ['turn/start', 'turn/end'].includes(event.type)).slice(-2).reverse(),
+    eventPage: (_id: string, before = events.length, limit = 100) => ({
+      events: events.slice(Math.max(0, before - limit), before).reverse(),
+      nextBefore: before > limit ? before - limit : null,
+    }),
+  } as unknown as WorkspaceStore;
+  return {
+    append: (type: string, data: unknown) => events.push({ seq: events.length, type, data }),
+    snapshot: () => readVoiceValuationJob(store, conversationId),
+  };
+}
+
+it('projects only answerable continued valuation questions and clears the card when the answer is admitted', () => {
+  const { append, snapshot } = savedValuationProjection();
+  append('turn/start', {});
+  append('tool/call', {
+    name: 'ask_user_question', callId: 'scope',
+    arguments: JSON.stringify({ questions: [{
+      id: 'basis', question: 'What is the valuation for?', multi_select: true,
+      options: [{ label: 'Probate', description: 'Internal detail' }, { label: 'Secured lending' }],
+    }] }),
+  });
+  expect(snapshot()).toEqual({ conversationId: 'voice-valuation-test', status: 'needs_input' });
+  append('tool/result', { message: {
+    toolCallId: 'scope', content: [{ type: 'text', text: '{"pending":true,"callId":"scope"}' }],
+  } });
+  append('turn/end', { reason: { kind: 'completed' } });
+  const questions = { batchId: 'scope', items: [{
+    id: 'basis', question: 'What is the valuation for?', multiSelect: true,
+    options: [{ label: 'Probate' }, { label: 'Secured lending' }],
+  }] };
+  expect(snapshot()).toMatchObject({ status: 'needs_input', questions });
+  append('turn/start', {});
+  expect(snapshot()).toMatchObject({ status: 'needs_input', questions });
+  append('user/message', { source: { kind: 'user-question-reply', callId: 'scope' } });
+  expect(snapshot()).toMatchObject({ status: 'running' });
+  expect(snapshot()).not.toHaveProperty('questions');
+});
+
+it.each([
+  { resultCallId: 'another-call', approval: false },
+  { resultCallId: 'scope', approval: true },
+])('does not render nonmatching or approval batches (%j)', ({ resultCallId, approval }) => {
+  const { append, snapshot } = savedValuationProjection();
+  append('turn/start', {});
+  append('tool/call', {
+    name: 'ask_user_question', callId: 'scope',
+    arguments: JSON.stringify({ questions: [
+      { id: 'basis', question: 'What is the valuation for?' },
+      ...(approval ? [{ id: 'approval', question: 'Share the report?', intent: { kind: 'approval' } }] : []),
+    ] }),
+  });
+  append('tool/result', { message: {
+    toolCallId: 'scope', content: [{ type: 'text', text: JSON.stringify({ pending: true, callId: resultCallId }) }],
+  } });
+  expect(snapshot()).toMatchObject({ status: 'needs_input' });
+  expect(snapshot()).not.toHaveProperty('questions');
+});
+
+it('counts recorded valuation steps and only identifies delegated research from its actual start and result', () => {
+  const { append, snapshot } = savedValuationProjection();
+  const settle = (toolCallId: string, outcome: string) => append('tool/result', { message: {
+    toolCallId, content: [{ type: 'text', text: JSON.stringify({ outcome, evidence: 'private' }) }],
+  } });
+  append('turn/start', {});
+  append('tool/call', { callId: 'ignored', name: 'other_tool' });
+  append('tool/call', { callId: 'start', name: 'estate_valuation_comparables_start' });
+  expect(snapshot().progress).toEqual({ stepsCompleted: 0, stepsRunning: 1 });
+  settle('start', 'started');
+  expect(snapshot().progress).toEqual({ stepsCompleted: 1, stepsRunning: 0, research: 'running' });
+  append('tool/call', { callId: 'collect', name: 'estate_valuation_comparables_collect' });
+  expect(snapshot().progress).toEqual({ stepsCompleted: 1, stepsRunning: 1, research: 'running' });
+  settle('collect', 'completed');
+  expect(snapshot().progress).toEqual({ stepsCompleted: 2, stepsRunning: 0, research: 'completed' });
+  for (let event = 0; event < 100; event += 1) append('step/end', {});
+  expect(snapshot().progress).toEqual({ stepsCompleted: 2, stepsRunning: 0, research: 'completed' });
+  for (let event = 0; event < 400; event += 1) append('step/end', {});
+  expect(snapshot()).toMatchObject({ status: 'running' });
+  expect(snapshot()).not.toHaveProperty('progress');
+});
+
+it('does not show abandoned research or checks from an earlier turn as running', () => {
+  const { append, snapshot } = savedValuationProjection();
+  append('turn/start', {});
+  append('tool/call', { callId: 'start', name: 'estate_valuation_comparables_start' });
+  append('tool/result', { message: {
+    toolCallId: 'start', content: [{ type: 'text', text: '{"outcome":"started"}' }],
+  } });
+  append('tool/call', { callId: 'check', name: 'estate_valuation_search_price_register' });
+  expect(snapshot().progress).toEqual({ stepsCompleted: 1, stepsRunning: 1, research: 'running' });
+  append('turn/end', { reason: { kind: 'completed' } });
+  append('turn/start', {});
+  expect(snapshot().progress).toEqual({ stepsCompleted: 1, stepsRunning: 0 });
 });

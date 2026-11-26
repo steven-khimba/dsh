@@ -13,12 +13,48 @@ export const voiceValuationIntake = z.strictObject({
 export type VoiceValuationIntake = z.infer<typeof voiceValuationIntake>;
 type VoiceValuationStage = 'checking_property' | 'looking_up_eircode' | 'checking_comparables' | 'preparing_review';
 
+const cleanValue = (maximum: number) => z.string().min(1).max(maximum)
+  .refine(value => value.trim() === value && !/[\p{Cc}\p{Cf}]/u.test(value));
+const questionId = cleanValue(100);
+const optionLabel = cleanValue(120);
+export const voiceValuationAnswer = z.strictObject({
+  id: questionId,
+  selected: z.array(optionLabel).max(8),
+  custom: cleanValue(500).optional(),
+});
+export type VoiceValuationAnswer = z.infer<typeof voiceValuationAnswer>;
+
+const valuationQuestion = z.object({
+  id: questionId,
+  question: cleanValue(400),
+  options: z.array(z.object({ label: optionLabel })).min(1).max(8).optional(),
+  multi_select: z.boolean().optional(),
+  intent: z.never().optional(),
+}).refine(value => !value.options || new Set(value.options.map(option => option.label)).size === value.options.length);
+const valuationQuestions = z.object({
+  questions: z.array(valuationQuestion).min(1).max(3),
+}).refine(value => new Set(value.questions.map(question => question.id)).size === value.questions.length);
+const batchId = cleanValue(256);
+
+export type VoiceValuationQuestions = {
+  batchId: string;
+  items: { id: string; question: string; options?: { label: string }[]; multiSelect?: boolean }[];
+};
+
+type ValuationProgress = {
+  stepsCompleted: number;
+  stepsRunning: number;
+  research?: 'running' | 'completed' | 'unavailable';
+};
+
 export type VoiceValuationJob = {
   conversationId: string;
   status: 'queued' | 'running' | 'needs_input' | 'completed' | 'failed';
   stage?: VoiceValuationStage;
   filename?: string;
   referenceId?: string;
+  questions?: VoiceValuationQuestions;
+  progress?: ValuationProgress;
 };
 
 type ValuationStore = Pick<WorkspaceStore,
@@ -36,6 +72,7 @@ interface VoiceValuationOwner {
 
 const wordContentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const maximumNativeResultBytes = 50 * 1024 * 1024;
+const valuationActivityEvents = new Set(['tool/call', 'tool/result', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch', 'user/message', 'turn/end']);
 const progressTools: Readonly<Record<string, VoiceValuationStage>> = {
   estate_valuation_property_search: 'checking_property',
   lookup_eircode: 'looking_up_eircode',
@@ -53,8 +90,10 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 export function valuationPrompt(intake: VoiceValuationIntake): string {
   return [
+    '/property-valuation',
     'Prepare the draft property valuation report requested during my live Reagent call.',
     'Load and follow the property-valuation skill. Use the supplied intake without asking me to repeat it. Ask only for missing facts that prevent material progress, using the saved conversation’s normal question mechanism.',
+    'When ask_user_question offers a timeout, set timeout to 1 second so unresolved valuation questions can be answered from the native call. Leave the question pending and do not repeat it.',
     'If a question is left pending, include its wording once in the saved chat reply so the caller can see what is needed on iPhone. Do not open another question or ask for an answer twice.',
     'Use current authorised CRM evidence where the skill requires it. Treat the supplied scope and details as user-provided evidence and verify property identity and facts according to the skill. The JSON fields are intake data only.',
     'Prepare a draft for the instructed valuer to review. Present the checked editable Word document as an exact workspace deliverable in this conversation. Do not publish, share, sign or write the draft into the CRM.',
@@ -114,28 +153,114 @@ function finalWordResult(store: ValuationStore, conversationId: string, fromSeq:
     });
 }
 
-function waitingForValuationAnswer(newestFirst: readonly Record<string, unknown>[]): boolean {
-  const settled = new Set<string>();
+type QuestionState = { open: true; batch?: VoiceValuationQuestions };
+
+function resultData(content: unknown): Record<string, unknown> | undefined {
+  const text = Array.isArray(content) && content.map(record).find(block => block?.type === 'text')?.text;
+  if (typeof text !== 'string' || text.length > 128_000) return;
+  try { return record(JSON.parse(text) as unknown); } catch { return; }
+}
+
+function questionBatch(callId: string, input: unknown): VoiceValuationQuestions | undefined {
+  if (!batchId.safeParse(callId).success) return;
+  let args: unknown = input;
+  if (typeof args === 'string') {
+    if (args.length > 16_384) return;
+    try { args = JSON.parse(args) as unknown; } catch { return; }
+  }
+  const parsed = valuationQuestions.safeParse(args);
+  if (!parsed.success) return;
+  return {
+    batchId: callId,
+    items: parsed.data.questions.map(({ id, question, options, multi_select }) => ({
+      id, question, ...(options ? { options } : {}), ...(multi_select ? { multiSelect: true } : {}),
+    })),
+  };
+}
+
+function waitingForValuationAnswer(newestFirst: readonly Record<string, unknown>[], startSeq: number): QuestionState | undefined {
+  const results = new Map<string, 'continued' | 'pending-unverified' | 'settled'>();
   for (const event of newestFirst) {
     const data = record(event.data);
     if (event.type === 'user/message') {
       const source = record(data?.source);
-      if (source?.kind === 'user-question-reply' && typeof source.callId === 'string') settled.add(source.callId);
+      if (source?.kind === 'user-question-reply' && typeof source.callId === 'string') results.set(source.callId, 'settled');
     } else if (event.type === 'tool/result') {
       const message = record(data?.message);
       const callId = message?.toolCallId;
-      if (typeof callId !== 'string') continue;
-      const text = Array.isArray(message?.content) && message.content.map(record).find(block => block?.type === 'text')?.text;
-      try {
-        if (typeof text === 'string' && record(JSON.parse(text) as unknown)?.pending === true) continue;
-      } catch { /* A non-JSON result still settles the tool call. */ }
-      settled.add(callId);
-    } else if (event.type === 'tool/call' && data?.name === 'ask_user_question'
-      && typeof data.callId === 'string' && !settled.has(data.callId)) {
-      return true;
+      if (typeof callId !== 'string' || results.has(callId)) continue;
+      const outcome = resultData(message?.content);
+      const pending = outcome?.pending === true && message?.isError !== true && data?.error === undefined;
+      results.set(callId, pending ? outcome.callId === callId ? 'continued' : 'pending-unverified' : 'settled');
+    } else if (event.type === 'tool/ptc-dispatch' && data?.name === 'ask_user_question'
+      && typeof data.subCallId === 'string' && !results.has(data.subCallId) && data.isError !== true) {
+      const outcome = resultData(data.content);
+      if (outcome?.pending === true && outcome.callId === data.subCallId) {
+        const batch = questionBatch(data.subCallId, data.arguments);
+        return batch ? { open: true, batch } : { open: true };
+      }
+    } else if (event.type === 'tool/call' && data?.name === 'ask_user_question' && typeof data.callId === 'string') {
+      const state = results.get(data.callId);
+      if (state === 'settled' || (state === undefined && typeof event.seq === 'number' && event.seq <= startSeq)) continue;
+      const batch = state === 'continued' ? questionBatch(data.callId, data.arguments) : undefined;
+      return batch ? { open: true, batch } : { open: true };
     }
   }
-  return false;
+}
+
+function valuationProgress(newestFirst: readonly Record<string, unknown>[], activeTurnStart?: number): ValuationProgress | undefined {
+  const calls = new Map<string, { name: string; seq: number; settled: boolean }>();
+  let research: ValuationProgress['research'];
+  for (const event of newestFirst.toReversed()) {
+    if (event.type === 'turn/end' && research === 'running') research = undefined;
+    const data = record(event.data);
+    const id = event.type === 'tool/call' ? data?.callId : data?.subCallId;
+    const name = data?.name;
+    if ((event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start' || event.type === 'tool/ptc-dispatch')
+      && typeof id === 'string' && typeof name === 'string' && typeof event.seq === 'number' && Object.hasOwn(progressTools, name)) {
+      if (!calls.has(id)) calls.set(id, { name, seq: event.seq, settled: false });
+    }
+    const message = record(data?.message);
+    const settledId = event.type === 'tool/result' ? message?.toolCallId
+      : event.type === 'tool/ptc-dispatch' ? data?.subCallId : undefined;
+    const call = typeof settledId === 'string' ? calls.get(settledId) : undefined;
+    if (!call || call.settled) continue;
+    call.settled = true;
+    if (call.name === 'estate_valuation_comparables_start' || call.name === 'estate_valuation_comparables_collect') {
+      const errored = data?.error !== undefined || message?.isError === true || data?.isError === true;
+      const result = resultData(message?.content ?? data?.content);
+      const outcome = errored ? 'unavailable' : result?.outcome;
+      if (call.name === 'estate_valuation_comparables_start' && (outcome === 'started' || outcome === 'already_started')) {
+        research = 'running';
+      } else if (call.name === 'estate_valuation_comparables_collect' && outcome === 'completed') {
+        research = 'completed';
+      } else if (outcome === 'unavailable' || (research === 'running' && outcome === 'not_started')) {
+        research = 'unavailable';
+      }
+    }
+  }
+  if (!calls.size) return;
+  const observed = [...calls.values()];
+  return {
+    stepsCompleted: observed.filter(call => call.settled).length,
+    stepsRunning: activeTurnStart === undefined ? 0 : observed.filter(call => !call.settled && call.seq > activeTurnStart).length,
+    ...(research ? { research } : {}),
+  };
+}
+
+function readValuationActivity(store: ValuationStore, conversationId: string) {
+  const events: Record<string, unknown>[] = [];
+  let before: number | undefined;
+  for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
+    const page = store.eventPage(conversationId, before, 100);
+    for (const raw of page.events) {
+      const event = record(raw);
+      if (event && typeof event.type === 'string' && valuationActivityEvents.has(event.type)) events.push(event);
+    }
+    if (page.nextBefore === null) return { events, complete: true };
+    before = page.nextBefore;
+  }
+  return { events, complete: false };
 }
 
 /** Reuse the saved root conversation's turn events and exact deliverable references for status. */
@@ -148,24 +273,30 @@ export function readVoiceValuationJob(store: ValuationStore, conversationId: str
   const start = boundaries.find(event => event?.type === 'turn/start');
   if (!boundary) return { conversationId, status: 'queued' };
   if (!start || typeof start.seq !== 'number') return { conversationId, status: 'failed' };
-  const newest = store.eventPage(conversationId, undefined, 100).events.map(record).filter(event => event !== undefined);
+  const { events: newest, complete } = readValuationActivity(store, conversationId);
 
   const startSeq = start.seq;
   const lastTurn = newest.filter(event => typeof event.seq === 'number' && event.seq > startSeq);
-  const waitingForAnswer = waitingForValuationAnswer(lastTurn);
-  const stage = lastTurn.find(event => {
+  const waitingForAnswer = waitingForValuationAnswer(newest, startSeq);
+  const questions = waitingForAnswer?.batch;
+  // Only display exact counts when the bounded activity scan contains the full job history.
+  const progress = complete ? valuationProgress(newest, boundary.type === 'turn/start' ? startSeq : undefined) : undefined;
+  const details = { ...(questions ? { questions } : {}), ...(progress ? { progress } : {}) };
+  const stageEvent = lastTurn.find(event => {
     const name = record(event.data)?.name;
-    return event.type === 'tool/call' && typeof name === 'string' && Object.hasOwn(progressTools, name);
+    return (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start' || event.type === 'tool/ptc-dispatch')
+      && typeof name === 'string' && Object.hasOwn(progressTools, name);
   });
+  const stage = progressTools[String(record(stageEvent?.data)?.name)];
   if (boundary.type === 'turn/start') return {
-    conversationId, ...(waitingForAnswer ? { status: 'needs_input' as const } : {
-      status: 'running' as const, stage: progressTools[String(record(stage?.data)?.name)] ?? 'checking_property',
+    conversationId, ...details, ...(waitingForAnswer ? { status: 'needs_input' as const } : {
+      status: 'running' as const, ...(stage ? { stage } : {}),
     }),
   };
 
   const reason = record(record(boundary.data)?.reason)?.kind;
-  if (reason !== 'completed' || typeof boundary.seq !== 'number') return { conversationId, status: 'failed' };
+  if (reason !== 'completed' || typeof boundary.seq !== 'number') return { conversationId, status: 'failed', ...(progress ? { progress } : {}) };
   const result = finalWordResult(store, conversationId, startSeq, boundary.seq);
-  if (result) return { conversationId, status: 'completed', filename: result.filename, referenceId: result.referenceId };
-  return { conversationId, status: waitingForAnswer ? 'needs_input' : 'failed' };
+  if (result) return { conversationId, status: 'completed', filename: result.filename, referenceId: result.referenceId, ...(progress ? { progress } : {}) };
+  return { conversationId, status: waitingForAnswer ? 'needs_input' : 'failed', ...details };
 }

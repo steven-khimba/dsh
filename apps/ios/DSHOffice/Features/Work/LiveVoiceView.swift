@@ -53,7 +53,7 @@ struct LiveVoiceView: View {
                         VStack(spacing: 24) {
                             voiceHeader
                             if let job = session.valuationJob {
-                                LiveVoiceValuationCard(job: job, model: workModel)
+                                LiveVoiceValuationCard(job: job, model: workModel, session: session)
                             } else if session.state != .completed || session.message != nil {
                                 privacyControls
                             }
@@ -212,7 +212,7 @@ private extension LiveVoiceView {
                             addressReview(review)
                         } else if let job = session.valuationJob {
                             compactStatus
-                            LiveVoiceValuationCard(job: job, model: workModel)
+                            LiveVoiceValuationCard(job: job, model: workModel, session: session)
                         } else {
                             focusContent
                         }

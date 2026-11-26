@@ -1,9 +1,43 @@
 import Foundation
 
+protocol LiveVoiceSocket: Sendable {
+    func send(_ message: URLSessionWebSocketTask.Message) async throws
+    func receive() async throws -> URLSessionWebSocketTask.Message
+    func cancel(with closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?)
+}
+
+extension URLSessionWebSocketTask: LiveVoiceSocket {}
+
+@MainActor
+protocol LiveVoiceAudioServing: AnyObject {
+    var isPlaying: Bool { get }
+    var outputRoute: LiveVoiceOutputRoute { get }
+    func requestMicrophonePermission() async -> Bool
+    func startRingback(onInvalidated: @escaping @MainActor () -> Void) throws
+    func stopRingback()
+    func setOutputRoute(_ route: LiveVoiceOutputRoute) throws
+    func setOutputRouteChangeHandler(_ handler: (@MainActor (LiveVoiceOutputRoute) -> Void)?)
+    func setMicrophoneMuted(_ muted: Bool)
+    func startActivitySound()
+    func stopActivitySound()
+    func start(
+        onInput: @escaping @MainActor (Data) -> Void,
+        onPlaybackDrained: @escaping @MainActor () -> Void,
+        onInvalidated: @escaping @MainActor () -> Void
+    ) throws
+    func beginPlaybackSegment(_ segment: String?)
+    func enqueuePlayback(_ pcm: Data)
+    @discardableResult func clearPlayback() -> LiveVoicePlaybackPosition
+    func stop()
+}
+
+extension LiveVoiceAudio: LiveVoiceAudioServing {}
+
 struct LiveVoiceCommand: Encodable {
     enum Kind: String, Encodable {
         case start, interrupt, end
         case addressChoice = "address_choice"
+        case valuationAnswer = "valuation_answer"
     }
 
     let type: Kind
@@ -20,6 +54,9 @@ struct LiveVoiceCommand: Encodable {
     var playedMs: Int?
     var beforePlayback: Bool?
     var playbackSegment: String?
+    var conversationId: String?
+    var batchId: String?
+    var answers: [LiveVoiceValuationAnswer]?
 }
 
 struct LiveVoiceServerEvent: Decodable {
@@ -30,6 +67,7 @@ struct LiveVoiceServerEvent: Decodable {
         case addressReview = "address_review"
         case addressReviewClosed = "address_review_closed"
         case valuationJob = "valuation_job"
+        case valuationAnswerResult = "valuation_answer_result"
     }
 
     let type: Kind
@@ -40,12 +78,16 @@ struct LiveVoiceServerEvent: Decodable {
     let playbackSegment: String?
     let addressReview: LiveVoiceAddressReview?
     let valuationJob: LiveVoiceValuationJob?
+    let conversationId: String?
+    let batchId: String?
+    let accepted: Bool?
+    let message: String?
     private let text: String?
     private let rawHandoffs: [LiveVoiceHandoff.Wire]?
 
     enum CodingKeys: String, CodingKey {
         case type, final, playbackTiming, serverTurns, workspacePending, playbackSegment, addressReview, valuationJob
-        case text
+        case text, conversationId, batchId, accepted, message
         case rawHandoffs = "handoffs"
     }
 
@@ -71,6 +113,8 @@ struct LiveVoiceServerEvent: Decodable {
         if let segment = event.playbackSegment, UUID(uuidString: segment) == nil { return nil }
         if event.type == .addressReview, event.addressReview == nil { return nil }
         if event.type == .valuationJob, event.valuationJob == nil { return nil }
+        if event.type == .valuationAnswerResult,
+           event.conversationId == nil || event.batchId == nil || event.accepted == nil { return nil }
         return event
     }
 }
@@ -170,7 +214,10 @@ struct LiveVoiceValuationJob: Decodable, Equatable, Hashable {
     let filename: String?
     let referenceId: String?
 
-    enum CodingKeys: CodingKey { case conversationId, status, stage, filename, referenceId }
+    let questions: LiveVoiceValuationQuestionBatch?
+    let progress: LiveVoiceValuationProgress?
+
+    enum CodingKeys: CodingKey { case conversationId, status, stage, filename, referenceId, questions, progress }
 
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -189,6 +236,9 @@ struct LiveVoiceValuationJob: Decodable, Equatable, Hashable {
                 && name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\").union(.controlCharacters)) == nil
                 ? name : nil
         }
+        questions = status == .needsInput
+            ? try? values.decodeIfPresent(LiveVoiceValuationQuestionBatch.self, forKey: .questions) : nil
+        progress = try? values.decodeIfPresent(LiveVoiceValuationProgress.self, forKey: .progress)
         let reference = try values.decodeIfPresent(String.self, forKey: .referenceId)
         referenceId = status == .completed ? reference.flatMap { UUID(uuidString: $0) == nil ? nil : $0 } : nil
     }

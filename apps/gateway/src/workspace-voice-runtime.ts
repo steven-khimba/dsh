@@ -11,7 +11,8 @@ import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import type { LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
 import { createWorkspaceLiveVoiceTranscript } from './live-voice-transcript-store.js';
 import { workspaceProgress } from './live-voice-workspace-updates.js';
-import { launchVoiceValuation, readVoiceValuationJob, valuationIntakeCore, voiceValuationIntake, type VoiceValuationJob } from './live-voice-valuation-job.js';
+import { submitVoiceValuationAnswer } from './live-voice-valuation-answer.js';
+import { launchVoiceValuation, readVoiceValuationJob, valuationIntakeCore, voiceValuationIntake, type VoiceValuationAnswer, type VoiceValuationJob } from './live-voice-valuation-job.js';
 
 interface VoiceValuationLaunch { core: string; launch: Promise<VoiceValuationJob>; conversationId?: string; }
 
@@ -157,6 +158,7 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
         ...(native ? {
           startValuation: input => this.startVoiceValuation(input.voiceId, input.intake, authority),
           valuationStatus: input => this.voiceValuationStatus(input.voiceId, input.conversationId),
+          answerValuation: input => this.answerVoiceValuation(input, authority),
         } : {}),
       };
       const connection = new LiveVoiceConnection({ env: this.env, runtime, authorised,
@@ -250,6 +252,18 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
       throw new Error('This call did not start that valuation');
     }
     return this.readReadyVoiceValuation(conversationId, voiceId, lease);
+  }
+
+  private async answerVoiceValuation(
+    input: { voiceId: string; conversationId: string; batchId: string; answers: VoiceValuationAnswer[] },
+    authority: Extract<LiveVoiceAuthority, { kind: 'ios' }>,
+  ): Promise<boolean> {
+    const job = await this.voiceValuationStatus(input.voiceId, input.conversationId);
+    if (job.status !== 'needs_input' || !job.questions) return false;
+    return submitVoiceValuationAnswer(input.conversationId, input.batchId, job.questions, input.answers,
+      request => this.proxyWithAuthority(request, {
+        kind: 'ios', sessionHash: authority.sessionHash, accessHash: authority.accessHash,
+      }));
   }
 
   private async readReadyVoiceValuation(conversationId: string, voiceId: string, lease: LiveVoiceLease): Promise<VoiceValuationJob> {

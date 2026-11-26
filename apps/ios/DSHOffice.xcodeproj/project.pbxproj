@@ -106,6 +106,7 @@
 		B3E0843180D4CBD27240593F /* DSHOfficeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4A53D3D2506EA5C4D46E700 /* DSHOfficeApp.swift */; };
 		B84220459AB3E4527774AB45 /* PKCE.swift in Sources */ = {isa = PBXBuildFile; fileRef = D60349BF914BD52E0F245079 /* PKCE.swift */; };
 		BAD0FF8CF8F03CC682E94DE0 /* LiveVoiceHandoffView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D7237FDE026859EC5D050D6 /* LiveVoiceHandoffView.swift */; };
+		90B735984D824D3D8B7898A8 /* LiveVoiceValuationQuestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F6E876B619D47ECB45E0F32 /* LiveVoiceValuationQuestions.swift */; };
 		BB80D0E9124B6A9ABCB0D46F /* ConversationCompose.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92EB9E714A24E2AB1A8CCBBA /* ConversationCompose.swift */; };
 		BBD77CEFC552B72428DC73C7 /* DraftStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EDD936B7C579B042F479789 /* DraftStore.swift */; };
 		BC822A6083874D837C22EE2B /* AuthenticationClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E67F8B65DB52B16B41F54822 /* AuthenticationClient.swift */; };
@@ -171,6 +172,7 @@
 		0B0CE1764D4189AA6A385830 /* DSHOffice.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = DSHOffice.entitlements; sourceTree = "<group>"; };
 		0B3F8D0FD482246CB8B168B6 /* DocumentDownloadClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentDownloadClient.swift; sourceTree = "<group>"; };
 		0D7237FDE026859EC5D050D6 /* LiveVoiceHandoffView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveVoiceHandoffView.swift; sourceTree = "<group>"; };
+		0F6E876B619D47ECB45E0F32 /* LiveVoiceValuationQuestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveVoiceValuationQuestions.swift; sourceTree = "<group>"; };
 		0E5B5F561583127404E9998D /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		1118C10F1ED37758033A6F7A /* FilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesView.swift; sourceTree = "<group>"; };
 		162B22FF38685F7399DD0569 /* ConversationHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationHistoryView.swift; sourceTree = "<group>"; };
@@ -373,6 +375,7 @@
 				587752A1AE63EA24A33AF731 /* LiveVoiceAudio.swift */,
 				F9369033E41794D8AFD7CE4A /* LiveVoiceAudioDiagnostics.swift */,
 				0D7237FDE026859EC5D050D6 /* LiveVoiceHandoffView.swift */,
+				0F6E876B619D47ECB45E0F32 /* LiveVoiceValuationQuestions.swift */,
 				7CB980A7DE650BD8778F3494 /* LiveVoiceSession.swift */,
 				673FE668AE9D90B7F7E3918B /* LiveVoiceView.swift */,
 				564238E7BB5148375909DBC6 /* LiveVoiceWire.swift */,
@@ -908,6 +911,7 @@
 				027B0427CF7F582B024487C7 /* LiveVoiceAudio.swift in Sources */,
 				CDD4F32AAA921F8BA2D285A2 /* LiveVoiceAudioDiagnostics.swift in Sources */,
 				BAD0FF8CF8F03CC682E94DE0 /* LiveVoiceHandoffView.swift in Sources */,
+				90B735984D824D3D8B7898A8 /* LiveVoiceValuationQuestions.swift in Sources */,
 				3B8FD5D53F5DC83BE4B0B2CE /* LiveVoiceSession.swift in Sources */,
 				AAF5B278D069D142DC29F069 /* LiveVoiceView.swift in Sources */,
 				CE51B65989E4A5B4FD8520C1 /* LiveVoiceWire.swift in Sources */,

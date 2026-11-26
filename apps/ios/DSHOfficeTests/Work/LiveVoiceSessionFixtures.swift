@@ -18,11 +18,13 @@ func ringingVoice() async throws -> (LiveVoiceSession, VoiceSocketFixture, Voice
 }
 
 @MainActor
-func activeVoice() async throws -> (LiveVoiceSession, VoiceSocketFixture, VoiceAudioFixture) {
+func activeVoice(
+    supportsValuationJobs: Bool = false
+) async throws -> (LiveVoiceSession, VoiceSocketFixture, VoiceAudioFixture) {
     let socket = VoiceSocketFixture()
     let audio = VoiceAudioFixture()
     let session = LiveVoiceSession(audio: audio, organisationID: "coonan", workspaceID: "workspace") { socket }
-    session.start()
+    session.start(supportsValuationJobs: supportsValuationJobs)
     await socket.deliver(.string(#"{"type":"ready","playbackTiming":true,"serverTurns":true}"#))
     do {
         try await until("listening") { session.state == .listening }
@@ -63,6 +65,9 @@ struct CapturedVoiceCommand: Decodable {
     let playedMs: Int?
     let beforePlayback: Bool?
     let playbackSegment: String?
+    let conversationId: String?
+    let batchId: String?
+    let answers: [LiveVoiceValuationAnswer]?
 }
 
 actor VoiceSocketFixture: LiveVoiceSocket {
@@ -202,4 +207,72 @@ final class VoiceAudioFixture: LiveVoiceAudioServing {
 func voicePCM(milliseconds: Int, amplitude: Int16 = 0) -> Data {
     let samples = Array(repeating: amplitude.littleEndian, count: milliseconds * 24)
     return samples.withUnsafeBytes { Data($0) }
+}
+
+@MainActor
+final class LiveVoiceValuationQuestionsTests: XCTestCase {
+    func testValuationQuestionsSubmitOnceAndIgnoreStaleReplies() async throws {
+        let (session, socket, _) = try await activeVoice(supportsValuationJobs: true)
+        defer { session.suspend() }
+
+        await socket.deliver(.string(jobFrame()))
+        try await until("valuation questions") { session.canAnswerValuation }
+        let batch = try XCTUnwrap(session.valuationJob?.questions)
+        XCTAssertEqual(session.valuationJob?.progress?.stepsCompleted, 3)
+        XCTAssertEqual(session.valuationJob?.progress?.research, .running)
+        let answers = [
+            LiveVoiceValuationAnswer(id: "inspection", selected: ["Desktop"], custom: nil),
+            LiveVoiceValuationAnswer(id: "age", selected: [], custom: "Built in 1932")
+        ]
+        session.answerValuation(batch, answers: [answers[0]])
+        XCTAssertTrue(session.canAnswerValuation)
+        session.answerValuation(batch, answers: answers)
+        session.answerValuation(batch, answers: answers)
+        try await until("the answer was sent") { await socket.commands.count == 2 }
+        let sent = await socket.commands.last
+        XCTAssertEqual(sent?.type, "valuation_answer")
+        XCTAssertEqual(sent?.conversationId, "valuation-chat")
+        XCTAssertEqual(sent?.batchId, "batch-one")
+        XCTAssertEqual(sent?.answers, answers)
+
+        await socket.deliver(.string(jobFrame(checks: 4)))
+        try await until("updated counters") { session.valuationJob?.progress?.stepsCompleted == 4 }
+        await socket.deliver(.string(answerResult(batch: "stale", accepted: true)))
+        await socket.deliver(.string(answerResult(batch: "batch-one", accepted: false)))
+        try await until("retry enabled") { session.canAnswerValuation }
+        session.answerValuation(batch, answers: answers)
+        try await until("retry sent") { await socket.commands.count == 3 }
+        await socket.deliver(.string(answerResult(batch: "batch-one", accepted: true)))
+        try await until("answers accepted") { session.valuationAnswer.submission == .accepted }
+        XCTAssertFalse(session.canAnswerValuation)
+        await socket.deliver(.string(jobFrame(batch: "batch-two")))
+        try await until("next batch") { session.canAnswerValuation }
+        session.answerValuation(batch, answers: answers)
+        XCTAssertTrue(session.canAnswerValuation, "A stale form cannot submit its answers to a new batch")
+    }
+
+    func testMalformedQuestionDataKeepsJobAndChatAvailable() throws {
+        let frame = jobFrame().replacingOccurrences(of: #""id":"age""#, with: #""id":"inspection""#)
+        let job = try XCTUnwrap(LiveVoiceServerEvent.parse(frame)?.valuationJob)
+        XCTAssertEqual(job.conversationId, "valuation-chat")
+        XCTAssertEqual(job.status, .needsInput)
+        XCTAssertNil(job.questions)
+        XCTAssertEqual(job.progress?.stepsRunning, 1)
+    }
+
+    private func answerResult(batch: String, accepted: Bool) -> String {
+        """
+        {"type":"valuation_answer_result","conversationId":"valuation-chat","batchId":"\(batch)","accepted":\(accepted)}
+        """
+    }
+
+    private func jobFrame(batch: String = "batch-one", checks: Int = 3) -> String {
+        """
+        {"type":"valuation_job","valuationJob":{"conversationId":"valuation-chat","status":"needs_input",
+        "questions":{"batchId":"\(batch)","items":[
+        {"id":"inspection","question":"How was it inspected?","options":[{"label":"Desktop"},{"label":"In person"}]},
+        {"id":"age","question":"When was it built?"}]},
+        "progress":{"stepsCompleted":\(checks),"stepsRunning":1,"research":"running"}}}
+        """
+    }
 }

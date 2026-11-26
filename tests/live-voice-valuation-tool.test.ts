@@ -38,6 +38,28 @@ describe('starting a saved valuation from live voice', () => {
     }
   });
 
+  it('routes a card answer to the original saved conversation and acknowledges the exact batch', async () => {
+    const { connection, browser, runtime } = baseConnection({ supportsValuationJobs: true });
+    const answerValuation = vi.fn(async () => true);
+    Object.assign(runtime, { answerValuation });
+    const waiting: VoiceValuationJob = { ...queued, status: 'needs_input', questions: {
+      batchId: 'question-call', items: [{ id: 'inspection', question: 'Which inspection scope?', options: [{ label: 'Desktop' }] }],
+    } };
+    connection.updates.trackValuation(waiting, 'origin', 1);
+    const answer = {
+      conversationId: queued.conversationId, batchId: 'question-call', answers: [{ id: 'inspection', selected: ['Desktop'] }],
+    };
+    try {
+      await connection.receive({ data: JSON.stringify({ type: 'valuation_answer', ...answer }) });
+      expect(answerValuation).toHaveBeenCalledExactlyOnceWith({ voiceId: 'voice-test', ...answer });
+      expect(browser.send).toHaveBeenCalledWith(JSON.stringify({
+        type: 'valuation_answer_result', conversationId: answer.conversationId, batchId: answer.batchId, accepted: true,
+      }));
+    } finally {
+      await connection.close(false);
+    }
+  });
+
   it('lets an already admitted launch settle when the call ends', async () => {
     const { connection, runtime } = baseConnection({
       activeTurn: activeTurn({ responseId: 'response-one' }), supportsValuationJobs: true,

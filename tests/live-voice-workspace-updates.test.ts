@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LiveVoiceWorkspaceUpdates, normaliseLiveVoiceRuntimeReply, normaliseVoiceWorkspaceRequest } from '../apps/gateway/src/live-voice-workspace-updates.js';
 import type { VoiceValuationJob } from '../apps/gateway/src/live-voice-valuation-job.js';
 
-function updatesFixture(valuationStatus = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>()) {
+function updatesFixture(valuationStatus = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>(),
+  answerValuation = vi.fn(async (_input: { conversationId: string; batchId: string }) => true)) {
   const io = {
     progress: vi.fn(async () => ({ stage: 'checking_property' as const, done: false })),
-    valuationStatus, publishValuation: vi.fn<(job: VoiceValuationJob) => void>(),
+    valuationStatus, answerValuation, publishValuation: vi.fn<(job: VoiceValuationJob) => void>(),
     pending: vi.fn(), canSpeak: vi.fn(() => true), send: vi.fn(),
     cancel: vi.fn(), pcm: vi.fn(), traceStart: vi.fn(), traceEnd: vi.fn(),
   };
@@ -146,6 +147,35 @@ describe('live workspace skill updates', () => {
     expect(updates.hasActiveValuation).toBe(true);
     expect(io.publishValuation.mock.calls).toEqual([[running], [blocked], [running]]);
     updates.end();
+  });
+
+  it('publishes same-stage statistics and newly actionable questions without restarting the valuation', async () => {
+    vi.useFakeTimers();
+    const conversationId = 'chat-1';
+    const running: VoiceValuationJob = { conversationId, status: 'running', stage: 'checking_comparables' };
+    const progress: VoiceValuationJob = {
+      ...running, progress: { stepsCompleted: 2, stepsRunning: 1, research: 'running' },
+    };
+    const queuedQuestion: VoiceValuationJob = { conversationId, status: 'needs_input' };
+    const actionable: VoiceValuationJob = { ...queuedQuestion, questions: {
+      batchId: 'question-call', items: [{ id: 'area', question: 'What is the approximate floor area?' }],
+    } };
+    const monitor = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>()
+      .mockResolvedValueOnce(progress).mockResolvedValueOnce(queuedQuestion).mockResolvedValueOnce(actionable);
+    const { io, updates } = updatesFixture(monitor);
+    io.canSpeak.mockReturnValue(false);
+    updates.trackValuation(running, 'voice-turn', 2);
+    try {
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(io.publishValuation.mock.calls).toEqual([[running], [progress], [queuedQuestion], [actionable]]);
+      const answer = { conversationId, batchId: 'question-call', answers: [{ id: 'area', selected: [], custom: '110 m²' }] };
+      expect(await updates.submitValuationAnswers({ ...answer, batchId: 'old' })).toMatchObject({ accepted: false });
+      expect(await updates.submitValuationAnswers(answer)).toEqual({ accepted: true });
+      expect(await updates.submitValuationAnswers(answer)).toMatchObject({ accepted: false });
+      expect(io.answerValuation).toHaveBeenCalledExactlyOnceWith(answer);
+    } finally {
+      updates.end();
+    }
   });
 
   it('ignores an in-flight valuation update after End call and leaves the saved job alone', async () => {

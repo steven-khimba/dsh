@@ -1,39 +1,6 @@
 import Foundation
 import Observation
 
-protocol LiveVoiceSocket: Sendable {
-    func send(_ message: URLSessionWebSocketTask.Message) async throws
-    func receive() async throws -> URLSessionWebSocketTask.Message
-    func cancel(with closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?)
-}
-
-extension URLSessionWebSocketTask: LiveVoiceSocket {}
-
-@MainActor
-protocol LiveVoiceAudioServing: AnyObject {
-    var isPlaying: Bool { get }
-    var outputRoute: LiveVoiceOutputRoute { get }
-    func requestMicrophonePermission() async -> Bool
-    func startRingback(onInvalidated: @escaping @MainActor () -> Void) throws
-    func stopRingback()
-    func setOutputRoute(_ route: LiveVoiceOutputRoute) throws
-    func setOutputRouteChangeHandler(_ handler: (@MainActor (LiveVoiceOutputRoute) -> Void)?)
-    func setMicrophoneMuted(_ muted: Bool)
-    func startActivitySound()
-    func stopActivitySound()
-    func start(
-        onInput: @escaping @MainActor (Data) -> Void,
-        onPlaybackDrained: @escaping @MainActor () -> Void,
-        onInvalidated: @escaping @MainActor () -> Void
-    ) throws
-    func beginPlaybackSegment(_ segment: String?)
-    func enqueuePlayback(_ pcm: Data)
-    @discardableResult func clearPlayback() -> LiveVoicePlaybackPosition
-    func stop()
-}
-
-extension LiveVoiceAudio: LiveVoiceAudioServing {}
-
 @MainActor
 @Observable
 final class LiveVoiceSession {
@@ -75,6 +42,21 @@ final class LiveVoiceSession {
     private(set) var callStartedAt: Date?
     private(set) var addressReview: LiveVoiceAddressReview?
     private(set) var valuationJob: LiveVoiceValuationJob?
+    private(set) var valuationAnswer = LiveVoiceValuationAnswerState()
+
+    var canAnswerValuation: Bool {
+        [.listening, .working, .speaking].contains(state) && valuationJob?.questions != nil
+            && !valuationAnswer.isSubmitted
+    }
+
+    func answerValuation(_ batch: LiveVoiceValuationQuestionBatch, answers: [LiveVoiceValuationAnswer]) {
+        guard canAnswerValuation, let id = attempt, let job = valuationJob,
+              job.questions == batch, batch.accepts(answers) else { return }
+        valuationAnswer.submission = .sending
+        send(LiveVoiceCommand(
+            type: .valuationAnswer, conversationId: job.conversationId, batchId: batch.batchId, answers: answers
+        ), id: id)
+    }
 
     var canChooseAddress: Bool {
         state == .listening && addressReview != nil && !addressChoicePending
@@ -129,6 +111,7 @@ final class LiveVoiceSession {
         requestsTranscription = saveTranscript
         requestsValuationJobs = supportsValuationJobs
         valuationJob = nil
+        valuationAnswer = LiveVoiceValuationAnswerState()
         handoffs.removeAll()
         message = nil
         state = .connecting
@@ -169,6 +152,7 @@ final class LiveVoiceSession {
         // Closing the socket makes the gateway finish work it already accepted.
         reset()
         valuationJob = nil
+        valuationAnswer = LiveVoiceValuationAnswerState()
         handoffs.removeAll()
         message = nil
         state = .idle
@@ -385,7 +369,11 @@ private extension LiveVoiceSession {
             workspacePending = event.workspacePending == true
             updateActivitySound()
         case .reply: addHandoffs(event.handoffs)
-        case .valuationJob: valuationJob = event.valuationJob
+        case .valuationJob:
+            valuationJob = event.valuationJob
+            valuationAnswer.update(job: valuationJob)
+        case .valuationAnswerResult:
+            valuationAnswer.accept(event)
         case .addressReview, .addressReviewClosed: updateAddressReview(event.addressReview)
         case .speaking where state == .connecting && greeting == .ready:
             audio.stopActivitySound()
