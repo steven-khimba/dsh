@@ -6,6 +6,7 @@ struct LiveVoiceCapability: Decodable, Sendable {
     let consentRequired: Bool
     let supportsGreeting: Bool?
     let transcriptionEnabled: Bool?
+    let valuationJobs: Bool?
 
     static let path = "/api/mobile/v1/workspace/live-voice"
 
@@ -96,14 +97,16 @@ final class LiveVoiceAccess {
         )))
     }
 
-    func startPresentedCall(_ session: LiveVoiceSession, expectGreeting: Bool, saveTranscript: Bool) {
+    func startPresentedCall(_ session: LiveVoiceSession, capability: LiveVoiceCapability) {
         guard presentation?.session === session, presentation?.callPending == true else { return }
         presentation?.callPending = false
-        session.start(expectGreeting: expectGreeting, saveTranscript: saveTranscript)
+        session.start(capability: capability)
     }
 
     func completePresentedCall(_ session: LiveVoiceSession) {
-        guard presentation?.session === session, session.state == .completed else { return }
+        guard presentation?.session === session, session.state == .completed, session.valuationJob == nil else {
+            return
+        }
         if !session.handoffs.isEmpty {
             presentation = Presentation(content: .handoffs(session.handoffs, notice: session.message))
         } else if session.message == nil {
@@ -114,5 +117,16 @@ final class LiveVoiceAccess {
     func close() {
         presentation?.session?.suspend()
         presentation = nil
+    }
+}
+
+@MainActor
+extension LiveVoiceSession {
+    func start(capability: LiveVoiceCapability) {
+        start(
+            expectGreeting: capability.supportsGreeting == true,
+            saveTranscript: capability.transcriptionEnabled == true,
+            supportsValuationJobs: capability.valuationJobs == true
+        )
     }
 }

@@ -28,13 +28,16 @@ struct LiveVoiceButton: View {
 }
 
 struct LiveVoiceView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let access: LiveVoiceAccess
     let session: LiveVoiceSession
+    let workModel: WorkModel
     @State private var privacy: PrivacyState = .checking
 
     private enum PrivacyState {
         case checking
-        case ready(supportsGreeting: Bool, transcriptionEnabled: Bool)
+        case ready(LiveVoiceCapability)
         case review(AIDisclosure)
         case unavailable
         case failed
@@ -42,23 +45,33 @@ struct LiveVoiceView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 24) {
-                    voiceHeader
-                    controls
+            Group {
+                if session.isActive {
+                    activeCall
+                } else {
+                    ScrollView {
+                        VStack(spacing: 24) {
+                            voiceHeader
+                            if let job = session.valuationJob {
+                                LiveVoiceValuationCard(job: job, model: workModel)
+                            } else if session.state != .completed || session.message != nil {
+                                privacyControls
+                            }
+                        }
+                        .frame(maxWidth: 460)
+                        .padding(.vertical, 40)
+                        .padding(.horizontal, OfficeTheme.pageMargin)
+                        .frame(maxWidth: .infinity)
+                    }
                 }
-                .frame(maxWidth: 460)
-                .padding(.vertical, 40)
-                .padding(.horizontal, OfficeTheme.pageMargin)
-                .frame(maxWidth: .infinity)
             }
-            .background(OfficeTheme.canvas)
+            .background { OfficeTheme.canvas.ignoresSafeArea() }
             .navigationTitle("Live voice")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarVisibility(session.isActive ? .hidden : .visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { access.close() }
-                        .disabled(cannotDismiss)
                 }
             }
         }
@@ -75,32 +88,21 @@ struct LiveVoiceView: View {
 
     private var voiceHeader: some View {
         VStack(spacing: 14) {
-            Image(systemName: "waveform")
-                .font(.system(size: 36, weight: .medium))
-                .foregroundStyle(OfficeTheme.accent)
-                .frame(width: 88, height: 88)
-                .background(OfficeTheme.accent.opacity(0.1), in: Circle())
-                .accessibilityHidden(true)
-            Text(headline)
-                .font(.title2.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("work.liveVoice.status")
+            voiceBubble(size: 88)
+            statusText.font(.title2.weight(.semibold))
             if let message = session.message {
                 Text(message).foregroundStyle(OfficeTheme.secondaryText)
             } else if session.state == .idle {
                 Text(idlePrivacyMessage)
                     .foregroundStyle(OfficeTheme.secondaryText)
                     .accessibilityIdentifier("work.liveVoice.privacy")
-            } else if session.state == .ending {
-                Text("Accepted work can finish after you close this screen.")
-                    .foregroundStyle(OfficeTheme.secondaryText)
             }
         }
         .multilineTextAlignment(.center)
     }
 
     private var idlePrivacyMessage: String {
-        if case .ready(_, let transcriptionEnabled) = privacy, transcriptionEnabled {
+        if case .ready(let capability) = privacy, capability.transcriptionEnabled == true {
             return "Your spoken exchange is transcribed and saved privately in Reagent. "
                 + "The audio remains temporary. You can review or delete the transcript like a conversation."
         }
@@ -122,76 +124,13 @@ struct LiveVoiceView: View {
     }
 
     @ViewBuilder
-    private var controls: some View {
-        if session.isActive {
-            HStack(spacing: 14) {
-                Menu {
-                    Button { session.selectOutputRoute(.receiver) } label: {
-                        Label("iPhone", systemImage: session.outputRoute == .receiver ? "checkmark" : "iphone")
-                    }
-                    Button { session.selectOutputRoute(.speaker) } label: {
-                        Label("Speaker", systemImage: session.outputRoute == .speaker ? "checkmark" : "speaker.wave.2")
-                    }
-                    if session.outputRoute == .external {
-                        Label("Audio device", systemImage: "checkmark")
-                    }
-                } label: {
-                    Label(outputRouteLabel, systemImage: outputRouteIcon)
-                        .frame(minHeight: OfficeTheme.minimumTarget)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("work.liveVoice.outputRoute")
-
-                Button {
-                    session.setActivitySoundsEnabled(!session.activitySoundsEnabled)
-                } label: {
-                    Label(
-                        session.activitySoundsEnabled ? "Activity sound on" : "Activity sound off",
-                        systemImage: session.activitySoundsEnabled ? "waveform" : "waveform.slash"
-                    )
-                    .labelStyle(.iconOnly)
-                    .frame(minHeight: OfficeTheme.minimumTarget)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("work.liveVoice.activitySound")
-
-                Button(role: .destructive) { session.end() } label: {
-                    Label("End call", systemImage: "phone.down")
-                        .frame(minHeight: OfficeTheme.minimumTarget)
-                }
-                .buttonStyle(.bordered)
-                .disabled(session.state == .ending)
-                .accessibilityIdentifier("work.liveVoice.end")
-            }
-        } else if session.state != .completed || session.message != nil {
-            privacyControls
-        }
-    }
-
-    private var outputRouteLabel: String {
-        switch session.outputRoute {
-        case .receiver: "iPhone"
-        case .speaker: "Speaker"
-        case .external: "Audio device"
-        }
-    }
-
-    private var outputRouteIcon: String {
-        switch session.outputRoute {
-        case .receiver: "iphone"
-        case .speaker: "speaker.wave.2"
-        case .external: "airpodspro"
-        }
-    }
-
-    @ViewBuilder
     private var privacyControls: some View {
         switch privacy {
         case .checking:
             ProgressView("Checking voice availability…")
-        case .ready(let supportsGreeting, let transcriptionEnabled):
+        case .ready(let capability):
             Button {
-                session.start(expectGreeting: supportsGreeting, saveTranscript: transcriptionEnabled)
+                session.start(capability: capability)
             } label: {
                 Label(session.state == .failed ? "Try again" : "Call Reagent", systemImage: "phone")
                     .frame(minHeight: OfficeTheme.minimumTarget)
@@ -237,12 +176,8 @@ struct LiveVoiceView: View {
                 try Task.checkCancellation()
                 privacy = preference.disclosure.map(PrivacyState.review) ?? .failed
             } else {
-                let supportsGreeting = capability.supportsGreeting == true
-                let transcriptionEnabled = capability.transcriptionEnabled == true
-                privacy = .ready(supportsGreeting: supportsGreeting, transcriptionEnabled: transcriptionEnabled)
-                access.startPresentedCall(
-                    session, expectGreeting: supportsGreeting, saveTranscript: transcriptionEnabled
-                )
+                privacy = .ready(capability)
+                access.startPresentedCall(session, capability: capability)
             }
         } catch {
             if !Task.isCancelled { privacy = .failed }
@@ -261,6 +196,302 @@ struct LiveVoiceView: View {
             }
         } catch {
             privacy = .failed
+        }
+    }
+}
+
+private extension LiveVoiceView {
+    var activeCall: some View {
+        VStack(spacing: 0) {
+            callHeader
+                .padding(.top, 8)
+            GeometryReader { geometry in
+                ScrollView {
+                    VStack(spacing: 22) {
+                        if let review = session.addressReview, session.state != .ending {
+                            addressReview(review)
+                        } else if let job = session.valuationJob {
+                            compactStatus
+                            LiveVoiceValuationCard(job: job, model: workModel)
+                        } else {
+                            focusContent
+                        }
+                    }
+                    .padding(.vertical, 16)
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            callDock
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 12)
+        .frame(maxWidth: 460)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .foregroundStyle(OfficeTheme.primaryText)
+    }
+
+    var callHeader: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "waveform.circle.fill")
+                .font(.title2)
+                .foregroundStyle(OfficeTheme.accent)
+                .accessibilityHidden(true)
+            Text("Reagent")
+                .font(.headline)
+            Spacer(minLength: 4)
+            if session.state == .ending {
+                Button("Close") { access.close() }
+                    .frame(minHeight: OfficeTheme.minimumTarget)
+            } else {
+                if let startedAt = session.callStartedAt {
+                    Text(startedAt, style: .timer)
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(OfficeTheme.secondaryText)
+                        .fixedSize()
+                        .accessibilityLabel(Text("Elapsed call time \(Text(startedAt, style: .timer))"))
+                }
+                Menu {
+                    Toggle("Activity sounds", isOn: Binding(
+                        get: { session.activitySoundsEnabled },
+                        set: { session.setActivitySoundsEnabled($0) }
+                    ))
+                    .accessibilityIdentifier("work.liveVoice.activitySound")
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.headline)
+                        .frame(width: OfficeTheme.minimumTarget, height: OfficeTheme.minimumTarget)
+                        .background(OfficeTheme.surface, in: Circle())
+                }
+                .tint(OfficeTheme.primaryText)
+                .accessibilityLabel("Call options")
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    var focusContent: some View {
+        VStack(spacing: 20) {
+            ViewThatFits(in: .horizontal) {
+                voiceBubble(size: 176, outerRings: true)
+                voiceBubble(size: 120, outerRings: true)
+            }
+            statusText
+                .font(.largeTitle.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 280)
+            if let message = session.message {
+                Text(message)
+                    .foregroundStyle(OfficeTheme.secondaryText)
+                    .multilineTextAlignment(.center)
+            } else if session.state == .ending {
+                Text("Accepted work can finish after you close this screen.")
+                    .foregroundStyle(OfficeTheme.secondaryText)
+                    .multilineTextAlignment(.center)
+            } else if microphoneAvailable {
+                Label(
+                    session.isMicrophoneMuted ? "Microphone muted" : "Microphone on",
+                    systemImage: session.isMicrophoneMuted ? "mic.slash" : "mic"
+                )
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(OfficeTheme.secondaryText)
+            }
+        }
+    }
+
+    var statusText: some View {
+        Text(headline)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("work.liveVoice.status")
+    }
+
+    var microphoneAvailable: Bool {
+        session.state == .listening || session.state == .working || session.state == .speaking
+    }
+
+    var compactStatus: some View {
+        HStack(spacing: 12) {
+            voiceBubble(size: 38)
+            statusText
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(OfficeTheme.accent)
+        }
+    }
+
+    func addressReview(_ review: LiveVoiceAddressReview) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            compactStatus
+            if let message = session.message {
+                Text(message).foregroundStyle(OfficeTheme.secondaryText)
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                Image(systemName: "mappin.and.ellipse")
+                    .font(.title3)
+                    .foregroundStyle(OfficeTheme.accent)
+                    .frame(width: 48, height: 48)
+                    .background(OfficeTheme.accentWash, in: Circle())
+                    .accessibilityHidden(true)
+                Text("Is this the property?")
+                    .font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                addressDetail(review.address)
+                addressChoices
+                    .padding(.top, 4)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(OfficeTheme.surface, in: RoundedRectangle(cornerRadius: OfficeTheme.panelRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: OfficeTheme.panelRadius)
+                    .strokeBorder(OfficeTheme.divider)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    func addressDetail(_ address: String) -> some View {
+        let parts = address.split(separator: ",", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(parts.first ?? address)
+                .font(.system(.title2, design: .serif))
+            if parts.count == 2 {
+                Text(parts[1]).foregroundStyle(OfficeTheme.secondaryText)
+            }
+        }
+        .textSelection(.enabled)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(address)
+        .accessibilityIdentifier("work.liveVoice.address")
+    }
+
+    var addressChoices: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { addressButtons(singleLine: true) }
+            VStack(spacing: 8) { addressButtons(singleLine: false) }
+        }
+        .disabled(!session.canChooseAddress)
+    }
+
+    @ViewBuilder func addressButtons(singleLine: Bool) -> some View {
+        Button { session.chooseAddress(.confirm) } label: {
+            Text("Confirm address")
+                .fixedSize(horizontal: singleLine, vertical: false)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(VoiceCallButtonStyle(fill: OfficeTheme.actionFill, ink: .white))
+        .accessibilityIdentifier("work.liveVoice.confirmAddress")
+
+        Button { session.chooseAddress(.correct) } label: {
+            Text("Correct address")
+                .fixedSize(horizontal: singleLine, vertical: false)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(VoiceCallButtonStyle(fill: OfficeTheme.accentWash, ink: OfficeTheme.accent))
+        .accessibilityIdentifier("work.liveVoice.correctAddress")
+    }
+
+    func voiceBubble(size: CGFloat, outerRings: Bool = false) -> some View {
+        let isPlaying = session.isPlayingReply
+        let animates = isPlaying && !reduceMotion
+        let diameter = size + (outerRings ? 56 : 0)
+        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animates)) { timeline in
+            let pulse = animates ? (1 + sin(timeline.date.timeIntervalSinceReferenceDate * 8)) / 2 : 0
+            ZStack {
+                if outerRings {
+                    Circle().strokeBorder(OfficeTheme.accent.opacity(0.11)).frame(width: size + 56, height: size + 56)
+                    Circle().strokeBorder(OfficeTheme.accent.opacity(0.19)).frame(width: size + 28, height: size + 28)
+                }
+                Image(systemName: "waveform")
+                    .font(.system(size: size * 0.37, weight: .medium))
+                    .foregroundStyle(OfficeTheme.accent)
+                    .frame(width: size, height: size)
+                    .background(OfficeTheme.accent.opacity(isPlaying ? 0.15 : 0.10), in: Circle())
+                    .overlay {
+                        if outerRings || animates {
+                            Circle()
+                                .strokeBorder(OfficeTheme.accent.opacity(0.30 - 0.14 * pulse), lineWidth: 1.5)
+                                .scaleEffect(1 + 0.10 * pulse)
+                        }
+                    }
+                    .scaleEffect(1 + 0.025 * pulse)
+            }
+        }
+        .frame(width: diameter, height: diameter)
+        .accessibilityHidden(true)
+    }
+
+    var callDock: some View {
+        VStack(spacing: 10) {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 10))
+            layout {
+                Button {
+                    session.setMicrophoneMuted(!session.isMicrophoneMuted)
+                } label: {
+                    Label(
+                        session.isMicrophoneMuted ? "Unmute" : "Mute",
+                        systemImage: session.isMicrophoneMuted ? "mic.slash" : "mic"
+                    )
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(VoiceCallButtonStyle(
+                    fill: session.isMicrophoneMuted ? OfficeTheme.accentWash : OfficeTheme.surface,
+                    ink: OfficeTheme.primaryText, border: OfficeTheme.divider
+                ))
+                .accessibilityIdentifier("work.liveVoice.mute")
+                .accessibilityValue(session.isMicrophoneMuted ? "Microphone muted" : "Microphone on")
+                .disabled(!microphoneAvailable)
+                outputControl
+            }
+            Button(role: .destructive) { session.end() } label: {
+                Label("End call", systemImage: "phone.down.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(VoiceCallButtonStyle(fill: VoiceCallButtonStyle.destructiveFill, ink: .white, height: 52))
+            .accessibilityIdentifier("work.liveVoice.end")
+        }
+        .padding(.top, 10)
+        .disabled(session.state == .ending)
+    }
+
+    var outputControl: some View {
+        Menu {
+            Button { session.selectOutputRoute(.receiver) } label: {
+                Label("iPhone", systemImage: session.outputRoute == .receiver ? "checkmark" : "iphone")
+            }
+            Button { session.selectOutputRoute(.speaker) } label: {
+                Label("Speaker", systemImage: session.outputRoute == .speaker ? "checkmark" : "speaker.wave.2")
+            }
+            if session.outputRoute == .external {
+                Label("Audio device", systemImage: "checkmark")
+            }
+        } label: {
+            Label(outputRouteLabel, systemImage: outputRouteIcon)
+                .frame(maxWidth: .infinity)
+                .modifier(VoiceCallControlFace(
+                    fill: OfficeTheme.surface, ink: OfficeTheme.primaryText, border: OfficeTheme.divider
+                ))
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel("Audio output")
+        .accessibilityValue(outputRouteLabel)
+        .accessibilityIdentifier("work.liveVoice.outputRoute")
+    }
+
+    var outputRouteLabel: String {
+        switch session.outputRoute {
+        case .receiver: "iPhone"
+        case .speaker: "Speaker"
+        case .external: "Audio device"
+        }
+    }
+
+    var outputRouteIcon: String {
+        switch session.outputRoute {
+        case .receiver: "iphone"
+        case .speaker: "speaker.wave.2"
+        case .external: "airpodspro"
         }
     }
 }

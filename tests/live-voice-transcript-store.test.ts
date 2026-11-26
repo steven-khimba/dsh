@@ -1,6 +1,7 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { assertVersion, validateStoredEvents } from '@deepseek-ai/dsh-session-persistence';
 import type { LiveVoiceTranscriptSink } from '../apps/gateway/src/live-voice-transcript-capture.js';
+import { DurableLiveVoiceTranscript } from '../apps/gateway/src/live-voice-transcript-store.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
 
 it('stores an opted-in call as one readable and deletable private conversation', async () => {
@@ -68,4 +69,54 @@ it('retains an explicitly completed empty call with an unambiguous status', asyn
     { type: 'session/title', data: { title: 'Live voice call' } },
     { type: 'plugin:reagent.voice/transcript-status', data: { status: 'complete' } },
   ]);
+});
+
+it('recovers an abandoned bounded capture when the next opted-in call starts', async () => {
+  const { workspace } = await createWorkspaceFixture();
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  const owner = workspace as unknown as {
+    createLiveVoiceTranscript(voiceId: string): LiveVoiceTranscriptSink;
+    store: {
+      listSessions(): Array<{ header: { id: string; voiceTranscript?: boolean } }>;
+      readEvents(id: string): unknown[];
+    };
+  };
+  const abandoned = owner.createLiveVoiceTranscript('voice-abandoned');
+  await abandoned.write({
+    speaker: 'user', itemId: 'input-abandoned', part: 0, turn: 0, order: 0, text: 'Value this property.',
+  });
+  const abandonedId = owner.store.listSessions().find(candidate => candidate.header.voiceTranscript === true)!.header.id;
+
+  now.mockReturnValue(1_000_000 + 12 * 60 * 1_000);
+  await owner.createLiveVoiceTranscript('voice-too-soon').finish({ status: 'complete', reason: 'client_end' });
+  expect(owner.store.readEvents(abandonedId).at(-1)).toMatchObject({
+    type: 'plugin:reagent.voice/transcript-segment', data: { itemId: 'input-abandoned' },
+  });
+
+  now.mockReturnValue(1_000_000 + 13 * 60 * 1_000);
+  await owner.createLiveVoiceTranscript('voice-next').finish({ status: 'complete', reason: 'client_end' });
+  now.mockRestore();
+
+  expect(owner.store.readEvents(abandonedId)).toMatchObject([
+    { seq: 0, type: 'session/title', data: { title: 'Live voice call (transcription in progress)' } },
+    { seq: 1, type: 'plugin:reagent.voice/transcript-status', data: { status: 'capturing' } },
+    { seq: 2, type: 'plugin:reagent.voice/transcript-segment', data: { itemId: 'input-abandoned' } },
+    { seq: 3, type: 'user/message', data: { voiceTranscript: { itemId: 'input-abandoned' } } },
+    { seq: 4, type: 'session/title', data: { title: 'Live voice call (incomplete transcript)' } },
+    { seq: 5, type: 'plugin:reagent.voice/transcript-status', data: {
+      status: 'incomplete', reason: 'recovered_after_interruption',
+    } },
+  ]);
+});
+
+it('allows a failed terminal append to be retried idempotently', async () => {
+  const append = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('temporary')).mockResolvedValue(undefined);
+  const owner = {
+    start: async () => undefined,
+    append,
+  };
+  const transcript = new DurableLiveVoiceTranscript(owner);
+  await expect(transcript.finish({ status: 'complete', reason: 'client_end' })).rejects.toThrow('temporary');
+  await expect(transcript.finish({ status: 'complete', reason: 'client_end' })).resolves.toBeUndefined();
+  expect(append).toHaveBeenCalledTimes(2);
 });

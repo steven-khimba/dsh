@@ -42,6 +42,41 @@ describe('live voice Realtime protocol', () => {
     });
   });
 
+  it('continues valuation intake without repeating answered fields or adding a preamble', () => {
+    const update = sessionUpdate();
+    const instructions = (update.session as { instructions: string }).instructions;
+    expect(instructions).toContain('Maintain the subject, purpose, inspection scope and every volunteered property fact as one working intake across later turns');
+    expect(instructions).toContain('including after the caller interrupts or an assistant reply is cancelled');
+    expect(instructions).toContain('Never ask again for a field the caller has answered');
+    expect(instructions).toContain('If only one is missing, ask one direct question for that field only');
+    expect(instructions).toContain('immediately send the subject and all supplied details to ask_reagent_workspace');
+    expect(instructions).toContain('immediately ask exactly “What’s the valuation for, and is it a desktop review or has the property been inspected?” with no preamble');
+    expect(instructions).toContain('Never replace that question with a generic placeholder such as “Let me clarify one thing with you first.”');
+  });
+
+  it('normalises split Eircodes without guessing and recovers a missed greeting directly', () => {
+    const update = sessionUpdate();
+    const instructions = (update.session as { instructions: string }).instructions;
+    expect(instructions).toContain('put the complete candidate in eircode, even if it sounds malformed');
+    expect(instructions).toContain('Preserve every character heard, including extra characters');
+    expect(instructions).toContain('send eircode alone to get the address before asking intake questions');
+    expect(instructions).toContain('Look up a valid Eircode without reading it back');
+    expect(instructions).toContain('Read the returned address immediately.');
+    expect(instructions).toContain('wait for the caller to confirm it before continuing');
+    expect(instructions).toContain('use ask_reagent_workspace to check authorised saved chat context');
+    expect(instructions).toContain('saying exactly “I’m here now.”');
+    expect(instructions).toContain('Do not invent an explanation about playback, volume, interruption or the connection');
+  });
+
+  it('checks status for notification requests without promising a later push', () => {
+    const update = sessionUpdate();
+    const instructions = (update.session as { instructions: string }).instructions;
+    expect(instructions).toMatch(/asks to be pinged or notified later, call reagent_workspace_status immediately without a preamble/u);
+    expect(instructions).toContain('this call cannot send a later push notification');
+    expect(instructions).toContain('Mention a review handoff only when the status result says one is actually available');
+    expect(instructions).toContain('Do not promise a notification');
+  });
+
   it('parses item-keyed input transcript deltas, completions and failures', () => {
     expect(parseRealtimeVoiceEvent(JSON.stringify({
       type: 'conversation.item.input_audio_transcription.delta', item_id: 'user-1', content_index: 0, delta: 'W91 ',

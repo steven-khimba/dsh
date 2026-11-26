@@ -245,7 +245,7 @@ export function valuationTools(request: Request, userQuestions: UserQuestions): 
       name: 'lookup_eircode',
       description: 'Resolve an exact Irish Eircode using the local Residential Property Price Register and imported address sources, then the official CRO registered-office dataset on a register miss. Use the returned address and cite its source, record type and date. Professional directories and pharmacy records identify practice or business addresses. Commercial lease, nursing home and fire station records identify commercial or public premises; lease rents are not residential sale prices. Tailte Éireann records describe commercial rateable properties, planning and building-control records describe sites, and CRO matches identify registered offices. Use targeted public web search only if the tool does not resolve the address and public lookup is allowed.',
       parameters: {
-        eircode: { type: 'string', required: true, description: 'The exact Eircode, with or without a space.' },
+        eircode: { type: 'string', required: true, description: 'The complete Eircode as supplied. The lookup handles spaces and O as zero, and returns invalid_eircode when the format fails. Ask the caller to repeat an invalid Eircode before searching again.' },
         local_only: { type: 'boolean', description: 'Set true to use locally stored sources without making a public online lookup.' },
       },
       output,

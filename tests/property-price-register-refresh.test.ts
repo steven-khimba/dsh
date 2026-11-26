@@ -160,7 +160,7 @@ describe('Property Price Register snapshots', () => {
     ]), source());
     const get = vi.spyOn(files, 'get');
     const signal = new AbortController().signal;
-    await expect(lookupEircode({ eircode: 'w91y04d' }, files, signal, env.DB)).resolves.toMatchObject({
+    await expect(lookupEircode({ eircode: 'w91 yo 4d' }, files, signal, env.DB)).resolves.toMatchObject({
       outcome: 'matched', eircode: 'W91 Y04D', snapshot: { id: first.manifest.snapshotId },
       match: { address: '1 EXAMPLE ROAD, NAAS', sale_date: '2025-09-12', shard: '2025/Kildare', row: 1, coordinates: null },
     });
@@ -213,7 +213,10 @@ describe('Property Price Register snapshots', () => {
     ]), source());
     const get = vi.spyOn(files, 'get');
     const signal = new AbortController().signal;
-    await expect(lookupEircode({ eircode: '../W91 Y04D' }, files, signal, env.DB)).rejects.toThrow();
+    await expect(lookupEircode({ eircode: '../W91 Y04D' }, files, signal, env.DB))
+      .resolves.toMatchObject({ outcome: 'invalid_eircode', match: null });
+    await expect(lookupEircode({ eircode: 'W910Y04D' }, files, signal, env.DB))
+      .resolves.toMatchObject({ outcome: 'invalid_eircode', match: null });
     expect(get).not.toHaveBeenCalled();
     const brokenD1 = { prepare: vi.fn(() => { throw new Error('D1 unavailable'); }) };
     await expect(lookupEircode({ eircode: 'W91 Y04D' }, files, signal, brokenD1)).resolves.toMatchObject({ outcome: 'matched' });

@@ -20,6 +20,8 @@ capability:
                 enabled: { type: boolean }
                 consentRequired: { type: boolean }
                 supportsGreeting: { type: boolean, description: Native sessions can request a spoken opening greeting. }
+                transcriptionEnabled: { type: boolean, description: Native sessions can request a saved call transcript. }
+                valuationJobs: { type: boolean, description: Native sessions can launch saved valuation jobs. }
       default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
 
 session:
@@ -36,9 +38,30 @@ session:
       local playback before streaming microphone input. The opening greeting
       contains no workspace context and is kept out of conversation history.
       Without a greeting, wait for ready before streaming input. Use signed
-      16-bit little-endian PCM at 24 kHz mono for input and replies. Commit an
-      utterance with a commit command. Send interrupt with playback timing to
-      barge in.
+      16-bit little-endian PCM at 24 kHz mono for input and replies. A native
+      client can request serverTurns in start and check that ready echoes it.
+      With serverTurns enabled, the gateway sends speech_started and
+      speech_stopped from the provider. On speech_started, stop local playback
+      and send interrupt with any available playback timing. The provider
+      commits each utterance. Legacy clients send commit and interrupt
+      themselves.
+
+      Include addressReview set to true in start to receive an address_review
+      event with the current addressReview.id and addressReview.address when
+      a verified address is ready to review. Send an address_choice event with
+      that addressReviewId and an addressChoice of confirm or correct. The
+      gateway handles the choice in the ongoing call. Dismiss the card on
+      address_review_closed.
+
+      If the capability advertises valuationJobs, include valuationJobs set
+      to true in start to receive valuation_job
+      events for valuations launched during the call. Each event includes a
+      saved conversationId and the current job status. A completed job can
+      include a filename and referenceId for the exact Word deliverable.
+      Use the authenticated conversation history and result endpoints to
+      open it. Ending voice stops the live updates. The valuation continues
+      in the saved private conversation under ordinary workspace limits.
+
       Send end to stop the microphone and request completion. Accepted work
       can finish under the existing workspace authority after voice ends.
       Routine voice turns do not create persistent chat history.

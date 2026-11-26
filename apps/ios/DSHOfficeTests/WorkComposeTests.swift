@@ -107,7 +107,8 @@ final class WorkComposeTests: XCTestCase {
         )
         let first = ConversationComposeModel(conversationID: "one", sourceRevision: "r1", service: repository)
         first.draft = "Unsent private text"
-        await first.persistDraftNow()
+        let saved = await first.persistDraftNow()
+        XCTAssertTrue(saved)
         XCTAssertNil(first.draftStatusMessage)
 
         let restored = ConversationComposeModel(conversationID: "one", sourceRevision: "r1", service: repository)

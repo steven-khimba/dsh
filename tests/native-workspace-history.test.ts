@@ -4,6 +4,25 @@ import type { PropertyResultReference } from '../apps/gateway/src/workspace-stor
 import { createWorkspaceFixture } from './workspace-fixture.js';
 
 describe('native workspace durable history', () => {
+  it('labels partial voice segments without changing their text or exposing transcript metadata', () => {
+    const message = (text: string) => [{ type: 'text', text }];
+    const items = projectNativeTimeline([
+      {
+        seq: 1, type: 'assistant/message', surfaceOp: 'append',
+        data: { voiceTranscript: { incomplete: true, itemId: 'internal-voice-item' }, message: { content: message('What’s the valuation for, and') } },
+      },
+      {
+        seq: 2, type: 'user/message', surfaceOp: 'append',
+        data: { source: { kind: 'user' }, voiceTranscript: { incomplete: true }, content: message('It’s for') },
+      },
+      { seq: 3, type: 'assistant/message', surfaceOp: 'append', data: { message: { content: message('A typed reply.') } } },
+    ], []);
+    expect(items[0]).toMatchObject({ text: 'What’s the valuation for, and', voiceTranscriptIncomplete: true });
+    expect(items[1]).toMatchObject({ text: 'It’s for', voiceTranscriptIncomplete: true });
+    expect(items[2]).not.toHaveProperty('voiceTranscriptIncomplete');
+    expect(JSON.stringify(items)).not.toContain('internal-voice-item');
+  });
+
   it('projects only display-safe message content and paginates the real owner store', async () => {
     const { workspace } = await createWorkspaceFixture();
     const request = (path: string, body: unknown) => workspace.runtimeRequest(new Request(

@@ -15,6 +15,13 @@ struct AccountSettingsView: View {
           Section("Demo profile") {
             if let name = user.name { Text(name) }
             Text(user.email).foregroundStyle(OfficeTheme.secondaryText)
+            if let agency = model.activeOrganisationName {
+              LabeledContent("Agency", value: agency)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Agency")
+                .accessibilityValue(agency)
+                .accessibilityIdentifier("account.demo.agency")
+            }
           }
         } else {
           accountSections

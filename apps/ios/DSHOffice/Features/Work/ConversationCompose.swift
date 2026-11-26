@@ -157,8 +157,9 @@ final class ConversationComposeModel {
         }
     }
 
-    func persistDraftNow() async {
-        guard !isRetired else { return }
+    @discardableResult
+    func persistDraftNow() async -> Bool {
+        guard !isRetired else { return false }
         draftSaveTask?.cancel()
         let value = draft
         do {
@@ -169,11 +170,13 @@ final class ConversationComposeModel {
             )
             if isRetired {
                 try await service.removeDraft(conversationID: conversationID)
-                return
+                return false
             }
             if draft == value { draftStatusMessage = nil }
+            return draft == value
         } catch {
             if draft == value, !isRetired { draftStatusMessage = "Couldn’t save your draft on this iPhone." }
+            return false
         }
     }
 

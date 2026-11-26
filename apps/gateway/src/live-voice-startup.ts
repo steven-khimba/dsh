@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseRealtimeVoiceEvent } from './live-voice-realtime.js';
 import { boundedBody } from './security.js';
 
 const upstreamError = z.object({ error: z.object({ code: z.string().optional(), type: z.string().optional() }) });
@@ -81,4 +82,41 @@ export async function voiceStartup<T>(
     console.warn('live_voice_start_status', { phase, client, code: code ?? 'failed', ...(provider ? { status: provider.status } : {}) });
     throw error;
   }
+}
+
+export function configureVoiceProvider(
+  socket: WebSocket,
+  settings: Record<string, unknown>,
+  log: (event: string, code?: number) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(new Error('Live voice provider did not become ready')), 10_000);
+    const onMessage = (event: MessageEvent) => {
+      const message = parseRealtimeVoiceEvent(event.data);
+      if (message?.type === 'ready') finish();
+      if (message?.type === 'error') {
+        console.warn('live_voice_provider_status', { phase: 'configure', code: providerFailureCode(message.code) });
+        finish(new Error('Live voice provider rejected session settings'));
+      }
+    };
+    const disconnected = () => finish(new Error('Live voice provider disconnected'));
+    const onClose = (event: CloseEvent) => {
+      log('close', event.code);
+      disconnected();
+    };
+    const onError = () => {
+      log('error');
+      disconnected();
+    };
+    const finish = (error?: Error) => {
+      clearTimeout(timer); socket.removeEventListener('message', onMessage); socket.removeEventListener('close', onClose);
+      socket.removeEventListener('error', onError);
+      if (error) reject(error); else resolve();
+    };
+    socket.addEventListener('message', onMessage);
+    socket.addEventListener('close', onClose);
+    socket.addEventListener('error', onError);
+    try { socket.send(JSON.stringify(settings)); }
+    catch { log('send_failed'); disconnected(); }
+  });
 }

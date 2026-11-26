@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+#if DEBUG
+import UIKit
+#endif
 
 @MainActor
 @Observable
@@ -158,18 +161,38 @@ final class FilesModel {
 
 #if DEBUG
     struct FixtureFileRepository: WorkspaceFileServing {
+        private let preview = WorkspaceFile(
+            id: UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)),
+            filename: "Campaign summary.pdf", contentType: "application/pdf", bytes: 4_096,
+            digest: String(repeating: "0", count: 64), kind: .generated, version: 1, createdAt: 1_795_521_600_000
+        )
+
         func files(cursor _: String?) async throws -> WorkspaceFilePage {
-            WorkspaceFilePage(revision: "1", items: [], nextCursor: nil)
+            WorkspaceFilePage(revision: "1", items: [preview], nextCursor: nil)
         }
-        func file(id _: UUID) async throws -> WorkspaceFile {
-            throw DocumentConsumerError.invalidMetadata
-        }
-
-        func presentation(for _: WorkspaceFile) async throws -> DocumentPresentation {
-            throw DocumentConsumerError.unsupportedContentType
+        func file(id: UUID) async throws -> WorkspaceFile {
+            guard id == preview.id else { throw DocumentConsumerError.invalidMetadata }
+            return preview
         }
 
-        func close(_: DocumentPresentation) async {}
+        @MainActor
+        func presentation(for file: WorkspaceFile) async throws -> DocumentPresentation {
+            guard file.id == preview.id else { throw DocumentConsumerError.invalidMetadata }
+            let id = UUID()
+            let url = FileManager.default.temporaryDirectory.appending(path: "fixture-\(id).pdf")
+            let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842))
+            try renderer.writePDF(to: url) { context in
+                context.beginPage()
+                ("Campaign summary" as NSString).draw(
+                    at: CGPoint(x: 52, y: 52), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 28)]
+                )
+            }
+            return DocumentPresentation(id: id, filename: file.filename, kind: .pdf, files: [url])
+        }
+
+        func close(_ presentation: DocumentPresentation) async {
+            for file in presentation.files { try? FileManager.default.removeItem(at: file) }
+        }
         func purgeDocuments() async {}
     }
 #endif

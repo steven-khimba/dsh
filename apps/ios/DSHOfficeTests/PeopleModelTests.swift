@@ -35,6 +35,25 @@ private actor PeopleStub: PeopleServing {
 }
 
 final class PeopleModelTests: XCTestCase {
+    func testContactLinksUseOneRecipientAndTheSystemApps() {
+        let mobile = "  +44 (7700) 900-142  "
+        XCTAssertEqual(PeopleContactAction.call.url(for: mobile)?.absoluteString, "tel:+447700900142")
+        XCTAssertEqual(PeopleContactAction.message.url(for: mobile)?.absoluteString, "sms:+447700900142")
+        XCTAssertEqual(PeopleContactAction.call.url(for: "087 123 4567")?.absoluteString, "tel:0871234567")
+        let email = PeopleContactAction.email.url(for: " ada+sales@example.test ")
+        XCTAssertEqual(email?.absoluteString, "mailto:ada+sales@example.test")
+        XCTAssertNil(email?.query)
+    }
+
+    func testContactLinksRejectMissingNumbersAndAdditionalRecipients() {
+        for value in ["", "+", "+44 (0)7700 900 142", "087 123 4567, 088 234 5678", "087 123 4567\n456"] {
+            XCTAssertNil(PeopleContactAction.call.url(for: value))
+            XCTAssertNil(PeopleContactAction.message.url(for: value))
+        }
+        XCTAssertNil(PeopleContactAction.email.url(for: "ada@example.test;grace@example.test"))
+        XCTAssertNil(PeopleContactAction.email.url(for: "ada@example.test\nBcc: grace@example.test"))
+    }
+
     @MainActor
     func testDirectoryStateAndSearchStayWithEachPeopleSection() async {
         let model = PeopleModel(repository: PeopleStub())

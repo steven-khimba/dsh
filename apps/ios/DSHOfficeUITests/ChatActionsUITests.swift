@@ -1,0 +1,144 @@
+import XCTest
+
+final class ChatActionsUITests: XCTestCase {
+    @MainActor
+    func testSavedCallLabelsClippedSpeech() {
+        let app = launchChatFixture()
+        let conversation = app.staticTexts["Viewing notes"]
+        XCTAssertTrue(conversation.waitForExistence(timeout: 5))
+        conversation.tap()
+        XCTAssertTrue(app.staticTexts["What’s the valuation for, and"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Incomplete voice segment"].exists)
+    }
+
+    @MainActor
+    func testDeleteConversationAlertIsCentredAndTargetsTheSwipedRow() {
+        let app = launchChatFixture()
+        let target = app.staticTexts["Quarterly vendor update"]
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+
+        revealActions(for: "Quarterly vendor update", in: app)
+        let deleteAction = app.buttons["Delete"]
+        XCTAssertTrue(deleteAction.waitForExistence(timeout: 3))
+        deleteAction.tap()
+
+        let alert = app.alerts["Delete conversation?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        XCTAssertLessThan(abs(alert.frame.midX - app.frame.midX), 2)
+        XCTAssertLessThan(abs(alert.frame.midY - app.frame.midY), app.frame.height * 0.2)
+        XCTAssertTrue(alert.staticTexts[
+            "“Quarterly vendor update” and its draft will be permanently removed from your workspace."
+        ].exists)
+        attachScreenshot(from: app, name: "Centred conversation deletion alert")
+
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(target.waitForExistence(timeout: 3))
+        revealActions(for: "Quarterly vendor update", in: app)
+        XCTAssertTrue(deleteAction.waitForExistence(timeout: 3))
+        deleteAction.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        alert.buttons["Delete conversation"].tap()
+        XCTAssertTrue(target.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Preparing the campaign"].exists)
+    }
+
+    @MainActor
+    func testChatSearchMatchesAndClearsAnEmptyResult() {
+        let app = launchChatFixture()
+        let search = app.searchFields["Search conversation titles"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Vendor")
+        XCTAssertTrue(app.staticTexts["Vendor follow-up"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["Preparing the campaign"].exists)
+
+        app.buttons["Clear text"].tap()
+        search.typeText("No matching title")
+        XCTAssertTrue(app.staticTexts["Vendor follow-up"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any)["work.search.empty"].firstMatch.waitForExistence(timeout: 3))
+        attachScreenshot(from: app, name: "Chat search with no results")
+        app.buttons["Clear text"].tap()
+        XCTAssertTrue(app.staticTexts["Preparing the campaign"].waitForExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testRenamesConversationAfterValidatingTheTitle() {
+        let app = launchChatFixture()
+        let target = app.staticTexts["Vendor follow-up"]
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+        revealActions(for: "Vendor follow-up", in: app)
+        app.buttons["Rename"].tap()
+        let title = app.descendants(matching: .any)["work.rename.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        let save = app.navigationBars["Rename conversation"].buttons["Save"]
+        XCTAssertFalse(save.isEnabled)
+
+        title.tap(withNumberOfTaps: 3, numberOfTouches: 1)
+        title.typeText(" ")
+        XCTAssertFalse(save.isEnabled)
+        title.tap(withNumberOfTaps: 3, numberOfTouches: 1)
+        title.typeText("Vendor update ready")
+        XCTAssertTrue(save.isEnabled)
+        attachScreenshot(from: app, name: "Validated conversation title")
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Vendor update ready"].waitForExistence(timeout: 5))
+        XCTAssertFalse(target.exists)
+    }
+
+    @MainActor
+    func testForkConversationCanBeCancelledThenConfirmed() {
+        let app = launchChatFixture()
+        let source = app.staticTexts["Viewing notes"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        revealActions(for: "Viewing notes", in: app)
+        app.buttons["Fork"].tap()
+        let alert = app.alerts["Fork conversation?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        XCTAssertTrue(alert.staticTexts[
+            "Copy “Viewing notes” through its latest completed turn. The original will remain in Chat."
+        ].exists)
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(source.waitForExistence(timeout: 3))
+
+        revealActions(for: "Viewing notes", in: app)
+        app.buttons["Fork"].tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        alert.buttons["Fork conversation"].tap()
+        XCTAssertTrue(app.navigationBars["Fork of Viewing notes"].waitForExistence(timeout: 5))
+        attachScreenshot(from: app, name: "Forked conversation")
+    }
+
+    @MainActor
+    private func launchChatFixture() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--agency-fixture"]
+        app.launch()
+        let chat = app.tabBars.buttons["Chat"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 5))
+        chat.tap()
+        return app
+    }
+
+    @MainActor
+    private func revealActions(for title: String, in app: XCUIApplication, line: UInt = #line) {
+        let label = app.staticTexts[title]
+        XCTAssertTrue(label.waitForExistence(timeout: 3), line: line)
+        let row = app.cells.containing(.staticText, identifier: title).firstMatch
+        if row.exists {
+            row.swipeLeft()
+            return
+        }
+        let verticalOffset = (label.frame.midY - app.frame.minY) / app.frame.height
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.87, dy: verticalOffset))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.24, dy: verticalOffset))
+        start.press(forDuration: 0.05, thenDragTo: end)
+    }
+
+    @MainActor
+    private func attachScreenshot(from app: XCUIApplication, name: String) {
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+}

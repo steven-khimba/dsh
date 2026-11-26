@@ -274,7 +274,7 @@ struct ConversationHistoryView: View {
 
     private func captureAction(for item: ConversationTimelineItem) -> (() -> Void)? {
         guard todoMessageCapture != nil, !item.captureUnavailable,
-              case let .message(sequence, _, _, text, _, _, _, _) = item else { return nil }
+              case let .message(sequence, _, _, text, _, _, _, _, _) = item else { return nil }
         let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return nil }
         return {
@@ -339,10 +339,11 @@ struct TimelineItemView: View {
 
     var body: some View {
         switch item {
-        case let .message(_, time, role, text, truncated, attachments, _, _):
+        case let .message(_, time, role, text, truncated, attachments, _, _, incomplete):
             ConversationMessageRow(
                 role: role, text: text, time: time, attachments: attachments,
-                textTruncated: truncated, captureMessage: captureMessage, webURL: webURL
+                textTruncated: truncated, voiceTranscriptIncomplete: incomplete,
+                captureMessage: captureMessage, webURL: webURL
             )
         case let .result(_, time, referenceId, filename, contentType, bytes, digest, version, createdAt, attribution):
             VStack(alignment: .leading, spacing: 6) {
@@ -401,6 +402,7 @@ private struct ConversationMessageRow: View {
     let time: Double?
     let attachments: [TimelineAttachment]
     let textTruncated: Bool
+    let voiceTranscriptIncomplete: Bool
     let captureMessage: (() -> Void)?
     let webURL: URL?
 
@@ -441,6 +443,9 @@ private struct ConversationMessageRow: View {
         VStack(alignment: .leading, spacing: 6) {
             if !text.isEmpty {
                 Text(text).textSelection(.enabled)
+            }
+            if voiceTranscriptIncomplete {
+                Text("Incomplete voice segment").font(.caption).foregroundStyle(OfficeTheme.secondaryText)
             }
             ForEach(attachments) { attachment in
                 Label {

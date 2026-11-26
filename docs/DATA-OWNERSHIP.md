@@ -69,9 +69,11 @@ The transcript conversation is visible in the user's normal private history and
 can be read or deleted there. Conversation deletion removes its local events and
 trace archive; workspace deletion removes all of them. Where `TRACE_ARCHIVE` is
 configured, the transcript uses the same private EU archive and deletion fences
-as other private conversations. No raw audio is archived. Process loss can leave
-a capture marked in progress, which is deliberately distinguishable from a
-completed transcript rather than being represented as complete.
+as other private conversations. No raw audio is archived. Transcript completion
+is persisted before workspace runtime shutdown. If process loss still abandons a
+bounded capture, a later opted-in call can convert its stored segments into an
+incomplete conversation once it is older than the maximum call and drain window.
+Recovery records an explicit reason and never represents the capture as complete.
 
 Voice can use the existing workspace storage for the opted-in transcript and bounded coordination metadata,
 such as a quota or a content-free operation receipt. Any such state is scoped to

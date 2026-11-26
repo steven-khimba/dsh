@@ -29,6 +29,56 @@ function pcm(bytes: number) {
 afterEach(() => vi.useRealTimers());
 
 describe('live voice transcript capture', () => {
+  it('finalises while accepted workspace work is still draining', async () => {
+    let settle!: () => void;
+    const settled = new Promise<void>(resolve => { settle = resolve; });
+    const sink = { write: vi.fn(async () => {}), finish: vi.fn(async () => {}) };
+    const { connection, runtime } = baseConnection({
+      transcript: new LiveVoiceTranscriptCapture(sink), activeTurn: { settled },
+    });
+
+    connection.finish('client_end');
+    await vi.waitFor(() => expect(sink.finish).toHaveBeenCalledWith({ status: 'complete', reason: 'client_end' }));
+    expect(runtime.end).not.toHaveBeenCalled();
+
+    connection.activeTurn = undefined;
+    settle();
+    await connection.finalising;
+    expect(runtime.end).toHaveBeenCalledOnce();
+  });
+
+  it('persists the terminal status before a slow workspace runtime drain completes', async () => {
+    let finishRuntime!: (value: { draining: false }) => void;
+    const runtimeEnd = new Promise<{ draining: false }>(resolve => { finishRuntime = resolve; });
+    const sink = { write: vi.fn(async () => {}), finish: vi.fn(async () => {}) };
+    const { connection, runtime } = baseConnection({ transcript: new LiveVoiceTranscriptCapture(sink) });
+    runtime.end.mockReturnValue(runtimeEnd);
+
+    connection.finish('client_end');
+    await vi.waitFor(() => expect(sink.finish).toHaveBeenCalledWith({ status: 'complete', reason: 'client_end' }));
+    expect(runtime.end).toHaveBeenCalledExactlyOnceWith({ voiceId: 'voice-test' });
+    expect(connection.state).toBe('draining');
+
+    finishRuntime({ draining: false });
+    await connection.finalising;
+    expect(connection.state).toBe('closed');
+  });
+
+  it('retries a transient terminal persistence failure before runtime shutdown', async () => {
+    vi.useFakeTimers();
+    const sink = {
+      write: vi.fn(async () => {}),
+      finish: vi.fn().mockRejectedValueOnce(new Error('temporary')).mockResolvedValue(undefined),
+    };
+    const { connection, runtime } = baseConnection({ transcript: new LiveVoiceTranscriptCapture(sink) });
+    connection.finish('client_end');
+    await vi.advanceTimersByTimeAsync(100);
+    await connection.finalising;
+
+    expect(sink.finish).toHaveBeenCalledTimes(2);
+    expect(runtime.end).toHaveBeenCalledOnce();
+  });
+
   it('retains both speakers in call order when caller transcription finishes late', async () => {
     const sink = { write: vi.fn(async () => {}), finish: vi.fn(async () => {}) };
     const { connection, browser } = baseConnection({ transcript: new LiveVoiceTranscriptCapture(sink) });
@@ -58,6 +108,37 @@ describe('live voice transcript capture', () => {
       itemId: 'caller-item', part: 0, speaker: 'user', turn: 1, order: 0, text: 'Please check', incomplete: true,
     });
     expect(sink.finish).toHaveBeenCalledWith({ status: 'incomplete', reason: 'stopped' });
+  });
+
+  it('marks an unacknowledged committed buffer incomplete before Stop snapshots status', async () => {
+    const sink = { write: vi.fn(async () => {}), finish: vi.fn(async () => {}) };
+    const { connection } = baseConnection({ transcript: new LiveVoiceTranscriptCapture(sink), bufferedAudio: true });
+    connection.commit();
+
+    await connection.stop();
+
+    expect(sink.finish).toHaveBeenCalledWith({ status: 'incomplete', reason: 'stopped' });
+  });
+
+  it('captures a caller turn acknowledged within the graceful end window', async () => {
+    vi.useFakeTimers();
+    const sink = { write: vi.fn(async () => {}), finish: vi.fn(async () => {}) };
+    const { connection } = baseConnection({ transcript: new LiveVoiceTranscriptCapture(sink), bufferedAudio: true });
+    const receive = (event: object) => connection.receiveProvider(JSON.stringify(event));
+    connection.commit();
+    connection.finish('client_end');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sink.finish).not.toHaveBeenCalled();
+
+    receive({ type: 'input_audio_buffer.committed', item_id: 'caller-item' });
+    receive({ type: 'response.created', response: { id: 'response-1' } });
+    receive({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'caller-item',
+      content_index: 0, transcript: 'It’s for probate.' });
+    receive(speechDone);
+    await connection.finalising;
+
+    expect(sink.write).toHaveBeenCalledWith(expect.objectContaining({ speaker: 'user', text: 'It’s for probate.' }));
+    expect(sink.finish).toHaveBeenCalledWith({ status: 'complete', reason: 'client_end' });
   });
 });
 

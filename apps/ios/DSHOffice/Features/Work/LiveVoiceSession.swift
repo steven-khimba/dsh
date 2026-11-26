@@ -18,6 +18,7 @@ protocol LiveVoiceAudioServing: AnyObject {
     func stopRingback()
     func setOutputRoute(_ route: LiveVoiceOutputRoute) throws
     func setOutputRouteChangeHandler(_ handler: (@MainActor (LiveVoiceOutputRoute) -> Void)?)
+    func setMicrophoneMuted(_ muted: Bool)
     func startActivitySound()
     func stopActivitySound()
     func start(
@@ -53,12 +54,14 @@ final class LiveVoiceSession {
     @ObservationIgnored private var socket: (any LiveVoiceSocket)?
     @ObservationIgnored private var attempt: UUID?
     @ObservationIgnored private var frames: [URLSessionWebSocketTask.Message] = []
-    @ObservationIgnored private var speech = LiveVoiceSpeech()
+    private var providerSpeechActive = false
+    private var addressChoicePending = false
     @ObservationIgnored private var playbackTiming = false
     @ObservationIgnored private var playbackSegment: String?
     @ObservationIgnored private var acceptsPlayback = false
     @ObservationIgnored private var greeting = Greeting.unavailable
     @ObservationIgnored private var requestsTranscription = false
+    @ObservationIgnored private var requestsValuationJobs = false
     @ObservationIgnored private var eventFailure: String?
     @ObservationIgnored private var workspacePending = false
 
@@ -67,6 +70,16 @@ final class LiveVoiceSession {
     private(set) var handoffs: [LiveVoiceHandoff] = []
     private(set) var outputRoute = LiveVoiceOutputRoute.speaker
     private(set) var activitySoundsEnabled = true
+    private(set) var isPlayingReply = false
+    private(set) var isMicrophoneMuted = false
+    private(set) var callStartedAt: Date?
+    private(set) var addressReview: LiveVoiceAddressReview?
+    private(set) var valuationJob: LiveVoiceValuationJob?
+
+    var canChooseAddress: Bool {
+        state == .listening && addressReview != nil && !addressChoicePending
+            && !providerSpeechActive && !isPlayingReply && !audio.isPlaying
+    }
 
     var isActive: Bool {
         switch state {
@@ -99,7 +112,8 @@ final class LiveVoiceSession {
         outputRoute = audio.outputRoute
         self.openSocket = openSocket
         startCommand = LiveVoiceCommand(
-            type: .start, workspaceId: workspaceID, organisationId: organisationID, sourceSessionId: sourceSessionID
+            type: .start, workspaceId: workspaceID, organisationId: organisationID, sourceSessionId: sourceSessionID,
+            serverTurns: true, addressReview: true
         )
     }
 
@@ -107,12 +121,14 @@ final class LiveVoiceSession {
         if attempt != nil { reset() }
     }
 
-    func start(expectGreeting: Bool = false, saveTranscript: Bool = false) {
+    func start(expectGreeting: Bool = false, saveTranscript: Bool = false, supportsValuationJobs: Bool = false) {
         guard !isActive else { return }
         let id = UUID()
         attempt = id
         greeting = expectGreeting ? .requested : .unavailable
         requestsTranscription = saveTranscript
+        requestsValuationJobs = supportsValuationJobs
+        valuationJob = nil
         handoffs.removeAll()
         message = nil
         state = .connecting
@@ -152,6 +168,7 @@ final class LiveVoiceSession {
     func suspend() {
         // Closing the socket makes the gateway finish work it already accepted.
         reset()
+        valuationJob = nil
         handoffs.removeAll()
         message = nil
         state = .idle
@@ -177,6 +194,24 @@ final class LiveVoiceSession {
         updateActivitySound()
     }
 
+    func setMicrophoneMuted(_ muted: Bool) {
+        guard isActive, state != .ending, muted != isMicrophoneMuted else { return }
+        isMicrophoneMuted = muted
+        audio.setMicrophoneMuted(muted)
+        if muted {
+            frames.removeAll { frame in
+                if case .data = frame { return true }
+                return false
+            }
+        }
+    }
+
+    func chooseAddress(_ choice: LiveVoiceAddressChoice) {
+        guard canChooseAddress, let id = attempt, let review = addressReview else { return }
+        addressChoicePending = true
+        send(LiveVoiceCommand(type: .addressChoice, addressReviewId: review.id, addressChoice: choice), id: id)
+    }
+
     private func beginRinging(_ id: UUID) -> Bool {
         guard attempt == id else { return false }
         do {
@@ -199,6 +234,7 @@ final class LiveVoiceSession {
         var command = startCommand
         if greeting == .requested { command.greet = true }
         if requestsTranscription { command.transcription = true }
+        if requestsValuationJobs { command.valuationJobs = true }
         send(command, id: id)
         return true
     }
@@ -243,10 +279,16 @@ final class LiveVoiceSession {
         audio.setOutputRouteChangeHandler(nil)
         audio.stop()
         frames.removeAll()
-        speech = LiveVoiceSpeech()
+        providerSpeechActive = false
         acceptsPlayback = false
+        isPlayingReply = false
+        isMicrophoneMuted = false
+        callStartedAt = nil
+        addressReview = nil
+        addressChoicePending = false
         greeting = .unavailable
         requestsTranscription = false
+        requestsValuationJobs = false
         playbackSegment = nil
         playbackTiming = false
         workspacePending = false
@@ -322,6 +364,13 @@ private extension LiveVoiceSession {
         switch event.type {
         case .ready:
             if state == .connecting { ready(event, id: id) }
+        case .speechStarted:
+            beginProviderSpeech(id)
+        case .speechStopped:
+            guard providerSpeechActive else { return }
+            providerSpeechActive = false
+            state = .working
+            updateActivitySound()
         case .transcript:
             if event.final == true, state == .listening {
                 state = .working
@@ -335,13 +384,9 @@ private extension LiveVoiceSession {
         case .working:
             workspacePending = event.workspacePending == true
             updateActivitySound()
-        case .reply:
-            guard state != .connecting else { return }
-            for handoff in event.handoffs {
-                handoffs.removeAll { $0.destination == handoff.destination }
-                handoffs.append(handoff)
-            }
-            handoffs = Array(handoffs.suffix(4))
+        case .reply: addHandoffs(event.handoffs)
+        case .valuationJob: valuationJob = event.valuationJob
+        case .addressReview, .addressReviewClosed: updateAddressReview(event.addressReview)
         case .speaking where state == .connecting && greeting == .ready:
             audio.stopActivitySound()
             playbackSegment = event.playbackSegment
@@ -351,7 +396,7 @@ private extension LiveVoiceSession {
             playbackSegment = event.playbackSegment
             audio.beginPlaybackSegment(playbackSegment)
         case .speaking:
-            guard state == .listening || state == .working || state == .speaking, !speech.isSpeaking else { return }
+            guard [.listening, .working, .speaking].contains(state), !providerSpeechActive else { return }
             playbackSegment = event.playbackSegment
             audio.beginPlaybackSegment(playbackSegment)
             acceptsPlayback = true
@@ -374,6 +419,22 @@ private extension LiveVoiceSession {
         }
     }
 
+    func addHandoffs(_ additions: [LiveVoiceHandoff]) {
+        guard state != .connecting else { return }
+        for handoff in additions {
+            handoffs.removeAll { $0.destination == handoff.destination }
+            handoffs.append(handoff)
+        }
+        handoffs = Array(handoffs.suffix(4))
+    }
+
+    func updateAddressReview(_ review: LiveVoiceAddressReview?) {
+        guard isActive, state != .connecting, state != .ending else { return }
+        if let review, addressReview?.id == review.id { return }
+        addressReview = review
+        addressChoicePending = false
+    }
+
     func handleError(_ failure: String, id: UUID) {
         if state == .connecting || state == .greeting {
             finish(id, failure: failure)
@@ -381,13 +442,19 @@ private extension LiveVoiceSession {
         }
         eventFailure = failure
         message = failure
+        addressChoicePending = false
         acceptsPlayback = false
         playbackSegment = nil
         audio.clearPlayback()
+        isPlayingReply = false
         if state == .speaking || state == .working { state = .listening }
     }
 
     func ready(_ event: LiveVoiceServerEvent, id: UUID) {
+        guard event.serverTurns == true else {
+            finish(id, failure: "Live voice needs a server update. Try again later.")
+            return
+        }
         playbackTiming = event.playbackTiming == true
         if greeting == .requested {
             guard startAudio(id) else { return }
@@ -409,6 +476,7 @@ private extension LiveVoiceSession {
             state = .greeting
         }
         audio.enqueuePlayback(data)
+        isPlayingReply = audio.isPlaying
     }
 
     func listen() {
@@ -428,6 +496,7 @@ private extension LiveVoiceSession {
                     id, sendEnd: true, interruption: "Live audio was interrupted. Accepted work can still finish."
                 )
             })
+            callStartedAt = Date()
             return true
         } catch {
             finish(id, failure: "Live audio could not start. Check your microphone and try again.")
@@ -436,102 +505,44 @@ private extension LiveVoiceSession {
     }
 
     func playbackDrained(_ id: UUID) {
-        guard attempt == id, !acceptsPlayback, state == .greeting || state == .speaking else { return }
+        guard attempt == id else { return }
+        isPlayingReply = false
+        guard !acceptsPlayback, state == .greeting || state == .speaking else { return }
         listen()
     }
 
     func input(_ pcm: Data, id: UUID) {
-        guard attempt == id, state != .connecting, state != .ending else { return }
-        if state == .greeting {
-            if !acceptsPlayback, !audio.isPlaying { listen() }
-            return
-        }
-        if state == .speaking, !acceptsPlayback, !audio.isPlaying { state = .listening }
-        let update = speech.consume(pcm)
-        if update.started {
-            audio.stopActivitySound()
-            interruptIfNeeded(id)
-        }
-        for bytes in update.frames { enqueue(.data(bytes), id: id) }
-        if update.ended {
-            send(LiveVoiceCommand(type: .commit), id: id)
-            if attempt == id { state = .working }
-            updateActivitySound()
-        }
+        guard attempt == id, [.listening, .working, .speaking].contains(state),
+              !pcm.isEmpty, pcm.count <= 64 * 1_024, pcm.count.isMultiple(of: 2) else { return }
+        // Keep provider turn detection running with synthetic silence while the microphone is muted.
+        enqueue(.data(isMicrophoneMuted ? Data(count: pcm.count) : pcm), id: id)
     }
 
     func updateActivitySound() {
         let canPlay = state == .working || state == .listening
-        let shouldPlay = activitySoundsEnabled && workspacePending && canPlay && !speech.isSpeaking
+        let shouldPlay = activitySoundsEnabled && workspacePending && canPlay && !providerSpeechActive
         if shouldPlay { audio.startActivitySound() } else { audio.stopActivitySound() }
     }
 
-    func interruptIfNeeded(_ id: UUID) {
+    func beginProviderSpeech(_ id: UUID) {
+        guard [.listening, .working, .speaking].contains(state), !providerSpeechActive else { return }
+        providerSpeechActive = true
+        audio.stopActivitySound()
         handoffs.removeAll()
         message = nil
         eventFailure = nil
         let beforePlayback = playbackTiming && state == .working && !audio.isPlaying
-        guard beforePlayback || audio.isPlaying || state == .speaking else { return }
+        let reportPlayback = playbackTiming && (audio.isPlaying || state == .speaking)
         acceptsPlayback = false
         let position = audio.clearPlayback()
+        isPlayingReply = false
         send(LiveVoiceCommand(
             type: .interrupt,
-            playedMs: playbackTiming && !beforePlayback ? min(position.playedMilliseconds, 120_000) : nil,
+            playedMs: reportPlayback ? min(position.playedMilliseconds, 120_000) : nil,
             beforePlayback: beforePlayback ? true : nil,
-            playbackSegment: playbackTiming && !beforePlayback ? position.segment ?? playbackSegment : nil
+            playbackSegment: reportPlayback ? position.segment ?? playbackSegment : nil
         ), id: id)
         playbackSegment = nil
         if attempt == id { state = .listening }
-    }
-}
-
-struct LiveVoiceSpeech {
-    struct Update {
-        var frames: [Data] = []
-        var started = false
-        var ended = false
-    }
-
-    private static let preRollBytes = 24_000 * 2 * 120 / 1_000
-    private static let pauseBytes = 24_000 * 2 * 500 / 1_000
-    private var preRoll = Data()
-    private var quietBytes = 0
-    private var backgroundRMS = 0.001
-    private(set) var isSpeaking = false
-
-    private static func validFrame(_ frame: Data) -> Bool {
-        !frame.isEmpty && frame.count <= 64 * 1_024 && frame.count.isMultiple(of: 2)
-    }
-
-    mutating func consume(_ frame: Data) -> Update {
-        guard Self.validFrame(frame) else { return Update() }
-        let rms = Self.rms(frame)
-        let threshold = isSpeaking ? max(0.003, backgroundRMS * 1.6) : max(0.004, backgroundRMS * 2.5)
-        let audible = rms >= threshold
-        let started = audible && !isSpeaking
-        guard isSpeaking || audible else {
-            backgroundRMS += (min(rms, 0.012) - backgroundRMS) * 0.12
-            preRoll.append(frame)
-            if preRoll.count > Self.preRollBytes { preRoll.removeFirst(preRoll.count - Self.preRollBytes) }
-            return Update()
-        }
-        let frames = started && !preRoll.isEmpty ? [preRoll, frame] : [frame]
-        preRoll.removeAll()
-        quietBytes = audible ? 0 : quietBytes + frame.count
-        let ended = quietBytes >= Self.pauseBytes
-        isSpeaking = !ended
-        if ended { quietBytes = 0 }
-        return Update(frames: frames, started: started, ended: ended)
-    }
-
-    private static func rms(_ pcm: Data) -> Double {
-        let sum = pcm.withUnsafeBytes { bytes in
-            stride(from: 0, to: bytes.count, by: 2).reduce(0.0) { total, offset in
-                let value = bytes.loadUnaligned(fromByteOffset: offset, as: Int16.self)
-                let normalised = Double(Int16(littleEndian: value)) / 32_768
-                return total + normalised * normalised
-            }
-        }
-        return (sum / Double(pcm.count / 2)).squareRoot()
     }
 }

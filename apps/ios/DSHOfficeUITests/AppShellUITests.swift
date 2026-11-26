@@ -11,12 +11,13 @@ final class AppShellUITests: XCTestCase {
         XCTAssertTrue(enterDemo.waitForExistence(timeout: 5))
         enterDemo.tap()
         XCTAssertTrue(app.tabBars.buttons["Today"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Coonan Property"].exists)
         XCTAssertFalse(app.buttons["account.sign-in-google"].exists)
 
         app.buttons["account.settings"].tap()
         XCTAssertTrue(app.staticTexts["Steven Kearney"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["stevenkearney@gmail.com"].exists)
+        let agency = app.descendants(matching: .any)["account.demo.agency"].firstMatch
+        XCTAssertEqual(agency.value as? String, "Coonan Property")
         app.buttons["account.sign-out"].tap()
         XCTAssertTrue(enterDemo.waitForExistence(timeout: 5))
         enterDemo.tap()
@@ -151,6 +152,26 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
+    func testOpensAndClosesWorkspacePDF() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--agency-fixture"]
+        app.launch()
+
+        let chat = app.tabBars.buttons["Chat"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 5))
+        chat.tap()
+        app.navigationBars["Chat"].buttons["work.more"].tap()
+        app.buttons["Files"].tap()
+        let file = app.staticTexts["Campaign summary.pdf"]
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        file.tap()
+        XCTAssertTrue(app.navigationBars["Campaign summary.pdf"].waitForExistence(timeout: 5))
+        attachScreenshot(from: app, name: "Workspace PDF preview")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testConversationEntryAndComposer() {
         let app = XCUIApplication()
         app.launchArguments = ["--agency-fixture"]
@@ -238,5 +259,133 @@ final class AppShellUITests: XCTestCase {
         XCTAssertTrue(app.tabBars.buttons["More"].exists)
         XCTAssertFalse(app.tabBars.buttons["Today"].exists)
         XCTAssertFalse(app.tabBars.buttons["People"].exists)
+    }
+}
+
+extension AppShellUITests {
+    @MainActor
+    func testTodayPresentsEveryFixtureSectionAndOpensRecentWork() {
+        let app = launchAgencyFixture()
+
+        XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Up next"].exists)
+        XCTAssertTrue(app.staticTexts["Shared"].exists)
+        XCTAssertTrue(app.staticTexts["Coach House Yard, Celbridge, Co. Kildare"].exists)
+        XCTAssertTrue(app.staticTexts["Review property details"].exists)
+        XCTAssertTrue(app.staticTexts["Continue working"].exists)
+        XCTAssertTrue(app.staticTexts["Private"].exists)
+        XCTAssertTrue(app.staticTexts["Preparing the campaign"].exists)
+        XCTAssertTrue(app.staticTexts["Scheduled deliveries"].exists)
+        XCTAssertTrue(app.staticTexts["No scheduled deliveries in the next seven days."].exists)
+
+        app.buttons["today.conversation.conversation-1"].tap()
+        XCTAssertTrue(app.navigationBars["Preparing the campaign"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Prepare the campaign summary."].exists)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testPropertiesSearchesForMatchesAndNoResultsThenShowsAllFacts() {
+        let app = launchAgencyFixture()
+        app.tabBars.buttons["Properties"].tap()
+
+        let search = app.searchFields["Search properties"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Coach")
+        XCTAssertTrue(app.staticTexts["Coach House Yard"].waitForExistence(timeout: 3))
+        app.buttons["Clear text"].tap()
+        search.typeText("Missing")
+        XCTAssertTrue(app.staticTexts["Coach House Yard"].waitForNonExistence(timeout: 3))
+        app.buttons["Clear text"].tap()
+        XCTAssertTrue(app.staticTexts["Coach House Yard"].waitForExistence(timeout: 3))
+
+        app.staticTexts["Coach House Yard"].tap()
+        XCTAssertTrue(app.navigationBars["Coach House Yard"].waitForExistence(timeout: 5))
+        for value in ["€725,000", "For Sale", "Residential", "House", "4", "3", "182 m²"] {
+            assertText(value, in: app)
+        }
+        assertReadOnlyPropertyNotice(in: app)
+    }
+
+    @MainActor
+    func testPeopleSearchesEveryDirectoryAndOpensContactActions() {
+        let app = launchAgencyFixture()
+        app.tabBars.buttons["People"].tap()
+
+        let search = app.searchFields["Search people"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Ada")
+        app.keyboards.buttons["Search"].tap()
+        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 3))
+        app.buttons["Clear text"].tap()
+        search.typeText("Missing")
+        app.keyboards.buttons["Search"].tap()
+        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForNonExistence(timeout: 3))
+        app.buttons["Clear text"].tap()
+        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 3))
+
+        selectPeopleDirectory("Organisations", in: app)
+        XCTAssertTrue(app.searchFields["Search organisations"].waitForExistence(timeout: 3))
+        exerciseAndClearSearch(app.searchFields["Search organisations"], in: app)
+        selectPeopleDirectory("Groups", in: app)
+        XCTAssertTrue(app.searchFields["Search groups"].waitForExistence(timeout: 3))
+        exerciseAndClearSearch(app.searchFields["Search groups"], in: app)
+        selectPeopleDirectory("Staff", in: app)
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["grace@example.test"].exists)
+        XCTAssertTrue(app.staticTexts["Staff details are read only."].exists)
+        let staffSearch = app.searchFields["Search staff"]
+        staffSearch.tap()
+        staffSearch.typeText("Missing")
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForNonExistence(timeout: 3))
+        app.buttons["Clear text"].tap()
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 3))
+
+        selectPeopleDirectory("People", in: app)
+        app.staticTexts["Ada Lovelace"].tap()
+        XCTAssertTrue(app.navigationBars["Ada Lovelace"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Email ada@example.test"].exists)
+        XCTAssertTrue(app.buttons["Copy ada@example.test"].exists)
+        XCTAssertTrue(app.staticTexts["Mobile"].exists)
+        XCTAssertTrue(app.staticTexts["+44 7700 900 142"].exists)
+        XCTAssertTrue(app.buttons["Call +44 7700 900 142"].isHittable)
+        XCTAssertTrue(app.buttons["Message +44 7700 900 142"].isHittable)
+        attachScreenshot(from: app, name: "People contact actions")
+        XCTAssertTrue(app.staticTexts["No connected records."].exists)
+        XCTAssertTrue(app.staticTexts["Contact details are read only."].exists)
+    }
+
+    @MainActor
+    private func launchAgencyFixture() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--agency-fixture"]
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func selectPeopleDirectory(_ title: String, in app: XCUIApplication) {
+        let closeSearch = app.buttons["Close"]
+        if closeSearch.exists { closeSearch.tap() }
+        app.buttons["people.directory-menu"].tap()
+        app.cells.buttons[title].tap()
+    }
+
+    @MainActor
+    private func exerciseAndClearSearch(_ search: XCUIElement, in app: XCUIApplication) {
+        search.tap()
+        search.typeText("Missing")
+        XCTAssertEqual(search.value as? String, "Missing")
+        app.buttons["Clear text"].tap()
+    }
+
+    @MainActor
+    private func assertText(_ text: String, in app: XCUIApplication, line: UInt = #line) {
+        let element = app.staticTexts[text]
+        for _ in 0..<3 where !element.exists { app.swipeUp() }
+        XCTAssertTrue(element.waitForExistence(timeout: 3), "Missing text: \(text)", line: line)
     }
 }

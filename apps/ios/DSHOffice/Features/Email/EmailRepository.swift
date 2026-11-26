@@ -54,3 +54,35 @@ actor SharedEmailRepository: SharedEmailServing {
         return response.message
     }
 }
+
+#if DEBUG
+actor FixtureSharedEmailRepository: SharedEmailServing {
+    func mailboxes() async throws -> [SharedMailboxAddress] {
+        [
+            SharedMailboxAddress(id: "sales", label: "Sales", address: "sales@example.test"),
+            SharedMailboxAddress(id: "lettings", label: "Lettings", address: "lettings@example.test"),
+        ]
+    }
+
+    func inbox(mailboxId: String, cursor _: String?) async throws -> SharedMailboxPage {
+        SharedMailboxPage(messages: [message(id: "\(mailboxId)-message")], nextCursor: nil)
+    }
+
+    func message(mailboxId _: String, messageId: String) async throws -> SharedMailboxMessageDetail {
+        let summary = message(id: messageId)
+        return SharedMailboxMessageDetail(
+            id: summary.id, subject: summary.subject, from: summary.from, to: summary.to,
+            date: summary.date, snippet: summary.snippet, unread: summary.unread,
+            text: "Could I arrange a viewing for Saturday morning?"
+        )
+    }
+
+    private func message(id: String) -> SharedMailboxMessage {
+        SharedMailboxMessage(
+            id: id, subject: "Viewing request", from: "Buyer <buyer@example.test>",
+            to: "sales@example.test", date: "2026-11-26T10:00:00.000Z",
+            snippet: "Could I arrange a viewing?", unread: true
+        )
+    }
+}
+#endif

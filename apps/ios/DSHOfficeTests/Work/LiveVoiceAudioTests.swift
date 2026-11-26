@@ -5,6 +5,30 @@ import XCTest
 
 @MainActor
 final class LiveVoiceAudioTests: XCTestCase {
+    func testPlaybackEvidenceDistinguishesQueuedFromRenderedAudio() {
+        var evidence = LiveVoicePlaybackEvidence()
+
+        XCTAssertEqual(evidence.queued(frames: 2_400, at: 10), .init(generation: 0, frames: 2_400))
+        XCTAssertNil(evidence.queued(frames: 4_800, at: 10.01))
+        XCTAssertFalse(evidence.hasRendered)
+        XCTAssertEqual(evidence.rendered(at: 10.125), .init(generation: 0, delayMilliseconds: 125))
+        XCTAssertTrue(evidence.hasRendered)
+        XCTAssertNil(evidence.rendered(at: 10.25))
+    }
+
+    func testPlaybackEvidenceResetCreatesANewGeneration() {
+        var evidence = LiveVoicePlaybackEvidence()
+        _ = evidence.queued(frames: 2_400, at: 10)
+        _ = evidence.rendered(at: 10.1)
+
+        evidence.reset()
+
+        XCTAssertEqual(evidence.generation, 1)
+        XCTAssertFalse(evidence.hasRendered)
+        XCTAssertNil(evidence.rendered(at: 11))
+        XCTAssertEqual(evidence.queued(frames: 4_800, at: 11), .init(generation: 1, frames: 4_800))
+    }
+
     func testCaptureRebuildsConverterWhenRouteSampleRateChanges() async throws {
         let original = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
         let changed = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
@@ -21,29 +45,6 @@ final class LiveVoiceAudioTests: XCTestCase {
         XCTAssertTrue(converted.allSatisfy { !$0.isEmpty && $0.count.isMultiple(of: 2) })
     }
 
-    func testVoiceActivityUsesPCMTimeAndBoundsPreRoll() {
-        var speech = LiveVoiceSpeech()
-        let quiet = voicePCM(milliseconds: 400)
-        XCTAssertTrue(speech.consume(quiet).frames.isEmpty)
-        let onset = speech.consume(voicePCM(milliseconds: 100, amplitude: 2_000))
-        XCTAssertTrue(onset.started)
-        XCTAssertEqual(onset.frames.map(\.count), [5_760, 4_800])
-        XCTAssertFalse(speech.consume(quiet).ended)
-        XCTAssertTrue(speech.consume(voicePCM(milliseconds: 100)).ended)
-        XCTAssertFalse(speech.isSpeaking)
-        XCTAssertTrue(speech.consume(Data([1])).frames.isEmpty)
-    }
-
-    func testVoiceActivityLearnsQuietBackgroundAndWaitsForSpeech() {
-        var speech = LiveVoiceSpeech()
-        for amplitude: Int16 in [70, 110, 150] {
-            let ambient = voicePCM(milliseconds: 100, amplitude: amplitude)
-            for _ in 0..<25 { XCTAssertTrue(speech.consume(ambient).frames.isEmpty) }
-        }
-        XCTAssertTrue(speech.consume(voicePCM(milliseconds: 100, amplitude: 450)).started)
-        XCTAssertTrue(speech.consume(voicePCM(milliseconds: 500, amplitude: 150)).ended)
-    }
-
     private func inputBuffer(format: AVAudioFormat, frames: AVAudioFrameCount) throws -> AVAudioPCMBuffer {
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
         buffer.frameLength = frames
@@ -55,9 +56,4 @@ final class LiveVoiceAudioTests: XCTestCase {
 
 private enum LiveVoiceAudioTestError: Error {
     case missingChannel
-}
-
-private func voicePCM(milliseconds: Int, amplitude: Int16 = 0) -> Data {
-    let samples = Array(repeating: amplitude.littleEndian, count: milliseconds * 24)
-    return samples.withUnsafeBytes { Data($0) }
 }

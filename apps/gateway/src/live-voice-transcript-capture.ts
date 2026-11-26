@@ -31,16 +31,20 @@ export class LiveVoiceTranscriptCapture {
   private readonly listeners = new Set<() => void>();
   private pendingWrite: Promise<void> = Promise.resolve();
   private finished?: Promise<void>;
+  private finalising?: Promise<void>;
+  private sealed = false;
   private chars = 0;
   private incomplete = false;
 
   constructor(private readonly sink: LiveVoiceTranscriptSink) {}
 
   response(responseId: string, turn: number): void {
+    if (this.sealed) return;
     if (this.responses.size < MAX_SEGMENTS) this.responses.set(responseId, { turn });
   }
 
   completeResponse(responseId: string, completed: boolean): void {
+    if (this.sealed) return;
     const response = this.responses.get(responseId);
     if (!response) return;
     response.completed = completed;
@@ -50,7 +54,7 @@ export class LiveVoiceTranscriptCapture {
   }
 
   expect(speaker: LiveVoiceTranscriptEntry['speaker'], itemId: string, part: number, turn: number, responseId?: string): void {
-    if (this.finished) return;
+    if (this.sealed) return;
     const key = this.key(speaker, itemId, part);
     if (this.segments.has(key)) return;
     if (this.segments.size >= MAX_SEGMENTS) return this.markIncomplete();
@@ -59,7 +63,7 @@ export class LiveVoiceTranscriptCapture {
 
   record(input: { speaker: LiveVoiceTranscriptEntry['speaker']; itemId: string; part: number;
     responseId?: string; text?: string; phase: 'delta' | 'complete' | 'failed' }): void {
-    if (this.finished) return;
+    if (this.sealed) return;
     const key = this.key(input.speaker, input.itemId, input.part);
     const response = input.responseId === undefined ? undefined : this.responses.get(input.responseId);
     if (input.speaker === 'assistant' && response) this.expect(input.speaker, input.itemId, input.part, response.turn, input.responseId);
@@ -81,29 +85,55 @@ export class LiveVoiceTranscriptCapture {
 
   markIncomplete(): void { this.incomplete = true; }
 
-  async waitForFinal(timeoutMs: number): Promise<void> {
-    if (!this.hasUnfinished()) return;
+  async waitForFinal(timeoutMs: number, pendingCommit?: Promise<void>): Promise<void> {
+    if (!pendingCommit && !this.hasUnfinished()) return;
     await new Promise<void>(resolve => {
+      let commitConfirmed = !pendingCommit;
       const finish = () => {
         clearTimeout(timer);
         this.listeners.delete(onProgress);
         resolve();
       };
-      const onProgress = () => { if (!this.hasUnfinished()) finish(); };
+      const onProgress = () => { if (commitConfirmed && !this.hasUnfinished()) finish(); };
       const timer = setTimeout(finish, timeoutMs);
       this.listeners.add(onProgress);
+      const completeCommit = () => { commitConfirmed = true; onProgress(); };
+      if (pendingCommit) pendingCommit.then(completeCommit, () => { this.markIncomplete(); completeCommit(); });
     });
+  }
+
+  finalise(reason: () => string, graceMs = 0, beforeFinish?: () => void, pendingCommit?: Promise<void>): Promise<void> {
+    if (this.finalising) return this.finalising;
+    this.finalising = (async () => {
+      if (graceMs > 0) await this.waitForFinal(graceMs, pendingCommit);
+      beforeFinish?.();
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          await this.finish(reason());
+          return;
+        } catch {
+          if (attempt === 0) await new Promise(resolve => { setTimeout(resolve, 100); });
+        }
+      }
+      console.warn('live_voice_transcript_status', { status: 'persistence_failed' });
+    })();
+    return this.finalising;
   }
 
   finish(reason: string): Promise<void> {
     if (this.finished) return this.finished;
+    this.sealed = true;
     for (const segment of this.segments.values()) {
       if (!segment.queued) this.queueWrite(segment, true);
     }
-    this.finished = this.pendingWrite.then(() => this.sink.finish({
+    const attempt = this.pendingWrite.then(() => this.sink.finish({
       status: this.incomplete ? 'incomplete' : 'complete', reason,
     }));
-    return this.finished;
+    this.finished = attempt;
+    void attempt.catch(() => {
+      if (this.finished === attempt) this.finished = undefined;
+    });
+    return attempt;
   }
 
   private hasUnfinished(): boolean {

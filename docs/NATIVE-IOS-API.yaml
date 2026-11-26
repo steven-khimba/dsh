@@ -891,6 +891,7 @@ components:
                   bytes: { type: [integer, 'null'], minimum: 0 }
             hasUnsupportedContent: { type: boolean }
             captureUnavailable: { const: true, description: A replacement message cannot be captured as a To-Do source. }
+            voiceTranscriptIncomplete: { const: true, description: The saved voice transcription segment is partial. }
         - required: [referenceId, filename, contentType, bytes, digest, artifactVersion, createdAt, attribution]
           properties:
             kind: { const: result }

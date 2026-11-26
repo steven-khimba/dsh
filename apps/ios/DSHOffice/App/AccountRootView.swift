@@ -67,7 +67,7 @@ struct AccountRootView: View {
       if let features, let voice = features.liveVoice {
         switch presentation.content {
         case .call(let session):
-          LiveVoiceView(access: voice, session: session)
+          LiveVoiceView(access: voice, session: session, workModel: features.work)
         case .handoffs(let handoffs, let notice):
           LiveVoiceHandoffReviewView(
             handoffs: handoffs, notice: notice, features: features, capabilities: model.capabilities

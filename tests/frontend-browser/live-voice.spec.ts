@@ -333,11 +333,11 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
     } }).__liveVoiceProof;
     const socket = proof.sockets.at(-1);
     socket?.open();
-    socket?.message({ type: 'error', text: 'Daily live voice limit reached (20 starts). Resets at midnight UTC.' });
+    socket?.message({ type: 'error', text: 'Daily live voice limit reached (40 starts). Resets at midnight UTC.' });
     socket?.close();
   });
   const limitAlert = page.getByRole('alert');
-  await expect(limitAlert).toHaveText('Daily live voice limit reached (20 starts). Resets at midnight UTC.');
+  await expect(limitAlert).toHaveText('Daily live voice limit reached (40 starts). Resets at midnight UTC.');
   expect(await limitAlert.evaluate(element => ({
     wraps: getComputedStyle(element).whiteSpace === 'normal',
     clipped: element.scrollWidth > element.clientWidth,
@@ -394,12 +394,12 @@ for (const [width, height] of [[320, 568], [390, 844], [820, 1180]] as const) {
         sockets: Array<{ open(): void; message(value: unknown): void; close(): void }>;
       } }).__liveVoiceProof.sockets.at(-1);
       socket?.open();
-      socket?.message({ type: 'error', text: 'Daily live voice limit reached (20 starts). Resets at midnight UTC.' });
+      socket?.message({ type: 'error', text: 'Daily live voice limit reached (40 starts). Resets at midnight UTC.' });
       socket?.close();
     });
 
     const alert = page.getByRole('alert');
-    await expect(alert).toHaveText('Daily live voice limit reached (20 starts). Resets at midnight UTC.');
+    await expect(alert).toHaveText('Daily live voice limit reached (40 starts). Resets at midnight UTC.');
     const layout = await page.evaluate(() => {
       const composer = document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect();
       const row = document.querySelector<HTMLElement>('[data-proof-row]')!.getBoundingClientRect();

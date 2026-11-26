@@ -41,6 +41,7 @@ final class LiveVoiceAudio {
     private var activityPlayer: AVAudioPlayer?
     private var playbackFormat: AVAudioFormat?
     private var input: AVAudioInputNode?
+    private var microphoneMuted = false
     private var captureTask: Task<Void, Never>?
     private var captureStream: AsyncStream<Data>.Continuation?
     private var observers: [any NSObjectProtocol] = []
@@ -55,6 +56,8 @@ final class LiveVoiceAudio {
     private var endFrame = 0
     private var segment: String?
     private var segmentOffset = 0
+    private var playbackEvidence = LiveVoicePlaybackEvidence()
+    private var reportedRoute: LiveVoiceOutputRoute?
 
     var isPlaying: Bool { !pending.isEmpty }
     var outputRoute: LiveVoiceOutputRoute { Self.outputRoute(for: session.currentRoute) }
@@ -67,6 +70,11 @@ final class LiveVoiceAudio {
         await AVAudioApplication.requestRecordPermission()
     }
 
+    func setMicrophoneMuted(_ muted: Bool) {
+        microphoneMuted = muted
+        input?.isVoiceProcessingInputMuted = muted
+    }
+
     func startRingback(onInvalidated: @escaping @MainActor () -> Void) throws {
         guard ringbackPlayer == nil else { return }
         do {
@@ -77,6 +85,9 @@ final class LiveVoiceAudio {
             ringbackPlayer = ringback
             self.onInvalidated = onInvalidated
             observeAudioSession()
+            Self.logger.notice(
+                "Ringback started route=\(LiveVoiceAudioDiagnostics.label(self.outputRoute), privacy: .public)"
+            )
         } catch {
             Self.logger.error("Ringback failed with audio error \((error as NSError).code, privacy: .public)")
             stop()
@@ -86,6 +97,11 @@ final class LiveVoiceAudio {
 
     func stopRingback() {
         // Keep the active route for the handoff from ringing to the agent's reply.
+        if ringbackPlayer != nil {
+            Self.logger.notice(
+                "Ringback stopped route=\(LiveVoiceAudioDiagnostics.label(self.outputRoute), privacy: .public)"
+            )
+        }
         ringbackPlayer?.stop()
         ringbackPlayer = nil
     }
@@ -132,6 +148,7 @@ final class LiveVoiceAudio {
         }
         let input = engine.inputNode
         try input.setVoiceProcessingEnabled(true)
+        input.isVoiceProcessingInputMuted = microphoneMuted
         let hardwareFormat = input.outputFormat(forBus: 0)
         let outputFormat = engine.outputNode.inputFormat(forBus: 0)
         guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0,
@@ -197,6 +214,7 @@ final class LiveVoiceAudio {
 
     func stop() {
         resetAudio()
+        microphoneMuted = false
         if ownsSession {
             ownsSession = false
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -225,49 +243,11 @@ final class LiveVoiceAudio {
         playbackFormat = nil
     }
 
-    private func completedPlayback(through completedFrame: Int, generation: UUID) {
-        guard generation == playbackGeneration, engine?.isRunning == true else { return }
-        while let buffer = pending.first, buffer.endFrame <= completedFrame {
-            pendingFrames -= buffer.frameCount
-            pending.removeFirst()
-        }
-        if pending.isEmpty {
-            resetPlaybackQueue()
-            onPlaybackDrained?()
-        }
-    }
-
-    private func resetPlaybackQueue() {
-        playbackGeneration = UUID()
-        pending.removeAll(keepingCapacity: true)
-        pendingFrames = 0
-        endFrame = 0
-        player?.stop()
-    }
-
-    private func renderedFrame(_ player: AVAudioPlayerNode) -> Int {
-        guard let nodeTime = player.lastRenderTime,
-              let playerTime = player.playerTime(forNodeTime: nodeTime),
-              playerTime.isSampleTimeValid, playerTime.sampleRate > 0 else { return 0 }
-        let scaledFrame = Double(playerTime.sampleTime) * VoicePCM.sampleRate / playerTime.sampleRate
-        return max(0, Int(scaledFrame))
-    }
-
-    private func playbackPosition() -> LiveVoicePlaybackPosition {
-        guard let player, let lastBuffer = pending.last else {
-            return .init(playedMilliseconds: VoicePCM.milliseconds(segmentOffset), segment: segment)
-        }
-        let latencyFrames = Int(player.outputPresentationLatency * VoicePCM.sampleRate)
-        let audibleFrame = max(0, renderedFrame(player) - latencyFrames)
-        let buffer = pending.first { $0.endFrame > audibleFrame } ?? lastBuffer
-        let withinBuffer = min(buffer.frameCount, max(0, audibleFrame - (buffer.endFrame - buffer.frameCount)))
-        let playedMilliseconds = VoicePCM.milliseconds(buffer.segmentOffset + withinBuffer)
-        return .init(playedMilliseconds: playedMilliseconds, segment: buffer.segment)
-    }
-
     private func invalidate(_ generation: UUID, reason: Interruption) {
         guard generation == audioGeneration, let onInvalidated else { return }
-        Self.logger.notice("Live audio stopped: \(reason.rawValue, privacy: .public)")
+        LiveVoiceAudioDiagnostics.interruption(
+            reason: reason.rawValue, evidence: playbackEvidence, pending: pending.count, route: outputRoute
+        )
         stop()
         onInvalidated()
     }
@@ -310,8 +290,11 @@ final class LiveVoiceAudio {
         do {
             engine.prepare()
             try engine.start()
+            input?.isVoiceProcessingInputMuted = microphoneMuted
             if let player, !unplayed.isEmpty {
-                Self.logger.notice("Audio engine restarted with \(unplayed.count, privacy: .public) buffers to replay")
+                LiveVoiceAudioDiagnostics.restarted(
+                    generation: playbackEvidence.generation, replayBuffers: unplayed.count, route: outputRoute
+                )
                 for buffer in unplayed {
                     schedulePlayback(buffer.audio, using: player, segment: buffer.segment, offset: buffer.segmentOffset)
                 }
@@ -340,6 +323,50 @@ final class LiveVoiceAudio {
 }
 
 extension LiveVoiceAudio {
+    private func completedPlayback(through completedFrame: Int, generation: UUID) {
+        guard generation == playbackGeneration, engine?.isRunning == true else { return }
+        if let evidence = playbackEvidence.rendered(at: ProcessInfo.processInfo.systemUptime) {
+            LiveVoiceAudioDiagnostics.rendered(evidence, pending: pending.count, route: outputRoute)
+        }
+        while let buffer = pending.first, buffer.endFrame <= completedFrame {
+            pendingFrames -= buffer.frameCount
+            pending.removeFirst()
+        }
+        if pending.isEmpty {
+            resetPlaybackQueue()
+            onPlaybackDrained?()
+        }
+    }
+
+    private func resetPlaybackQueue() {
+        playbackGeneration = UUID()
+        playbackEvidence.reset()
+        pending.removeAll(keepingCapacity: true)
+        pendingFrames = 0
+        endFrame = 0
+        player?.stop()
+    }
+
+    private func renderedFrame(_ player: AVAudioPlayerNode) -> Int {
+        guard let nodeTime = player.lastRenderTime,
+              let playerTime = player.playerTime(forNodeTime: nodeTime),
+              playerTime.isSampleTimeValid, playerTime.sampleRate > 0 else { return 0 }
+        let scaledFrame = Double(playerTime.sampleTime) * VoicePCM.sampleRate / playerTime.sampleRate
+        return max(0, Int(scaledFrame))
+    }
+
+    private func playbackPosition() -> LiveVoicePlaybackPosition {
+        guard let player, let lastBuffer = pending.last else {
+            return .init(playedMilliseconds: VoicePCM.milliseconds(segmentOffset), segment: segment)
+        }
+        let latencyFrames = Int(player.outputPresentationLatency * VoicePCM.sampleRate)
+        let audibleFrame = max(0, renderedFrame(player) - latencyFrames)
+        let buffer = pending.first { $0.endFrame > audibleFrame } ?? lastBuffer
+        let withinBuffer = min(buffer.frameCount, max(0, audibleFrame - (buffer.endFrame - buffer.frameCount)))
+        let playedMilliseconds = VoicePCM.milliseconds(buffer.segmentOffset + withinBuffer)
+        return .init(playedMilliseconds: playedMilliseconds, segment: buffer.segment)
+    }
+
     private func schedulePlayback(
         _ buffer: AVAudioPCMBuffer, using player: AVAudioPlayerNode, segment: String?, offset: Int
     ) {
@@ -348,6 +375,9 @@ extension LiveVoiceAudio {
         endFrame = startFrame + frames
         pending.append(.init(audio: buffer, endFrame: endFrame, segment: segment, segmentOffset: offset))
         pendingFrames += frames
+        if let evidence = playbackEvidence.queued(frames: frames, at: ProcessInfo.processInfo.systemUptime) {
+            LiveVoiceAudioDiagnostics.queued(evidence, pending: pending.count, route: outputRoute)
+        }
         let generation = playbackGeneration
         let completedFrame = endFrame
         let completion: @Sendable (AVAudioPlayerNodeCompletionCallbackType) -> Void = { [weak self] _ in
@@ -393,7 +423,12 @@ extension LiveVoiceAudio {
     }
 
     private func notifyOutputRoute() {
-        onOutputRouteChanged?(outputRoute)
+        let route = outputRoute
+        if route != reportedRoute {
+            reportedRoute = route
+            LiveVoiceAudioDiagnostics.route(route, generation: playbackEvidence.generation, pending: pending.count)
+        }
+        onOutputRouteChanged?(route)
     }
 
     private static func outputRoute(for route: AVAudioSessionRouteDescription) -> LiveVoiceOutputRoute {
@@ -403,73 +438,6 @@ extension LiveVoiceAudio {
         case .builtInReceiver: return .receiver
         default: return .external
         }
-    }
-}
-
-private enum VoiceRingback {
-    static let waveform: Data = makeWaveform()
-
-    private static func makeWaveform() -> Data {
-        let sampleRate = UInt32(VoicePCM.sampleRate)
-        let burstFrames = Int(sampleRate) * 2 / 5
-        let gapFrames = Int(sampleRate) / 5
-        let restFrames = Int(sampleRate) * 9 / 5
-        let sampleCount = 2 * burstFrames + gapFrames + restFrames
-        let payloadBytes = UInt32(sampleCount * VoicePCM.bytesPerFrame)
-        var waveform = Data("RIFF".utf8)
-        append(36 + payloadBytes, to: &waveform)
-        waveform.append(contentsOf: "WAVEfmt ".utf8)
-        append(UInt32(16), to: &waveform)
-        append(UInt16(1), to: &waveform)
-        append(UInt16(1), to: &waveform)
-        append(sampleRate, to: &waveform)
-        append(sampleRate * UInt32(VoicePCM.bytesPerFrame), to: &waveform)
-        append(UInt16(VoicePCM.bytesPerFrame), to: &waveform)
-        append(UInt16(16), to: &waveform)
-        waveform.append(contentsOf: "data".utf8)
-        append(payloadBytes, to: &waveform)
-
-        var burst = Data(capacity: burstFrames * VoicePCM.bytesPerFrame)
-        let fadeFrames = Double(sampleRate) * 0.015
-        for index in 0..<burstFrames {
-            let time = Double(index) / Double(sampleRate)
-            let envelope = min(1, Double(index) / fadeFrames, Double(burstFrames - 1 - index) / fadeFrames)
-            let tone = (sin(2 * .pi * 420 * time) + sin(2 * .pi * 480 * time)) * 0.5
-            append(Int16(tone * envelope * 3_000), to: &burst)
-        }
-        waveform.append(burst)
-        waveform.append(Data(count: gapFrames * VoicePCM.bytesPerFrame))
-        waveform.append(burst)
-        waveform.append(Data(count: restFrames * VoicePCM.bytesPerFrame))
-        return waveform
-    }
-
-    private static func append<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
-        var bytes = value.littleEndian
-        withUnsafeBytes(of: &bytes) { data.append(contentsOf: $0) }
-    }
-}
-
-private enum VoicePCM {
-    static let sampleRate: Double = 24_000
-    static let bytesPerFrame = MemoryLayout<Int16>.size
-    static let playbackLimit = 120 * Int(sampleRate)
-
-    static func milliseconds(_ frames: Int) -> Int {
-        min(frames, playbackLimit) * 1_000 / Int(sampleRate)
-    }
-
-    static func playbackBuffer(_ pcm: Data, frames: Int, format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
-              let channel = buffer.floatChannelData?[0] else { return nil }
-        buffer.frameLength = AVAudioFrameCount(frames)
-        pcm.withUnsafeBytes { raw in
-            for index in 0..<frames {
-                let sample = raw.loadUnaligned(fromByteOffset: index * bytesPerFrame, as: Int16.self)
-                channel[index] = Float(Int16(littleEndian: sample)) / 32_768
-            }
-        }
-        return buffer
     }
 }
 

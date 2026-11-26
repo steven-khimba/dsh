@@ -11,6 +11,9 @@ import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import type { LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
 import { createWorkspaceLiveVoiceTranscript } from './live-voice-transcript-store.js';
 import { workspaceProgress } from './live-voice-workspace-updates.js';
+import { launchVoiceValuation, readVoiceValuationJob, valuationIntakeCore, voiceValuationIntake, type VoiceValuationJob } from './live-voice-valuation-job.js';
+
+interface VoiceValuationLaunch { core: string; launch: Promise<VoiceValuationJob>; conversationId?: string; }
 
 export interface LiveVoiceLease {
   sourceSessionId?: string;
@@ -19,6 +22,7 @@ export interface LiveVoiceLease {
   epoch?: string;
   runtimeReady?: true;
   runtimeStart?: Promise<void>;
+  valuations?: Map<string, VoiceValuationLaunch>;
   startInput: {
     voiceId: string;
     workspaceId: string;
@@ -150,19 +154,35 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
         turn: input => this.liveVoiceRuntimeRequest('turn', { ...input, intakeQuestions: true }),
         progress: async input => workspaceProgress.parse(await this.liveVoiceRuntimeRequest('progress', input)),
         end: input => this.liveVoiceRuntimeRequest('end', input), stop: input => this.liveVoiceRuntimeRequest('stop', input).then(() => undefined),
+        ...(native ? {
+          startValuation: input => this.startVoiceValuation(input.voiceId, input.intake, authority),
+          valuationStatus: input => this.voiceValuationStatus(input.voiceId, input.conversationId),
+        } : {}),
       };
       const connection = new LiveVoiceConnection({ env: this.env, runtime, authorised,
         transcript: transcriptVoiceId => {
           const sink = this.createLiveVoiceTranscript(transcriptVoiceId);
           this.liveVoiceTranscripts.add(sink);
           let finished = false;
+          let failures = 0;
           return {
             write: entry => sink.write(entry),
             finish: async result => {
               if (finished) return;
+              this.liveVoiceTranscripts.add(sink);
               finished = true;
-              try { await sink.finish(result); }
-              finally { this.liveVoiceTranscripts.delete(sink); }
+              try {
+                await sink.finish(result);
+                this.liveVoiceTranscripts.delete(sink);
+              } catch (error) {
+                finished = false;
+                failures += 1;
+                // Keep workspace deletion fenced during the connection's one
+                // bounded retry, but do not leave a permanent busy marker if
+                // persistence is unavailable after both attempts.
+                if (failures >= 2) this.liveVoiceTranscripts.delete(sink);
+                throw error;
+              }
             },
           };
         },
@@ -182,6 +202,65 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
       if (!this.liveVoice) this.liveVoiceNativeSession = undefined;
     }
   }
+  private async startVoiceValuation(voiceId: string, rawIntake: unknown, authority: Extract<LiveVoiceAuthority, { kind: 'ios' }>): Promise<VoiceValuationJob> {
+    const intake = voiceValuationIntake.parse(rawIntake);
+    const lease = await this.assertLiveVoiceLease(voiceId);
+    const jobs = lease.valuations ??= new Map<string, VoiceValuationLaunch>();
+    // Repeated confirmation with the same intake observes the same saved job.
+    const key = JSON.stringify(intake);
+    const existing = jobs.get(key);
+    if (existing) {
+      const job = await existing.launch;
+      await this.assertLiveVoiceLease(voiceId, lease);
+      return this.readReadyVoiceValuation(job.conversationId, voiceId, lease);
+    }
+    const core = valuationIntakeCore(intake);
+    const related = [...jobs.values()].findLast(job => job.core === core);
+    if (related) {
+      const previous = await related.launch.catch(() => undefined);
+      await this.assertLiveVoiceLease(voiceId, lease);
+      if (previous) {
+        const state = await this.readReadyVoiceValuation(previous.conversationId, voiceId, lease);
+        if (state.status === 'queued' || state.status === 'running' || state.status === 'needs_input') return state;
+      }
+      if (jobs.get(key)) return this.startVoiceValuation(voiceId, intake, authority);
+    }
+    const createAuthority = {
+      kind: 'ios-conversation' as const, expectedWorkspaceId: authority.workspaceId,
+      sessionHash: authority.sessionHash, accessHash: authority.accessHash,
+    };
+    const promptAuthority = { kind: 'ios' as const, sessionHash: authority.sessionHash, accessHash: authority.accessHash };
+    // Once launched by an authorised call, this is an ordinary native prompt.
+    // Its own admission and model requests check native account authority.
+    const launch = launchVoiceValuation({
+      owner: this, store: this.store, workspaceId: authority.workspaceId,
+      authorised: () => this.nativeConversationAccessActive(createAuthority, true),
+      forwardCreate: request => this.proxyWithAuthority(request, createAuthority),
+      forwardPrompt: request => this.proxyWithAuthority(request, promptAuthority),
+    }, voiceId, intake);
+    const entry: VoiceValuationLaunch = { core, launch };
+    jobs.set(key, entry);
+    this.ctx.waitUntil(launch.then(job => { entry.conversationId = job.conversationId; }, () => { jobs.delete(key); }));
+    return launch;
+  }
+
+  private async voiceValuationStatus(voiceId: string, conversationId: string): Promise<VoiceValuationJob> {
+    const lease = await this.assertLiveVoiceLease(voiceId);
+    if (![...(lease.valuations?.values() ?? [])].some(job => job.conversationId === conversationId)) {
+      throw new Error('This call did not start that valuation');
+    }
+    return this.readReadyVoiceValuation(conversationId, voiceId, lease);
+  }
+
+  private async readReadyVoiceValuation(conversationId: string, voiceId: string, lease: LiveVoiceLease): Promise<VoiceValuationJob> {
+    const job = readVoiceValuationJob(this.store, conversationId);
+    if (job.status !== 'completed' || !job.referenceId) return job;
+    // A reference can outlive its artifact if the caller deletes it from Chat.
+    const result = await this.propertyResult(conversationId, job.referenceId, true);
+    await this.assertLiveVoiceLease(voiceId, lease);
+    return result.ok ? job : { conversationId, status: 'failed' };
+  }
+
   private async startLiveVoiceRun(input: {
     voiceId: string; workspaceId: string; organisationId: string; sourceSessionId?: string;
   }, authorised: () => Promise<boolean>): Promise<void | 'daily-limit'> {

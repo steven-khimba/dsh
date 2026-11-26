@@ -41,7 +41,7 @@ it('gates native live voice to the current private pilot workspace and disclosed
   db.raw.prepare('INSERT INTO user_preferences(user_id,updated_at,native_ai_consent_version) VALUES(?,?,?)')
     .run('alice', 0, 'reagent-ai-v1:deepseek:deepseek-flash');
   expect(await (await request(capability, { headers })).json()).toEqual({
-    enabled: true, consentRequired: true, supportsGreeting: true, transcriptionEnabled: true,
+    enabled: true, consentRequired: true, supportsGreeting: true, transcriptionEnabled: true, valuationJobs: true,
   });
   expect(await (await request(session, { headers: { ...headers, Upgrade: 'websocket' } })).json()).toMatchObject({ code: 'ai_consent_required' });
   expect(stub.initialise).not.toHaveBeenCalled();
@@ -53,7 +53,7 @@ it('gates native live voice to the current private pilot workspace and disclosed
   expect(policy.disclosure.data).toMatch(/raw audio is not saved/u);
   expect((await consent(policy.disclosure.version)).status).toBe(200);
   expect(await (await request(capability, { headers })).json()).toEqual({
-    enabled: true, consentRequired: false, supportsGreeting: true, transcriptionEnabled: true,
+    enabled: true, consentRequired: false, supportsGreeting: true, transcriptionEnabled: true, valuationJobs: true,
   });
   expect((await request(session, { headers })).status).toBe(426);
   expect(stub.fetch).not.toHaveBeenCalled();

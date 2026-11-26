@@ -29,12 +29,101 @@ interface WorkspaceTranscriptOwner {
   prepareArchive(sessionId: string): Promise<void>;
 }
 
+const RECOVERY_EVENT_LIMIT = 1_024;
+const RECOVERY_SESSION_LIMIT = 8;
+// A transcript younger than the ten-minute call plus two-minute drain window
+// can still belong to a connection whose cleanup is completing during redial.
+const RECOVERY_MIN_AGE_MS = 13 * 60 * 1_000;
+
+function transcriptMessage(entry: LiveVoiceTranscriptEntry, seq: number, time: number): Record<string, unknown> {
+  const metadata = {
+    itemId: entry.itemId, part: entry.part, turn: entry.turn, order: entry.order,
+    ...(entry.incomplete ? { incomplete: true } : {}),
+  };
+  if (entry.speaker === 'user') {
+    return {
+      seq, time, type: 'user/message', surfaceOp: 'append',
+      data: {
+        id: `voice-user-${entry.itemId}-${entry.part}`, role: 'user',
+        content: [{ type: 'text', text: entry.text }], source: { kind: 'user' }, voiceTranscript: metadata,
+      },
+    };
+  }
+  return {
+    seq, time, type: 'assistant/message', surfaceOp: 'append',
+    data: {
+      message: {
+        id: `voice-assistant-${entry.itemId}-${entry.part}`, role: 'assistant',
+        source: { kind: 'model', provider: 'openai', model: 'gpt-realtime-2.1-mini' },
+        content: [{ type: 'text', text: entry.text }],
+      },
+      interrupted: entry.incomplete === true, voiceTranscript: metadata,
+    },
+  };
+}
+
+/**
+ * Completes abandoned capturing sessions when a later opted-in call proves no
+ * earlier live connection is still their owner. Voice transcripts are bounded
+ * to 512 segments; oversized or malformed sessions fail closed.
+ */
+export function recoverAbandonedLiveVoiceTranscripts(store: WorkspaceStore, timestamp = () => Date.now()): number {
+  let recovered = 0;
+  const now = timestamp();
+  const candidates = store.listSessions().filter(session => session.header.voiceTranscript === true
+    && session.title === 'Live voice call (transcription in progress)'
+    && typeof session.header.createdAt === 'number' && Number.isFinite(session.header.createdAt)
+    && now - session.header.createdAt >= RECOVERY_MIN_AGE_MS
+    && session.eventCount >= 2 && session.eventCount <= RECOVERY_EVENT_LIMIT)
+    .sort((left, right) => Number(left.header.createdAt) - Number(right.header.createdAt))
+    .slice(0, RECOVERY_SESSION_LIMIT);
+  for (const session of candidates) {
+    const events = store.readEvents(session.header.id, 0, session.eventCount);
+    let capturing = false;
+    let terminal = false;
+    const entries = new Map<string, LiveVoiceTranscriptEntry>();
+    for (const value of events) {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
+      const event = value as { type?: unknown; data?: unknown };
+      if (event.type === 'plugin:reagent.voice/transcript-status'
+        && typeof event.data === 'object' && event.data !== null && !Array.isArray(event.data)) {
+        const status = (event.data as { status?: unknown }).status;
+        if (status === 'capturing') capturing = true;
+        if (status === 'complete' || status === 'incomplete') terminal = true;
+      }
+      if (event.type !== 'plugin:reagent.voice/transcript-segment') continue;
+      const parsed = entrySchema.safeParse(event.data);
+      if (!parsed.success) continue;
+      const entry = parsed.data;
+      entries.set(`${entry.speaker}:${entry.itemId}:${entry.part}`, entry);
+    }
+    if (!capturing || terminal) continue;
+    const time = now;
+    const ordered = [...entries.values()].sort((left, right) => left.turn - right.turn || left.order - right.order
+      || left.speaker.localeCompare(right.speaker) || left.part - right.part || left.itemId.localeCompare(right.itemId));
+    const appended = ordered.map((entry, offset) => transcriptMessage(entry, session.eventCount + offset, time));
+    appended.push(
+      { seq: session.eventCount + appended.length, time, type: 'session/title', data: { title: 'Live voice call (incomplete transcript)' } },
+      { seq: session.eventCount + appended.length + 1, time, type: 'plugin:reagent.voice/transcript-status', ignorable: true,
+        data: { status: 'incomplete', reason: 'recovered_after_interruption' } },
+    );
+    try {
+      store.append(session.header.id, appended);
+      recovered += 1;
+    } catch {
+      console.warn('live_voice_transcript_status', { status: 'recovery_failed' });
+    }
+  }
+  return recovered;
+}
+
 /** Bind transcript persistence to the existing private workspace owner. */
 export function createWorkspaceLiveVoiceTranscript(owner: WorkspaceTranscriptOwner): LiveVoiceTranscriptSink {
   return new DurableLiveVoiceTranscript({
     start: async (sessionId, events) => {
       await owner.admit();
       if (!owner.available()) throw new Error('Workspace is unavailable');
+      recoverAbandonedLiveVoiceTranscripts(owner.store);
       const existing = owner.store.session(sessionId);
       if (!existing) {
         owner.store.createSession({
@@ -92,13 +181,13 @@ export class DurableLiveVoiceTranscript implements LiveVoiceTranscriptSink {
   finish(input: { status: 'complete' | 'incomplete'; reason?: string }): Promise<void> {
     if (this.finishing) return this.finishing;
     const result = finishSchema.parse(input);
-    this.finishing = this.enqueue(async () => {
+    const attempt = this.enqueue(async () => {
       await this.ensureStarted();
       const time = this.timestamp();
       const title = result.status === 'complete' ? 'Live voice call' : 'Live voice call (incomplete transcript)';
       const segments = [...this.entries.values()].sort((left, right) => left.turn - right.turn || left.order - right.order
         || left.speaker.localeCompare(right.speaker) || left.part - right.part || left.itemId.localeCompare(right.itemId));
-      const events = segments.map((entry, offset) => this.message(entry, this.nextSeq + offset));
+      const events = segments.map((entry, offset) => transcriptMessage(entry, this.nextSeq + offset, this.timestamp()));
       events.push(
         { seq: this.nextSeq + events.length, time, type: 'session/title', data: { title } },
         { seq: this.nextSeq + events.length + 1, time, type: 'plugin:reagent.voice/transcript-status', ignorable: true, data: result },
@@ -106,7 +195,11 @@ export class DurableLiveVoiceTranscript implements LiveVoiceTranscriptSink {
       await this.owner.append(this.sessionId, events);
       this.nextSeq += events.length;
     });
-    return this.finishing;
+    this.finishing = attempt;
+    void attempt.catch(() => {
+      if (this.finishing === attempt) this.finishing = undefined;
+    });
+    return attempt;
   }
 
   private enqueue(operation: () => Promise<void>): Promise<void> {
@@ -127,30 +220,4 @@ export class DurableLiveVoiceTranscript implements LiveVoiceTranscriptSink {
     this.started = true;
   }
 
-  private message(entry: LiveVoiceTranscriptEntry, seq: number): Record<string, unknown> {
-    const metadata = {
-      itemId: entry.itemId, part: entry.part, turn: entry.turn, order: entry.order,
-      ...(entry.incomplete ? { incomplete: true } : {}),
-    };
-    if (entry.speaker === 'user') {
-      return {
-        seq, time: this.timestamp(), type: 'user/message', surfaceOp: 'append',
-        data: {
-          id: `voice-user-${entry.itemId}-${entry.part}`, role: 'user',
-          content: [{ type: 'text', text: entry.text }], source: { kind: 'user' }, voiceTranscript: metadata,
-        },
-      };
-    }
-    return {
-      seq, time: this.timestamp(), type: 'assistant/message', surfaceOp: 'append',
-      data: {
-        message: {
-          id: `voice-assistant-${entry.itemId}-${entry.part}`, role: 'assistant',
-          source: { kind: 'model', provider: 'openai', model: 'gpt-realtime-2.1-mini' },
-          content: [{ type: 'text', text: entry.text }],
-        },
-        interrupted: entry.incomplete === true, voiceTranscript: metadata,
-      },
-    };
-  }
 }

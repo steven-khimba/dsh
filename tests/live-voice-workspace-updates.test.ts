@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LiveVoiceWorkspaceUpdates, normaliseLiveVoiceRuntimeReply } from '../apps/gateway/src/live-voice-workspace-updates.js';
+import { LiveVoiceWorkspaceUpdates, normaliseLiveVoiceRuntimeReply, normaliseVoiceWorkspaceRequest } from '../apps/gateway/src/live-voice-workspace-updates.js';
+import type { VoiceValuationJob } from '../apps/gateway/src/live-voice-valuation-job.js';
 
-function updatesFixture() {
+function updatesFixture(valuationStatus = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>()) {
   const io = {
     progress: vi.fn(async () => ({ stage: 'checking_property' as const, done: false })),
+    valuationStatus, publishValuation: vi.fn<(job: VoiceValuationJob) => void>(),
     pending: vi.fn(), canSpeak: vi.fn(() => true), send: vi.fn(),
     cancel: vi.fn(), pcm: vi.fn(), traceStart: vi.fn(), traceEnd: vi.fn(),
   };
@@ -13,6 +15,17 @@ function updatesFixture() {
 afterEach(() => vi.useRealTimers());
 
 describe('live workspace skill updates', () => {
+  it('normalises a complete labelled Eircode without changing malformed candidates or nearby prose', () => {
+    expect(normaliseVoiceWorkspaceRequest('Use Eircode: d02 x7 1f for a desktop review.'))
+      .toBe('Use Eircode: D02X71F for a desktop review.');
+    expect(normaliseVoiceWorkspaceRequest('The postcode is d6w x9vx, with the supplied address.'))
+      .toBe('The postcode is D6WX9VX, with the supplied address.');
+    expect(normaliseVoiceWorkspaceRequest('The Eircode D02 XO1F is unclear. Desk number d02 x7 1f.'))
+      .toBe('The Eircode D02X01F is unclear. Desk number d02 x7 1f.');
+    expect(normaliseVoiceWorkspaceRequest('Use Eircode W910Y04D for the valuation.'))
+      .toBe('Use Eircode W910Y04D for the valuation.');
+  });
+
   it('plays each verified stage once and cancels outstanding audio before delivering intake', async () => {
     vi.useFakeTimers();
     const { io, updates } = updatesFixture();
@@ -54,6 +67,17 @@ describe('live workspace skill updates', () => {
     } finally { updates.end(); }
   });
 
+  it('distinguishes a reviewable chat draft from a completed valuation', () => {
+    const { updates } = updatesFixture();
+    try {
+      updates.begin('valuation', 1);
+      updates.finish('valuation', { answer: 'Review the draft in Chat.', reviewOnScreen: true, chatDraftReady: true });
+      expect(updates.status()).toEqual({
+        status: 'ready_for_review', answer: 'Review the draft in Chat.', reviewOnScreen: true, chatDraftReady: true,
+      });
+    } finally { updates.end(); }
+  });
+
   it('delivers a detached result after the current conversation becomes quiet', async () => {
     vi.useFakeTimers();
     const { io, updates } = updatesFixture();
@@ -69,6 +93,80 @@ describe('live workspace skill updates', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(io.send).toHaveBeenCalledOnce();
     updates.end();
+  });
+
+  it('publishes changed valuation progress during speech and announces a ready report once the call is quiet', async () => {
+    vi.useFakeTimers();
+    const queued = { conversationId: 'chat-1', status: 'queued' } as const;
+    const running = { ...queued, status: 'running', stage: 'checking_comparables' } as const;
+    const completed = { ...queued, status: 'completed', filename: 'Draft valuation.docx' } as const;
+    const monitor = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>()
+      .mockResolvedValueOnce(running).mockResolvedValueOnce(running).mockResolvedValueOnce(completed);
+    const { io, updates } = updatesFixture(monitor);
+    io.canSpeak.mockReturnValue(false);
+    updates.trackValuation(queued, 'voice-turn', 2);
+    expect(updates.hasActiveValuation).toBe(true);
+    expect(io.publishValuation).toHaveBeenCalledExactlyOnceWith(queued);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(updates.status()).toEqual({ status: 'running', valuationJob: running });
+    expect(io.publishValuation.mock.calls).toEqual([[queued], [running]]);
+    expect(io.send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(io.publishValuation.mock.calls).toEqual([[queued], [running], [completed]]);
+    expect(updates.hasActiveValuation).toBe(false);
+    expect(io.send).not.toHaveBeenCalled();
+
+    io.canSpeak.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(io.canSpeak).toHaveBeenCalledWith('voice-turn');
+    expect(io.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      response: expect.objectContaining({
+        conversation: 'none',
+        tool_choice: 'none',
+        instructions: expect.stringContaining('The draft Word report is ready.'),
+      }),
+    }));
+    expect(monitor.mock.calls).toEqual([['chat-1'], ['chat-1'], ['chat-1']]);
+    expect(updates.status()).toEqual({ status: 'completed', valuationJob: completed });
+    updates.end();
+  });
+
+  it('picks up a valuation resumed in Chat while the call is still open', async () => {
+    vi.useFakeTimers();
+    const running = { conversationId: 'chat-1', status: 'running' } as const;
+    const blocked = { ...running, status: 'needs_input' } as const;
+    const monitor = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>()
+      .mockResolvedValueOnce(blocked).mockResolvedValueOnce(running);
+    const { io, updates } = updatesFixture(monitor);
+    updates.trackValuation(running, 'voice-turn', 2);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(updates.hasActiveValuation).toBe(false);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(updates.hasActiveValuation).toBe(true);
+    expect(io.publishValuation.mock.calls).toEqual([[running], [blocked], [running]]);
+    updates.end();
+  });
+
+  it('ignores an in-flight valuation update after End call and leaves the saved job alone', async () => {
+    vi.useFakeTimers();
+    const running = { conversationId: 'chat-1', status: 'running' } as const;
+    let finish!: (job: VoiceValuationJob) => void;
+    const monitor = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>(
+      async () => new Promise(resolve => { finish = resolve; }),
+    );
+    const { io, updates } = updatesFixture(monitor);
+    updates.trackValuation(running, 'voice-turn', 2);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(monitor).toHaveBeenCalledExactlyOnceWith('chat-1');
+    updates.end();
+    finish({ ...running, status: 'completed', filename: 'Draft valuation.docx' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(io.publishValuation).toHaveBeenCalledExactlyOnceWith(running);
+    expect(monitor).toHaveBeenCalledOnce();
+    expect(updates.hasActiveValuation).toBe(false);
+    expect(updates.status()).toEqual({ status: 'none' });
+    expect(io.send).not.toHaveBeenCalled();
   });
 
   it('validates spoken questions without sending workspace tool internals to the caller', () => {

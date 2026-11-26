@@ -43,6 +43,7 @@ struct WorkView: View {
                             .accessibilityElement(children: .combine)
                         } else if model.showsEmptySearchState {
                             ContentUnavailableView.search(text: model.searchText)
+                                .accessibilityIdentifier("work.search.empty")
                                 .listRowBackground(Color.clear)
                         }
                         ForEach(model.displayedConversations) { conversation in
@@ -114,7 +115,7 @@ struct WorkView: View {
                 ProgressView().accessibilityLabel("Loading conversations")
             }
         }
-        .confirmationDialog(
+        .alert(
             conversationConfirmation?.title ?? "Confirm conversation action",
             isPresented: conversationConfirmationPresented, presenting: conversationConfirmation
         ) { action in
@@ -128,6 +129,7 @@ struct WorkView: View {
                     Task { createdConversation = await model.forkConversation(source) }
                 }
             }
+            Button("Cancel", role: .cancel) {}
         } message: { action in
             Text(action.message)
         }
@@ -366,9 +368,9 @@ private enum ConversationConfirmation {
     var message: String {
         switch self {
         case let .delete(conversation):
-            "Delete “\(conversation.title)” and its draft from your workspace? This cannot be undone."
+            "“\(conversation.title)” and its draft will be permanently removed from your workspace."
         case let .fork(source):
-            "Copy “\(source.title)” through its latest completed turn. The original will remain in Work."
+            "Copy “\(source.title)” through its latest completed turn. The original will remain in Chat."
         }
     }
 }

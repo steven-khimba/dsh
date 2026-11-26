@@ -114,3 +114,61 @@ private struct CalendarUpdateRequest: Encodable {
 private struct CalendarDeleteRequest: Encodable {
     let expectedRevision: Int
 }
+
+#if DEBUG
+actor FixtureCalendarRepository: CalendarServing {
+    private let source = OfficeCalendarSource(
+        id: "fixture-calendar", name: "Agency", provider: "fixture",
+        account: "agency@example.test", color: "#0066CC", readOnly: false, mock: true
+    )
+    private var stored: [OfficeCalendarEvent] = []
+
+    func initial(start _: Date, end _: Date) async throws -> CalendarInitialResponse {
+        if stored.isEmpty { stored = [makeEvent(id: "fixture-event", title: "Vendor update", start: Date())] }
+        return CalendarInitialResponse(sources: [source], events: stored)
+    }
+
+    func event(id: String) async throws -> OfficeCalendarEvent {
+        guard let event = stored.first(where: { $0.id == id }) else { throw APIClientError.invalidResponseBody }
+        return event
+    }
+
+    func events(start _: Date, end _: Date, sourceIds: Set<String>) async throws -> [OfficeCalendarEvent] {
+        sourceIds.contains(source.id) ? stored : []
+    }
+
+    func create(fields: CalendarEventFields) async throws -> OfficeCalendarEvent {
+        let event = event(id: "created-event", revision: 1, fields: fields)
+        stored.append(event)
+        return event
+    }
+
+    func update(id: String, expectedRevision: Int, fields: CalendarEventFields) async throws -> OfficeCalendarEvent {
+        let event = event(id: id, revision: expectedRevision + 1, fields: fields)
+        stored.removeAll { $0.id == id }
+        stored.append(event)
+        return event
+    }
+
+    func delete(id: String, expectedRevision _: Int) async throws {
+        stored.removeAll { $0.id == id }
+    }
+
+    private func makeEvent(id: String, title: String, start: Date) -> OfficeCalendarEvent {
+        let end = start.addingTimeInterval(3600)
+        return event(id: id, revision: 1, fields: CalendarEventFields(
+            calendarId: source.id, title: title,
+            start: CalendarDateParser.instant(start), end: CalendarDateParser.instant(end),
+            allDay: false, location: "Celbridge", notes: "Fixture event"
+        ))
+    }
+
+    private func event(id: String, revision: Int, fields: CalendarEventFields) -> OfficeCalendarEvent {
+        OfficeCalendarEvent(
+            id: id, calendarId: fields.calendarId, title: fields.title, start: fields.start, end: fields.end,
+            allDay: fields.allDay, location: fields.location, notes: fields.notes, revision: revision,
+            createdAt: "2026-11-26T12:00:00.000Z", updatedAt: "2026-11-26T12:00:00.000Z", mock: true
+        )
+    }
+}
+#endif

@@ -4,7 +4,7 @@ import {
   normaliseLiveVoiceRuntimeReply, openProviderSocket,
   parseLiveVoiceClientEvent, reserveLiveVoiceAdmission, validLiveVoiceAudioFrame,
 } from '../apps/gateway/src/live-voice.js';
-import { baseConnection, liveVoiceTestEnv as enabled } from './live-voice-gateway-fixture.js';
+import { activeTurn, baseConnection, liveVoiceTestEnv as enabled } from './live-voice-gateway-fixture.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -97,18 +97,18 @@ describe('live voice gateway surface', () => {
     })).toThrow(/permitted handoff/u);
   });
 
-  it('honours existing admissions and allows exactly 20 per UTC day', async () => {
-    let value: unknown = { day: '2026-11-23', admissions: 3 };
+  it('honours usage at the old cap and allows exactly 40 starts per UTC day', async () => {
+    let value: unknown = { day: '2026-11-23', admissions: 20 };
     const storage = { transaction: async <T>(operation: (tx: any) => Promise<T>) => operation({
       get: async () => value, put: async (_key: string, next: unknown) => { value = next; },
     }) };
     const dayOne = Date.UTC(2026, 10, 23, 23, 59, 59, 999);
-    for (let admissions = 4; admissions <= 20; admissions += 1) {
+    for (let admissions = 21; admissions <= 40; admissions += 1) {
       expect(await reserveLiveVoiceAdmission(storage, dayOne)).toBe(true);
       expect(value).toEqual({ day: '2026-11-23', admissions });
     }
     expect(await reserveLiveVoiceAdmission(storage, dayOne)).toBe(false);
-    expect(value).toEqual({ day: '2026-11-23', admissions: 20 });
+    expect(value).toEqual({ day: '2026-11-23', admissions: 40 });
     expect(await reserveLiveVoiceAdmission(storage, dayOne + 1)).toBe(true);
     expect(value).toEqual({ day: '2026-11-24', admissions: 1 });
   });
@@ -205,7 +205,7 @@ describe('live voice connection races', () => {
   it('reports an exhausted daily allowance without launching a runtime or provider', async () => {
     const { workspace, row, values } = await createWorkspaceFixture();
     vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 24, 12));
-    values.set('liveVoiceBudget', { day: '2026-11-24', admissions: 20 });
+    values.set('liveVoiceBudget', { day: '2026-11-24', admissions: 40 });
     const launch = vi.spyOn(workspace, 'launch');
     const provider = vi.fn();
     vi.stubGlobal('fetch', provider);
@@ -221,7 +221,7 @@ describe('live voice connection races', () => {
     await connection.receive({ data: JSON.stringify({
       type: 'start', workspaceId: row.id, organisationId: row.organisation_id,
     }) });
-    expect(close).toHaveBeenCalledExactlyOnceWith(false, 'Daily live voice limit reached (20 starts). Resets at midnight UTC.');
+    expect(close).toHaveBeenCalledExactlyOnceWith(false, 'Daily live voice limit reached (40 starts). Resets at midnight UTC.');
     expect(launch).not.toHaveBeenCalled();
     expect(provider).not.toHaveBeenCalled();
   });
@@ -247,18 +247,6 @@ describe('live voice connection races', () => {
     await connection.close(false);
     expect(browser.accept).toHaveBeenCalledOnce();
   });
-
-  const activeTurn = (overrides: Record<string, unknown> = {}) => {
-    let resolve!: () => void;
-    return {
-      id: 'commit-one', startedAt: Date.now(), index: 1, itemId: 'user-one', acceptedAt: Date.now(),
-      settled: new Promise<void>(done => { resolve = done; }), settle: () => resolve(),
-      responseCommandId: undefined as string | undefined,
-      responseId: undefined as string | undefined,
-      responseTimer: undefined as ReturnType<typeof setTimeout> | undefined,
-      audioBytes: 0, interrupted: undefined as boolean | undefined, items: ['user-one'], ...overrides,
-    };
-  };
 
   const pendingCommit = (id: string, index: number) => {
     let resolve!: () => void;
@@ -333,6 +321,20 @@ describe('live voice connection races', () => {
     }] },
   });
 
+  it('reports available status without accepting a notification or starting work', () => {
+    const turn = activeTurn({ responseId: 'response-one' });
+    const { connection, provider, runtime } = baseConnection({ activeTurn: turn });
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'response-one', status: 'completed', output: [{
+        id: 'tool-item', type: 'function_call', call_id: 'call-status', name: 'reagent_workspace_status', arguments: '{}',
+      }] },
+    }));
+    const output = JSON.parse(provider.send.mock.calls[0]![0]);
+    expect(JSON.parse(output.item.output)).toEqual({ status: 'none', scope: 'current_call', notificationDelivery: 'unavailable' });
+    expect(runtime.turn).not.toHaveBeenCalled();
+    clearTimeout(connection.activeTurn?.responseTimer);
+  });
+
   it('offers the verified Valuations link without a workspace agent turn', async () => {
     const send = vi.fn();
     const { connection, provider, runtime } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }), send });
@@ -357,7 +359,7 @@ describe('live voice connection races', () => {
     expect(runtime.turn).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'reply' }));
     expect(JSON.parse(JSON.parse(provider.send.mock.calls[0]![0]).item.output)).toEqual({
-      error: 'The workspace request could not be completed. Ask the user to try again.',
+      error: 'I couldn’t complete the workspace request. You can try again.',
     });
     clearTimeout(connection.activeTurn?.responseTimer);
   });

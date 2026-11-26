@@ -3,6 +3,7 @@ import { boundedBody, sha256Hex } from './security.js';
 import { cacheEircodeAddress, croRegisteredOfficeSource, readCachedEircodeAddress, readFreshCroAddress, readImportedEircodeAddress } from './eircode-address-cache.js';
 import { searchCroEircode } from './eircode-cro.js';
 import { hasEircodeLookupMiss, recordEircodeLookupMiss, type EircodeMissStore } from './eircode-lookup-misses.js';
+import { normaliseEircodeInput } from './eircode-format.js';
 import {
   parsePriceRegisterSnapshot, priceRegisterEircodeShardKey, priceRegisterShardKey, propertyPriceRegisterCounties, propertyPriceRegisterCsvHeader,
   propertyPriceRegisterEircodeIndexHeader, propertyPriceRegisterManifestKey, propertyPriceRegisterSourceUrl,
@@ -12,7 +13,10 @@ import {
 const counties = z.enum(propertyPriceRegisterCounties);
 const eircodePattern = /\b([a-z]\d{2}|d6w)\s*([a-z0-9]{4})\b/iu;
 const eircodeSearch = z.strictObject({ eircode: z.string().trim().regex(/^(?:[A-Za-z]\d{2}|[Dd]6[Ww]) ?[A-Za-z0-9]{4}$/u) });
-const eircodeLookup = eircodeSearch.extend({ local_only: z.boolean().optional() });
+const eircodeLookup = z.strictObject({
+  eircode: z.string().trim().max(256),
+  local_only: z.boolean().optional(),
+});
 const importedEvidenceText = z.string().trim().min(1).max(500).optional().catch(undefined);
 const importedEircodeDetails = z.object({
   coordinateSource: importedEvidenceText,
@@ -288,7 +292,11 @@ export async function searchPropertyPriceRegister(input: unknown, files: Snapsho
 
 export async function lookupEircode(input: unknown, files: SnapshotBucket, signal: AbortSignal, db?: AddressDatabase, fetcher = fetch) {
   const query = eircodeLookup.parse(input);
-  const eircode = normaliseEircode(query.eircode)!;
+  const eircode = normaliseEircodeInput(query.eircode);
+  if (!eircode) return {
+    outcome: 'invalid_eircode' as const, match: null,
+    message: 'Check the Eircode and try again with the first three characters followed by the last four.',
+  };
   const formatted = `${eircode.slice(0, 3)} ${eircode.slice(3)}`;
   const { outcome, accessed_date, source_url, snapshot, sales, coordinates, cache_status } =
     await searchPropertyPriceRegister({ eircode }, files, signal, db);

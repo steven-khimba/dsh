@@ -47,6 +47,7 @@ struct TodoDetailView: View {
                 Section {
                     TextField("Title", text: $title)
                     TextField("Notes", text: $notes, axis: .vertical).lineLimit(3 ... 8)
+                        .accessibilityIdentifier("todo.detail.notes")
                     Picker("Status", selection: $status) { ForEach(TodoStatus.allCases) { Text($0.label).tag($0) } }
                     Picker("Priority", selection: $priority) {
                         ForEach(TodoPriority.allCases) { Text($0.rawValue.capitalized).tag($0) }

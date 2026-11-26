@@ -712,6 +712,13 @@ export class WorkspaceStore {
     z.number().int().nonnegative().parse(offset); z.number().int().min(1).max(1000).parse(length);
     return this.db.sql.exec<{ event: string }>('SELECT event FROM office_events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?', id, offset, length).toArray().map(r => parseJson(r.event));
   }
+  latestTurnBoundaries(id: string): unknown[] {
+    return this.db.sql.exec<{ event: string }>(`SELECT event FROM office_events WHERE session_id=? AND seq IN (
+      (SELECT seq FROM office_events WHERE session_id=? AND json_extract(event,'$.type')='turn/start' ORDER BY seq DESC LIMIT 1),
+      (SELECT seq FROM office_events WHERE session_id=? AND json_extract(event,'$.type')='turn/end' ORDER BY seq DESC LIMIT 1)
+    ) ORDER BY seq DESC`, id, id, id).toArray().map(row => parseJson(row.event));
+  }
+
   /** Read one bounded backwards page without advancing or launching the runtime. */
   eventPage(id: string, before?: number, limit = 50): { events: unknown[]; nextBefore: number | null } {
     const session = this.session(id);

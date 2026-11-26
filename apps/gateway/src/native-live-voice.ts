@@ -61,7 +61,7 @@ export function nativeLiveVoiceRoute(upgrade: boolean): Handler<AppBindings> {
     const enabled = liveVoiceEnabled(c.env, workspace.organisation_id);
     const consentRequired = enabled && !await nativeVoiceAIAllowed(c.env, principal.userId);
     if (!upgrade) return c.json({ enabled, consentRequired,
-      ...(enabled ? { supportsGreeting: true, transcriptionEnabled: true } : {}) }, 200, { 'Cache-Control': 'no-store' });
+      ...(enabled ? { supportsGreeting: true, transcriptionEnabled: true, valuationJobs: true } : {}) }, 200, { 'Cache-Control': 'no-store' });
     if (!enabled) return nativeError(404, 'Live voice is unavailable');
     if (consentRequired) return nativeLiveVoiceConsentRequired();
     if (c.req.method !== 'GET' || c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {

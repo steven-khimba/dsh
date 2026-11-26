@@ -246,7 +246,9 @@ describe('workspace lifecycle races', () => {
     expect((await request('/run/start', { sessionId: 'active-chat' })).status).toBe(200);
     expect((await lookup('other-chat')).status).toBe(403);
     expect((await lookup('active-chat', 'W91 X0T2', 'stale')).status).toBe(403);
-    expect((await lookup('active-chat', 'invalid')).status).toBe(400);
+    const invalid = await lookup('active-chat', 'invalid');
+    expect(invalid.status).toBe(200);
+    expect(await invalid.json()).toMatchObject({ outcome: 'invalid_eircode', match: null });
     expect(get).not.toHaveBeenCalled();
     const response = await lookup('active-chat');
     expect(response.status).toBe(200);

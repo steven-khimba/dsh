@@ -254,24 +254,32 @@ private enum ContactActionKind {
         case .phone: "Phone"
         }
     }
+}
 
-    var actionTitle: String {
+enum PeopleContactAction {
+    case email
+    case call
+    case message
+
+    var title: String {
         switch self {
         case .email: "Email"
-        case .phone: "Call"
+        case .call: "Call"
+        case .message: "Message"
         }
     }
 
     var systemImage: String {
         switch self {
         case .email: "envelope"
-        case .phone: "phone"
+        case .call: "phone"
+        case .message: "message"
         }
     }
 
-    func url(for value: String) -> URL? {
-        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return nil }
+    func url(for contact: String) -> URL? {
+        let value = contact.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         switch self {
         case .email:
             let parts = value.split(separator: "@", omittingEmptySubsequences: false)
@@ -281,7 +289,7 @@ private enum ContactActionKind {
             components.scheme = "mailto"
             components.path = value
             return components.url
-        case .phone:
+        case .call, .message:
             let digits = "0123456789"
             guard !(value.hasPrefix("+") && value.contains("(0)")),
                   value.allSatisfy({ digits.contains($0) || $0.isWhitespace || "()+-.".contains($0) }) else {
@@ -290,7 +298,8 @@ private enum ContactActionKind {
             let dialable = value.filter { digits.contains($0) || $0 == "+" }
             let number = dialable.hasPrefix("+") ? dialable.dropFirst() : dialable[...]
             guard !number.isEmpty, number.allSatisfy({ digits.contains($0) }) else { return nil }
-            return URL(string: "tel:\(dialable)")
+            let scheme = self == .call ? "tel" : "sms"
+            return URL(string: "\(scheme):\(dialable)")
         }
     }
 }
@@ -303,53 +312,101 @@ private struct ContactActionRow: View {
 
     var body: some View {
         Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 10) {
-                    fact
-                    actionButtons(showTitles: true)
+            switch kind {
+            case .email:
+                HStack(spacing: 4) {
+                    emailContact
+                    copyButton(showTitle: false)
                 }
-            } else {
-                HStack(spacing: 8) {
-                    fact
-                    actionButtons(showTitles: false)
+            case .phone:
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        fact
+                        ViewThatFits(in: .horizontal) {
+                            phoneActions(showTitles: true)
+                            phoneActions(showTitles: false)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        fact
+                        phoneActions(showTitles: false)
+                    }
                 }
             }
         }
+        .buttonStyle(.borderless)
         .accessibilityElement(children: .contain)
     }
 
     private var fact: some View {
-        OfficeFactRow(label: contact.label ?? kind.fallbackLabel, value: contact.value)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(contact.label ?? kind.fallbackLabel)
+                .foregroundStyle(OfficeTheme.secondaryText)
+            Text(contact.value)
+                .foregroundStyle(OfficeTheme.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func actionButtons(showTitles: Bool) -> some View {
-        HStack(spacing: 4) {
-            if let url = kind.url(for: contact.value) {
-                Button { openURL(url) } label: {
-                    if showTitles {
-                        Label(kind.actionTitle, systemImage: kind.systemImage)
-                            .frame(minHeight: OfficeTheme.minimumTarget)
-                    } else {
-                        Image(systemName: kind.systemImage)
-                            .frame(width: OfficeTheme.minimumTarget, height: OfficeTheme.minimumTarget)
-                    }
+    @ViewBuilder
+    private var emailContact: some View {
+        let action = PeopleContactAction.email
+        if let url = action.url(for: contact.value) {
+            Button { openURL(url) } label: {
+                HStack(spacing: 4) {
+                    fact
+                    actionIcon(action.systemImage)
                 }
-                .accessibilityLabel("\(kind.actionTitle) \(contact.value)")
+                .contentShape(Rectangle())
             }
-            Button {
-                UIPasteboard.general.string = contact.value
-            } label: {
-                if showTitles {
-                    Label("Copy", systemImage: "doc.on.doc")
+            .accessibilityLabel("Email \(contact.value)")
+        } else {
+            fact
+        }
+    }
+
+    private func phoneActions(showTitles: Bool) -> some View {
+        HStack(spacing: 4) {
+            phoneButton(.call, showTitle: showTitles)
+            phoneButton(.message, showTitle: showTitles)
+            copyButton(showTitle: showTitles)
+        }
+    }
+
+    @ViewBuilder
+    private func phoneButton(_ action: PeopleContactAction, showTitle: Bool) -> some View {
+        if let url = action.url(for: contact.value) {
+            Button { openURL(url) } label: {
+                if showTitle {
+                    Label(action.title, systemImage: action.systemImage)
                         .frame(minHeight: OfficeTheme.minimumTarget)
                 } else {
-                    Image(systemName: "doc.on.doc")
-                        .frame(width: OfficeTheme.minimumTarget, height: OfficeTheme.minimumTarget)
+                    actionIcon(action.systemImage)
                 }
             }
-            .accessibilityLabel("Copy \(contact.value)")
+            .accessibilityLabel("\(action.title) \(contact.value)")
         }
-        .buttonStyle(.borderless)
+    }
+
+    private func copyButton(showTitle: Bool) -> some View {
+        Button {
+            UIPasteboard.general.string = contact.value
+        } label: {
+            if showTitle {
+                Label("Copy", systemImage: "doc.on.doc")
+                    .frame(minHeight: OfficeTheme.minimumTarget)
+            } else {
+                actionIcon("doc.on.doc")
+            }
+        }
+        .accessibilityLabel("Copy \(contact.value)")
+    }
+
+    private func actionIcon(_ systemImage: String) -> some View {
+        Image(systemName: systemImage)
+            .frame(width: OfficeTheme.minimumTarget, height: OfficeTheme.minimumTarget)
+            .contentShape(Rectangle())
     }
 }

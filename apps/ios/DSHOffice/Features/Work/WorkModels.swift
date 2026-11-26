@@ -45,7 +45,7 @@ enum ConversationTimelineItem: Decodable, Equatable, Identifiable {
     case message(
         sequence: Int, time: Double?, role: TimelineRole, text: String,
         textTruncated: Bool, attachments: [TimelineAttachment], hasUnsupportedContent: Bool,
-        captureUnavailable: Bool = false
+        captureUnavailable: Bool = false, voiceTranscriptIncomplete: Bool = false
     )
     case result(
         sequence: Int, time: Double?, referenceId: String, filename: String,
@@ -56,7 +56,7 @@ enum ConversationTimelineItem: Decodable, Equatable, Identifiable {
 
     var sequence: Int {
         switch self {
-        case let .message(sequence, _, _, _, _, _, _, _),
+        case let .message(sequence, _, _, _, _, _, _, _, _),
              let .result(sequence, _, _, _, _, _, _, _, _, _),
              let .unsupported(sequence, _):
             sequence
@@ -65,14 +65,14 @@ enum ConversationTimelineItem: Decodable, Equatable, Identifiable {
 
     var id: String {
         switch self {
-        case let .message(sequence, _, _, _, _, _, _, _): "message:\(sequence)"
+        case let .message(sequence, _, _, _, _, _, _, _, _): "message:\(sequence)"
         case let .result(_, _, referenceId, _, _, _, _, _, _, _): "result:\(referenceId)"
         case let .unsupported(sequence, _): "unsupported:\(sequence)"
         }
     }
 
     var captureUnavailable: Bool {
-        guard case let .message(_, _, _, _, _, _, _, unavailable) = self else { return true }
+        guard case let .message(_, _, _, _, _, _, _, unavailable, _) = self else { return true }
         return unavailable
     }
 
@@ -92,6 +92,7 @@ enum ConversationTimelineItem: Decodable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case kind, sequence, time, role, text, textTruncated, attachments, hasUnsupportedContent, captureUnavailable
+        case voiceTranscriptIncomplete
         case referenceId, filename, contentType, bytes, digest, artifactVersion, createdAt, attribution
     }
 
@@ -109,7 +110,9 @@ enum ConversationTimelineItem: Decodable, Equatable, Identifiable {
                 textTruncated: values.decode(Bool.self, forKey: .textTruncated),
                 attachments: values.decode([TimelineAttachment].self, forKey: .attachments),
                 hasUnsupportedContent: values.decode(Bool.self, forKey: .hasUnsupportedContent),
-                captureUnavailable: values.decodeIfPresent(Bool.self, forKey: .captureUnavailable) ?? false
+                captureUnavailable: values.decodeIfPresent(Bool.self, forKey: .captureUnavailable) ?? false,
+                voiceTranscriptIncomplete: values.decodeIfPresent(Bool.self, forKey: .voiceTranscriptIncomplete)
+                    ?? false
             )
         case .result:
             self = try .result(
@@ -147,9 +150,28 @@ protocol ConversationHistoryServing: Sendable {
 }
 
 #if DEBUG
-    actor FixtureConversationRepository: ConversationServing, ConversationHistoryServing, ConversationCreating {
+    actor FixtureConversationRepository: ConversationServing, ConversationHistoryServing, ConversationCreating,
+        ConversationDeleting, ConversationRenaming, ConversationForking {
         private var attemptedCreation: Data?
         private let newConversationID = "ios-" + String(repeating: "a", count: 43)
+        private var fixtureConversations = [
+            ConversationSummary(
+                id: "conversation-1", title: "Preparing the campaign",
+                createdAt: 1_795_521_600_000, eventCount: 3, revision: "3"
+            ),
+            ConversationSummary(
+                id: "conversation-2", title: "Vendor follow-up",
+                createdAt: 1_795_518_000_000, eventCount: 2, revision: "2"
+            ),
+            ConversationSummary(
+                id: "conversation-3", title: "Viewing notes",
+                createdAt: 1_795_514_400_000, eventCount: 4, revision: "4"
+            ),
+            ConversationSummary(
+                id: "conversation-4", title: "Quarterly vendor update",
+                createdAt: 1_795_510_800_000, eventCount: 2, revision: "2"
+            ),
+        ]
 
         func createConversation(requestBody: Data) async throws -> ConversationSummary {
             guard let attemptedCreation else {
@@ -165,16 +187,41 @@ protocol ConversationHistoryServing: Sendable {
         }
 
         func conversations(cursor _: String?) async throws -> ConversationPage {
-            ConversationPage(
-                items: [.init(
-                    id: "conversation-1",
-                    title: "Preparing the campaign",
-                    createdAt: 1_795_521_600_000,
-                    eventCount: 3,
-                    revision: "fixture-1"
-                )],
-                nextCursor: nil
+            ConversationPage(items: fixtureConversations, nextCursor: nil)
+        }
+
+        func deleteConversation(id: String, requestBody _: Data) async throws {
+            guard fixtureConversations.contains(where: { $0.id == id }) else {
+                throw APIClientError.invalidResponse
+            }
+            fixtureConversations.removeAll { $0.id == id }
+        }
+
+        func renameConversation(id: String, requestBody: Data) async throws -> ConversationRenameReceipt {
+            guard let index = fixtureConversations.firstIndex(where: { $0.id == id }),
+                  let body = try JSONSerialization.jsonObject(with: requestBody) as? [String: String],
+                  let title = body["title"], let revision = Int(fixtureConversations[index].revision) else {
+                throw APIClientError.invalidResponse
+            }
+            let nextRevision = String(revision + 1)
+            let current = fixtureConversations[index]
+            fixtureConversations[index] = ConversationSummary(
+                id: current.id, title: title, createdAt: current.createdAt,
+                eventCount: revision + 1, revision: nextRevision
             )
+            return ConversationRenameReceipt(id: id, title: title, revision: nextRevision)
+        }
+
+        func forkConversation(sourceID: String, requestBody _: Data) async throws -> ConversationSummary {
+            guard let source = fixtureConversations.first(where: { $0.id == sourceID }) else {
+                throw APIClientError.invalidResponse
+            }
+            let fork = ConversationSummary(
+                id: "ios-" + String(repeating: "f", count: 43), title: "Fork of \(source.title)",
+                createdAt: source.createdAt + 1, eventCount: source.eventCount, revision: source.revision
+            )
+            fixtureConversations.insert(fork, at: 0)
+            return fork
         }
 
         func history(conversationId: String, before _: Int?) async throws -> ConversationHistoryPage {
@@ -184,10 +231,11 @@ protocol ConversationHistoryServing: Sendable {
                     items: [], nextBefore: nil, richParity: "partial"
                 )
             }
+            let isPartialVoice = conversationId == "conversation-3"
             return ConversationHistoryPage(
                 conversationId: conversationId,
-                revision: "fixture-1",
-                eventCount: 3,
+                revision: fixtureConversations.first(where: { $0.id == conversationId })?.revision ?? "0",
+                eventCount: fixtureConversations.first(where: { $0.id == conversationId })?.eventCount ?? 0,
                 items: [
                     .message(
                         sequence: 1,
@@ -202,10 +250,11 @@ protocol ConversationHistoryServing: Sendable {
                         sequence: 2,
                         time: 1_795_521_660_000,
                         role: .assistant,
-                        text: "The summary is ready for review.",
+                        text: isPartialVoice ? "What’s the valuation for, and" : "The summary is ready for review.",
                         textTruncated: false,
                         attachments: [],
-                        hasUnsupportedContent: true
+                        hasUnsupportedContent: true,
+                        voiceTranscriptIncomplete: isPartialVoice
                     ),
                 ],
                 nextBefore: nil,
@@ -248,7 +297,7 @@ final class ConversationHistoryModel {
         guard followState?.activeTurn == nil, followState?.assistant == nil,
               displayedItems.last?.isOpaqueActivity == true else { return false }
         guard let lastVisible = transcriptItems.last else { return true }
-        if case .message(_, _, .user, _, _, _, _, _) = lastVisible { return true }
+        if case .message(_, _, .user, _, _, _, _, _, _) = lastVisible { return true }
         return false
     }
 

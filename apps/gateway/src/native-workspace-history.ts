@@ -38,6 +38,7 @@ export interface NativeTimelineMessage {
   attachments: NativeTimelineAttachment[];
   hasUnsupportedContent: boolean;
   captureUnavailable?: true;
+  voiceTranscriptIncomplete?: true;
 }
 
 export interface NativeTimelineResult {
@@ -111,6 +112,7 @@ function messageItem(event: UnknownRecord, remainingCharacters: number): NativeT
   if (seq === undefined || !data) return undefined;
   if (event.type === 'user/message' && record(data.source)?.kind !== 'user') return undefined;
   const message = event.type === 'assistant/message' ? record(data.message) : undefined;
+  const voiceTranscript = record(data.voiceTranscript);
   const content = event.type === 'user/message' ? data.content : message?.content;
   if (!Array.isArray(content)) {
     return { kind: 'unsupported', sequence: seq, time: eventTime(event.time), reason: 'rich-content' };
@@ -144,6 +146,7 @@ function messageItem(event: UnknownRecord, remainingCharacters: number): NativeT
     role: event.type === 'user/message' ? 'user' : 'assistant',
     text: visibleText, textTruncated: truncated, attachments,
     hasUnsupportedContent: unsupported || truncated,
+    ...(voiceTranscript?.incomplete === true ? { voiceTranscriptIncomplete: true as const } : {}),
   };
 }
 

@@ -364,7 +364,8 @@ final class PartyDetailModel {
                 displayName: "Ada Lovelace", givenName: "Ada", familyName: "Lovelace",
                 assignedStaffId: nil, preferredChannel: "email",
                 emails: [.init(value: "ada@example.test", label: "Work", preferred: true)],
-                telephones: [], addresses: [], source: "Referral", legalName: nil, tradingName: nil,
+                telephones: [.init(value: "+44 7700 900 142", label: "Mobile", preferred: true)],
+                addresses: [], source: "Referral", legalName: nil, tradingName: nil,
                 entityType: nil, registrationJurisdiction: nil, registrationNumber: nil, name: nil, purpose: nil
             ),
             legacyName: nil

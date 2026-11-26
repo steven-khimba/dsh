@@ -147,30 +147,53 @@ struct OfficeFeatureModels {
 
     #if DEBUG
     static var fixture: OfficeFeatureModels {
-        OfficeFeatureModels(
+        let journal = fixtureOperationJournal
+        let workspaceID = String(repeating: "a", count: 32)
+        return OfficeFeatureModels(
             today: TodayModel(repository: FixtureTodayRepository()),
             work: WorkModel(
                 repository: FixtureConversationRepository(),
                 composeRepository: FixtureConversationComposeRepository(),
-                creationJournal: fixtureCreationJournal
+                deletionJournal: journal.map {
+                    ConversationDeletionJournal(
+                        journal: $0, userID: "fixture-user", organisationID: "fixture-organisation",
+                        workspaceID: workspaceID
+                    )
+                },
+                renameJournal: journal.map {
+                    ConversationRenameJournal(
+                        journal: $0, userID: "fixture-user", organisationID: "fixture-organisation",
+                        workspaceID: workspaceID
+                    )
+                },
+                creationJournal: journal.map {
+                    ConversationCreationJournal(
+                        journal: $0, userID: "fixture-user", organisationID: "fixture-organisation",
+                        workspaceID: workspaceID
+                    )
+                }
             ),
             properties: PropertiesModel(repository: FixturePropertyRepository()),
             people: PeopleModel(repository: FixturePeopleRepository()),
             files: FilesModel(repository: FixtureFileRepository()),
-            calendar: nil,
-            todo: nil,
-            email: nil,
+            calendar: CalendarModel(service: FixtureCalendarRepository()),
+            todo: TodoModel(service: FixtureTodoRepository()),
+            email: SharedEmailModel(service: FixtureSharedEmailRepository()),
             liveVoice: nil
         )
     }
 
-    private static var fixtureCreationJournal: ConversationCreationJournal? {
+    private static var fixtureOperationJournal: OperationJournal? {
         let directory = FileManager.default.temporaryDirectory.appending(path: "fixture-\(UUID())")
-        guard let journal = try? OperationJournal(directory: directory) else { return nil }
-        return ConversationCreationJournal(
-            journal: journal, userID: "fixture-user", organisationID: "fixture-organisation",
-            workspaceID: String(repeating: "a", count: 32)
-        )
+        return try? OperationJournal(directory: directory, keyStore: FixtureJournalKeyStore())
     }
     #endif
 }
+
+#if DEBUG
+private struct FixtureJournalKeyStore: ProtectedKeyStoring {
+    func loadOrCreateKey() throws -> Data {
+        Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
+    }
+}
+#endif

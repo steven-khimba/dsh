@@ -25,3 +25,15 @@ export const baseConnection = (overrides: Record<string, unknown> = {}) => {
   });
   return { connection, provider, browser, runtime };
 };
+
+export const activeTurn = (overrides: Record<string, unknown> = {}) => {
+  let resolve!: () => void;
+  return {
+    id: 'commit-one', startedAt: Date.now(), index: 1, itemId: 'user-one', acceptedAt: Date.now(),
+    settled: new Promise<void>(done => { resolve = done; }), settle: () => resolve(),
+    responseCommandId: undefined as string | undefined,
+    responseId: undefined as string | undefined,
+    responseTimer: undefined as ReturnType<typeof setTimeout> | undefined,
+    audioBytes: 0, interrupted: undefined as boolean | undefined, items: ['user-one'], ...overrides,
+  };
+};

@@ -164,8 +164,9 @@ private struct LiveVoiceChatReview: View {
     let model: WorkModel
     @State private var prompt: String
     @State private var chat: ConversationSummary?
+    @State private var draftConversation: ConversationSummary?
     @State private var isOpening = false
-    @State private var failed = false
+    @State private var saveIssue: String?
 
     init(model: WorkModel, prompt: String) {
         self.model = model
@@ -176,13 +177,16 @@ private struct LiveVoiceChatReview: View {
         Form {
             TextField("Message draft", text: $prompt, axis: .vertical)
                 .lineLimit(3...8)
-            Button("Open in a new chat") { isOpening = true }
+                .disabled(isOpening)
+            Button(isOpening ? "Saving draft…" : "Save draft in Chat") { isOpening = true }
                 .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                          || !model.canCreateConversation || isOpening)
+                          || (draftConversation == nil && !model.canCreateConversation) || isOpening)
+            Text("Open Chat to send this draft and follow its progress.")
+                .foregroundStyle(OfficeTheme.secondaryText)
             if model.pendingCreation != nil || model.creationRecoveryFailure != nil {
                 Text("Review the unconfirmed chat request in Chat before opening another chat.")
-            } else if failed {
-                Text("Couldn’t open the chat. Try again.").foregroundStyle(OfficeTheme.secondaryText)
+            } else if let saveIssue {
+                Text(saveIssue).foregroundStyle(OfficeTheme.secondaryText)
             }
         }
         .navigationTitle("Review task")
@@ -203,13 +207,195 @@ private struct LiveVoiceChatReview: View {
 
     private func openReviewedChat() async {
         let draft = prompt
-        guard let opened = await model.createConversation(), !Task.isCancelled,
+        saveIssue = nil
+        if draftConversation == nil { draftConversation = await model.createConversation() }
+        guard let opened = draftConversation, !Task.isCancelled,
               let composer = model.composeModel(for: opened.id, sourceRevision: opened.revision) else {
-            failed = true
+            saveIssue = "Couldn’t open the chat. Try again."
             return
         }
         composer.draft = draft
-        composer.draftChanged()
+        let saved = await composer.persistDraftNow()
+        guard !Task.isCancelled else { return }
+        guard saved else {
+            saveIssue = composer.draftStatusMessage ?? "Couldn’t confirm the draft was saved. Try again."
+            return
+        }
         chat = opened
+    }
+}
+
+struct VoiceCallButtonStyle: ButtonStyle {
+    static let destructiveFill = Color(red: 0.77, green: 0.13, blue: 0.19)
+
+    @Environment(\.isEnabled) private var isEnabled
+    let fill: Color
+    let ink: Color
+    var border: Color = .clear
+    var height: CGFloat = 48
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .modifier(VoiceCallControlFace(fill: fill, ink: ink, border: border, height: height))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.50)
+    }
+}
+
+struct VoiceCallControlFace: ViewModifier {
+    let fill: Color
+    let ink: Color
+    var border: Color = .clear
+    var height: CGFloat = 48
+
+    func body(content: Content) -> some View {
+        content
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(minHeight: height)
+            .foregroundStyle(ink)
+            .background(fill, in: RoundedRectangle(cornerRadius: 15))
+            .overlay {
+                RoundedRectangle(cornerRadius: 15)
+                    .strokeBorder(border)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 15))
+    }
+}
+
+struct LiveVoiceValuationCard: View {
+    let job: LiveVoiceValuationJob
+    let model: WorkModel
+    @State private var transfer: ConversationResultTransfer?
+    @State private var reportItem: ConversationTimelineItem?
+
+    private var isRunning: Bool { job.status == .queued || job.status == .running }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                if isRunning {
+                    ProgressView().accessibilityHidden(true)
+                } else {
+                    Image(systemName: job.status == .completed ? "doc.text" : "bubble.left")
+                        .foregroundStyle(OfficeTheme.accent)
+                        .accessibilityHidden(true)
+                }
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            }
+            if let detail {
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(OfficeTheme.secondaryText)
+            }
+            if let item = reportItem, let transfer, let report = transfer.reference(for: item) {
+                ConversationResultActions(item: item, result: report, transfer: transfer)
+            }
+            if let error = transfer?.failure {
+                Text(error).font(.subheadline).foregroundStyle(OfficeTheme.secondaryText)
+            }
+            NavigationLink {
+                chat
+            } label: {
+                Label("Open in Chat", systemImage: "bubble.left")
+                    .frame(minHeight: OfficeTheme.minimumTarget)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("work.liveVoice.valuationChat")
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .officePanel()
+        .accessibilityIdentifier("work.liveVoice.valuationJob")
+        .task(id: job) { await loadReport() }
+        .sheet(item: Binding(
+            get: { transfer?.destination },
+            set: { if $0 == nil { transfer?.close() } }
+        )) { destination in
+            switch destination {
+            case let .preview(presentation):
+                NavigationStack {
+                    DocumentPresentationView(presentation: presentation)
+                        .navigationTitle(presentation.filename)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Close") { transfer?.close() }
+                            }
+                        }
+                }
+            case let .export(export):
+                ConversationResultPicker(export: export) { transfer?.close() }
+            }
+        }
+        .onDisappear { transfer?.close() }
+    }
+
+    private var title: String {
+        switch job.status {
+        case .queued: "Valuation queued"
+        case .running: "Preparing the valuation"
+        case .needsInput: "Valuation needs your input"
+        case .completed: "Draft valuation report ready"
+        case .failed: "Valuation couldn’t finish"
+        }
+    }
+
+    private var detail: String? {
+        switch job.status {
+        case .queued: "You can leave the call. The valuation will continue in Chat."
+        case .running:
+            switch job.stage {
+            case "checking_property": "Checking property details"
+            case "looking_up_eircode": "Checking the address"
+            case "checking_comparables": "Checking comparable sales"
+            case "preparing_review": "Preparing the report"
+            default: "The valuation continues in Chat after the call."
+            }
+        case .needsInput: "Open the chat to answer the remaining questions."
+        case .completed: job.filename
+        case .failed: "Open the chat to see what happened."
+        }
+    }
+
+    private var chat: some View {
+        let summary = ConversationSummary(
+            id: job.conversationId, title: "Property valuation", createdAt: 0, eventCount: 0, revision: ""
+        )
+        return ConversationHistoryView(
+            model: ConversationHistoryModel(conversation: summary, repository: model.repository),
+            composeModel: model.composeModel(for: summary.id),
+            resultRepository: model.resultRepository
+        )
+        .environment(\.liveVoiceAccess, nil)
+        .toolbarVisibility(.visible, for: .navigationBar)
+    }
+
+    private func loadReport() async {
+        reportItem = nil
+        transfer?.close()
+        transfer = nil
+        guard job.status == .completed, job.referenceId != nil, let repository = model.resultRepository else {
+            return
+        }
+        let loader = ConversationResultTransfer(conversationID: job.conversationId, repository: repository)
+        var before: Int?
+        var seen: Set<Int> = []
+        // A new valuation conversation normally exposes its final artefact on the latest page.
+        for _ in 0..<10 {
+            guard let page = try? await model.repository.history(conversationId: job.conversationId, before: before),
+                  page.conversationId == job.conversationId, !Task.isCancelled else { return }
+            if let item = page.items.first(where: { item in
+                guard let resolved = loader.reference(for: item) else { return false }
+                return job.matchesReadyReport(resolved)
+            }) {
+                reportItem = item
+                transfer = loader
+                return
+            }
+            guard let next = page.nextBefore, seen.insert(next).inserted else { return }
+            before = next
+        }
     }
 }
