@@ -267,9 +267,8 @@ export function createComposerLiveVoice(
       } else if (event.type === 'thinking') {
         setView({ ...current, phase: 'working', status: 'Working…', handoffs });
       } else if (event.type === 'reply') {
-        // Reply text is spoken. Only reviewable handoffs belong in the UI.
-        setView({ ...current, phase: current.phase === 'draining' ? 'draining' : 'working',
-          status: current.phase === 'draining' ? current.status : 'Working…', handoffs });
+        // A background handoff can arrive while a newer reply is speaking.
+        setView({ ...current, handoffs });
       } else if (event.type === 'speaking') {
         audio.current?.beginPlaybackSegment(event.playbackSegment);
         acceptAudio.current = true;

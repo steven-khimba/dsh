@@ -190,12 +190,13 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
   } }).__liveVoiceProof.sendMicrophone?.(new Float32Array(4_096)));
   await page.evaluate(() => {
     const socket = (window as unknown as { __liveVoiceProof: { sockets: Array<{ message(value: unknown): void; binary(): void }> } }).__liveVoiceProof.sockets[2];
-    socket?.message({ type: 'reply', text: 'The answer is available on screen.', handoffs: [{ destination: '#properties' }] });
     socket?.message({ type: 'speaking', playbackSegment: 'segment-current' });
     socket?.binary();
+    socket?.message({ type: 'reply', text: 'The answer is available on screen.', handoffs: [{ destination: '#properties' }] });
   });
   await expect(page.getByText('The answer is available on screen.')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Open Properties' })).toBeVisible();
+  await expect(page.getByText('Reagent is speaking')).toBeVisible();
   await page.evaluate(() => {
     const proof = (window as unknown as { __liveVoiceProof: {
       advancePlayback?: (seconds: number) => void; sendMicrophone?: (samples: Float32Array) => void;
